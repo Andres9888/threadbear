@@ -15,6 +15,7 @@
       "credit": "Ville Lahdenvuo-Malta"
     },
     "File previews, folder browsers and pull requests open as normal dock panels tabbed beside Highlights or in side-by-side splits.",
+    "Highlights shows each project as an inline brief with live state, open tasks, other threads, and compact links.",
     "The OpenCode row in Usage shows today's and this week's spend, and opens to a seven-day chart breaking down cost by provider and model.",
     {
       "text": "On iPhone and Android, question cards have an Add details box so you can add extra instructions to your answer.",
@@ -29,8 +30,14 @@
     },
     "The honey pot follows average usage across providers in each pool, and pools support backup logins that are only used when main logins run out.",
     "Threads stay under Running while background jobs and shell commands are active, even if an earlier reply has not been read yet.",
-    "Pinned panels in the dock show Show all and Show fewer when you have many pinned items.",
-    "Done cards show a Still running indicator while background tasks are still in progress.",
+    {
+      "text": "Pinned panels in the dock show Show all and Show fewer when you have many pinned items.",
+      "credit": "Ville Lahdenvuo-Malta"
+    },
+    {
+      "text": "Done cards show a Still running indicator while background tasks are still in progress.",
+      "credit": "Ville Lahdenvuo-Malta"
+    },
     "Threads under projects in the sidebar start collapsed by default.",
     "A notch on a mouse wheel glides the transcript smoothly instead of jumping."
   ],
@@ -57,7 +64,10 @@
     },
     "Spelling suggestions on multi-byte characters no longer crash the composer layout.",
     "Clicking a review link opens the review even when its card has paged out of view.",
-    "The phone app no longer sends push notifications for the thread you currently have open.",
+    {
+      "text": "The phone app no longer sends push notifications for the thread you currently have open.",
+      "credit": "Ville Lahdenvuo-Malta"
+    },
     "Security: deploy and admin credentials are recognised by name even without numbers, and tool image ingestion is bounded."
   ]
 }
