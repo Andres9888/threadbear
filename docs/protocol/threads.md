@@ -40,6 +40,27 @@ order.
 An older runner hands the agent the markers as words, with every picture
 before them; an older app shows them as words.
 
+## Videos from the phone
+
+From backend API 114, `phone:send` and `phone:create` take optional `videos`
+(`{ chunks: Id<'_storage'>[], name?: string }[]`) alongside `images`, with at
+most 6 photos and videos combined per message. Each video is compressed on the
+phone into an MP4 (H.264, metadata stripped). When it fits in 10 MB it goes up
+as one chunk through `phone:imageUploadUrl` and `/phone/upload`; a longer clip
+that still exceeds 10 MB after compression is split into up to 12 chunks of at
+most 9 MB each (24 total video chunks per command across all videos).
+
+The runner downloads each video's chunks straight to a temporary file in
+`inbox/`, checks its bytes with `readVideoInfo` (must be `video/mp4` or
+`video/quicktime`, capped at 120 MB), copies it into the thread's `media/`
+folder, replaces any `[Video N]` marker in the text (or appends it) with the
+saved file's path in backticks (matching how dropped videos work on the Mac),
+and records the saved `videos` on the `user.message` event. Videos of 10 MB or
+less are synced back to `replyImages` (`src: "video:N"`) so the phone and web
+can play them in the transcript; larger ones stay on the Mac and appear as
+video file chips. All chunk files in Convex are tracked in `commandFiles` and
+deleted when the command finishes, cancels, expires or lapses.
+
 ## Queued calls
 
 Claude Code asks about one tool call at a time, and only asks about the
