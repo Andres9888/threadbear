@@ -1012,13 +1012,8 @@ impl Threadbear {
                         cx,
                     );
                     self.runner_version = hello["runnerVersion"].as_str().unwrap_or("").to_owned();
-                    self.upstream_on = hello["updates"]["upstream"]["state"]
-                        .as_str()
-                        .is_some_and(|s| s != "off");
-                    self.upstream_checkout = hello["updates"]["upstream"]["checkout"]
-                        .as_str()
-                        .filter(|c| !c.is_empty())
-                        .map(str::to_owned);
+                    (self.upstream_on, self.upstream_checkout) =
+                        threadbear_core::updates::upstream_following(&hello["updates"]);
                     // A runner from before `providers` has Claude's built in.
                     if let Some(providers) = hello["providers"].as_array() {
                         self.small_jobs = providers
