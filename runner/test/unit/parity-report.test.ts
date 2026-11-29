@@ -16,11 +16,11 @@ test('nightly parity reports a quota block once and keeps reporting new failures
   fs.writeFileSync(path.join(home, 'ssh'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   const galleries = path.join(home, 'Library', 'Caches', 'Threadbear', 'parity');
   let day = 0;
-  const report = (lookErrors: string[], failures: string[] = [], looked = true) => {
+  const report = (lookErrors: string[], failures: string[] = [], { looked = true, compared = false } = {}) => {
     const gallery = path.join(galleries, `2026-11-${String(++day).padStart(2, '0')}-0400`);
     fs.mkdirSync(gallery, { recursive: true });
     const file = path.join(gallery, 'results.json');
-    const results = JSON.stringify({ failures, differences: [], looked, lookErrors });
+    const results = JSON.stringify({ failures, differences: [], looked, compared, lookErrors });
     fs.writeFileSync(file, results);
     const out = execFileSync('bash', [nightly, '--check'], {
       encoding: 'utf8',
@@ -36,8 +36,13 @@ test('nightly parity reports a quota block once and keeps reporting new failures
   assert.match(next, /missing phone picture/);
   assert.match(next, /judge timed out/);
   assert.doesNotMatch(next, /no Claude login with room/);
-  assert.equal(report([], [], false), '', 'an unjudged gallery does not end the block');
-  assert.equal(report([quota]), '');
-  assert.equal(report([]), '', 'the judge is back');
+  assert.equal(report([], [], { looked: false }), '', 'an unjudged gallery does not end the block');
+  assert.match(report([], ['missing all phone pictures']), /missing all phone pictures/);
+  assert.equal(report([quota]), '', 'no comparable screenshots do not prove recovery');
+  for (const folder of fs.readdirSync(galleries).filter((name) => name.startsWith('2026-'))) {
+    fs.rmSync(path.join(galleries, folder), { recursive: true });
+  }
+  assert.equal(report([quota]), '', 'gallery retention does not end the block');
+  assert.equal(report([], [], { compared: true }), '', 'the judge is back');
   assert.match(report([quota]), /no Claude login with room/);
 });
