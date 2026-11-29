@@ -10,7 +10,7 @@ import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { CheckResult } from '../../src/schedule-check.ts';
 import { readRunnerJson } from '../../src/config.ts';
-import { convexPoster, toOwnedScheduleDoc, SCHEDULE_POOLS_API_VERSION, SCHEDULE_PROVIDER_API_VERSION, SCHEDULE_STAR_API_VERSION } from '../../src/sync.ts';
+import { convexPoster, toOwnedScheduleDoc, SCHEDULE_MODEL_FALLBACK_API_VERSION, SCHEDULE_POOLS_API_VERSION, SCHEDULE_PROVIDER_API_VERSION, SCHEDULE_STAR_API_VERSION } from '../../src/sync.ts';
 import { keptCheckFile } from '../../src/schedule-check.ts';
 import { dropScheduled, scheduledSendMethods, sendScheduled } from '../../src/handover.ts';
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
@@ -925,6 +925,22 @@ test("a schedule on a pool of several kinds keeps the kind its model was picked 
   assert.equal(toOwnedScheduleDoc(row, SCHEDULE_PROVIDER_API_VERSION).provider, 'codex');
   assert.ok(!('provider' in toOwnedScheduleDoc(row, SCHEDULE_PROVIDER_API_VERSION - 1)));
   sched.stop();
+});
+
+test('only a schedule with a named pool and model can opt in to model fallback', async (t) => {
+  const { sched } = setup();
+  t.after(() => sched.stop());
+  const rpc = scheduleMethods(sched);
+  const draft = { text: 'Write the review', cron: '@weekly', model: 'fable', modelFallback: true };
+  await assert.rejects(async () => rpc['schedules.create'](draft), /needs a named pool and model/);
+  const { schedule } = await rpc['schedules.create']({ ...draft, poolId: 'claude' }) as { schedule: StoredSchedule };
+  const row = { ...schedule, runnerId: 'r1' };
+  assert.equal(row.modelFallback, true);
+  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_MODEL_FALLBACK_API_VERSION).modelFallback, true);
+  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_MODEL_FALLBACK_API_VERSION - 1).modelFallback, undefined);
+  await sched.update({ scheduleId: row.id, model: null });
+  assert.equal(sched.find(row.id).modelFallback, undefined);
+  await assert.rejects(sched.update({ scheduleId: row.id, modelFallback: true }), /needs a named pool and model/);
 });
 
 // Mike's daily brief (25 Nov): each morning's thread should land in

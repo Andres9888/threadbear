@@ -122,7 +122,7 @@ export const poolsPart = {
 
   // Start in the named, folder or default pool. An advertised model limits
   // the pick to its logins, with other pools considered for an implicit pick.
-  pickForNew(this: Runner, p: { poolId?: string; cwd: string; model?: string; provider?: Provider; onlyProvider?: Provider }): { poolId?: string; accountId: string } | undefined {
+  pickForNew(this: Runner, p: { poolId?: string; cwd: string; model?: string; modelFallback?: boolean; provider?: Provider; onlyProvider?: Provider }): { poolId?: string; accountId: string; useDefaultModel?: true } | undefined {
     const accounts = this.usableAccounts().filter((a) => !p.onlyProvider || a.provider === p.onlyProvider);
     const pools = this.pools().filter((x) => poolAccounts(x, accounts).length);
     const named = p.poolId !== undefined;
@@ -148,7 +148,8 @@ export const poolsPart = {
         if (cold.length) throw new ModelListsPending(cold);
       }
       const pooled = matches.filter((a) => pooledIds.has(a.id));
-      const candidates = pooled.length ? pooled : matches;
+      const known = pooled.length ? pooled : matches;
+      const candidates = p.modelFallback ? known.filter(loginOk) : known;
       // Both remote pickers show duplicate ids once, with Claude and
       // Codex first. A Mac picker can name its provider.
       const first = candidates.find((a) => a.provider === 'claude') ?? candidates.find((a) => a.provider === 'codex') ?? candidates[0];
@@ -181,14 +182,14 @@ export const poolsPart = {
     if (!pool) return undefined;
     const providers = poolProviders(pool, accounts);
     const mainProviders = poolProviders(pool, accounts.filter((a) => !isBackup(pool, a)));
-    const provider = hint && providers.includes(hint) ? hint : mainProviders[0] ?? providers[0];
+    const provider = !p.modelFallback && hint && providers.includes(hint) ? hint : mainProviders[0] ?? providers[0];
     let accountId = pickInPool(pool, accounts, { provider, prefer, now });
-    if (!accountId && !(p.model && hint === provider)) {
+    if (!accountId && (p.modelFallback || !(p.model && hint === provider))) {
       const next = nextLogin(pool, accounts, { accountId: '', provider }, now);
       if (!('waitUntil' in next)) accountId = next.accountId;
     }
     accountId ??= poolAccounts(pool, accounts).find((a) => a.provider === provider)?.id ?? poolAccounts(pool, accounts)[0].id;
-    return { poolId: pool.id, accountId };
+    return { poolId: pool.id, accountId, ...(p.modelFallback ? { useDefaultModel: true } : {}) };
   },
 
   // The same list drives retries, waits and moves. The current login can
@@ -202,6 +203,7 @@ export const poolsPart = {
       ? modelAccounts(peers, model)
       : peers.filter((a) => explicitModel === 'pickerId' ? pickerModelRow(a, model) !== undefined : modelRow(a, model)?.model === model);
     if (current) matches.push(current);
+    if (rec.modelFallback && !matches.some(loginOk)) return accounts;
     return matches;
   },
 
@@ -322,10 +324,17 @@ export const poolsPart = {
     // <why>" (is_login_note in desktop/core/src/reducer/row.rs), so Mike
     // sees a thread change login by itself. Reword it there too.
     let note = `Moved to ${to.title}: ${why}.`;
-    if (to.provider !== rec.provider) {
+    const providerChanged = to.provider !== rec.provider;
+    if (providerChanged) {
       rec.provider = to.provider;
       delete rec.allowRules;
       delete rec.cliVersion;
+    }
+    if (providerChanged || (rec.modelFallback && rec.model && !this.modelFits(to, rec.model))) {
+      if (rec.modelFallback) {
+        delete rec.explicitModel;
+        delete rec.modelFallback;
+      }
       const checked = this.checkSettings(to, this.defaultModelFor(to.provider), this.defaultEffortFor(to.provider));
       if (checked.model) rec.model = checked.model;
       else delete rec.model;

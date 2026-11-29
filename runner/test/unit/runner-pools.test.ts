@@ -16,6 +16,8 @@ import { RpcError } from '../../src/protocol.ts';
 import { MODEL_LIST_TIMEOUT_MS } from '../../src/adapters/types.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import type { UsageReading } from '../../src/usage.ts';
+import { Scheduler } from '../../src/schedules.ts';
+import { nullLogger } from '../../src/log.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT, type SignInSink, type UsageSink } from '../../src/runner.ts';
 
 const MIN = 60_000;
@@ -128,6 +130,49 @@ function listedLogin(id: string, provider: Provider, models?: ModelChoice[], pct
 function modelChoice(id: string, model = id): ModelChoice {
   return { id, model, title: id };
 }
+
+for (const provider of ['claude', 'codex'] as const) test(`an opted-in schedule prefers Fable and falls back to ${provider} when it runs dry`, async (t) => {
+  const accounts = [
+    listedLogin('claude-fable', 'claude', [modelChoice('fable')]),
+    listedLogin('claude-other', 'claude', [modelChoice('opus')], provider === 'claude' ? 90 : 0),
+    listedLogin('codex-main', 'codex', [modelChoice('gpt-6-luna')]),
+    listedLogin('claude-outside', 'claude', [modelChoice('fable')]),
+  ];
+  const h = poolHarness({ accounts, pools: [
+    { id: 'main', title: 'Main', accountIds: ['claude-fable', 'claude-other', 'codex-main'] },
+    { id: 'other', title: 'Other', accountIds: ['claude-outside'] },
+  ] });
+  h.cfg.defaults.models = { claude: 'opus', codex: 'gpt-6-luna' };
+  const sched = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger });
+  sched.start();
+  t.after(() => sched.stop());
+  const sc = await sched.create({ text: 'Write the weekly review', cron: '@weekly', poolId: 'main', provider: 'claude', model: 'fable' });
+  await sched.update({ scheduleId: sc.id, modelFallback: true });
+  const run = async () => {
+    const result = await sched.runNow(sc.id);
+    assert.ok(result.threadId);
+    return result.threadId;
+  };
+  const first = await run();
+  assert.equal(h.adapter.last.opts.account.id, 'claude-fable');
+  assert.equal(h.adapter.last.opts.model, 'fable');
+  h.adapter.last.init();
+  limit(h.adapter.last);
+  await tick();
+  const expectedAccount = provider === 'claude' ? 'claude-other' : 'codex-main';
+  const expectedModel = provider === 'claude' ? 'opus' : 'gpt-6-luna';
+  const fallback = provider === 'claude' ? h.adapter : h.codex;
+  assert.equal(h.runner.get(first).accountId, expectedAccount);
+  assert.equal(fallback.last.opts.model, expectedModel);
+
+  const next = await run();
+  assert.equal(h.runner.get(next).accountId, expectedAccount);
+  assert.equal(fallback.last.opts.model, expectedModel);
+  assert.equal(sched.find(sc.id).model, 'fable', 'each run starts from the same preference');
+
+  await sched.update({ scheduleId: sc.id, modelFallback: false });
+  assert.equal(h.runner.get(await run()).accountId, 'claude-fable', 'an exact schedule cannot spill to another model');
+});
 
 test('a named model uses the login listing it even when another login of that provider has more room', () => {
   const cases = [
