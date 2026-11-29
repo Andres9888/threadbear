@@ -4557,7 +4557,7 @@ export class Runner {
     // Mike's verdict from the done card's Archive menu, so whoever reads
     // the thread later knows it was put away on purpose, and how it went.
     archivedBy?: ArchivedBy;
-    // With archived: false, 'shouldHaveShown' (quietInboxMine's "Should have
+    // With archived: false, 'shouldHaveShown' (Quiet inbox's "Should have
     // shown me"): he brings it back and says it was wrongly hidden.
     verdict?: ArchiveVerdict | UnarchiveVerdict;
     starred?: boolean;

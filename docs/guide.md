@@ -941,20 +941,21 @@ out of the archive, and so does one that failed or was stopped. So does one
 you asked for as its own thread, rather than as part of the work that
 started it: the reply is often what you wanted to read. Threads you
 started, and ones a tool or a schedule started, don't archive this way,
-unless you've turned on the experiment Quiet inbox for your threads.
+unless you turn on Settings > General > Quiet inbox (`"quietInbox": true`
+in `runner.json`, off by default).
 
-With that on (and Inbox guess, which it builds on), one of your own threads
-that finishes with nothing for you is archived too when a model judges you
-didn't need to read the reply, with a note in the thread giving its reason.
-Not one with follow-ups, anything left open or a design review waiting for
-you, one you've starred, one you
-had open as it finished, one you've brought back out of the archive
-before, or one you asked for as its own thread. To check what it hid, a
-daily thread lists the ones it archived the day before, each with the model's
-reason: tell it which you should have seen, and it brings them back and
-writes the misses down. Or right-click an
-archived thread and pick Should Have Shown Me, which brings it straight
-back to your inbox and tells the model it got that one wrong.
+With Quiet inbox on, one of your own threads that finishes with nothing for
+you is archived too when a strong model (Opus, or Codex when your pool's
+Claude logins are out of room) judges you didn't need to read the reply, with
+a note in the thread giving its reason. Not one with follow-ups, anything left
+open or a design review waiting for you, one you've starred, one you had open
+as it finished, one you've brought back out of the archive before, one you
+asked for as its own thread, or a reminder you set yourself (a thread an X
+bookmark started). Right-click an archived thread and pick Should Have Shown
+Me (or run `tb unarchive <id> --wrong-hide`) to bring it straight back to your
+inbox and record that Quiet inbox got that one wrong. Its decisions,
+corrections and revives (when you write to an archived or hibernating thread)
+are written to `inbox-guess.jsonl` in the runner's data folder.
 
 Back and Forward (⌘[ and ⌘], in the Go menu, or the ‹ and › beside the share
 icon at the top right of a thread) step through the threads and

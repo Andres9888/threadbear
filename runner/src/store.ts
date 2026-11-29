@@ -414,7 +414,7 @@ export type ThreadRecord = {
   // The inboxGuess experiment's guesses for the done card `seq`
   // (runner/inbox-guess.ts): written down, never acted on.
   inboxGuess?: { seq: number; guesses: Array<{ by: string; skip: boolean; why: string; strong?: true }> };
-  // Archived by the quietInboxMine experiment for the done card `seq`, with
+  // Archived by Quiet inbox (Settings.quietInbox) for the done card `seq`, with
   // the strong model's why (runner/inbox-guess.ts). Cleared by any move that
   // takes it out of the archive, or leaves it archived by someone else
   // (parkRecord).
