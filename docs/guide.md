@@ -1901,7 +1901,11 @@ no honey. The tooltip distinguishes a short block from an empty week and
 uses reset times from the provider, without burn-rate predictions.
 
 Threadbear learns these numbers from the threads it runs, so a login's bars
-fill in once it has run something.
+fill in once it has run something. When the newest reading behind a row is
+more than fifteen minutes old, the row says when it was taken ("Numbers from
+11:55 am"). Without Token Stats polling in the background, a reading only
+moves when one of the login's own turns runs, so usage spent in other apps
+shows up here only at the next one.
 
 At the top it shows what you've spent: tokens today (and what a usual day
 had spent by this time), in the last hour and over the last 7 days, with a
