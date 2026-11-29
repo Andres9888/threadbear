@@ -16,11 +16,11 @@ test('nightly parity reports a quota block once and keeps reporting new failures
   fs.writeFileSync(path.join(home, 'ssh'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   const galleries = path.join(home, 'Library', 'Caches', 'Threadbear', 'parity');
   let day = 0;
-  const report = (lookErrors: string[], failures: string[] = [], { looked = true, compared = false } = {}) => {
+  const report = (lookErrors: string[], failures: string[] = [], { looked = true, compared = false, legacy = false } = {}) => {
     const gallery = path.join(galleries, `2026-11-${String(++day).padStart(2, '0')}-0400`);
     fs.mkdirSync(gallery, { recursive: true });
     const file = path.join(gallery, 'results.json');
-    const results = JSON.stringify({ failures, differences: [], looked, compared, lookErrors });
+    const results = JSON.stringify({ failures, differences: [], looked, ...(!legacy ? { compared } : {}), lookErrors });
     fs.writeFileSync(file, results);
     const out = execFileSync('bash', [nightly, '--check'], {
       encoding: 'utf8',
@@ -45,4 +45,11 @@ test('nightly parity reports a quota block once and keeps reporting new failures
   assert.equal(report([quota]), '', 'gallery retention does not end the block');
   assert.equal(report([], [], { compared: true }), '', 'the judge is back');
   assert.match(report([quota]), /no Claude login with room/);
+  assert.match(report([], ['missing all phone pictures'], { legacy: true }), /missing all phone pictures/);
+  const marker = path.join(galleries, '.visual-quota');
+  fs.unlinkSync(marker);
+  assert.equal(report([quota]), '', 'a legacy gallery without comparable captures does not prove recovery either');
+  fs.unlinkSync(marker);
+  fs.mkdirSync(marker);
+  assert.match(report([], ['missing phone picture'], { compared: true }), /missing phone picture/, 'marker I/O cannot hide a real failure');
 });
