@@ -265,9 +265,10 @@ export const poolsPart = {
   },
 
   poolSelectedModelHasRoom(this: Runner, rec: ThreadRecord, account: Account, now: number): boolean {
-    const sameProvider = account.provider === rec.provider;
-    const model = sameProvider ? rec.model : this.defaultModelFor(account.provider);
-    const selected = model && this.modelFits(account, model) ? model : account.defaultModel;
+    const configured = this.defaultModelFor(account.provider);
+    const selected = account.provider === rec.provider
+      ? rec.model ?? account.defaultModel
+      : configured && this.modelFits(account, configured) ? configured : account.defaultModel;
     // An unknown CLI default is not a candidate when we know some of its
     // possible models are exhausted. Use the known alternatives instead.
     if (!selected) return account.provider !== 'claude' || !account.usage?.windows.some(w => isExhaustedModelWindow(w, now));

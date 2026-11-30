@@ -5396,12 +5396,15 @@ export class Runner {
     if (this.bucket(st.rec) === 'inbox') this.kickQueue(st);
   }
 
-  deferredScheduleThread(scheduleId: string): string | undefined {
+  activeScheduledThread(scheduleId: string): string | undefined {
+    let latest: ThreadRecord | undefined;
     for (const st of this.threads.values()) {
-      if (st.rt.deleted || st.rec.schedule?.id !== scheduleId || this.bucket(st.rec) === 'archived') continue;
-      if (st.rec.queue.some(q => q.waitForRoom && q.scheduleId === scheduleId)) return st.rec.id;
+      const { rec, rt } = st;
+      if (rt.deleted || rec.schedule?.id !== scheduleId || this.bucket(rec) === 'archived') continue;
+      if (rec.queue.some(q => q.waitForRoom && q.scheduleId === scheduleId)) return rec.id;
+      if (!latest || rec.createdAt >= latest.createdAt) latest = rec;
     }
-    return undefined;
+    return latest && (latest.status === 'starting' || latest.status === 'running' || latest.status === 'waiting') ? latest.id : undefined;
   }
 
   // A saved user message must be answered before automatic redelivery.

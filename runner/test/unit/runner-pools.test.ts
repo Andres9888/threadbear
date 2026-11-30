@@ -365,6 +365,39 @@ test('a repeating schedule skips every tick while its previous prompt waits for 
   assert.equal(h.runner.list().length, 1, 'the resumed run is still going');
 });
 
+test('a quiet scheduled check does not lose track of a resumed run', async (t) => {
+  const exhausted = fableRoom(0);
+  exhausted.windows[1].resetsAt = new Date(START + 150 * MIN).toISOString();
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: exhausted }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  let checks = 0;
+  const scheduler = new Scheduler({
+    runner: h.runner, home: h.home, clock: h.clock, log: nullLogger,
+    runCheck: async () => ({ ok: true, output: ++checks === 2 ? '' : `News ${checks}` }),
+  });
+  scheduler.start();
+  t.after(() => scheduler.stop());
+  const schedule = await scheduler.create({
+    text: 'Hourly review', check: 'look', cron: '0 * * * *', timezone: 'UTC',
+    poolId: 'main', model: 'fable', modelFallback: true,
+  });
+  h.clock.advance(60 * MIN);
+  await tick();
+  assert.equal(h.runner.list().length, 1);
+  h.clock.advance(60 * MIN);
+  await tick();
+  const quiet = scheduler.find(schedule.id).lastRun;
+  assert.equal(quiet?.outcome, 'skipped');
+  assert.equal(quiet?.threadId, undefined);
+  h.clock.advance(31 * MIN);
+  await tick();
+  assert.equal(h.adapter.sessions.length, 1);
+  h.clock.advance(29 * MIN);
+  await tick();
+  assert.equal(h.runner.list().length, 1);
+  assert.equal(h.adapter.sessions.length, 1);
+});
+
 for (const change of ['model', 'cross-provider pool'] as const) test(`a deferred prompt rechecks quota after a ${change} change`, async () => {
   const usage = opusLimit();
   usage.windows.push(fableRoom(0).windows[1]);
@@ -387,6 +420,27 @@ for (const change of ['model', 'cross-provider pool'] as const) test(`a deferred
   const adapter = change === 'model' ? h.adapter : h.codex;
   assert.equal(adapter.sessions.length, 1);
   if (change === 'model') assert.equal(adapter.last.opts.model, 'opus');
+});
+
+test('an explicitly selected picker model remains subject to its own quota without the catalog', async () => {
+  const usage = opusLimit();
+  usage.windows.push(fableRoom(0).windows[1]);
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable'), modelChoice('opus')]), defaultModel: 'opus', usage }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  h.runner.update({ threadId: thread.id, model: 'fable' });
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 61 * MIN).toISOString());
+  h.fake.base = accounts.map(a => ({ ...a, models: undefined }));
+  const updated = fableRoom(0);
+  updated.windows[1].resetsAt = new Date(START + 120 * MIN).toISOString();
+  h.setUsage('first', updated);
+  h.clock.advance(61 * MIN);
+  await tick();
+  assert.equal(h.adapter.sessions.length, 0);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 121 * MIN).toISOString());
+  h.clock.advance(60 * MIN);
+  await tick();
+  assert.equal(h.adapter.last.opts.model, 'fable');
 });
 
 for (const removal of ['unqueue', 'delete'] as const) test(`removing a deferred prompt by ${removal} releases the next message`, async (t) => {

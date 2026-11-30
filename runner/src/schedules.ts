@@ -125,7 +125,7 @@ const ONLINE_MS = 3 * 60_000;
 // offered in runners.list: an old install, or a test's.
 const FORGET_MS = 30 * 86_400_000;
 
-export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'dropDeferredSchedule' | 'deferredScheduleThread' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
+export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'dropDeferredSchedule' | 'activeScheduledThread' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
 
 export type CreateScheduleParams = {
   // A card's approval of `check` (patch-trust.ts, approveCheck). Not from a client.
@@ -209,7 +209,6 @@ const TICK_MS = 30_000;
 const KEEP_FINISHED_MS = 7 * 86_400_000;
 // How soon a save that failed is tried again.
 export const SAVE_RETRY_MS = 5000;
-const BUSY = new Set(['starting', 'running', 'waiting']);
 
 export class Scheduler {
   private runner: ScheduleRunner;
@@ -1938,8 +1937,7 @@ export class Scheduler {
         return { outcome: 'sent', threadId: rec.threadId, turnId };
       }
       // Don't pile up new threads behind one that's still going.
-      const last = rec.lastRun?.threadId;
-      const busyThread = !manual && rec.cron ? this.runner.deferredScheduleThread(rec.id) ?? (last && this.isBusy(last) ? last : undefined) : undefined;
+      const busyThread = !manual && rec.cron ? this.runner.activeScheduledThread(rec.id) : undefined;
       if (busyThread) {
         const note = 'The thread from the last run was still going.';
         record('skipped', busyThread, note);
@@ -2024,14 +2022,6 @@ export class Scheduler {
     }
     if (!newest || newest.archivedAt || newest.accountId !== login.id || newest.status !== 'error') return undefined;
     return { note: `${login.title} is signed out. The last run's thread says so and offers the sign-in.`, threadId: newest.id };
-  }
-
-  private isBusy(threadId: string): boolean {
-    try {
-      return BUSY.has(this.runner.get(threadId).status);
-    } catch {
-      return false;
-    }
   }
 
   // Works out nextRunAt from now: a one-off's time (even if it's passed,
