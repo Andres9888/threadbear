@@ -20,12 +20,12 @@
 //   - Plain regular files only (O_NOFOLLOW | O_NONBLOCK, <= 128 KB): symlinks and
 //     FIFOs are never followed or opened.
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync, isDirectory } from './fsutil.ts';
 import type { Logger } from './log.ts';
 import { folderOf, homeSlug, MAX_MEMORY_FILE } from './memory-sync.ts';
+import { untrustedGitRunSync } from './safe-git.ts';
 
 export const VAULT_EXPERIMENT = 'memoryVault';
 
@@ -165,30 +165,16 @@ function clipIndex(text: string, maxChars: number): string {
   return joined.length > maxChars ? `${joined.slice(0, maxChars - 1).trimEnd()}…` : joined;
 }
 
-function cleanGitEnv(): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/local/bin',
-    HOME: process.env.HOME ?? '',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_GRAFT_FILE: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_AUTHOR_NAME: 'Threadbear Vault',
-    GIT_AUTHOR_EMAIL: 'vault@threadbear.local',
-    GIT_COMMITTER_NAME: 'Threadbear Vault',
-    GIT_COMMITTER_EMAIL: 'vault@threadbear.local',
-  };
-}
+const VAULT_GIT_IDENT: Record<string, string> = {
+  GIT_AUTHOR_NAME: 'Threadbear Vault',
+  GIT_AUTHOR_EMAIL: 'vault@threadbear.local',
+  GIT_COMMITTER_NAME: 'Threadbear Vault',
+  GIT_COMMITTER_EMAIL: 'vault@threadbear.local',
+};
 
 function gitRun(cwd: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
-  try {
-    const stdout = execFileSync('git', args, { cwd, env: cleanGitEnv(), encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
-    return { ok: true, stdout, stderr: '' };
-  } catch (e) {
-    const err = e as { stdout?: string; stderr?: string; message?: string };
-    return { ok: false, stdout: String(err.stdout ?? ''), stderr: String(err.stderr ?? err.message ?? e) };
-  }
+  const res = untrustedGitRunSync(cwd, args, { env: VAULT_GIT_IDENT, timeoutMs: 15_000 });
+  return { ok: res.ok, stdout: res.stdout, stderr: res.stderr };
 }
 
 export class MemoryVault {
@@ -213,7 +199,7 @@ export class MemoryVault {
     if (this.initialized && isDirectory(this.dir)) return;
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     if (this.gitEnabled && !isDirectory(path.join(this.dir, '.git'))) {
-      const init = gitRun(this.dir, ['init', '-q']);
+      const init = gitRun(this.dir, ['init', '-q', '--template=']);
       if (init.ok) {
         const ignore = path.join(this.dir, '.gitignore');
         if (!fs.existsSync(ignore)) {
