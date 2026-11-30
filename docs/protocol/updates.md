@@ -638,9 +638,15 @@ restart wait for busy threads. It hands over instead:
 - A thread handed over while startup is still reaching draining runners is
   kept from start and taken in just after it, never if startup gives up; one
   handed over to an attempt that failed is left on disk for start to load.
-- If a draining runner dies, the primary takes its threads as after a
-  crash (a turn in flight ends as `stopped`) and stops the process groups
-  it left (`run/children-<pid>.json`).
+- If a draining runner dies or closes its socket with threads left, the primary
+  waits for it to exit (`SIGTERM`, then `SIGKILL` if it still lives) before
+  removing its drain file, sweeping `run/children-<pid>.json`, and taking its
+  threads as after a crash (a turn in flight ends as `stopped`). If the process
+  still can't be stopped, its drain file and threads are left untouched. On its
+  own side, a draining runner stops background timers (live patch polling, PR
+  watches, recipes, clock-jump watch), and if its `drain-<pid>.json` disappears
+  while draining, it abandons its kept threads and exits without saving
+  `thread.json`.
 - `runner.status` on the primary lists draining runners as `draining: {
   pid, version, release?, since, threads: string[] }[]`.
 - `when: "now"` restarts the primary straight away and tells each draining

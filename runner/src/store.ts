@@ -631,6 +631,10 @@ export class EventLog {
 export class ThreadStore {
   readonly home: string;
   private logs = new Map<string, EventLog>();
+  // When set (by a draining runner), returns false once this runner has lost
+  // ownership of its threads so no direct or queued save can overwrite a newer
+  // thread.json on disk.
+  writeGuard?: () => boolean;
 
   constructor(home: string) {
     this.home = home;
@@ -721,6 +725,7 @@ export class ThreadStore {
   }
 
   save(rec: ThreadRecord): void {
+    if (this.writeGuard && !this.writeGuard()) return;
     atomicWriteFileSync(path.join(this.threadDir(rec.id), 'thread.json'), JSON.stringify(rec, null, 1) + '\n');
   }
 
@@ -729,6 +734,7 @@ export class ThreadStore {
   // and an fsync each for ~1,250 threads held the new runner back 5.5 s
   // (12 Nov). Reading the file back is a few milliseconds for all of them.
   saveIfChanged(rec: ThreadRecord): boolean {
+    if (this.writeGuard && !this.writeGuard()) return false;
     const file = path.join(this.threadDir(rec.id), 'thread.json');
     const text = JSON.stringify(rec, null, 1) + '\n';
     try {

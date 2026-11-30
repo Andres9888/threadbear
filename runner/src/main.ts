@@ -23,7 +23,7 @@ import { win32Helper } from './win32-helper.ts';
 import { RELEASE, markConfigStop, markGoodLater, onStopRequest, onSupervisorGone, ownCheckout, readRelease, readState, requestHandover, supervised, takeRollbackNotice, tellLaunchListening } from './release.ts';
 import { PatchTrust } from './patch-trust.ts';
 import type { RunnerUpdates } from './runner.ts';
-import { dropScheduled, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, listDrainInfos, peersElsewhere, phoneCommands, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
+import { dropScheduled, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
 import { RunnerUpdater, releaseTreeAt } from './update.ts';
 import { RELEASE_NOTES_SYSTEM, SETTLE_MS, Upstream } from './upstream.ts';
 import { BringIn } from './bring-in.ts';
@@ -2237,10 +2237,13 @@ async function main(): Promise<void> {
   // A degraded box says why on its thread (if it has one here) and runs nothing.
   if (box?.broken) runner.holdBroken(box.secrets.threadId, box.broken);
 
+  let drainFileWritten = false;
   let stopping = false;
-  const stop = async (signal: string) => {
+  const stop = async (signal: string, opts?: { save?: boolean }) => {
     if (stopping) return;
     stopping = true;
+    const drainGone = draining && drainFileWritten && !fs.existsSync(drainFile(cfg.home, process.pid));
+    const save = opts?.save !== false && !drainGone;
     // Leaving after an uncaught error: this process may be half way through
     // something, so the stop gets a deadline (error-exits.ts).
     if (leavingAfterError) armStopDeadline();
@@ -2253,7 +2256,7 @@ async function main(): Promise<void> {
     swiftChanges.stop();
     stopHousekeeping();
     stopBorrowSweep();
-    log.info('runner stopping', { signal });
+    log.info('runner stopping', { signal, ...(save ? {} : { save: false }) });
     // Whatever stopped it, a pending restart has now happened. A draining
     // runner's restart was the handover, which the new runner has taken.
     if (!draining) restarter.stopping();
@@ -2283,6 +2286,8 @@ async function main(): Promise<void> {
     mailWatch.stop();
     agentArchive.shutdown();
     recipes.stop();
+    clearInterval(movesTimer);
+    moves.close();
     signIn.stop();
     tally.stop();
     webRuntimeUpdates.stop();
@@ -2294,13 +2299,13 @@ async function main(): Promise<void> {
     // A superseded box's key is refused: there's no one to say bye to.
     await sync.stop({ bye: signal !== 'restart' && signal !== 'superseded' && !draining });
     try {
-      await runner.shutdown();
+      await runner.shutdown({ save });
       // A look still under way (a hung folder) would hold the exit for its time limit.
       trustWorker?.close();
       await server.close().catch(() => {});
       await drainServer?.close().catch(() => {});
       await registry.killAll(3000);
-      if (draining) {
+      if (draining && save) {
         // Kept when its unended jobs couldn't be handed on, so the next
         // start sweeps this runner's list as a draining runner's.
         if (registry.removeFile()) removeDrainInfo(cfg.home, process.pid);
@@ -2342,6 +2347,7 @@ async function main(): Promise<void> {
       peers.finishProjectWaits();
       await coordinators.handover({ afterError: leavingAfterError });
       cancelMarkGood();
+      clockJumps.stop();
       // The new runner sends shared logins from here on, from the same file.
       loginSharer.stop();
       runner.onAccountsChanged = undefined;
@@ -2357,6 +2363,9 @@ async function main(): Promise<void> {
       // And keeps Agent Archive's list and builds its sync (THREADBEAR-2J).
       agentArchive.stop();
       librarian.stop();
+      recipes.stop();
+      clearInterval(movesTimer);
+      moves.close();
       // And polls sign-in status (THREADBEAR-23).
       signIn.stop();
       // stuckJobs goes on: background work can hold a thread here for hours,
@@ -2387,6 +2396,8 @@ async function main(): Promise<void> {
         // Only while a new runner is connected to hear it; otherwise it
         // would load the thread as after a crash.
         ready: () => primaryHeard && (drainServer?.connectedClients() ?? 0) > 0,
+        stillDraining: () => !drainFileWritten || fs.existsSync(drainFile(cfg.home, process.pid)),
+        onAbandoned: () => void stop('drain-abandoned', { save: false }),
         onHandedOver: (threadId) => {
           // To the primary, over the drain port.
           runner.publish({ method: 'drain.handedOver', params: { threadId } });
@@ -2436,6 +2447,7 @@ async function main(): Promise<void> {
         return;
       }
       writeDrainInfo(cfg.home, { pid: process.pid, port: drainPort, version: RUNNER_VERSION, release: RELEASE.release, since: new Date().toISOString(), threads: runner.keeping() ?? [], auth: 'challenge' });
+      drainFileWritten = true;
       await server.close().catch(() => {});
       lock.release();
       // The agent tools reach the new runner over the port from here.
