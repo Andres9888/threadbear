@@ -341,6 +341,24 @@ for (const model of ['claude-fable-5-2', 'fable']) test(`a schedule waits for ge
   assert.equal(h.adapter.last.sent.at(-1)?.text, CARRY_ON_BACK);
 });
 
+test('an opted-in schedule honors a timed five-hour block ahead of a later weekly reset', async () => {
+  const usage = { ...room(90)!, windows: [
+    { kind: 'weekly' as const, title: 'Weekly', remainingPercent: 90, resetsAt: new Date(START + 7 * 24 * 60 * MIN).toISOString() },
+    fableRoom(90).windows[1],
+  ] };
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable')]), usage }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  h.adapter.last.init();
+  h.adapter.last.result('failed', undefined, "You've hit your 5-hour limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 31 * MIN).toISOString());
+  h.clock.advance(31 * MIN);
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined);
+  assert.equal(h.adapter.last.sent.at(-1)?.text, CARRY_ON_BACK);
+});
+
 test('a repeating schedule skips every tick while its previous prompt waits for quota', async (t) => {
   const exhausted = fableRoom(0);
   exhausted.windows[1].resetsAt = new Date(START + 210 * MIN).toISOString();
