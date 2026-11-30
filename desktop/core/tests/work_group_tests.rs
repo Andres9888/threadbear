@@ -1988,4 +1988,32 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         crash_before_next_prompt.row("a:y0").is_none(),
         "yield stub must not become the reply when the queued prompt fails early"
     );
+
+    // When the runner dropped Part 0's yield text completely and Part 1 writes
+    // a genuine non-final answer (part: 1) without tools before stopping early,
+    // the refusal boundary still splits Part 1 into its own segment so the
+    // genuine answer stays visible.
+    let part1_answer_without_end_turn = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        event_turn(3, "user.message", json!({"text": "Follow-up"}), Some("t1")),
+        end_turn_call(4, "e1"),
+        event_turn(
+            5,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            6,
+            "assistant.text",
+            json!({"itemId": "ans1", "text": "Here is the real answer to both.", "part": 1}),
+            Some("t1"),
+        ),
+        done(7),
+    ]);
+    assert!(
+        part1_answer_without_end_turn.row("a:ans1").is_some(),
+        "genuine part: 1 answer stays visible even when Part 0 persisted no yield text"
+    );
 }

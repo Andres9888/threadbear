@@ -219,6 +219,26 @@ test('history remaps assistant picture references to match their user message an
   const gapped = selectHistory(historyItems(gappedEvents), 400);
   assert.ok(gapped.lines.includes('[…]'));
   assert.ok(gapped.lines.some((l) => l.includes('In [Picture 1 omitted], the error is on line 4.')), gapped.lines.join('\n'));
+
+  // Even when everything supplied fits the char budget, a read-window gap
+  // between head (1..50) and tail (400..1000) resets picture context so a
+  // recent "[Picture 1]" cannot silently point back to seq 1's picture A.
+  const windowedEvents = [
+    { seq: 1, ts: '', threadId: 'x', turnId: 'w1', type: 'user.message', text: '[Picture 1] first shot A', images: [img('a')] },
+    { seq: 900, ts: '', threadId: 'x', turnId: 'w9', type: 'user.message', text: 'latest text-only follow-up', images: [] },
+    { seq: 901, ts: '', threadId: 'x', turnId: 'w9', type: 'assistant.text', itemId: 'w9-a', text: 'In [Picture 1], the error is on line 4.' },
+  ] as unknown as PersistedEvent[];
+  const windowed = selectHistory(historyItems(windowedEvents), undefined, { windowGapAfterSeq: 50 });
+  assert.ok(windowed.lines.includes('[…]'));
+  assert.ok(windowed.lines.some((l) => l.includes('In [Picture 1 omitted], the error is on line 4.')), windowed.lines.join('\n'));
+  const windowedFollowUp = combineHandoff(
+    `[Threadbear handoff]\n\n${windowed.lines.join('\n\n')}\n\n[End of handoff.]\n\n`,
+    windowed.images,
+    'What about [Picture 1]?',
+    [],
+    { lastUser: windowed.lastUser, afterGap: windowed.afterGap },
+  );
+  assert.match(windowedFollowUp.text, /What about \[Picture 1 omitted\]\?$/);
 });
 
 test('switching providers carries attached pictures from the thread media folder and rejects foreign paths', async () => {

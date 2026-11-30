@@ -33,6 +33,9 @@ export type HistoryOptions = {
   // Number of images attached to the new message following the handoff, so
   // stray literal "[Picture N]" text in earlier messages cannot steal them.
   trailingImages?: number;
+  // When the caller read only head + tail slices of a long log, the last seq
+  // of the head slice: any item after it crosses an omitted window gap.
+  windowGapAfterSeq?: number;
 };
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
@@ -166,6 +169,8 @@ export function selectHistory(
   const placedSoFar = new Set<number>();
   let lastUser: UserPictureMap | undefined;
   let afterGap = false;
+  let crossedWindowGap = false;
+  const windowGapAfterSeq = opts.windowGapAfterSeq;
 
   // A gap (the first message, then the recent end) is marked, so the
   // model doesn't read two far-apart items as one exchange.
@@ -176,8 +181,10 @@ export function selectHistory(
       gap = lines.length > 0 || gap;
       continue;
     }
-    if (gap) {
-      lines.push('[…]');
+    const hitWindowGap = windowGapAfterSeq !== undefined && !crossedWindowGap && item.seq > windowGapAfterSeq;
+    if (hitWindowGap) crossedWindowGap = true;
+    if (gap || hitWindowGap) {
+      if (lines.length > 0) lines.push('[…]');
       lastUser = undefined;
       afterGap = true;
     }

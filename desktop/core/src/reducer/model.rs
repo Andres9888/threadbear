@@ -2182,10 +2182,11 @@ impl TranscriptModel {
         let segments = self.reply_segments(turn);
         let last_seg = segments.len().saturating_sub(1);
         let mut prev_seg_last_seq = i64::MIN;
-        for (i, seg) in segments.into_iter().enumerate() {
+        for (i, (seg, starts_new_part)) in segments.into_iter().enumerate() {
             out.extend(self.reply_of_segment(
                 seg,
                 i == last_seg,
+                starts_new_part,
                 prev_seg_last_seq,
                 &next_prompt_refusals,
             ));
@@ -2198,8 +2199,9 @@ impl TranscriptModel {
 
     /// Splits a turn into reply segments at visible (non-runner) steered user
     /// messages and at queued CLI part rollovers (`TextItem.part` increases).
-    fn reply_segments<'a>(&self, turn: &'a [usize]) -> Vec<&'a [usize]> {
-        let mut cuts: Vec<usize> = Vec::new();
+    /// Returns each segment paired with whether it started at a part rollover.
+    fn reply_segments<'a>(&self, turn: &'a [usize]) -> Vec<(&'a [usize], bool)> {
+        let mut cuts: Vec<(usize, bool)> = Vec::new();
         let mut cur_part: u32 = 0;
         let mut last_in_part: Option<usize> = None;
         for (p, &k) in turn.iter().enumerate() {
@@ -2209,35 +2211,47 @@ impl TranscriptModel {
                     RowContent::User(u) if !u.is_from_runner()
                 )
             {
-                cuts.push(p);
+                cuts.push((p, false));
                 last_in_part = None;
                 continue;
             }
             if let Some(t) = self.text_item(k) {
                 if t.part > cur_part {
                     if let Some(last) = last_in_part {
-                        cuts.push(last + 1);
+                        cuts.push((last + 1, true));
                     }
                     cur_part = t.part;
                 }
                 last_in_part = Some(p);
             } else if matches!(&self.items[k].content, RowContent::Tool(tool) if Self::is_taken_end_turn(tool))
+                || Self::is_refused_unread_next_prompt(&self.items[k])
             {
                 last_in_part = Some(p);
             }
         }
-        cuts.sort_unstable();
-        cuts.dedup();
-        let mut segments = Vec::with_capacity(cuts.len() + 1);
+        cuts.sort_unstable_by_key(|&(pos, _)| pos);
+        let mut deduped: Vec<(usize, bool)> = Vec::with_capacity(cuts.len());
+        for (pos, is_part) in cuts {
+            if let Some(last) = deduped.last_mut() {
+                if last.0 == pos {
+                    last.1 |= is_part;
+                    continue;
+                }
+            }
+            deduped.push((pos, is_part));
+        }
+        let mut segments = Vec::with_capacity(deduped.len() + 1);
         let mut start = 0;
-        for cut in cuts {
+        let mut start_is_part = false;
+        for (cut, is_part) in deduped {
             if cut > start && cut < turn.len() {
-                segments.push(&turn[start..cut]);
+                segments.push((&turn[start..cut], start_is_part));
                 start = cut;
+                start_is_part = is_part;
             }
         }
         if start < turn.len() {
-            segments.push(&turn[start..]);
+            segments.push((&turn[start..], start_is_part));
         }
         segments
     }
@@ -2246,6 +2260,7 @@ impl TranscriptModel {
         &self,
         seg: &[usize],
         is_last: bool,
+        starts_new_part: bool,
         prev_seg_last_seq: i64,
         next_prompt_refusals: &[i64],
     ) -> HashSet<usize> {
@@ -2323,15 +2338,21 @@ impl TranscriptModel {
             .map(|last| self.items[last].seq.max(last_result))
             .unwrap_or(i64::MIN);
         let end_seq = seg.get(end).map(|&k| self.items[k].seq).unwrap_or(i64::MAX);
+        let seg_first_seq = before_end
+            .first()
+            .map(|&k| self.items[k].seq)
+            .unwrap_or(i64::MAX);
         let seg_last_seq = before_end
             .last()
             .map(|&k| self.items[k].seq)
             .unwrap_or(i64::MIN);
         let refused_unread = next_prompt_refusals.iter().any(|&r_seq| {
-            r_seq > prev_seg_last_seq
-                && r_seq <= seg_last_seq
-                && r_seq > last_step_seq
-                && r_seq < end_seq
+            let after_prev = if starts_new_part {
+                r_seq >= seg_first_seq
+            } else {
+                r_seq > prev_seg_last_seq
+            };
+            after_prev && r_seq <= seg_last_seq && r_seq > last_step_seq && r_seq < end_seq
         });
         let final_words: Vec<usize> = if refused_unread {
             Vec::new()

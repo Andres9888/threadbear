@@ -743,8 +743,11 @@ export const poolsPart = {
     const from = rec.handoff!;
     const log = this.store.log(rec.id);
     // The thread's start (for its first message) and its recent end.
-    const head = log.read(1, Math.min(log.lastSeq, 50));
-    const tail = log.read(Math.max(head.length + 1, log.lastSeq - 600), log.lastSeq);
+    const headEnd = Math.min(log.lastSeq, 50);
+    const head = log.read(1, headEnd);
+    const tailStart = Math.max(headEnd + 1, log.lastSeq - 600);
+    const tail = log.read(tailStart, log.lastSeq);
+    const windowGapAfterSeq = tailStart > headEnd + 1 ? headEnd : undefined;
     const kept = [...head, ...tail].filter((e) => !cutOut(rec, e.seq));
     const skipSeqs = rt.turn?.recoveredMessages?.length ? new Set(rt.turn.recoveredMessages) : undefined;
     const maxImages = Math.min(HANDOFF_IMAGE_LIMIT, Math.max(0, MAX_IMAGES_PER_SEND - bodyImages.length));
@@ -754,6 +757,7 @@ export const poolsPart = {
       {
         maxImages,
         trailingImages: bodyImages.length,
+        windowGapAfterSeq,
         resolveImage: (ref) => {
           const file = this.ownPicture(st, ref);
           return file ? { ...ref, path: file } : undefined;
