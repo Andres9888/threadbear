@@ -198,3 +198,11 @@ test('distinct pending Mac releases cannot cancel one another in GitHub concurre
   assert.match(workflow, /group: mac-release-\$\{\{ inputs\.tag \|\| github\.ref \}\}/);
   assert.doesNotMatch(jobsOf(workflow).get('publish')!, /concurrency:/);
 });
+
+
+test('the Mac publisher rejects authenticated metadata from another release on the same workflow revision', () => {
+  const publish = jobsOf(fs.readFileSync(path.join(workflowsDir, 'mac-release.yml'), 'utf8')).get('publish')!;
+  assert.match(publish, /EXPECTED_COMMIT: \$\{\{ needs\.target\.outputs\.commit \}\}/);
+  assert.match(publish, /EXPECTED_TAG_OID: \$\{\{ needs\.target\.outputs\.tagOid \}\}/);
+  assert.match(publish, /\.tag == \$tag and \.tagOid == \$tagOid and \.commit == \$commit and \.sha256 == \$sha256/);
+});

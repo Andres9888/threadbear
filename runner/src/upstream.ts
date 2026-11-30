@@ -46,6 +46,7 @@ import path from 'node:path';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import { IS_WINDOWS } from './platform.ts';
+import { atomicWriteFileSync } from './fsutil.ts';
 import { killGroup } from './proc.ts';
 import { delegatePaths, readDelegateState, usableCert, REMIND_AHEAD_MS, RENEW_AHEAD_MS, renewDelegate, SIGN_MARGIN_MS, writeDelegateState } from './release-delegate.ts';
 import { ADD_DELAY_MS, applyKeyChanges, certVerifyArgs, KeysBusy, keysIn, readWeeklyRevoked, revokedPath, REVOKED_FILE, keyFilesHash, KEYS_EXTENSION, signatureCert, signedWithCert, signerKey, SIGNERS_FILE, weeklyRevokedPath, withAuthorities } from './release-keys.ts';
@@ -1383,6 +1384,15 @@ export class Upstream {
       this.deps.log.warn('releases.publish is on but releases.signingKey is missing', { signingKey: publish.signingKey });
       return undefined;
     }
+    const retried = new Set<string>();
+    const pendingRequests = Object.entries(this.releaseBuildRequests()).filter(([, state]) => state === 'pending');
+    if (pendingRequests.length) {
+      this.origin = this.url(await this.configuredUrl(checkout, 'origin'));
+      for (const [pending] of pendingRequests) {
+        await this.requestReleaseBuilds(pending);
+        retried.add(pending);
+      }
+    }
     this.renewMissed = false;
     if (publish.delegate && touchKey(publish.signingKey)) {
       await this.keepDelegate(checkout, asked).catch((e: unknown) => {
@@ -1427,12 +1437,8 @@ export class Upstream {
     // Named as forks take them (RELEASE_NAME): a release/latest isn't one.
     const tags = local.filter((t) => pushed.has(t) && RELEASE_NAME.test(t.slice(TAG_PREFIX.length)));
     this.pushedTags = new Set(tags);
-    // Requests survive midnight and a restart, even when no new tag is due.
-    for (const [pending, state] of Object.entries(this.releaseBuildRequests())) {
-      if (state === 'pending' && pushed.has(pending)) await this.requestReleaseBuilds(pending);
-    }
     if (tags.includes(tag)) {
-      await this.requestReleaseBuilds(tag);
+      if (!retried.has(tag)) await this.requestReleaseBuilds(tag);
       return this.hold(undefined);
     }
     if (local.includes(tag)) {
@@ -1559,7 +1565,7 @@ export class Upstream {
     const requested = this.releaseBuildRequests();
     if (requested[tag] === 'requested') return;
     requested[tag] = 'pending';
-    fs.writeFileSync(file, JSON.stringify(requested), { mode: 0o600 });
+    atomicWriteFileSync(file, JSON.stringify(requested), 0o600);
     try {
       if (this.deps.requestReleaseBuilds)
         await this.deps.requestReleaseBuilds(repo, tag);
@@ -1579,14 +1585,14 @@ export class Upstream {
                 "-f",
                 `tag=${tag}`,
               ],
-              { timeout: 30_000, maxBuffer: 1024 * 1024 },
+              { cwd: os.tmpdir(), env: { ...process.env, GH_PROMPT_DISABLED: '1' }, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
               (err) => (err ? reject(err) : resolve()),
             );
           });
         }
       }
       requested[tag] = 'requested';
-      fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(requested).slice(-32))), { mode: 0o600 });
+      atomicWriteFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(requested).slice(-32))), 0o600);
       this.deps.log.info("requested release builds from main", { tag });
     } catch (error) {
       this.deps.log.warn(

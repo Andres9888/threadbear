@@ -811,9 +811,10 @@ test("publishing requests builds from trusted main and retries a failed dispatch
   const clock = new FakeClock(LATER);
   const calls: string[] = [];
   let fail = true;
+  let settled = true;
   const up = upstreamFor(w.mike, w.home, clock, {
     publish: { publish: true, signingKey: w.mikeKey.priv },
-    runningMainSettled: () => true,
+    runningMainSettled: () => settled,
     ciRuns: async () => [],
     ciHistory: async () => [],
     requestReleaseBuilds: async (repo: string, tag: string) => {
@@ -831,6 +832,7 @@ test("publishing requests builds from trusted main and retries a failed dispatch
   git(w.mike, "push", "-q", "origin", "main", "--tags");
   await up.publishOnce();
   assert.deepEqual(calls, [tag]);
+  settled = false;
   clock.advance(24 * 60 * 60_000);
   fail = false;
   await up.publishOnce();

@@ -231,6 +231,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WANT: ${{ needs.mac.outputs.sha256 }}
+          EXPECTED_COMMIT: ${{ needs.target.outputs.commit }}
+          EXPECTED_TAG_OID: ${{ needs.target.outputs.tagOid }}
         run: |
           gh run download "$GITHUB_RUN_ID" --name mac-release-archive --dir "$RUNNER_TEMP/out"
           got="$(sha256sum "$RUNNER_TEMP/out/threadbear-mac-arm64.zip" | cut -d' ' -f1)"
@@ -243,6 +245,9 @@ jobs:
               --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/mac-release.yml" \
               --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
+          jq -e --arg tag "$TAG" --arg tagOid "$EXPECTED_TAG_OID" --arg commit "$EXPECTED_COMMIT" --arg sha256 "$WANT" \
+            '.tag == $tag and .tagOid == $tagOid and .commit == $commit and .sha256 == $sha256' \
+            "$RUNNER_TEMP/out/threadbear-mac-arm64.provenance.json" >/dev/null
 
       - name: Attach it to the tag's release
         env:

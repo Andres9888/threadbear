@@ -90,7 +90,8 @@ export async function verifyRelease(
       throw new Error("Release signature is not trusted by current main");
     if (signedWithCert(signed.signature)) {
       const candidateSigners = git('show', `${signed.commit}:${SIGNERS_FILE}`).toString();
-      const candidateRevoked = git('show', `${signed.commit}:${REVOKED_FILE}`).toString();
+      const hasRevocations = git('ls-tree', '--name-only', signed.commit, '--', REVOKED_FILE).toString().trim() === REVOKED_FILE;
+      const candidateRevoked = hasRevocations ? git('show', `${signed.commit}:${REVOKED_FILE}`).toString() : '';
       if (signatureCert(signed.signature)?.keys !== keyFilesHash(candidateSigners, candidateRevoked)) throw new Error('Weekly release key did not authorize these key files');
     }
     return { tag, tagOid, commit: signed.commit, main };
