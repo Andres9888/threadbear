@@ -131,6 +131,58 @@ function modelChoice(id: string, model = id): ModelChoice {
   return { id, model, title: id };
 }
 
+function fableRoom(pct: number): NonNullable<Account['usage']> {
+  const general = room(90)!;
+  return { ...general, windows: [...general.windows, { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: pct, resetsAt: new Date(START + 60 * MIN).toISOString() }] };
+}
+
+test('an opted-in schedule skips the exhausted Fable quota on overlapping Claude catalogs', () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const accounts = ['first', 'second'].map((id) => ({ ...listedLogin(id, 'claude', models), usage: fableRoom(0) }));
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: accounts.map((a) => a.id) }] });
+  h.cfg.defaults.models = { claude: 'opus' };
+  h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(h.adapter.last.opts.model, 'opus');
+  h.cfg.defaults.models = { claude: 'fable' };
+  h.runner.create({ text: 'Second weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(h.adapter.last.opts.model, 'opus', 'the configured default cannot send it straight back to exhausted Fable');
+});
+
+test('an opted-in schedule can switch models on its existing login after Fable alone runs dry', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const accounts = [{ ...listedLogin('first', 'claude', models), usage: fableRoom(80) }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  h.cfg.defaults.models = { claude: 'opus' };
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  h.adapter.last.init();
+  h.setUsage('first', fableRoom(0));
+  limit(h.adapter.last);
+  await tick();
+  assert.equal(h.runner.get(thread.id).model, 'opus');
+  assert.equal(h.adapter.last.opts.model, 'opus');
+  assert.equal(h.records.some(([, r]) => r.blocked), false, 'Fable cannot exhaust the whole login');
+});
+
+for (const status of ['signedOut', 'planEnded'] as const) test(`an opted-in schedule waits on a usable login when the Fable login is ${status}`, async () => {
+  const accounts = [
+    { ...listedLogin('dead', 'claude', [modelChoice('fable')]), [status]: true },
+    { ...listedLogin('limited', 'claude', [modelChoice('opus')]), usage: room(0, 10) },
+  ];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: accounts.map((a) => a.id) }] });
+  h.cfg.defaults.models = { claude: 'opus' };
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(thread.accountId, 'limited');
+  h.adapter.last.init();
+  limit(h.adapter.last);
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.accountId, 'limited');
+  h.setUsage('limited', room(90));
+  h.clock.advance(11 * MIN);
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined);
+  assert.equal(h.adapter.last.opts.model, 'opus');
+});
+
 for (const provider of ['claude', 'codex'] as const) test(`an opted-in schedule prefers Fable and falls back to ${provider} when it runs dry`, async (t) => {
   const accounts = [
     listedLogin('claude-fable', 'claude', [modelChoice('fable')]),
