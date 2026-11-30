@@ -170,6 +170,22 @@ export function isSafeSlice(text: string, start: number, end: number): boolean {
   return safeEnd(text, end) === end && safeStart(text, start) === start;
 }
 
+// True when scrubbing the window covering [0..end) changes nothing, so any
+// ASCII-boundary slice inside [0..end) is safe without re-scrubbing the same
+// window for every inline chip in a message.
+export function isCleanPrefix(text: string, end: number): boolean {
+  if (end <= 0) return true;
+  const clamped = Math.min(end, text.length);
+  const [, to, before] = around(text, clamped);
+  if (before !== undefined) return false;
+  const win = text.slice(0, to);
+  try {
+    return scrub(win) === win;
+  } catch {
+    return false;
+  }
+}
+
 // The first line with anything on it, trimmed and cut to `max`. A line's end
 // is a cut too: a value that goes on to the next line (a key in two lines, a
 // multi-line secret the runner knows) isn't cut at it, and a line that starts

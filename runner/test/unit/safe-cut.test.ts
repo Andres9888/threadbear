@@ -208,6 +208,36 @@ test('review round 2: taking punctuation off the end is checked too, and a model
   }
 });
 
+test('inline chip cleanup in titleFrom and askedLine never splits or alters a secret', () => {
+  const scrubber = new Scrubber({ env: {}, folders: false });
+  scrubber.known.add('[Picture 1]\nrT8vK6z2');
+  scrubber.known.add('sec\\[ret\\]');
+  useScrubForCuts((t) => redactSecrets(scrubber.known.mask(t)).text);
+  try {
+    // Leading [Picture 1] before a long secret still scrubs cleanly.
+    const long = `[Picture 1] postgres://alice:${'Pw9'.repeat(25)}@db.internal.example/app is what to use`;
+    const title = titleFrom(long);
+    assert.ok(title.length > 0 && title.length <= 60, title);
+    assert.ok(!title.includes('Pw9Pw9'), title);
+    // A [Picture 1] inside a quoted password isn't stripped from the secret.
+    const quoted = 'password="foo [Picture 1] bar" and more';
+    assert.ok(!scrubText(titleFrom(quoted)).includes('foo'), titleFrom(quoted));
+    // A known two-line secret starting with [Picture 1] stays whole for safe-cut to drop.
+    assert.ok(!titleFrom('[Picture 1]\nrT8vK6z2\nnext line').includes('rT8vK6z2'));
+    // A mention link inside a quoted secret isn't unwrapped.
+    const mentionSecret = 'password="abc [x](thread:123) def"';
+    assert.ok(!scrubText(titleFrom(mentionSecret)).includes('abc'), titleFrom(mentionSecret));
+    // A known secret containing escaped brackets inside a mention label stays unedited.
+    const escSecret = titleFrom('[prefix sec\\[ret\\] suffix](thread:abc123)');
+    assert.ok(!redactSecrets(scrubber.known.mask(escSecret)).text.includes('sec'), escSecret);
+    // A secret in a Notion URL query is dropped along with the URL.
+    const notionUrl = `[My Card](https://www.notion.so/p?token=ghp_${'A1b2'.repeat(10)}) check it`;
+    assert.equal(titleFrom(notionUrl), 'My Card check it');
+  } finally {
+    useScrubForCuts(scrubText);
+  }
+});
+
 test('review round 3: output read only up to a limit drops the run it stopped in, and a tail its first', async () => {
   const dir = tmpDir('tb-safe-cut-cmd-');
   const file = path.join(dir, 'long.txt');

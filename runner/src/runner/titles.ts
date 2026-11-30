@@ -4,11 +4,11 @@
 // is the Runner; runner.ts puts them on its prototype.
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import { ErrorCode, RpcError } from '../protocol.ts';
+import { ErrorCode, LIMITS, RpcError } from '../protocol.ts';
 import { EXPLAIN_SYSTEM, RECENT_CHARS, RECENT_MESSAGES, explainPrompt } from '../explain.ts';
 import type { ExplainTurn } from '../explain.ts';
 import type { ThreadState } from '../runner.ts';
-import { TITLE_PROMPT, cleanTitle } from './messages.ts';
+import { TITLE_PROMPT, cleanTitle, plainMessageText } from './messages.ts';
 import { cutSafely } from '../safe-cut.ts';
 import { cleanKeywords } from '../keywords.ts';
 
@@ -55,8 +55,10 @@ export const titlesPart = {
       if (st.rec.titleSet) continue;
       const { text, reply } = this.opening(st.rec.id);
       const line = text?.split('\n').map((l) => l.trim()).find(Boolean);
+      const plain = text ? plainMessageText(text, LIMITS.titleChars).split('\n').map((l) => l.trim()).find(Boolean) : undefined;
       // titleFrom cut it at some length; an older runner may have cut it elsewhere.
-      if (line && (picked || (st.rec.title && line.startsWith(st.rec.title)))) due.push({ st, text: text!, reply });
+      const stillFirstLine = Boolean(st.rec.title && ((line && line.startsWith(st.rec.title)) || (plain && plain.startsWith(st.rec.title))));
+      if (line && (picked || stillFirstLine)) due.push({ st, text: text!, reply });
     }
     const threads = await Promise.all(
       due.map(async ({ st, text, reply }) => {
