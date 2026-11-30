@@ -133,4 +133,5 @@ test('the Mac release publish job runs no actions, checks nothing out, and verif
   assert.match(publish, /github\.repository == 'mikecann\/threadbear'/);
   assert.match(publish, /WANT: \$\{\{ needs\.mac\.outputs\.sha256 \}\}/);
   assert.match(publish, /\[ "\$got" = "\$WANT" \]/);
+  assert.match(publish, /gh release upload "\$TAG" --clobber/);
 });

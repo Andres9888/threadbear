@@ -197,6 +197,6 @@ jobs:
             gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest="$latest" \
               || gh release view "$TAG" >/dev/null
           fi
-          gh release upload "$TAG" \
+          gh release upload "$TAG" --clobber \
             "$RUNNER_TEMP/out/threadbear-mac-arm64.zip" \
             "$RUNNER_TEMP/out/threadbear-mac-arm64.sha256"
