@@ -85,7 +85,7 @@ export function stillWorking(r: ThreadRow): boolean {
 export function showsWorking(r: ThreadRow): boolean {
   const state = waitStateOf(r);
   if (state !== undefined) return WAIT_SECTION[state] === 'running';
-  return (isBusy(r) || r.working !== undefined) && !r.needsYou && !needsAnswer(r) && !reviewWaiting(r);
+  return (isBusy(r) || r.working !== undefined) && !r.needsYou && !needsAnswer(r) && !reviewWaiting(r) && !legacyWaitingOnMike(r);
 }
 
 // How much a state wants Mike, lowest first, as the runner's urgencyOf: 0

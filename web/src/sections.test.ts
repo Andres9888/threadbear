@@ -328,5 +328,6 @@ test('showsWorking follows Running wait states even when status is idle, and kee
   assert.equal(showsWorking(row({ status: 'idle', working: 'sub-agents' })), true);
   assert.equal(showsWorking(row({ status: 'running', needsYou: true })), false);
   assert.equal(showsWorking(row({ status: 'waiting', working: 'a job' })), false);
+  assert.equal(showsWorking(row({ status: 'idle', working: 'Watching deployment', needs: 'you', asks: [{ ticked: false }], needsYou: false })), false);
   assert.equal(showsWorking(row({ status: 'idle' })), false);
 });
