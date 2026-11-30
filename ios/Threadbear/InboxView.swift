@@ -268,7 +268,6 @@ struct InboxView: View {
                 .overlay(alignment: .top) {
                     if query.trimmingCharacters(in: .whitespaces).isEmpty { PullPeekBear(pull: pull) }
                 }
-                .overlay(alignment: .bottom) { ConnectionToast() }
                 .onChange(of: query, initial: true) { _, text in
                     model.setSearching(!text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
@@ -306,6 +305,7 @@ struct InboxView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { BottomToasts() }
         .environment(\.pushThread) { path.append($0) }
         .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { path.append(id) } })
     }
@@ -897,7 +897,6 @@ struct ConnectionToast: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(.regularMaterial, in: Capsule())
-            .padding(.bottom, 12)
             .padding(.horizontal)
             .transition(.move(edge: .bottom).combined(with: .opacity))
     }
@@ -921,14 +920,14 @@ private struct HibernateDialog: ViewModifier {
         content.confirmationDialog("Hibernate until", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
                                    titleVisibility: .visible, presenting: target) { thread in
             ForEach(Hibernate.presets(now: .now)) { preset in
-                Button(preset.title) { change(thread, .snooze(until: preset.date)) }
+                Button(preset.title) { change(thread, .snooze(until: preset.date), detail: preset.title) }
             }
-            Button("Until the runner restarts") { change(thread, .snoozeUntilRestart) }
+            Button("Until the runner restarts") { change(thread, .snoozeUntilRestart, detail: "Until restart") }
         }
     }
 
-    private func change(_ thread: PhoneThread, _ change: ThreadChange) {
-        model.hibernate(thread.threadId, change, leavingThread: leaving != nil)
+    private func change(_ thread: PhoneThread, _ change: ThreadChange, detail: String?) {
+        model.hibernate(thread.threadId, change, detail: detail, leavingThread: leaving != nil)
         leaving?()
     }
 }
