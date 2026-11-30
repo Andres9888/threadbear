@@ -2091,8 +2091,8 @@ past this, as it could with anything on your Mac.
 The book icon in the left rail opens Recipes: extra routines and ways of
 working you can switch on, such as a morning brief, a nightly look back at
 what you had to correct, a weekly step back, a standup draft, the email
-watcher, or "Show a few options". What every agent should do to use
-Threadbear well is built in instead, not a recipe.
+watcher, "Show a few options", or "Split separate threads". What every agent
+should do to use Threadbear well is built in instead, not a recipe.
 
 Each recipe has a card with its picture, its switch (or **+ Add**), what it
 does and how often it has run. The sidebar groups your added recipes into
