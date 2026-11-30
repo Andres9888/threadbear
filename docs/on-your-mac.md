@@ -1256,3 +1256,7 @@ priority, it passes a sample of tool output and pictures to Apple's on-device
 model, and Apple's on-device text recognition for a picture. Nothing leaves the
 Mac and it changes nothing that uploads. It keeps counts, and the thread and
 sequence number of what it flagged, in `<data>/secret-check.json`. Never the text.
+
+The publishing runner also keeps `<home>/release-builds-requested.json`, the last 32
+release tags and whether their Mac builds are pending or requested on GitHub's `main`. A failed dispatch
+retries at the next hourly release check. This file contains tag names only.

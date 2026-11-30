@@ -210,6 +210,7 @@ export type UpstreamDeps = {
   // much it may bring (STAGE_MAX_BYTES). Tests.
   fetchTimeoutMs?: number;
   stageMaxBytes?: number;
+  requestReleaseBuilds?: (repo: string, tag: string) => Promise<void>;
   // The Actions runs on a commit, from GitHub (githubRuns). Replaced in tests.
   ciRuns?: (repo: string, commit: string) => Promise<CiRun[]>;
   // One workflow's latest push runs on main, newest first, from GitHub
@@ -1426,7 +1427,14 @@ export class Upstream {
     // Named as forks take them (RELEASE_NAME): a release/latest isn't one.
     const tags = local.filter((t) => pushed.has(t) && RELEASE_NAME.test(t.slice(TAG_PREFIX.length)));
     this.pushedTags = new Set(tags);
-    if (tags.includes(tag)) return this.hold(undefined);
+    // Requests survive midnight and a restart, even when no new tag is due.
+    for (const [pending, state] of Object.entries(this.releaseBuildRequests())) {
+      if (state === 'pending' && pushed.has(pending)) await this.requestReleaseBuilds(pending);
+    }
+    if (tags.includes(tag)) {
+      await this.requestReleaseBuilds(tag);
+      return this.hold(undefined);
+    }
     if (local.includes(tag)) {
       const oid = await this.git(checkout, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`]).catch(() => '');
       if (oid && !(await this.dropTag(checkout, tag, oid))) {
@@ -1536,7 +1544,64 @@ export class Upstream {
     }
     this.deps.log.info('tagged a release', { tag, commit: tip });
     this.set({ ...this.st, published: { tag, at: new Date(now).toISOString() } });
+    await this.requestReleaseBuilds(tag);
     return tag;
+  }
+
+  // Dispatch only main's reviewed workflow definitions. A tag no longer starts
+  // a job holding signing secrets or a write token. Failed requests retry on
+  // the next hourly look; partial retries are safe (assets are skipped).
+  private async requestReleaseBuilds(tag: string): Promise<void> {
+    if (this.deps.localRemotes && !this.deps.requestReleaseBuilds) return;
+    const repo = repoKey(this.origin ?? "").replace(/^github\.com\//, "");
+    if (repo !== "mikecann/threadbear") return;
+    const file = path.join(this.deps.home, 'release-builds-requested.json');
+    const requested = this.releaseBuildRequests();
+    if (requested[tag] === 'requested') return;
+    requested[tag] = 'pending';
+    fs.writeFileSync(file, JSON.stringify(requested), { mode: 0o600 });
+    try {
+      if (this.deps.requestReleaseBuilds)
+        await this.deps.requestReleaseBuilds(repo, tag);
+      else {
+        for (const workflow of ["mac-release.yml"]) {
+          await new Promise<void>((resolve, reject) => {
+            execFile(
+              "gh",
+              [
+                "workflow",
+                "run",
+                workflow,
+                "--repo",
+                repo,
+                "--ref",
+                "main",
+                "-f",
+                `tag=${tag}`,
+              ],
+              { timeout: 30_000, maxBuffer: 1024 * 1024 },
+              (err) => (err ? reject(err) : resolve()),
+            );
+          });
+        }
+      }
+      requested[tag] = 'requested';
+      fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(requested).slice(-32))), { mode: 0o600 });
+      this.deps.log.info("requested release builds from main", { tag });
+    } catch (error) {
+      this.deps.log.warn(
+        "release builds could not be requested; retrying next look",
+        { tag, error: String(error).slice(0, 200) },
+      );
+    }
+  }
+
+  private releaseBuildRequests(): Record<string, 'pending' | 'requested'> {
+    try {
+      const raw: unknown = JSON.parse(fs.readFileSync(path.join(this.deps.home, 'release-builds-requested.json'), 'utf8'));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      return Object.fromEntries(Object.entries(raw).filter(([tag, state]) => /^release\/\d{4}-\d{2}-\d{2}$/.test(tag) && (state === 'pending' || state === 'requested')).slice(-32)) as Record<string, 'pending' | 'requested'>;
+    } catch { return {}; }
   }
 
   // The weekly key's certificate file to sign with (release-delegate.ts),
@@ -1925,7 +1990,7 @@ export async function verifiedRelease(checkout: string, home: string, name: stri
 // Whether ssh-keygen finds the signature good for the `git` namespace, by a
 // key in the pinned allowed-signers file (what `git verify-tag` does for an
 // SSH signature, without git choosing the verifier).
-async function sshVerified(signed: SignedTag, signers: string, revoked?: string): Promise<boolean> {
+export async function sshVerified(signed: SignedTag, signers: string, revoked?: string): Promise<boolean> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-release-sig-'));
   try {
     const sig = path.join(dir, 'tag.sig');
