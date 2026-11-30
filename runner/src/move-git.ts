@@ -292,6 +292,10 @@ export async function unpackGit(worktree: string, meta: GitMeta, bundleFile?: st
   // tips, trustTouchedByMove): only a full commit id, so none can be an
   // option such as --ext-diff (Muse's review, 11 Nov 2026).
   if (!isObjectId(meta.head) || (meta.wip !== undefined && !isObjectId(meta.wip))) return { ok: false, reason: "The move's git work didn't name its commits properly, so none of it was brought in." };
+  const format = await out(worktree, ['rev-parse', '--show-object-format']);
+  if (format !== 'sha1' && format !== 'sha256') return { ok: false, reason: 'Could not establish the destination Git object format.' };
+  const hashBytes = format === 'sha1' ? 20 : 32;
+  if (meta.head.length !== hashBytes * 2 || (meta.wip !== undefined && meta.wip.length !== hashBytes * 2)) return { ok: false, reason: 'The moved Git commits do not match the destination object format.' };
   const before = await out(worktree, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   const baseline = before
     ? await untrustedGit(worktree, ['ls-tree', '-r', '-t', '-l', '-z', '--full-tree', before], { timeoutMs: 5_000, maxOutputBytes: 16 * 1024 * 1024, bytes: true })
@@ -300,7 +304,7 @@ export async function unpackGit(worktree: string, meta: GitMeta, bundleFile?: st
   const traversalBytes = baseline.bytes.length + 2 * 1024 * 1024;
   const fetchBundle = () => run(worktree, ['fetch', '--quiet', '--no-tags', bundleFile!, `+${MOVE_REFS}*:${MOVE_REFS}*`], {}, 'bundle');
   if (bundleFile) {
-    try { await checkMoveGitBundle(bundleFile, meta.head.length / 2); }
+    try { await checkMoveGitBundle(bundleFile, hashBytes); }
     catch (error) { return { ok: false, reason: `The moved Git bundle exceeds its budget: ${String(error)}` }; }
     let r = await fetchBundle();
     if (!r.ok) {

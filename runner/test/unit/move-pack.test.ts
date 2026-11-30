@@ -189,3 +189,21 @@ test('replacing known files with directories pays the incoming directory budget'
   assert.throws(() => checkMoveGitTree(incoming, baseline), /too many folders/);
   assert.deepEqual(checkMoveGitTree(`040000 tree ${oid} -\td0\0`, baseline), { bytes: 0, files: 0, directories: 1 });
 });
+
+
+test('Git bundle capabilities bind the preflight parser to the destination hash format', async () => {
+  const { checkMoveGitBundle } = await import('../../src/move-git-budget.ts');
+  const dir = tmp();
+  try {
+    const file = path.join(dir, 'format.bundle');
+    const pack = Buffer.alloc(12); pack.write('PACK'); pack.writeUInt32BE(2, 4);
+    const write = (header: string, width: number) => fs.writeFileSync(file, Buffer.concat([Buffer.from(header + '\n\n'), pack, Buffer.alloc(width)]));
+    write('# v2 git bundle', 20); await checkMoveGitBundle(file, 20);
+    await assert.rejects(checkMoveGitBundle(file, 32), /destination object format/);
+    write('# v3 git bundle\n@object-format=sha256', 32); await checkMoveGitBundle(file, 32);
+    await assert.rejects(checkMoveGitBundle(file, 20), /destination object format/);
+    for (const header of ['# v9 git bundle', '# v2 git bundle\n@object-format=sha1', '# v3 git bundle\n@object-format=sha1\n@object-format=sha256', '# v3 git bundle\n@filter=blob:none']) {
+      write(header, 20); await assert.rejects(checkMoveGitBundle(file, 20), /unsupported header/);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -244,3 +244,39 @@ test('raw Git byte names are refused before they can borrow a decoded baseline p
     assert.equal(fs.readFileSync(path.join(t, '\uFFFD\uFFFD\uFFFD.bin'), 'utf8'), 'existing content\n');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+
+test('Git object format mismatches are refused before importing bundle objects', async () => {
+  const { root, s, t } = repos();
+  try {
+    write(s, 'incoming.txt', 'new content\n'); git(s, 'add', '-A'); git(s, 'commit', '-qm', 'incoming');
+    const tip = git(s, 'rev-parse', 'HEAD');
+    git(s, 'update-ref', 'refs/threadbear/move/head', tip);
+    const bundle = path.join(root, 'format.bundle');
+    git(s, 'bundle', 'create', bundle, 'refs/threadbear/move/head');
+    const before = git(t, 'rev-parse', 'HEAD');
+    for (const ids of [{ head: 'a'.repeat(64) }, { head: tip, wip: 'b'.repeat(64) }]) {
+      const result = await unpackGit(t, { branch: 'main', subdir: '', ...ids }, bundle);
+      assert.equal(result.ok, false);
+      assert.match(!result.ok ? result.reason : '', /destination object format/);
+      assert.equal(git(t, 'rev-parse', 'HEAD'), before);
+      assert.throws(() => git(t, 'cat-file', '-e', tip), 'incoming commit was not imported');
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('SHA256 destinations accept matching version3 Git bundles', async () => {
+  const root = tmp(); const source = path.join(root, 'source'); const destination = path.join(root, 'destination');
+  try {
+    for (const dir of [source, destination]) { fs.mkdirSync(dir); git(dir, 'init', '-q', '--object-format=sha256'); }
+    write(source, 'content.txt', 'matching format\n'); git(source, 'add', '-A'); git(source, 'commit', '-qm', 'content');
+    const bundle = path.join(root, 'sha256.bundle');
+    const packed = await packGit(source, source, bundle);
+    assert.ok(packed.ok, !packed.ok ? packed.reason : '');
+    if (!packed.ok) return;
+    assert.equal(packed.meta.head.length, 64);
+    assert.deepEqual(await unpackGit(destination, packed.meta, packed.bundle), { ok: true });
+    assert.equal(fs.readFileSync(path.join(destination, 'content.txt'), 'utf8'), 'matching format\n');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

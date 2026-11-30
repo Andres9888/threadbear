@@ -8,12 +8,21 @@ import { MAX_DIRECTORIES, MAX_ENTRIES, MAX_FILE_BYTES, MAX_UNPACKED_BYTES, safeE
 const inflate = promisify(zlib.inflate);
 const MAX_PACK_OBJECTS = 32_768;
 
-export async function checkMoveGitBundle(file: string, hashBytes: number): Promise<void> {
+export async function checkMoveGitBundle(file: string, hashBytes: 20 | 32): Promise<void> {
   if (fs.statSync(file).size > MAX_FILE_BYTES) throw new Error('The moved Git bundle is too big.');
   const bytes = await fs.promises.readFile(file);
   const first = bytes.indexOf('\n\n');
-  if (first < 0 || first > 64 * 1024 || !bytes.subarray(0, 16).toString().startsWith('# v')) throw new Error('The moved Git bundle has a bad header.');
+  if (first < 0 || first > 64 * 1024) throw new Error('The moved Git bundle has a bad header.');
+  const lines = bytes.subarray(0, first).toString('utf8').split('\n');
+  const versionLine = lines.shift();
+  const capabilities = lines.filter((line) => line.startsWith('@'));
+  if (!['# v2 git bundle', '# v3 git bundle'].includes(versionLine ?? '') ||
+      (versionLine === '# v2 git bundle' && capabilities.length > 0) ||
+      capabilities.length > 1 || capabilities.some((line) => !/^@object-format=(sha1|sha256)$/.test(line))) throw new Error('The moved Git bundle has an unsupported header.');
+  const format = capabilities[0]?.slice('@object-format='.length) ?? 'sha1';
+  if ((format === 'sha1' ? 20 : 32) !== hashBytes) throw new Error('The moved Git bundle does not match the destination object format.');
   let at = first + 2;
+  if (bytes.length - at < 12 + hashBytes) throw new Error('The moved Git bundle has an incomplete pack.');
   if (bytes.subarray(at, at + 4).toString() !== 'PACK') throw new Error('The moved Git bundle has no pack.');
   const version = bytes.readUInt32BE(at + 4);
   const count = bytes.readUInt32BE(at + 8);
