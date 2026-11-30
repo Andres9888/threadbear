@@ -93,7 +93,7 @@ test('a tail past what is held asks for the gap; one that overlaps just merges',
 });
 
 type Call = { kind: string; fn: string; args: Record<string, unknown> };
-type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown };
+type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string };
 function harness(opts: HarnessOpts = {}) {
   const calls: Call[] = [];
   const subs = new Map<string, { args: Record<string, unknown>; onUpdate: (v: unknown) => void; closed: boolean }[]>();
@@ -163,6 +163,7 @@ function harness(opts: HarnessOpts = {}) {
     readPicture: (file) => (file.startsWith('/inbox/') ? { bytes: Buffer.from(`bytes of ${file}`), mediaType: 'image/png' } : { skip: "it isn't in this runner's inbox" }),
     subscribed: (id) => subscribed.has(id),
     publish: (n) => published.push(n),
+    ...(opts.ownRunnerId ? { ownRunnerId: () => opts.ownRunnerId } : {}),
     clock,
     log: nullLogger,
   });
@@ -1811,4 +1812,82 @@ test('a remote coordinator remains a coordinator while its transcript is open', 
   await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
   const update = h.published.find((n) => (n as { method: string }).method === 'thread.updated');
   assert.equal((update as { params: { thread: { coordinatorProjectId?: string } } }).params.thread.coordinatorProjectId, 'p_threadbear');
+});
+
+test('forget stops a live relay watch and ignores late Convex callbacks', async () => {
+  const h = harness();
+  h.subscribed.add(T);
+  await h.relay.call(T, 'threads.events', { threadId: T });
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  assert.equal(h.relay.status().watching, 1);
+  const tailSub = h.subs.get('relay:remoteTail')![0]!;
+  const rowSub = h.subs.get('relay:remoteThread')![0]!;
+
+  h.relay.forget(T);
+  assert.equal(tailSub.closed, true);
+  assert.equal(rowSub.closed, true);
+  assert.equal(h.relay.status().watching, 0);
+
+  // Even if Convex delivers a late callback after forget, nothing is published.
+  const before = h.published.length;
+  rowSub.onUpdate({
+    runnerId: 'ws-convex-m5',
+    status: 'waiting',
+    pendingApproval: {
+      approvalId: 'ap-stale',
+      kind: 'approval',
+      seq: 158,
+      name: 'Bash',
+      title: "long cmd. It can't be shown in full here, so only the Threadbear app on ws-convex-m5 can allow it.",
+      options: ['deny'],
+      inputSummary: 'cd /x && echo ...',
+    },
+  });
+  tailSub.onUpdate({ messages: [{ seq: 20, role: 'assistant', text: 'late', turn: 'cccc3333', at: at(30) }], hasMore: false });
+  assert.equal(h.published.length, before);
+});
+
+test('a live row owned by this runner stops the stale relay watch without echoing its card', async () => {
+  const h = harness({ ownRunnerId: 'ws-convex-m5' });
+  h.subscribed.add(T);
+  await h.relay.call(T, 'threads.events', { threadId: T });
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const tailSub = h.subs.get('relay:remoteTail')![0]!;
+  const rowSub = h.subs.get('relay:remoteThread')![0]!;
+  const before = h.published.length;
+
+  rowSub.onUpdate({
+    runnerId: 'ws-convex-m5',
+    status: 'waiting',
+    pendingApproval: {
+      approvalId: 'ap-own',
+      kind: 'approval',
+      seq: 158,
+      name: 'Bash',
+      title: "long cmd. It can't be shown in full here, so only the Threadbear app on ws-convex-m5 can allow it.",
+      options: ['deny'],
+      inputSummary: 'cd /x && echo ...',
+    },
+  });
+
+  assert.equal(tailSub.closed, true);
+  assert.equal(rowSub.closed, true);
+  assert.equal(h.relay.status().watching, 0);
+  assert.equal(h.published.length, before);
+});
+
+test('forget during an in-flight subscribe prevents starting a live watch', async () => {
+  let release!: (v: unknown) => void;
+  const h = harness({
+    readMessages: () => new Promise((r) => (release = r)),
+  });
+  h.subscribed.add(T);
+  const sub = h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
+  await patiently(() => release !== undefined);
+  h.relay.forget(T);
+  release({ messages: rows, hasMore: false });
+  await sub;
+  assert.equal(h.relay.status().watching, 0);
+  assert.equal(h.subs.get('relay:remoteTail'), undefined);
+  assert.equal(h.subs.get('relay:remoteThread'), undefined);
 });

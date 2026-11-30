@@ -600,6 +600,7 @@ async function main(): Promise<void> {
         // Only the primary takes threads in. A draining runner has closed
         // its peers, but one already on its way in mustn't land here.
         if (draining) return undefined;
+        relayRef?.forget(threadId);
         const t = runner.adopt(threadId, o);
         restarter?.resumeAdopted(threadId);
         // Cut off mid-turn if the old runner crashed with it: carried on.
@@ -1660,8 +1661,10 @@ async function main(): Promise<void> {
     movingOf: remoteMovingOf,
     // Pictures for another runner's thread: only what media.import put in the inbox.
     readPicture: (file) => readShareImage(file, paths.inbox(cfg.home)),
-    subscribed: (threadId) => rpcServer?.isSubscribed(threadId) ?? false,
+    // Local threads are served directly; never keep a relay watch alive for them.
+    subscribed: (threadId) => !runner.has(threadId) && (rpcServer?.isSubscribed(threadId) ?? false),
     publish: (n) => rpcServer?.notifyClients(n),
+    ownRunnerId: () => syncRunnerId,
     clock: realClock,
     log,
   }));
@@ -1905,6 +1908,9 @@ async function main(): Promise<void> {
       place: (row, entries) => runner.placeMove(row, entries),
       placed: (row) => runner.movePlaced(row),
       async adopt(row) {
+        // Stop any Convex relay watch before this runner adopts the thread, so
+        // its own synced updates never echo back to local apps as remote events.
+        relay.forget(row.threadId);
         const r = await runner.adoptMoved(row);
         // When and what each sends, nothing more (moves.ts movedSchedules).
         // Each held to the lower of the ceiling it had there and the

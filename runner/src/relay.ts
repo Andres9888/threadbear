@@ -400,6 +400,8 @@ export type RelayDeps = {
   readPicture?: ReadPicture;
   // Whether an app connection is subscribed to the thread (rpc.ts).
   subscribed: (threadId: string) => boolean;
+  // This runner's own sync runner id, so a live watch stops if a thread moves here.
+  ownRunnerId?: () => string | undefined;
   clock: Clock;
   log: Logger;
 };
@@ -682,6 +684,24 @@ export class Relay {
     this.watches.clear();
   }
 
+  /** Stops watching a thread that moved onto this runner or is no longer relayed. */
+  forget(threadId: string): void {
+    this.made.delete(threadId);
+    this.overrides.delete(threadId);
+    const w = this.watches.get(threadId);
+    if (!w) return;
+    const watching = w.unsub.length > 0;
+    this.watches.delete(threadId);
+    this.unwatch(w);
+    for (const wake of [...w.pictureWaiters]) wake();
+    w.pictureWaiters.clear();
+    if (watching) this.deps.log.info('relay stopped watching', { threadId });
+  }
+
+  private active(w: Watch): boolean {
+    return this.watches.get(w.threadId) === w;
+  }
+
   /** Another runner's thread the sidebar lists, which this answers for. */
   owns(threadId: string): boolean {
     return Boolean(this.deps.source() && this.find(threadId));
@@ -774,6 +794,7 @@ export class Relay {
 
   /** The loose ends, said to the app as they change (thread.updated), as noteShare says the share. */
   private noteLooseEnds(w: Watch): void {
+    if (!this.active(w)) return;
     const ends = this.looseEndsOf(w);
     const said = JSON.stringify(ends ?? null);
     if (said === w.endsSaid) return;
@@ -806,7 +827,7 @@ export class Relay {
 
   /** A watched thread's modelInUse/effort/effortInUse, said to the app as they change there (thread.updated). */
   private noteSettings(w: Watch): void {
-    if (!w.row) return;
+    if (!this.active(w) || !w.row) return;
     const thread = this.summary(w.threadId);
     const shown = this.settingsOf(thread);
     const said = JSON.stringify(shown);
@@ -873,7 +894,7 @@ export class Relay {
    * dead link.
    */
   private noteShare(w: Watch): void {
-    if (!w.row) return;
+    if (!this.active(w) || !w.row) return;
     const share = toShare(w.row.share);
     const said = JSON.stringify(share ?? null);
     if (said === w.shareSaid) return;
@@ -1038,6 +1059,14 @@ export class Relay {
   // The row's open card, kept so it stays in the transcript once answered;
   // one that's gone from the row has been answered (here, there or on the phone).
   private noteRow(w: Watch, row: RelayThreadRow | null, live = false): void {
+    if (!this.active(w)) return;
+    // The thread moved onto this runner: stop watching Convex before its own
+    // synced row (with a remote Deny-only card preview) can echo back locally.
+    const own = this.deps.ownRunnerId?.();
+    if (own && row?.runnerId === own) {
+      this.forget(w.threadId);
+      return;
+    }
     const wasRunning = w.row ? RUNNING.has(w.row.status) : true;
     w.row = row;
     this.noteShare(w);
@@ -1087,11 +1116,12 @@ export class Relay {
   }
 
   private settle(w: Watch): void {
+    if (!this.active(w)) return;
     w.stoppedAt = this.deps.clock.now();
     w.settleTimer?.cancel();
     w.settleTimer = this.deps.clock.setTimeout(() => {
       w.settleTimer = undefined;
-      this.emit(w);
+      if (this.active(w)) this.emit(w);
     }, SETTLE_MS);
   }
 
@@ -1103,11 +1133,13 @@ export class Relay {
       return;
     }
     const [row, page] = await Promise.all([this.read('relay:remoteThread', { threadId: w.threadId }), this.read('relay:remoteMessages', { threadId: w.threadId, limit: PAGE, ...this.withNotes() })]);
+    if (!this.active(w)) return;
     const p = wellFormed(page as Page);
     for (const m of p.messages) w.rows.set(m.seq, m);
     w.olderMore = p.hasMore;
     const r = row as RelayThreadRow | null;
     this.noteRow(w, r);
+    if (!this.active(w)) return;
     // Stopped only just now: its last messages may still be on their way.
     w.readAt = this.deps.clock.now();
     if (r && !RUNNING.has(r.status) && r.lastActivityAt && this.deps.clock.now() - Date.parse(r.lastActivityAt) < SETTLE_MS) this.settle(w);
@@ -1153,21 +1185,33 @@ export class Relay {
   }
 
   private live(w: Watch): void {
+    if (!this.active(w)) return;
     w.idleSince = undefined;
     const src = this.deps.source();
     if (w.unsub.length || !src?.subscribe) return;
     const failed = (e: Error) => this.deps.log.warn('relay watch failed', { threadId: w.threadId, error: String(e) });
     const notes = this.withNotes();
     w.notes = notes.notes === true;
-    w.unsub.push(
-      src.subscribe('relay:remoteTail', { key: src.key, threadId: w.threadId, limit: TAIL, ...notes }, (v) => void this.onTail(w, v as Page), failed),
+    const addSub = (u: () => void) => {
+      if (this.active(w)) w.unsub.push(u);
+      else u();
+    };
+    addSub(
+      src.subscribe('relay:remoteTail', { key: src.key, threadId: w.threadId, limit: TAIL, ...notes }, (v) => {
+        if (this.active(w)) void this.onTail(w, v as Page);
+      }, failed),
+    );
+    if (!this.active(w)) return;
+    addSub(
       src.subscribe('relay:remoteThread', { key: src.key, threadId: w.threadId }, (v) => {
+        if (!this.active(w)) return;
         this.reads++;
         this.bytes += JSON.stringify(v ?? null).length;
         this.noteRow(w, v as RelayThreadRow | null, true);
         this.emit(w);
       }, failed),
     );
+    if (!this.active(w)) return;
     this.deps.log.info('relay watching', { threadId: w.threadId, runnerId: w.runnerId });
   }
 
@@ -1182,6 +1226,7 @@ export class Relay {
   }
 
   private async onTail(w: Watch, given: Page): Promise<void> {
+    if (!this.active(w)) return;
     const tail = wellFormed(given);
     this.reads++;
     this.bytes += JSON.stringify(given).length;
@@ -1215,6 +1260,7 @@ export class Relay {
         if (w.filling === fill) w.filling = undefined;
       }
     }
+    if (!this.active(w)) return;
     if (!w.rechecking) {
       w.rechecking = true;
       try {
@@ -1223,6 +1269,7 @@ export class Relay {
         w.rechecking = false;
       }
     }
+    if (!this.active(w)) return;
     await this.readPictures(w);
     this.emit(w);
   }
@@ -1279,7 +1326,7 @@ export class Relay {
   // Everything not yet given to the app from the oldest it has on: new rows,
   // and what's late (a tool's result once the next row comes, a card's answer).
   private emit(w: Watch, events?: RelayEvent[]): void {
-    if (!w.loaded || !w.given.size) return;
+    if (!this.active(w) || !w.loaded || !w.given.size) return;
     // Rows that came some other way than a page or a tail (a gap filled):
     // their pictures are read, and their messages go out after.
     if (!events && !w.pictureRead && this.picturesWanted(w).length) void this.readPictures(w).then(() => this.emit(w), () => {});
@@ -1297,10 +1344,10 @@ export class Relay {
   // the remote thread is idle and its tail never changes. Don't hold the
   // reader behind a long fill: the known messages can already be shown.
   private retryGap(w: Watch): void {
-    if (!w.hole || w.filling) return;
+    if (!this.active(w) || !w.hole || w.filling) return;
     const filling = this.fill(w).finally(() => {
       if (w.filling === filling) w.filling = undefined;
-      this.emit(w);
+      if (this.active(w)) this.emit(w);
     });
     w.filling = filling;
   }
@@ -1403,6 +1450,7 @@ export class Relay {
    */
   private async readPictures(w: Watch): Promise<void> {
     while (w.pictureRead) await w.pictureRead.catch(() => {});
+    if (!this.active(w)) return;
     const seqs = this.picturesWanted(w);
     if (!seqs.length) return;
     const read = (async () => {
@@ -1436,6 +1484,7 @@ export class Relay {
     } finally {
       if (w.pictureRead === read) w.pictureRead = undefined;
     }
+    if (!this.active(w)) return;
     this.watchPictures(w);
   }
 
@@ -1454,7 +1503,7 @@ export class Relay {
     }
     w.pictureTimer?.cancel();
     w.pictureTimer = undefined;
-    if (!seqs.length) return;
+    if (!seqs.length || !this.active(w)) return;
     const src = this.deps.source();
     if (!w.pictureSub && src?.subscribe) {
       // Set before subscribing: the callback can run before subscribe returns.
@@ -1464,7 +1513,7 @@ export class Relay {
         PICTURES_FN,
         { key: src.key, threadId: w.threadId, seqs },
         (v) => {
-          if (sub.closed) return;
+          if (sub.closed || !this.active(w)) return;
           this.reads++;
           this.bytes += JSON.stringify(v ?? null).length;
           this.keepPictures(w, v);
@@ -1472,13 +1521,14 @@ export class Relay {
         },
         (e) => this.deps.log.debug('relay pictures watch failed', { threadId: w.threadId, error: String(e) }),
       );
-      if (sub.closed) unsub();
+      if (sub.closed || !this.active(w)) unsub();
       else sub.unsub = unsub;
     }
+    if (!this.active(w)) return;
     const first = Math.min(...seqs.map((seq) => w.pictureWait.get(seq)!));
     w.pictureTimer = this.deps.clock.setTimeout(() => {
       w.pictureTimer = undefined;
-      this.watchPictures(w);
+      if (this.active(w)) this.watchPictures(w);
     }, Math.max(0, first - now));
   }
 
