@@ -104,3 +104,20 @@ test('installers copy the launch module from verified commit blobs rather than d
   const to = path.join(root, 'installed.mjs'); api.copyVerifiedLauncher(path.join(repo, 'runner'), to);
   assert.equal(fs.readFileSync(to, 'utf8'), 'export const original = true;\n');
 });
+
+test('backend snapshots include the shared image validator used by uploads and the website', async () => {
+  const backend = await import(pathToFileURL(path.resolve(import.meta.dirname, '../../scripts/backend-snapshot.mjs')).href);
+  const repo = path.resolve(import.meta.dirname, '../../..');
+  const commit = api.git(repo, ['rev-parse', 'HEAD']);
+  const dest = tmpDir();
+  const digest = api.snapshotCommit(repo, '', commit, dest, backend.EXPORT_PATHS);
+  const helper = 'runner/src/image-budget.ts';
+  const validator = await import(pathToFileURL(path.join(dest, helper)).href);
+  assert.equal(validator.imageBudget(Buffer.from('not an image')), null);
+  assert.match(fs.readFileSync(path.join(dest, 'convex/uploads.ts'), 'utf8'), /from '\.\.\/runner\/src\/image-budget\.ts'/);
+  assert.match(fs.readFileSync(path.join(dest, 'web/src/budgeted-picture.tsx'), 'utf8'), /from '\.\.\/\.\.\/runner\/src\/image-budget'/);
+  assert.ok(backend.FUNCTION_PATHS.includes(helper), 'a validator change redeploys uploads');
+  assert.ok(backend.SITE_PATHS.includes(helper), 'a validator change rebuilds the website');
+  fs.appendFileSync(path.join(dest, helper), '\n// changed shared policy\n');
+  assert.notEqual(api.snapshotDigest(dest, backend.EXPORT_PATHS), digest);
+});
