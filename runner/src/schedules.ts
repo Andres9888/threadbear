@@ -125,7 +125,7 @@ const ONLINE_MS = 3 * 60_000;
 // offered in runners.list: an old install, or a test's.
 const FORGET_MS = 30 * 86_400_000;
 
-export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'dropDeferredSchedule' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
+export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'dropDeferredSchedule' | 'deferredScheduleThread' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
 
 export type CreateScheduleParams = {
   // A card's approval of `check` (patch-trust.ts, approveCheck). Not from a client.
@@ -1938,10 +1938,11 @@ export class Scheduler {
         return { outcome: 'sent', threadId: rec.threadId, turnId };
       }
       // Don't pile up new threads behind one that's still going.
-      const last = rec.lastRun?.outcome === 'sent' ? rec.lastRun.threadId : undefined;
-      if (last && !manual && rec.cron && this.isBusy(last)) {
+      const last = rec.lastRun?.threadId;
+      const busyThread = !manual && rec.cron ? this.runner.deferredScheduleThread(rec.id) ?? (last && this.isBusy(last) ? last : undefined) : undefined;
+      if (busyThread) {
         const note = 'The thread from the last run was still going.';
-        record('skipped', last, note);
+        record('skipped', busyThread, note);
         return { outcome: 'skipped', note };
       }
       const out = manual ? undefined : this.signedOutAgain(rec);

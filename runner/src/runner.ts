@@ -49,7 +49,7 @@ import type {
 import { agentsStillWorking, ErrorCode, LIMITS, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
-import { raises } from './access.ts';
+import { ceilingMode, lowerMode, raises } from './access.ts';
 import type { ArchivedBy, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule } from './protocol.ts';
 import { Projects } from './projects.ts';
 import type { Settings } from './settings.ts';
@@ -2758,10 +2758,10 @@ export class Runner {
   // `live`: kickQueue's look at the folder for a turn on the live CLI.
   startTurn(st: ThreadState, msg: QueuedSend, live?: LiveLook): void {
     const { rec, rt } = st;
-    const scheduledStart = rec.modelFallback && rec.carryOnAtReset !== false && msg.waitForRoom !== 'message'
-      && (msg.waitForRoom === 'reset' || (!rec.sessionUsed && msg.origin === 'schedule'));
+    const scheduledStart = rec.carryOnAtReset !== false
+      && (msg.waitForRoom === 'reset' || (rec.modelFallback && !rec.sessionUsed && msg.origin === 'schedule'));
     if (scheduledStart) {
-      const wait = this.beforeTurn(st);
+      const wait = this.beforeTurn(st, true);
       if (wait) {
         rec.queue.unshift({ ...msg, waitForRoom: 'reset', scheduledSince: msg.scheduledSince ?? 0 });
         this.startWait(st, wait, 'The schedule is waiting for a login with room.');
@@ -4346,12 +4346,12 @@ export class Runner {
   // under the minimum room) or isn't in its pool any more, it moves first
   // (docs/protocol/settings.md, "Pools"). With nowhere better, the turn starts
   // where it is. A pinned thread (no poolId) never moves.
-  beforeTurn(st: ThreadState): { waitUntil: string; accountId?: string } | undefined {
+  beforeTurn(st: ThreadState, deferred = false): { waitUntil: string; accountId?: string } | undefined {
     const { rec } = st;
-    const pool = this.poolById(rec.poolId);
+    const pool = this.poolById(rec.poolId) ?? (deferred ? { id: '', title: 'this login', accountIds: [rec.accountId] } : undefined);
     if (!pool) return;
     const accounts = this.usableAccounts();
-    const eligible = this.poolTurnAccounts(rec, pool, accounts);
+    const eligible = this.poolTurnAccounts(rec, pool, accounts, deferred);
     const current = accounts.find((a) => a.id === rec.accountId);
     const inPool = pool.accountIds.includes(rec.accountId);
     if (current && eligible.includes(current) && inPool && loginOk(current)) {
@@ -4361,8 +4361,8 @@ export class Runner {
     const now = this.clock.now();
     const next = nextLogin(pool, eligible, rec, now, (id) => this.dryUntil(id));
     if ('waitUntil' in next) {
-      if (rec.modelFallback && accounts.some((a) => pool.accountIds.includes(a.id) && !a.signedOut && !a.planEnded)) {
-        return this.poolRoomWait(rec, pool, accounts, now);
+      if (deferred && accounts.some((a) => pool.accountIds.includes(a.id) && !a.signedOut && !a.planEnded)) {
+        return this.poolRoomWait(rec, pool, accounts, now, true);
       }
       return;
     }
@@ -4938,7 +4938,7 @@ export class Runner {
     const deferredSchedule = rec.queue[0]?.waitForRoom ? rec.queue[0] : undefined;
     if (deferredSchedule && (params.accountId !== undefined || params.poolId !== undefined || params.model !== undefined)) {
       const leavingPoolOnSameLogin = params.poolId === null || (params.accountId !== undefined && !accountChanged);
-      if (params.byAgent || leavingPoolOnSameLogin) deferredSchedule.waitForRoom = 'message';
+      deferredSchedule.waitForRoom = params.byAgent || leavingPoolOnSameLogin || rec.carryOnAtReset === false ? 'message' : 'reset';
       delete rec.waitingForRoom;
       this.armRoomTimer();
     }
@@ -5331,12 +5331,11 @@ export class Runner {
     const st = this.threads.get(threadId);
     const i = st?.rec.queue.findIndex((q) => q.turnId === turnId) ?? -1;
     if (!st || i < 0) return false;
-    const [removed] = st.rec.queue.splice(i, 1);
-    if (removed.waitForRoom && st.rec.waitingForRoom) {
-      delete st.rec.waitingForRoom;
-      this.armRoomTimer();
-    }
+    const removed = st.rec.queue[i];
+    if (removed.waitForRoom) this.emit(st, { type: 'system.note', text: 'Removed the scheduled prompt from the queue.', supersededReminder: turnId });
+    st.rec.queue.splice(i, 1);
     this.markDirty(st);
+    if (removed.waitForRoom) this.releaseDeferredQueue(st);
     return true;
   }
 
@@ -5368,11 +5367,8 @@ export class Runner {
     } finally {
       if (receipted.size) {
         st.rec.queue = st.rec.queue.filter((q) => !receipted.has(q));
-        if ([...receipted].some(q => q.waitForRoom) && st.rec.waitingForRoom) {
-          delete st.rec.waitingForRoom;
-          this.armRoomTimer();
-        }
         this.markDirty(st);
+        if ([...receipted].some(q => q.waitForRoom)) this.releaseDeferredQueue(st);
       }
     }
     return receipted.size;
@@ -5388,6 +5384,24 @@ export class Runner {
         this.log.warn("could not drop a deleted schedule's queued messages", { scheduleId, threadId: rec.id, error: String(e) });
       }
     }
+  }
+
+  private releaseDeferredQueue(st: ThreadState): void {
+    if (st.rec.queue.some(q => q.waitForRoom)) return;
+    if (st.rec.waitingForRoom) {
+      delete st.rec.waitingForRoom;
+      this.markDirty(st);
+      this.armRoomTimer();
+    }
+    if (this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+  }
+
+  deferredScheduleThread(scheduleId: string): string | undefined {
+    for (const st of this.threads.values()) {
+      if (st.rt.deleted || st.rec.schedule?.id !== scheduleId || this.bucket(st.rec) === 'archived') continue;
+      if (st.rec.queue.some(q => q.waitForRoom && q.scheduleId === scheduleId)) return st.rec.id;
+    }
+    return undefined;
   }
 
   // A saved user message must be answered before automatic redelivery.
@@ -5461,7 +5475,11 @@ export class Runner {
     this.markDirty(st);
     // Raised since it was queued above what wrote it (runner/ceiling.ts):
     // held back, and the next one looked at instead.
-    if (next.ceiling === undefined) {
+    if (next.waitForRoom) {
+      // Early releases saved these prompts with Full and never captured their
+      // starting authority. Keep them at Ask when that snapshot is absent.
+      next.ceiling = lowerMode(ceilingMode(next.ceiling), ceilingMode(st.rec.scheduleStartCeiling));
+    } else if (next.ceiling === undefined) {
       const legacy = this.legacyCeiling(next);
       if (legacy !== undefined) next.ceiling = legacy;
     }
