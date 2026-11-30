@@ -86,13 +86,27 @@ export function historyItems(events: PersistedEvent[], skipTurnId?: string, skip
 }
 
 type Slot = { kind: 'included'; ref: ImageRef } | { kind: 'unavailable' } | { kind: 'omitted' };
+type UserPictureMap = { slots: Slot[]; assigned: (number | undefined)[] };
 
-// Neutralize a literal "[Picture N]" that doesn't belong to an attached image
-// if N would collide with a picture placed later in the combined prompt.
-function guardStrayMarkers(text: string, totalImages: number, placedSoFar: ReadonlySet<number>): string {
-  if (totalImages <= 0) return text;
+// Rewrite [Picture N] references in items that didn't attach their own
+// pictures: remap references to the latest contiguous user message's pictures
+// so they follow its renumbering, and neutralize any stray literal marker that
+// would collide with a picture placed later in the combined prompt.
+function remapOrGuardMarkers(
+  text: string,
+  lastUser: UserPictureMap | undefined,
+  totalImages: number,
+  placedSoFar: ReadonlySet<number>,
+): string {
+  if (!lastUser && totalImages <= 0) return text;
   return text.replace(PICTURE_MARKER, (match, n) => {
     const num = Number(n);
+    const idx = num - 1;
+    if (lastUser && idx >= 0 && idx < lastUser.slots.length) {
+      const slot = lastUser.slots[idx];
+      if (slot.kind === 'included') return `[Picture ${lastUser.assigned[idx]}]`;
+      return slot.kind === 'unavailable' ? `[Picture ${n} unavailable]` : `[Picture ${n} omitted]`;
+    }
     return num >= 1 && num <= totalImages && !placedSoFar.has(num) ? `[Picture #${n}]` : match;
   });
 }
@@ -147,6 +161,7 @@ export function selectHistory(
   const totalImages = includedCount + Math.max(0, opts.trailingImages ?? 0);
   const images: ImageRef[] = [];
   const placedSoFar = new Set<number>();
+  let lastUser: UserPictureMap | undefined;
 
   // A gap (the first message, then the recent end) is marked, so the
   // model doesn't read two far-apart items as one exchange.
@@ -157,12 +172,15 @@ export function selectHistory(
       gap = lines.length > 0 || gap;
       continue;
     }
-    if (gap) lines.push('[…]');
+    if (gap) {
+      lines.push('[…]');
+      lastUser = undefined;
+    }
     gap = false;
 
     const slots = slotsByItem.get(item);
     if (!slots) {
-      lines.push(guardStrayMarkers(item.text, totalImages, placedSoFar));
+      lines.push(remapOrGuardMarkers(item.text, lastUser, totalImages, placedSoFar));
       continue;
     }
 
@@ -196,6 +214,7 @@ export function selectHistory(
         unplaced.push(`[Picture ${num}]`);
       }
     }
+    lastUser = { slots, assigned };
     const finalBody = unplaced.length ? (shifted ? `${unplaced.join(' ')} ${shifted}` : unplaced.join(' ')) : shifted;
     lines.push(`${item.prefix ?? ''}${finalBody}`);
   }
@@ -217,10 +236,16 @@ export function combineHandoff(
   const offset = handoffImages.length;
   const placed = new Set<number>();
   const shifted = body.replace(PICTURE_MARKER, (match, n) => {
-    const idx = Number(n) - 1;
-    if (idx < 0 || idx >= bodyImages.length) return match;
-    placed.add(idx);
-    return `[Picture ${offset + idx + 1}]`;
+    const num = Number(n);
+    const idx = num - 1;
+    if (idx >= 0 && idx < bodyImages.length) {
+      placed.add(idx);
+      return `[Picture ${offset + idx + 1}]`;
+    }
+    // Neutralize an out-of-range literal marker in the body if its raw number
+    // would collide with one of the shifted bodyImages.
+    if (num > offset && num <= offset + bodyImages.length) return `[Picture #${n}]`;
+    return match;
   });
   const unplaced: string[] = [];
   for (let i = 0; i < bodyImages.length; i++) {

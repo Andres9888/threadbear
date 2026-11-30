@@ -1915,10 +1915,12 @@ impl TranscriptModel {
         tool.result.as_ref().map(|r| r.ok).unwrap_or(true)
     }
 
-    /// An end_turn call refused because a queued user message had not been
-    /// read yet (`UNREAD_MESSAGE`). On ACP sessions the model yields with a
-    /// stub line so the next prompt can run; that stub is not a reply.
-    fn is_refused_unread_end_turn(row: &Row) -> bool {
+    /// An end_turn call refused with the ACP `nextPrompt` unread-message error
+    /// (`UNREAD_MESSAGE_NEXT_PROMPT`). On ACP sessions the model yields with a
+    /// stub line so the next prompt can run; that stub is not a reply. Non-ACP
+    /// `withResult` refusals hand the follow-up message right back with the tool
+    /// result so text written after them may be a genuine reply.
+    fn is_refused_unread_next_prompt(row: &Row) -> bool {
         let RowContent::Tool(tool) = &row.content else {
             return false;
         };
@@ -1928,9 +1930,12 @@ impl TranscriptModel {
         if !name.starts_with("mcp__threadbear") || !name.ends_with("__end_turn") {
             return false;
         }
-        tool.result
-            .as_ref()
-            .is_some_and(|r| !r.ok && r.text.starts_with("Not ended: the user sent a message"))
+        tool.result.as_ref().is_some_and(|r| {
+            !r.ok
+                && r.text.starts_with("Not ended: the user sent a message")
+                && r.text
+                    .contains("This CLI cannot add it to the prompt already running")
+        })
     }
 
     /// `is_work_row`, plus a summarized turn's own messages, which fold into
@@ -2279,14 +2284,14 @@ impl TranscriptModel {
             .max()
             .unwrap_or(i64::MIN);
         let last_step = steps.last().copied();
-        // A segment (or pre-end_turn prefix) whose latest step was an
-        // UNREAD_MESSAGE end_turn refusal was held back so the next queued
+        // A segment (or pre-end_turn prefix) whose latest step was an ACP
+        // nextPrompt UNREAD_MESSAGE refusal was held back so the next queued
         // prompt could run; any closing yield text after it folds with work.
         let refused_unread = (!is_last || end < seg.len())
             && before_end
                 .iter()
                 .copied()
-                .rfind(|&k| Self::is_refused_unread_end_turn(&self.items[k]))
+                .rfind(|&k| Self::is_refused_unread_next_prompt(&self.items[k]))
                 .is_some_and(|r| last_step.is_none_or(|last| r > last));
         let final_words: Vec<usize> = if refused_unread {
             Vec::new()
@@ -2356,11 +2361,15 @@ impl TranscriptModel {
             return final_words.into_iter().collect();
         }
         // Earlier segments (before a steered user or queued rollover) must not
-        // fall back to pre-tool working text or pre-restart summaries.
+        // fall back to pre-tool working text or pre-restart summaries. When
+        // `before_end` was suppressed by a nextPrompt refusal, never fall back
+        // into `before_end` either (e.g. if the next prompt crashed after
+        // accepting end_turn without writing a reply).
         if !is_last {
             return HashSet::new();
         }
-        match seg.iter().rev().find(|&&k| text(k).is_some()) {
+        let fallback_slice = if refused_unread { &seg[end..] } else { seg };
+        match fallback_slice.iter().rev().find(|&&k| text(k).is_some()) {
             Some(&k) => HashSet::from([k]),
             None => HashSet::new(),
         }

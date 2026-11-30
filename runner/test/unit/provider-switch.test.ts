@@ -167,6 +167,35 @@ test('history caps pictures to newest first and marks omitted or unavailable one
   assert.equal(lines[1], 'User: [Picture 1] newer one');
 });
 
+test('history remaps assistant picture references to match their user message and neutralizes colliding body literals', () => {
+  const img = (name: string): ImageRef => ({ path: `/media/${name}.png`, mediaType: 'image/png' });
+  const events = [
+    ev({ type: 'user.message', text: '[Picture 1] shot A', images: [img('a')] }, 't1'),
+    ev({ type: 'assistant.text', itemId: 'a1', text: '[Picture 1] shows A.' }, 't1'),
+    ev({ type: 'user.message', text: '[Picture 1] shot B', images: [img('b')] }, 't2'),
+    ev({ type: 'assistant.text', itemId: 'a2', text: '[Picture 1] shows B.' }, 't2'),
+  ];
+  const { lines, images } = selectHistory(historyItems(events), undefined, { trailingImages: 1 });
+  assert.deepEqual(images.map((i) => i.path), ['/media/a.png', '/media/b.png']);
+  assert.equal(lines[1], 'Assistant: [Picture 1] shows A.');
+  assert.equal(lines[2], 'User: [Picture 2] shot B');
+  assert.equal(lines[3], 'Assistant: [Picture 2] shows B.', 'assistant ref to B follows B to [Picture 2]');
+
+  // A literal "[Picture 3]" in the new message body must not steal the new
+  // attachment when offset=2 shifts the new message's [Picture 1] to [Picture 3].
+  const combined = combineHandoff(
+    `[Threadbear handoff]\n\n${lines.join('\n\n')}\n\n[End of handoff.]\n\n`,
+    images,
+    'The docs literally say [Picture 3]. Here is shot C: [Picture 1]',
+    [img('c')],
+  );
+  assert.match(combined.text, /The docs literally say \[Picture #3\]\. Here is shot C: \[Picture 3\]$/);
+  const placed = placePictures(combined.text, combined.images);
+  const idxOfC = placed.findIndex((p) => 'image' in p && p.image.path === '/media/c.png');
+  const beforeC = idxOfC > 0 ? placed[idxOfC - 1] : undefined;
+  assert.ok(beforeC && 'text' in beforeC && beforeC.text.endsWith('Here is shot C: [Picture 3]'));
+});
+
 test('switching providers carries attached pictures from the thread media folder and rejects foreign paths', async () => {
   const h = harness();
   const { thread } = h.runner.create({ text: '[Picture 1] Any idea why this leaked?', accountId: 'claude-3' });

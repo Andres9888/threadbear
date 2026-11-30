@@ -1864,4 +1864,58 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         no_tools_in_part2.row("a:reply").is_some(),
         "final reply stays visible"
     );
+
+    // Non-ACP withResult refusal hands the message right back with the tool
+    // result, so multiple text blocks written after it before an accepted
+    // "your message above is the reply" end_turn must all stay visible.
+    let with_result_refusal = "Not ended: the user sent a message while you were writing this call, and you have not read it yet. It comes with this result. Read it and do any work it asks for, then call end_turn again as you normally would, for the turn as a whole.";
+    let non_acp = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        event_turn(3, "user.message", json!({"text": "Also answer this"}), Some("t1")),
+        end_turn_call(4, "e1"),
+        event_turn(5, "tool.result", json!({"itemId": "e1", "ok": false, "text": with_result_refusal}), Some("t1")),
+        event_turn(6, "assistant.text", json!({"itemId": "a1", "text": "First paragraph answering both."}), Some("t1")),
+        event_turn(7, "assistant.text", json!({"itemId": "a2", "text": "Second paragraph with details."}), Some("t1")),
+        end_turn_call(8, "e2"),
+        result_text(9, "e2", "Noted: this thread is done. Stop here, with no more text: your message above is the reply.").with_turn("t1"),
+        done(10),
+    ]);
+    assert!(
+        non_acp.row("a:a1").is_some(),
+        "first reply block after withResult refusal stays visible"
+    );
+    assert!(
+        non_acp.row("a:a2").is_some(),
+        "second reply block after withResult refusal stays visible"
+    );
+
+    // If the next prompt accepted end_turn without writing any reply text
+    // before stopping, the fallback must still not surface the suppressed
+    // nextPrompt yield stub from before end_turn.
+    let crash_after_end_turn = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        event_turn(3, "user.message", json!({"text": "Follow-up"}), Some("t1")),
+        end_turn_call(4, "e1"),
+        event_turn(
+            5,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            6,
+            "assistant.text",
+            json!({"itemId": "y0", "text": "Yielding to read the incoming message."}),
+            Some("t1"),
+        ),
+        end_turn_call(7, "e2"),
+        result_text(8, "e2", "Noted: this thread is done. Now write your reply.").with_turn("t1"),
+        done(9),
+    ]);
+    assert!(
+        crash_after_end_turn.row("a:y0").is_none(),
+        "fallback must not leak suppressed nextPrompt yield stub"
+    );
 }
