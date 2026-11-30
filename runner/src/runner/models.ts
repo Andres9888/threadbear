@@ -52,14 +52,18 @@ export function modelAccounts(accounts: Account[], model: string): Account[] {
   return exact.length ? exact : accounts.filter((a) => modelRow(a, model));
 }
 
+export function isExhaustedModelWindow(window: UsageWindow, now: number): boolean {
+  return window.kind === 'weekly_model' && window.remainingPercent < MIN_ROOM_PERCENT
+    && !(window.resetsAt && Date.parse(window.resetsAt) <= now);
+}
+
 // Claude reports these separate weekly quotas by family, not by picker ID.
 export function exhaustedModelWindow(account: Account, model: string, now: number): UsageWindow | undefined {
   if (account.provider !== 'claude') return undefined;
   const id = stripModelSuffix(modelRow(account, model)?.model ?? model).toLowerCase();
   const family = /^(?:claude-)?(fable|opus|sonnet)(?:$|-)/.exec(id)?.[1];
   if (!family) return undefined;
-  return account.usage?.windows.find((w) => w.kind === 'weekly_model' && w.title.toLowerCase() === `weekly ${family}`
-    && w.remainingPercent < MIN_ROOM_PERCENT && !(w.resetsAt && Date.parse(w.resetsAt) <= now));
+  return account.usage?.windows.find((w) => w.title.toLowerCase() === `weekly ${family}` && isExhaustedModelWindow(w, now));
 }
 
 export function modelTitle(account: Account, model: string): string {

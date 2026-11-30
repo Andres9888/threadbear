@@ -328,7 +328,8 @@ export const newThreadsPart = {
       pendingApprovals: [],
       ...(params.coordinatorHelperFor ? { coordinatorHelperFor: params.coordinatorHelperFor } : {}),
     };
-    const checked = this.checkSettings(account, model || this.defaultModelFor(account.provider), params.effort ?? this.defaultEffortFor(account.provider));
+    const selectedModel = usesFallback ? model : model || this.defaultModelFor(account.provider);
+    const checked = this.checkSettings(account, selectedModel, params.effort ?? this.defaultEffortFor(account.provider));
     if (usesFallback) {
       const uses = checked.model ?? account.defaultModel;
       checked.notes.unshift(`${params.model} is unavailable in the schedule's pool, so this run uses ${uses ? modelTitle(account, uses) : "the account's default model"}.`);

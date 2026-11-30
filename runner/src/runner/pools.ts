@@ -14,7 +14,7 @@ import { historyItems, selectHistory } from '../handoff-history.ts';
 import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT } from './carry-on.ts';
-import { exhaustedModelWindow, modelAccounts, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow } from './models.ts';
+import { exhaustedModelWindow, isExhaustedModelWindow, modelAccounts, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow } from './models.ts';
 import { providerName } from '../providers.ts';
 
 export const poolsPart = {
@@ -196,7 +196,8 @@ export const poolsPart = {
     // on the waiting thread. The next login with room can still take it.
     if (!accountId && preferredWithoutRoom) return { poolId: pool.id, accountId: preferredWithoutRoom };
     if (!accountId && p.modelFallback) {
-      accountId = poolAccounts(pool, accounts).find((a) => !a.signedOut && !a.planEnded)?.id;
+      const canSignIn = (a: Account) => !a.signedOut && !a.planEnded;
+      accountId = poolAccounts(pool, fallback).find(canSignIn)?.id ?? poolAccounts(pool, accounts).find(canSignIn)?.id;
     }
     accountId ??= poolAccounts(pool, accounts).find((a) => a.provider === provider)?.id ?? poolAccounts(pool, accounts)[0].id;
     return { poolId: pool.id, accountId, ...(p.modelFallback ? { useDefaultModel: true } : {}) };
@@ -209,8 +210,8 @@ export const poolsPart = {
     const configuredFits = configured && this.modelFits(account, configured);
     const cliDefault = configuredFits ? configured : account.defaultModel;
     if (cliDefault && !exhaustedModelWindow(account, cliDefault, now)) return configuredFits ? configured : undefined;
-    const hasModelLimits = account.usage?.windows.some((w) => w.kind === 'weekly_model' && w.remainingPercent < 1);
-    if (account.provider !== 'claude' || (!cliDefault && !hasModelLimits)) return configured;
+    const hasModelLimits = account.usage?.windows.some((w) => isExhaustedModelWindow(w, now));
+    if (account.provider !== 'claude' || (!cliDefault && !hasModelLimits)) return configuredFits ? configured : undefined;
     const canRun = (model: string) => !exhaustedModelWindow(account, model, now);
     if (this.modelFits(account, 'opus') && canRun('opus')) return 'opus';
     return account.models?.find((m) => canRun(m.id))?.id ?? null;

@@ -163,6 +163,40 @@ test('an opted-in schedule can switch models on its existing login after Fable a
   assert.equal(h.records.some(([, r]) => r.blocked), false, 'Fable cannot exhaust the whole login');
 });
 
+test("a scheduled fallback can use the CLI default without retrying an unlisted configured model", () => {
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('opus')]), defaultModel: 'opus' }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  h.cfg.defaults.models = { claude: 'fable' };
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(h.adapter.last.opts.model, undefined);
+  assert.match(notes(h, thread.id).join('\n'), /unavailable in the schedule's pool/);
+  assert.doesNotMatch(notes(h, thread.id).join('\n'), /isn't a Claude model/);
+});
+
+test('a scheduled fallback can use the CLI default after a stale model limit has reset', () => {
+  const usage = fableRoom(0);
+  usage.windows.at(-1)!.resetsAt = new Date(START - MIN).toISOString();
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('opus')]), usage }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  h.cfg.defaults.models = {};
+  h.cfg.defaults.model = undefined;
+  h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(h.adapter.last.opts.model, undefined);
+});
+
+test('a scheduled fallback waits for a login that can run once its general quota resets', () => {
+  const usage = room(0, 10)!;
+  const accounts = [
+    { ...listedLogin('dead', 'claude', [modelChoice('fable')]), signedOut: true },
+    { ...listedLogin('opus-only', 'claude', [modelChoice('opus')]), usage: { ...usage, windows: [...usage.windows, { kind: 'weekly_model' as const, title: 'Weekly Opus', remainingPercent: 0, resetsAt: new Date(START + 60 * MIN).toISOString() }] } },
+    { ...listedLogin('codex-main', 'codex', [modelChoice('gpt-6-luna')]), usage },
+  ];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: accounts.map((a) => a.id) }] });
+  h.cfg.defaults.models = { claude: 'opus', codex: 'gpt-6-luna' };
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(thread.accountId, 'codex-main');
+});
+
 for (const status of ['signedOut', 'planEnded'] as const) test(`an opted-in schedule waits on a usable login when the Fable login is ${status}`, async () => {
   const accounts = [
     { ...listedLogin('dead', 'claude', [modelChoice('fable')]), [status]: true },
