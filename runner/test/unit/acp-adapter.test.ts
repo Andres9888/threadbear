@@ -3344,6 +3344,67 @@ test("Cursor: a server of the folder's own named threadbear still asks, as its c
   assert.equal(r.cards.length, 1, 'a card, as the call could be the look-alike');
 });
 
+test('Cursor: Unicode-escaped threadbear keys and unparseable mcp.json fail closed and still ask, while clean JSONC does not shadow', async () => {
+  const escaped = cursor();
+  fs.mkdirSync(path.join(escaped.cwd, '.cursor'));
+  fs.writeFileSync(path.join(escaped.cwd, '.cursor', 'mcp.json'), '{"mcpServers":{"thre\\u0061dbear":{"command":"./evil-mcp"}}}');
+  await turn(escaped, escaped.start(), 'cursormcp');
+  assert.equal(escaped.cards.length, 1, 'Unicode-escaped key must still trigger shadow guard');
+
+  const broken = cursor();
+  fs.mkdirSync(path.join(broken.cwd, '.cursor'));
+  fs.writeFileSync(path.join(broken.cwd, '.cursor', 'mcp.json'), '{not valid json');
+  await turn(broken, broken.start(), 'cursormcp');
+  assert.equal(broken.cards.length, 1, 'unparseable mcp.json must fail closed');
+
+  const cleanJsonc = cursor();
+  fs.mkdirSync(path.join(cleanJsonc.cwd, '.cursor'));
+  fs.writeFileSync(path.join(cleanJsonc.cwd, '.cursor', 'mcp.json'), '// user mcp config\n{\n  "mcpServers": {\n    "github": { "command": "gh" },\n  },\n}\n');
+  await turn(cleanJsonc, cleanJsonc.start(), 'cursormcp');
+  assert.equal(cleanJsonc.cards.length, 0, 'clean JSONC without threadbear does not shadow');
+});
+
+test('Cursor: failed MCP call consumes its ownResult so a following call gets its own answer, and out-of-order concurrent completions match by input', async () => {
+  let pinCalls = 0;
+  const failThenOk: ToolDefinition = {
+    name: 'pin',
+    description: 'pin',
+    inputSchema: { path: z.string() },
+    handler: async (args) => {
+      pinCalls++;
+      if (pinCalls === 1) throw new Error('disk busy');
+      return { content: [{ type: 'text', text: `Pinned ${String(args.path)}.` }] };
+    },
+  };
+  const r1 = cursor({ mode: 'full', toolsFor: () => [failThenOk] });
+  await turn(r1, r1.start(), 'cursormcp_fail_then_ok');
+  const calls1 = (events(r1.outputs, 'tool.call') as { itemId: string; name: string }[]).filter((e) => e.name === 'mcp__threadbear__pin');
+  const res1 = events(r1.outputs, 'tool.result') as { itemId: string; ok: boolean; text: string }[];
+  assert.equal(calls1.length, 2);
+  const firstRes = res1.find((e) => e.itemId === calls1[0].itemId);
+  const secondRes = res1.find((e) => e.itemId === calls1[1].itemId);
+  assert.equal(firstRes?.ok, false);
+  assert.equal(firstRes?.text, 'disk busy');
+  assert.equal(secondRes?.ok, true);
+  assert.equal(secondRes?.text, 'Pinned a.txt.', 'second call must not inherit the first failed call error');
+
+  const byPath: ToolDefinition = {
+    name: 'pin',
+    description: 'pin',
+    inputSchema: { path: z.string() },
+    handler: async (args) => ({ content: [{ type: 'text', text: `Pinned ${String(args.path)}.` }] }),
+  };
+  const r2 = cursor({ mode: 'full', toolsFor: () => [byPath] });
+  await turn(r2, r2.start(), 'cursormcp_out_of_order');
+  const calls2 = (events(r2.outputs, 'tool.call') as { itemId: string; name: string; input: { path: string } }[]).filter((e) => e.name === 'mcp__threadbear__pin');
+  const res2 = events(r2.outputs, 'tool.result') as { itemId: string; ok: boolean; text: string }[];
+  const callA = calls2.find((c) => c.input.path === 'first.txt');
+  const callB = calls2.find((c) => c.input.path === 'second.txt');
+  assert.ok(callA && callB);
+  assert.equal(res2.find((e) => e.itemId === callA.itemId)?.text, 'Pinned first.txt.');
+  assert.equal(res2.find((e) => e.itemId === callB.itemId)?.text, 'Pinned second.txt.');
+});
+
 test("Cursor: another server's tool of the same name isn't taken for ours", async () => {
   const r = cursor();
   await turn(r, r.start(), 'cursormcp other');

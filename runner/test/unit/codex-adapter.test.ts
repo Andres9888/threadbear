@@ -1564,3 +1564,29 @@ test('a failed follow-up turn/start still completes the first turn', async () =>
   await h.session.end();
 });
 
+test('a duplicate turn/completed for u1 while the nudge turn/start is in flight does not end the turn early or strand queued steers', async () => {
+  const h = await open({ deps: { toolsFor: () => [endTurnTool()] } });
+  await started(h);
+  h.session.send({ id: 'm1', text: 'hello', images: [] });
+  await turnStarts(h, 'u1');
+  complete(h, 'u1');
+  const follow = await h.conn.request('turn/start');
+  // A user message arrives while the nudge turn/start has no turn id yet,
+  // followed by a late duplicate turn/completed for u1.
+  h.session.send({ id: 'm2', text: 'follow up', images: [] });
+  complete(h, 'u1');
+  // Now u2 starts; m2 must be steered into u2 rather than stranded.
+  h.conn.respond(follow.id, { turn: { id: 'u2', rootTurnId: 'u2', status: 'inProgress', error: null, durationMs: null, items: [] } });
+  h.conn.notify('turn/started', { threadId: 'th-1', turn: { id: 'u2', rootTurnId: 'u2', status: 'inProgress' } });
+  const steer = await h.conn.request('turn/steer');
+  assert.equal((steer.params as { expectedTurnId?: string; clientUserMessageId?: string }).expectedTurnId, 'u2');
+  assert.equal((steer.params as { clientUserMessageId?: string }).clientUserMessageId, 'm2');
+  assert.equal(h.rec.results().length, 0, 'duplicate u1 completion must not have ended the turn');
+  h.conn.respond(steer.id, { turnId: 'u2' });
+  complete(h, 'u2');
+  await waitFor(() => h.rec.results().length === 1);
+  assert.equal(h.rec.results()[0].outcome, 'completed');
+  assert.deepEqual(h.rec.results()[0].answered, ['m1', 'm2']);
+  await h.session.end();
+});
+

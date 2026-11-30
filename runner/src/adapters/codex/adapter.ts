@@ -618,6 +618,10 @@ type ActiveTurn = {
   // turn/start answer from the first Codex turn cannot overwrite the follow-up's
   // codexTurnId or state.
   attempt: number;
+  // Codex turn ids already completed within this logical turn (e.g. u1 before
+  // nudging into u2), so a late/duplicate turn/completed or turn/started for u1
+  // cannot match the pending-without-id fallback and terminate the nudge early.
+  completedCodexTurnIds: Set<string>;
 };
 
 type State = 'starting' | 'ready' | 'turnPending' | 'turnActive' | 'closing' | 'closed';
@@ -1104,7 +1108,7 @@ export class CodexSession implements AgentSession {
   // ---- Turns
 
   private newTurn(o: { ids: string[]; own: boolean; codexTurnId?: string }): ActiveTurn {
-    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set(), attempt: 0 };
+    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set(), attempt: 0, completedCodexTurnIds: new Set() };
   }
 
   // Messages waiting for a turn/start, kept in the order they were sent:
@@ -1361,6 +1365,7 @@ export class CodexSession implements AgentSession {
   private turnStarted(p: TurnNotification): void {
     const id = p?.turn?.id;
     const turn = this.turn;
+    if (typeof id === 'string' && turn?.completedCodexTurnIds.has(id)) return;
     if (typeof id === 'string') {
       if (turn && this.state === 'turnPending' && !turn.codexTurnId) {
         // Our turn/start hasn't answered yet, but this is its turn.
@@ -1416,6 +1421,7 @@ export class CodexSession implements AgentSession {
   private async turnCompleted(p: TurnNotification): Promise<void> {
     const id = p?.turn?.id;
     const turn = this.turn;
+    if (typeof id === 'string' && turn?.completedCodexTurnIds.has(id)) return;
     const outs = this.normalizer.handle('turn/completed', p);
     const ours = turn && (turn.codexTurnId === id || (this.state === 'turnPending' && !turn.codexTurnId));
     if (!turn || !ours) {
@@ -1424,6 +1430,8 @@ export class CodexSession implements AgentSession {
       this.emit(outs);
       return;
     }
+    if (typeof id === 'string') turn.completedCodexTurnIds.add(id);
+    if (turn.codexTurnId) turn.completedCodexTurnIds.add(turn.codexTurnId);
     // A steer still in flight is either in this turn or refused and held;
     // the result has to say which. No new steer starts from here on.
     turn.ending = true;

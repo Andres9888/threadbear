@@ -452,9 +452,9 @@ export class AcpNormalizer {
   // and its result only says it worked, with the arguments as its content.
   private wrapsMcpCalls: boolean;
   // What Threadbear's own MCP server answered a call of one of its tools
-  // (adapter.ts), in the order they ran: for an agent whose frames don't
+  // (adapter.ts), matched by tool and input: for an agent whose frames don't
   // carry it, the runner's only way to see the real tool output.
-  private ownResult?: (tool: string) => { ok: boolean; text: string } | undefined;
+  private ownResult?: (tool: string, input: Record<string, unknown>) => { ok: boolean; text: string } | undefined;
   private now: () => number;
 
   constructor(
@@ -462,7 +462,7 @@ export class AcpNormalizer {
     o: {
       movesAskedCalls?: boolean;
       wrapsMcpCalls?: boolean;
-      ownResult?: (tool: string) => { ok: boolean; text: string } | undefined;
+      ownResult?: (tool: string, input: Record<string, unknown>) => { ok: boolean; text: string } | undefined;
       now?: () => number;
     } = {},
   ) {
@@ -814,9 +814,13 @@ export class AcpNormalizer {
   private emitResult(t: Tool, ok: boolean, out: AcpOutput[]): void {
     t.done = true;
     const name = canonicalToolName(t.name || t.title || t.acpKind || 'tool');
-    const own = this.wrapsMcpCalls && ok && name.startsWith('mcp__threadbear__') ? this.ownResult?.(name.slice('mcp__threadbear__'.length)) : undefined;
-    if (own) {
-      out.push({ kind: 'event', event: { type: 'tool.result', itemId: t.row, ok: own.ok, ...truncateResultText(own.text, t.row, this.ctx), images: [] } });
+    // Consume our own MCP server's recorded result on both completed and failed
+    // ACP frames so failures never leave stale entries behind for later calls.
+    const own = this.wrapsMcpCalls && !t.refusal && name.startsWith('mcp__threadbear__')
+      ? this.ownResult?.(name.slice('mcp__threadbear__'.length), t.input)
+      : undefined;
+    if (own && (ok || !own.ok)) {
+      out.push({ kind: 'event', event: { type: 'tool.result', itemId: t.row, ok: ok && own.ok, ...truncateResultText(own.text, t.row, this.ctx), images: [] } });
       return;
     }
     const texts: string[] = [];

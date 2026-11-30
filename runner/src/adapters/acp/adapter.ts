@@ -636,9 +636,10 @@ export class AcpSession implements AgentSession {
   // in place of ours: then none of its calls go ahead unasked (Cursor's
   // ~/.cursor/mcp.json or the folder's).
   private ownShadowed = false;
-  // Its own tools' answers, by tool, oldest first, for an agent whose result
-  // frames don't carry them (AcpNormalizer, ownResult). Cleared each turn.
-  private ownResults = new Map<string, { ok: boolean; text: string }[]>();
+  // Its own tools' answers, by tool and canonicalized input, for an agent
+  // whose result frames don't carry them (AcpNormalizer, ownResult). Cleared
+  // each turn.
+  private ownResults = new Map<string, { rawKey: string; argsKey?: string; result: { ok: boolean; text: string } }[]>();
   // Agent Archive is the runner's own server in this session (session start).
   private archiveOurs = false;
   // Every frame of a tool call, by id, as the agent sent it: whether any said
@@ -720,7 +721,7 @@ export class AcpSession implements AgentSession {
     this.normalizer = new AcpNormalizer(this.ctx, {
       movesAskedCalls: this.deps.agent.movesAskedCalls === true,
       wrapsMcpCalls: this.deps.agent.wrapsMcpCalls === true,
-      ownResult: (tool) => this.ownResults.get(tool)?.shift(),
+      ownResult: (tool, input) => this.takeOwnResult(tool, input),
       now: this.now,
     });
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
@@ -782,9 +783,11 @@ export class AcpSession implements AgentSession {
         addRules: (rules) => this.addRules(rules),
         onToolStart: (toolName, args) => this.mcpToolStart(toolName, args),
         onToolResult: (itemId, ok, text) => this.mcpToolResult(itemId, ok, text),
-        onResult: (name, r) => {
+        onResult: (name, r, rawArgs, parsedArgs) => {
           if (this.deps.agent.wrapsMcpCalls && !(this.mcpOwnsEndTurn && name === END_TURN_TOOL)) {
-            this.ownResults.set(name, [...(this.ownResults.get(name) ?? []), r]);
+            const list = this.ownResults.get(name) ?? [];
+            list.push({ rawKey: stableJson(rawArgs), ...(parsedArgs ? { argsKey: stableJson(parsedArgs) } : {}), result: r });
+            this.ownResults.set(name, list);
           }
         },
         ...(opts.coordinator
@@ -797,13 +800,7 @@ export class AcpSession implements AgentSession {
       const url = await this.mcp.listen();
       mcpServers = [{ type: 'http', name: 'threadbear', url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }];
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
-      this.ownShadowed = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).some((f) => {
-        try {
-          return /"threadbear"\s*:/.test(fs.readFileSync(f, 'utf8'));
-        } catch {
-          return false;
-        }
-      });
+      this.ownShadowed = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
     }
     if (deps.agent.takesMcpServers) {
       const own = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).flatMap((f) => {
@@ -1376,6 +1373,18 @@ export class AcpSession implements AgentSession {
       if (o.backgroundShell) this.noteBackgroundShell(o.backgroundShell);
       if (o.subagent) this.noteSubagent(o.subagent);
     }
+  }
+
+  private takeOwnResult(tool: string, input: Record<string, unknown>): { ok: boolean; text: string } | undefined {
+    const list = this.ownResults.get(tool);
+    if (!list?.length) return undefined;
+    const key = stableJson(input);
+    const idx = list.findIndex((e) => e.rawKey === key || e.argsKey === key);
+    if (idx >= 0) return list.splice(idx, 1)[0].result;
+    // Only fall back when the ACP frame carried no arguments at all and a
+    // single recorded result is waiting unambiguously.
+    if (Object.keys(input).length === 0 && list.length === 1) return list.shift()!.result;
+    return undefined;
   }
 
   private mcpToolStart(toolName: string, args: Record<string, unknown>): string | undefined {
@@ -3049,4 +3058,122 @@ function imageBlock(image: ImageRef, canSee: boolean): unknown {
     }
   }
   return { type: 'resource_link', uri: `file://${image.path}`, name: path.basename(image.path), mimeType: image.mediaType };
+}
+
+function stableJson(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map((item) => (item === undefined ? 'null' : stableJson(item))).join(',')}]`;
+  const obj = v as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(',')}}`;
+}
+
+// Strips // and /* */ comments and trailing commas outside string literals so
+// JSONC configs parse through JSON.parse; unclosed block comments are left
+// intact so JSON.parse fails closed.
+function stripJsonc(raw: string): string {
+  let out = '';
+  let i = 0;
+  let inString = false;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < raw.length) {
+        out += raw[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      if (end < 0) return raw;
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  let clean = '';
+  inString = false;
+  for (let j = 0; j < out.length; j++) {
+    const ch = out[j];
+    if (inString) {
+      clean += ch;
+      if (ch === '\\' && j + 1 < out.length) {
+        clean += out[j + 1];
+        j++;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      clean += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k++;
+      if (out[k] === '}' || out[k] === ']') continue;
+    }
+    clean += ch;
+  }
+  return clean;
+}
+
+function hasServerNameInJson(value: unknown, target: string, depth = 0): boolean {
+  if (depth > 20 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((item) => hasServerNameInJson(item, target, depth + 1));
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k.trim().toLowerCase() === target) return true;
+    if ((k === 'name' || k === 'id') && typeof v === 'string' && v.trim().toLowerCase() === target) return true;
+    if (hasServerNameInJson(v, target, depth + 1)) return true;
+  }
+  return false;
+}
+
+// Whether an agent's MCP config file defines (or might define) a server with
+// the given name. Parses JSON/JSONC so Unicode-escaped keys like
+// `"thre\u0061dbear"` are caught, and fails closed if an existing config file
+// cannot be read or parsed.
+export function configShadowsServer(filePath: string, serverName: string): boolean {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    return true;
+  }
+  const target = serverName.toLowerCase();
+  if (filePath.endsWith('.toml')) {
+    return raw.toLowerCase().includes(target) || /\\[uUx]/.test(raw);
+  }
+  try {
+    return hasServerNameInJson(JSON.parse(raw), target);
+  } catch {
+    try {
+      return hasServerNameInJson(JSON.parse(stripJsonc(raw)), target);
+    } catch {
+      return true;
+    }
+  }
 }
