@@ -195,14 +195,17 @@ test('mergeCodexIdentity attaches account/read email and plan, and email switch 
   try {
     const store = new UsageStore({ limitsFile: path.join(dir, 'limits.json'), dataDir: dir, clock, log: nullLogger });
     const acct: Account = { id: 'codex-main', provider: 'codex', title: 'Codex · work@example.com', email: 'work@example.com', configDir: path.join(dir, '.codex') };
-    h.runner.accounts = { list: () => [{ ...acct, usage: store.usageFor(acct) }] } as never;
-    h.runner.ranDry.set('codex-main', Date.now() + 2 * 3600_000);
-    h.runner.dryRoom.set('codex-main', 69);
+    // Runner.recordReading: work account ran dry at 69% weekly; switching to personal
+    // with 14% weekly must still lift ranDry instead of re-blocking with work's deadline,
+    // even if safeAccounts() already reports personal@example.com (e.g. from limits.json).
+    h.runner.markRanDry({ ...acct, usage: { windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 69 }], readAt: new Date(T0).toISOString(), source: 'live' } });
+    h.runner.accounts = { list: () => [{ ...acct, email: 'personal@example.com', usage: store.usageFor(acct) }] } as never;
     store.record('codex-main', { email: 'work@example.com', blocked: true, windows: [{ kind: 'five_hour', title: '5-hour', remainingPercent: 0 }, { kind: 'weekly', title: 'Weekly', remainingPercent: 69 }] });
 
     h.runner.recordReading(store, 'codex-main', { email: 'personal@example.com', plan: 'Pro', blocked: false, windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 14 }] });
     assert.equal(h.runner.ranDry.has('codex-main'), false);
     assert.equal(h.runner.dryRoom.has('codex-main'), false);
+    assert.equal(h.runner.dryEmail.has('codex-main'), false);
     const updated = store.usageFor({ ...acct, email: undefined })!;
     assert.equal(updated.blocked, undefined);
     assert.deepEqual(updated.windows.map((w) => [w.kind, w.remainingPercent]), [['weekly', 14]]);

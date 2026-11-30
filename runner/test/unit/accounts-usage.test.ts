@@ -498,13 +498,21 @@ test('switching email in a login folder drops the old account windows, block and
   assert.deepEqual(u.windows.map((w) => [w.kind, w.remainingPercent]), [['weekly', 14]]);
   assert.equal(u.resets?.available, 2);
 
-  // A newer live email on a folder also supersedes a stale limits.json baseline for the old email.
+  // A newer live email on a folder also supersedes a stale limits.json baseline for the old email,
+  // including when an earlier live poll had persisted windows without an email (upgrade path).
+  store.usageFor(s.accounts.one);
+  store.record('claude-1', {
+    blocked: true,
+    windows: [{ kind: 'five_hour', title: '5-hour', remainingPercent: 0, resetsAt: '2026-10-27T10:00:00.000Z' }],
+  });
   store.record('claude-1', {
     email: 'other@example.com',
     plan: 'Pro',
+    blocked: false,
     windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 55 }],
   });
   assert.deepEqual(store.identityFor(s.accounts.one), { email: 'other@example.com', plan: 'Pro' });
+  assert.equal(store.usageFor(s.accounts.one)!.blocked, undefined);
   assert.deepEqual(store.usageFor(s.accounts.one)!.windows.map((w) => [w.kind, w.remainingPercent]), [['weekly', 55]]);
 
   // An email-only reading on an already-known account still notifies listeners.

@@ -250,8 +250,12 @@ export class UsageStore {
     const have = this.live.get(accountId);
     // Signing another email into the same login folder (e.g. `codex login`)
     // must drop the old account's windows, block, plan and resets rather than
-    // carrying stale 0% windows or reset counts over to the new email.
-    const switched = Boolean(reading.email && have?.email && reading.email.toLowerCase() !== have.email.toLowerCase());
+    // carrying stale 0% windows or reset counts over to the new email. Fall
+    // back to the known/baseline email when an earlier poll persisted windows
+    // without an email (before `readLimits` queried `account/read`).
+    const known = this.known.get(accountId);
+    const prevEmail = have?.email ?? known?.email ?? (known ? this.baselineFor(known)?.email : undefined);
+    const switched = Boolean(reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase());
     const next: LiveAccount = have && !switched ? { ...have, windows: [...have.windows] } : { at: now, windows: [] };
     next.at = now;
     for (const w of reading.windows) {

@@ -872,23 +872,31 @@ export class CodexSession implements AgentSession {
     }
   }
 
-  // The account's login and limits, read once per process. The limits go
-  // through the normaliser as a merged account/rateLimits/updated, so later
-  // partial updates land on top of them.
+  // The account's login and limits, read once per process. Both requests go
+  // out in parallel, and identity is emitted strictly before rate limits so a
+  // switched email clears the old account's windows before the new ones land.
   private readAccount(): void {
-    this.proc
-      .request<GetAccountResponse>('account/read', {})
-      .then((r) => {
-        const l = limitsFromAccount(r as never);
-        if (l) this.enqueue(() => this.sink.output(l));
-      })
-      .catch((e: unknown) => this.deps.log.debug('account/read failed', { threadId: this.opts.threadId, error: errText(e) }));
     // Updates that arrive before the reply are newer than the reading.
     const since = this.rateLimits.mark();
-    this.proc
+    const accountReq = this.proc
+      .request<GetAccountResponse>('account/read', {})
+      .then((r) => limitsFromAccount(r as never))
+      .catch((e: unknown) => {
+        this.deps.log.debug('account/read failed', { threadId: this.opts.threadId, error: errText(e) });
+        return null;
+      });
+    const limitsReq = this.proc
       .request<GetAccountRateLimitsResponse>('account/rateLimits/read', null)
-      .then((r) => this.enqueue(() => this.toNormalizer('account/rateLimits/updated', this.rateLimits.read(r, since))))
-      .catch((e: unknown) => this.deps.log.debug('account/rateLimits/read failed', { threadId: this.opts.threadId, error: errText(e) }));
+      .catch((e: unknown) => {
+        this.deps.log.debug('account/rateLimits/read failed', { threadId: this.opts.threadId, error: errText(e) });
+        return null;
+      });
+    void Promise.all([accountReq, limitsReq]).then(([id, rl]) =>
+      this.enqueue(() => {
+        if (id) this.sink.output(id);
+        if (rl) this.toNormalizer('account/rateLimits/updated', this.rateLimits.read(rl, since));
+      }),
+    );
   }
 
   // ---- The inbox. Notifications and requests are handled in arrival
