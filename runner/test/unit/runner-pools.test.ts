@@ -322,12 +322,11 @@ for (const legacy of [false, true]) test(`a Full scheduled prompt ${legacy ? 'wi
   if (legacy) assert.equal(restarted.runner.get(thread.id).needsYou, true);
 });
 
-test('a schedule waits for general room on its selected model while the catalog is unavailable', async () => {
-  const model = 'claude-fable-5-2';
-  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable', model)]), defaultModel: 'opus' }];
+for (const model of ['claude-fable-5-2', 'fable']) test(`a schedule waits for general room on ${model} while the catalog is unavailable`, async () => {
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable', 'claude-fable-5-2')]), defaultModel: 'opus' }];
   const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
   const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model, modelFallback: true });
-  h.adapter.last.init(undefined, model);
+  h.adapter.last.init(undefined, 'claude-fable-5-2');
   h.fake.base = accounts.map(a => ({ ...a, models: undefined }));
   const opus = { ...opusLimit().windows[1], resetsAt: new Date(START + 7 * 24 * 60 * MIN).toISOString() };
   h.setUsage('first', { ...room(0, 10)!, windows: [...room(0, 10)!.windows, opus] });
@@ -398,6 +397,31 @@ test('a quiet scheduled check does not lose track of a resumed run', async (t) =
   assert.equal(h.adapter.sessions.length, 1);
 });
 
+test('archiving the latest scheduled run does not make an older turn the latest run', async (t) => {
+  const accounts = [listedLogin('first', 'claude', [modelChoice('fable')])];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  const scheduler = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger });
+  scheduler.start();
+  t.after(() => scheduler.stop());
+  const schedule = await scheduler.create({
+    text: 'Hourly review', cron: '0 * * * *', timezone: 'UTC', poolId: 'main', model: 'fable', modelFallback: true,
+  });
+  h.clock.advance(60 * MIN);
+  await tick();
+  h.adapter.last.init();
+  h.clock.advance(MIN);
+  const { threadId } = await scheduler.runNow(schedule.id);
+  assert.ok(threadId);
+  h.adapter.last.init();
+  h.adapter.last.result();
+  await tick();
+  h.runner.update({ threadId, archived: true });
+  h.clock.advance(59 * MIN);
+  await tick();
+  assert.equal(scheduler.find(schedule.id).lastRun?.outcome, 'sent');
+  assert.equal(h.adapter.sessions.length, 3);
+});
+
 for (const change of ['model', 'cross-provider pool'] as const) test(`a deferred prompt rechecks quota after a ${change} change`, async () => {
   const usage = opusLimit();
   usage.windows.push(fableRoom(0).windows[1]);
@@ -461,7 +485,7 @@ for (const removal of ['unqueue', 'delete'] as const) test(`removing a deferred 
   assert.deepEqual(userMessages(h, threadId).map(e => e.text), ['Actually check Y']);
 });
 
-test('a user move to a different pool releases an earlier agent hold', async () => {
+for (const mode of ['pool', 'new pinned login', 'confirm agent pin'] as const) test(`a user move to a ${mode} releases an earlier agent hold`, async () => {
   const accounts = [
     { ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: fableRoom(0) },
     listedLogin('second', 'claude', [modelChoice('fable')]),
@@ -469,9 +493,11 @@ test('a user move to a different pool releases an earlier agent hold', async () 
   ];
   const h = poolHarness({ accounts, pools: accounts.map(a => ({ id: a.id, title: a.title, accountIds: [a.id] })) });
   const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'first', model: 'fable', modelFallback: true });
-  h.runner.update({ threadId: thread.id, poolId: 'second', byAgent: true });
+  h.runner.update({ threadId: thread.id, ...(mode === 'confirm agent pin' ? { accountId: 'third' } : { poolId: 'second' }), byAgent: true });
   assert.equal(h.adapter.sessions.length, 0);
-  h.runner.update({ threadId: thread.id, poolId: 'third' });
+  const destination = mode === 'pool' ? { poolId: 'third' } : mode === 'new pinned login'
+    ? { poolId: null, accountId: 'third' } : { accountId: 'third' };
+  h.runner.update({ threadId: thread.id, ...destination });
   await tick();
   assert.equal(h.adapter.last.opts.account.id, 'third');
   assert.deepEqual(userMessages(h, thread.id).map(e => e.text), ['Weekly review']);

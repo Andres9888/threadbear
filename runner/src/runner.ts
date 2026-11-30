@@ -4937,7 +4937,9 @@ export class Runner {
     }
     const deferredSchedule = rec.queue[0]?.waitForRoom ? rec.queue[0] : undefined;
     if (deferredSchedule && (params.accountId !== undefined || params.poolId !== undefined || params.model !== undefined)) {
-      const leavingPoolOnSameLogin = params.poolId === null || (params.accountId !== undefined && !accountChanged);
+      const leavingPoolOnSameLogin = !accountChanged && (params.accountId === undefined
+        ? params.poolId === null
+        : deferredSchedule.waitForRoom === 'reset');
       deferredSchedule.waitForRoom = params.byAgent || leavingPoolOnSameLogin || rec.carryOnAtReset === false ? 'message' : 'reset';
       delete rec.waitingForRoom;
       this.armRoomTimer();
@@ -5400,11 +5402,11 @@ export class Runner {
     let latest: ThreadRecord | undefined;
     for (const st of this.threads.values()) {
       const { rec, rt } = st;
-      if (rt.deleted || rec.schedule?.id !== scheduleId || this.bucket(rec) === 'archived') continue;
-      if (rec.queue.some(q => q.waitForRoom && q.scheduleId === scheduleId)) return rec.id;
+      if (rt.deleted || rec.schedule?.id !== scheduleId) continue;
+      if (!rec.archivedAt && rec.queue.some(q => q.waitForRoom && q.scheduleId === scheduleId)) return rec.id;
       if (!latest || rec.createdAt >= latest.createdAt) latest = rec;
     }
-    return latest && (latest.status === 'starting' || latest.status === 'running' || latest.status === 'waiting') ? latest.id : undefined;
+    return latest && !latest.archivedAt && (latest.status === 'starting' || latest.status === 'running' || latest.status === 'waiting') ? latest.id : undefined;
   }
 
   // A saved user message must be answered before automatic redelivery.

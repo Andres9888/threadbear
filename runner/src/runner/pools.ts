@@ -248,7 +248,8 @@ export const poolsPart = {
     const model = rec.model ?? account.defaultModel;
     const now = this.clock.now();
     if (!model) return typeof this.scheduleFallbackModel(account, now) === 'string';
-    return Boolean((rec.model && !this.modelFits(account, model)) || exhaustedModelWindow(account, model, now));
+    const currentCatalogPending = rec.accountId === account.id && account.models === undefined;
+    return Boolean((rec.model && !currentCatalogPending && !this.modelFits(account, model)) || exhaustedModelWindow(account, model, now));
   },
 
   // The current login can resume while its catalog loads after a restart.
@@ -452,6 +453,7 @@ export const poolsPart = {
   // is a note in the transcript.
   moveLogin(this: Runner, st: ThreadState, to: Account, why: string): void {
     const { rec, rt } = st;
+    const modelUnavailable = this.needsScheduledFallback(rec, to);
     const accountChanged = rec.accountId !== to.id;
     if (accountChanged) {
       if (rec.sessionUsed || rt.session) rec.handoff ??= { fromCwd: rec.moved?.fromCwd ?? rec.cwd, fromAccountId: rec.accountId };
@@ -468,7 +470,7 @@ export const poolsPart = {
       delete rec.allowRules;
       delete rec.cliVersion;
     }
-    if (providerChanged || this.needsScheduledFallback(rec, to)) {
+    if (providerChanged || modelUnavailable) {
       const model = rec.modelFallback ? this.scheduleFallbackModel(to, this.clock.now()) ?? undefined : this.defaultModelFor(to.provider);
       if (rec.modelFallback) delete rec.explicitModel;
       const checked = this.checkSettings(to, model, this.defaultEffortFor(to.provider));
