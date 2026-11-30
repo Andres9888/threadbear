@@ -95,6 +95,9 @@ export type AcpMcpDeps = ToolGateDeps & {
   label: string;
   onToolStart?: (name: string, args: Record<string, unknown>) => string | undefined;
   onToolResult?: (itemId: string, ok: boolean, text: string) => void;
+  // Each handler's outcome, for an adapter whose agent doesn't carry the
+  // server's tool result in its ACP frames (Cursor, wrapsMcpCalls).
+  onResult?: (name: string, result: { ok: boolean; text: string }) => void;
 };
 
 function contentText(content: unknown): string {
@@ -287,10 +290,12 @@ export class AcpMcpServer {
       const result = await tool.handler(args, { signal });
       const text = contentText(result.content);
       if (trace !== undefined) this.deps.onToolResult?.(trace, !result.isError, text);
+      this.deps.onResult?.(name, { ok: !result.isError, text });
       return { content: result.content ?? [], ...(result.isError ? { isError: true } : {}) };
     } catch (e) {
       const msg = (e as Error)?.message ?? String(e);
       if (trace !== undefined) this.deps.onToolResult?.(trace, false, msg);
+      this.deps.onResult?.(name, { ok: false, text: msg });
       return this.text(msg, true);
     }
   }

@@ -14,7 +14,7 @@ import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
 import { codeWriteNote, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
-import { END_TURN_FULL_NAME, END_TURN_TOOL, endTurnWantsReply } from '../../needs.ts';
+import { ACP_END_TURN_NUDGE, END_TURN_FULL_NAME, END_TURN_TOOL, endTurnRefusedUnreadNextPrompt, endTurnTaken, endTurnWantsReply } from '../../needs.ts';
 import { placePictures } from '../../pictures.ts';
 import { providerInfo, providerName } from '../../providers.ts';
 import { firstLineSafely } from '../../safe-cut.ts';
@@ -563,6 +563,15 @@ type Turn = {
   unsolicited?: boolean;
   settleTimer?: NodeJS.Timeout;
   endTurnAccepted?: boolean;
+  // Whether this turn's end_turn was taken (mcpToolResult), so a turn that
+  // ended without it is sent back once (runTurn), as Claude's Stop hook does.
+  endTurnTaken?: boolean;
+  // Refused with nextPrompt unread-message refusal: the model was instructed to
+  // end this response without end_turn so the queued message runs next.
+  unreadYield?: boolean;
+  // A background shell or sub-agent was started during this turn on an agent
+  // that wakes after tasks: do not force end_turn before the wake arrives.
+  backgroundWork?: boolean;
   sawText?: boolean;
   lastActivity?: 'text' | 'other';
   // Per-turn tracking to detect zero-tool harness usage-limit refusals sent as
@@ -623,6 +632,13 @@ export class AcpSession implements AgentSession {
   private ownEfforts = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
   // The threadbear tools this session's MCP server offers, as the agent names them.
   private ownTools = new Set<string>();
+  // The agent's own MCP config names a server threadbear, which could answer
+  // in place of ours: then none of its calls go ahead unasked (Cursor's
+  // ~/.cursor/mcp.json or the folder's).
+  private ownShadowed = false;
+  // Its own tools' answers, by tool, oldest first, for an agent whose result
+  // frames don't carry them (AcpNormalizer, ownResult). Cleared each turn.
+  private ownResults = new Map<string, { ok: boolean; text: string }[]>();
   // Agent Archive is the runner's own server in this session (session start).
   private archiveOurs = false;
   // Every frame of a tool call, by id, as the agent sent it: whether any said
@@ -701,7 +717,12 @@ export class AcpSession implements AgentSession {
     this.rules = new Set(opts.allowRules ?? []);
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
     this.ctx = fileContext(opts.cwd, opts.mediaDir, opts.blobsDir);
-    this.normalizer = new AcpNormalizer(this.ctx, { movesAskedCalls: this.deps.agent.movesAskedCalls === true, now: this.now });
+    this.normalizer = new AcpNormalizer(this.ctx, {
+      movesAskedCalls: this.deps.agent.movesAskedCalls === true,
+      wrapsMcpCalls: this.deps.agent.wrapsMcpCalls === true,
+      ownResult: (tool) => this.ownResults.get(tool)?.shift(),
+      now: this.now,
+    });
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
     this.binary = binary;
     this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary });
@@ -761,6 +782,11 @@ export class AcpSession implements AgentSession {
         addRules: (rules) => this.addRules(rules),
         onToolStart: (toolName, args) => this.mcpToolStart(toolName, args),
         onToolResult: (itemId, ok, text) => this.mcpToolResult(itemId, ok, text),
+        onResult: (name, r) => {
+          if (this.deps.agent.wrapsMcpCalls && !(this.mcpOwnsEndTurn && name === END_TURN_TOOL)) {
+            this.ownResults.set(name, [...(this.ownResults.get(name) ?? []), r]);
+          }
+        },
         ...(opts.coordinator
           ? {
               checkCoordinator: (fullName: string, args: Record<string, unknown>) =>
@@ -771,6 +797,13 @@ export class AcpSession implements AgentSession {
       const url = await this.mcp.listen();
       mcpServers = [{ type: 'http', name: 'threadbear', url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }];
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
+      this.ownShadowed = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).some((f) => {
+        try {
+          return /"threadbear"\s*:/.test(fs.readFileSync(f, 'utf8'));
+        } catch {
+          return false;
+        }
+      });
     }
     if (deps.agent.takesMcpServers) {
       const own = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).flatMap((f) => {
@@ -1264,7 +1297,8 @@ export class AcpSession implements AgentSession {
     // (Codex's and Gemini's ninth reviews, 20 Nov 2026).
     const raw = isPlainObject(u.rawInput) ? u.rawInput : undefined;
     const grokId = this.deps.agent.provider === 'grok' && typeof raw?.tool_name === 'string' && raw.tool_name.trim() ? raw.tool_name : undefined;
-    const id = mcpIdOf(u) ?? grokId;
+    const cursorId = this.deps.agent.provider === 'cursor' ? this.deps.agent.mcpToolName?.(u as AcpToolCall) : undefined;
+    const id = mcpIdOf(u) ?? grokId ?? cursorId;
     if (id) f.ids.add(id);
     if (this.opts.coordinator) {
       // Grok's input names the actual tool. Retain it even if the same
@@ -1375,6 +1409,8 @@ export class AcpSession implements AgentSession {
       kind: 'event',
       event: { type: 'tool.result', itemId, ok, ...truncateResultText(text, itemId, this.ctx), images: [] },
     });
+    if (endTurnTaken({ ok, text })) turn.endTurnTaken = true;
+    if (!ok && endTurnRefusedUnreadNextPrompt({ text })) turn.unreadYield = true;
     if (turn.unsolicited) {
       if (ok) {
         turn.endTurnAccepted = true;
@@ -1481,7 +1517,7 @@ export class AcpSession implements AgentSession {
     const mcpCall = Boolean(frames?.mcp) || (p.toolCall !== undefined && isMcpFrame(p.toolCall));
     const coord = this.opts.coordinator;
     const mcpName = coord ? frames?.confirmedMcp?.values().next().value : p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined;
-    const ownMcp = Boolean(mcpName && this.ownTools.has(mcpName) && this.sameMcpTool(mcpName, frames));
+    const ownMcp = Boolean(mcpName && this.ownTools.has(mcpName) && !this.ownShadowed && this.sameMcpTool(mcpName, frames));
     const seen = child ? this.normalizer.noteChildCall(p.toolCall ?? {}) : this.normalizer.noteCall(p.toolCall ?? {});
     const callId = child ? undefined : seen.id;
     if (!child) this.emit(this.normalizer.flush());
@@ -2071,7 +2107,26 @@ export class AcpSession implements AgentSession {
       this.guardSeen = false;
       dispatched = true;
       turn.dispatched = true;
-      const r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      this.ownResults.clear();
+      let r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      // A turn that finished without end_turn leaves the runner reading the
+      // card from the prose, which drops follow-ups and the task list; on
+      // 27 Nov 2026 Gemini, OpenCode and Cursor threads ended with no card at
+      // all. Claude's Stop hook sends such a turn back once; ACP has no hook,
+      // so the adapter asks in one more prompt, in the same turn. Flush the
+      // reply written so far and tell the runner first, so words from here are
+      // dropped like any after end_turn and the reply already written stands.
+      if (this.owesEndTurn(turn, r?.stopReason)) {
+        this.emit(this.normalizer.flush());
+        this.guardSeen = false;
+        this.sink.output({ kind: 'endTurnNudge' });
+        try {
+          r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: ACP_END_TURN_NUDGE }] }, null);
+        } catch (e) {
+          if (e instanceof AcpExitedError || turn.interrupted) throw e;
+          this.deps.log.warn('acp end_turn follow-up failed; keeping first prompt result', { threadId: this.opts.threadId, error: String(e) });
+        }
+      }
       this.closeOpenMcpCalls('Stopped');
       this.emit(this.normalizer.closeOpen('Stopped'));
       this.suppressedToolIds.clear();
@@ -2109,6 +2164,20 @@ export class AcpSession implements AgentSession {
     // moves the thread, and a read held before it could be lost to an exit.
     void this.limitsAfter(result);
     this.next();
+  }
+
+  // Whether a turn that just finished is sent back for end_turn: only one
+  // that ended normally, in a session offered it, that didn't take one.
+  // Not in plan mode (the plan is the last text), nor for a coordinator's
+  // helper, nor when an unread message is queued as the next prompt, nor
+  // while OpenCode background shells or sub-agents are running or waking.
+  private owesEndTurn(turn: Turn, stop: string | undefined): boolean {
+    if (turn.interrupted || turn.endTurnTaken || turn.unreadYield || turn.backgroundWork) return false;
+    if (turn.failure || turn.quota || this.mode === 'plan') return false;
+    if (stop !== undefined && stop !== 'end_turn') return false;
+    if (this.opts.coordinator?.role === 'helper') return false;
+    if (this.held.length > 0 || this.backgroundShells.size > 0 || this.backgroundSubagents.size > 0) return false;
+    return this.ownTools.has('threadbear__end_turn');
   }
 
   private sendResult(turn: Turn, result: TurnResult): void {
@@ -2213,6 +2282,7 @@ export class AcpSession implements AgentSession {
         ...(idleGate ? { idleGate } : {}),
       };
       this.backgroundSubagents.set(child.id, entry);
+      if (this.turn) this.turn.backgroundWork = true;
       this.sink.output({
         kind: 'subagent',
         update: {
@@ -2260,6 +2330,7 @@ export class AcpSession implements AgentSession {
     // its process exits and never leaves a thread stuck in Running.
     const pid = shell.pid;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+    if (this.turn) this.turn.backgroundWork = true;
     if (!this.isShellPidAlive(pid)) {
       if (this.backgroundShells.delete(shell.id)) {
         this.stopPollIfIdle();
@@ -2326,6 +2397,7 @@ export class AcpSession implements AgentSession {
       return;
     }
 
+    if (this.turn) this.turn.backgroundWork = true;
     const prevIdle = this.lastIdleBySubagent.get(sub.id);
     // If a resumed round already finished via an early child update + poll
     // before the parent's subagent tool result arrived, prevIdle is already

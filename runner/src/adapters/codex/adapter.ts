@@ -14,6 +14,7 @@ import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, RewindRequest, RewindResult, SessionSink, StartSessionOptions, TurnResult, UseResetResult, UserInput } from '../types.ts';
 import { RewindRefusedError, SessionNotFoundError } from '../types.ts';
+import { CODEX_END_TURN_NUDGE, endTurnTaken } from '../../needs.ts';
 import { fileContext, type NormalizerContext } from '../context.ts';
 import {
   AppServerProcess,
@@ -606,6 +607,17 @@ type ActiveTurn = {
   ending: boolean;
   dropped: string[]; // held messages Stop dropped
   openCommands: Set<string>;
+  // A slash command's turn (/compact, /review), which never calls end_turn.
+  command?: boolean;
+  // Its end_turn was taken (callTool), so it isn't sent back for one.
+  endTurnTaken?: boolean;
+  // Sent back once for end_turn (turnCompleted), with the result of the
+  // Codex turn before it, which stands if the follow-up can't start.
+  nudged?: { first: TurnResult };
+  // Incremented when a turn starts a follow-up Codex turn (nudge), so a late
+  // turn/start answer from the first Codex turn cannot overwrite the follow-up's
+  // codexTurnId or state.
+  attempt: number;
 };
 
 type State = 'starting' | 'ready' | 'turnPending' | 'turnActive' | 'closing' | 'closed';
@@ -650,6 +662,9 @@ export class CodexSession implements AgentSession {
   private effort?: EffortLevel;
   private effortChanged = false;
   private mode: PermissionMode;
+  // This session's tools include end_turn: a turn that ends without it is
+  // sent back once (turnCompleted), as Claude's Stop hook does.
+  private hasEndTurn = false;
   private cwd: string;
   private sentCwd: string;
   // The model Codex said it runs, and whether the thread is in Codex's plan
@@ -678,7 +693,9 @@ export class CodexSession implements AgentSession {
     const ctx: NormalizerContext = { ...base, readFile: (p) => base.readFile(path.isAbsolute(p) ? p : path.join(ctx.cwd, p)) };
     this.ctx = ctx;
     this.normalizer = deps.normalizer ? deps.normalizer(ctx, { threadId: opts.threadId }) : new CodexNormalizer(ctx, { log: deps.log });
-    this.tools = new CodexTools(deps.toolsFor?.(opts.threadId) ?? [], {
+    const defs = deps.toolsFor?.(opts.threadId) ?? [];
+    this.hasEndTurn = opts.coordinator?.role !== 'helper' && defs.some((d) => d.name === 'end_turn');
+    this.tools = new CodexTools(defs, {
       requestApproval: (req) => this.sink.requestApproval(req),
       cwd: () => this.cwd,
       mode: () => this.mode,
@@ -717,7 +734,12 @@ export class CodexSession implements AgentSession {
       itemPaths: (id) => this.itemPaths.get(id),
       openMcpCalls: (server, tool) => [...this.openMcpCalls.values()].filter((c) => c.server === server && c.tool === tool),
       runsAsCode: (file) => runsAsCodeByName(file) || (opts.runsAsCode?.(file) ?? false),
-      callTool: (params, o) => this.tools.call(params, o),
+      callTool: async (params, o) => {
+        const r = await this.tools.call(params, o);
+        const text = r.contentItems.map((c) => c.text).join('');
+        if (!o.fromChild && params.tool === 'end_turn' && this.turn && endTurnTaken({ ok: r.success, text })) this.turn.endTurnTaken = true;
+        return r;
+      },
       now: this.now,
       fullAccess: () => this.opts.coordinator?.role !== 'coordinator' && this.mode === 'full',
       ...(opts.coordinator
@@ -1082,7 +1104,7 @@ export class CodexSession implements AgentSession {
   // ---- Turns
 
   private newTurn(o: { ids: string[]; own: boolean; codexTurnId?: string }): ActiveTurn {
-    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set() };
+    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set(), attempt: 0 };
   }
 
   // Messages waiting for a turn/start, kept in the order they were sent:
@@ -1195,16 +1217,19 @@ export class CodexSession implements AgentSession {
   private startTurn(input: UserInput, steerLater: UserInput[] = []): void {
     this.notDelivered.delete(input);
     const turn = this.newTurn({ ids: input.id ? [input.id] : [], own: false });
+    // Only Codex's own commands: a /<skill> runs as a turn that should end with end_turn.
+    if (['compact', 'review'].includes(parseCommand(input.text)?.name.toLowerCase() ?? '')) turn.command = true;
     turn.steerQueue.push(...steerLater);
     this.turn = turn;
     this.state = 'turnPending';
     const params = this.turnParams(input);
     const sentBefore = this.sentCwd;
     if (params.cwd) this.sentCwd = params.cwd;
+    const attempt = turn.attempt;
     this.normalizer.startingTurn?.(input.id);
     this.commandOrTurn(input, params, sentBefore)
-      .then((res) => this.enqueue(() => this.turnStartAnswered(turn, res)))
-      .catch((e: unknown) => this.enqueue(() => this.turnStartFailed(turn, e)));
+      .then((res) => this.enqueue(() => this.turnStartAnswered(turn, attempt, res)))
+      .catch((e: unknown) => this.enqueue(() => this.turnStartFailed(turn, attempt, e)));
   }
 
   // A slash command Codex's terminal app would run, as the app-server call
@@ -1277,8 +1302,8 @@ export class CodexSession implements AgentSession {
     }
   }
 
-  private turnStartAnswered(turn: ActiveTurn, res: TurnStartResponse): void {
-    if (this.turn !== turn) return;
+  private turnStartAnswered(turn: ActiveTurn, attempt: number, res: TurnStartResponse): void {
+    if (this.turn !== turn || turn.attempt !== attempt) return;
     const id = res?.turn?.id;
     if (typeof id === 'string') {
       if (!turn.codexTurnId) turn.codexTurnId = id;
@@ -1291,24 +1316,30 @@ export class CodexSession implements AgentSession {
     this.activate(turn);
   }
 
-  private turnStartFailed(turn: ActiveTurn, e: unknown): void {
-    if (this.turn !== turn || this.state === 'closing' || this.state === 'closed') return;
+  private turnStartFailed(turn: ActiveTurn, attempt: number, e: unknown): void {
+    if (this.turn !== turn || turn.attempt !== attempt || this.state === 'closing' || this.state === 'closed') return;
     if (e instanceof CodexExitedError) return; // the exit handler reports it
-    for (const m of turn.steerQueue) this.notDelivered.delete(m);
-    const steerIds = turn.steerQueue.map((m) => m.id).filter((x): x is string => Boolean(x));
+    const keepSteers = Boolean(turn.nudged && !turn.interruptRequested && turn.steerQueue.length);
+    if (keepSteers) {
+      this.held.unshift(...turn.steerQueue);
+    } else {
+      for (const m of turn.steerQueue) this.notDelivered.delete(m);
+    }
+    const steerIds = keepSteers ? [] : turn.steerQueue.map((m) => m.id).filter((x): x is string => Boolean(x));
     this.turn = undefined;
     this.state = 'ready';
     const error = errText(e);
     const kind = errorKind(undefined, error);
-    this.finishTurn(
-      turn,
-      {
-        outcome: turn.interruptRequested ? 'interrupted' : 'failed',
-        durationMs: Math.max(0, this.now() - turn.startedAt),
-        ...(turn.interruptRequested ? {} : { error, ...(kind ? { errorKind: kind } : {}) }),
-      },
-      steerIds,
-    );
+    // The follow-up couldn't start: the turn it followed still finished.
+    const base: TurnResult =
+      turn.nudged && !turn.interruptRequested
+        ? turn.nudged.first
+        : {
+            outcome: turn.interruptRequested ? 'interrupted' : 'failed',
+            durationMs: Math.max(0, this.now() - turn.startedAt),
+            ...(turn.interruptRequested ? {} : { error, ...(kind ? { errorKind: kind } : {}) }),
+          };
+    this.finishTurn(turn, base, steerIds);
     this.next();
   }
 
@@ -1361,6 +1392,7 @@ export class CodexSession implements AgentSession {
       })
       .then(() => {
         this.notDelivered.delete(input);
+        turn.endTurnTaken = false;
         if (input.id) {
           turn.ids.push(input.id);
           this.normalizer.steered?.(input.id);
@@ -1401,10 +1433,22 @@ export class CodexSession implements AgentSession {
     let endAfter = false;
     if (p.turn.status === 'interrupted' && turn.openCommands.size) endAfter = !(await this.stopOpenCommands(turn));
     if (this.turn !== turn) return;
+    const result = outs.find((o): o is Extract<AdapterOutput, { kind: 'result' }> => o.kind === 'result')?.result;
+    // A turn that finished without end_turn leaves the runner reading the
+    // card from the prose, which drops follow-ups and the task list: 63 of
+    // 417 finished Codex turns on Wayne's Mac did (27 Nov 2026). Codex has
+    // no Stop hook, so the session asks in one more Codex turn, inside the
+    // same runner turn. The runner is told first, so words from here are
+    // dropped like any after end_turn and the reply already written stands.
+    if (!endAfter && this.owesEndTurn(turn, p)) {
+      this.openMcpCalls.clear();
+      this.emit(outs.filter((o) => o.kind !== 'result'));
+      this.nudge(turn, result ?? fallbackResult(p.turn, turn, this.now()));
+      return;
+    }
     this.turn = undefined;
     this.openMcpCalls.clear();
     this.clearWaitTimers();
-    const result = outs.find((o): o is Extract<AdapterOutput, { kind: 'result' }> => o.kind === 'result')?.result;
     this.emit(outs);
     if (endAfter) {
       // The runner's turn ends with the session (as interrupted, since Stop
@@ -1419,10 +1463,45 @@ export class CodexSession implements AgentSession {
     this.next();
   }
 
+  private owesEndTurn(turn: ActiveTurn, p: TurnNotification): boolean {
+    if (!this.hasEndTurn || turn.nudged || turn.endTurnTaken || turn.command || turn.own || turn.interruptRequested) return false;
+    if (p.turn.status !== 'completed' || this.mode === 'plan') return false;
+    if (this.held.length > 0 || turn.steerQueue.length > 0 || this.notDelivered.size > 0) return false;
+    return true;
+  }
+
+  // The follow-up: a Codex turn of its own (a steer can't join a turn that
+  // has ended), with no runner message id, so its prompt never shows as one
+  // of the user's (the normalizer ignores userMessage items).
+  private nudge(turn: ActiveTurn, first: TurnResult): void {
+    turn.nudged = { first };
+    turn.attempt++;
+    const attempt = turn.attempt;
+    turn.ending = false;
+    turn.codexTurnId = undefined;
+    turn.steers = [];
+    this.state = 'turnPending';
+    this.sink.output({ kind: 'endTurnNudge' });
+    const params = this.turnParams({ text: CODEX_END_TURN_NUDGE, images: [] });
+    const sentBefore = this.sentCwd;
+    if (params.cwd) this.sentCwd = params.cwd;
+    this.normalizer.startingTurn?.(undefined);
+    this.turnStart(params)
+      .then((res) => this.enqueue(() => this.turnStartAnswered(turn, attempt, res)))
+      .catch((e: unknown) =>
+        this.enqueue(() => {
+          if (this.turn === turn && turn.attempt === attempt) this.sentCwd = sentBefore;
+          this.turnStartFailed(turn, attempt, e);
+        }),
+      );
+  }
+
   // Fills in which runner messages the turn answered, and how many wait for
   // the next turn/start, then hands the result to the runner.
   private finishTurn(turn: ActiveTurn, base: TurnResult, extra: string[] = []): void {
     const r: TurnResult = { ...base };
+    // One runner turn across the follow-up's Codex turn too.
+    if (turn.nudged) r.durationMs = Math.max(0, this.now() - turn.startedAt);
     const answered = [...turn.ids, ...extra, ...turn.dropped];
     delete r.own;
     delete r.answers;

@@ -1034,7 +1034,10 @@ output cannot renew image work. Rejected oversized output imports no images.
 - Whether `~/.opencode/bin/opencode`, an
   `opencode` or `cursor-agent` on your PATH, `~/.local/bin/cursor-agent` and
   `~/.local/bin/agent` exist and where they really lead, and whether
-  `~/.cursor/cli-config.json` exists (never opened). OpenCode itself reads
+  `~/.cursor/cli-config.json` exists (never opened). When a Cursor thread
+  starts, it also checks `~/.cursor/mcp.json` and the folder's
+  `.cursor/mcp.json` for a server named `"threadbear"` so a look-alike server
+  still asks before running. OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's
   tokens and estimated API spend in Usage, `runner/src/token-tally.ts` also
