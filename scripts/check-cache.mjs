@@ -320,7 +320,7 @@ function blankStrings(text) {
   let prev = '';
   let afterCtrlClose = false;
   const CTRL = /^(?:if|while|for|with)$/;
-  const regexBefore = (ch, word) => !ch || afterCtrlClose || '([,{;:!&|?+-*%^~<>='.includes(ch) || /^(?:return|typeof|void|delete|in|of|case|throw|new|else|await|yield)$/.test(word);
+  const regexBefore = (ch, word) => !ch || afterCtrlClose || '([,{};:!&|?+-*%^~<>='.includes(ch) || /^(?:return|typeof|void|delete|in|of|case|throw|new|else|await|yield)$/.test(word);
   let word = '';
   for (let i = 0; i < n; i++) {
     const c = text[i];
@@ -450,51 +450,68 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
   // Walk leading git options before the subcommand: only allow -C <rootVar>
   // and -c <literal>.
   let idx = 0;
+  let usedDashC = false;
   while (idx < gitArgs.length) {
     const a = lit(gitArgs[idx]);
     if (a === '-C') {
       if (gitArgs[idx + 1] !== rootVar) return null;
+      usedDashC = true;
       idx += 2;
     } else if (a === '-c') {
       if (lit(gitArgs[idx + 1]) === undefined) return null;
       idx += 2;
     } else break;
   }
+  // Verify the options object's cwd (if any) is literally `rootVar` alone
+  // (never `REPO + '/runner'` or a separate cwd alongside `-C`).
+  const optsArg = call.args[2] ?? '';
+  const cwdMatch = /\bcwd\s*:\s*([^,}]+)/.exec(optsArg);
+  if (cwdMatch) {
+    if (cwdMatch[1].trim() !== rootVar) return null;
+  } else if (!usedDashC) {
+    return null;
+  }
   const sub = lit(gitArgs[idx]);
   if (!sub || !['ls-files', 'ls-tree', 'grep'].includes(sub)) return null;
   const dashDash = gitArgs.findIndex((a, k) => k > idx && lit(a) === '--');
   if (dashDash < 0 || dashDash === gitArgs.length - 1) return null;
-  // Subcommand-specific checks before `--` so `--` genuinely introduces
-  // checkout-root pathspecs:
-  // - `grep` must already have a pattern before `--` (`git grep -- ios`
-  //   searches the whole repo for the pattern `ios`, not the folder `ios/`).
-  // - `ls-tree` must take a root tree-ish with no `:` (`HEAD:runner -- scripts`
-  //   reads `runner/scripts/`, not root `scripts/`).
-  // - `ls-files` must not read external exclude/pathspec files or `--with-tree`.
+  // Subcommand-specific strict allowlists before `--` so `--` genuinely
+  // introduces checkout-root pathspecs:
+  // - `grep`: only known boolean flags + `-e <pat>`, and an explicit pattern
+  //   before `--` (`git grep -A 1 -- ios` or `git grep -- ios` searches the
+  //   whole checkout for `ios`).
+  // - `ls-tree`: only known boolean flags + one root tree-ish with no `:`
+  //   (`HEAD:runner -- scripts` reads `runner/scripts/`, not root `scripts/`).
+  // - `ls-files`: only known boolean flags (no `--exclude*`, `-X`, `--with-tree`,
+  //   `--pathspec-from-file`).
   const pre = gitArgs.slice(idx + 1, dashDash);
   if (sub === 'grep') {
+    const GREP_BOOL = /^(?:-[lIEFinhoqcwv]+|--files-with-matches|--untracked|--ignore-case|--extended-regexp|--fixed-strings|--line-number|--no-filename|--only-matching|--quiet|--count|--word-regexp|--invert-match)$/;
     let hasPattern = false;
     for (let k = 0; k < pre.length; k++) {
       const a = lit(pre[k]);
       if (a === undefined) { hasPattern = true; continue; } // expression pattern (e.g. variable / String.raw)
-      if (/^(?:-f|--file|--pathspec-from-file|--exclude-from)(?:=|$)/.test(a)) return null;
       if (a === '-e') {
         if (k + 1 >= pre.length) return null; // `-e --` consumes `--` as pattern
         hasPattern = true;
         k++;
         continue;
       }
-      if (a.startsWith('-')) continue;
+      if (a.startsWith('-')) {
+        if (!GREP_BOOL.test(a)) return null;
+        continue;
+      }
       hasPattern = true;
     }
     if (!hasPattern) return null;
   } else if (sub === 'ls-tree') {
+    const LSTREE_BOOL = /^(?:-[rdtz]+|--name-only|--full-name)$/;
     let treeIsh = null;
     for (const raw of pre) {
       const a = lit(raw);
       if (a === undefined) return null;
       if (a.startsWith('-')) {
-        if (/^(?:--pathspec-from-file|--format)/.test(a)) return null;
+        if (!LSTREE_BOOL.test(a)) return null;
         continue;
       }
       if (treeIsh !== null || !/^[A-Za-z0-9._/@~^-]+$/.test(a)) return null;
@@ -502,10 +519,10 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
     }
     if (!treeIsh) return null;
   } else if (sub === 'ls-files') {
+    const LSFILES_BOOL = /^(?:-[zcmodkus]+|--cached|--modified|--others|--deleted|--killed|--unmerged|--stage|--exclude-standard)$/;
     for (const raw of pre) {
       const a = lit(raw);
-      if (a === undefined || !a.startsWith('-')) return null;
-      if (/^(?:-x|-X|--exclude|--with-tree|--pathspec-from-file)(?:=|$)/.test(a)) return null;
+      if (a === undefined || !LSFILES_BOOL.test(a)) return null;
     }
   }
   const positive = [];
@@ -629,15 +646,11 @@ export function makeReader(root, tree) {
       } else if (/^[\w.@+-]+\.[A-Za-z0-9]{1,8}$/.test(s)) {
         for (const f of near(byBase.get(s) ?? [])) addFile(f, how);
       } else if (inJoin) {
-        // A folder's bare name in a join: at the top or (for files under
-        // runner/) in runner/, plus beside the file on the tests' side (in app
-        // code, folders beside the file use HERE + relative(), so
-        // join(home, 'runner') in release-delegate.ts doesn't match
-        // runner/src/runner/, while readdirSync(join(root, 'shared')) still
-        // hashes shared/).
-        const baseDirs = testSide
-          ? (file.startsWith('runner/') ? [here, '.', 'runner'] : [here, '.'])
-          : (file.startsWith('runner/') ? ['.', 'runner'] : ['.']);
+        // A folder's bare name in a join: beside the file, at the top or (for
+        // files under runner/) in runner/ (so `$base/src` in scripts/*.sh
+        // doesn't pull in runner/src/, while `const here = import.meta.dirname;
+        // path.join(here, 'templates')` still hashes runner/src/templates/).
+        const baseDirs = file.startsWith('runner/') ? [here, '.', 'runner'] : [here, '.'];
         for (const d of byBase.get(`${s}/`) ?? []) if (baseDirs.includes(path.posix.dirname(d))) addDir(d);
       }
     };
