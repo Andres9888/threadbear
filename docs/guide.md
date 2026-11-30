@@ -907,7 +907,9 @@ if there's more to say: "Hibernated by you on Tue 24 Nov, 3:32 pm, until
 Wed 25 Nov, 9:00 am." A thread that's done with a check-in booked moves
 under Hibernating by itself, with no snooze, and its line says so and
 names the check-in; it goes back to the Inbox, saying so, if the check-in
-is deleted or paused. A thread Quiet inbox archived says so, with the
+is deleted or paused. Active project coordinators stay awake under
+Coordinators instead of hibernating; pause a coordinator first (from its
+header or right-click menu) to hibernate or archive it. A thread Quiet inbox archived says so, with the
 model's reason, and hovering the line says what Quiet inbox is; one brought
 back because Quiet inbox shouldn't have hidden it says that, and whether you
 or an agent brought it back. These lines never fold into the turn's work
@@ -1353,8 +1355,13 @@ another thread changed a field while you were editing, your draft stays open so
 you can merge it. Helpers report to the coordinator, which checks their results
 and brings you decisions it cannot settle. Ask it for a side job that isn't part of the
 project and it offers a button in its reply that starts a new thread for it,
-only when you press it, rather than filing the job under the project. Pause stops it and its helpers, and
-Resume reconciles interrupted work first. Other Macs, the phones and the
+only when you press it, rather than filing the job under the project. An
+active coordinator stays awake under Coordinators and cannot be hibernated or
+archived. Right-click its row (or press Pause in the project header) to pause
+it and its helpers. When paused, the composer shows a banner with Resume, and
+you can hibernate or archive the thread like any other (hibernating moves it
+under Hibernating). Resume reconciles interrupted work first and wakes it back
+into Coordinators. Other Macs, the phones and the
 website show the coordinator's
 conversation and questions, while setup and the living document are desktop
 controls in this version. The coordinator can follow project-thread completions,

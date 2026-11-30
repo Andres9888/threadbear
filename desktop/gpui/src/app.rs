@@ -1280,7 +1280,7 @@ impl Threadbear {
                 }
                 "coordinators.updated" => {
                     if self.coordinators_on() {
-                        self.receive_coordinators(&params["coordinators"]);
+                        self.receive_coordinators(&params["coordinators"], cx);
                     }
                 }
                 "projects.updated" => {
