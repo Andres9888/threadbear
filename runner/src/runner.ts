@@ -1306,11 +1306,11 @@ export class Runner {
   recordReading(usage: UsageSink, accountId: string, reading: UsageReading): void {
     // Another email signed into the same login folder doesn't inherit the
     // previous email's ran-dry block or room threshold.
-    const prevEmail = this.dryEmail.get(accountId) ?? this.safeAccounts().find((a) => a.id === accountId)?.email;
+    const prevEmail = this.dryEmail?.get(accountId) ?? this.safeAccounts().find((a) => a.id === accountId)?.email;
     if (reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase()) {
       this.ranDry.delete(accountId);
       this.dryRoom.delete(accountId);
-      this.dryEmail.delete(accountId);
+      this.dryEmail?.delete(accountId);
     }
     // Only windows that can decide: Gemini's Claude and GPT group out says
     // nothing about the Gemini models its threads run on.
@@ -1324,7 +1324,7 @@ export class Runner {
     if (reading.blocked === false && least !== undefined && least >= MIN_ROOM_PERCENT && (was === undefined || least > was || funded)) {
       this.ranDry.delete(accountId);
       this.dryRoom.delete(accountId);
-      this.dryEmail.delete(accountId);
+      this.dryEmail?.delete(accountId);
       this.readBack.add(accountId);
     } else if (dryUntil !== undefined && dryUntil > this.clock.now()) {
       // Not enough to count as back. What it read is the room to beat from
@@ -3409,11 +3409,11 @@ export class Runner {
         const id = rt.sessionAccountId ?? rec.accountId;
         // Another email signed into the same login folder doesn't inherit the
         // previous email's ran-dry block.
-        const prevEmail = this.dryEmail.get(id) ?? this.safeAccounts().find((a) => a.id === id)?.email;
+        const prevEmail = this.dryEmail?.get(id) ?? this.safeAccounts().find((a) => a.id === id)?.email;
         if (o.email && prevEmail && o.email.toLowerCase() !== prevEmail.toLowerCase()) {
           this.ranDry.delete(id);
           this.dryRoom.delete(id);
-          this.dryEmail.delete(id);
+          this.dryEmail?.delete(id);
         }
         // A login that just ran dry: the reading its CLI took after the turn
         // is what it ran dry at, if less than the reading before it.

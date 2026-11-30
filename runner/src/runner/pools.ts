@@ -432,8 +432,8 @@ export const poolsPart = {
     // lets it back.
     if (!stillDry) {
       this.dryRoom.set(account.id, account.usage?.blocked ? 0 : (accountRoom(account) ?? Infinity));
-      if (account.email) this.dryEmail.set(account.id, account.email.toLowerCase());
-      else this.dryEmail.delete(account.id);
+      if (account.email) this.dryEmail?.set(account.id, account.email.toLowerCase());
+      else this.dryEmail?.delete(account.id);
     }
     if (account.usage?.blocked) return;
     try {
