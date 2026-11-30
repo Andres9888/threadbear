@@ -2169,6 +2169,13 @@ export class Runner {
     return this.summary(this.mustGet(threadId), { loadPatches: true });
   }
 
+  // Summary without forcing folder patch reads on untouched archived threads
+  // (used by ConvexSync so error retries and share checks don't warm patches
+  // across thousands of archived threads).
+  peek(threadId: string): ThreadSummary {
+    return this.summary(this.mustGet(threadId));
+  }
+
   private subagentReads = new SubagentTranscripts();
 
   // What a sub-agent has done so far, from the CLI's transcript of it or from
