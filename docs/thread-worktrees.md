@@ -594,8 +594,8 @@ ok    runner unit tests      94s  (skipped 301 test files that passed with what 
   another test file named don't count. Every key also holds the runner's
   packages and lockfile, the test helpers every file loads, git's and npm's
   settings files, check.sh and check-cache.mjs: changing the check reruns
-  everything. `import type` and inline `import('./...').Type` don't count:
-  Node strips them, and the typecheck covers them.
+  everything. `import type` doesn't count: Node strips it, and the
+  typecheck covers it.
 - On 22 Nov every test file was run under strace on Linux and what each
   opened compared with its key; the rules above are what that found
   missing, and check-cache.test.ts keeps each one. A test that reads a

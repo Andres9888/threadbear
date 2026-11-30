@@ -246,18 +246,20 @@ export function stepKey(tree, name, args, { root = '', tools = '' } = {}) {
 const CODE = /\.(ts|mts|cts|tsx|js|mjs|cjs|sh|bash|pl|py|ps1)$/;
 const MODULE = /\.(ts|mts|cts|tsx|js|mjs|cjs)$/;
 const TEST_SIDE = /^(runner\/test\/|scripts\/|runner\/scripts\/|runner\/bin\/|desktop\/scripts\/|[^/]+\.(sh|pl)$)/;
+// runner/scripts/deploy-git.mjs is a pure git library imported by check-cache
+// and deploy scripts (it only imports ../src/safe-git.ts and runs git); keeping
+// it on the code side prevents its ['launch.mjs'] git-tree query from pulling
+// launch.mjs -> main.ts into every check-remote/deploy test.
+const isTestSide = (f) => TEST_SIDE.test(f) && f !== 'runner/scripts/deploy-git.mjs';
 const runsAsProgram = (f) => CODE.test(f) || /(^|\/)bin\/[^/.]+$/.test(f);
 // `import type` and `export type ... from` are gone before the code runs
 // (Node strips types), so a test doesn't read what they name: the typecheck
 // step covers those. `import { type X }` stays, as Node still loads the file.
 const TYPE_ONLY = /^[ \t]*(?:import|export)[ \t]+type[ \t][^;'"`]*?\bfrom[ \t]*['"][^'"]+['"];?/gm;
-// Inline TypeScript import-types (`import('./moves.ts').ThreadMoving`) are
-// stripped too; Promise methods (.then/.catch/.finally) are dynamic imports.
-const INLINE_IMPORT_TYPE = /\bimport\(\s*['"][^'"]+['"]\s*\)\s*\.(?!then\b|catch\b|finally\b)[A-Za-z_$][\w$]*/g;
 // What a path.join or path.resolve starts from when it means "beside this
 // file": its folder.
 const HERE = /^(?:import\.meta\.dirname|__dirname|(?:path\.)?dirname\((?:url\.)?fileURLToPath\(import\.meta\.url\)\))$/;
-const STAT_ONLY_CALL = /\b(?:existsSync|statSync|lstatSync|accessSync|rmSync|unlinkSync)\(\s*(?:(?:[A-Za-z_$][\w$]*)\.)?$/;
+const STAT_ONLY_CALL = /\b(?:existsSync|statSync|lstatSync|accessSync|rmSync|unlinkSync|isDir)\(\s*(?:(?:[A-Za-z_$][\w$]*)\.)?$/;
 const MKDIR_CALL = /\bmkdirSync\(\s*(?:(?:[A-Za-z_$][\w$]*)\.)?$/;
 
 // Splits comma-separated arguments inside balanced delimiters starting right
@@ -279,11 +281,10 @@ function splitBalanced(text, start, openChar, closeChar) {
   return { args, end: i };
 }
 
-// The first run of string arguments of each join(...) or resolve(...) call:
+// Each run of string arguments of each join(...) or resolve(...) call:
 // [previous argument, strings, statOnly] (path.join(ROOT, 'desktop', crate)
-// gives the 'desktop' folder; a later run after an earlier literal + variable,
-// like join(home, 'runner', 'releases', id, 'src', 'main.ts'), lives under
-// that runtime subtree, not at the checkout root).
+// gives the 'desktop' folder; keeping every run ensures a later literal after
+// a dynamic subdir like join(dirname, '..', sub, 'src', 'deep.ts') is not lost).
 function joins(text) {
   const out = [];
   for (const m of text.matchAll(/\b(?:join|resolve)\(/g)) {
@@ -300,7 +301,6 @@ function joins(text) {
       const first = k > 0 ? args[k - 1] : '';
       while (k < args.length && lit(args[k]) !== undefined) run.push(lit(args[k++]));
       out.push([first, run, statOnly]);
-      break;
     }
   }
   return out;
@@ -309,12 +309,18 @@ function joins(text) {
 // Replaces quoted string interiors with spaces of the same length (keeping
 // newlines and '-C' / "-C") so fixture strings like "cwd: REPO" don't trip
 // wildcard detection while preserving character offsets into the original text.
+// Tracks control-statement parens (`if (...) /re/`) so regexes after `)` aren't
+// mistaken for division, and fails closed on unclosed quotes by leaving them
+// unblanked so a stray quote can never hide code later on the line.
 function blankStrings(text) {
   let out = '';
   const n = text.length;
   const tplDepths = [];
+  const parenCtrl = [];
   let prev = '';
-  const regexBefore = (ch, word) => !ch || '([,{;:!&|?+-*%^~<>='.includes(ch) || /^(?:return|typeof|void|delete|in|of|case|throw|new|else|await|yield)$/.test(word);
+  let afterCtrlClose = false;
+  const CTRL = /^(?:if|while|for|with)$/;
+  const regexBefore = (ch, word) => !ch || afterCtrlClose || '([,{;:!&|?+-*%^~<>='.includes(ch) || /^(?:return|typeof|void|delete|in|of|case|throw|new|else|await|yield)$/.test(word);
   let word = '';
   for (let i = 0; i < n; i++) {
     const c = text[i];
@@ -326,16 +332,16 @@ function blankStrings(text) {
       while (j < n) {
         const ch = text[j];
         if (ch === '\\') { out += ' '; if (j + 1 < n) out += text[j + 1] === '\n' ? '\n' : ' '; j += 2; continue; }
-        if (ch === '`') { out += '`'; prev = '`'; word = ''; break; }
-        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; j++; break; }
+        if (ch === '`') { out += '`'; prev = '`'; word = ''; afterCtrlClose = false; break; }
+        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; afterCtrlClose = false; j++; break; }
         out += ch === '\n' ? '\n' : ' ';
         j++;
       }
       i = j;
       continue;
     }
-    if (c === '{' && tplDepths.length) { tplDepths[tplDepths.length - 1]++; out += c; prev = c; word = ''; continue; }
-    if (c === '}' && tplDepths.length) { tplDepths[tplDepths.length - 1]--; out += c; prev = c; word = ''; continue; }
+    if (c === '{' && tplDepths.length) { tplDepths[tplDepths.length - 1]++; out += c; prev = c; word = ''; afterCtrlClose = false; continue; }
+    if (c === '}' && tplDepths.length) { tplDepths[tplDepths.length - 1]--; out += c; prev = c; word = ''; afterCtrlClose = false; continue; }
     // Line / block comments (for inline comments not stripped by whole-line pass).
     if (c === '/' && text[i + 1] === '/') {
       while (i < n && text[i] !== '\n') { out += ' '; i++; }
@@ -360,7 +366,7 @@ function blankStrings(text) {
       }
       if (closed) {
         out += text.slice(i, j + 1);
-        i = j; prev = '/'; word = '';
+        i = j; prev = '/'; word = ''; afterCtrlClose = false;
         continue;
       }
     }
@@ -370,10 +376,15 @@ function blankStrings(text) {
         if (text[j] === '\\' && j + 1 < n) j += 2;
         else j++;
       }
-      const lit = text.slice(i, j + 1);
-      if (lit === "'-C'" || lit === '"-C"') out += lit;
-      else out += c + ' '.repeat(Math.max(0, j - i - 1)) + (j < n ? text[j] : '');
-      i = j; prev = c; word = '';
+      if (j < n && text[j] === c) {
+        const lit = text.slice(i, j + 1);
+        if (lit === "'-C'" || lit === '"-C"') out += lit;
+        else out += c + ' '.repeat(Math.max(0, j - i - 1)) + c;
+        i = j; prev = c; word = ''; afterCtrlClose = false;
+        continue;
+      }
+      // Unclosed quote before newline/EOF: fail closed and leave verbatim.
+      out += c; prev = c; word = ''; afterCtrlClose = false;
       continue;
     }
     if (c === '`') {
@@ -382,8 +393,8 @@ function blankStrings(text) {
       while (j < n) {
         const ch = text[j];
         if (ch === '\\') { out += ' '; if (j + 1 < n) out += text[j + 1] === '\n' ? '\n' : ' '; j += 2; continue; }
-        if (ch === '`') { out += '`'; prev = '`'; word = ''; break; }
-        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; j++; break; }
+        if (ch === '`') { out += '`'; prev = '`'; word = ''; afterCtrlClose = false; break; }
+        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; afterCtrlClose = false; j++; break; }
         out += ch === '\n' ? '\n' : ' ';
         j++;
       }
@@ -391,8 +402,17 @@ function blankStrings(text) {
       continue;
     }
     out += c;
-    if (/[A-Za-z0-9_$]/.test(c)) { word += c; prev = c; }
-    else if (!/\s/.test(c)) { prev = c; word = ''; }
+    if (c === '(') {
+      parenCtrl.push(CTRL.test(word));
+      prev = c; word = ''; afterCtrlClose = false;
+    } else if (c === ')') {
+      afterCtrlClose = parenCtrl.length ? parenCtrl.pop() : false;
+      prev = c; word = '';
+    } else if (/[A-Za-z0-9_$]/.test(c)) {
+      word += c; prev = c; afterCtrlClose = false;
+    } else if (!/\s/.test(c)) {
+      prev = c; word = ''; afterCtrlClose = false;
+    }
   }
   return out;
 }
@@ -444,12 +464,49 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
   if (!sub || !['ls-files', 'ls-tree', 'grep'].includes(sub)) return null;
   const dashDash = gitArgs.findIndex((a, k) => k > idx && lit(a) === '--');
   if (dashDash < 0 || dashDash === gitArgs.length - 1) return null;
-  // Refuse flags before `--` that read external pathspec/pattern/exclude files
-  // or consume `--` as a pattern argument (`-e --`).
-  if (lit(gitArgs[dashDash - 1]) === '-e') return null;
-  for (let k = idx + 1; k < dashDash; k++) {
-    const a = lit(gitArgs[k]);
-    if (a && /^(?:-f|--file|--pathspec-from-file|--exclude-from|--exclude-per-directory)(?:=|$)/.test(a)) return null;
+  // Subcommand-specific checks before `--` so `--` genuinely introduces
+  // checkout-root pathspecs:
+  // - `grep` must already have a pattern before `--` (`git grep -- ios`
+  //   searches the whole repo for the pattern `ios`, not the folder `ios/`).
+  // - `ls-tree` must take a root tree-ish with no `:` (`HEAD:runner -- scripts`
+  //   reads `runner/scripts/`, not root `scripts/`).
+  // - `ls-files` must not read external exclude/pathspec files or `--with-tree`.
+  const pre = gitArgs.slice(idx + 1, dashDash);
+  if (sub === 'grep') {
+    let hasPattern = false;
+    for (let k = 0; k < pre.length; k++) {
+      const a = lit(pre[k]);
+      if (a === undefined) { hasPattern = true; continue; } // expression pattern (e.g. variable / String.raw)
+      if (/^(?:-f|--file|--pathspec-from-file|--exclude-from)(?:=|$)/.test(a)) return null;
+      if (a === '-e') {
+        if (k + 1 >= pre.length) return null; // `-e --` consumes `--` as pattern
+        hasPattern = true;
+        k++;
+        continue;
+      }
+      if (a.startsWith('-')) continue;
+      hasPattern = true;
+    }
+    if (!hasPattern) return null;
+  } else if (sub === 'ls-tree') {
+    let treeIsh = null;
+    for (const raw of pre) {
+      const a = lit(raw);
+      if (a === undefined) return null;
+      if (a.startsWith('-')) {
+        if (/^(?:--pathspec-from-file|--format)/.test(a)) return null;
+        continue;
+      }
+      if (treeIsh !== null || !/^[A-Za-z0-9._/@~^-]+$/.test(a)) return null;
+      treeIsh = a;
+    }
+    if (!treeIsh) return null;
+  } else if (sub === 'ls-files') {
+    for (const raw of pre) {
+      const a = lit(raw);
+      if (a === undefined || !a.startsWith('-')) return null;
+      if (/^(?:-x|-X|--exclude|--with-tree|--pathspec-from-file)(?:=|$)/.test(a)) return null;
+    }
   }
   const positive = [];
   for (let k = dashDash + 1; k < gitArgs.length; k++) {
@@ -514,7 +571,7 @@ export function makeReader(root, tree) {
   //         about them, and following those made nearly every test read
   //         nearly everything: 1750 files each)
   //   leaf  read as it is: what it holds counts, nothing it names
-  const direct = (file, mode = TEST_SIDE.test(file) ? 'test' : 'code') => {
+  const direct = (file, mode = isTestSide(file) ? 'test' : 'code') => {
     const memoKey = `${mode} ${file}`;
     if (memo.has(memoKey)) return memo.get(memoKey);
     const out = new Map();
@@ -524,7 +581,7 @@ export function makeReader(root, tree) {
     if (mode === 'leaf' || !runsAsProgram(file) || !tree.has(file) || CHECK_FILES.includes(file)) return out;
     let text = textOf(file);
     if (text === undefined) return out;
-    if (/\.(ts|mts|cts|tsx)$/.test(file)) text = text.replace(TYPE_ONLY, '').replace(INLINE_IMPORT_TYPE, '');
+    if (/\.(ts|mts|cts|tsx)$/.test(file)) text = text.replace(TYPE_ONLY, '');
     // Whole lines of comment run nothing, and scripts name each other in
     // theirs so widely that following them reached nearly every file
     // (remote.sh's "the rule test-remote-freshness.sh keeps").
@@ -538,10 +595,9 @@ export function makeReader(root, tree) {
     // ('run'), it imports or starts (update.ts's join(dir, 'scripts',
     // 'deploy.mjs'), tb-dev.ts's ../bin/tb): it's read as code too, its
     // imports followed (Gemini's review, 22 Nov 2026).
-    const as = (f, how) => (how === 'leaf' ? 'leaf'
-      : how === 'module' || (how === 'run' && runsAsProgram(f)) ? (testSide && TEST_SIDE.test(f) ? 'test' : 'code')
+    const as = (f, how) => (how === 'module' || (how === 'run' && runsAsProgram(f)) ? (testSide && isTestSide(f) ? 'test' : 'code')
       : /^runner\/test\/(unit|e2e|deploy)\/.*\.test\.ts$/.test(f) ? 'leaf'
-      : testSide ? (TEST_SIDE.test(f) || !CODE.test(f) ? 'test' : 'code')
+      : testSide ? (isTestSide(f) || !CODE.test(f) ? 'test' : 'code')
       : 'leaf');
     const rank = { leaf: 0, code: 1, test: 2 };
     const addFile = (f, how = 'name') => {
@@ -571,16 +627,17 @@ export function makeReader(root, tree) {
         for (const f of byBase.get(base) ?? []) if (f === s || f.endsWith(`/${s}`)) addFile(f, how);
         for (const d of byBase.get(`${base}/`) ?? []) if (d === s || d.endsWith(`/${s}`)) addDir(d);
       } else if (/^[\w.@+-]+\.[A-Za-z0-9]{1,8}$/.test(s)) {
-        // A bare filename string in a JS/TS module (not imported, not in a
-        // path.join, e.g. deploy-git.mjs's ['launch.mjs']) is read as data
-        // at most, never executed to pull in its transitive imports.
-        const bareHow = !inJoin && MODULE.test(file) ? 'leaf' : how;
-        for (const f of near(byBase.get(s) ?? [])) addFile(f, bareHow);
-      } else if (inJoin && testSide) {
-        // A folder's bare name in a join on the tests' side: beside the file,
-        // at the top or (for files under runner/) in runner/ (so `$base/src`
-        // in scripts/check-remote.sh doesn't pull in runner/src/).
-        const baseDirs = file.startsWith('runner/') ? [here, '.', 'runner'] : [here, '.'];
+        for (const f of near(byBase.get(s) ?? [])) addFile(f, how);
+      } else if (inJoin) {
+        // A folder's bare name in a join: at the top or (for files under
+        // runner/) in runner/, plus beside the file on the tests' side (in app
+        // code, folders beside the file use HERE + relative(), so
+        // join(home, 'runner') in release-delegate.ts doesn't match
+        // runner/src/runner/, while readdirSync(join(root, 'shared')) still
+        // hashes shared/).
+        const baseDirs = testSide
+          ? (file.startsWith('runner/') ? [here, '.', 'runner'] : [here, '.'])
+          : (file.startsWith('runner/') ? ['.', 'runner'] : ['.']);
         for (const d of byBase.get(`${s}/`) ?? []) if (baseDirs.includes(path.posix.dirname(d))) addDir(d);
       }
     };
@@ -675,7 +732,7 @@ export function makeReader(root, tree) {
   const closure = (file) => {
     const rank = { leaf: 0, code: 1, test: 2 };
     const seen = new Map();
-    const todo = [[file, TEST_SIDE.test(file) ? 'test' : 'code']];
+    const todo = [[file, isTestSide(file) ? 'test' : 'code']];
     let all = false;
     while (todo.length) {
       const [f, m] = todo.pop();

@@ -640,25 +640,37 @@ test('the script runs from a folder with a space in its name', () => {
   }
 });
 
-test('inline import-types, runtime release/stat joins, bare app folders and scoped git reads stay narrow while real reads still invalidate', () => {
+test('runtime stat/release joins, deploy-git, and scoped git reads stay narrow while soundness edge cases still invalidate', () => {
   const root = tmp('narrow');
   try {
     const put = writer(root);
     put('runner/src/main.ts', "import { x } from './deep.ts';\nexport const m = x;\n");
     put('runner/src/deep.ts', 'export const x = 1;\n');
-    put('runner/src/types-only.ts', 'export type T = { a: number };\nexport const t = 1;\n');
     put('runner/src/dyn.ts', 'export const d = 1;\n');
     put('runner/src/release.ts', "export const has = (home: string, id: string) => fs.existsSync(path.join(home, 'runner', 'releases', id, 'src', 'main.ts'));\n");
     put('runner/src/restart.ts', "export const bin = (current: string) => fs.statSync(path.join(current, 'bin', 'tb')).isFile();\n");
     put('runner/bin/tb', '#!/usr/bin/env node\nimport "../src/main.ts";\n', 0o755);
-    put('runner/src/patches.ts', "export const isConvex = (dir: string) => fs.existsSync(path.join(dir, 'convex'));\nexport const wave = (out: string) => path.join(out, 'wave.png');\n");
-    put('runner/src/inline.ts', "export type Inline = { a?: import('./types-only.ts').T };\nexport const load = () => import('./dyn.ts').then((m) => m.d);\n");
+    put('runner/src/patches.ts', "export const isConvex = (dir: string) => dirs.isDir(path.join(dir, 'convex'));\nexport const wave = (out: string) => path.join(out, 'wave.png');\n");
+    // Soundness checks from Codex's review (30 Nov 2026):
+    // 1. Dynamic import().valueOf() is a real runtime import.
+    put('runner/src/dyn-val.ts', "export const load = async () => await import('./dyn.ts').valueOf();\n");
+    // 2. Later literal run after a dynamic subdir in join() still counts.
+    put('runner/src/sub-load.ts', "export const load = (sub: string) => import(path.join(import.meta.dirname, '..', sub, 'src', 'dyn.ts'));\n");
+    // 3. Non-stat bare-folder join in app code (readdirSync(join(root, 'shared'))) still hashes shared/.
+    put('runner/src/read-shared.ts', "export const list = (r: string) => fs.readdirSync(path.join(r, 'shared'));\n");
+    // 4. Bare adjacent executable name in a test still follows its imports.
+    put('runner/test/unit/go.mjs', "import '../../src/dyn.ts';\n");
     put('convex/schema.ts', 'export const s = 1;\n');
+    put('shared/a.json', '{}\n');
     put('desktop/gpui/wave.png', 'png\n');
     put('ios/App.swift', 'let x = 1\n');
     put('site/other.txt', 'other\n');
     put('.claude/settings.json', '{}\n');
-    put('runner/test/unit/rel.test.ts', "import '../../src/release.ts';\nimport '../../src/restart.ts';\nimport '../../src/patches.ts';\nimport '../../src/inline.ts';\n");
+    put('runner/test/unit/rel.test.ts', "import '../../src/release.ts';\nimport '../../src/restart.ts';\nimport '../../src/patches.ts';\n");
+    put('runner/test/unit/dyn-val.test.ts', "import '../../src/dyn-val.ts';\n");
+    put('runner/test/unit/sub-load.test.ts', "import '../../src/sub-load.ts';\n");
+    put('runner/test/unit/read-shared.test.ts', "import '../../src/read-shared.ts';\n");
+    put('runner/test/unit/bare-exec.test.ts', "spawnSync(process.execPath, ['go.mjs'], { cwd: import.meta.dirname });\n");
     // Fixture string containing cwd: REPO and rmSync(root) on a temp var don't
     // make the test read the whole checkout.
     put('runner/test/unit/str.test.ts', [
@@ -669,21 +681,33 @@ test('inline import-types, runtime release/stat joins, bare app folders and scop
     ].join('\n') + '\n');
     // Scoped git read on ios/ depends on ios/ (including new files there), not site/.
     put('runner/test/unit/scoped.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nspawnSync('git', ['grep', '-l', 'x', '--', 'ios', ':!ios/skip'], { cwd: REPO });\n");
-    // Unscoped git reads (-- ., only exclusions, variable pathspec) still read everything.
+    // Unscoped / tricky git reads still read everything:
+    // -- ., only exclusions, variable pathspec, grep with no pattern before --,
+    // ls-tree on a subdir tree-ish (HEAD:runner), and regex literal after if (...).
     put('runner/test/unit/dot.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nspawnSync('git', ['grep', 'x', '--', '.'], { cwd: REPO });\n");
     put('runner/test/unit/excl.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nspawnSync('git', ['grep', 'x', '--', ':!ios'], { cwd: REPO });\n");
     put('runner/test/unit/spread.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nspawnSync('git', ['-C', REPO, 'ls-tree', 'HEAD', '--', ...paths]);\n");
-    // A bare filename string in a runner/scripts module (like deploy-git.mjs's
-    // ['launch.mjs']) hashes that file as leaf without pulling in its imports;
-    // `$base/src` in a top-level script doesn't pull in runner/src/.
+    put('runner/test/unit/grep-nopat.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nspawnSync('git', ['grep', '--', 'ios'], { cwd: REPO });\n");
+    put('runner/test/unit/lstree-sub.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nspawnSync('git', ['-C', REPO, 'ls-tree', '-r', 'HEAD:runner', '--', 'scripts']);\n");
+    put('runner/test/unit/regex-ctrl.test.ts', "const REPO = path.resolve(import.meta.dirname, '../../..');\nif (true) /\"/.test('x'); spawnSync('git', ['grep', 'ios'], { cwd: REPO });\n");
+    // runner/scripts/deploy-git.mjs (code side) naming ['launch.mjs'] does not
+    // pull launch.mjs -> main.ts; `$base/src` in a top-level script doesn't pull runner/src/.
     put('runner/launch.mjs', "spawn(process.execPath, [path.join(root, 'src', 'main.ts')]);\n");
-    put('runner/scripts/git-helper.mjs', "export const names = ['launch.mjs'];\n");
+    put('runner/scripts/deploy-git.mjs', "export const names = ['launch.mjs'];\n");
     put('scripts/remote.sh', 'cp -R "$ROOT/scripts" "$base/src"\n');
-    put('runner/test/unit/helper-user.test.ts', "import '../../scripts/git-helper.mjs';\nconst r = path.join(ROOT, 'scripts', 'remote.sh');\n");
+    put('runner/test/unit/helper-user.test.ts', "import '../../scripts/deploy-git.mjs';\nconst r = path.join(ROOT, 'scripts', 'remote.sh');\n");
     put('runner/test/helpers/clean-env.ts', '');
     put('check.sh', '');
-    const files = ['test/unit/rel.test.ts', 'test/unit/str.test.ts', 'test/unit/scoped.test.ts', 'test/unit/dot.test.ts', 'test/unit/excl.test.ts', 'test/unit/spread.test.ts', 'test/unit/helper-user.test.ts'];
-    const wild = ['test/unit/dot.test.ts', 'test/unit/excl.test.ts', 'test/unit/spread.test.ts'];
+    const files = [
+      'test/unit/rel.test.ts', 'test/unit/dyn-val.test.ts', 'test/unit/sub-load.test.ts', 'test/unit/read-shared.test.ts',
+      'test/unit/bare-exec.test.ts', 'test/unit/str.test.ts', 'test/unit/scoped.test.ts', 'test/unit/dot.test.ts',
+      'test/unit/excl.test.ts', 'test/unit/spread.test.ts', 'test/unit/grep-nopat.test.ts', 'test/unit/lstree-sub.test.ts',
+      'test/unit/regex-ctrl.test.ts', 'test/unit/helper-user.test.ts',
+    ];
+    const wild = [
+      'test/unit/dot.test.ts', 'test/unit/excl.test.ts', 'test/unit/spread.test.ts',
+      'test/unit/grep-nopat.test.ts', 'test/unit/lstree-sub.test.ts', 'test/unit/regex-ctrl.test.ts',
+    ];
     const keys = () => testKeys(root, treeOf(root), files) as Map<string, string>;
     const before = keys();
     const changed = (rel: string, text: string) => {
@@ -694,13 +718,12 @@ test('inline import-types, runtime release/stat joins, bare app folders and scop
       if (old === undefined) fs.rmSync(abs); else put(rel, old);
       return files.filter((f) => after.get(f) !== before.get(f));
     };
-    assert.deepEqual(changed('runner/src/deep.ts', 'export const x = 2;\n'), wild, 'release/restart stat/release joins, bare module filename, and $base/src do not pull in main.ts/runner/src');
-    assert.deepEqual(changed('runner/launch.mjs', '// changed\n'), [...wild, 'test/unit/helper-user.test.ts'], 'bare filename still hashes the file itself as leaf');
-    assert.deepEqual(changed('runner/src/types-only.ts', 'export const t = 2;\n'), wild, 'inline import().Type is stripped');
-    assert.deepEqual(changed('runner/src/dyn.ts', 'export const d = 2;\n'), ['test/unit/rel.test.ts', ...wild], 'dynamic import().then() is kept');
-    assert.deepEqual(changed('convex/schema.ts', 'export const s = 2;\n'), wild, 'bare folder join in app code and mkdirSync do not pull in convex/');
+    assert.deepEqual(changed('runner/src/deep.ts', 'export const x = 2;\n'), wild, 'release/restart stat/release joins, deploy-git, and $base/src do not pull in main.ts/runner/src');
+    assert.deepEqual(changed('runner/src/dyn.ts', 'export const d = 2;\n'), ['test/unit/dyn-val.test.ts', 'test/unit/sub-load.test.ts', 'test/unit/bare-exec.test.ts', ...wild], 'dynamic import().valueOf(), second join run, and bare adjacent script imports all invalidate');
+    assert.deepEqual(changed('shared/a.json', '{"a":1}\n'), ['test/unit/read-shared.test.ts', ...wild], 'non-stat bare-folder join in app code hashes shared/');
+    assert.deepEqual(changed('convex/schema.ts', 'export const s = 2;\n'), wild, 'isDir(join(dir, convex)) and mkdirSync do not pull in convex/');
     assert.deepEqual(changed('desktop/gpui/wave.png', 'png2\n'), wild, 'distant bare asset name in app code does not match desktop/');
-    assert.deepEqual(changed('site/other.txt', 'other2\n'), wild, 'string fixtures, rmSync and scoped git grep do not depend on site/');
+    assert.deepEqual(changed('site/other.txt', 'other2\n'), wild, 'string fixtures, rmSync and scoped git grep do not depend on site/; regex-ctrl/grep-nopat/lstree-sub stay wildcard');
     assert.deepEqual(changed('ios/App.swift', 'let x = 2\n'), ['test/unit/scoped.test.ts', ...wild], 'scoped git grep depends on ios/');
     assert.deepEqual(changed('ios/New.swift', 'let y = 1\n'), ['test/unit/scoped.test.ts', ...wild], 'scoped git grep catches a new file in ios/');
   } finally {
