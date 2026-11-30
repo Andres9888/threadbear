@@ -18,17 +18,6 @@ final class AppModel {
     private(set) var projects: [String: PhoneProject] = [:]
     /// The logins and their models (backend API 20), for the new thread pickers.
     private(set) var accounts: [PhoneAccount] = []
-    /// The Pocket's cards, from the file until the backend answers, so they
-    /// show with no signal.
-    private(set) var pocket: [PocketCard] = []
-    var showsPocket: Bool { isFake || !pocket.isEmpty || (apiVersion ?? 0) >= BackendCompatibility.pocketAPIVersion }
-    /// The newest card's time when the Pocket was last open, for the badge
-    /// on its button. Kept on this phone only: it's about what this phone has shown.
-    private var pocketSeenUpTo = UserDefaults.standard.string(forKey: "pocketSeenUpTo")
-    var pocketHasNew: Bool { PocketDeck.hasNew(pocket, seenUpTo: pocketSeenUpTo) }
-    /// `-ThreadbearPocket`: start with the Pocket open, for screenshots and
-    /// for checking it on the phone, where nothing can tap the button.
-    var opensPocketAtLaunch = false
     var opensSettingsAtLaunch = false
     /// `-ThreadbearOpenModelPicker`: open the model picker sheet on launch, for screenshots.
     var opensModelPickerAtLaunch = false
@@ -1166,7 +1155,6 @@ final class AppModel {
 
     init() {
         let args = ProcessInfo.processInfo.arguments
-        opensPocketAtLaunch = args.contains("-ThreadbearPocket")
         // `-ThreadbearSettings`: start on Settings, for screenshots.
         opensSettingsAtLaunch = args.contains("-ThreadbearSettings")
         opensModelPickerAtLaunch = args.contains("-ThreadbearOpenModelPicker")
@@ -2036,8 +2024,6 @@ final class AppModel {
     func leaveDemo() {
         stop()
         watchdog.reset()
-        pocket = []
-        pocketSeenUpTo = UserDefaults.standard.string(forKey: "pocketSeenUpTo")
         resetStarredSync()
         starredModels = UserDefaults.standard.stringArray(forKey: "starredModels") ?? []
         resetUserPrefsSync()
@@ -2065,32 +2051,7 @@ final class AppModel {
         loaded = []
     }
 
-    func markPocketSeen() {
-        let seen = PocketDeck.seenUpTo(pocket, after: pocketSeenUpTo)
-        guard seen != pocketSeenUpTo else { return }
-        pocketSeenUpTo = seen
-        // The demo's cards aren't yours, so looking at them mustn't count.
-        if !isFake { UserDefaults.standard.set(seen, forKey: "pocketSeenUpTo") }
-    }
-
-    func removePocketCard(_ card: PocketCard) {
-        guard let backend else { return }
-        // Gone at once, and back if the backend wouldn't have it.
-        let before = pocket
-        pocket.removeAll { $0.id == card.id }
-        Task {
-            do { try await backend.removePocketCard(id: card.id) } catch {
-                pocket = before
-                lastError = error.localizedDescription
-            }
-        }
-    }
-
     func unpair() {
-        PocketStore.standard.clear()
-        pocket = []
-        UserDefaults.standard.removeObject(forKey: "pocketSeenUpTo")
-        pocketSeenUpTo = nil
         resetStarredSync()
         resetUserPrefsSync()
         clearLocalSyncedPrefs()
@@ -2340,7 +2301,6 @@ final class AppModel {
                 UserDefaults.standard.set(nextURL, forKey: "syncedPrefsDeploymentURL")
             }
             watchdog.connectionStarted(at: .now, automatic: automatic)
-            pocket = PocketStore.standard.load()
         } else {
             watchdog.reset()
             starredModels = []
@@ -2388,12 +2348,6 @@ final class AppModel {
                 self.tasks.append(self.follow(backend.counts()) { model, counts in
                     model.tucks.countsArrived(old: model.counts?.hibernating, new: counts.hibernating)
                     model.counts = counts
-                })
-            }
-            if (identity.apiVersion ?? 0) >= BackendCompatibility.pocketAPIVersion, !Task.isCancelled, let self {
-                self.tasks.append(self.follow(backend.pocket()) { model, cards in
-                    model.pocket = cards
-                    if !model.isFake { PocketStore.standard.save(cards) }
                 })
             }
             if (identity.apiVersion ?? 0) >= BackendCompatibility.starredModelsAPIVersion, !Task.isCancelled, let self {
@@ -2487,33 +2441,6 @@ final class AppModel {
         }
     }
 
-    /// A finished quick ask, kept as a thread by the runner (backend API 10). The thread's id once
-    /// it's made; nil if the runner hasn't taken it within a while (the Mac's asleep), in which
-    /// case it's made when the runner's back.
-    func keepQuickAsk(_ record: QuickAskRecord) async throws -> String? {
-        guard let backend else { throw TransportError.server("Pair with your Mac to keep answers as threads.") }
-        if let apiVersion, apiVersion < BackendCompatibility.quickAskAPIVersion {
-            throw TransportError.server("Update Threadbear on your Mac to keep answers as threads.")
-        }
-        let commandId = try await backend.quickAsk(record)
-        return try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask {
-                for try await status in backend.command(commandId) {
-                    if let threadId = status?.threadId { return threadId }
-                    if status?.state == .failed { throw TransportError.server(status?.note ?? "The runner couldn't keep it.") }
-                }
-                return nil
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(30))
-                return nil
-            }
-            let first = try await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-    }
-
     /// A reply button with this phone's press on top (`commands`), kept once
     /// done: a row outside the live tail may never catch up.
     func pressLook(_ button: MessageButton, in threadId: String) -> ReplyButtons.Look {
@@ -2589,9 +2516,7 @@ final class AppModel {
 }
 
 /// The pairing, in the Keychain (the token) and UserDefaults (the URL).
-/// Quick Ask's lesson: a setup flow for another source overwrote its
-/// Keychain token, so the token here is keyed by deployment and nothing
-/// else ever writes it.
+/// Keyed by deployment so another setup flow can't overwrite it.
 enum PairingStore {
     private static let urlKey = "pairing.deploymentURL"
     private static let service = "com.mikecann.threadbear.token"
