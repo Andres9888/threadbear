@@ -121,3 +121,24 @@ test('backend snapshots include the shared image validator used by uploads and t
   fs.appendFileSync(path.join(dest, helper), '\n// changed shared policy\n');
   assert.notEqual(api.snapshotDigest(dest, backend.EXPORT_PATHS), digest);
 });
+
+for (const kind of ['file', 'symlink'] as const) {
+  test(`an optional nested snapshot path does not install its ${kind} ancestor`, { skip: kind === 'symlink' && IS_WINDOWS }, () => {
+    const { root, repo, g } = fixture();
+    g('rm', '-r', 'runner');
+    if (kind === 'symlink') fs.symlinkSync(root, path.join(repo, 'runner'));
+    else fs.writeFileSync(path.join(repo, 'runner'), 'not a directory');
+    g('add', 'runner'); g('commit', '-qm', 'ancestor');
+    const dest = path.join(root, 'snapshot'); fs.mkdirSync(dest);
+    api.snapshotCommit(repo, '', g('rev-parse', 'HEAD'), dest, ['runner/src/main.ts']);
+    assert.deepEqual(fs.readdirSync(dest), []);
+  });
+}
+
+test('a nested snapshot digest refuses a symlink ancestor even when its target has identical bytes', { skip: IS_WINDOWS }, () => {
+  const root = tmpDir(); const dest = path.join(root, 'snapshot'); const outside = path.join(root, 'outside');
+  fs.mkdirSync(path.join(dest, 'runner'), { recursive: true });
+  fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, 'policy.ts'), 'verified bytes');
+  fs.symlinkSync(outside, path.join(dest, 'runner/src'));
+  assert.throws(() => api.snapshotDigest(dest, ['runner/src/policy.ts']), /snapshot parent is not a real directory/);
+});
