@@ -10,6 +10,8 @@ export function BudgetedPicture({ src, style, onRefused, ...props }: ImgHTMLAttr
   const refused = useRef(onRefused);
   useEffect(() => { refused.current = onRefused; }, [onRefused]);
   const [checked, setChecked] = useState<{ source: string; url: string }>();
+  const [loaded, setLoaded] = useState<string>();
+  const [geometry, setGeometry] = useState<{ source: string; width: number; height: number }>();
   useEffect(() => {
     const img = element.current;
     if (!img || !src) return;
@@ -62,5 +64,13 @@ export function BudgetedPicture({ src, style, onRefused, ...props }: ImgHTMLAttr
     observer.observe(img);
     return () => { observer.disconnect(); stop?.(); };
   }, [src]);
-  return <img {...props} data-picture-source={src} ref={element} src={checked?.source === src ? checked?.url : undefined} decoding="async" style={{ minWidth: props.width ?? 64, minHeight: props.height ?? 64, ...style }} />;
+  const held = geometry?.source === src && checked?.url !== loaded ? geometry : undefined;
+  return <img {...props} data-picture-source={src} ref={element} src={checked?.source === src ? checked?.url : undefined} decoding="async" onLoad={(event) => {
+    const img = event.currentTarget;
+    if (img.currentSrc !== checked?.url) return;
+    const rect = img.getBoundingClientRect();
+    setGeometry({ source: src ?? '', width: rect.width, height: rect.height });
+    setLoaded(img.currentSrc);
+    props.onLoad?.(event);
+  }} style={{ minWidth: props.width ?? 64, minHeight: props.height ?? 64, ...(held ? { width: held.width, height: held.height } : {}), ...style }} />;
 }
