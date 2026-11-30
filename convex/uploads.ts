@@ -13,7 +13,7 @@
 //
 // The claim and finish mutations are passed in, so this has nothing of
 // Convex's own and a test can play a route with the in-memory backend.
-import { hasImageSignature, imageBudget } from './imageBudget.ts';
+import { hasImageSignature, imageBudget } from '../runner/src/image-budget.ts';
 
 /** What a claim mutation answers: the claim to finish with, or why not. */
 export type Claimed = { claim: string } | false | 'later';

@@ -1379,6 +1379,7 @@ function Still({ url, preview, isPage, onSize }: { url?: string; preview: boolea
     <>
       {!loaded ? <span className="spinner rb-still-spin" /> : null}
       <Picture
+        data-picture-source={url}
         src={url}
         alt=""
         draggable={false}

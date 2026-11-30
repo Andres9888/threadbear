@@ -95,3 +95,13 @@ test('missing and unpublished links return an uncached 404', async () => {
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(await response.text(), 'This artifact is unavailable.');
 });
+
+test('artifact viewer streams stop cleanly on a reader cancellation', async () => {
+  const response = artifactPage(new Blob(['x'.repeat(MAX_ARTIFACT_BYTES)]));
+  const reader = response.body!.getReader();
+  assert.equal((await reader.read()).done, false);
+  await reader.cancel();
+  const tooBig = artifactPage(new Blob(['x'.repeat(MAX_ARTIFACT_BYTES + 1)]), { 'Set-Cookie': 'cleared' });
+  assert.equal(tooBig.status, 413);
+  assert.equal(tooBig.headers.get('set-cookie'), 'cleared');
+});

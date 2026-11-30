@@ -6,7 +6,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { imagesInEvent, localImagePath, markdownImages, PAGE_TYPE, PIN_TOOL, readReplyImage, readShareImage, replyImagesInEvent } from '../../src/share-images.ts';
 import { tmpDir } from '../helpers/tmp.ts';
-import { imageBudget } from '../../../convex/imageBudget.ts';
+import { imageBudget } from '../../src/image-budget.ts';
 
 test('share images: Markdown pictures on this Mac, not on the web', () => {
   const home = '/Users/ann';

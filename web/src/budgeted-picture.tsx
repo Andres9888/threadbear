@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ImgHTMLAttributes } from 'react';
 import { pictureBudget } from './picture-budget';
-import { imageBudget, IMAGE_BUDGET } from '../../convex/imageBudget';
+import { imageBudget, IMAGE_BUDGET } from '../../runner/src/image-budget';
 
 const downloads = pictureBudget(4);
 const decoders = pictureBudget(IMAGE_BUDGET.totalPixels);

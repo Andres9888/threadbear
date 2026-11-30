@@ -10,7 +10,7 @@ import { absolute } from './highlights.ts';
 import { sniffAudio, sniffImage, sniffVideo, type ImageInfo } from './media.ts';
 import { IS_WINDOWS, isLocalPath, realPath } from './platform.ts';
 import { isSpace, seeker } from './linear-text.ts';
-import { imageBudget } from '../../convex/imageBudget.ts';
+import { imageBudget } from './image-budget.ts';
 
 // A picture bigger than this stays on the Mac.
 export const SHARE_IMAGE_BYTES = 10 * 1024 * 1024;

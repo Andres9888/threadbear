@@ -45,6 +45,7 @@ export function clearArtifactTicketCookie(slug: string, secure: boolean): string
 // an opaque srcdoc child; the inherited parent frame-src policy also blocks
 // that child's later self-navigation (a child sandbox alone does not).
 export const ARTIFACT_CSP = [
+  'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads',
   "default-src 'none'",
   "script-src 'unsafe-inline' 'unsafe-eval' blob: data:",
   "style-src 'unsafe-inline' blob: data:",
@@ -52,6 +53,7 @@ export const ARTIFACT_CSP = [
   'font-src data: blob:',
   'media-src data: blob:',
   'worker-src blob:',
+  "webrtc 'block'",
   "connect-src 'none'",
   "frame-src 'none'",
   "base-uri 'none'",
@@ -84,7 +86,7 @@ export function artifactPage(
     return new Response('This artifact is unavailable.', { status: 404, headers: { ...missingHeaders, ...extraHeaders } });
   }
   const blob = content instanceof Blob ? content : new Blob([content]);
-  if (blob.size > MAX_ARTIFACT_BYTES) return new Response('This artifact is too large.', { status: 413, headers: missingHeaders });
+  if (blob.size > MAX_ARTIFACT_BYTES) return new Response('This artifact is too large.', { status: 413, headers: { ...missingHeaders, ...extraHeaders } });
   const safeTitle = escapeHtml(body && typeof body === 'object' && !(body instanceof Blob) ? body.title ?? title : title);
   const head = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${safeTitle}</title><style>
   :root {color-scheme:light dark;font:14px system-ui} body{margin:0;display:flex;flex-direction:column;height:100dvh} header{padding:8px 12px;border-bottom:1px solid #8885;display:flex;gap:12px;align-items:center} #link[hidden]{display:none} #destination{overflow-wrap:anywhere} iframe{border:0;flex:1;width:100%;min-height:0} button,a{font:inherit} #link{padding:10px;background:Canvas;border-bottom:1px solid #8885}
@@ -109,23 +111,30 @@ export function artifactPage(
   })();</script></body></html>`;
   const encoder = new TextEncoder();
   const reader = blob.stream().getReader();
+  let cancelled = false;
+  let released = false;
+  const release = () => { if (!released) { reader.releaseLock(); released = true; } };
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      controller.enqueue(encoder.encode(head));
+    start(controller) { controller.enqueue(encoder.encode(head)); },
+    async pull(controller) {
       try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          for (let at = 0; at < value.length; at += 16_384) {
-            const encoded = btoa(String.fromCharCode(...value.subarray(at, at + 16_384)));
-            controller.enqueue(encoder.encode(`<script>parts.push("${encoded}")</script>`));
-          }
+        const { done, value } = await reader.read();
+        if (cancelled) return;
+        if (done) {
+          release();
+          controller.enqueue(encoder.encode(finish));controller.close();
+          return;
         }
-        controller.enqueue(encoder.encode(finish));controller.close();
-      } catch (error) { controller.error(error); }
-      finally { reader.releaseLock(); }
+        for (let at = 0; at < value.length; at += 16_384) {
+          const encoded = btoa(String.fromCharCode(...value.subarray(at, at + 16_384)));
+          controller.enqueue(encoder.encode(`<script>parts.push("${encoded}")</script>`));
+        }
+      } catch (error) { if (!cancelled) { release(); controller.error(error); } }
     },
-    cancel() { return reader.cancel(); },
+    async cancel(reason) {
+      cancelled = true;
+      if (!released) { try { await reader.cancel(reason); } finally { release(); } }
+    },
   });
   return new Response(stream, { status: 200, headers: { ...baseHeaders, 'Content-Security-Policy': ARTIFACT_CSP, 'Content-Type': 'text/html; charset=utf-8', ...extraHeaders } });
 }

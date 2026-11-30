@@ -2,7 +2,7 @@
 export const REVIEW_LIMITS = { bytes: 256 * 1024, reviews: 100, options: 12, shots: 48, marks: 96, text: 64 * 1024 } as const;
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const id = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v) && !['constructor', 'prototype'].includes(v);
+const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(v) && !['__proto__', 'constructor', 'prototype'].includes(v);
 const count = (v: unknown, max: number) => v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= max);
 
 export function boundedReviewResult(value: unknown): boolean {
