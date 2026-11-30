@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const nightly = fileURLToPath(new URL('../../../scripts/parity/nightly.sh', import.meta.url));
+const reportScript = fileURLToPath(new URL('../../../scripts/parity/report.py', import.meta.url));
 const quota = 'no Claude login with room in the small-model pool';
 
 test('nightly parity reports a quota block once and keeps reporting new failures', (t) => {
@@ -16,12 +17,13 @@ test('nightly parity reports a quota block once and keeps reporting new failures
   fs.writeFileSync(path.join(home, 'ssh'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   const galleries = path.join(home, 'Library', 'Caches', 'Threadbear', 'parity');
   let day = 0;
-  const report = (lookErrors: string[], failures: string[] = [], { looked = true, compared = false, legacy = false } = {}) => {
+  const report = (lookErrors: string[], failures: string[] = [], { looked = true, compared = false, legacy = false, preview = false } = {}) => {
     const gallery = path.join(galleries, `2026-11-${String(++day).padStart(2, '0')}-0400`);
     fs.mkdirSync(gallery, { recursive: true });
     const file = path.join(gallery, 'results.json');
     const results = JSON.stringify({ failures, differences: [], looked, ...(!legacy ? { compared } : {}), lookErrors });
     fs.writeFileSync(file, results);
+    if (preview) execFileSync('/usr/bin/python3', [reportScript, gallery]);
     const out = execFileSync('bash', [nightly, '--check'], {
       encoding: 'utf8',
       env: { ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, THREADBEAR_PARITY_HOST: 'fixture' },
@@ -30,7 +32,7 @@ test('nightly parity reports a quota block once and keeps reporting new failures
     assert.ok(fs.existsSync(path.join(gallery, '.reported')));
     return out;
   };
-  assert.match(report([quota]), /no Claude login with room/);
+  assert.match(report([quota], [], { preview: true }), /no Claude login with room/, 'an interrupted check can still report the first warning');
   assert.equal(report([quota]), '');
   const next = report([quota, 'judge timed out'], ['missing phone picture']);
   assert.match(next, /missing phone picture/);
@@ -51,5 +53,6 @@ test('nightly parity reports a quota block once and keeps reporting new failures
   assert.equal(report([quota]), '', 'a legacy gallery without comparable captures does not prove recovery either');
   fs.unlinkSync(marker);
   fs.mkdirSync(marker);
+  fs.writeFileSync(path.join(galleries, `2026-11-${String(day).padStart(2, '0')}-0400`, 'results.json'), 'null');
   assert.match(report([], ['missing phone picture'], { compared: true }), /missing phone picture/, 'marker I/O cannot hide a real failure');
 });

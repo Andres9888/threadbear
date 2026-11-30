@@ -38,25 +38,41 @@ def previous_quota(gallery):
             result = json.loads((previous / "results.json").read_text())
         except (OSError, ValueError):
             continue
-        errors = result.get("lookErrors", [])
-        if QUOTA in errors:
-            return True
-        if compared_successfully(result):
-            return False
-    return False
+        # A damaged historical gallery can't hide the current report.
+        with suppress(AttributeError, TypeError):
+            if QUOTA in (result.get("lookErrors") or []):
+                return previous.name
+            if compared_successfully(result):
+                return None
+    return None
 
 
 def main(gallery):
     result = json.loads((gallery / "results.json").read_text())
+    failures = result["failures"] + result.get("differences", [])
     errors = result.get("lookErrors", [])
     state = gallery.parent / ".visual-quota"
     try:
         saved = state.read_text().strip()
     except (OSError, UnicodeError):
         saved = None
-    reported = saved == "reported" if saved in ("reported", "clear") else previous_quota(gallery)
+    last_reported = None
+    if saved != "clear":
+        name = (saved or "").removeprefix("reported ")
+        if name and name == Path(name).name and name.startswith("20") and name < gallery.name:
+            previous = gallery.parent / name
+            if not previous.exists() or (previous / ".reported").is_file():
+                last_reported = name
+        last_reported = last_reported or previous_quota(gallery)
     blocked = QUOTA in errors
-    current = "reported" if blocked or (reported and not compared_successfully(result)) else "clear"
+    if blocked and last_reported:
+        errors = [error for error in errors if error != QUOTA]
+    if errors:
+        failures.append("The looks check could not compare some scenarios: " + "; ".join(errors))
+
+    current = "clear"
+    if blocked or (last_reported and not compared_successfully(result)):
+        current = f"reported {last_reported or gallery.name}"
     if current != saved:
         temporary = state.with_name(f"{state.name}.{os.getpid()}")
         try:
@@ -67,12 +83,8 @@ def main(gallery):
             with suppress(OSError):
                 temporary.unlink()
 
-    for failure in result["failures"] + result.get("differences", []):
+    for failure in failures:
         print(failure)
-    if blocked and reported:
-        errors = [error for error in errors if error != QUOTA]
-    if errors:
-        print("The looks check could not compare some scenarios: " + "; ".join(errors))
 
 
 if __name__ == "__main__":

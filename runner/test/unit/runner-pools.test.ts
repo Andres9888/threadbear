@@ -34,7 +34,7 @@ function room(pct: number, resetsIn?: number, blocked = false): Account['usage']
   };
 }
 
-function poolHarness(o: { accounts?: Account[]; pools?: Pool[]; copy?: boolean; experiments?: Record<string, boolean> } = {}) {
+function poolHarness(o: { accounts?: Account[]; pools?: Pool[]; copy?: boolean; experiments?: Record<string, boolean>; recordRefusal?: boolean } = {}) {
   const fake = new FakeAccounts(o.accounts ?? withCodex());
   const records: [string, UsageReading][] = [];
   const usage: UsageSink = { record: (id, r) => void records.push([id, r]) };
@@ -44,7 +44,7 @@ function poolHarness(o: { accounts?: Account[]; pools?: Pool[]; copy?: boolean; 
   const signIn: SignInSink = {
     noteRefused: (id) => {
       signInLog.push(`refused ${id}`);
-      fake.base = fake.base.map((a) => (a.id === id ? { ...a, signedOut: true } : a));
+      if (o.recordRefusal !== false) fake.base = fake.base.map((a) => (a.id === id ? { ...a, signedOut: true } : a));
     },
     noteWorked: (id) => void signInLog.push(`worked ${id}`),
     onChange: () => () => {},
@@ -172,6 +172,26 @@ for (const provider of ['claude', 'codex'] as const) test(`an opted-in schedule 
 
   await sched.update({ scheduleId: sc.id, modelFallback: false });
   assert.equal(h.runner.get(await run()).accountId, 'claude-fable', 'an exact schedule cannot spill to another model');
+
+  h.setUsage('claude-other', room(0));
+  h.setUsage('codex-main', room(0));
+  await sched.update({ scheduleId: sc.id, modelFallback: true });
+  const waiting = h.runner.get(await run());
+  assert.equal(waiting.accountId, 'claude-fable');
+  assert.equal(waiting.model, 'fable', 'keep the preference if nobody in the pool can start');
+});
+
+test('a preferred scheduled model falls back after an auth refusal even if the account still looks signed in', async () => {
+  const accounts = [
+    listedLogin('claude-fable', 'claude', [modelChoice('fable')]),
+    listedLogin('codex-main', 'codex', [modelChoice('gpt-6-luna')]),
+  ];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: accounts.map((account) => account.id) }], recordRefusal: false });
+  const { thread } = h.runner.create({ text: 'Write the weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  h.adapter.last.init();
+  h.adapter.last.result('failed', undefined, 'Sign in required', { errorKind: 'auth' });
+  await tick();
+  assert.equal(h.runner.get(thread.id).accountId, 'codex-main');
 });
 
 test('a named model uses the login listing it even when another login of that provider has more room', () => {

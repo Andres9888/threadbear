@@ -134,6 +134,7 @@ export const poolsPart = {
     const prefer = json?.accountId ?? this.cfg.defaults.accountId;
     const now = this.clock.now();
     const hint = named ? p.provider : undefined;
+    let preferredWithoutRoom: string | undefined;
     if (p.model) {
       const model = p.model;
       const search = pool ? [pool, ...pools.filter((x) => !named && x !== pool)] : [];
@@ -149,6 +150,7 @@ export const poolsPart = {
       }
       const pooled = matches.filter((a) => pooledIds.has(a.id));
       const known = pooled.length ? pooled : matches;
+      if (p.modelFallback && pool) preferredWithoutRoom = poolAccounts(pool, known)[0]?.id;
       const candidates = p.modelFallback ? known.filter(loginOk) : known;
       // Both remote pickers show duplicate ids once, with Claude and
       // Codex first. A Mac picker can name its provider.
@@ -188,6 +190,9 @@ export const poolsPart = {
       const next = nextLogin(pool, accounts, { accountId: '', provider }, now);
       if (!('waitUntil' in next)) accountId = next.accountId;
     }
+    // If there is nothing to fall back to yet, keep the preferred model
+    // on the waiting thread. The next login with room can still take it.
+    if (!accountId && preferredWithoutRoom) return { poolId: pool.id, accountId: preferredWithoutRoom };
     accountId ??= poolAccounts(pool, accounts).find((a) => a.provider === provider)?.id ?? poolAccounts(pool, accounts)[0].id;
     return { poolId: pool.id, accountId, ...(p.modelFallback ? { useDefaultModel: true } : {}) };
   },
@@ -247,7 +252,7 @@ export const poolsPart = {
     const next = nextLogin(pool, accounts, rec, now);
     if ('waitUntil' in next) {
       if (waits) {
-        const lead = rec.explicitModel && rec.model
+        const lead = rec.explicitModel && rec.model && !rec.modelFallback
           ? `No login in ${pool.title} has room for ${was ? modelTitle(was, rec.model) : rec.model}.`
           : `Every login in ${pool.title} is out of room.`;
         this.startWait(st, next, lead);
@@ -276,7 +281,7 @@ export const poolsPart = {
     if (was?.provider !== 'claude') return;
     // The refusal may not have reached the list (no SignInState: tests, or
     // a fork's): never move back onto it.
-    const eligible = this.poolTurnAccounts(rec, pool, accounts).map((a) => (a.id === rec.accountId ? { ...a, signedOut: true } : a));
+    const eligible = this.poolTurnAccounts(rec, pool, accounts.map((a) => (a.id === rec.accountId ? { ...a, signedOut: true } : a)));
     const next = nextLogin(pool, eligible, rec, this.clock.now());
     if ('waitUntil' in next) return;
     this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, `${was?.title ?? rec.accountId} is signed out`);
@@ -341,7 +346,9 @@ export const poolsPart = {
       if (checked.effort) rec.effort = checked.effort;
       else delete rec.effort;
       const model = rec.model ? modelTitle(to, rec.model) : to.defaultModel ? modelTitle(to, to.defaultModel) : "the account's default model";
-      note += ` It's on ${providerName(to.provider)} now, with ${model}${rec.sessionUsed ? ' and a summary of the thread so far' : ''}.`;
+      note += providerChanged
+        ? ` It's on ${providerName(to.provider)} now, with ${model}${rec.sessionUsed ? ' and a summary of the thread so far' : ''}.`
+        : ` It now uses ${model}.`;
     }
     if (rt.session) {
       this.cli(st, { kind: 'leave' });

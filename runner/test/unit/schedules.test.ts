@@ -1020,6 +1020,8 @@ test('agents schedule messages to their own thread by default', async () => {
   // A new-thread schedule's account, model and folder can move (the
   // standup that needed the login with Slack, 5 Nov); a thread's can't.
   const dailyId = sched.list().find((x) => x.title === 'Morning summary')!.id;
+  assert.match((await call('update_schedule', { scheduleId: dailyId, pool: 'claude', model: 'fable', modelFallback: true })).text, /fable preferred/);
+  assert.equal(sched.find(dailyId).modelFallback, true);
   const moved = await call('update_schedule', { scheduleId: dailyId.slice(0, 8), account: 'claude-3', model: 'opus', effort: 'high', permissionMode: 'ask', folder: '..' });
   assert.equal(moved.error, false, moved.text);
   assert.match(moved.text, /\(claude-3, opus, high, ask\)/);
