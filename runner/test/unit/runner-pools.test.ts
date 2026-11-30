@@ -374,7 +374,7 @@ test('moving a quota-deferred run to a pool with room sends its queued prompt', 
   assert.deepEqual(userMessages(h, thread.id).map(e => [e.turnId, e.text]), [[turnId, 'Weekly review']]);
 });
 
-test('deleting a new-thread schedule takes back its deferred prompt across restart', async (t) => {
+for (const stale of [false, true]) test(`deleting a new-thread schedule takes back its deferred prompt across restart${stale ? ' with a stale record' : ''}`, async (t) => {
   const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: fableRoom(0) }];
   const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
   const scheduler = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger });
@@ -384,12 +384,103 @@ test('deleting a new-thread schedule takes back its deferred prompt across resta
   const { threadId } = await scheduler.runNow(schedule.id);
   assert.ok(threadId);
   assert.ok(h.runner.get(threadId).waitingForRoom);
+  const before = h.store.load(threadId)!;
   await scheduler.delete(schedule.id);
+  if (stale) h.store.save(before);
   const restarted = h.restart();
   restarted.clock.advance(61 * MIN);
   await tick();
   assert.equal(restarted.runner.get(threadId).waitingForRoom, undefined);
   assert.equal(restarted.adapter.sessions.length, 0);
+});
+
+for (const change of ['message', 'paused', 'unpool', 'agent pin', 'agent pool move'] as const) {
+  test(`a deferred schedule keeps its prompt in order on ${change}`, async () => {
+    const accounts = [
+      { ...listedLogin('first', 'claude', [modelChoice('opus')]), defaultModel: 'opus', usage: opusLimit() },
+      listedLogin('second', 'claude', [modelChoice('opus')]),
+    ];
+    const h = poolHarness({ accounts, pools: [
+      { id: 'main', title: 'Main', accountIds: ['first'] },
+      { id: 'other', title: 'Other', accountIds: ['second'] },
+    ] });
+    const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+    if (change === 'paused') h.runner.update({ threadId: thread.id, carryOnAtReset: false });
+    if (change === 'unpool') h.runner.update({ threadId: thread.id, poolId: null });
+    if (change === 'agent pin') h.runner.update({ threadId: thread.id, accountId: 'second', byAgent: true });
+    if (change === 'agent pool move') h.runner.update({ threadId: thread.id, poolId: 'other', byAgent: true });
+    assert.equal(h.adapter.sessions.length, 0);
+    if (change === 'message') {
+      h.runner.send(thread.id, 'One more thing');
+      assert.equal(h.adapter.sessions.length, 0);
+      h.clock.advance(6 * MIN);
+    } else {
+      h.setUsage('first', room(90));
+      h.runner.send(thread.id, 'One more thing');
+    }
+    await tick();
+    assert.deepEqual(userMessages(h, thread.id).map(e => e.text), ['Weekly review']);
+    h.adapter.last.init();
+    h.adapter.last.result();
+    await tick();
+    assert.deepEqual(userMessages(h, thread.id).map(e => e.text), ['Weekly review', 'One more thing']);
+  });
+}
+
+test('a fallback uses the model reported by the active CLI to recognise a separate limit', async () => {
+  const h = poolHarness({
+    accounts: [listedLogin('first', 'claude')],
+    pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }],
+  });
+  h.fake.learn = () => false;
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  h.adapter.last.init(undefined, 'claude-opus-5-5');
+  h.setUsage('first', opusLimit());
+  limit(h.adapter.last);
+  await tick();
+  assert.equal(h.records.some(([, reading]) => reading.blocked), false);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 6 * MIN).toISOString());
+});
+
+test('a scheduled start waits for both quotas before switching from an exhausted CLI default', async () => {
+  const models = [modelChoice('opus'), modelChoice('sonnet')];
+  const modelWindows = [
+    { ...opusLimit().windows[1], resetsAt: new Date(START + 10 * MIN).toISOString() },
+    { kind: 'weekly_model' as const, title: 'Weekly Sonnet', remainingPercent: 0, resetsAt: new Date(START + 2 * MIN).toISOString() },
+  ];
+  const account = { ...listedLogin('first', 'claude', models), defaultModel: 'opus' };
+  const h = poolHarness({ accounts: [account], pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  h.setUsage('first', { ...room(0, 4)!, windows: [...room(0, 4)!.windows, ...modelWindows] });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(h.adapter.sessions.length, 0);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 5 * MIN).toISOString());
+  h.setUsage('first', { ...room(90)!, windows: [...room(90)!.windows, ...modelWindows] });
+  h.clock.advance(5 * MIN);
+  await tick();
+  assert.equal(h.adapter.last.opts.model, 'sonnet');
+  assert.match(notes(h, thread.id).at(-1)!, /opus is unavailable on first.*uses sonnet/i);
+});
+
+test('deleting a schedule during a model probe prevents its first thread from starting', async (t) => {
+  const open = new FakeAdapter('opencode');
+  let finishProbe!: (models: ModelChoice[]) => void;
+  open.models = () => new Promise((resolve) => { finishProbe = resolve; });
+  const h = makeHarness(undefined, { pools: [{ id: 'main', title: 'Main', accountIds: ['open'] }] }, {
+    adapters: { opencode: open },
+    accounts: new FakeAccounts([{ ...listedLogin('open', 'opencode'), usage: room(0, 10) }]),
+  });
+  const scheduler = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger });
+  scheduler.start();
+  t.after(() => scheduler.stop());
+  const schedule = await scheduler.create({ text: 'Weekly review', cron: '@weekly', poolId: 'main', model: 'unknown-model', modelFallback: true });
+  const running = scheduler.runNow(schedule.id);
+  await tick();
+  assert.ok(finishProbe);
+  assert.equal(h.runner.list().length, 0);
+  await scheduler.delete(schedule.id);
+  finishProbe([modelChoice('unknown-model')]);
+  await assert.rejects(running, /schedule was deleted/);
+  assert.equal(h.runner.list().length, 0);
 });
 
 test('a named model uses the login listing it even when another login of that provider has more room', () => {

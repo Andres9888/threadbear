@@ -332,7 +332,7 @@ export const poolsPart = {
     }
     const now = this.clock.now();
     const was = this.usableAccounts().find((a) => a.id === rec.accountId);
-    const model = rec.model ?? was?.defaultModel;
+    const model = rec.model ?? st.rt.sessionModel ?? was?.defaultModel;
     const modelLimit = rec.modelFallback && model && was && loginOk(was) ? exhaustedModelWindow(was, model, now) : undefined;
     if (was && !modelLimit) this.markRanDry(was);
     if (this.bucket(rec) !== 'inbox') return;
@@ -486,6 +486,7 @@ export const poolsPart = {
     if (!on) {
       if (rec.carryOnAtReset === false) return;
       rec.carryOnAtReset = false;
+      if (rec.queue[0]?.waitForRoom === 'reset') rec.queue[0].waitForRoom = 'message';
       if (rec.waitingForRoom) {
         delete rec.waitingForRoom;
         // Stays on show in the app by its first words, under the wait
@@ -498,6 +499,7 @@ export const poolsPart = {
     }
     if (rec.carryOnAtReset !== false) return;
     delete rec.carryOnAtReset;
+    if (rec.queue[0]?.waitForRoom === 'message') rec.queue[0].waitForRoom = 'reset';
     this.markDirty(st);
     const stuck = rec.status === 'error' && rec.limitHitTurn !== undefined;
     if (!stuck || rec.waitingForRoom || rt.turn || rec.queue.length || this.bucket(rec) !== 'inbox') return;

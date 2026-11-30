@@ -488,6 +488,7 @@ export type Runtime = {
   // move) sets the record's at once while this CLI finishes its turn, so
   // a reading it gives is that login's, not the record's new one.
   sessionAccountId?: string;
+  sessionModel?: string; // reported by this CLI, even if its account has no known default
   deleted?: boolean; // anything the old CLI still reports is dropped
   // Deleted by Mike or an agent (delete()), not let go to another runner
   // (letGo sets deleted too): only then is a worktree still being set up
@@ -1204,6 +1205,9 @@ export class Runner {
       if (!(e instanceof ModelListsPending)) throw e;
       const pending = new Set(e.accountIds);
       await this.probeModels((a) => pending.has(a.id) && a.models === undefined);
+      if (params.origin === 'schedule' && params.scheduleId && this.wasScheduleDeleted(params.scheduleId)) {
+        throw new RpcError(ErrorCode.other, 'The schedule was deleted before its thread could start.');
+      }
       return this.create(params);
     }
   }
@@ -1592,6 +1596,7 @@ export class Runner {
     const coordinator = this.coordinators?.forThread(rec.id);
     const coordinatorInput = (q: QueuedSend) => Boolean(coordinator && (q.origin === 'runner' || fromMike(q.text, q)));
     const keptQueue = rec.queue.filter(q => q.reviewId || ((q.waitForRoom || coordinatorInput(q)) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
+    if (rec.waitingForRoom && rec.queue.some(q => q.waitForRoom) && !keptQueue.some(q => q.waitForRoom)) delete rec.waitingForRoom;
     // A stale thread.json may still hold an input whose receipt is already
     // in the log. It was delivered; neither replay it nor call it unsent.
     rec.queue = rec.queue.filter(q => !q.reviewId && !q.waitForRoom && !coordinatorInput(q));
@@ -2749,11 +2754,12 @@ export class Runner {
   // `live`: kickQueue's look at the folder for a turn on the live CLI.
   startTurn(st: ThreadState, msg: QueuedSend, live?: LiveLook): void {
     const { rec, rt } = st;
-    const scheduledStart = rec.modelFallback && !rec.sessionUsed && msg.origin === 'schedule';
-    if (scheduledStart && rec.carryOnAtReset !== false) {
+    const scheduledStart = rec.modelFallback && rec.carryOnAtReset !== false && msg.waitForRoom !== 'message'
+      && (msg.waitForRoom === 'reset' || (!rec.sessionUsed && msg.origin === 'schedule'));
+    if (scheduledStart) {
       const wait = this.beforeTurn(st);
       if (wait) {
-        rec.queue.unshift({ ...msg, waitForRoom: true, scheduledSince: msg.scheduledSince ?? 0 });
+        rec.queue.unshift({ ...msg, waitForRoom: 'reset', scheduledSince: msg.scheduledSince ?? 0 });
         this.startWait(st, wait, 'The schedule is waiting for a login with room.');
         return;
       }
@@ -2809,7 +2815,7 @@ export class Runner {
     // that isn't the runner's carry-on ends that outage's count.
     delete rec.waitingForNetwork;
     if (rec.netCarryOn && rec.netCarryOn.turnId !== msg.turnId) delete rec.netCarryOn;
-    if (!scheduledStart || rec.carryOnAtReset === false) this.beforeTurn(st);
+    if (!scheduledStart) this.beforeTurn(st);
     // A subagent's card can still be open (docs/protocol/needs-you.md, "A subagent's card").
     rec.status = runningSession(rt) ? (rt.approvals.size ? 'waiting' : 'running') : 'starting';
     this.markDirty(st);
@@ -3177,6 +3183,7 @@ export class Runner {
     rt.cliVersion = undefined;
     rt.sessionProvider = rec.provider;
     rt.sessionAccountId = account.id;
+    rt.sessionModel = undefined;
     rt.startVersion = this.cliList()?.find((c) => c.provider === rec.provider)?.installedVersion;
     const { opts, claude, claudeSkipped, heldGrants } = this.sessionOptions(st, account, looks, resume);
     rt.claudeSkipped = claudeSkipped;
@@ -3340,6 +3347,7 @@ export class Runner {
         this.cli(st, { kind: 'init', gen });
         if (rec.status === 'starting') rec.status = rt.approvals.size ? 'waiting' : 'running';
         if (o.model) {
+          rt.sessionModel = o.model;
           rec.modelInUse = o.model;
           // A thread with no model of its own shows what the account's
           // default really is, which the settings alone can only guess.
@@ -4340,7 +4348,7 @@ export class Runner {
     const current = accounts.find((a) => a.id === rec.accountId);
     const inPool = pool.accountIds.includes(rec.accountId);
     if (current && eligible.includes(current) && inPool && loginOk(current)) {
-      if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model} is unavailable on ${current.title}`);
+      if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
       return;
     }
     const now = this.clock.now();
@@ -4920,8 +4928,9 @@ export class Runner {
       // as if the new model were already doing the work.
       this.emit(st, { type: 'system.note', text: `${this.modelLabel(rec)} takes over from your next message, which stops this turn.` }, rt.turn.turnId);
     }
-    const deferredSchedule = rec.queue[0]?.waitForRoom;
-    if (deferredSchedule && rec.waitingForRoom && (accountChanged || params.poolId !== undefined || params.model !== undefined)) {
+    const deferredSchedule = rec.queue[0]?.waitForRoom ? rec.queue[0] : undefined;
+    if (deferredSchedule && (accountChanged || params.poolId !== undefined || params.model !== undefined)) {
+      if (params.byAgent || params.poolId === null) deferredSchedule.waitForRoom = 'message';
       delete rec.waitingForRoom;
       this.armRoomTimer();
     }
@@ -5408,7 +5417,9 @@ export class Runner {
       this.settleHelperPending(st);
       return false;
     }
-    if (st.rec.queue[0].waitForRoom && (st.rec.waitingForRoom || st.rec.carryOnAtReset === false)) return false;
+    const deferred = st.rec.queue[0].waitForRoom;
+    if (deferred && st.rec.waitingForRoom) return false;
+    if (deferred === 'message' && !st.rec.queue.some(q => fromMike(q.text, q))) return false;
     // A draining runner hands a thread over with its queue rather than
     // start another turn on the old release; the primary starts it. Not if
     // background work is holding the thread here: that can be half an hour
@@ -5514,9 +5525,11 @@ export class Runner {
         this.emit(st, { type: 'system.note', text: DELETED_REMINDER, supersededReminder: q.turnId }, st.rt.turn?.turnId);
       }
     }
+    const scheduled = queue.filter(q => isAutomaticInput(q) && !superseded.has(q) && !receipted.has(q) && !deleted.has(q));
     const ordered = [
+      ...scheduled.filter(q => q.waitForRoom),
       ...queue.filter(q => !isAutomaticInput(q)),
-      ...queue.filter(q => isAutomaticInput(q) && !superseded.has(q) && !receipted.has(q) && !deleted.has(q)),
+      ...scheduled.filter(q => !q.waitForRoom),
     ];
     if (ordered.length === queue.length && ordered.every((q, i) => q === queue[i])) return;
     st.rec.queue = ordered;
