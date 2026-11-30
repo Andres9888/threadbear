@@ -402,6 +402,8 @@ export type RelayDeps = {
   subscribed: (threadId: string) => boolean;
   // This runner's own sync runner id, so a live watch stops if a thread moves here.
   ownRunnerId?: () => string | undefined;
+  // Whether this runner now owns the thread locally (runner.has(threadId)).
+  isLocal?: (threadId: string) => boolean;
   clock: Clock;
   log: Logger;
 };
@@ -667,6 +669,9 @@ export class Relay {
   // flicker an archived/snoozed/starred thread back into the inbox, and kept
   // until the backend row catches up or the grace window expires.
   private overrides = new RelayOverrides();
+  // Incremented on forget(threadId) so in-flight remote mutations that finish
+  // after local adoption/forget never recreate overrides or publish stale summaries.
+  private generations = new Map<string, number>();
   private sweepTimer?: TimerHandle;
   private reads = 0;
   // What those reads brought back, as JSON bytes (about what Convex bills
@@ -680,12 +685,18 @@ export class Relay {
   stop(): void {
     this.sweepTimer?.cancel();
     this.sweepTimer = undefined;
-    for (const w of this.watches.values()) this.unwatch(w);
+    const list = [...this.watches.values()];
     this.watches.clear();
+    for (const w of list) {
+      this.unwatch(w);
+      for (const wake of [...w.pictureWaiters]) wake();
+      w.pictureWaiters.clear();
+    }
   }
 
   /** Stops watching a thread that moved onto this runner or is no longer relayed. */
   forget(threadId: string): void {
+    this.generations.set(threadId, (this.generations.get(threadId) ?? 0) + 1);
     this.made.delete(threadId);
     this.overrides.delete(threadId);
     const w = this.watches.get(threadId);
@@ -698,19 +709,54 @@ export class Relay {
     if (watching) this.deps.log.info('relay stopped watching', { threadId });
   }
 
+  private generation(threadId: string): number {
+    return this.generations.get(threadId) ?? 0;
+  }
+
+  private ownedLocally(threadId: string): boolean {
+    if (this.deps.isLocal?.(threadId)) return true;
+    const own = this.deps.ownRunnerId?.();
+    if (!own) return false;
+    if (this.find(threadId)?.runnerId === own) return true;
+    return this.watches.get(threadId)?.row?.runnerId === own;
+  }
+
   private active(w: Watch): boolean {
-    return this.watches.get(w.threadId) === w;
+    return this.watches.get(w.threadId) === w && !this.ownedLocally(w.threadId);
+  }
+
+  private assertActive(w: Watch): void {
+    if (this.watches.get(w.threadId) === w && this.ownedLocally(w.threadId)) {
+      this.forget(w.threadId);
+    }
+    if (!this.active(w)) {
+      throw new RpcError(ErrorCode.threadNotFound, `Thread ${w.threadId} is no longer relayed.`);
+    }
+  }
+
+  /**
+   * True when `forget(threadId)` ran since `gen` was captured, or the thread is
+   * now owned locally. In the second case, also drops any stale watch/overrides
+   * for this runner's own thread.
+   */
+  private staleMutation(threadId: string, gen: number): boolean {
+    if (this.generation(threadId) !== gen) return true;
+    if (this.ownedLocally(threadId)) {
+      this.forget(threadId);
+      return true;
+    }
+    return false;
   }
 
   /** Another runner's thread the sidebar lists, which this answers for. */
   owns(threadId: string): boolean {
-    return Boolean(this.deps.source() && this.find(threadId));
+    return Boolean(!this.deps.isLocal?.(threadId) && this.deps.source() && this.find(threadId));
   }
 
   /** The runner a request about the thread goes to, as `call` picks it
    * (`watch` follows the index). */
   ownerOf(threadId: string): string | undefined {
-    return this.deps.source() ? this.find(threadId)?.runnerId : undefined;
+    return !this.deps.isLocal?.(threadId) && this.deps.source() ? this.find(threadId)?.runnerId : undefined;
   }
 
   private src(): RelaySource {
@@ -908,6 +954,7 @@ export class Relay {
   private async sharedAs(w: Watch, access: 'off' | 'link', notSlug?: string): Promise<Share | undefined> {
     for (let i = 0; ; i++) {
       const share = await this.shareOf(w.threadId);
+      this.assertActive(w);
       if (share && share.access === access && share.slug !== notSlug) {
         // Said in this reply, so not again when the watch sees the row.
         w.shareSaid = JSON.stringify(share);
@@ -917,6 +964,7 @@ export class Relay {
       if (access === 'off' && !share) return undefined;
       if (i >= SHARE_READS - 1) break;
       await new Promise<void>((r) => this.deps.clock.setTimeout(() => r(), SHARE_READ_MS));
+      this.assertActive(w);
     }
     // Not "done" without it: the app keeps the share it had, so an off it
     // can't confirm would still show the link as on.
@@ -1014,6 +1062,10 @@ export class Relay {
   }
 
   private watch(threadId: string): Watch {
+    if (this.ownedLocally(threadId)) {
+      this.forget(threadId);
+      throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+    }
     let w = this.watches.get(threadId);
     const t = this.find(threadId);
     if (!t) throw new RpcError(ErrorCode.threadNotFound, `No thread ${threadId}.`);
@@ -1059,11 +1111,11 @@ export class Relay {
   // The row's open card, kept so it stays in the transcript once answered;
   // one that's gone from the row has been answered (here, there or on the phone).
   private noteRow(w: Watch, row: RelayThreadRow | null, live = false): void {
-    if (!this.active(w)) return;
+    if (this.watches.get(w.threadId) !== w) return;
     // The thread moved onto this runner: stop watching Convex before its own
     // synced row (with a remote Deny-only card preview) can echo back locally.
     const own = this.deps.ownRunnerId?.();
-    if (own && row?.runnerId === own) {
+    if (this.ownedLocally(w.threadId) || (own && row?.runnerId === own)) {
       this.forget(w.threadId);
       return;
     }
@@ -1100,6 +1152,7 @@ export class Relay {
         let after = newest;
         for (;;) {
           const page = wellFormed((await this.read('relay:remoteMessages', { threadId: w.threadId, afterSeq: after, limit: PAGE, ...this.withNotes() })) as Page);
+          if (!this.active(w)) return;
           for (const m of page.messages) w.rows.set(m.seq, m);
           trimHeld(w);
           const last = page.messages[page.messages.length - 1]?.seq;
@@ -1108,10 +1161,12 @@ export class Relay {
         }
       })(),
     ]);
+    if (!this.active(w)) return;
     // As fresh as a live update, so a stop seen here waits SETTLE_MS too: a
     // reader that polls (the daily canary, 16 Nov) read the Pixel's turn as
     // ended before its last reply and its card had come.
     this.noteRow(w, row as RelayThreadRow | null, true);
+    if (!this.active(w)) return;
     w.readAt = this.deps.clock.now();
   }
 
@@ -1149,6 +1204,7 @@ export class Relay {
   // threads.events, in relay seqs.
   private async page(w: Watch, p: { afterSeq?: number; beforeSeq?: number; limit?: number }) {
     await this.load(w);
+    this.assertActive(w);
     this.retryGap(w);
     const limit = Math.max(1, Math.min(p.limit ?? 200, 2000));
     if (p.beforeSeq !== undefined) {
@@ -1158,6 +1214,7 @@ export class Relay {
       while (have < Math.ceil(limit / 2) && w.olderMore && w.rows.size < MAX_SCROLLED) {
         const oldest = Math.min(...w.rows.keys());
         const older = wellFormed((await this.read('relay:remoteMessages', { threadId: w.threadId, beforeSeq: oldest, limit: PAGE, ...this.withNotes() })) as Page);
+        this.assertActive(w);
         for (const m of older.messages) w.rows.set(m.seq, m);
         w.olderMore = older.hasMore;
         if (!older.messages.length) break;
@@ -1165,6 +1222,7 @@ export class Relay {
       }
     }
     await this.readPictures(w);
+    this.assertActive(w);
     const all = this.events(w);
     this.emit(w, all);
     let events: RelayEvent[];
@@ -1198,13 +1256,22 @@ export class Relay {
     };
     addSub(
       src.subscribe('relay:remoteTail', { key: src.key, threadId: w.threadId, limit: TAIL, ...notes }, (v) => {
-        if (this.active(w)) void this.onTail(w, v as Page);
+        if (this.watches.get(w.threadId) !== w) return;
+        if (this.ownedLocally(w.threadId)) {
+          this.forget(w.threadId);
+          return;
+        }
+        void this.onTail(w, v as Page);
       }, failed),
     );
     if (!this.active(w)) return;
     addSub(
       src.subscribe('relay:remoteThread', { key: src.key, threadId: w.threadId }, (v) => {
-        if (!this.active(w)) return;
+        if (this.watches.get(w.threadId) !== w) return;
+        if (this.ownedLocally(w.threadId)) {
+          this.forget(w.threadId);
+          return;
+        }
         this.reads++;
         this.bytes += JSON.stringify(v ?? null).length;
         this.noteRow(w, v as RelayThreadRow | null, true);
@@ -1290,8 +1357,10 @@ export class Relay {
     const lastPlan = sorted.findLast((r) => r.plan)?.seq;
     const stale = sorted.filter((r) => r.plan && !r.planDecision && r.seq < oldest && r.seq === lastPlan);
     for (const r of stale) {
+      if (!this.active(w)) return;
       try {
         const page = wellFormed((await this.read('relay:remoteMessages', { threadId: w.threadId, afterSeq: r.seq - 1, limit: 1, ...this.withNotes() })) as Page);
+        if (!this.active(w)) return;
         const m = page.messages[0];
         if (m?.seq === r.seq) w.rows.set(m.seq, m);
       } catch {
@@ -1304,9 +1373,10 @@ export class Relay {
   // and each read once. One that fails stays a hole, tried with the next tail.
   private async fill(w: Watch): Promise<void> {
     try {
-      while (w.hole) {
+      while (w.hole && this.active(w)) {
         const { after, until: requestedUntil } = w.hole;
         const page = wellFormed((await this.read('relay:remoteMessages', { threadId: w.threadId, afterSeq: after, limit: PAGE, ...this.withNotes() })) as Page);
+        if (!this.active(w)) return;
         for (const m of page.messages) w.rows.set(m.seq, m);
         trimHeld(w);
         const last = page.messages[page.messages.length - 1]?.seq;
@@ -1379,7 +1449,11 @@ export class Relay {
         this.unwatch(w);
         this.deps.log.info('relay stopped watching', { threadId: id });
       }
-      if (!w.unsub.length && now - w.usedAt >= FORGET_MS) this.watches.delete(id);
+      if (!w.unsub.length && now - w.usedAt >= FORGET_MS) {
+        this.watches.delete(id);
+        for (const wake of [...w.pictureWaiters]) wake();
+        w.pictureWaiters.clear();
+      }
     }
     if (this.watches.size || this.overrides.size) this.sweepSoon();
   }
@@ -1456,8 +1530,11 @@ export class Relay {
     const read = (async () => {
       try {
         for (let i = 0; i < seqs.length; i += PICTURE_SEQS) {
+          if (!this.active(w)) return;
           const some = seqs.slice(i, i + PICTURE_SEQS);
-          this.keepPictures(w, await this.read(PICTURES_FN, { threadId: w.threadId, seqs: some }));
+          const rows = await this.read(PICTURES_FN, { threadId: w.threadId, seqs: some });
+          if (!this.active(w)) return;
+          this.keepPictures(w, rows);
           const now = this.deps.clock.now();
           for (const seq of some) {
             if (!w.pictureAsked.has(seq)) w.pictureAsked.set(seq, now);
@@ -1474,6 +1551,7 @@ export class Relay {
         }
         w.pictureRetryAt = this.deps.clock.now() + PICTURE_RETRY_MS;
       } catch (e) {
+        if (!this.active(w)) return;
         w.pictureAgainAt = this.deps.clock.now() + PICTURES_AGAIN_MS;
         this.deps.log.warn('relay could not read pictures', { threadId: w.threadId, error: String(e) });
       }
@@ -1536,7 +1614,7 @@ export class Relay {
   private untilPicture(w: Watch, seq: number, n: number): Promise<void> {
     return new Promise((resolve) => {
       const check = () => {
-        if (w.pictureWait.has(seq) && !w.pictures.get(seq)?.some((p) => p.n === n)) return;
+        if (this.active(w) && w.pictureWait.has(seq) && !w.pictures.get(seq)?.some((p) => p.n === n)) return;
         w.pictureWaiters.delete(check);
         resolve();
       };
@@ -1582,14 +1660,20 @@ export class Relay {
       // row's update emits), and its watch starts only once that's back
       // (Codex's second review, 18 Nov): that lookup first, then the watch.
       await this.readPictures(w);
+      if (!this.active(w)) throw new RpcError(ErrorCode.other, KEPT_THERE);
       if (!held() && w.pictureWait.has(row.seq)) await this.untilPicture(w, row.seq, n);
+      if (!this.active(w)) throw new RpcError(ErrorCode.other, KEPT_THERE);
       if (!held()) {
         try {
-          this.keepPictures(w, await this.read(PICTURES_FN, { threadId: w.threadId, seqs: [row.seq] }));
+          const rows = await this.read(PICTURES_FN, { threadId: w.threadId, seqs: [row.seq] });
+          if (!this.active(w)) throw new RpcError(ErrorCode.other, KEPT_THERE);
+          this.keepPictures(w, rows);
         } catch (e) {
+          if (e instanceof RpcError) throw e;
           this.deps.log.debug('relay could not read a picture again', { threadId: w.threadId, error: String(e) });
         }
       }
+      if (!this.active(w)) throw new RpcError(ErrorCode.other, KEPT_THERE);
       const picture = held();
       if (!picture) throw new RpcError(ErrorCode.other, `That picture didn't reach Convex from ${this.runnerName(runnerId)}, so it's only there.`);
       found = { picture, at: row.at };
@@ -1690,10 +1774,12 @@ export class Relay {
     try {
       body = (await this.read('sync:remoteBody', { threadId: w.threadId, seq })) as HeldBody;
     } catch (e) {
+      this.assertActive(w);
       // A backend from before API 52, or Convex away: the stub stands.
       this.deps.log.debug('relay could not fetch a tool body', { threadId: w.threadId, seq, error: String(e) });
       return { state: null };
     }
+    this.assertActive(w);
     // Nothing yet can mean it hasn't gone up yet, and with no `ok` it hasn't answered
     // yet (a tool still running in the background): asked again next time.
     if (body && (body.state !== 'text' || body.ok !== undefined)) {
@@ -1789,8 +1875,10 @@ export class Relay {
         const said = w.shareSaid;
         const settingsSaid = w.settingsSaid;
         await this.load(w);
+        this.assertActive(w);
         this.retryGap(w);
         await this.readPictures(w);
+        this.assertActive(w);
         const all = this.events(w);
         this.emit(w, all);
         // What's past the app's last seq, and anything that can come late
@@ -1804,6 +1892,7 @@ export class Relay {
         for (const e of events) w.given.add(e.seq);
         if (!w.given.size) w.given.add(after);
         this.live(w);
+        this.assertActive(w);
         // An app subscribing may be new (relaunched) and not know the share
         // or settings the watch said before: said again, if set (unless
         // reading the row just now said them).
@@ -1841,11 +1930,13 @@ export class Relay {
         const decision = String(p.decision ?? '');
         const message = typeof p.message === 'string' ? p.message : undefined;
         await this.command(w.runnerId, threadId, 'respond', { approvalId, decision, ...(message ? { message } : {}), ...(p.answers && typeof p.answers === 'object' ? { answers: p.answers } : {}) }, { done: true });
-        w.decided.set(approvalId, { decision, ...(message ? { message } : {}) });
-        const card = w.cards.get(approvalId);
-        if (card) {
-          card.resolved = { decision, ...(message ? { message } : {}) };
-          this.emit(w);
+        if (this.active(w)) {
+          w.decided.set(approvalId, { decision, ...(message ? { message } : {}) });
+          const card = w.cards.get(approvalId);
+          if (card) {
+            card.resolved = { decision, ...(message ? { message } : {}) };
+            this.emit(w);
+          }
         }
         return {};
       }
@@ -1853,28 +1944,35 @@ export class Relay {
         const approvalId = String(p.approvalId ?? '');
         if (p.decline === true) {
           await this.command(w.runnerId, threadId, 'respond', { approvalId, decision: 'deny', secret: true }, { done: true });
-          w.decided.set(approvalId, { decision: 'deny' });
+          if (this.active(w)) w.decided.set(approvalId, { decision: 'deny' });
           return {};
         }
         // Sealed to that runner's key, as the phone does, so the value
         // never reaches the backend in the clear.
         if (!w.loaded) await this.load(w);
+        this.assertActive(w);
         const open = w.row?.pendingApproval;
         if (open?.kind !== 'secret' || open.approvalId !== approvalId) throw new RpcError(ErrorCode.other, 'That secret card has been answered or has gone.');
         const sealed = seal(open.key, String(p.secret ?? ''), approvalId);
         await this.command(w.runnerId, threadId, 'respond', { approvalId, decision: 'answered', secret: true, sealed }, { done: true });
-        w.decided.set(approvalId, { decision: 'answered' });
+        if (this.active(w)) w.decided.set(approvalId, { decision: 'answered' });
         return {};
       }
       case 'threads.markSeen': {
+        const gen = this.generation(threadId);
         // A write on the other runner and the backend: only when there's something unread.
         if (this.find(threadId)?.unread) {
           const tokens = this.beginOverrides(threadId, { unread: false });
           await this.command(w.runnerId, threadId, 'update', { markSeen: true }).then(
-            () => this.confirmOverrides(threadId, tokens, { unread: false }),
-            () => { this.cancelOverrides(threadId, tokens); },
+            () => {
+              if (!this.staleMutation(threadId, gen)) this.confirmOverrides(threadId, tokens, { unread: false });
+            },
+            () => {
+              if (!this.staleMutation(threadId, gen)) this.cancelOverrides(threadId, tokens);
+            },
           );
         }
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         return { thread: this.summary(threadId) };
       }
       case 'threads.update': {
@@ -1928,14 +2026,16 @@ export class Relay {
           else if (change.model === null) pendingPatch.model = undefined;
           if (typeof change.effort === 'string') pendingPatch.effort = change.effort;
           else if (change.effort === null) pendingPatch.effort = undefined;
+          const gen = this.generation(threadId);
           const tokens = this.beginOverrides(threadId, pendingPatch, { hadRow, effort: beforeEffort });
           let done: { result?: unknown };
           try {
             done = await this.command(w.runnerId, threadId, 'update', change, { done: true });
           } catch (e) {
-            if (this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
+            if (!this.staleMutation(threadId, gen) && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
             throw e;
           }
+          if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
           // What that runner applied (sync.ts apply), not what was asked:
           // it may put its login's default in place of a model that login
           // can't run, or drop an effort the model doesn't support, and a
@@ -1959,6 +2059,7 @@ export class Relay {
           const thread = this.publishSummary(threadId);
           return { thread };
         }
+        const gen = this.generation(threadId);
         // Arm all requested fields BEFORE awaiting the first command so later
         // fields stay shielded while earlier commands are in flight. Confirm
         // each as it lands, and on failure cancel the failed + remaining fields.
@@ -1966,19 +2067,24 @@ export class Relay {
         let anyConfirmed = false;
         for (let i = 0; i < planned.length; i++) {
           const step = planned[i]!;
+          if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
           try {
             await this.command(w.runnerId, threadId, 'update', { ...step.change, ...(p.byAgent === true ? { by: 'agent' } : {}) }, { done: true });
+            if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
             this.confirmOverrides(threadId, step.tokens, step.patch);
             anyConfirmed = true;
           } catch (e) {
-            let cancelled = false;
-            for (let j = i; j < planned.length; j++) {
-              if (this.cancelOverrides(threadId, planned[j]!.tokens)) cancelled = true;
+            if (!this.staleMutation(threadId, gen)) {
+              let cancelled = false;
+              for (let j = i; j < planned.length; j++) {
+                if (this.cancelOverrides(threadId, planned[j]!.tokens)) cancelled = true;
+              }
+              if (cancelled || anyConfirmed) this.publishSummary(threadId);
             }
-            if (cancelled || anyConfirmed) this.publishSummary(threadId);
             throw e;
           }
         }
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         // The app takes `{ thread }` back, as from any runner, and decodes
         // nothing else: `{}` failed every archive of another runner's thread
         // with a "Key 'thread' not found" banner after it had gone through.
@@ -2008,19 +2114,23 @@ export class Relay {
           const cur = this.find(threadId)?.snoozedUntil;
           return typeof cur === 'string' && (cur !== before || cur === UNTIL_RESTART);
         };
+        const gen = this.generation(threadId);
         const tokens = this.beginOverrides(threadId, { snoozedUntil: PUT_AWAY }, { snoozedWas: before });
         try {
           await this.command(w.runnerId, threadId, 'update', { snooze: { said, untilRestart: true } }, { done: true, ms: HIBERNATE_MS });
         } catch (e) {
-          if (this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
+          if (!this.staleMutation(threadId, gen) && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
           throw e;
         }
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         // Done can come before the row with its wake time (and while the LLM
         // ran, the remote runner may have flushed an intermediate UNTIL_RESTART):
         // wait briefly for a real non-UNTIL_RESTART wake time.
         for (let i = 0; i < SHARE_READS && !hasRealWakeTime(); i++) {
           await new Promise<void>((r) => this.deps.clock.setTimeout(() => r(), SHARE_READ_MS / 4));
+          if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         }
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         // If Convex already shows it hibernating, drop PUT_AWAY so later wakes
         // or real wake times come straight through; otherwise shield PUT_AWAY
         // in settling until a new snoozed row arrives.
@@ -2032,22 +2142,27 @@ export class Relay {
         return { thread: this.publishSummary(threadId) };
       }
       case 'threads.share': {
+        const gen = this.generation(threadId);
         const access = p.access;
         if (access !== 'off' && access !== 'link') throw new RpcError(ErrorCode.badParams, 'access must be "off" or "link"');
         const newLink = p.newLink === true;
         // A new link is one whose slug isn't the old one.
         const old = newLink ? (await this.shareOf(threadId))?.slug : undefined;
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         await this.command(w.runnerId, threadId, 'share', { access, ...(newLink ? { newLink: true } : {}) }, { done: true });
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         // The command says nothing back, and the app shows the link from
         // the reply, so it's read from that runner's row, which it writes
         // as soon as it has shared (sync.ts, the share command).
         const share = await this.sharedAs(w, access, old);
+        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
         return { thread: { ...this.summary(threadId), ...(share ? { share } : {}) } };
       }
       case 'buttons.list': {
         // From the rows, as the phone draws them: never the brief or the
         // message behind a button, which stay on that runner.
         if (!w.loaded) await this.load(w);
+        this.assertActive(w);
         return { buttons: buttonsOf([...w.rows.values()]) };
       }
       case 'buttons.press': {
@@ -2056,7 +2171,7 @@ export class Relay {
         if (!/^[a-z0-9]{8}$/.test(buttonId)) throw new RpcError(ErrorCode.badParams, 'No such button.');
         // Pressing twice is harmless there (buttons.ts pressButton).
         const done = await this.command(w.runnerId, threadId, 'press', { buttonId }, { done: true, ms: CALL_MS });
-        if (!w.loaded) await this.load(w).catch(() => undefined);
+        if (this.active(w) && !w.loaded) await this.load(w).catch(() => undefined);
         const known = buttonsOf([...w.rows.values()]).find((b) => b.id === buttonId) ?? { id: buttonId, title: '', createdAt: '' };
         const now = new Date(this.deps.clock.now()).toISOString();
         return { button: { ...known, failed: undefined, ...(done.threadId ? { pressed: { at: now, threadId: done.threadId } } : {}) } };

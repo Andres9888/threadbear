@@ -1665,6 +1665,7 @@ async function main(): Promise<void> {
     subscribed: (threadId) => !runner.has(threadId) && (rpcServer?.isSubscribed(threadId) ?? false),
     publish: (n) => rpcServer?.notifyClients(n),
     ownRunnerId: () => syncRunnerId,
+    isLocal: (threadId) => runner.has(threadId),
     clock: realClock,
     log,
   }));
