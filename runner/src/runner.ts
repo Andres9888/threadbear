@@ -4930,7 +4930,7 @@ export class Runner {
       this.emit(st, { type: 'system.note', text: `${this.modelLabel(rec)} takes over from your next message, which stops this turn.` }, rt.turn.turnId);
     }
     const deferredSchedule = rec.queue[0]?.waitForRoom ? rec.queue[0] : undefined;
-    if (deferredSchedule && (accountChanged || params.poolId !== undefined || params.model !== undefined)) {
+    if (deferredSchedule && (params.accountId !== undefined || params.poolId !== undefined || params.model !== undefined)) {
       if (params.byAgent || params.poolId === null) deferredSchedule.waitForRoom = 'message';
       delete rec.waitingForRoom;
       this.armRoomTimer();
