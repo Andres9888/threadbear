@@ -1763,8 +1763,8 @@ your favourites under the ★ tab at the top of the provider rail, across all
 providers in the active pool; each provider's default model is marked Default.
 When any login isn't in a pool, a **No pool**
 tab appears after a divider so you can still pick its models and pin the thread
-directly to it (or choose a specific unpooled login from the Login line at the
-foot). OpenCode's
+directly to it (or choose a specific login from the inline pills at the foot,
+which stay on one row with `+N` to expand when a pool has many logins). OpenCode's
 free models work with no login; Cursor needs `agent login` first, and Grok
 `grok login`.
 Gemini on a Google AI plan (Pro or Ultra) runs through Google's own
