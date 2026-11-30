@@ -6,12 +6,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpDir } from "../helpers/tmp.ts";
 
-const script = new URL(
-  "../../../scripts/verify-mac-archive.sh",
-  import.meta.url,
-).pathname;
+const script = fileURLToPath(
+  new URL("../../../scripts/verify-mac-archive.sh", import.meta.url),
+);
 const commit = "a".repeat(40);
 const sha = (file: string) =>
   createHash("sha256").update(fs.readFileSync(file)).digest("hex");
