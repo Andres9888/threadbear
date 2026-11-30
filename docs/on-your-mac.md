@@ -1028,7 +1028,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   when it has changed, reading only assistant steps' token counts, upstream
   provider/model IDs and estimated USD cost from `session_message` (or
   `message` on OpenCode 1), never credentials, tokens or prompt text
-  (`THREADBEAR_TOKEN_TALLY=off` turns it off).
+  (`THREADBEAR_TOKEN_TALLY=off` turns it off). While an OpenCode thread has a
+  background sub-agent running, or when you open a sub-agent's transcript,
+  `runner/src/adapters/acp/opencode-subagents.ts` also opens that same
+  `opencode.db` read-only to check that child session's status (`session_v2`)
+  and read its messages and tool parts (`session_message`, `session_part`).
 - Whether `~/.local/bin/grok`, `~/.grok/bin/grok` or a `grok` on your PATH
   exists and where it really leads, and whether `~/.grok/auth.json` exists
   (never opened). Grok itself reads `~/.grok`, and as it does anywhere your
