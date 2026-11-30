@@ -882,8 +882,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   Every Claude and Codex session it starts gets the archive's MCP server,
   the archive's own command, as a tool server. It never reads the
   archive's credentials.
-- **Recipes, if you turn them on** (`runner/src/recipes.ts`, the
-  experiment recipes, off unless you turn it on): every 30 seconds the
+- **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's
   `recipes.folder`). Nothing is fetched or sent anywhere. It keeps
