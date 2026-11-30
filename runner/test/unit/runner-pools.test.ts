@@ -306,6 +306,22 @@ test('a deferred schedule prompt stays within its original permission ceiling', 
   assert.equal(h.runner.get(threadId).needsYou, true);
 });
 
+for (const legacy of [false, true]) test(`a Full scheduled prompt ${legacy ? 'without its original ceiling is held' : 'keeps its ceiling'} across restart`, async () => {
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: fableRoom(0) }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true, permissionMode: 'full' });
+  if (legacy) {
+    const record = h.store.load(thread.id)!;
+    delete record.scheduleStartCeiling;
+    h.store.save(record);
+  }
+  const restarted = h.restart();
+  restarted.clock.advance(61 * MIN);
+  await tick();
+  assert.equal(restarted.adapter.sessions.length, legacy ? 0 : 1);
+  if (legacy) assert.equal(restarted.runner.get(thread.id).needsYou, true);
+});
+
 test('a schedule waits for general room on its selected model while the catalog is unavailable', async () => {
   const model = 'claude-fable-5-2';
   const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable', model)]), defaultModel: 'opus' }];
