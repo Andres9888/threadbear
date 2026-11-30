@@ -4,15 +4,18 @@
 // that has the work between messages, not only the chat.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { FakeAccounts, makeHarness, tick, withCodex } from '../helpers/fakes.ts';
-import { historyItems, selectHistory } from '../../src/handoff-history.ts';
-import type { PersistedEvent } from '../../src/protocol.ts';
+import { combineHandoff, historyItems, selectHistory } from '../../src/handoff-history.ts';
+import { placePictures } from '../../src/pictures.ts';
+import type { ImageRef, PersistedEvent } from '../../src/protocol.ts';
 
 function harness() {
   return makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
 }
 
-const notes = (h: { events(id: string): any[] }, id: string): string[] => h.events(id).filter((e) => e.type === 'system.note').map((e) => e.text);
+const notes = (h: { events(id: string): PersistedEvent[] }, id: string): string[] => h.events(id).filter((e) => e.type === 'system.note').map((e) => e.text);
 
 // A Codex turn that has run a command and said something, still going.
 function codexMidTurn(h: ReturnType<typeof harness>) {
@@ -116,4 +119,87 @@ test('history folds results into their tool calls and lists edited files once pe
   assert.match(lines[0], /^Tool: npm test\n  → x{300}…$/);
   assert.equal(lines[1], 'Edited: a.ts');
   assert.equal(lines[2], 'Error: boom');
+});
+
+test('history includes attached pictures, renumbers with new-message pictures, and guards stray markers', () => {
+  const img = (name: string): ImageRef => ({ path: `/media/${name}.png`, mediaType: 'image/png' });
+  const events = [
+    ev({ type: 'user.message', text: '[Picture 1] why did this leak?', images: [img('a')] }, 't1'),
+    ev({ type: 'assistant.text', itemId: 'a1', text: 'In [Picture 1] the marker mentions [Picture 2].' }, 't1'),
+    ev({ type: 'user.message', text: 'unplaced screenshot from phone', images: [img('b')] }, 't2'),
+  ];
+  const { lines, images } = selectHistory(historyItems(events), undefined, { trailingImages: 1 });
+  assert.deepEqual(images.map((i) => i.path), ['/media/a.png', '/media/b.png']);
+  assert.equal(lines[0], 'User: [Picture 1] why did this leak?');
+  // [Picture 1] was already placed by User 1 so stays untouched; [Picture 2]
+  // hadn't been placed yet so is neutralized to avoid stealing img('b').
+  assert.equal(lines[1], 'Assistant: In [Picture 1] the marker mentions [Picture #2].');
+  assert.equal(lines[2], 'User: [Picture 2] unplaced screenshot from phone');
+
+  const combined = combineHandoff(
+    `[Threadbear handoff]\n\n${lines.join('\n\n')}\n\n[End of handoff.]\n\n`,
+    images,
+    '[Picture 1] compare with this new shot',
+    [img('c')],
+  );
+  assert.deepEqual(combined.images.map((i) => i.path), ['/media/a.png', '/media/b.png', '/media/c.png']);
+  assert.match(combined.text, /\[Picture 3\] compare with this new shot$/);
+  // placePictures places each picture directly after its owning message, never before the handoff.
+  const placed = placePictures(combined.text, combined.images);
+  assert.equal('text' in placed[0], true, 'no picture should float ahead of the handoff header');
+  const order = placed.filter((p): p is { image: ImageRef } => 'image' in p).map((p) => p.image.path);
+  assert.deepEqual(order, ['/media/a.png', '/media/b.png', '/media/c.png']);
+});
+
+test('history caps pictures to newest first and marks omitted or unavailable ones safely', () => {
+  const img = (name: string): ImageRef => ({ path: `/media/${name}.png`, mediaType: 'image/png' });
+  const events = [
+    ev({ type: 'user.message', text: '[Picture 1] old one [Picture 2] missing', images: [img('old'), img('gone')] }, 't1'),
+    ev({ type: 'user.message', text: '[Picture 1] newer one', images: [img('new')] }, 't2'),
+  ];
+  const { lines, images } = selectHistory(historyItems(events), undefined, {
+    maxImages: 1,
+    trailingImages: 1,
+    resolveImage: (ref) => (ref.path.endsWith('gone.png') ? undefined : ref),
+  });
+  assert.deepEqual(images.map((i) => i.path), ['/media/new.png']);
+  assert.equal(lines[0], 'User: [Picture 1 omitted] old one [Picture 2 unavailable] missing');
+  assert.equal(lines[1], 'User: [Picture 1] newer one');
+});
+
+test('switching providers carries attached pictures from the thread media folder and rejects foreign paths', async () => {
+  const h = harness();
+  const { thread } = h.runner.create({ text: '[Picture 1] Any idea why this leaked?', accountId: 'claude-3' });
+  const media = h.store.mediaDir(thread.id);
+  fs.mkdirSync(media, { recursive: true });
+  const pic1 = path.join(media, 'shot1.png');
+  const pic2 = path.join(media, 'shot2.png');
+  fs.writeFileSync(pic1, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(pic2, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  // Record pic1 on the first user.message (simulating an uploaded attachment)
+  // and finish turn 1 interrupted, as when stopping a wrong-model turn.
+  const log = h.store.log(thread.id);
+  const ev1 = log.read(1, 1)[0];
+  assert.equal(ev1.type, 'user.message');
+  const evFile = path.join(h.store.threadDir(thread.id), 'events.ndjson');
+  const raw = fs.readFileSync(evFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  raw[0].images = [{ path: pic1, mediaType: 'image/png' }, { path: '/etc/hosts', mediaType: 'image/png' }];
+  fs.writeFileSync(evFile, raw.map((e) => JSON.stringify(e)).join('\n') + '\n');
+
+  const cl = h.adapter.last;
+  cl.init('ses-1', 'claude-opus');
+  cl.result('interrupted');
+  await tick();
+
+  // Switch provider to Codex and send a follow-up (with a new picture of its own).
+  h.runner.update({ threadId: thread.id, accountId: 'codex-main' });
+  h.runner.send(thread.id, 'Oops, wrong model. Compare with [Picture 1].', [{ path: pic2, mediaType: 'image/png' }]);
+  await tick();
+
+  const cx = h.codex.last;
+  assert.equal(cx.sent.length, 1);
+  const sent = cx.sent[0];
+  assert.deepEqual(sent.images.map((i) => path.basename(i.path)), ['shot1.png', 'shot2.png']);
+  assert.match(sent.text, /User: \[Picture 1\] Any idea why this leaked\?/);
+  assert.match(sent.text, /\[End of handoff\. The new message follows\.\]\n\nOops, wrong model\. Compare with \[Picture 2\]\.$/);
 });

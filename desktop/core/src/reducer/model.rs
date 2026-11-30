@@ -1915,6 +1915,24 @@ impl TranscriptModel {
         tool.result.as_ref().map(|r| r.ok).unwrap_or(true)
     }
 
+    /// An end_turn call refused because a queued user message had not been
+    /// read yet (`UNREAD_MESSAGE`). On ACP sessions the model yields with a
+    /// stub line so the next prompt can run; that stub is not a reply.
+    fn is_refused_unread_end_turn(row: &Row) -> bool {
+        let RowContent::Tool(tool) = &row.content else {
+            return false;
+        };
+        let Some(name) = tool.call.as_ref().map(|c| c.name.as_str()) else {
+            return false;
+        };
+        if !name.starts_with("mcp__threadbear") || !name.ends_with("__end_turn") {
+            return false;
+        }
+        tool.result
+            .as_ref()
+            .is_some_and(|r| !r.ok && r.text.starts_with("Not ended: the user sent a message"))
+    }
+
     /// `is_work_row`, plus a summarized turn's own messages, which fold into
     /// its work under the summary.
     fn is_work(&self, row: &Row) -> bool {
@@ -2261,15 +2279,28 @@ impl TranscriptModel {
             .max()
             .unwrap_or(i64::MIN);
         let last_step = steps.last().copied();
-        let final_words: Vec<usize> = before_end
-            .iter()
-            .copied()
-            .filter(|&k| {
-                text(k).is_some_and(|t| !t.is_summary)
-                    && last_step.is_none_or(|last| k > last)
-                    && self.items[k].seq > last_result
-            })
-            .collect();
+        // A segment (or pre-end_turn prefix) whose latest step was an
+        // UNREAD_MESSAGE end_turn refusal was held back so the next queued
+        // prompt could run; any closing yield text after it folds with work.
+        let refused_unread = (!is_last || end < seg.len())
+            && before_end
+                .iter()
+                .copied()
+                .rfind(|&k| Self::is_refused_unread_end_turn(&self.items[k]))
+                .is_some_and(|r| last_step.is_none_or(|last| r > last));
+        let final_words: Vec<usize> = if refused_unread {
+            Vec::new()
+        } else {
+            before_end
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    text(k).is_some_and(|t| !t.is_summary)
+                        && last_step.is_none_or(|last| k > last)
+                        && self.items[k].seq > last_result
+                })
+                .collect()
+        };
         // The last card's own summary: one a wake replaced says what was true
         // before it (from Codex's review).
         let summary_start = if end < seg.len() { end } else { fresh };

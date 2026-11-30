@@ -1710,3 +1710,158 @@ fn testSteeredAndRunnerSegmentsKeepOnlyValidEarlierSummaries() {
     );
     assert!(before_runner.row("a:m2").is_some());
 }
+
+#[test]
+fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
+    let refusal = "Not ended: the user sent a message while you were writing this call, and you have not read it yet. This CLI cannot add it to the prompt already running, and it does not come with this result.";
+    // Multi-part ACP turn matching thread 768daf5d: two steered user messages
+    // arrive during Part 0, Part 0 and Part 1 each get UNREAD_MESSAGE and emit
+    // a yield line, and Part 2 writes the real reply (with or without tools).
+    let with_tools = from_events(vec![
+        user(1, "What is the cancellation policy?"),
+        started(2),
+        call(3, "c1").with_turn("t1"),
+        event_turn(
+            4,
+            "user.message",
+            json!({"text": "He mentioned it on a call."}),
+            Some("t1"),
+        ),
+        result(5, "c1").with_turn("t1"),
+        event_turn(
+            6,
+            "user.message",
+            json!({"text": "Was it San Mateo?"}),
+            Some("t1"),
+        ),
+        call(7, "c2").with_turn("t1"),
+        result(8, "c2").with_turn("t1"),
+        end_turn_call(9, "e1"),
+        event_turn(
+            10,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            11,
+            "assistant.text",
+            json!({"itemId": "y0", "text": "Yielding to read the incoming message before calling end_turn."}),
+            Some("t1"),
+        ),
+        call(12, "c3").with_turn("t1"),
+        result(13, "c3").with_turn("t1"),
+        end_turn_call(14, "e2"),
+        event_turn(
+            15,
+            "tool.result",
+            json!({"itemId": "e2", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            16,
+            "assistant.text",
+            json!({"itemId": "y1", "text": "Yielding to read the incoming message.", "part": 1}),
+            Some("t1"),
+        ),
+        call(17, "c4").with_turn("t1"),
+        result(18, "c4").with_turn("t1"),
+        end_turn_call(19, "e3"),
+        result_text(
+            20,
+            "e3",
+            "Noted: this thread is done. Now write your reply.",
+        )
+        .with_turn("t1"),
+        event_turn(
+            21,
+            "assistant.text",
+            json!({"itemId": "reply", "text": "Here is the real reply.", "final": true, "part": 2}),
+            Some("t1"),
+        ),
+        done(22),
+    ]);
+    assert!(
+        with_tools.row("a:y0").is_none(),
+        "Part 0 yield text must fold"
+    );
+    assert!(
+        with_tools.row("a:y1").is_none(),
+        "Part 1 yield text must fold"
+    );
+    assert!(
+        with_tools.row("a:reply").is_some(),
+        "final reply stays visible"
+    );
+
+    // Same when Part 2 answers straight away without calling any tools before
+    // its taken end_turn (which previously left Part 1's yield text in before_end).
+    let no_tools_in_part2 = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        event_turn(
+            3,
+            "user.message",
+            json!({"text": "Follow-up one"}),
+            Some("t1"),
+        ),
+        event_turn(
+            4,
+            "user.message",
+            json!({"text": "Follow-up two"}),
+            Some("t1"),
+        ),
+        end_turn_call(5, "e1"),
+        event_turn(
+            6,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            7,
+            "assistant.text",
+            json!({"itemId": "y0", "text": "Yielding 0."}),
+            Some("t1"),
+        ),
+        end_turn_call(8, "e2"),
+        event_turn(
+            9,
+            "tool.result",
+            json!({"itemId": "e2", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            10,
+            "assistant.text",
+            json!({"itemId": "y1", "text": "Yielding 1.", "part": 1}),
+            Some("t1"),
+        ),
+        end_turn_call(11, "e3"),
+        result_text(
+            12,
+            "e3",
+            "Noted: this thread is done. Now write your reply.",
+        )
+        .with_turn("t1"),
+        event_turn(
+            13,
+            "assistant.text",
+            json!({"itemId": "reply", "text": "Final answer.", "final": true, "part": 2}),
+            Some("t1"),
+        ),
+        done(14),
+    ]);
+    assert!(
+        no_tools_in_part2.row("a:y0").is_none(),
+        "Part 0 yield text must fold"
+    );
+    assert!(
+        no_tools_in_part2.row("a:y1").is_none(),
+        "Part 1 yield text must fold even without Part 2 tools"
+    );
+    assert!(
+        no_tools_in_part2.row("a:reply").is_some(),
+        "final reply stays visible"
+    );
+}
