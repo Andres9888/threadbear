@@ -418,6 +418,7 @@ test('titles: titleFrom and askedLine strip leading media markers and unwrap thr
   );
   assert.equal(titleFrom('[Picture 1] [Fix \\[the\\] button](https://www.notion.so/abc123) looks off'), 'Fix [the] button looks off');
   assert.equal(titleFrom('[Morning brief](thread:abc-1) can we change the layout?'), 'Morning brief can we change the layout?');
+  assert.equal(titleFrom(`${'[Picture 1] '.repeat(30)}[Morning brief](thread:abc-1) please`), 'Morning brief please');
   assert.equal(titleFrom('Compare [Picture 1] and [Picture 2] please'), 'Compare Picture 1 and Picture 2 please');
   assert.equal(titleFrom('[Picture 1]'), 'Image');
   assert.equal(titleFrom('[Picture 1] [Picture 2]'), 'Image');

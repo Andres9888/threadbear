@@ -207,16 +207,20 @@ function unwrapMentions(text: string, maxChars?: number): string {
   return cursor === 0 ? text : out + text.slice(cursor);
 }
 
+function stripLeadingMedia(s: string): string {
+  if (!s.includes('[Picture ') && !s.includes('[Video ')) return s;
+  const leading = LEADING_INLINE_MEDIA.exec(s);
+  return leading && leading[0].length > 0 ? s.slice(leading[0].length) : s;
+}
+
 // Strips Threadbear's wire chip syntax from user text for titles and one-line
-// previews: unwraps thread/Notion mention links, drops leading `[Picture N]` /
-// `[Video N]` markers, and turns mid-sentence markers into `Picture N` /
-// `Video N`. Run through safeTransform so no rewrite can ever expose a secret.
+// previews: drops leading `[Picture N]` / `[Video N]` markers (before and after
+// unwrapping mentions so leading media never consumes the mention budget and a
+// referenced thread's leading `[Picture N]` goes too), unwraps thread/Notion
+// mention links, and turns mid-sentence markers into `Picture N` / `Video N`.
+// Run through safeTransform so no rewrite can ever expose a secret.
 function stripInlineChips(text: string, maxChars?: number): string {
-  let s = unwrapMentions(text, maxChars);
-  if (s.includes('[Picture ') || s.includes('[Video ')) {
-    const leading = LEADING_INLINE_MEDIA.exec(s);
-    if (leading && leading[0].length > 0) s = s.slice(leading[0].length);
-  }
+  let s = stripLeadingMedia(unwrapMentions(stripLeadingMedia(text), maxChars));
   if (s.includes('[Picture ') || s.includes('[Video ')) {
     const budget = maxChars !== undefined ? maxChars + 200 : undefined;
     let out = '';
