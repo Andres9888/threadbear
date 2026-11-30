@@ -427,6 +427,24 @@ for (const change of ['message', 'paused', 'unpool', 'agent pin', 'agent pool mo
   });
 }
 
+test('an agent move does not release a deferred prompt with an older message behind it', async () => {
+  const accounts = [
+    { ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: fableRoom(0) },
+    listedLogin('second', 'claude', [modelChoice('fable')]),
+  ];
+  const h = poolHarness({ accounts, pools: [
+    { id: 'main', title: 'Main', accountIds: ['first'] },
+    { id: 'other', title: 'Other', accountIds: ['second'] },
+  ] });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  h.runner.send(thread.id, 'Queued earlier');
+  h.runner.update({ threadId: thread.id, poolId: 'other', byAgent: true });
+  assert.equal(h.adapter.sessions.length, 0);
+  h.runner.send(thread.id, 'Go ahead');
+  assert.equal(h.adapter.last.opts.account.id, 'second');
+  assert.deepEqual(userMessages(h, thread.id).map(e => e.text), ['Weekly review']);
+});
+
 test('a fallback uses the model reported by the active CLI to recognise a separate limit', async () => {
   const h = poolHarness({
     accounts: [listedLogin('first', 'claude')],

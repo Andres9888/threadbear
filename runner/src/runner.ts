@@ -2542,6 +2542,7 @@ export class Runner {
       // One of Mike's held back only by a cold compaction goes into the turn
       // once it has compacted (runner/cold-compact.ts).
       if (rt.turn?.precompact && !opts.queue) this.noteQueuedMeanwhile(st, msg);
+      if (rec.queue[0]?.waitForRoom === 'message' && fromMike(text, opts)) rec.queue[0].waitForRoom = 'reset';
       rec.queue.push(msg);
       this.markDirty(st);
       if (!this.kickQueue(st) && this.queueHeld(st)) this.scheduleIdle(st);
@@ -5418,8 +5419,7 @@ export class Runner {
       return false;
     }
     const deferred = st.rec.queue[0].waitForRoom;
-    if (deferred && st.rec.waitingForRoom) return false;
-    if (deferred === 'message' && !st.rec.queue.some(q => fromMike(q.text, q))) return false;
+    if (deferred === 'message' || (deferred && st.rec.waitingForRoom)) return false;
     // A draining runner hands a thread over with its queue rather than
     // start another turn on the old release; the primary starts it. Not if
     // background work is holding the thread here: that can be half an hour
