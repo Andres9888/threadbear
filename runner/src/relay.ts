@@ -124,6 +124,9 @@ const SETTINGS_API = 77;
 // An effort change for a thread there (convex/relay.ts commandArgs,
 // convex/sync.ts finishCommand, version.ts 112).
 const EFFORT_API = 112;
+// Deleting an archived thread on a virtual runner (convex/boxes.ts
+// deleteThread, version.ts 119).
+const DELETE_BOX_THREAD_API = 119;
 // The pictures pasted into that runner's messages (convex/relay.ts
 // picturesAtSeqs): an older backend hasn't the query, so messages show as
 // their words alone, as before.
@@ -400,10 +403,14 @@ export type RelayDeps = {
   readPicture?: ReadPicture;
   // Whether an app connection is subscribed to the thread (rpc.ts).
   subscribed: (threadId: string) => boolean;
-  // This runner's own sync runner id, so a live watch stops if a thread moves here.
+  // This runner's own sync runner id, so a live watch stops if a thread moves here
+  // and a box's thread can resolve its Mac login.
   ownRunnerId?: () => string | undefined;
   // Whether this runner now owns the thread locally (runner.has(threadId)).
   isLocal?: (threadId: string) => boolean;
+  // Deletes an archived thread of a virtual runner in the backend
+  // (boxes:deleteThread, on the main Mac's key). Left out: not possible.
+  deleteBoxThread?: (threadId: string) => Promise<unknown>;
   clock: Clock;
   log: Logger;
 };
@@ -1072,7 +1079,10 @@ export class Relay {
   }
 
   private runnerName(runnerId: string): string {
-    return this.runner(runnerId)?.name ?? 'the other runner';
+    const r = this.runner(runnerId);
+    // A box's own name is its machine's id: its virtual runner's ("Cloud (Fly)") says where it is.
+    const service = r?.box?.service ? this.deps.remote().services?.find((s) => s.id === r.box?.service)?.name : undefined;
+    return service ?? r?.name ?? 'the other runner';
   }
 
   private watch(threadId: string): Watch {
@@ -2202,6 +2212,22 @@ export class Relay {
       }
       case 'threads.subagent':
         return this.unsupported(w, "Reading a sub-agent's work");
+      case 'threads.delete': {
+        // A virtual runner's thread only: no Mac has its files and its box
+        // is gone once it's archived, so the backend deletes it (boxes.ts
+        // deleteThread): its save, any kept box and its rows. Another Mac's
+        // is still deleted there (parity.ts).
+        const del = this.deps.deleteBoxThread;
+        if (!del || !this.runner(w.runnerId)?.box) return this.unsupported(w, describe(method));
+        this.needsBackend(w, DELETE_BOX_THREAD_API, 'Deleting it');
+        try {
+          await del(threadId);
+        } catch (e) {
+          throw new RpcError(ErrorCode.other, sayWhy(e));
+        }
+        this.made.delete(threadId);
+        return {};
+      }
       default:
         return this.unsupported(w, describe(method));
     }
@@ -2333,10 +2359,17 @@ export class Relay {
 
   /** Another runner's logins for the new-thread pickers, from the backend's accounts rows. */
   async logins(runnerId: string): Promise<{ accounts: unknown[]; pools: unknown[]; usagePools?: unknown[]; defaults: Record<string, unknown> }> {
-    const rows = (await this.read('relay:remoteAccounts', { runnerId })) as (Account & { runnerId?: string })[];
-    const accounts = rows.map(({ runnerId: _r, ...a }) => ({ ...a, configDir: '' }));
+    // A box lists no logins of its own (its key can't, BOX_CALLS): it runs
+    // on this Mac's login its cloud token is for, so that one is shown,
+    // with its models, from this Mac's own rows.
+    const box = this.runner(runnerId)?.box;
+    const own = box ? this.deps.ownRunnerId?.() : undefined;
+    const rows = (await this.read('relay:remoteAccounts', { runnerId: own ?? runnerId })) as (Account & { runnerId?: string })[];
+    const login = box?.login?.toLowerCase();
+    const mine = own ? rows.filter((a) => a.provider === 'claude' && (!login || a.email?.toLowerCase() === login)) : rows;
+    const accounts = mine.map(({ runnerId: _r, ...a }) => ({ ...a, configDir: '' }));
     const recent = this.deps.remote().threads.filter((t) => t.runnerId === runnerId).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))[0];
-    const usagePools = (this.src().apiVersion ?? 0) >= 101 ? await this.read('relay:remotePools', { runnerId }) : undefined;
+    const usagePools = !box && (this.src().apiVersion ?? 0) >= 101 ? await this.read('relay:remotePools', { runnerId }) : undefined;
     return { accounts, pools: [], ...(Array.isArray(usagePools) ? { usagePools } : {}), defaults: { cwd: recent?.cwd ?? '', accountId: recent?.accountId ?? accounts[0]?.id ?? '', models: {}, efforts: {} } };
   }
 }
@@ -2368,6 +2401,13 @@ function inputKey(name: string, line: string): string {
 function reqStr(x: unknown, name: string): string {
   if (typeof x !== 'string' || !x.trim() || x.length > 200) throw new RpcError(ErrorCode.badParams, `${name} must be a short string`);
   return x;
+}
+
+// What the backend said (a ConvexError's `message`), or the error's own words.
+function sayWhy(e: unknown): string {
+  const data = (e as { data?: { message?: unknown } } | null)?.data;
+  if (typeof data?.message === 'string') return data.message;
+  return (e as Error)?.message ?? String(e);
 }
 
 function num(x: unknown): number | undefined {

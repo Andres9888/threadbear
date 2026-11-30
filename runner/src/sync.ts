@@ -176,7 +176,7 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 118;
+export const BACKEND_API_VERSION = 119;
 export const PHONE_VIDEOS_API_VERSION = 114;
 // From this one an approval card on the thread's row carries `reason`, what
 // made it ask (Auto's safety check, a rule, a hook), so the phones and the
@@ -4502,6 +4502,10 @@ export class ConvexSync {
       for (const name of lists) {
         const list = this.lists[name];
         if (!list) continue;
+        // A box sends no logins, projects or schedules: its key can't
+        // (BOX_CALLS), and a refusal here would hold back its thread's
+        // messages behind it, for ever. The service set its login.
+        if (this.deps.box) continue;
         if (name === 'schedules' && this.deps.schedules?.inBackend()) continue;
         if (name === 'projects') {
           await this.sendProjects(list as Project[], v);
@@ -5352,7 +5356,7 @@ export class ConvexSync {
   private boxSuperseded(): void {
     if (this.superseded) return;
     this.superseded = true;
-    this.deps.log.warn("convex turned down this box's key: a newer box has the thread, so this one stops", { runnerId: this.runnerId });
+    this.deps.log.warn("convex turned down this box's key (its thread was archived, or a newer box has it), so this one stops", { runnerId: this.runnerId });
     this.heartbeatTimer?.cancel();
     this.deps.box?.superseded();
   }
