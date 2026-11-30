@@ -2164,10 +2164,34 @@ impl TranscriptModel {
     /// (`reply(of:)` in the Swift has the full history of each rule here.)
     fn reply_of(&self, turn: &[usize]) -> HashSet<usize> {
         let mut out = HashSet::new();
+        // Result seqs of any ACP nextPrompt UNREAD_MESSAGE refusals in this
+        // turn: a steered user message can split the tool.call row into an
+        // earlier segment while its refusal result (and yield stub) land in
+        // the next segment.
+        let next_prompt_refusals: Vec<i64> = turn
+            .iter()
+            .copied()
+            .filter(|&k| Self::is_refused_unread_next_prompt(&self.items[k]))
+            .map(|k| {
+                self.result_seqs
+                    .get(&self.items[k].id)
+                    .copied()
+                    .unwrap_or(self.items[k].seq)
+            })
+            .collect();
         let segments = self.reply_segments(turn);
         let last_seg = segments.len().saturating_sub(1);
+        let mut prev_seg_last_seq = i64::MIN;
         for (i, seg) in segments.into_iter().enumerate() {
-            out.extend(self.reply_of_segment(seg, i == last_seg));
+            out.extend(self.reply_of_segment(
+                seg,
+                i == last_seg,
+                prev_seg_last_seq,
+                &next_prompt_refusals,
+            ));
+            if let Some(&last_k) = seg.last() {
+                prev_seg_last_seq = self.items[last_k].seq;
+            }
         }
         out
     }
@@ -2218,7 +2242,13 @@ impl TranscriptModel {
         segments
     }
 
-    fn reply_of_segment(&self, seg: &[usize], is_last: bool) -> HashSet<usize> {
+    fn reply_of_segment(
+        &self,
+        seg: &[usize],
+        is_last: bool,
+        prev_seg_last_seq: i64,
+        next_prompt_refusals: &[i64],
+    ) -> HashSet<usize> {
         let text = |k: usize| self.text_item(k);
         // Within a segment, a runner message (e.g. "the app restarted") starts
         // a fresh answer, so only an end_turn after it ends this one.
@@ -2287,12 +2317,22 @@ impl TranscriptModel {
         // A segment (or pre-end_turn prefix) whose latest step was an ACP
         // nextPrompt UNREAD_MESSAGE refusal was held back so the next queued
         // prompt could run; any closing yield text after it folds with work.
-        let refused_unread = (!is_last || end < seg.len())
-            && before_end
-                .iter()
-                .copied()
-                .rfind(|&k| Self::is_refused_unread_next_prompt(&self.items[k]))
-                .is_some_and(|r| last_step.is_none_or(|last| r > last));
+        // Matching by result seq across the turn also catches a steer arriving
+        // between end_turn's call row and its refusal result.
+        let last_step_seq = last_step
+            .map(|last| self.items[last].seq.max(last_result))
+            .unwrap_or(i64::MIN);
+        let end_seq = seg.get(end).map(|&k| self.items[k].seq).unwrap_or(i64::MAX);
+        let seg_last_seq = before_end
+            .last()
+            .map(|&k| self.items[k].seq)
+            .unwrap_or(i64::MIN);
+        let refused_unread = next_prompt_refusals.iter().any(|&r_seq| {
+            r_seq > prev_seg_last_seq
+                && r_seq <= seg_last_seq
+                && r_seq > last_step_seq
+                && r_seq < end_seq
+        });
         let final_words: Vec<usize> = if refused_unread {
             Vec::new()
         } else {

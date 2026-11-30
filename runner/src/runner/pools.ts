@@ -748,7 +748,7 @@ export const poolsPart = {
     const kept = [...head, ...tail].filter((e) => !cutOut(rec, e.seq));
     const skipSeqs = rt.turn?.recoveredMessages?.length ? new Set(rt.turn.recoveredMessages) : undefined;
     const maxImages = Math.min(HANDOFF_IMAGE_LIMIT, Math.max(0, MAX_IMAGES_PER_SEND - bodyImages.length));
-    const { lines: history, images: handoffImages, omitted } = selectHistory(
+    const { lines: history, images: handoffImages, omitted, lastUser, afterGap } = selectHistory(
       historyItems(kept, rec.turnId, skipSeqs),
       HANDOFF_BUDGET,
       {
@@ -794,7 +794,7 @@ export const poolsPart = {
         `[Threadbear handoff] This conversation moved ${moved}, so this is a fresh session. ` +
         `The thread so far:\n\n${lines.join('\n\n') || '(none)'}\n\n[End of handoff. The new message follows.]\n\n`;
     }
-    return combineHandoff(note, handoffImages, body, bodyImages);
+    return combineHandoff(note, handoffImages, body, bodyImages, { lastUser, afterGap });
   },
 };
 

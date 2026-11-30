@@ -86,19 +86,21 @@ export function historyItems(events: PersistedEvent[], skipTurnId?: string, skip
 }
 
 type Slot = { kind: 'included'; ref: ImageRef } | { kind: 'unavailable' } | { kind: 'omitted' };
-type UserPictureMap = { slots: Slot[]; assigned: (number | undefined)[] };
+export type UserPictureMap = { slots: Slot[]; assigned: (number | undefined)[] };
 
 // Rewrite [Picture N] references in items that didn't attach their own
 // pictures: remap references to the latest contiguous user message's pictures
-// so they follow its renumbering, and neutralize any stray literal marker that
-// would collide with a picture placed later in the combined prompt.
+// so they follow its renumbering, mark references across an omitted-history
+// gap so they cannot falsely name an earlier pre-gap picture, and neutralize
+// any stray literal marker that would collide with a picture placed later.
 function remapOrGuardMarkers(
   text: string,
   lastUser: UserPictureMap | undefined,
+  afterGap: boolean,
   totalImages: number,
   placedSoFar: ReadonlySet<number>,
 ): string {
-  if (!lastUser && totalImages <= 0) return text;
+  if (!lastUser && !afterGap && totalImages <= 0) return text;
   return text.replace(PICTURE_MARKER, (match, n) => {
     const num = Number(n);
     const idx = num - 1;
@@ -107,6 +109,7 @@ function remapOrGuardMarkers(
       if (slot.kind === 'included') return `[Picture ${lastUser.assigned[idx]}]`;
       return slot.kind === 'unavailable' ? `[Picture ${n} unavailable]` : `[Picture ${n} omitted]`;
     }
+    if (afterGap && !lastUser && placedSoFar.has(num)) return `[Picture ${n} omitted]`;
     return num >= 1 && num <= totalImages && !placedSoFar.has(num) ? `[Picture #${n}]` : match;
   });
 }
@@ -117,7 +120,7 @@ export function selectHistory(
   items: Item[],
   budget = HANDOFF_BUDGET,
   opts: HistoryOptions = {},
-): { lines: string[]; images: ImageRef[]; omitted: number } {
+): { lines: string[]; images: ImageRef[]; omitted: number; lastUser?: UserPictureMap; afterGap?: boolean } {
   const picked = new Set<Item>();
   let left = budget;
   const take = (item: Item | undefined) => {
@@ -162,6 +165,7 @@ export function selectHistory(
   const images: ImageRef[] = [];
   const placedSoFar = new Set<number>();
   let lastUser: UserPictureMap | undefined;
+  let afterGap = false;
 
   // A gap (the first message, then the recent end) is marked, so the
   // model doesn't read two far-apart items as one exchange.
@@ -175,12 +179,13 @@ export function selectHistory(
     if (gap) {
       lines.push('[…]');
       lastUser = undefined;
+      afterGap = true;
     }
     gap = false;
 
     const slots = slotsByItem.get(item);
     if (!slots) {
-      lines.push(remapOrGuardMarkers(item.text, lastUser, totalImages, placedSoFar));
+      lines.push(remapOrGuardMarkers(item.text, lastUser, afterGap, totalImages, placedSoFar));
       continue;
     }
 
@@ -215,10 +220,11 @@ export function selectHistory(
       }
     }
     lastUser = { slots, assigned };
+    afterGap = false;
     const finalBody = unplaced.length ? (shifted ? `${unplaced.join(' ')} ${shifted}` : unplaced.join(' ')) : shifted;
     lines.push(`${item.prefix ?? ''}${finalBody}`);
   }
-  return { lines, images, omitted: items.length - picked.size };
+  return { lines, images, omitted: items.length - picked.size, ...(lastUser ? { lastUser } : {}), ...(afterGap ? { afterGap } : {}) };
 }
 
 // Combines a handoff note (and its attached pictures) with the new message
@@ -230,9 +236,17 @@ export function combineHandoff(
   handoffImages: ImageRef[],
   body: string,
   bodyImages: ImageRef[],
+  historyTail?: { lastUser?: UserPictureMap; afterGap?: boolean },
 ): { text: string; images: ImageRef[] } {
-  if (!handoffImages.length && !bodyImages.length) return { text: note + body, images: [] };
-  if (!bodyImages.length) return { text: note + body, images: handoffImages };
+  if (!handoffImages.length && !bodyImages.length) {
+    if (!historyTail?.lastUser && !historyTail?.afterGap) return { text: note + body, images: [] };
+    return { text: note + remapOrGuardMarkers(body, historyTail.lastUser, Boolean(historyTail.afterGap), 0, new Set()), images: [] };
+  }
+  if (!bodyImages.length) {
+    const placed = new Set<number>(handoffImages.map((_, i) => i + 1));
+    const remapped = remapOrGuardMarkers(body, historyTail?.lastUser, Boolean(historyTail?.afterGap), handoffImages.length, placed);
+    return { text: note + remapped, images: handoffImages };
+  }
   const offset = handoffImages.length;
   const placed = new Set<number>();
   const shifted = body.replace(PICTURE_MARKER, (match, n) => {

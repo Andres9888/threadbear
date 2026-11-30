@@ -1918,4 +1918,74 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         crash_after_end_turn.row("a:y0").is_none(),
         "fallback must not leak suppressed nextPrompt yield stub"
     );
+
+    // If a steered user message arrives between end_turn's call row and its
+    // nextPrompt refusal result, the yield stub lands in the new segment and
+    // must still be suppressed by the refusal's result seq.
+    let steer_between_call_and_refusal = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        end_turn_call(3, "e1"),
+        event_turn(
+            4,
+            "user.message",
+            json!({"text": "Steered mid-call"}),
+            Some("t1"),
+        ),
+        event_turn(
+            5,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            6,
+            "assistant.text",
+            json!({"itemId": "y0", "text": "Yielding to read."}),
+            Some("t1"),
+        ),
+        end_turn_call(7, "e2"),
+        result_text(8, "e2", "Noted: this thread is done. Now write your reply.").with_turn("t1"),
+        event_turn(
+            9,
+            "assistant.text",
+            json!({"itemId": "reply", "text": "Real reply.", "final": true, "part": 1}),
+            Some("t1"),
+        ),
+        done(10),
+    ]);
+    assert!(
+        steer_between_call_and_refusal.row("a:y0").is_none(),
+        "yield stub after cross-segment nextPrompt refusal must fold"
+    );
+    assert!(
+        steer_between_call_and_refusal.row("a:reply").is_some(),
+        "real reply stays visible"
+    );
+
+    // If the queued prompt fails before calling end_turn or writing text, the
+    // earlier nextPrompt yield stub still folds instead of becoming the reply.
+    let crash_before_next_prompt = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        event_turn(3, "user.message", json!({"text": "Follow-up"}), Some("t1")),
+        end_turn_call(4, "e1"),
+        event_turn(
+            5,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            6,
+            "assistant.text",
+            json!({"itemId": "y0", "text": "Yielding to read."}),
+            Some("t1"),
+        ),
+        done(7),
+    ]);
+    assert!(
+        crash_before_next_prompt.row("a:y0").is_none(),
+        "yield stub must not become the reply when the queued prompt fails early"
+    );
 }

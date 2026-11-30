@@ -194,6 +194,31 @@ test('history remaps assistant picture references to match their user message an
   const idxOfC = placed.findIndex((p) => 'image' in p && p.image.path === '/media/c.png');
   const beforeC = idxOfC > 0 ? placed[idxOfC - 1] : undefined;
   assert.ok(beforeC && 'text' in beforeC && beforeC.text.endsWith('Here is shot C: [Picture 3]'));
+
+  // An attachment-free follow-up body referencing [Picture 1] also follows the
+  // latest user message's renumbering to [Picture 2].
+  const selNoTrailing = selectHistory(historyItems(events));
+  const followUp = combineHandoff(
+    `[Threadbear handoff]\n\n${selNoTrailing.lines.join('\n\n')}\n\n[End of handoff.]\n\n`,
+    selNoTrailing.images,
+    'Explain the error in my last screenshot, [Picture 1].',
+    [],
+    { lastUser: selNoTrailing.lastUser, afterGap: selNoTrailing.afterGap },
+  );
+  assert.match(followUp.text, /Explain the error in my last screenshot, \[Picture 2\]\.$/);
+
+  // Across a budget-omitted gap, an assistant's "[Picture 1]" referring to an
+  // omitted later picture must not silently point back to pre-gap picture A.
+  const gappedEvents = [
+    ev({ type: 'user.message', text: '[Picture 1] first shot A', images: [img('a')] }, 'g1'),
+    ...Array.from({ length: 40 }, (_, i) => ev({ type: 'assistant.text', itemId: `fill-${i}`, text: `filler ${i} `.repeat(30) }, 'g2')),
+    ev({ type: 'user.message', text: '[Picture 1] omitted shot B ' + 'x'.repeat(1500), images: [img('b')] }, 'g3'),
+    ev({ type: 'user.message', text: 'latest text-only question', images: [] }, 'g4'),
+    ev({ type: 'assistant.text', itemId: 'g4-a', text: 'In [Picture 1], the error is on line 4.' }, 'g4'),
+  ];
+  const gapped = selectHistory(historyItems(gappedEvents), 400);
+  assert.ok(gapped.lines.includes('[…]'));
+  assert.ok(gapped.lines.some((l) => l.includes('In [Picture 1 omitted], the error is on line 4.')), gapped.lines.join('\n'));
 });
 
 test('switching providers carries attached pictures from the thread media folder and rejects foreign paths', async () => {
