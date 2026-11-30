@@ -2229,7 +2229,7 @@ impl TranscriptModel {
                 }
                 last_in_part = Some(p);
             } else if matches!(&self.items[k].content, RowContent::Tool(tool) if Self::is_taken_end_turn(tool))
-                || Self::is_refused_unread_next_prompt(&self.items[k])
+                || (last_in_part.is_none() && Self::is_refused_unread_next_prompt(&self.items[k]))
             {
                 last_in_part = Some(p);
             } else if Self::is_real_step(&self.items[k]) {

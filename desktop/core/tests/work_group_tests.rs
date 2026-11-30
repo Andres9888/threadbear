@@ -1864,7 +1864,11 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         no_tools_in_part2.row("a:reply").is_some(),
         "final reply stays visible"
     );
+}
 
+#[test]
+fn testYieldSuppressionEdgesAndNonAcpRefusal() {
+    let refusal = "Not ended: the user sent a message while you were writing this call, and you have not read it yet. This CLI cannot add it to the prompt already running, and it does not come with this result.";
     // Non-ACP withResult refusal hands the message right back with the tool
     // result, so multiple text blocks written after it before an accepted
     // "your message above is the reply" end_turn must all stay visible.
@@ -1988,7 +1992,11 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         crash_before_next_prompt.row("a:y0").is_none(),
         "yield stub must not become the reply when the queued prompt fails early"
     );
+}
 
+#[test]
+fn testPart1AnswersAfterDroppedYieldText() {
+    let refusal = "Not ended: the user sent a message while you were writing this call, and you have not read it yet. This CLI cannot add it to the prompt already running, and it does not come with this result.";
     // When the runner dropped Part 0's yield text completely and Part 1 writes
     // a genuine non-final answer (part: 1) without tools before stopping early,
     // the refusal boundary still splits Part 1 into its own segment so the
