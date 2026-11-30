@@ -219,3 +219,28 @@ test('empty-tree DAG fanout is bounded before checkout even when it emits no fil
   assert.equal(git(t, 'rev-parse', 'HEAD'), before);
   assert.equal(fs.existsSync(path.join(t, 'd0')), false);
 });
+
+test('raw Git byte names are refused before they can borrow a decoded baseline path', async () => {
+  const { root, s, t } = repos();
+  try {
+    write(s, '\uFFFD\uFFFD\uFFFD.bin', 'existing content\n');
+    git(s, 'add', '-A');
+    git(s, 'commit', '-qm', 'trusted baseline');
+    git(s, 'push', '-q', 'origin', 'main');
+    git(t, 'fetch', '-q', 'origin');
+    git(t, 'reset', '-q', '--hard', 'origin/main');
+    const before = git(t, 'rev-parse', 'HEAD');
+    const blob = git(s, 'rev-parse', 'HEAD:\uFFFD\uFFFD\uFFFD.bin');
+    const rawTree = Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), Buffer.from([0x80, 0x81, 0x82]), Buffer.from('.bin\0')]);
+    const tree = execFileSync('git', ['-C', s, 'mktree', '-z'], { input: rawTree, encoding: 'utf8' }).trim();
+    const tip = git(s, 'commit-tree', tree, '-p', before, '-m', 'raw names');
+    git(s, 'update-ref', 'refs/threadbear/move/head', tip);
+    const bundle = path.join(root, 'raw.bundle');
+    git(s, 'bundle', 'create', bundle, 'refs/threadbear/move/head', `^${before}`);
+    const result = await unpackGit(t, { head: tip, branch: 'main', subdir: '', base: tip }, bundle);
+    assert.equal(result.ok, false);
+    assert.match(!result.ok ? result.reason : '', /budget.*encoded data|budget.*encoding|budget.*UTF-8/i);
+    assert.equal(git(t, 'rev-parse', 'HEAD'), before);
+    assert.equal(fs.readFileSync(path.join(t, '\uFFFD\uFFFD\uFFFD.bin'), 'utf8'), 'existing content\n');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
