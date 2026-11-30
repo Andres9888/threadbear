@@ -394,7 +394,7 @@ for (const stale of [false, true]) test(`deleting a new-thread schedule takes ba
   assert.equal(restarted.adapter.sessions.length, 0);
 });
 
-for (const change of ['message', 'paused', 'unpool', 'agent pin', 'agent pin same', 'agent pool move'] as const) {
+for (const change of ['message', 'paused', 'unpool', 'pin same', 'agent pin', 'agent pin same', 'agent pool move'] as const) {
   test(`a deferred schedule keeps its prompt in order on ${change}`, async () => {
     const accounts = [
       { ...listedLogin('first', 'claude', [modelChoice('opus')]), defaultModel: 'opus', usage: opusLimit() },
@@ -407,6 +407,7 @@ for (const change of ['message', 'paused', 'unpool', 'agent pin', 'agent pin sam
     const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
     if (change === 'paused') h.runner.update({ threadId: thread.id, carryOnAtReset: false });
     if (change === 'unpool') h.runner.update({ threadId: thread.id, poolId: null });
+    if (change === 'pin same') h.runner.update({ threadId: thread.id, accountId: 'first' });
     if (change === 'agent pin') h.runner.update({ threadId: thread.id, accountId: 'second', byAgent: true });
     if (change === 'agent pin same') h.runner.update({ threadId: thread.id, accountId: 'first', byAgent: true });
     if (change === 'agent pool move') h.runner.update({ threadId: thread.id, poolId: 'other', byAgent: true });

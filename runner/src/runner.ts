@@ -4931,7 +4931,8 @@ export class Runner {
     }
     const deferredSchedule = rec.queue[0]?.waitForRoom ? rec.queue[0] : undefined;
     if (deferredSchedule && (params.accountId !== undefined || params.poolId !== undefined || params.model !== undefined)) {
-      if (params.byAgent || params.poolId === null) deferredSchedule.waitForRoom = 'message';
+      const leavingPoolOnSameLogin = params.poolId === null || (params.accountId !== undefined && !accountChanged);
+      if (params.byAgent || leavingPoolOnSameLogin) deferredSchedule.waitForRoom = 'message';
       delete rec.waitingForRoom;
       this.armRoomTimer();
     }
