@@ -1112,7 +1112,7 @@ export class Runner {
     for (const st of this.threads.values()) {
       try {
         // Coordinators start their queues when the runner is listening.
-        if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+        if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId || q.waitForRoom) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
       } catch (e) {
         this.recoveryFailed(st, e);
       }
@@ -1591,10 +1591,10 @@ export class Runner {
     }
     const coordinator = this.coordinators?.forThread(rec.id);
     const coordinatorInput = (q: QueuedSend) => Boolean(coordinator && (q.origin === 'runner' || fromMike(q.text, q)));
-    const keptQueue = rec.queue.filter(q => q.reviewId || (coordinatorInput(q) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
+    const keptQueue = rec.queue.filter(q => q.reviewId || ((q.waitForRoom || coordinatorInput(q)) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
     // A stale thread.json may still hold an input whose receipt is already
     // in the log. It was delivered; neither replay it nor call it unsent.
-    rec.queue = rec.queue.filter(q => !q.reviewId && !coordinatorInput(q));
+    rec.queue = rec.queue.filter(q => !q.reviewId && !q.waitForRoom && !coordinatorInput(q));
     if (rec.queue.length) {
       const texts = rec.queue.map((q) => q.text).filter(Boolean);
       this.emit(st, {
@@ -2749,6 +2749,15 @@ export class Runner {
   // `live`: kickQueue's look at the folder for a turn on the live CLI.
   startTurn(st: ThreadState, msg: QueuedSend, live?: LiveLook): void {
     const { rec, rt } = st;
+    const scheduledStart = rec.modelFallback && !rec.sessionUsed && msg.origin === 'schedule';
+    if (scheduledStart && rec.carryOnAtReset !== false) {
+      const wait = this.beforeTurn(st);
+      if (wait) {
+        rec.queue.unshift({ ...msg, waitForRoom: true, scheduledSince: msg.scheduledSince ?? 0 });
+        this.startWait(st, wait, 'The schedule is waiting for a login with room.');
+        return;
+      }
+    }
     // Only the thread's own pictures go to the agent: everything queued was
     // copied into its media folder when it was sent (sendTo, a review's
     // answer), so anything else came from a record another runner wrote (a
@@ -2800,7 +2809,7 @@ export class Runner {
     // that isn't the runner's carry-on ends that outage's count.
     delete rec.waitingForNetwork;
     if (rec.netCarryOn && rec.netCarryOn.turnId !== msg.turnId) delete rec.netCarryOn;
-    this.beforeTurn(st);
+    if (!scheduledStart || rec.carryOnAtReset === false) this.beforeTurn(st);
     // A subagent's card can still be open (docs/protocol/needs-you.md, "A subagent's card").
     rec.status = runningSession(rt) ? (rt.approvals.size ? 'waiting' : 'running') : 'starting';
     this.markDirty(st);
@@ -4322,7 +4331,7 @@ export class Runner {
   // under the minimum room) or isn't in its pool any more, it moves first
   // (docs/protocol/settings.md, "Pools"). With nowhere better, the turn starts
   // where it is. A pinned thread (no poolId) never moves.
-  beforeTurn(st: ThreadState): void {
+  beforeTurn(st: ThreadState): { waitUntil: string; accountId?: string } | undefined {
     const { rec } = st;
     const pool = this.poolById(rec.poolId);
     if (!pool) return;
@@ -4336,11 +4345,17 @@ export class Runner {
     }
     const now = this.clock.now();
     const next = nextLogin(pool, eligible, rec, now);
-    if ('waitUntil' in next) return;
+    if ('waitUntil' in next) {
+      if (rec.modelFallback && accounts.some((a) => pool.accountIds.includes(a.id) && !a.signedOut && !a.planEnded)) {
+        return this.poolRoomWait(rec, pool, accounts, now);
+      }
+      return;
+    }
     const why = !current ? `${rec.accountId} isn't on this Mac` : !inPool ? `${current.title} isn't in ${pool.title}`
       : !eligible.includes(current) ? `${current.title} no longer lists the selected model`
         : current.planEnded ? `${current.title}'s plan has ended` : current.signedOut ? `${current.title} is signed out` : `${current.title} ${limitWhy(current, now)}`;
     this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, why);
+    return undefined;
   }
 
   // ------------------------------------------------- the network dropping
@@ -5292,7 +5307,11 @@ export class Runner {
     const st = this.threads.get(threadId);
     const i = st?.rec.queue.findIndex((q) => q.turnId === turnId) ?? -1;
     if (!st || i < 0) return false;
-    st.rec.queue.splice(i, 1);
+    const [removed] = st.rec.queue.splice(i, 1);
+    if (removed.waitForRoom && st.rec.waitingForRoom) {
+      delete st.rec.waitingForRoom;
+      this.armRoomTimer();
+    }
     this.markDirty(st);
     return true;
   }
@@ -5325,6 +5344,10 @@ export class Runner {
     } finally {
       if (receipted.size) {
         st.rec.queue = st.rec.queue.filter((q) => !receipted.has(q));
+        if ([...receipted].some(q => q.waitForRoom) && st.rec.waitingForRoom) {
+          delete st.rec.waitingForRoom;
+          this.armRoomTimer();
+        }
         this.markDirty(st);
       }
     }
@@ -5367,6 +5390,7 @@ export class Runner {
       this.settleHelperPending(st);
       return false;
     }
+    if (st.rec.queue[0].waitForRoom && (st.rec.waitingForRoom || st.rec.carryOnAtReset === false)) return false;
     // A draining runner hands a thread over with its queue rather than
     // start another turn on the old release; the primary starts it. Not if
     // background work is holding the thread here: that can be half an hour
@@ -5478,6 +5502,10 @@ export class Runner {
     ];
     if (ordered.length === queue.length && ordered.every((q, i) => q === queue[i])) return;
     st.rec.queue = ordered;
+    if (st.rec.waitingForRoom && queue.some(q => q.waitForRoom) && !ordered.some(q => q.waitForRoom)) {
+      delete st.rec.waitingForRoom;
+      this.armRoomTimer();
+    }
     this.markDirty(st);
   }
 
