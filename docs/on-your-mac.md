@@ -1116,11 +1116,23 @@ output cannot renew image work. Rejected oversized output imports no images.
 | Agent Archive's repo, its server, and the machines you list for it, over ssh | yours | Only with the archive experiment on: every ten minutes a GET of `/api/health` on the archive server the sync is set up with, with nothing sent but the request. With `archive.repo` set: `git ls-remote` and `git fetch` of that repo every ten minutes, `npm ci` from the npm registry when its main moves, and the built sync copied over ssh to each machine in `archive.pushTo`. The runner sends nothing to the archive itself: Agent Archive's own sync does, to the archive it was set up with, and the archive's own command sends your thread search's words when you search. |
 | Sentry | Mike's | Nothing from your copy. Only a copy whose `origin` is Mike's own repo reports errors or uploads the app's debug symbols (`runner/src/sentry.ts`, `app/Sources/Threadbear/CrashReporting.swift`, `app/build-app.sh`). The installed GPUI app of Mike's repo, on the real data folder, sends its panics, crashes and freezes of 15 seconds or more, each as one POST to Sentry's endpoint with the function names and nothing typed or opened (`desktop/core/src/crash_report.rs`, `desktop/gpui/src/crash_reporting.rs`); it uploads no symbols. The App Store iPhone app sends anonymous crash reports. |
 
-Comparison HTML stays a snapshot until you press Interact in its header.
-Double-click looks closer with marks still visible. Esc, tour steps and
-option tabs stop interaction before moving the canvas; stopped media notices
-stay separate from draft-save errors. The live page scales its desktop CSS
-viewport with the snapshot instead of reflowing as the canvas zooms.
+On macOS 14+, the comparison canvas renders the shared HTML board inside a
+sealed `WKWebView` (`desktop/gpui/native/canvas_webkit.m`,
+`desktop/gpui/src/review_window/html_canvas.rs`,
+`web/src/review-canvas-view.tsx`) using a non-persistent store, a dead proxy
+(`127.0.0.1:9`), WebRTC disabled, and a WebKit content rule list blocking all
+network loads. The trusted board loads from `tb-canvas:` (serving only the
+embedded board bundle, bundled font, and allowlisted review stills/media with
+HTTP Range support) and accepts bridge messages only from the main frame. Each
+HTML option card renders live inside an opaque `<iframe sandbox="allow-scripts">`
+served from its own `tb-card://<token>` origin backed by `LocalPreviewSite`
+(single-file digest-checked, zero network, clipboard/drag/print/file-picker
+blocked). Clicking an HTML card activates interaction; Esc, clicking outside,
+holding Space, switching to a mark tool, or stepping the tour returns to board
+panning without reloading the card, and if an HTML file changes on disk it
+reverts to its snapshot with a dismissible media notice. Videos and sounds play
+inline with native controls. On older macOS, Windows, and Linux, the GPUI
+canvas fallback keeps HTML as a snapshot until Interact.
 
 An HTML file opened in the side pane (a mockup or report an agent made,
 a page in a project) talks to nothing. It loads through the app's own
