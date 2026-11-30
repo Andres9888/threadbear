@@ -248,7 +248,11 @@ export class UsageStore {
   record(accountId: string, reading: UsageReading): void {
     const now = this.clock.now();
     const have = this.live.get(accountId);
-    const next: LiveAccount = have ? { ...have, windows: [...have.windows] } : { at: now, windows: [] };
+    // Signing another email into the same login folder (e.g. `codex login`)
+    // must drop the old account's windows, block, plan and resets rather than
+    // carrying stale 0% windows or reset counts over to the new email.
+    const switched = Boolean(reading.email && have?.email && reading.email.toLowerCase() !== have.email.toLowerCase());
+    const next: LiveAccount = have && !switched ? { ...have, windows: [...have.windows] } : { at: now, windows: [] };
     next.at = now;
     for (const w of reading.windows) {
       const key = windowKey(w);
@@ -268,13 +272,18 @@ export class UsageStore {
         else if (reading.blockedUntil !== undefined && Number.isFinite(reading.blockedUntil)) next.blockedUntil = reading.blockedUntil;
       } else delete next.blocked;
     }
+    const identityChanged = Boolean(
+      (reading.email && reading.email !== have?.email) ||
+      (reading.plan && reading.plan !== have?.plan) ||
+      (switched && (have?.plan !== undefined || have?.email !== undefined)),
+    );
     if (reading.email) next.email = reading.email;
     if (reading.plan) next.plan = reading.plan;
     // When it was read, so the newest read of them wins on every runner.
     if (reading.resets) next.resets = { ...reading.resets, readAt: reading.resets.readAt ?? new Date(now).toISOString() };
     this.live.set(accountId, next);
     this.persist();
-    this.changed(false, [accountId]);
+    this.changed(false, [accountId], identityChanged ? [accountId] : []);
   }
 
   // Other runners' readings (setShared from sync.ts, with this runner's own
@@ -294,16 +303,23 @@ export class UsageStore {
   }
 
   // Email and plan for titles: limits.json first (it comes from the
-  // profile endpoint), then the account's own last reading.
+  // profile endpoint), then the account's own last reading — unless live
+  // saw a different email signed into the same folder since limits.json.
   identityFor(account: KnownAccount): { email?: string; plan?: string } {
-    const base = this.baselineFor(account);
     const live = this.live.get(account.id);
+    const base = this.effectiveBaseline(account, live);
     const out: { email?: string; plan?: string } = {};
     const email = base?.email ?? live?.email;
     if (email) out.email = email;
     const plan = base?.plan ?? live?.plan;
     if (plan) out.plan = plan;
     return out;
+  }
+
+  private effectiveBaseline(account: KnownAccount, live: LiveAccount | undefined): BaselineAccount | undefined {
+    const base = this.baselineFor(account);
+    if (base?.email && live?.email && base.email.toLowerCase() !== live.email.toLowerCase() && live.at >= base.readAt) return undefined;
+    return base;
   }
 
   // The store's clock, so the hint the registry works out from a reading
@@ -329,9 +345,9 @@ export class UsageStore {
 
   private compute(account: KnownAccount): AccountUsage | undefined {
     const now = this.clock.now();
-    const base = this.baselineFor(account);
     const live = this.live.get(account.id);
-    const email = (account.email ?? live?.email ?? base?.email)?.toLowerCase();
+    const base = this.effectiveBaseline(account, live);
+    const email = (live?.email ?? account.email ?? base?.email)?.toLowerCase();
     const shared = email ? this.shared.get(`${account.provider}:${email}`) : undefined;
     // Newer wins, window by window: Token Stats, this runner's own turns,
     // then other runners' readings of the same login.
@@ -477,7 +493,7 @@ export class UsageStore {
   // Tells listeners which accounts' usage changed since it was last
   // reported. A live reading only counts once a window has moved by a
   // point; a new limits.json or a reset counts whatever changed.
-  private changed(exact: boolean, also: string[] = []): void {
+  private changed(exact: boolean, also: string[] = [], forced: string[] = []): void {
     const ids: string[] = [];
     for (const a of this.known.values()) {
       const now = this.compute(a);
@@ -486,13 +502,13 @@ export class UsageStore {
       const hint = JSON.stringify(resetHint({ usage: now }, this.clock.now()) ?? null);
       const hintWas = this.sentHint.get(a.id);
       this.sentHint.set(a.id, hint);
-      if (!sameUsage(was, now, exact) || (hintWas !== undefined && hintWas !== hint)) {
+      if (forced.includes(a.id) || !sameUsage(was, now, exact) || (hintWas !== undefined && hintWas !== hint)) {
         this.sent.set(a.id, now);
         ids.push(a.id);
       }
     }
     // An account no client has asked about yet still gets reported once.
-    for (const id of also) if (!this.known.has(id) && !ids.includes(id)) ids.push(id);
+    for (const id of [...also, ...forced]) if (!this.known.has(id) && !ids.includes(id)) ids.push(id);
     this.scheduleWake();
     if (!ids.length) return;
     for (const fn of this.listeners) {

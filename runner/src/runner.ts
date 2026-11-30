@@ -1300,6 +1300,13 @@ export class Runner {
   // room than it read as when it ran dry: a login refused while its own
   // reading said it had room isn't back because it says so again.
   recordReading(usage: UsageSink, accountId: string, reading: UsageReading): void {
+    // Another email signed into the same login folder doesn't inherit the
+    // previous email's ran-dry block or room threshold.
+    const prevEmail = this.safeAccounts().find((a) => a.id === accountId)?.email;
+    if (reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase()) {
+      this.ranDry.delete(accountId);
+      this.dryRoom.delete(accountId);
+    }
     // Only windows that can decide: Gemini's Claude and GPT group out says
     // nothing about the Gemini models its threads run on.
     const deciding = decidingWindows(reading);
@@ -3394,6 +3401,13 @@ export class Runner {
         // The account's usage lives in D's UsageStore, which tells clients
         // through accounts.updated when it matters.
         const id = rt.sessionAccountId ?? rec.accountId;
+        // Another email signed into the same login folder doesn't inherit the
+        // previous email's ran-dry block.
+        const prevEmail = this.safeAccounts().find((a) => a.id === id)?.email;
+        if (o.email && prevEmail && o.email.toLowerCase() !== prevEmail.toLowerCase()) {
+          this.ranDry.delete(id);
+          this.dryRoom.delete(id);
+        }
         // A login that just ran dry: the reading its CLI took after the turn
         // is what it ran dry at, if less than the reading before it.
         const was = this.dryRoom.get(id);
