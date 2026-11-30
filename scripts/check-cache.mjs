@@ -321,7 +321,10 @@ function blankStrings(text) {
   let afterCtrlClose = false;
   const CTRL = /^(?:if|while|for|with)$/;
   const regexBefore = (ch, word) => !ch || afterCtrlClose || '([,{};:!&|?+-*%^~<>='.includes(ch) || /^(?:return|typeof|void|delete|in|of|case|throw|new|else|await|yield)$/.test(word);
-  let word = '';
+  let curWord = '';
+  let lastWord = '';
+  const activeWord = () => curWord || lastWord;
+  const resetWord = () => { curWord = ''; lastWord = ''; };
   for (let i = 0; i < n; i++) {
     const c = text[i];
     // Handle closing '}' of a template literal ${...} expression.
@@ -332,16 +335,16 @@ function blankStrings(text) {
       while (j < n) {
         const ch = text[j];
         if (ch === '\\') { out += ' '; if (j + 1 < n) out += text[j + 1] === '\n' ? '\n' : ' '; j += 2; continue; }
-        if (ch === '`') { out += '`'; prev = '`'; word = ''; afterCtrlClose = false; break; }
-        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; afterCtrlClose = false; j++; break; }
+        if (ch === '`') { out += '`'; prev = '`'; resetWord(); afterCtrlClose = false; break; }
+        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; resetWord(); afterCtrlClose = false; j++; break; }
         out += ch === '\n' ? '\n' : ' ';
         j++;
       }
       i = j;
       continue;
     }
-    if (c === '{' && tplDepths.length) { tplDepths[tplDepths.length - 1]++; out += c; prev = c; word = ''; afterCtrlClose = false; continue; }
-    if (c === '}' && tplDepths.length) { tplDepths[tplDepths.length - 1]--; out += c; prev = c; word = ''; afterCtrlClose = false; continue; }
+    if (c === '{' && tplDepths.length) { tplDepths[tplDepths.length - 1]++; out += c; prev = c; resetWord(); afterCtrlClose = false; continue; }
+    if (c === '}' && tplDepths.length) { tplDepths[tplDepths.length - 1]--; out += c; prev = c; resetWord(); afterCtrlClose = false; continue; }
     // Line / block comments (for inline comments not stripped by whole-line pass).
     if (c === '/' && text[i + 1] === '/') {
       while (i < n && text[i] !== '\n') { out += ' '; i++; }
@@ -355,7 +358,7 @@ function blankStrings(text) {
       continue;
     }
     // Regex literal: skip without letting quotes inside it confuse string mode.
-    if (c === '/' && regexBefore(prev, word)) {
+    if (c === '/' && regexBefore(prev, activeWord())) {
       let j = i + 1, inClass = false, closed = false;
       while (j < n && text[j] !== '\n') {
         if (text[j] === '\\') { j += 2; continue; }
@@ -366,7 +369,7 @@ function blankStrings(text) {
       }
       if (closed) {
         out += text.slice(i, j + 1);
-        i = j; prev = '/'; word = ''; afterCtrlClose = false;
+        i = j; prev = '/'; resetWord(); afterCtrlClose = false;
         continue;
       }
     }
@@ -380,11 +383,11 @@ function blankStrings(text) {
         const lit = text.slice(i, j + 1);
         if (lit === "'-C'" || lit === '"-C"') out += lit;
         else out += c + ' '.repeat(Math.max(0, j - i - 1)) + c;
-        i = j; prev = c; word = ''; afterCtrlClose = false;
+        i = j; prev = c; resetWord(); afterCtrlClose = false;
         continue;
       }
       // Unclosed quote before newline/EOF: fail closed and leave verbatim.
-      out += c; prev = c; word = ''; afterCtrlClose = false;
+      out += c; prev = c; resetWord(); afterCtrlClose = false;
       continue;
     }
     if (c === '`') {
@@ -393,8 +396,8 @@ function blankStrings(text) {
       while (j < n) {
         const ch = text[j];
         if (ch === '\\') { out += ' '; if (j + 1 < n) out += text[j + 1] === '\n' ? '\n' : ' '; j += 2; continue; }
-        if (ch === '`') { out += '`'; prev = '`'; word = ''; afterCtrlClose = false; break; }
-        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; afterCtrlClose = false; j++; break; }
+        if (ch === '`') { out += '`'; prev = '`'; resetWord(); afterCtrlClose = false; break; }
+        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; resetWord(); afterCtrlClose = false; j++; break; }
         out += ch === '\n' ? '\n' : ' ';
         j++;
       }
@@ -403,15 +406,17 @@ function blankStrings(text) {
     }
     out += c;
     if (c === '(') {
-      parenCtrl.push(CTRL.test(word));
-      prev = c; word = ''; afterCtrlClose = false;
+      parenCtrl.push(CTRL.test(activeWord()));
+      prev = c; resetWord(); afterCtrlClose = false;
     } else if (c === ')') {
       afterCtrlClose = parenCtrl.length ? parenCtrl.pop() : false;
-      prev = c; word = '';
+      prev = c; resetWord();
     } else if (/[A-Za-z0-9_$]/.test(c)) {
-      word += c; prev = c; afterCtrlClose = false;
-    } else if (!/\s/.test(c)) {
-      prev = c; word = ''; afterCtrlClose = false;
+      curWord += c; prev = c; afterCtrlClose = false;
+    } else if (/\s/.test(c)) {
+      if (curWord) { lastWord = curWord; curWord = ''; }
+    } else {
+      prev = c; resetWord(); afterCtrlClose = false;
     }
   }
   return out;
@@ -488,11 +493,20 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
   if (sub === 'grep') {
     const GREP_BOOL = /^(?:-[lIEFinhoqcwv]+|--files-with-matches|--untracked|--ignore-case|--extended-regexp|--fixed-strings|--line-number|--no-filename|--only-matching|--quiet|--count|--word-regexp|--invert-match)$/;
     let hasPattern = false;
+    let positional = false;
     for (let k = 0; k < pre.length; k++) {
+      if (pre[k].startsWith('...')) return null; // spread could inject flags like -A 1
       const a = lit(pre[k]);
-      if (a === undefined) { hasPattern = true; continue; } // expression pattern (e.g. variable / String.raw)
+      if (a === undefined) {
+        // Allow at most one non-spread expression as the sole positional pattern
+        // (no second positional arg that a dynamic flag could consume).
+        if (hasPattern || positional) return null;
+        hasPattern = true;
+        positional = true;
+        continue;
+      }
       if (a === '-e') {
-        if (k + 1 >= pre.length) return null; // `-e --` consumes `--` as pattern
+        if (k + 1 >= pre.length || pre[k + 1].startsWith('...')) return null;
         hasPattern = true;
         k++;
         continue;
@@ -501,7 +515,9 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
         if (!GREP_BOOL.test(a)) return null;
         continue;
       }
+      if (hasPattern || positional) return null;
       hasPattern = true;
+      positional = true;
     }
     if (!hasPattern) return null;
   } else if (sub === 'ls-tree') {
@@ -720,7 +736,12 @@ export function makeReader(root, tree) {
         for (const m of codeText.matchAll(new RegExp(`(?:\\bcwd:\\s*${r}\\b|['"]-C['"],\\s*${r}\\b)`, 'g'))) {
           const scoped = MODULE.test(file) ? scopedGitPaths(text, codeText, m.index, r, tree, dirs) : null;
           if (scoped) {
-            for (const p of scoped) { if (tree.has(p)) addFile(p); else addDir(p); }
+            // Explicit git pathspecs include all descendants even when the
+            // directory is an ancestor of this test file (e.g. `-- runner`).
+            for (const p of scoped) {
+              if (tree.has(p)) addFile(p);
+              else for (const f of dirs.get(p) ?? []) if (f !== file && !out.has(f)) out.set(f, 'leaf');
+            }
           } else {
             wild = true;
             break;
