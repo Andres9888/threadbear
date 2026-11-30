@@ -357,6 +357,41 @@ test('a scheduled run can use the known CLI default while the catalog and config
   assert.equal(h.runner.get(thread.id).waitingForRoom, undefined);
 });
 
+test('moving a quota-deferred run to a pool with room sends its queued prompt', async () => {
+  const accounts = [
+    { ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: fableRoom(0) },
+    listedLogin('second', 'claude', [modelChoice('fable')]),
+  ];
+  const h = poolHarness({ accounts, pools: [
+    { id: 'main', title: 'Main', accountIds: ['first'] },
+    { id: 'other', title: 'Other', accountIds: ['second'] },
+  ] });
+  const { thread, turnId } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: true });
+  assert.equal(h.adapter.sessions.length, 0);
+  h.runner.update({ threadId: thread.id, poolId: 'other' });
+  await tick();
+  assert.equal(h.adapter.last.opts.account.id, 'second');
+  assert.deepEqual(userMessages(h, thread.id).map(e => [e.turnId, e.text]), [[turnId, 'Weekly review']]);
+});
+
+test('deleting a new-thread schedule takes back its deferred prompt across restart', async (t) => {
+  const accounts = [{ ...listedLogin('first', 'claude', [modelChoice('fable')]), usage: fableRoom(0) }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first'] }] });
+  const scheduler = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger });
+  scheduler.start();
+  t.after(() => scheduler.stop());
+  const schedule = await scheduler.create({ text: 'Weekly review', cron: '@weekly', poolId: 'main', model: 'fable', modelFallback: true });
+  const { threadId } = await scheduler.runNow(schedule.id);
+  assert.ok(threadId);
+  assert.ok(h.runner.get(threadId).waitingForRoom);
+  await scheduler.delete(schedule.id);
+  const restarted = h.restart();
+  restarted.clock.advance(61 * MIN);
+  await tick();
+  assert.equal(restarted.runner.get(threadId).waitingForRoom, undefined);
+  assert.equal(restarted.adapter.sessions.length, 0);
+});
+
 test('a named model uses the login listing it even when another login of that provider has more room', () => {
   const cases = [
     ['codex', 'gpt-luna', 'gpt-sol'],

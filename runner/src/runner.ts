@@ -4675,6 +4675,7 @@ export class Runner {
     // Pinned (an account named, or poolId null), or into a pool.
     if (params.accountId !== undefined || params.poolId === null) {
       delete rec.poolId;
+      delete rec.modelFallback;
       delete rec.waitingForRoom;
     } else if (pool) rec.poolId = pool.id;
     const cwdChanged = newCwd !== undefined && newCwd !== rec.cwd;
@@ -4919,6 +4920,11 @@ export class Runner {
       // as if the new model were already doing the work.
       this.emit(st, { type: 'system.note', text: `${this.modelLabel(rec)} takes over from your next message, which stops this turn.` }, rt.turn.turnId);
     }
+    const deferredSchedule = rec.queue[0]?.waitForRoom;
+    if (deferredSchedule && rec.waitingForRoom && (accountChanged || params.poolId !== undefined || params.model !== undefined)) {
+      delete rec.waitingForRoom;
+      this.armRoomTimer();
+    }
     if (!stop && this.bucket(rec) === 'inbox') this.kickQueue(st);
     if (stop) {
       // Snoozing or archiving stops the CLI: end any turn, then release.
@@ -4947,7 +4953,7 @@ export class Runner {
     // A wait for room was for the old login: moved anywhere else without
     // carrying on now, it ends, so its timer can't carry on later what an
     // agent's move (or "Carry on by itself: No") said waits for Mike.
-    if (accountChanged && !carriesOn && rec.waitingForRoom) {
+    if (accountChanged && !carriesOn && !deferredSchedule && rec.waitingForRoom) {
       delete rec.waitingForRoom;
       this.armRoomTimer();
     }
@@ -5352,6 +5358,18 @@ export class Runner {
       }
     }
     return receipted.size;
+  }
+
+  dropDeferredSchedule(scheduleId: string): void {
+    this.droppedSchedules.add(scheduleId);
+    for (const { rec } of this.threads.values()) {
+      if (!rec.queue.some(q => q.waitForRoom && q.scheduleId === scheduleId)) continue;
+      try {
+        this.dropScheduled(rec.id, scheduleId);
+      } catch (e) {
+        this.log.warn("could not drop a deleted schedule's queued messages", { scheduleId, threadId: rec.id, error: String(e) });
+      }
+    }
   }
 
   // A saved user message must be answered before automatic redelivery.
