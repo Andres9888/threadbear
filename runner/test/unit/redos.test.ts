@@ -408,6 +408,7 @@ test('titleFrom and askedLine unwrap mentions and media markers in linear time',
   fast('titleFrom notion', () => titleFrom(`[a](${'https://'.repeat(4000)}notion.so/x)`));
   fast('askedLine media', () => askedLine({ text: `${'[Picture 1] '.repeat(5000)}hello` }));
   fast('titleFrom mentions', () => titleFrom(`${'[a](thread:x) '.repeat(5000)}tail`));
+  fast('titleFrom escaped secret label', () => titleFrom(`password="hunter2hunter3" [${'\\[ '.repeat(10_000)}x](thread:abc)`));
 });
 
 test('a pinned page counts as having scripts as before', () => {

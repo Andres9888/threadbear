@@ -7,7 +7,7 @@ import type { DesignReview, EventBody, ImageRef, MessageOrigin, Question, Review
 import { ErrorCode, LIMITS, RpcError, sentByAgent } from '../protocol.ts';
 import type { QueuedSend } from '../store.ts';
 import type { SendOptions } from '../runner.ts';
-import { cutSafely, firstLineSafely, isCleanPrefix, isSafeSlice, safeStart } from '../safe-cut.ts';
+import { cutSafely, firstLineSafely, isSafeSlice, safeTransform } from '../safe-cut.ts';
 
 export function isAutomaticInput(q: Pick<QueuedSend, 'origin' | 'retryAfterInterrupt'>): boolean {
   return q.origin === 'schedule' || q.origin === 'runner' || q.retryAfterInterrupt === true;
@@ -127,29 +127,13 @@ function mentionDestinationEnd(text: string, at: number, stop?: Int32Array): num
   return k < n && text.charCodeAt(k) === 0x29 /* ) */ ? k + 1 : -1;
 }
 
-function unescapeMentionLabel(text: string, labelStart: number, labelEnd: number, cleanEnd: number): string {
-  const raw = text.slice(labelStart, labelEnd);
+function unescapeMentionLabel(raw: string): string {
   if (!raw.includes('\\[') && !raw.includes('\\]')) return raw;
-  let out = '';
-  let i = 0;
-  while (i < raw.length) {
-    if (
-      raw[i] === '\\' &&
-      (raw[i + 1] === '[' || raw[i + 1] === ']') &&
-      (labelStart + i + 1 <= cleanEnd || isSafeSlice(text, labelStart + i, labelStart + i + 1))
-    ) {
-      out += raw[i + 1];
-      i += 2;
-      continue;
-    }
-    out += raw[i];
-    i++;
-  }
-  return out;
+  return raw.replace(/\\([[\]])/g, '$1');
 }
 
 // Unwraps `[title](thread:<id>)` and `[title](https://…notion.so/…)` mention
-// chips to their unescaped title, in O(n) time and never across a secret.
+// chips to their unescaped title, in O(n) time.
 function unwrapMentions(text: string, maxChars?: number): string {
   const hasNotion = text.includes('notion.');
   if (!hasNotion && !text.includes('](thread:')) return text;
@@ -164,14 +148,6 @@ function unwrapMentions(text: string, maxChars?: number): string {
     }
   }
   const budget = maxChars !== undefined ? maxChars + 200 : undefined;
-  let cleanEnd: number | undefined;
-  const safe = (a: number, b: number): boolean => {
-    if (cleanEnd === undefined) {
-      const probe = Math.min(n, Math.max(b, 4096));
-      cleanEnd = isCleanPrefix(text, probe) ? probe : 0;
-    }
-    return b <= cleanEnd || isSafeSlice(text, a, b);
-  };
   let out = '';
   let cursor = 0;
   let i = 0;
@@ -215,8 +191,8 @@ function unwrapMentions(text: string, maxChars?: number): string {
       }
     }
     const after = start >= 0 ? mentionDestinationEnd(text, end + 1, stop) : -1;
-    if (start >= 0 && after > 0 && safe(start, after) && safe(start + 1, end)) {
-      const label = unescapeMentionLabel(text, start + 1, end, cleanEnd ?? 0);
+    if (start >= 0 && after > 0) {
+      const label = unescapeMentionLabel(text.slice(start + 1, end));
       out += text.slice(cursor, start) + label;
       for (let p = i; p < start; p++) if (!isSpaceChar(text.charCodeAt(p))) seenNonSpace++;
       for (let p = 0; p < label.length; p++) if (!isSpaceChar(label.charCodeAt(p))) seenNonSpace++;
@@ -234,20 +210,15 @@ function unwrapMentions(text: string, maxChars?: number): string {
 // Strips Threadbear's wire chip syntax from user text for titles and one-line
 // previews: unwraps thread/Notion mention links, drops leading `[Picture N]` /
 // `[Video N]` markers, and turns mid-sentence markers into `Picture N` /
-// `Video N`. Every rewrite checks safe-cut boundaries so secrets stay whole.
-function cleanInlineChips(text: string, maxChars?: number): { text: string; onlyVideo: boolean } {
+// `Video N`. Run through safeTransform so no rewrite can ever expose a secret.
+function stripInlineChips(text: string, maxChars?: number): string {
   let s = unwrapMentions(text, maxChars);
-  let onlyVideo = false;
   if (s.includes('[Picture ') || s.includes('[Video ')) {
     const leading = LEADING_INLINE_MEDIA.exec(s);
-    if (leading && leading[0].length > 0 && safeStart(s, leading[0].length) === leading[0].length) {
-      onlyVideo = !leading[0].includes('[Picture ') && leading[0].includes('[Video ');
-      s = s.slice(leading[0].length);
-    }
+    if (leading && leading[0].length > 0) s = s.slice(leading[0].length);
   }
   if (s.includes('[Picture ') || s.includes('[Video ')) {
     const budget = maxChars !== undefined ? maxChars + 200 : undefined;
-    let cleanEnd: number | undefined;
     let out = '';
     let cursor = 0;
     let rewrites = 0;
@@ -255,33 +226,31 @@ function cleanInlineChips(text: string, maxChars?: number): { text: string; only
     for (let m = INLINE_MEDIA.exec(s); m; m = INLINE_MEDIA.exec(s)) {
       if (rewrites >= MAX_CHIP_REWRITES || (budget !== undefined && out.length + (m.index - cursor) > budget)) break;
       const end = m.index + m[0].length;
-      if (cleanEnd === undefined) {
-        const probe = Math.min(s.length, Math.max(end, 4096));
-        cleanEnd = isCleanPrefix(s, probe) ? probe : 0;
-      }
-      if (end > cleanEnd && !isSafeSlice(s, m.index, end)) continue;
       out += s.slice(cursor, m.index) + `${m[1]} ${m[2]}`;
       cursor = end;
       rewrites++;
     }
     if (cursor > 0) s = out + s.slice(cursor);
   }
-  return { text: s, onlyVideo };
+  return s;
 }
 
 export function plainMessageText(text: string, maxChars?: number): string {
-  return cleanInlineChips(text ?? '', maxChars).text;
+  return safeTransform(text ?? '', (s) => stripInlineChips(s, maxChars));
 }
 
 export function titleFrom(text: string, fallback = 'Image'): string {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return fallback;
   if (/^(?:`[^`\n]+\.(?:mp4|mov|m4v)`\s*)+$/i.test(trimmed)) return 'Video';
-  const cleaned = cleanInlineChips(text, LIMITS.titleChars);
-  const cleanedTrimmed = cleaned.text.trim();
-  if (!cleanedTrimmed) return cleaned.onlyVideo ? 'Video' : fallback;
+  const cleaned = plainMessageText(text, LIMITS.titleChars);
+  const cleanedTrimmed = cleaned.trim();
+  if (!cleanedTrimmed) {
+    const onlyVideo = !trimmed.includes('[Picture ') && trimmed.includes('[Video ');
+    return onlyVideo ? 'Video' : fallback;
+  }
   if (/^(?:`[^`\n]+\.(?:mp4|mov|m4v)`\s*)+$/i.test(cleanedTrimmed)) return 'Video';
-  return firstLineSafely(cleaned.text, LIMITS.titleChars);
+  return firstLineSafely(cleaned, LIMITS.titleChars);
 }
 
 // What the runner asks a small model for a thread's title. The examples

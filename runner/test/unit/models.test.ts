@@ -442,6 +442,9 @@ test('titles: retitle still catches threads whose fallback title stripped inline
     generate: async (p: { prompt: string }) => {
       if (!keyed) return { ok: false as const, reason: 'no-pool' as const, message: 'No pool' };
       const msg = p.prompt.replace(/^Message:\n/, '');
+      if (msg.includes('upload failures')) return { ok: true as const, value: 'Fix upload failures', model: HAIKU };
+      if (msg === '[Picture 1]') return { ok: true as const, value: 'Screenshot question', model: HAIKU };
+      if (msg === '[Video 1]') return { ok: true as const, value: 'Screen recording clip', model: HAIKU };
       return { ok: true as const, value: msg.includes('inbox') ? 'Fold review rounds' : 'Fix thread titles', model: HAIKU };
     },
   };
@@ -451,16 +454,26 @@ test('titles: retitle still catches threads whose fallback title stripped inline
     text: "[Picture 1] [\\[Picture 1\\] Why is this thread in my inbox if it's waiting o](thread:ceb26534) In this thread",
     accountId: 'claude-3',
   }).thread.id;
+  const imgOnly = h.runner.create({ text: '[Picture 1]', accountId: 'claude-3' }).thread.id;
+  const vidOnly = h.runner.create({ text: '[Video 1]', accountId: 'claude-3' }).thread.id;
+  const prefixTitle = h.runner.create({ text: '[Picture 1] Fix upload failures on CI', accountId: 'claude-3' }).thread.id;
   await tick();
   assert.equal(h.runner.get(pic).title, 'hey, why is this thread title like this?');
   assert.equal(h.runner.get(ref).title, "Why is this thread in my inbox if it's waiting o In this thr");
+  assert.equal(h.runner.get(imgOnly).title, 'Image');
+  assert.equal(h.runner.get(vidOnly).title, 'Video');
+  assert.equal(h.runner.get(prefixTitle).title, 'Fix upload failures on CI');
 
   keyed = true;
   const res = await h.runner.retitle({});
-  assert.deepEqual(res.threads.map((t) => t.threadId).sort(), [pic, ref].sort());
+  assert.deepEqual(res.threads.map((t) => t.threadId).sort(), [pic, ref, imgOnly, vidOnly, prefixTitle].sort());
   assert.equal(h.runner.get(pic).title, 'Fix thread titles');
   assert.equal(h.runner.get(ref).title, 'Fold review rounds');
-  // Once retitled by the model, a second sweep leaves both alone.
+  assert.equal(h.runner.get(imgOnly).title, 'Screenshot question');
+  assert.equal(h.runner.get(vidOnly).title, 'Screen recording clip');
+  assert.equal(h.runner.get(prefixTitle).title, 'Fix upload failures');
+  // Once retitled by the model (including a shorter prefix of the cleaned line),
+  // a second sweep leaves all of them alone.
   const again = await h.runner.retitle({});
   assert.deepEqual(again.threads, []);
 });

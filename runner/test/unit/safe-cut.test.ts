@@ -15,6 +15,7 @@ import { Scrubber } from '../../src/scrub.ts';
 import { cutSafely, safeEnd, tailSafely, useScrubForCuts } from '../../src/safe-cut.ts';
 import { BodyCollector, prepareBody } from '../../src/full-sync.ts';
 import { cleanTitle, oneLine, titleFrom } from '../../src/runner.ts';
+import { plainMessageText } from '../../src/runner/messages.ts';
 import { waitForFromTool, needsFromTool, bylineFromTool } from '../../src/needs.ts';
 import { runCheck } from '../../src/schedule-check.ts';
 import { runCommand } from '../../src/patches.ts';
@@ -233,6 +234,16 @@ test('inline chip cleanup in titleFrom and askedLine never splits or alters a se
     // A secret in a Notion URL query is dropped along with the URL.
     const notionUrl = `[My Card](https://www.notion.so/p?token=ghp_${'A1b2'.repeat(10)}) check it`;
     assert.equal(titleFrom(notionUrl), 'My Card check it');
+    // Codex review: a >32 KB whole-string secret with variable whitespace containing a mention link
+    // is never altered by inline-chip cleanup so masking still catches it.
+    const longBody = `aB7xD3q9 [AA](thread:x) ${'rT8vK6z2 '.repeat(5000)}TAIL`;
+    const spaced = longBody.replace('rT8vK6z2 rT8vK6z2', 'rT8vK6z2  rT8vK6z2');
+    const norm = (s: string) => s.replace(/\s+/g, ' ');
+    const longTarget = norm(longBody);
+    const maskLong = (t: string) => (norm(t) === longTarget ? '[REDACTED]' : redactSecrets(scrubber.known.mask(t)).text);
+    useScrubForCuts(maskLong);
+    assert.equal(plainMessageText(spaced, 60), spaced);
+    assert.equal(maskLong(plainMessageText(spaced, 60)), '[REDACTED]');
   } finally {
     useScrubForCuts(scrubText);
   }

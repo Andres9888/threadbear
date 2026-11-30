@@ -170,19 +170,25 @@ export function isSafeSlice(text: string, start: number, end: number): boolean {
   return safeEnd(text, end) === end && safeStart(text, start) === start;
 }
 
-// True when scrubbing the window covering [0..end) changes nothing, so any
-// ASCII-boundary slice inside [0..end) is safe without re-scrubbing the same
-// window for every inline chip in a message.
-export function isCleanPrefix(text: string, end: number): boolean {
-  if (end <= 0) return true;
-  const clamped = Math.min(end, text.length);
-  const [, to, before] = around(text, clamped);
-  if (before !== undefined) return false;
-  const win = text.slice(0, to);
+// Applies a display transform (such as stripping inline chip markers) only when
+// it cannot expose any part of a secret: for text up to RUN_MAX, scrubbing the
+// transformed string must match transforming the scrubbed string. When it
+// doesn't (or the text is too long to scrub whole), returns `text` unchanged.
+export function safeTransform(text: string, fn: (s: string) => string): string {
+  if (text.length > RUN_MAX) return text;
+  const candidate = fn(text);
+  if (candidate === text) return text;
+  let masked: string;
   try {
-    return scrub(win) === win;
+    masked = scrub(text);
   } catch {
-    return false;
+    return text;
+  }
+  if (masked === text) return candidate;
+  try {
+    return scrub(candidate) === fn(masked) ? candidate : text;
+  } catch {
+    return text;
   }
 }
 
