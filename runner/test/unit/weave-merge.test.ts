@@ -21,6 +21,8 @@ function repoWithTwoFunctions() {
   const wt = path.join(root, 'wt');
   fs.mkdirSync(main);
   git(main, 'init', '-q', '-b', 'main');
+  git(main, 'config', 'user.name', 'Test');
+  git(main, 'config', 'user.email', 'test@example.invalid');
   fs.writeFileSync(path.join(main, 'app.ts'), 'export function alpha(): number {\n  return 1;\n}\n');
   git(main, 'add', '.');
   git(main, 'commit', '-qm', 'base');
@@ -154,6 +156,8 @@ test('mergeDriver keeps other repo drivers neutralized, blocks filename shell in
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
 
   const evilMarker = path.join(root, 'evil-ran');
   const evil = path.join(root, 'evil.sh');
