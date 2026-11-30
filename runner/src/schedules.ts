@@ -220,6 +220,9 @@ export class Scheduler {
   private items = new Map<string, ScheduleRecord>();
   // Checks under way in this process, with where they run (localChecks).
   private runningChecks = new Map<string, { command: string; cwd: string }>();
+  // Thread folders snapshotted on stop(), so localChecks() keeps guarding
+  // thread-bound checks after a handover drops idle threads and peers.
+  private stoppedFolders = new Map<string, string>();
   private timer?: TimerHandle;
   private saveRetry?: TimerHandle;
   private saveFailed = false;
@@ -588,6 +591,14 @@ export class Scheduler {
   }
 
   stop(): void {
+    // Snapshot thread folders before handover drops idle threads and peers
+    // (main.ts calls stop() before peers.close() and beginDrain()), so
+    // localChecks() keeps guarding their checks for kept threads while draining.
+    for (const rec of this.items.values()) {
+      if (!rec.threadId || !this.mine(rec)) continue;
+      const cwd = this.checkFolder(rec);
+      if (cwd) this.stoppedFolders.set(rec.threadId, cwd);
+    }
     this.stopped = true;
     this.timer?.cancel();
     this.saveRetry?.cancel();
@@ -1776,9 +1787,11 @@ export class Scheduler {
   private checkFolder(rec: ScheduleRecord): string | undefined {
     if (rec.threadId) {
       try {
-        return this.runner.get(rec.threadId).cwd;
+        const cwd = this.runner.get(rec.threadId).cwd;
+        if (this.stopped) this.stoppedFolders.set(rec.threadId, cwd);
+        return cwd;
       } catch {
-        return this.folderElsewhere?.(rec.threadId);
+        return this.folderElsewhere?.(rec.threadId) ?? (this.stopped ? this.stoppedFolders.get(rec.threadId) : undefined);
       }
     }
     return rec.cwd ? path.resolve(expandHome(rec.cwd)) : this.home;
