@@ -2016,4 +2016,35 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         part1_answer_without_end_turn.row("a:ans1").is_some(),
         "genuine part: 1 answer stays visible even when Part 0 persisted no yield text"
     );
+
+    // Same when the steered user message arrived mid-call (between end_turn.call
+    // and its refusal result) and Part 0 persisted no yield text.
+    let steer_mid_call_then_part1_answer = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        end_turn_call(3, "e1"),
+        event_turn(
+            4,
+            "user.message",
+            json!({"text": "Steered mid-call"}),
+            Some("t1"),
+        ),
+        event_turn(
+            5,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        event_turn(
+            6,
+            "assistant.text",
+            json!({"itemId": "ans1", "text": "Genuine part 1 answer.", "part": 1}),
+            Some("t1"),
+        ),
+        done(7),
+    ]);
+    assert!(
+        steer_mid_call_then_part1_answer.row("a:ans1").is_some(),
+        "genuine part: 1 answer stays visible after mid-call steer with no Part 0 yield text"
+    );
 }

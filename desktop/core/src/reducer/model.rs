@@ -2217,9 +2217,7 @@ impl TranscriptModel {
             }
             if let Some(t) = self.text_item(k) {
                 if t.part > cur_part {
-                    if let Some(last) = last_in_part {
-                        cuts.push((last + 1, true));
-                    }
+                    cuts.push((last_in_part.map_or(p, |last| last + 1), true));
                     cur_part = t.part;
                 }
                 last_in_part = Some(p);

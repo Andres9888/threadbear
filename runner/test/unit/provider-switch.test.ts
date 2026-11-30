@@ -239,6 +239,21 @@ test('history remaps assistant picture references to match their user message an
     { lastUser: windowed.lastUser, afterGap: windowed.afterGap },
   );
   assert.match(windowedFollowUp.text, /What about \[Picture 1 omitted\]\?$/);
+
+  // Even when the tail produces no selected history items at all, a read-window
+  // gap still prevents an attachment-free follow-up from pointing back to seq 1.
+  const emptyTailEvents = [
+    { seq: 1, ts: '', threadId: 'x', turnId: 'w1', type: 'user.message', text: '[Picture 1] first shot A', images: [img('a')] },
+  ] as unknown as PersistedEvent[];
+  const emptyTail = selectHistory(historyItems(emptyTailEvents), undefined, { windowGapAfterSeq: 50 });
+  const emptyTailFollowUp = combineHandoff(
+    `[Threadbear handoff]\n\n${emptyTail.lines.join('\n\n')}\n\n[End of handoff.]\n\n`,
+    emptyTail.images,
+    'What about [Picture 1]?',
+    [],
+    { lastUser: emptyTail.lastUser, afterGap: emptyTail.afterGap },
+  );
+  assert.match(emptyTailFollowUp.text, /What about \[Picture 1 omitted\]\?$/);
 });
 
 test('switching providers carries attached pictures from the thread media folder and rejects foreign paths', async () => {

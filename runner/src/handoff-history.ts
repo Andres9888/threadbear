@@ -231,6 +231,12 @@ export function selectHistory(
     const finalBody = unplaced.length ? (shifted ? `${unplaced.join(' ')} ${shifted}` : unplaced.join(' ')) : shifted;
     lines.push(`${item.prefix ?? ''}${finalBody}`);
   }
+  // Even if the tail slice had no selected items, a head/tail read gap means
+  // earlier picture mappings must not carry into an attachment-free follow-up.
+  if (windowGapAfterSeq !== undefined && !crossedWindowGap) {
+    lastUser = undefined;
+    afterGap = true;
+  }
   return { lines, images, omitted: items.length - picked.size, ...(lastUser ? { lastUser } : {}), ...(afterGap ? { afterGap } : {}) };
 }
 
