@@ -1138,6 +1138,36 @@ test('archiving a thread whose box is already put away settles the archive and m
   assert.equal(s.rows('threads').find((r) => r.threadId === 'T2')?.view, 'den');
 });
 
+test('sync:threadsOf returns permissionMode from threadIndex so lost-box recovery never drops ask or plan', async () => {
+  const s = await setup();
+  const { runnerId } = await call(s.a, boxes.startThread, { key: OWNER, serviceId: s.serviceId, threadId: 'T-plan', repo: REPO, login: LOGIN, text: 'Plan it', permissionMode: 'ask', plan: true });
+  await s.run();
+  const got = await s.boot('T-plan', s.fly.live()[0]!.id);
+  const rows = (await call(s.ctx, sync.threadsOf, { key: got.boxKey, runnerId })) as { threadId: string; permissionMode?: string }[];
+  assert.equal(rows.find((r) => r.threadId === 'T-plan')?.permissionMode, 'plan');
+});
+
+test('a deleted thread hitting the 10-minute archive save timeout transitions shelve straight into deleteNow via deletedAt', async () => {
+  const s = await setup();
+  await s.start('T-timeout');
+  await s.run();
+  const m = s.fly.live()[0]!;
+  await s.boot('T-timeout', m.id);
+  // Mark thread archived (view: den) and delete while box is awake -> transitions to archiving with deletedAt set.
+  const t = s.rows('threads').find((r) => r.threadId === 'T-timeout')!;
+  await s.ctx.db.patch(t._id, { view: 'den' });
+  await call(s.ctx, boxes.deleteThread, { key: OWNER, threadId: 'T-timeout' });
+  assert.equal(s.stateOf('T-timeout'), 'archiving');
+  assert.ok(s.rowOf('T-timeout').deletedAt !== undefined);
+  // Advance past the 10-minute SAVE_TIMEOUT: boxMachine's shelve effect sees deletedAt and schedules deleteNow.
+  const before = s.scheduled.length;
+  await s.fireTimers(Date.now() + 11 * MINUTE);
+  assert.equal(s.stateOf('T-timeout'), 'shelved');
+  const added = (s.scheduled.slice(before) as { fn: string; args: Record<string, unknown> }[]).map((x) => x.fn);
+  assert.ok(added.some((fn) => fn.endsWith('deleteNow')), `shelve scheduled deleteNow on deleted box, got ${added.join(', ')}`);
+  assert.ok(!added.some((fn) => fn.endsWith('wakeFor')), 'shelve did not schedule wakeFor on deleted box');
+});
+
 // ------------------------------------------------------------ Codex's second review of the fixes (18 Nov 2026)
 
 // 1. A command waiting for the box kept it from its day's cap.

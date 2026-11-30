@@ -1723,7 +1723,8 @@ export const pruneSaves = machines.internalMutation({
       const at = s.kind === 'gone' || s.kind === 'shelved' ? s.at : s.kind === 'asleep' ? s.since : undefined;
       if (at === undefined) continue;
       const days = (await ctx.db.get(row.serviceId))?.limits.deleteAfterDays ?? BOX_LIMITS.deleteAfterDays;
-      if (at > now - days * DAY_MS) continue;
+      // A thread deleted from the app doesn't wait out deleteAfterDays in gone/shelved.
+      if ((s.kind === 'asleep' || row.deletedAt === undefined) && at > now - days * DAY_MS) continue;
       if (s.kind === 'asleep') {
         if (row.providerBoxId === undefined && !row.workAttempts?.length) {
           // No box to retire: its save is all it has. Kept while its thread
@@ -1744,6 +1745,7 @@ export const pruneSaves = machines.internalMutation({
       const save = row.save?.storageId;
       if ((await boxMachine.send(machineCtx, row._id, { type: 'EXPIRE' })).status !== 'done') continue;
       if (save) await deleteIfUnused(ctx, save);
+      if (row.deletedAt !== undefined) await ctx.scheduler.runAfter(0, internal.boxService.purgeDeleted, { boxId: row._id, tries: 0 });
       pruned++;
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.boxService.pruneSaves, { cursor: page.continueCursor, kind });
@@ -1793,14 +1795,17 @@ export const purgeExpiredBoxes = internalMutation({
 });
 
 // How often, and how many times, a deleted thread's purge looks again while
-// the provider deletes its kept box; past that the 6-hourly cron has it.
+// an archive save finishes (SAVE_MS = 10 min) or the provider deletes its kept
+// box; past that, boxMachine transitions (shelve / destroyed / retired) and the
+// 6-hourly crons (pruneSaves / purgeExpiredBoxes) finish it via `deletedAt`.
 const DELETE_AGAIN_MS = 20_000;
-const DELETE_TRIES = 15;
+const DELETE_TRIES = 36;
 
 /**
  * A deleted thread's box (boxes.ts deleteThread): expired now, its save
  * deleted in the same step as pruneSaves does at deleteAfterDays, then
- * purged without the second wait (each run carries `deleted` to purgeStep).
+ * purged without the second wait (each run carries `deleted` to purgeStep,
+ * and `row.deletedAt` backs it durably across timeouts and crons).
  */
 export const deleteNow = machines.internalMutation({
   // `tries`: how often it has waited for a box being put away (one that had failed or was still up is archived first).
@@ -1810,7 +1815,7 @@ export const deleteNow = machines.internalMutation({
     const ctx = machineCtx as unknown as MutationCtx;
     const row = await ctx.db.get('boxes', boxId);
     if (!row) return null;
-    if (row.boxState.kind === 'archiving' || row.boxState.kind === 'destroying') {
+    if (row.boxState.kind === 'archiving' || row.boxState.kind === 'destroying' || row.boxState.kind === 'retiring') {
       if (tries < DELETE_TRIES) await ctx.scheduler.runAfter(DELETE_AGAIN_MS, internal.boxService.deleteNow, { boxId, tries: tries + 1 });
       return null;
     }
@@ -1848,7 +1853,7 @@ async function purgeStep(ctx: MutationCtx, row: Doc<'boxes'>, now: number, delet
   if (row.boxState.kind !== 'expired' || (row.op && row.op.until > now)) return 'wait';
   const days = (await ctx.db.get('runnerServices', row.serviceId))?.limits.deleteAfterDays ?? BOX_LIMITS.deleteAfterDays;
   // A thread Mike deleted doesn't wait out its days (boxes.ts deleteThread).
-  if (!deleted && row.boxState.at > now - days * DAY_MS) return 'wait';
+  if (!deleted && row.deletedAt === undefined && row.boxState.at > now - days * DAY_MS) return 'wait';
   if (row.providerBoxId !== undefined) return 'destroy';
   // Seen running lately (an unadopted machine): the reaper deletes it first.
   if (row.seenRunningAt !== undefined && row.seenRunningAt > now - DAY_MS) return 'wait';

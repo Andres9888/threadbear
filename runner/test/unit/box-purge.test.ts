@@ -279,3 +279,59 @@ test('deleting a shelved thread whose mirror row is still inbox moves it out of 
   assert.equal(w.rows('boxes').length, 0);
   assert.ok(!w.rows('threads').some((r) => r.threadId === shelved.threadId));
 });
+
+test('a stale scheduled wakeFor, wakeWaiting, or wakePastHours cannot resurrect a deleted thread', async () => {
+  process.env.RUNNER_KEY = 'owner-key';
+  const w = await world();
+  const gone = await w.box(1, { kind: 'gone', at: Date.now() - 60_000 }, { wantsWakeAt: Date.now() - 1000, waitsForHours: '2020-01-01' });
+  await fitIndex(w);
+  // Simulate a command queued just before delete that scheduled wakeFor(runnerId, commandId).
+  const cmdId = await w.ctx.db.insert('commands', {
+    runnerId: gone.runnerId,
+    threadId: gone.threadId,
+    kind: 'send',
+    args: { threadId: gone.threadId, text: 'hello' },
+    state: 'pending',
+    createdAt: Date.now(),
+    commandState: { kind: 'pending' },
+    commandStateTimers: [],
+  } as never);
+  w.scheduled.length = 0;
+  await call(w.ctx, boxes.deleteThread, { key: 'owner-key', threadId: gone.threadId });
+  assert.ok(w.rows('boxes')[0]?.deletedAt !== undefined, 'deletedAt persisted on box row');
+  assert.equal((await w.ctx.db.get(cmdId))?.state, 'failed', 'pending command failed by deleteThread');
+
+  // Stale wakeFor with commandId or without commandId must NOT transition to waking.
+  assert.equal(await call(w.ctx, boxes.wakeFor, { runnerId: gone.runnerId, commandId: cmdId }), false);
+  assert.equal(await call(w.ctx, boxes.wakeFor, { runnerId: gone.runnerId }), false);
+  assert.equal(await call(w.ctx, boxes.wakeWaiting, { serviceId: w.serviceId }), 0);
+  await assert.rejects(call(w.ctx, boxes.wakePastHours, { key: 'owner-key', threadId: gone.threadId }), /deleted/);
+  assert.equal(w.rows('boxes')[0]?.boxState.kind, 'gone', 'box was never resurrected to waking');
+
+  // Normal delete completion still purges everything.
+  await deleteAll(w);
+  assert.equal(w.rows('boxes').length, 0);
+});
+
+test('a deleted thread whose archive hits the 10-minute save timeout still expires and purges via deletedAt', async () => {
+  process.env.RUNNER_KEY = 'owner-key';
+  const w = await world();
+  const now = Date.now();
+  const b = await w.box(1, { kind: 'awake', since: now - 60_000, leaseUntil: now + 60_000 }, { providerBoxId: 'm-stuck' });
+  await fitIndex(w);
+  w.scheduled.length = 0;
+  await call(w.ctx, boxes.deleteThread, { key: 'owner-key', threadId: b.threadId });
+  assert.equal(w.rows('boxes')[0]?.boxState.kind, 'archiving');
+  // Simulate deleteNow exhausting all retries while still archiving, then the box
+  // hitting SAVE_TIMEOUT -> shelved (as happens after 10 min) and pruneSaves / shelve picking it up.
+  w.scheduled.length = 0;
+  await w.ctx.db.patch(b.id, { boxState: { kind: 'shelved', at: Date.now() }, boxStateTimers: [] });
+  // pruneSaves expires a shelved box with deletedAt immediately, even within deleteAfterDays.
+  const pruned = await call(w.ctx, boxService.pruneSaves, { kind: 'shelved' });
+  assert.equal(pruned, 1, 'pruneSaves expired the deleted shelved box without waiting deleteAfterDays');
+  assert.equal(w.rows('boxes')[0]?.boxState.kind, 'expired');
+  // Once provider clears providerBoxId, purgeExpiredBoxes (or purgeDeleted) purges it immediately via deletedAt.
+  await w.ctx.db.patch(b.id, { providerBoxId: undefined });
+  await deleteAll(w);
+  assert.equal(w.rows('boxes').length, 0);
+});

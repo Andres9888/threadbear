@@ -2315,7 +2315,7 @@ export class Runner {
     let from: number;
     let to: number;
     if (opts.afterSeq !== undefined) {
-      from = opts.afterSeq + 1;
+      from = Math.max(opts.afterSeq + 1, log.firstSeq);
       to = Math.min(last, opts.beforeSeq !== undefined ? opts.beforeSeq - 1 : last, from + limit - 1);
     } else if (opts.beforeSeq !== undefined) {
       to = Math.min(last, opts.beforeSeq - 1);

@@ -2361,16 +2361,21 @@ export class Relay {
   async logins(runnerId: string): Promise<{ accounts: unknown[]; pools: unknown[]; usagePools?: unknown[]; defaults: Record<string, unknown> }> {
     // A box lists no logins of its own (its key can't, BOX_CALLS): it runs
     // on this Mac's login its cloud token is for, so that one is shown,
-    // with its models, from this Mac's own rows.
+    // with its models, from this Mac's own rows. A box always registers its
+    // single Claude login under `claude-main` (main.ts), even when that login
+    // is a secondary account (`claude-two`) on this Mac, so map the matched
+    // account's id to `claude-main` for chip lookup and updates.
     const box = this.runner(runnerId)?.box;
     const own = box ? this.deps.ownRunnerId?.() : undefined;
     const rows = (await this.read('relay:remoteAccounts', { runnerId: own ?? runnerId })) as (Account & { runnerId?: string })[];
     const login = box?.login?.toLowerCase();
-    const mine = own ? rows.filter((a) => a.provider === 'claude' && (!login || a.email?.toLowerCase() === login)) : rows;
+    const matched = own ? rows.filter((a) => a.provider === 'claude' && (!login || a.email?.toLowerCase() === login || a.id.toLowerCase() === login)) : rows;
+    const picked = own ? (login ? (matched.find((a) => !a.planEnded && !a.signedOut) ?? matched[0]) : (matched.find((a) => a.id === 'claude-main') ?? matched[0])) : undefined;
+    const mine = own ? (picked ? [{ ...picked, id: 'claude-main' }] : []) : matched;
     const accounts = mine.map(({ runnerId: _r, ...a }) => ({ ...a, configDir: '' }));
     const recent = this.deps.remote().threads.filter((t) => t.runnerId === runnerId).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))[0];
     const usagePools = !box && (this.src().apiVersion ?? 0) >= 101 ? await this.read('relay:remotePools', { runnerId }) : undefined;
-    return { accounts, pools: [], ...(Array.isArray(usagePools) ? { usagePools } : {}), defaults: { cwd: recent?.cwd ?? '', accountId: recent?.accountId ?? accounts[0]?.id ?? '', models: {}, efforts: {} } };
+    return { accounts, pools: [], ...(Array.isArray(usagePools) ? { usagePools } : {}), defaults: { cwd: recent?.cwd ?? '', accountId: own ? (accounts[0]?.id ?? 'claude-main') : (recent?.accountId ?? accounts[0]?.id ?? ''), models: {}, efforts: {} } };
   }
 }
 

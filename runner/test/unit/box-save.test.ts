@@ -20,6 +20,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { PatchTrust, patchHash } from '../../src/patch-trust.ts';
 import { SHELL } from '../helpers/platform.ts';
 import { LIVE_POLL_MS, LIVE_SHARE_MS } from '../../src/runner.ts';
+import { toMessageDoc } from '../../src/sync.ts';
+import { BOX_THREAD_LOST_NOTE } from '../../src/runner/new-threads.ts';
 
 const THREAD = 'b0c0ffee-1111-4222-8333-444455556666';
 const KEY = crypto.randomBytes(32);
@@ -719,4 +721,45 @@ test("a box whose thread never reached it makes it again, so it saves and the ne
   assert.equal(b.h.runner.get(THREAD).title, 'Test message');
   const events = b.h.runner.events(THREAD, {}).events as { type: string; text?: string }[];
   assert.ok(events.some((e) => e.type === 'system.note' && /earlier messages are gone/.test(e.text ?? '')), 'it says what was lost');
+});
+
+test('boxThreadLost fails closed to ask when permissionMode is unknown, preserves plan, seeds seqs past mirrored history, and mirrors the loss note', async () => {
+  const origin = originRepo();
+  // Omitted permissionMode fails closed to 'ask', never escalating to 'full'.
+  const closed = await boxOn(origin, null);
+  const tClosed = closed.h.runner.boxThreadLost({ id: THREAD, cwd: closed.folder.cwd, title: 'Unknown mode' });
+  assert.equal(tClosed.permissionMode, 'ask', 'missing permissionMode fails closed to ask');
+
+  // Explicit 'plan' is preserved, and seeding afterSeq starts new events above mirrored seqs.
+  const a = await boxOn(origin, null);
+  const t = a.h.runner.boxThreadLost({ id: THREAD, cwd: a.folder.cwd, title: 'Plan thread', permissionMode: 'plan', afterSeq: 25 });
+  assert.equal(t.permissionMode, 'plan');
+  assert.equal(t.lastSeq, 26);
+
+  // Reading with afterSeq: 0 and a small limit still finds the seeded events (doesn't stop at 1..10).
+  const page = a.h.runner.events(THREAD, { afterSeq: 0, limit: 10 });
+  assert.equal(page.events.length, 1);
+  assert.equal(page.events[0]!.seq, 26);
+  assert.equal(page.events[0]!.type, 'system.note');
+  // The loss warning mirrors as a note row for Mac/phone transcripts.
+  const doc = toMessageDoc(THREAD, page.events[0]!);
+  assert.ok(doc, 'loss note produces a mirrored message doc');
+  assert.equal(doc.role, 'note');
+  assert.equal(doc.seq, 26);
+  assert.equal(doc.text, BOX_THREAD_LOST_NOTE);
+
+  // After save and restore on a new box, seq numbering stays above 26.
+  const backend = fakeBackend();
+  await save(a.h, a, backend);
+  const [url, sealed] = [...backend.stored][0]!;
+  const b = await boxOn(origin, { url, at: Date.now(), bytes: sealed.length }, backend.stored);
+  assert.equal(b.h.runner.get(THREAD).permissionMode, 'plan');
+  assert.equal(b.h.runner.get(THREAD).lastSeq, 26);
+  const restored = b.h.runner.events(THREAD, { afterSeq: 0, limit: 10 }).events;
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0]!.seq, 26);
+  // A subsequent message on the restored box gets seq 27, never colliding with 1..25.
+  b.h.runner.send(THREAD, 'carry on', []);
+  const afterSend = b.h.runner.events(THREAD, { afterSeq: 26, limit: 10 }).events;
+  assert.ok(afterSend.some((e) => e.type === 'user.message' && e.seq === 27), 'next message starts at seq 27');
 });

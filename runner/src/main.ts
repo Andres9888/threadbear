@@ -897,12 +897,34 @@ async function main(): Promise<void> {
     if (box.broken) throw new Error(`This box can't save its thread: ${box.broken}`);
     // Its thread never reached it (its last box stopped before saving):
     // made again from its row, so there's something to save and it sleeps.
+    // Fails closed to `ask` when permissionMode isn't readable, and seeds
+    // event seqs past any already-mirrored messages on the backend.
     if (!runner.threads.has(threadId)) {
-      const rows = (await boxPost('query', 'sync:threadsOf', { key: box.secrets.boxKey, runnerId: box.secrets.runnerId }).catch(() => [])) as { threadId?: string; title?: string; model?: string; permissionMode?: string }[];
-      const row = Array.isArray(rows) ? rows.find((r) => r.threadId === threadId) : undefined;
-      const mode = row?.permissionMode === 'full' || row?.permissionMode === 'ask' || row?.permissionMode === 'auto' ? row.permissionMode : undefined;
-      runner.boxThreadLost({ id: threadId, cwd: box.cwd, ...(row?.title ? { title: row.title } : {}), ...(row?.model ? { model: row.model } : {}), ...(mode ? { permissionMode: mode } : {}) });
-      log.warn("box: its thread wasn't here (its last box never saved it), so it was made again to save", { threadId });
+      try {
+        const [rows, heads] = (await Promise.all([
+          boxPost('query', 'sync:threadsOf', { key: box.secrets.boxKey, runnerId: box.secrets.runnerId }),
+          boxPost('query', 'sync:messageHeads', { key: box.secrets.boxKey, runnerId: box.secrets.runnerId }),
+        ])) as [
+          { threadId?: string; title?: string; model?: string; permissionMode?: string; asksSeq?: number; earliestSeq?: number }[],
+          { threadId?: string; lastSeq?: number }[],
+        ];
+        const row = Array.isArray(rows) ? rows.find((r) => r.threadId === threadId) : undefined;
+        const head = Array.isArray(heads) ? heads.find((h) => h.threadId === threadId) : undefined;
+        const mode = row?.permissionMode === 'full' || row?.permissionMode === 'ask' || row?.permissionMode === 'auto' || row?.permissionMode === 'plan' ? row.permissionMode : 'ask';
+        const afterSeq = Math.max(0, head?.lastSeq ?? 0, row?.asksSeq ?? 0, row?.earliestSeq ?? 0);
+        runner.boxThreadLost({
+          id: threadId,
+          cwd: box.cwd,
+          ...(row?.title ? { title: row.title } : {}),
+          ...(row?.model ? { model: row.model } : {}),
+          permissionMode: mode,
+          ...(afterSeq > 0 ? { afterSeq } : {}),
+        });
+        log.warn("box: its thread wasn't here (its last box never saved it), so it was made again to save", { threadId, permissionMode: mode, afterSeq });
+      } catch (e) {
+        if (keyRejected(e)) boxSuperseded();
+        throw e;
+      }
     }
     try {
       return await saveThread({ home: cfg.home, claudeDir: cfg.claudeMainDir, threadId, threadKey: box.threadKey, boxKey: box.secrets.boxKey, quiesce: (id) => runner.quiesceForSave(id, { stopOthers }), hold: saveHold, asSave, beforeSaved: () => sync.flushAll(), post: boxPost, upload: convexUploader() });

@@ -40,6 +40,12 @@ export async function wakeIfAsleep(ctx: MutationCtx, runnerId: string, kind: str
     .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
     .first();
   if (!row) return;
+  // Deleted from the app (boxes.ts deleteThread): never wake it again; fail
+  // anything queued for it right away.
+  if (row.deletedAt !== undefined) {
+    await ctx.scheduler.runAfter(0, internal.boxes.failExpired, { runnerId, ...(commandId ? { commandId } : {}) });
+    return;
+  }
   // Never started (waiting for its login's cloud token, or for room): nothing
   // to wake, but archiving it ends the wait (boxMachine.ts ARCHIVE), and that
   // archive is done there and then, as no runner will ever take it.

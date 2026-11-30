@@ -98,7 +98,10 @@ export const newThreadsPart = {
   // day's hours were up. The thread is made again here as it was named,
   // with no turn and a note saying what was lost, so it saves and sleeps,
   // and the next message carries on from it.
-  boxThreadLost(this: Runner, params: { id: string; cwd: string; title?: string; model?: string; permissionMode?: PermissionMode }): ThreadSummary {
+  // Fails closed to `ask` if the original permissionMode isn't known, and
+  // seeds the event log past `afterSeq` so new events never collide with
+  // seqs already mirrored on the backend.
+  boxThreadLost(this: Runner, params: { id: string; cwd: string; title?: string; model?: string; permissionMode?: PermissionMode; afterSeq?: number }): ThreadSummary {
     const { st } = this.makeThread({
       text: params.title?.trim() || 'Cloud thread',
       id: params.id,
@@ -106,11 +109,15 @@ export const newThreadsPart = {
       accountId: 'claude-main',
       ...(params.title?.trim() ? { title: params.title } : {}),
       ...(params.model ? { model: params.model } : {}),
-      ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+      permissionMode: params.permissionMode ?? 'ask',
       worktree: false,
       keepPick: true,
     });
-    this.emit(st, { type: 'system.note', text: BOX_THREAD_LOST_NOTE });
+    if (params.afterSeq && params.afterSeq > 0) {
+      this.store.log(st.rec.id).seedSeq(params.afterSeq);
+      st.rec.lastSeq = params.afterSeq;
+    }
+    this.emit(st, { type: 'system.note', text: BOX_THREAD_LOST_NOTE, boxLost: true });
     this.markDirty(st);
     return this.summary(st);
   },

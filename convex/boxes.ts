@@ -913,10 +913,23 @@ export const wakeFor = machines.internalMutation({
   handler: async (machineCtx, { runnerId, commandId }) => {
     const ctx = machineCtx as unknown as MutationCtx;
     const row = await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();
-    if (!row || !WAKES_FROM.includes(row.boxState.kind)) return false;
+    if (!row) return false;
+    // A deleted thread never wakes again (boxes.ts deleteThread): fail any
+    // command still waiting and ignore stale wakes scheduled before delete.
+    if (row.deletedAt !== undefined) {
+      await failExpiredRun(ctx, runnerId, commandId);
+      return false;
+    }
+    if (!WAKES_FROM.includes(row.boxState.kind)) return false;
     if (row.boxState.kind === 'expired') {
       await failExpiredRun(ctx, runnerId, commandId);
       return false;
+    }
+    // A wake scheduled for a command that is no longer pending (cancelled or
+    // failed before this ran) must not resurrect the box.
+    if (commandId) {
+      const cmd = await ctx.db.get('commands', commandId);
+      if (!cmd || cmd.runnerId !== runnerId || cmd.state !== 'pending') return false;
     }
     const why = await wakeBlocked(ctx, row);
     // Past its hours it waits for tomorrow's, apart from those waiting for room (wakeWaiting).
@@ -995,6 +1008,7 @@ export const wakePastHours = mutation({
   handler: async (ctx, { key, threadId }) => {
     await runnerAuth(ctx, key, 'wakePastHours');
     const row = await boxOf(ctx, threadId);
+    if (row.deletedAt !== undefined) throw conflict('This thread has been deleted.');
     await ctx.db.patch("boxes", row._id, { hoursWaivedOn: day(Date.now()), waitsForHours: undefined });
     await ctx.scheduler.runAfter(0, internal.boxes.wakeFor, { runnerId: row.runnerId });
     return null;
@@ -1016,12 +1030,16 @@ export const wakeWaiting = machines.internalMutation({
     const ctx = machineCtx as unknown as MutationCtx;
     const now = Date.now();
     for (const row of await ctx.db.query('boxes').withIndex('by_service_hours', (q) => q.eq('serviceId', serviceId).gt('waitsForHours', '').lt('waitsForHours', day(now))).take(WAKE_BATCH)) {
+      if (row.deletedAt !== undefined) {
+        await ctx.db.patch("boxes", row._id, { waitsForHours: undefined, wantsWakeAt: undefined });
+        continue;
+      }
       await ctx.db.patch("boxes", row._id, { waitsForHours: undefined, ...(row.wantsWakeAt === undefined ? { wantsWakeAt: now } : {}) });
     }
     let woken = 0;
     for (const row of await ctx.db.query('boxes').withIndex('by_service_wants', (q) => q.eq('serviceId', serviceId).gt('wantsWakeAt', 0)).take(WAKE_BATCH)) {
-      if (!WAKES_FROM.includes(row.boxState.kind) || row.boxState.kind === 'expired') {
-        await ctx.db.patch("boxes", row._id, { wantsWakeAt: undefined });
+      if (row.deletedAt !== undefined || !WAKES_FROM.includes(row.boxState.kind) || row.boxState.kind === 'expired') {
+        await ctx.db.patch("boxes", row._id, { wantsWakeAt: undefined, ...(row.deletedAt !== undefined ? { waitsForHours: undefined } : {}) });
         continue;
       }
       const why = await wakeBlocked(ctx, row);
@@ -1167,6 +1185,11 @@ export const deleteThread = mutation({
     const row = await boxOf(ctx, threadId);
     const thread = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
     if (thread && thread.view !== 'den' && !PUT_AWAY.includes(row.boxState.kind)) throw conflict('Archive it first, then delete it.');
+    // Mark deleted durably first so any stale wakeFor / wakeWaiting / cron sees
+    // it immediately and never resurrects the thread or waits out deleteAfterDays.
+    if (row.deletedAt === undefined || row.wantsWakeAt !== undefined || row.waitsForHours !== undefined) {
+      await ctx.db.patch('boxes', row._id, { deletedAt: row.deletedAt ?? Date.now(), wantsWakeAt: undefined, waitsForHours: undefined });
+    }
     await failExpiredRun(ctx, row.runnerId);
     if (!PUT_AWAY.includes(row.boxState.kind) && !(await archive(ctx, row))) throw conflict('Its machine is still being put away. Try again in a minute.');
     await archiveMirrorRows(ctx, row);

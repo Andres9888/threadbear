@@ -19,13 +19,13 @@ const BOX = 'box000000001';
 const accountRows: Record<string, unknown[]> = {
   [MAC]: [
     { runnerId: MAC, id: 'claude-main', provider: 'claude', title: 'Main', email: 'wayne@example.com', models: [{ id: 'opus', title: 'Opus' }, { id: 'fable', title: 'Fable' }] },
-    { runnerId: MAC, id: 'claude-two', provider: 'claude', title: 'Two', email: 'other@example.com' },
+    { runnerId: MAC, id: 'claude-two', provider: 'claude', title: 'Two', email: 'other@example.com', models: [{ id: 'sonnet', title: 'Sonnet' }, { id: 'haiku', title: 'Haiku' }] },
     { runnerId: MAC, id: 'codex-main', provider: 'codex', title: 'Codex', email: 'wayne@example.com' },
   ],
   [BOX]: [],
 };
 
-function makeRelay(opts: { box: boolean; apiVersion?: number; del?: (threadId: string) => Promise<unknown> }) {
+function makeRelay(opts: { box: boolean; login?: string; apiVersion?: number; del?: (threadId: string) => Promise<unknown> }) {
   const remote: RemoteThreads = {
     runners: [
       {
@@ -33,7 +33,7 @@ function makeRelay(opts: { box: boolean; apiVersion?: number; del?: (threadId: s
         name: opts.box ? 'e82d4d91b721d8' : 'mac-mini',
         online: true,
         lastSeenAt: at,
-        ...(opts.box ? { box: { state: 'gone', service: 's1', login: 'Wayne@example.com' } } : {}),
+        ...(opts.box ? { box: { state: 'gone', service: 's1', login: opts.login ?? 'Wayne@example.com' } } : {}),
       },
     ],
     threads: [
@@ -116,6 +116,19 @@ test("a box's thread offers this Mac's login its cloud token is for, with its mo
   assert.deepEqual(asked, [`relay:remoteAccounts:${MAC}`]);
   assert.deepEqual((got.accounts as { id: string }[]).map((a) => a.id), ['claude-main']);
   assert.deepEqual((got.accounts as { models: { id: string }[] }[])[0]!.models.map((m) => m.id), ['opus', 'fable']);
+});
+
+test("a box running on a secondary Mac login (claude-two) maps that login to claude-main with its title and models", async () => {
+  const { relay, asked } = makeRelay({ box: true, login: 'other@example.com' });
+  const got = await relay.logins(BOX);
+  assert.deepEqual(asked, [`relay:remoteAccounts:${MAC}`]);
+  const accounts = got.accounts as { id: string; title: string; email: string; models: { id: string }[] }[];
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0]!.id, 'claude-main', 'mapped to the account id the box actually recognizes');
+  assert.equal(accounts[0]!.title, 'Two');
+  assert.equal(accounts[0]!.email, 'other@example.com');
+  assert.deepEqual(accounts[0]!.models.map((m) => m.id), ['sonnet', 'haiku']);
+  assert.equal(got.defaults.accountId, 'claude-main');
 });
 
 test("another Mac's thread still offers that Mac's own logins", async () => {

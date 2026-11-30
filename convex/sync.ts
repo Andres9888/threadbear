@@ -1826,15 +1826,23 @@ export const bye = mutation({
 // For the runner's own checks and tests: what's mirrored for a runner.
 export const threadsOf = query({
   args: { key: v.string(), runnerId: v.string() },
-  returns: v.array(v.object({ ...threadFields, view: v.union(...views.map((x) => v.literal(x))) })),
+  returns: v.array(v.object({ ...threadFields, view: v.union(...views.map((x) => v.literal(x))), permissionMode: v.optional(v.string()) })),
   handler: async (ctx, { key, runnerId }) => {
     const caller = await runnerAuth(ctx, key, 'threadsOf');
     await actAs(ctx, caller, runnerId);
     const out = [];
     for await (const row of ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
       if (!ownThreadOnly(caller, row.threadId)) continue;
+      const index = await ctx.db
+        .query('threadIndex')
+        .withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', row.threadId))
+        .unique();
       const { _id, _creationTime, pushedAt: _p, pushHeldAt: _h, alertedAt: _a, updatedMs: _u, wantView, ...rest } = row;
-      out.push({ ...rest, view: rest.view === 'overflow' ? (wantView ?? 'inbox') : rest.view });
+      out.push({
+        ...rest,
+        view: rest.view === 'overflow' ? (wantView ?? 'inbox') : rest.view,
+        ...(index?.permissionMode ? { permissionMode: index.permissionMode } : {}),
+      });
     }
     return out;
   },
