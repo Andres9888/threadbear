@@ -2047,4 +2047,48 @@ fn testYieldTextAfterRefusedUnreadEndTurnFoldsIntoWork() {
         steer_mid_call_then_part1_answer.row("a:ans1").is_some(),
         "genuine part: 1 answer stays visible after mid-call steer with no Part 0 yield text"
     );
+
+    // When Part 1 runs a tool after a mid-call steer (with no Part 0 yield
+    // text), working commentary emitted before that tool's result must still
+    // fold behind the tool while the final Part 1 answer stays visible.
+    let part1_tool_commentary = from_events(vec![
+        user(1, "First ask"),
+        started(2),
+        end_turn_call(3, "e1"),
+        event_turn(
+            4,
+            "user.message",
+            json!({"text": "Steered mid-call"}),
+            Some("t1"),
+        ),
+        event_turn(
+            5,
+            "tool.result",
+            json!({"itemId": "e1", "ok": false, "text": refusal}),
+            Some("t1"),
+        ),
+        call(6, "c1").with_turn("t1"),
+        event_turn(
+            7,
+            "assistant.text",
+            json!({"itemId": "pre", "text": "Still checking", "part": 1}),
+            Some("t1"),
+        ),
+        result(8, "c1").with_turn("t1"),
+        event_turn(
+            9,
+            "assistant.text",
+            json!({"itemId": "ans1", "text": "Actual answer", "part": 1}),
+            Some("t1"),
+        ),
+        done(10),
+    ]);
+    assert!(
+        part1_tool_commentary.row("a:pre").is_none(),
+        "Part 1 pre-result commentary must fold behind its own tool"
+    );
+    assert!(
+        part1_tool_commentary.row("a:ans1").is_some(),
+        "Part 1 answer after tool result stays visible"
+    );
 }

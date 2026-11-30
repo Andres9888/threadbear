@@ -2204,6 +2204,7 @@ impl TranscriptModel {
         let mut cuts: Vec<(usize, bool)> = Vec::new();
         let mut cur_part: u32 = 0;
         let mut last_in_part: Option<usize> = None;
+        let mut has_step_since_cut = false;
         for (p, &k) in turn.iter().enumerate() {
             if p > 0
                 && matches!(
@@ -2213,11 +2214,17 @@ impl TranscriptModel {
             {
                 cuts.push((p, false));
                 last_in_part = None;
+                has_step_since_cut = false;
                 continue;
             }
             if let Some(t) = self.text_item(k) {
                 if t.part > cur_part {
-                    cuts.push((last_in_part.map_or(p, |last| last + 1), true));
+                    if let Some(last) = last_in_part {
+                        cuts.push((last + 1, true));
+                        has_step_since_cut = false;
+                    } else if !has_step_since_cut {
+                        cuts.push((p, true));
+                    }
                     cur_part = t.part;
                 }
                 last_in_part = Some(p);
@@ -2225,6 +2232,8 @@ impl TranscriptModel {
                 || Self::is_refused_unread_next_prompt(&self.items[k])
             {
                 last_in_part = Some(p);
+            } else if Self::is_real_step(&self.items[k]) {
+                has_step_since_cut = true;
             }
         }
         cuts.sort_unstable_by_key(|&(pos, _)| pos);
