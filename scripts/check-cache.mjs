@@ -159,7 +159,10 @@ const STEPS = [
   // the build takes as there.
   [/^site build$/, under('site/', 'docs/guide.md', 'docs/experiments.md', '.check-left-out')],
   [/^feature/, (f) => under('features/', 'docs/gpui-port/', 'desktop/scripts/')(f) || rootConfig(f)],
-  [/^desktop /, under('desktop/', 'rust-toolchain.toml', 'features/support/', 'site/app-doc-slugs.json', 'mock-runner/', 'runner/src/',
+  // desktop format/lint/check/build only compile Rust (never run mock-runner).
+  [/^desktop format$/, under('desktop/', 'rust-toolchain.toml')],
+  [/^desktop (lint|app check|macos check|build)/, under('desktop/', 'rust-toolchain.toml', 'features/support/', 'site/app-doc-slugs.json', 'shared/')],
+  [/^desktop /, under('desktop/', 'rust-toolchain.toml', 'features/support/', 'site/app-doc-slugs.json', 'mock-runner/',
     'runner/package.json', 'runner/package-lock.json', 'shared/')],
   // app/ links to the iPhone kit's Swift files; its tests start the mock
   // runner, which imports the runner's code, and TourTests reads the site's
@@ -222,6 +225,18 @@ export function stepKey(tree, name, args, { root = '', tools = '' } = {}) {
   // read every file's types, so all the code, or everything for "lint .".
   if (name === 'lint') pick = rel.includes('.') ? () => true : code;
   const files = [...tree.keys()].filter((f) => pick(f));
+  // desktop core tests starts mock-runner, which imports a small slice of
+  // runner/src/. Follow mock-runner's actual closure instead of keying on
+  // all of runner/src/; fall back when no root or mock scripts are present.
+  if (/^desktop /.test(name) && !/^desktop (format$|lint|app check|macos check|build)/.test(name)) {
+    const mockScripts = [...tree.keys()].filter((f) => /^mock-runner\/.*\.mjs$/.test(f));
+    if (root && mockScripts.length) {
+      const reader = makeReader(root, tree);
+      for (const s of mockScripts) files.push(...reader.closure(s));
+    } else {
+      for (const f of tree.keys()) if (f.startsWith('runner/src/')) files.push(f);
+    }
+  }
   return keyOf(tree, [...files, ...CHECK_FILES], [`step ${name}`, `args ${JSON.stringify(rel)}`, `node ${process.version}`, PLATFORM, tools]);
 }
 
@@ -236,41 +251,217 @@ const runsAsProgram = (f) => CODE.test(f) || /(^|\/)bin\/[^/.]+$/.test(f);
 // (Node strips types), so a test doesn't read what they name: the typecheck
 // step covers those. `import { type X }` stays, as Node still loads the file.
 const TYPE_ONLY = /^[ \t]*(?:import|export)[ \t]+type[ \t][^;'"`]*?\bfrom[ \t]*['"][^'"]+['"];?/gm;
+// Inline TypeScript import-types (`import('./moves.ts').ThreadMoving`) are
+// stripped too; Promise methods (.then/.catch/.finally) are dynamic imports.
+const INLINE_IMPORT_TYPE = /\bimport\(\s*['"][^'"]+['"]\s*\)\s*\.(?!then\b|catch\b|finally\b)[A-Za-z_$][\w$]*/g;
 // What a path.join or path.resolve starts from when it means "beside this
 // file": its folder.
 const HERE = /^(?:import\.meta\.dirname|__dirname|(?:path\.)?dirname\((?:url\.)?fileURLToPath\(import\.meta\.url\)\))$/;
+const STAT_ONLY_CALL = /\b(?:existsSync|statSync|lstatSync|accessSync|rmSync|unlinkSync)\(\s*(?:(?:[A-Za-z_$][\w$]*)\.)?$/;
+const MKDIR_CALL = /\bmkdirSync\(\s*(?:(?:[A-Za-z_$][\w$]*)\.)?$/;
 
-// The string arguments of each join(...) or resolve(...) call: [first
-// argument, the strings at its end] (path.join(ROOT, 'docs', 'protocol')
-// gives the 'docs/protocol' a test lists, which no one string names).
+// Splits comma-separated arguments inside balanced delimiters starting right
+// after the opening delimiter (paren or bracket), stopping at its match.
+function splitBalanced(text, start, openChar, closeChar) {
+  let depth = 1, i = start, arg = '', q = '';
+  const args = [];
+  for (; i < text.length && depth > 0; i++) {
+    const c = text[i];
+    if (q) { arg += c; if (c === '\\') { arg += text[++i] ?? ''; } else if (c === q) q = ''; continue; }
+    if (c === '"' || c === "'" || c === '`') { q = c; arg += c; continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') { depth--; if (depth === 0) break; }
+    if (c === ',' && depth === 1) { args.push(arg.trim()); arg = ''; continue; }
+    arg += c;
+  }
+  if (depth !== 0) return undefined;
+  if (arg.trim()) args.push(arg.trim());
+  return { args, end: i };
+}
+
+// The first run of string arguments of each join(...) or resolve(...) call:
+// [previous argument, strings, statOnly] (path.join(ROOT, 'desktop', crate)
+// gives the 'desktop' folder; a later run after an earlier literal + variable,
+// like join(home, 'runner', 'releases', id, 'src', 'main.ts'), lives under
+// that runtime subtree, not at the checkout root).
 function joins(text) {
   const out = [];
   for (const m of text.matchAll(/\b(?:join|resolve)\(/g)) {
-    let depth = 1, i = m.index + m[0].length, arg = '', q = '';
-    const args = [];
-    for (; i < text.length && depth > 0; i++) {
-      const c = text[i];
-      if (q) { arg += c; if (c === '\\') { arg += text[++i] ?? ''; } else if (c === q) q = ''; continue; }
-      if (c === '"' || c === "'" || c === '`') { q = c; arg += c; continue; }
-      if (c === '(' || c === '[' || c === '{') depth++;
-      else if (c === ')' || c === ']' || c === '}') { depth--; if (depth === 0) break; }
-      if (c === ',' && depth === 1) { args.push(arg.trim()); arg = ''; continue; }
-      arg += c;
-    }
-    if (arg.trim()) args.push(arg.trim());
-    if (args.length > 60) continue;
+    const parsed = splitBalanced(text, m.index + m[0].length, '(', ')');
+    if (!parsed || parsed.args.length > 60) continue;
+    const { args } = parsed;
+    const prefix = text.slice(Math.max(0, m.index - 40), m.index);
+    if (MKDIR_CALL.test(prefix)) continue;
+    const statOnly = STAT_ONLY_CALL.test(prefix);
     const lit = (a) => /^(['"])([^'"`$\\]*)\1$/.exec(a)?.[2];
-    // Each run of strings, with what comes before it (join(ROOT, 'desktop',
-    // crate) lists desktop/'s crates).
     for (let k = 0; k < args.length; k++) {
       if (lit(args[k]) === undefined) continue;
       const run = [];
       const first = k > 0 ? args[k - 1] : '';
       while (k < args.length && lit(args[k]) !== undefined) run.push(lit(args[k++]));
-      out.push([first, run]);
+      out.push([first, run, statOnly]);
+      break;
     }
   }
   return out;
+}
+
+// Replaces quoted string interiors with spaces of the same length (keeping
+// newlines and '-C' / "-C") so fixture strings like "cwd: REPO" don't trip
+// wildcard detection while preserving character offsets into the original text.
+function blankStrings(text) {
+  let out = '';
+  const n = text.length;
+  const tplDepths = [];
+  let prev = '';
+  const regexBefore = (ch, word) => !ch || '([,{;:!&|?+-*%^~<>='.includes(ch) || /^(?:return|typeof|void|delete|in|of|case|throw|new|else|await|yield)$/.test(word);
+  let word = '';
+  for (let i = 0; i < n; i++) {
+    const c = text[i];
+    // Handle closing '}' of a template literal ${...} expression.
+    if (c === '}' && tplDepths.length && tplDepths[tplDepths.length - 1] === 0) {
+      tplDepths.pop();
+      out += '}';
+      let j = i + 1;
+      while (j < n) {
+        const ch = text[j];
+        if (ch === '\\') { out += ' '; if (j + 1 < n) out += text[j + 1] === '\n' ? '\n' : ' '; j += 2; continue; }
+        if (ch === '`') { out += '`'; prev = '`'; word = ''; break; }
+        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; j++; break; }
+        out += ch === '\n' ? '\n' : ' ';
+        j++;
+      }
+      i = j;
+      continue;
+    }
+    if (c === '{' && tplDepths.length) { tplDepths[tplDepths.length - 1]++; out += c; prev = c; word = ''; continue; }
+    if (c === '}' && tplDepths.length) { tplDepths[tplDepths.length - 1]--; out += c; prev = c; word = ''; continue; }
+    // Line / block comments (for inline comments not stripped by whole-line pass).
+    if (c === '/' && text[i + 1] === '/') {
+      while (i < n && text[i] !== '\n') { out += ' '; i++; }
+      if (i < n) out += '\n';
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '*') {
+      out += '  '; i += 2;
+      while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { out += text[i] === '\n' ? '\n' : ' '; i++; }
+      if (i < n) { out += '  '; i++; }
+      continue;
+    }
+    // Regex literal: skip without letting quotes inside it confuse string mode.
+    if (c === '/' && regexBefore(prev, word)) {
+      let j = i + 1, inClass = false, closed = false;
+      while (j < n && text[j] !== '\n') {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '[') inClass = true;
+        else if (text[j] === ']') inClass = false;
+        else if (text[j] === '/' && !inClass) { closed = true; break; }
+        j++;
+      }
+      if (closed) {
+        out += text.slice(i, j + 1);
+        i = j; prev = '/'; word = '';
+        continue;
+      }
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < n && text[j] !== c && text[j] !== '\n') {
+        if (text[j] === '\\' && j + 1 < n) j += 2;
+        else j++;
+      }
+      const lit = text.slice(i, j + 1);
+      if (lit === "'-C'" || lit === '"-C"') out += lit;
+      else out += c + ' '.repeat(Math.max(0, j - i - 1)) + (j < n ? text[j] : '');
+      i = j; prev = c; word = '';
+      continue;
+    }
+    if (c === '`') {
+      out += '`';
+      let j = i + 1;
+      while (j < n) {
+        const ch = text[j];
+        if (ch === '\\') { out += ' '; if (j + 1 < n) out += text[j + 1] === '\n' ? '\n' : ' '; j += 2; continue; }
+        if (ch === '`') { out += '`'; prev = '`'; word = ''; break; }
+        if (ch === '$' && text[j + 1] === '{') { out += '${'; tplDepths.push(0); prev = '{'; word = ''; j++; break; }
+        out += ch === '\n' ? '\n' : ' ';
+        j++;
+      }
+      i = j;
+      continue;
+    }
+    out += c;
+    if (/[A-Za-z0-9_$]/.test(c)) { word += c; prev = c; }
+    else if (!/\s/.test(c)) { prev = c; word = ''; }
+  }
+  return out;
+}
+
+// When a `cwd: <r>` or `'-C', <r>` match sits inside a literal `git`
+// `ls-files`, `ls-tree` or `grep` call whose pathspecs after `--` are all
+// plain string literals naming specific existing files/folders (no `.` or
+// globs, at least one positive pathspec), returns those positive pathspecs
+// so the test depends on them instead of the whole checkout.
+function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
+  // Walk backwards in blanked to find the enclosing `spawnSync`/`execFileSync`
+  // call's opening '('.
+  let depth = 0, callOpen = -1;
+  for (let i = matchIndex; i >= 0; i--) {
+    const c = blanked[i];
+    if (c === ')' || c === ']' || c === '}') depth++;
+    else if (c === '(' || c === '[' || c === '{') {
+      if (depth > 0) depth--;
+      else if (c === '(') {
+        const before = blanked.slice(Math.max(0, i - 30), i);
+        if (/\b(?:spawnSync|execFileSync|spawn|execFile)\s*$/.test(before)) { callOpen = i; break; }
+      }
+    }
+  }
+  if (callOpen < 0) return null;
+  const call = splitBalanced(text, callOpen + 1, '(', ')');
+  if (!call || call.args.length < 2) return null;
+  const lit = (a) => /^(['"])([^'"`$\\]*)\1$/.exec(a)?.[2];
+  if (lit(call.args[0]) !== 'git') return null;
+  const arrArg = call.args[1];
+  if (!arrArg.startsWith('[') || !arrArg.endsWith(']')) return null;
+  const parsedArr = splitBalanced(arrArg, 1, '[', ']');
+  if (!parsedArr) return null;
+  const gitArgs = parsedArr.args;
+  // Walk leading git options before the subcommand: only allow -C <rootVar>
+  // and -c <literal>.
+  let idx = 0;
+  while (idx < gitArgs.length) {
+    const a = lit(gitArgs[idx]);
+    if (a === '-C') {
+      if (gitArgs[idx + 1] !== rootVar) return null;
+      idx += 2;
+    } else if (a === '-c') {
+      if (lit(gitArgs[idx + 1]) === undefined) return null;
+      idx += 2;
+    } else break;
+  }
+  const sub = lit(gitArgs[idx]);
+  if (!sub || !['ls-files', 'ls-tree', 'grep'].includes(sub)) return null;
+  const dashDash = gitArgs.findIndex((a, k) => k > idx && lit(a) === '--');
+  if (dashDash < 0 || dashDash === gitArgs.length - 1) return null;
+  // Refuse flags before `--` that read external pathspec/pattern/exclude files
+  // or consume `--` as a pattern argument (`-e --`).
+  if (lit(gitArgs[dashDash - 1]) === '-e') return null;
+  for (let k = idx + 1; k < dashDash; k++) {
+    const a = lit(gitArgs[k]);
+    if (a && /^(?:-f|--file|--pathspec-from-file|--exclude-from|--exclude-per-directory)(?:=|$)/.test(a)) return null;
+  }
+  const positive = [];
+  for (let k = dashDash + 1; k < gitArgs.length; k++) {
+    const p = lit(gitArgs[k]);
+    if (p === undefined) return null;
+    if (p.startsWith(':!') || p.startsWith(':(exclude)')) continue;
+    if (!p || p.startsWith(':') || p.startsWith('/') || p === '.' || p === '..' || p.startsWith('./') || p.startsWith('../') || p.includes('/..') || /[*?[\]]/.test(p)) return null;
+    const norm = p.replace(/\/+$/, '');
+    if (!tree.has(norm) && !dirs.has(norm)) return null;
+    positive.push(norm);
+  }
+  return positive.length ? positive : null;
 }
 
 // What one file reads: its relative imports, and any string in it that
@@ -333,7 +524,7 @@ export function makeReader(root, tree) {
     if (mode === 'leaf' || !runsAsProgram(file) || !tree.has(file) || CHECK_FILES.includes(file)) return out;
     let text = textOf(file);
     if (text === undefined) return out;
-    if (/\.(ts|mts|cts|tsx)$/.test(file)) text = text.replace(TYPE_ONLY, '');
+    if (/\.(ts|mts|cts|tsx)$/.test(file)) text = text.replace(TYPE_ONLY, '').replace(INLINE_IMPORT_TYPE, '');
     // Whole lines of comment run nothing, and scripts name each other in
     // theirs so widely that following them reached nearly every file
     // (remote.sh's "the rule test-remote-freshness.sh keeps").
@@ -347,7 +538,8 @@ export function makeReader(root, tree) {
     // ('run'), it imports or starts (update.ts's join(dir, 'scripts',
     // 'deploy.mjs'), tb-dev.ts's ../bin/tb): it's read as code too, its
     // imports followed (Gemini's review, 22 Nov 2026).
-    const as = (f, how) => (how === 'module' || (how === 'run' && runsAsProgram(f)) ? (testSide && TEST_SIDE.test(f) ? 'test' : 'code')
+    const as = (f, how) => (how === 'leaf' ? 'leaf'
+      : how === 'module' || (how === 'run' && runsAsProgram(f)) ? (testSide && TEST_SIDE.test(f) ? 'test' : 'code')
       : /^runner\/test\/(unit|e2e|deploy)\/.*\.test\.ts$/.test(f) ? 'leaf'
       : testSide ? (TEST_SIDE.test(f) || !CODE.test(f) ? 'test' : 'code')
       : 'leaf');
@@ -368,7 +560,7 @@ export function makeReader(root, tree) {
       if (!d || d === '.' || here === d || here.startsWith(`${d}/`)) return;
       for (const f of dirs.get(d) ?? []) if (!out.has(f)) out.set(f, 'leaf');
     };
-    const near = (list) => (list.length <= 3 ? list : list.filter((f) => [here, path.posix.dirname(here), '.', 'runner'].includes(path.posix.dirname(f))));
+    const near = (list) => (testSide && list.length <= 3 ? list : list.filter((f) => [here, path.posix.dirname(here), '.', 'runner'].includes(path.posix.dirname(f))));
     // A path by itself: the file or folder it names, wherever it is.
     const byPath = (s, inJoin = false) => {
       const how = inJoin ? 'run' : 'name';
@@ -379,11 +571,17 @@ export function makeReader(root, tree) {
         for (const f of byBase.get(base) ?? []) if (f === s || f.endsWith(`/${s}`)) addFile(f, how);
         for (const d of byBase.get(`${base}/`) ?? []) if (d === s || d.endsWith(`/${s}`)) addDir(d);
       } else if (/^[\w.@+-]+\.[A-Za-z0-9]{1,8}$/.test(s)) {
-        for (const f of near(byBase.get(s) ?? [])) addFile(f, how);
-      } else if (inJoin) {
-        // A folder's bare name in a join: beside the file, at the top or in
-        // runner/ (a bare 'text' elsewhere is a word, not desktop's text/).
-        for (const d of byBase.get(`${s}/`) ?? []) if ([here, '.', 'runner'].includes(path.posix.dirname(d))) addDir(d);
+        // A bare filename string in a JS/TS module (not imported, not in a
+        // path.join, e.g. deploy-git.mjs's ['launch.mjs']) is read as data
+        // at most, never executed to pull in its transitive imports.
+        const bareHow = !inJoin && MODULE.test(file) ? 'leaf' : how;
+        for (const f of near(byBase.get(s) ?? [])) addFile(f, bareHow);
+      } else if (inJoin && testSide) {
+        // A folder's bare name in a join on the tests' side: beside the file,
+        // at the top or (for files under runner/) in runner/ (so `$base/src`
+        // in scripts/check-remote.sh doesn't pull in runner/src/).
+        const baseDirs = file.startsWith('runner/') ? [here, '.', 'runner'] : [here, '.'];
+        for (const d of byBase.get(`${s}/`) ?? []) if (baseDirs.includes(path.posix.dirname(d))) addDir(d);
       }
     };
     // Beside the file: './x', '../x', or join(import.meta.dirname, 'x'). A
@@ -407,10 +605,12 @@ export function makeReader(root, tree) {
       // (package.json); a bare module's name is mostly a message.
       if (testSide || s.includes('/') || (/\.[A-Za-z0-9]{1,8}$/.test(s) && !MODULE.test(s))) byPath(s);
     }
-    for (const [first, segs] of joins(text)) {
+    for (const [first, segs, statOnly] of joins(text)) {
       const s = segs.join('/');
       if (HERE.test(first.replace(/\s+/g, '')) && relative(s)) continue;
-      byPath(path.posix.normalize(s), true);
+      // In app code, statSync/existsSync(path.join(...)) inspects a path and
+      // never imports or runs it (restart.ts checking <home>/runner/current/bin/tb).
+      byPath(path.posix.normalize(s), testSide || !statOnly);
     }
     if (testSide || !MODULE.test(file)) {
       // A path after a variable, "${ROOT}/scripts/x.sh" or `${dir}/a/b.json`
@@ -434,18 +634,32 @@ export function makeReader(root, tree) {
       }
       // A test that runs a command in the checkout itself (git grep, git
       // ls-files, a patch's command) can read any file of it: all of them.
+      // Blank string interiors first so fixture strings like "cwd: REPO" in
+      // check-cache.test.ts don't trip wildcard detection.
+      const codeText = MODULE.test(file) ? blankStrings(text) : text;
       const roots = new Set(['REPO', 'ROOT', 'REPO_ROOT', 'repoRoot']);
-      for (const m of text.matchAll(/(?:const|let)\s+(\w+)\s*=\s*path\.(?:resolve|join)\(([^;\n]*)\)\s*;/g)) {
-        const j = joins(`join(${m[2]})`)[0];
+      for (const m of codeText.matchAll(/(?:const|let)\s+(\w+)\s*=\s*path\.(?:resolve|join)\(([^;\n]*)\)\s*;/g)) {
+        const j = joins(`join(${text.slice(m.index + m[0].indexOf('(') + 1, m.index + m[0].lastIndexOf(')'))})`)[0];
         if (j && HERE.test(j[0].replace(/\s+/g, '')) && path.posix.normalize(path.posix.join(here, ...j[1])) === '.') roots.add(m[1]);
       }
       // Or hands the checkout to code that goes through it (protocol
       // citations' check(ROOT), a git history read, a workflow scan).
-      const pathish = /^(?:join|resolve|relative|dirname|basename|normalize|split|update|includes|startsWith|endsWith|replace|replaceAll|indexOf|push|add|has|set|get|log|equal|ok|match|existsSync|statSync|lstatSync|realpathSync|readdirSync)$/;
+      const pathish = /^(?:join|resolve|relative|dirname|basename|normalize|split|update|includes|startsWith|endsWith|replace|replaceAll|indexOf|push|add|has|set|get|log|equal|ok|match|existsSync|statSync|lstatSync|realpathSync|readdirSync|rmSync|mkdirSync|rmdirSync|unlinkSync|chmodSync)$/;
+      let wild = false;
       for (const r of roots) {
-        if (new RegExp(`(?:\\bcwd:\\s*${r}\\b|['"]-C['"],\\s*${r}\\b)`).test(text)) { out.set('*', 'leaf'); break; }
-        if ([...text.matchAll(new RegExp(`([A-Za-z_$][\\w$]*)\\(\\s*${r}\\s*[,)]`, 'g'))].some((m) => !pathish.test(m[1]))) { out.set('*', 'leaf'); break; }
+        for (const m of codeText.matchAll(new RegExp(`(?:\\bcwd:\\s*${r}\\b|['"]-C['"],\\s*${r}\\b)`, 'g'))) {
+          const scoped = MODULE.test(file) ? scopedGitPaths(text, codeText, m.index, r, tree, dirs) : null;
+          if (scoped) {
+            for (const p of scoped) { if (tree.has(p)) addFile(p); else addDir(p); }
+          } else {
+            wild = true;
+            break;
+          }
+        }
+        if (wild) break;
+        if ([...codeText.matchAll(new RegExp(`([A-Za-z_$][\\w$]*)\\(\\s*${r}\\s*[,)]`, 'g'))].some((m) => !pathish.test(m[1]))) { wild = true; break; }
       }
+      if (wild) out.set('*', 'leaf');
     }
     // And from the tests' side, or a script, paths with a folder in them
     // outside quotes, or inside a shell's "$ROOT/scripts/x.sh" (in the app's
