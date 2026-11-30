@@ -92,9 +92,9 @@ test('the Android signing key only meets a job that runs no actions, no checkout
   const release = jobs.get('release')!;
   assert.deepEqual(usesOf(release), [], 'the signing job runs no actions at all');
   assert.doesNotMatch(release, /checkout|gradlew|sdkmanager|setup-java/, 'the signing job runs no repo code and downloads no tools');
-  // Only on Mike's repo's release tags, as the build is.
+  // Both jobs use main's workflow after the signed-tag coordinator succeeds.
   for (const job of [release, jobs.get('apk')!]) {
-    assert.match(job, /^ {4}if: github\.repository == 'mikecann\/threadbear' && startsWith\(github\.ref, 'refs\/tags\/release\/'\)/m);
+    assert.match(job, /^ {4}if: github\.repository == 'mikecann\/threadbear' && github\.ref == 'refs\/heads\/main'/m);
   }
   // The step that signs compares the APK with the build's digest first, in
   // the same step, so nothing runs between the check and the signing.
@@ -153,7 +153,7 @@ test("public Mac archives use the authenticated Rust toolchain and a digest-keye
 });
 
 test("sensitive release workflows select main code, verify signed tags, and build immutable commits", () => {
-  for (const name of ["mac-release.yml"]) {
+  for (const name of ["android.yml", "mac-release.yml", "box-image.yml"]) {
     const workflow = fs.readFileSync(path.join(workflowsDir, name), "utf8");
     assert.doesNotMatch(workflow, /^\s+tags: \['release\/\*'\]/m);
     const jobs = jobsOf(workflow);
@@ -195,8 +195,8 @@ test("Mac archive attestations are made in a separate main-only job and checked 
 
 test('distinct pending Mac releases cannot cancel one another in GitHub concurrency groups', () => {
   const workflow = fs.readFileSync(path.join(workflowsDir, 'mac-release.yml'), 'utf8');
-  assert.match(workflow, /group: mac-release-\$\{\{ inputs\.tag \|\| github\.ref \}\}/);
-  assert.doesNotMatch(jobsOf(workflow).get('publish')!, /concurrency:/);
+  assert.match(workflow, /group: mac-release-\$\{\{ inputs\.tag && format\('tag-\{0\}', inputs\.tag\) \|\| format\('ref-\{0\}', github\.ref\) \}\}/);
+  assert.match(jobsOf(workflow).get('publish')!, /group: threadbear-release-publish[\s\S]*queue: max/);
 });
 
 
@@ -205,4 +205,31 @@ test('the Mac publisher rejects authenticated metadata from another release on t
   assert.match(publish, /EXPECTED_COMMIT: \$\{\{ needs\.target\.outputs\.commit \}\}/);
   assert.match(publish, /EXPECTED_TAG_OID: \$\{\{ needs\.target\.outputs\.tagOid \}\}/);
   assert.match(publish, /\.tag == \$tag and \.tagOid == \$tagOid and \.commit == \$commit and \.sha256 == \$sha256/);
+});
+
+
+test('signing and registry jobs use main-only environments and distinct tags cannot cancel one another', () => {
+  const android = fs.readFileSync(path.join(workflowsDir, 'android.yml'), 'utf8');
+  const box = fs.readFileSync(path.join(workflowsDir, 'box-image.yml'), 'utf8');
+  assert.match(android, /group: android-\$\{\{ inputs\.tag && format\('tag-\{0\}', inputs\.tag\) \|\| format\('ref-\{0\}', github\.ref\) \}\}/);
+  assert.match(jobsOf(android).get('release')!, /group: threadbear-release-publish[\s\S]*queue: max/);
+  assert.match(box, /group: box-image-\$\{\{ inputs\.tag && format\('tag-\{0\}', inputs\.tag\) \|\| format\('ref-\{0\}', github\.ref\) \}\}/);
+  assert.match(box, /cancel-in-progress: \$\{\{ !inputs\.tag \}\}/);
+  const image = jobsOf(box).get('image')!;
+  assert.match(image, /environment: box-image/);
+  assert.match(image, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(jobsOf(box).get('promote')!, /!cancelled\(\) && needs\.image\.result == 'success' && needs\.tests\.result == 'success'/);
+});
+
+
+test("both public release publishers share GitHub's non-dropping queue around latest selection", () => {
+  for (const [file, job] of [['android.yml', 'release'], ['mac-release.yml', 'publish']]) {
+    const body = jobsOf(fs.readFileSync(path.join(workflowsDir, file), 'utf8')).get(job)!;
+    assert.match(body, /group: threadbear-release-publish/);
+    assert.match(body, /cancel-in-progress: false/);
+    assert.match(body, /queue: max/);
+  }
+  const box = fs.readFileSync(path.join(workflowsDir, 'box-image.yml'), 'utf8');
+  const push = box.slice(box.indexOf('      - name: Push'));
+  assert.ok(push.indexOf('[ "\$current_tag" = "\$EXPECTED_TAG_OID" ]') < push.indexOf('docker push "\$IMAGE:\$SHA"'));
 });

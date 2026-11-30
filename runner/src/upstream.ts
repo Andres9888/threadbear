@@ -211,7 +211,7 @@ export type UpstreamDeps = {
   // much it may bring (STAGE_MAX_BYTES). Tests.
   fetchTimeoutMs?: number;
   stageMaxBytes?: number;
-  requestReleaseBuilds?: (repo: string, tag: string) => Promise<void>;
+  requestReleaseBuilds?: (repo: string, tag: string, workflow: string) => Promise<void>;
   // The Actions runs on a commit, from GitHub (githubRuns). Replaced in tests.
   ciRuns?: (repo: string, commit: string) => Promise<CiRun[]>;
   // One workflow's latest push runs on main, newest first, from GitHub
@@ -1385,7 +1385,7 @@ export class Upstream {
       return undefined;
     }
     const retried = new Set<string>();
-    const pendingRequests = Object.entries(this.releaseBuildRequests()).filter(([, state]) => state === 'pending');
+    const pendingRequests = Object.entries(this.releaseBuildRequests()).filter(([, states]) => Object.values(states).some(state => state === 'pending'));
     if (pendingRequests.length) {
       this.origin = this.url(await this.configuredUrl(checkout, 'origin'));
       for (const [pending] of pendingRequests) {
@@ -1554,59 +1554,60 @@ export class Upstream {
     return tag;
   }
 
-  // Dispatch only main's reviewed workflow definitions. A tag no longer starts
-  // a job holding signing secrets or a write token. Failed requests retry on
-  // the next hourly look; partial retries are safe (assets are skipped).
+  // Each workflow is durably acknowledged separately: one unavailable workflow
+  // must not starve the others or rebuild successful publications on a retry.
   private async requestReleaseBuilds(tag: string): Promise<void> {
     if (this.deps.localRemotes && !this.deps.requestReleaseBuilds) return;
     const repo = repoKey(this.origin ?? "").replace(/^github\.com\//, "");
     if (repo !== "mikecann/threadbear") return;
     const file = path.join(this.deps.home, 'release-builds-requested.json');
     const requested = this.releaseBuildRequests();
-    if (requested[tag] === 'requested') return;
-    requested[tag] = 'pending';
-    atomicWriteFileSync(file, JSON.stringify(requested), 0o600);
-    try {
-      if (this.deps.requestReleaseBuilds)
-        await this.deps.requestReleaseBuilds(repo, tag);
-      else {
-        for (const workflow of ["mac-release.yml"]) {
-          await new Promise<void>((resolve, reject) => {
-            execFile(
-              "gh",
-              [
-                "workflow",
-                "run",
-                workflow,
-                "--repo",
-                repo,
-                "--ref",
-                "main",
-                "-f",
-                `tag=${tag}`,
-              ],
-              { cwd: os.tmpdir(), env: { ...process.env, GH_PROMPT_DISABLED: '1' }, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
-              (err) => (err ? reject(err) : resolve()),
-            );
-          });
-        }
+    const states = requested[tag] ??= {};
+    const save = () => atomicWriteFileSync(file, JSON.stringify({ version: 3, requests: Object.fromEntries(Object.entries(requested).slice(-32)) }), 0o600);
+    for (const workflow of ["android.yml", "mac-release.yml", "box-image.yml"]) {
+      if (states[workflow] === 'requested') continue;
+      states[workflow] = 'pending';
+      save();
+      try {
+        if (this.deps.requestReleaseBuilds)
+          await this.deps.requestReleaseBuilds(repo, tag, workflow);
+        else await new Promise<void>((resolve, reject) => {
+          execFile("gh", ["workflow", "run", workflow, "--repo", repo, "--ref", "main", "-f", `tag=${tag}`],
+            { cwd: os.tmpdir(), env: { ...process.env, GH_PROMPT_DISABLED: '1' }, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+            err => err ? reject(err) : resolve());
+        });
+        states[workflow] = 'requested';
+        save();
+        this.deps.log.info("requested release build from main", { tag, workflow });
+      } catch (error) {
+        this.deps.log.warn("release build could not be requested; retrying next look", { tag, workflow, error: String(error).slice(0, 200) });
       }
-      requested[tag] = 'requested';
-      atomicWriteFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(requested).slice(-32))), 0o600);
-      this.deps.log.info("requested release builds from main", { tag });
-    } catch (error) {
-      this.deps.log.warn(
-        "release builds could not be requested; retrying next look",
-        { tag, error: String(error).slice(0, 200) },
-      );
     }
   }
 
-  private releaseBuildRequests(): Record<string, 'pending' | 'requested'> {
+  private releaseBuildRequests(): Record<string, Record<string, 'pending' | 'requested'>> {
     try {
       const raw: unknown = JSON.parse(fs.readFileSync(path.join(this.deps.home, 'release-builds-requested.json'), 'utf8'));
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-      return Object.fromEntries(Object.entries(raw).filter(([tag, state]) => /^release\/\d{4}-\d{2}-\d{2}$/.test(tag) && (state === 'pending' || state === 'requested')).slice(-32)) as Record<string, 'pending' | 'requested'>;
+      const record = raw as { version?: unknown; requests?: unknown };
+      const requests = record.version === 2 || record.version === 3 ? record.requests : raw;
+      if (!requests || typeof requests !== 'object' || Array.isArray(requests)) return {};
+      const out: Record<string, Record<string, 'pending' | 'requested'>> = {};
+      const latest = Object.keys(requests).filter(tag => /^release\/\d{4}-\d{2}-\d{2}$/.test(tag)).sort().at(-1);
+      for (const [tag, state] of Object.entries(requests).slice(-32)) {
+        if (!/^release\/\d{4}-\d{2}-\d{2}$/.test(tag)) continue;
+        const states: Record<string, 'pending' | 'requested'> = {};
+        for (const workflow of ["android.yml", "mac-release.yml", "box-image.yml"]) {
+          const previous = record.version === 3 && state && typeof state === 'object' ? (state as Record<string, unknown>)[workflow] : undefined;
+          // Version 1 already requested Mac. Backfill the new workflows only
+          // for its latest release, rather than starting 96 historical runs.
+          const acknowledged = previous === 'requested' || (record.version === 2 && state === 'requested') ||
+            (!record.version && ((workflow === 'mac-release.yml' && state === 'requested') || (workflow !== 'mac-release.yml' && tag !== latest)));
+          states[workflow] = acknowledged ? 'requested' : 'pending';
+        }
+        out[tag] = states;
+      }
+      return out;
     } catch { return {}; }
   }
 

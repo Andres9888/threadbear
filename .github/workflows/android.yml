@@ -8,9 +8,8 @@
 # GitHub over his Mac (11 Nov 2026): GitHub builds it, so nothing runs on
 # his laptop, and it goes on while the Mac's asleep. The key and the
 # Firebase config are secrets of the `android-release` environment, which
-# only hands them to a job running on a release/* tag (its deployment
-# policy), and only Mike can write tags (the "Only Mike writes tags"
-# ruleset): a cloud/ branch, a PR or a manual run on main never sees them.
+# hands them only to main (its deployment policy). Main's coordinator
+# verifies the exact signed tag and its ancestry before building that commit.
 # In a fork the job is skipped (a fork builds its own, with its own key).
 #
 # The check job builds and tests the app on every push to main, and on PRs
@@ -36,21 +35,25 @@ name: Android
 
 on:
   push:
-    tags: ['release/*']
     branches: [main]
   pull_request:
     paths:
       - 'android-native/**'
       - 'shared/cases/**'
       - '.github/workflows/android.yml'
-  # Run on a release/* tag to build (or finish) that release's APK.
+  # Release code is always selected from main, then verifies the signed tag.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Signed release/YYYY-MM-DD tag to package (empty runs checks only)'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ inputs.tag && format('tag-{0}', inputs.tag) || format('ref-{0}', github.ref) }}
   # A newer push to a PR replaces its check; main's and a release build's always finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -61,8 +64,30 @@ concurrency:
 # never theirs (Wayne, 19 Nov 2026; 9 forks had Actions on). PRs to Mike's
 # repo still run, as they run in his repo.
 jobs:
+  target:
+    if: github.repository == 'mikecann/threadbear' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.verified.outputs.tag }}
+      commit: ${{ steps.verified.outputs.commit }}
+      tagOid: ${{ steps.verified.outputs.tagOid }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+      - name: Verify the exact release tag against current main
+        id: verified
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: node runner/src/release-workflow.ts
+
   check:
-    if: "!startsWith(github.ref, 'refs/tags/') && (github.repository == 'mikecann/threadbear' || github.event_name == 'workflow_dispatch')"
+    if: "!inputs.tag && !startsWith(github.ref, 'refs/tags/') && (github.repository == 'mikecann/threadbear' || github.event_name == 'workflow_dispatch')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -96,7 +121,8 @@ jobs:
   # (workflow-pins.test.ts fails on anything else), so a moved tag can't
   # put new code in either job.
   apk:
-    if: github.repository == 'mikecann/threadbear' && startsWith(github.ref, 'refs/tags/release/')
+    needs: target
+    if: github.repository == 'mikecann/threadbear' && github.ref == 'refs/heads/main' && needs.target.outputs.commit
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # For the Firebase config alone, which the APK carries in its
@@ -106,15 +132,17 @@ jobs:
     permissions:
       contents: read
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.target.outputs.tag }}
     outputs:
+      tag: ${{ needs.target.outputs.tag }}
+      commit: ${{ needs.target.outputs.commit }}
       todo: ${{ steps.todo.outputs.yes }}
       sha256: ${{ steps.built.outputs.sha256 }}
     steps:
       # The tag itself, by its full ref, never a branch with the same name.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.target.outputs.commit }}
           persist-credentials: false
 
       - name: Skip a release from before the Android app
@@ -176,25 +204,22 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: apk
-    if: github.repository == 'mikecann/threadbear' && startsWith(github.ref, 'refs/tags/release/') && needs.apk.outputs.todo && needs.apk.outputs.sha256
+    needs: [target, apk]
+    if: github.repository == 'mikecann/threadbear' && github.ref == 'refs/heads/main' && needs.apk.outputs.todo && needs.apk.outputs.sha256
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # The key's only way in: this environment gives its secrets to release/* tags alone.
-    environment: android-release
-    # One release at a time across every tag, so "latest" is worked out and
-    # set with no other release being made meanwhile (an older tag's run
-    # can't set itself latest after a newer one has). A run still waiting
-    # when another tag's comes is dropped; the newer one covers it.
     concurrency:
-      group: android-release-publish
+      group: threadbear-release-publish
       cancel-in-progress: false
+      queue: max
+    # GitHub enforces main-only access, including for older tag-selected YAML.
+    environment: android-release
     permissions:
       contents: write
       # gh run download: this run's own artifact.
       actions: read
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.apk.outputs.tag }}
       GH_REPO: ${{ github.repository }}
       # The release key's certificate, so a swapped secret can't ship an APK
       # no installed copy would take (Android wants the same key for an update).
@@ -206,6 +231,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --name unsigned-apk --dir "$RUNNER_TEMP/unsigned"
+
+      - name: Refuse a moved tag before exposing the signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG_OID: ${{ needs.target.outputs.tagOid }}
+        run: |
+          current_tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [ "$current_tag" = "$EXPECTED_TAG_OID" ] || exit 1
 
       - name: Sign the APK the build job made, byte for byte
         env:
@@ -231,14 +264,18 @@ jobs:
       - name: Attach it to the tag's release
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG_OID: ${{ needs.target.outputs.tagOid }}
         run: |
+          current_tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [ "$current_tag" = "$EXPECTED_TAG_OID" ] || { echo "The release tag moved after verification." >&2; exit 1; }
           notes="The Android app for this release. Install threadbear-android.apk on an Android phone (allow installs from your browser when it asks); the app offers each newer release itself."
           # "Latest" only for the newest release tag, so building an older one
           # later can't make phones' update check go backwards.
           newest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/release/" --jq '.[].ref' | sed 's#refs/tags/##' | sort | tail -1)
           latest=false; [ "$newest" = "$TAG" ] && latest=true
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest="$latest"
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" --latest="$latest" \
+              || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" "$RUNNER_TEMP/threadbear-android.apk"
           # For F-Droid's update check (its recipe's UpdateCheckData reads

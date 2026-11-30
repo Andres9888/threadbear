@@ -284,8 +284,9 @@ an Android verdict for the daily tag to wait on.
   SHA-256 `185d962a…c358`, pinned in the workflow) is a secret of the
   `android-release` environment (`ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, with `ANDROID_GOOGLE_SERVICES_JSON` for push),
-  which only hands secrets to jobs on release/* tags; only Mike can write
-  tags (the "Only Mike writes tags" ruleset). Mike's choice over keeping it
+  which hands secrets only to jobs on the `main` branch. Release builds are
+  dispatched on main, verify the exact signed tag against current main's pinned
+  SSH keys and revocations, prove ancestry, and build the verified commit ID. Mike's choice over keeping it
   on his Mac. A release's APK is never replaced once attached, and only
   the newest release tag is marked latest. The backup is
   `~/.config/threadbear-android/release.jks` and `release-password` on the

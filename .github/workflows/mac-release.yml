@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: mac-release-${{ inputs.tag || github.ref }}
+  group: mac-release-${{ inputs.tag && format('tag-{0}', inputs.tag) || format('ref-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
@@ -218,6 +218,10 @@ jobs:
     if: github.repository == 'mikecann/threadbear' && github.ref == 'refs/heads/main' && needs.mac.outputs.todo && needs.mac.outputs.sha256 && needs.mac.outputs.tag
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: threadbear-release-publish
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       actions: read

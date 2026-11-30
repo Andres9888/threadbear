@@ -141,7 +141,7 @@ every commit since the last tag. The app's Updates panel shows the notes, and th
 commit subjects only for a release from before there were notes. If the model call
 fails, the release goes out without notes. On GitHub, each `release/YYYY-MM-DD` tag also
 builds and attaches `threadbear-android.apk` (`.github/workflows/android.yml`) and an
-Apple Silicon `threadbear-mac-arm64.zip` bundle. The runner dispatches the Mac workflow
+Apple Silicon `threadbear-mac-arm64.zip` bundle. The runner dispatches release workflows
 on `main`; it verifies the exact signed tag against current main's release keys and
 revocations, proves ancestry, and builds the verified commit with the digest-pinned
 Rust toolchain. Downloaded copies have `build.json` `checkout` and `origin` cleared.

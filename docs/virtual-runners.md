@@ -923,7 +923,11 @@ The fourth slice (19 Nov 2026), the **box image** (`runner/box/Dockerfile`,
   redistribute Anthropic's program. It goes to the private registry of
   the Fly app the boxes live in (Mike's is `tb-boxes-mikecann`), which
   Fly pulls from for that app's machines with no credentials. GitHub
-  pushes with `FLY_BOX_IMAGE_TOKEN`, a token that reaches that app only
+  pushes with `FLY_BOX_IMAGE_TOKEN`, stored only in the `box-image` environment
+  whose deployment policy admits the `main` branch. Release builds are dispatched
+  on main and verify the exact signed tag before checking out its immutable
+  commit; tag-selected workflow code cannot use that environment secret. The
+  token reaches that app only
   (Mike's org token narrowed with `fly tokens attenuate`, so it ends when
   that token does, 16 Dec 2026). The passed-over choices were a public
   image without Claude Code, installed at each box's start (about 20 s

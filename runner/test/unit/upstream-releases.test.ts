@@ -831,12 +831,60 @@ test("publishing requests builds from trusted main and retries a failed dispatch
   signedTag(w.mike, tag, w.mikeKey.priv);
   git(w.mike, "push", "-q", "origin", "main", "--tags");
   await up.publishOnce();
-  assert.deepEqual(calls, [tag]);
+  assert.deepEqual(calls, [tag, tag, tag]);
   settled = false;
   clock.advance(24 * 60 * 60_000);
   fail = false;
   await up.publishOnce();
-  assert.deepEqual(calls, [tag, tag], "yesterday's pending request is retried without retagging");
+  assert.deepEqual(calls, Array(6).fill(tag), "yesterday's pending request is retried without retagging");
+  await up.publishOnce();
+  assert.deepEqual(calls, Array(6).fill(tag));
+});
+
+
+test('upgrading the Mac-only release queue requests Android and box builds for the current tag', async () => {
+  const w = world();
+  asGitHub(w.mike, w.root);
+  const clock = new FakeClock(LATER);
+  const tag = tagFor(new Date(clock.now()));
+  signedTag(w.mike, tag, w.mikeKey.priv);
+  git(w.mike, 'push', '-q', 'origin', 'main', '--tags');
+  fs.writeFileSync(path.join(w.home, 'release-builds-requested.json'), JSON.stringify({ [tag]: 'requested' }));
+  const calls: string[] = [];
+  const up = upstreamFor(w.mike, w.home, clock, {
+    publish: { publish: true, signingKey: w.mikeKey.priv }, runningMainSettled: () => true, ciRuns: async () => [], ciHistory: async () => [],
+    requestReleaseBuilds: async (_repo: string, next: string) => { calls.push(next); },
+  });
   await up.publishOnce();
   assert.deepEqual(calls, [tag, tag]);
+  const state = JSON.parse(fs.readFileSync(path.join(w.home, 'release-builds-requested.json'), 'utf8'));
+  assert.equal(state.version, 3);
+  assert.deepEqual(Object.values(state.requests[tag]), ['requested', 'requested', 'requested']);
+  await up.publishOnce();
+  assert.deepEqual(calls, [tag, tag], 'the complete workflow set is requested once');
+});
+
+
+test('a failed Android dispatch does not starve Mac/box or retry their acknowledged requests', async () => {
+  const w = world();
+  asGitHub(w.mike, w.root);
+  const clock = new FakeClock(LATER);
+  const tag = tagFor(new Date(clock.now()));
+  signedTag(w.mike, tag, w.mikeKey.priv);
+  git(w.mike, 'push', '-q', 'origin', 'main', '--tags');
+  const calls: string[] = [];
+  let failed = false;
+  const up = upstreamFor(w.mike, w.home, clock, {
+    publish: { publish: true, signingKey: w.mikeKey.priv }, runningMainSettled: () => true, ciRuns: async () => [], ciHistory: async () => [],
+    requestReleaseBuilds: async (_repo: string, _tag: string, workflow: string) => {
+      calls.push(workflow);
+      if (workflow === 'android.yml' && !failed) { failed = true; throw new Error('offline'); }
+    },
+  });
+  await up.publishOnce();
+  assert.deepEqual(calls, ['android.yml', 'mac-release.yml', 'box-image.yml']);
+  await up.publishOnce();
+  assert.deepEqual(calls, ['android.yml', 'mac-release.yml', 'box-image.yml', 'android.yml']);
+  await up.publishOnce();
+  assert.equal(calls.length, 4);
 });

@@ -48,8 +48,6 @@ name: Box image
 on:
   push:
     branches: [main]
-    # Paths aren't checked for tags: every release tag builds.
-    tags: ['release/*']
     paths:
       - 'runner/src/**'
       - 'runner/bin/**'
@@ -64,16 +62,46 @@ on:
       - 'runner/box/smoke.sh'
       - '.github/workflows/box-image.yml'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Signed release/YYYY-MM-DD tag (empty builds main)'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: box-image-${{ github.ref }}
-  cancel-in-progress: true
+  group: box-image-${{ inputs.tag && format('tag-{0}', inputs.tag) || format('ref-{0}', github.ref) }}
+  cancel-in-progress: ${{ !inputs.tag }}
 
 jobs:
+  target:
+    if: github.repository == 'mikecann/threadbear' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.verified.outputs.tag }}
+      commit: ${{ steps.verified.outputs.commit }}
+      tagOid: ${{ steps.verified.outputs.tagOid }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+      - name: Verify the exact release tag against current main
+        id: verified
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: node runner/src/release-workflow.ts
+
   image:
+    needs: target
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.target.result == 'success' || (!inputs.tag && needs.target.result == 'skipped')) }}
+    environment: box-image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -83,6 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          ref: ${{ needs.target.outputs.commit || github.sha }}
           persist-credentials: false
 
       - name: Names and tags
@@ -90,9 +119,15 @@ jobs:
         env:
           APP: ${{ vars.FLY_BOX_APP }}
           HAS_TOKEN: ${{ secrets.FLY_BOX_IMAGE_TOKEN != '' }}
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ needs.target.outputs.tag }}
+          EXPECTED_TAG_OID: ${{ needs.target.outputs.tagOid }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.target.outputs.commit || github.sha }}
         run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            current_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+            [ "$current_tag" = "$EXPECTED_TAG_OID" ] || { echo "The release tag moved after verification." >&2; exit 1; }
+          fi
           if [ -n "$APP" ] && [ "$HAS_TOKEN" = true ]; then
             image="registry.fly.io/$APP"; push=true
           else
@@ -100,9 +135,7 @@ jobs:
             echo "::notice::FLY_BOX_APP or FLY_BOX_IMAGE_TOKEN isn't set, so the image is built and checked but not pushed."
           fi
           tags="$image:$SHA"
-          case "$REF" in
-            refs/tags/release/*) tags="$tags $image:release-${REF#refs/tags/release/}" ;;
-          esac
+          if [ -n "$RELEASE_TAG" ]; then tags="$tags $image:release-${RELEASE_TAG#release/}"; fi
           {
             echo "image=$image"
             echo "push=$push"
@@ -111,19 +144,36 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Tags: $tags"
 
-      - name: Sign in to the registry
-        if: steps.names.outputs.push == 'true'
+      - name: Skip historical or already-published release images
+        id: existing
         env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          RELEASE_TAG: ${{ needs.target.outputs.tag }}
+          PUSH: ${{ steps.names.outputs.push }}
           TOKEN: ${{ secrets.FLY_BOX_IMAGE_TOKEN }}
-        run: printf '%s' "$TOKEN" | docker login registry.fly.io -u x --password-stdin
+        run: |
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$RELEASE_TAG" ] && [ ! -f runner/box/debs.lock ]; then
+            echo "::notice::This release predates the pinned box image."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$RELEASE_TAG" ] && [ "$PUSH" = true ]; then
+            export DOCKER_CONFIG="$RUNNER_TEMP/registry-check"
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$TOKEN" | docker login registry.fly.io -u x --password-stdin
+            if docker manifest inspect "$IMAGE:release-${RELEASE_TAG#release/}" >/dev/null 2>&1; then
+              echo "::notice::This release image is already published."
+              echo "build=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       - name: Build
+        if: steps.existing.outputs.build == 'true'
         # From scratch, with no cache from the registry: whoever can push
         # there could plant cache layers the build would take in place of
         # running its steps (Daybreak 171's second review).
         env:
           IMAGE: ${{ steps.names.outputs.image }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ needs.target.outputs.commit || github.sha }}
           BUILT_AT: ${{ steps.names.outputs.built_at }}
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
@@ -141,20 +191,34 @@ jobs:
           docker image ls "$IMAGE"
 
       - name: Smoke test
-        run: runner/box/smoke.sh "${{ steps.names.outputs.image }}:${{ github.sha }}"
+        if: steps.existing.outputs.build == 'true'
+        run: runner/box/smoke.sh "${{ steps.names.outputs.image }}:${{ needs.target.outputs.commit || github.sha }}"
+
+      - name: Sign in to the registry
+        if: steps.existing.outputs.build == 'true' && steps.names.outputs.push == 'true'
+        env:
+          TOKEN: ${{ secrets.FLY_BOX_IMAGE_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login registry.fly.io -u x --password-stdin
 
       # The digest is the one this push of the image just built and tested
       # reports, never read back from the registry later: that's what a box
       # boots once the `promote` job promotes it (convex/boxImage.ts).
       - name: Push
         id: push
-        if: steps.names.outputs.push == 'true'
+        if: steps.existing.outputs.build == 'true' && steps.names.outputs.push == 'true'
         env:
           IMAGE: ${{ steps.names.outputs.image }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ needs.target.outputs.commit || github.sha }}
           TAGS: ${{ steps.names.outputs.tags }}
+          RELEASE_TAG: ${{ needs.target.outputs.tag }}
+          EXPECTED_TAG_OID: ${{ needs.target.outputs.tagOid }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
+          if [ -n "$RELEASE_TAG" ]; then
+            current_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+            [ "$current_tag" = "$EXPECTED_TAG_OID" ] || { echo "The release tag moved before publication." >&2; exit 1; }
+          fi
           docker push "$IMAGE:$SHA" | tee "$RUNNER_TEMP/push.log"
           digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "$RUNNER_TEMP/push.log" | tail -1)
           [ -n "$digest" ] || { echo "::error::docker push didn't report a digest"; exit 1; }
@@ -170,6 +234,10 @@ jobs:
           [ "$config" = "$built" ] || { echo "::error::The manifest at $digest names config $config, not this build's $built"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Pushed $IMAGE@$digest"
+          if [ -n "$RELEASE_TAG" ]; then
+            current_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+            [ "$current_tag" = "$EXPECTED_TAG_OID" ] || { echo "The release tag moved before its alias was published." >&2; exit 1; }
+          fi
           for tag in $TAGS; do
             [ "$tag" = "$IMAGE:$SHA" ] && continue
             docker tag "$IMAGE:$SHA" "$tag"
@@ -180,7 +248,7 @@ jobs:
   # runs them (its comments say why each step is there). Only where an image
   # can be promoted: main, in a repo with the boxes' app set.
   tests:
-    if: github.ref == 'refs/heads/main' && vars.FLY_BOX_APP != ''
+    if: github.ref == 'refs/heads/main' && !inputs.tag && vars.FLY_BOX_APP != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -243,7 +311,7 @@ jobs:
   # layers it never ran (the same review).
   promote:
     needs: [image, tests]
-    if: needs.image.outputs.push == 'true' && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.image.result == 'success' && needs.tests.result == 'success' && needs.image.outputs.push == 'true' && github.ref == 'refs/heads/main' && !inputs.tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
