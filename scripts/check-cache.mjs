@@ -347,11 +347,13 @@ function blankStrings(text) {
     if (c === '}' && tplDepths.length) { tplDepths[tplDepths.length - 1]--; out += c; prev = c; resetWord(); afterCtrlClose = false; continue; }
     // Line / block comments (for inline comments not stripped by whole-line pass).
     if (c === '/' && text[i + 1] === '/') {
+      if (curWord) { lastWord = curWord; curWord = ''; }
       while (i < n && text[i] !== '\n') { out += ' '; i++; }
       if (i < n) out += '\n';
       continue;
     }
     if (c === '/' && text[i + 1] === '*') {
+      if (curWord) { lastWord = curWord; curWord = ''; }
       out += '  '; i += 2;
       while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { out += text[i] === '\n' ? '\n' : ' '; i++; }
       if (i < n) { out += '  '; i++; }
@@ -497,14 +499,7 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
     for (let k = 0; k < pre.length; k++) {
       if (pre[k].startsWith('...')) return null; // spread could inject flags like -A 1
       const a = lit(pre[k]);
-      if (a === undefined) {
-        // Allow at most one non-spread expression as the sole positional pattern
-        // (no second positional arg that a dynamic flag could consume).
-        if (hasPattern || positional) return null;
-        hasPattern = true;
-        positional = true;
-        continue;
-      }
+      if (a === undefined) return null; // dynamic patterns must follow `-e` (otherwise e.g. pattern='-i' turns '-- ios' into the pattern)
       if (a === '-e') {
         if (k + 1 >= pre.length || pre[k + 1].startsWith('...')) return null;
         hasPattern = true;
