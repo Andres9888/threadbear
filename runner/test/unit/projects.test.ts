@@ -1718,6 +1718,45 @@ test('a wake check that never answers is asked again a few times, then dropped',
   assert.ok(h.runner.get(waiting).snoozedUntil);
 });
 
+test('a wake check to ask again waits while the librarian is paused, and wakes nothing once its thread is gone', async () => {
+  let verdict: ModelResult<string> = { ok: false, reason: 'timeout', message: 'no answer' };
+  const s = setup({
+    models: (p) => reply(p.prompt.includes('Router table jig') || p.prompt.includes('Lathe stand') ? { projects: [], new: null, state: {}, wake: [waiting.slice(0, 8)], why: 'x' } : { projects: [], new: null, state: {}, why: 'x' }),
+    check: () => verdict,
+  });
+  const { h, create, checks, librarian } = s;
+  const waiting = create('Plan the workbench drawers').thread.id;
+  h.runner.update({ threadId: waiting, snoozedUntil: new Date(h.clock.now() + 30 * 86_400_000).toISOString() });
+  rec(h, waiting).wakeWhen = { said: 'next time I talk about woodworking', topic: 'woodworking' };
+  create('Router table jig');
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  librarian.update({ paused: true });
+  verdict = reply({ shows: true, why: 'Router jig' });
+  const first = checks.length;
+  h.clock.advance(3_600_000);
+  await tick(6);
+  assert.equal(checks.length, first, 'nothing asked while paused');
+  librarian.update({ paused: false });
+  h.clock.advance(1);
+  await tick(6);
+  assert.equal(h.runner.get(waiting).snoozedUntil, undefined, 'asked again once resumed, and woken');
+  // Again, from a thread deleted before its check is asked again.
+  h.runner.update({ threadId: waiting, snoozedUntil: new Date(h.clock.now() + 30 * 86_400_000).toISOString() });
+  rec(h, waiting).wakeWhen = { said: 'next time I talk about woodworking', topic: 'woodworking' };
+  verdict = { ok: false, reason: 'timeout', message: 'no answer' };
+  const lathe = create('Lathe stand').thread.id;
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  h.runner.delete(lathe);
+  verdict = reply({ shows: true, why: 'Lathe' });
+  const before = checks.length;
+  h.clock.advance(3_600_000);
+  await tick(6);
+  assert.equal(checks.length, before, 'not asked about a thread that has gone');
+  assert.ok(h.runner.get(waiting).snoozedUntil);
+});
+
 test('a thread another is waiting on gets a look soon after any turn, and its met wakes the waiter', async () => {
   const s = setup({
     models: (p) => {
