@@ -526,42 +526,50 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
           // Unreadable: git fails there too, and its stat is noted.
         }
       }
-      // A .git git wouldn't take (no HEAD: it looks further up), or a split
-      // index, whose shared part is a file of its own: not followed here.
-      if (!fs.existsSync(path.join(gitDir, 'HEAD'))) return { skills, links, why: `${dotGit} has no HEAD, so git may look past it` };
-      // The git folder's own entries too: a file made there (a lock
-      // renamed over the index or config, config.worktree) shows.
-      let entries: string[] = [];
-      try {
-        entries = fs.readdirSync(gitDir);
-      } catch {
-        // Unreadable: git fails there too, and its stat is noted.
-      }
-      if (entries.some((f) => f.startsWith('sharedindex.'))) return { skills, links, why: `${gitDir} has a split index` };
-      for (const f of ['index', 'config', 'commondir']) fs.existsSync(path.join(gitDir, f));
-      // And the config git reads there (a worktree's common folder's too),
-      // with the files it includes, so one git would fail on (or that sets
-      // what it ignores) looks again rather than passing for unchanged.
       let common = gitDir;
       try {
         common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
       } catch {
         // Not a worktree's: its own folder is the common one.
       }
-      const configs = [path.join(gitDir, 'config'), path.join(common, 'config'), path.join(gitDir, 'config.worktree')];
-      for (let i = 0; i < configs.length && i < 20; i++) {
+      // Only a git folder git itself would take (a HEAD naming a branch or
+      // a commit, objects and refs): one it wouldn't, it looks past, to a
+      // repository further up that isn't followed here.
+      let head = '';
+      try {
+        head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8');
+      } catch {
+        // No HEAD: not taken, below.
+      }
+      if (!/^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*$/.test(head) || !isDir(path.join(common, 'objects')) || !isDir(path.join(common, 'refs'))) return { skills, links, why: `${dotGit} isn't a git folder git would take, so it may look past it` };
+      // Both folders' own entries: a file made, renamed or removed there (a
+      // lock renamed over the index or config, config.worktree, objects)
+      // shows. A split index's shared part is a file of its own, not
+      // followed here.
+      for (const g of new Set([gitDir, common])) {
+        let entries: string[] = [];
+        try {
+          entries = fs.readdirSync(g);
+        } catch {
+          // Unreadable: git fails there too, and its stat is noted.
+        }
+        if (entries.some((f) => f.startsWith('sharedindex.'))) return { skills, links, why: `${g} has a split index` };
+      }
+      for (const f of ['index', 'config.worktree']) fs.existsSync(path.join(gitDir, f));
+      // The config git reads there, each file noted, so an edit git would
+      // fail on looks again; one that brings in more (an include), or makes
+      // the listing read elsewhere (a sparse or split index, a partial
+      // clone, another work tree), isn't followed here.
+      for (const config of new Set([path.join(gitDir, 'config'), path.join(common, 'config'), path.join(gitDir, 'config.worktree')])) {
         let text: string;
         try {
-          text = fs.readFileSync(configs[i], 'utf8');
+          text = fs.readFileSync(config, 'utf8');
         } catch {
           continue;
         }
-        for (const m of text.matchAll(/^\s*path\s*=\s*"?([^"\n]*?)"?\s*$/gim)) {
-          const inc = m[1].startsWith('~/') ? path.join(os.homedir(), m[1].slice(2)) : path.resolve(path.dirname(configs[i]), m[1]);
-          if (!configs.includes(inc)) configs.push(inc);
-        }
+        const odd = /\b(include|includeif|sparse|sparsecheckout|splitindex|partialclone|promisor)\b|\bworktree\s*=/i.exec(text);
+        if (odd) return { skills, links, why: `${config} sets ${odd[0]}, which a look taken ahead doesn't follow` };
       }
-      if (configs.length > 20) recording?.refuse('the repository config includes more files than a look taken ahead follows');
       fs.existsSync(path.join(common, 'info', 'exclude'));
       break;
     }

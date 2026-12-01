@@ -69,6 +69,9 @@ export type LookPrint = {
   reals: [string, string][];
   // Each folder and link above those paths (chainSig).
   chain: [string, string][];
+  // Paths (p) and folders or links on the way (c), in the order they're
+  // checked: as noted, each after what it's reached through.
+  order: ['c' | 'p', string][];
   // The environment git and the look go by.
   env: string;
   at: number;
@@ -127,6 +130,9 @@ export class Recorder {
   readonly paths = new Map<string, string>();
   readonly reals = new Map<string, string>();
   readonly chain = new Map<string, string>();
+  // Both, in the order they were noted: each after everything it's
+  // reached through (the folders above it, and where their links lead).
+  readonly order: ['c' | 'p', string][] = [];
   readonly git: { dir: string; args: string[]; ok: boolean }[] = [];
   // Why the look can't be taken ahead, once something says so.
   why?: string;
@@ -143,14 +149,13 @@ export class Recorder {
     if (this.paths.has(abs)) return;
     this.above(abs);
     // A link read through (stat, a read) leads on: what it leads to too.
-    try {
-      const target = path.resolve(path.dirname(abs), readlink(abs));
+    const target = this.target(abs);
+    if (target) {
       this.above(target);
       this.link(target);
-    } catch {
-      // Not a link.
     }
     this.paths.set(abs, pathSig(abs));
+    this.order.push(['p', abs]);
   }
 
   // `abs` itself as one on the way (a realpath), with what's above it.
@@ -175,19 +180,40 @@ export class Recorder {
   private link(p: string, hops = 0): void {
     if (this.chain.has(p)) return;
     this.chain.set(p, chainSig(p));
+    this.order.push(['c', p]);
     if (hops > 40) {
       this.refuse(`${p} goes through more links than a look taken ahead follows`);
       return;
     }
+    const target = this.target(p);
+    if (!target) return;
+    this.above(target);
+    this.link(target, hops + 1);
+  }
+
+  // Where the link `p` leads, as the kernel goes: a relative one from the
+  // real folder it's in, not the one named (a `..` there goes up from
+  // where the folder really is). One that goes into a folder and back out
+  // (`a/../b`, where `a` could be a link) isn't followed here. Undefined
+  // for one that isn't a link.
+  private target(p: string): string | undefined {
     let to: string;
     try {
       to = readlink(p);
     } catch {
-      return;
+      return undefined;
     }
-    const target = path.resolve(path.dirname(p), to);
-    this.above(target);
-    this.link(target, hops + 1);
+    if (/(^|\/)(?!\.\.(\/|$))[^/]+\/(.*\/)?\.\.(\/|$)/.test(to)) {
+      this.refuse(`${p} leads through ${to}, which a look taken ahead doesn't follow`);
+      return undefined;
+    }
+    if (path.isAbsolute(to)) return path.resolve(to);
+    try {
+      return path.resolve(realpath(path.dirname(p)), to);
+    } catch {
+      this.refuse(`couldn't tell where ${p} leads`);
+      return undefined;
+    }
   }
 
   refuse(why: string): void {
@@ -294,28 +320,30 @@ export function lookPrint(rec: Recorder): { print: LookPrint } | { why: string; 
     }
     if (!local.has(type)) return { why: `${p} is on a filesystem (type ${type}) whose times can't be relied on` };
   }
-  return { print: { paths: [...rec.paths], reals: [...rec.reals], chain: [...rec.chain], env: lookEnv(), at: rec.start } };
+  return { print: { paths: [...rec.paths], reals: [...rec.reals], chain: [...rec.chain], order: rec.order, env: lookEnv(), at: rec.start } };
 }
 
-const depth = (p: string) => p.split(path.sep).length;
-
 // Whether everything the look read is as it was then; or what isn't.
-// From the top down, and each path's lstat before its stat, stopping at
-// the first that differs: a folder swapped for a link into somewhere that
-// hangs (a stalled mount) shows before anything is resolved through it.
+// In the order noted, so each is checked after everything it's reached
+// through (the folders above it and where links lead, not just the
+// folders above it by name), each path's lstat before its stat, stopping
+// at the first that differs: a folder swapped for a link into somewhere
+// that hangs (a stalled mount) shows before anything resolves through it.
 export function printHolds(print: LookPrint, now = Date.now()): string | undefined {
   if (now - print.at > PRINT_MAX_AGE_MS || now < print.at) return 'the look is too old';
   if (print.env !== lookEnv()) return 'the environment changed';
-  const all = [...print.chain.map(([p, sig]) => ({ p, sig, chain: true })), ...print.paths.map(([p, sig]) => ({ p, sig, chain: false }))];
-  // Stable: at one depth, a path's folder-or-link entry comes before its full one.
-  all.sort((a, b) => depth(a.p) - depth(b.p));
-  for (const { p, sig, chain } of all) {
-    if (chain) {
+  const chain = new Map(print.chain);
+  const paths = new Map(print.paths);
+  if (print.order.length !== chain.size + paths.size) return 'the look is malformed';
+  for (const [kind, p] of print.order) {
+    const sig = kind === 'c' ? chain.get(p) : paths.get(p);
+    if (sig === undefined) return 'the look is malformed';
+    if (kind === 'c') {
       if (chainSig(p) !== sig) return `${p} changed`;
       continue;
     }
-    const [l, s] = sig.split('|');
-    if (lstatSig(p) !== l || statSig(p) !== s) return `${p} changed`;
+    const [l, st] = sig.split('|');
+    if (lstatSig(p) !== l || statSig(p) !== st) return `${p} changed`;
   }
   for (const [p, real] of print.reals) if (realOf(p) !== real) return `${p} now leads elsewhere`;
   return undefined;

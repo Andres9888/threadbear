@@ -1204,11 +1204,9 @@ function aheadRepo(): { home: string; dir: string } {
   git(home, 'init', '-q', dir);
   git(dir, 'add', '-A');
   git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one');
-  // Untracked, for a change to the index alone; a config the repo's
-  // includes; and a link the look reads through, above the folder.
+  // Untracked, for a change to the index alone; and a link the look reads
+  // through, above the folder.
   fs.writeFileSync(path.join(dir, 'src', 'deep', 'b.ts'), 'x\n');
-  fs.writeFileSync(path.join(dir, '.git', 'extra.conf'), '[user]\n\tname = t\n');
-  git(dir, 'config', 'include.path', 'extra.conf');
   fs.mkdirSync(path.join(home, 'code', 'real-claude', 'agents'), { recursive: true });
   fs.symlinkSync(path.join(home, 'code', 'real-claude'), path.join(home, 'code', 'parent-claude'));
   fs.symlinkSync('parent-claude', path.join(home, 'code', '.claude'));
@@ -1306,7 +1304,7 @@ test('every change to what the look read makes the next look a fresh one, which 
     },
     // Only the index: b.ts was made before the look (aheadRepo).
     'the index changed (git add)': (dir) => git(dir, 'add', 'src/deep/b.ts'),
-    'a config file the repo config includes, edited in place': (dir) => fs.writeFileSync(path.join(dir, '.git', 'extra.conf'), '[core\n'),
+    'the repo config edited in place': (dir) => fs.appendFileSync(path.join(dir, '.git', 'config'), '[core\n'),
     'a link above the folder pointed elsewhere and back': (_dir, home) => {
       const link = path.join(home, 'code', 'parent-claude');
       fs.renameSync(link, `${link}.away`);
@@ -1388,6 +1386,22 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
     fs.writeFileSync(path.join(dir, '.git', 'index'), 'not an index');
     notKept(dir, home, /settings, agents or skills/);
   }
+  // A config that brings in more, or makes the listing read elsewhere,
+  // however it's spelled.
+  for (const extra of ['[include]\n\tpath = "extra.conf" # more\n', '[include] path = extra.conf\n', '[includeIf "gitdir:/x/"]\n\tpath = y\n', '[index]\n\tsparse = true\n', '[core]\n\tsplitIndex = true\n', '[core]\n\tworktree = /elsewhere\n', '[remote "o"]\n\tpromisor = true\n']) {
+    const { home, dir } = aheadRepo();
+    fs.appendFileSync(path.join(dir, '.git', 'config'), extra);
+    // Or git itself fails on it (another work tree), which fails the look.
+    notKept(dir, home, /doesn't follow|settings, agents or skills/);
+  }
+  {
+    // A .git git looks past (no objects), to the repository above.
+    const { home, dir } = aheadRepo();
+    const sub = path.join(dir, 'src');
+    fs.mkdirSync(path.join(sub, '.git'));
+    fs.writeFileSync(path.join(sub, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    notKept(sub, home, /isn't a git folder git would take/);
+  }
   {
     const { home, dir } = aheadRepo();
     for (let i = 0; i < 1001; i++) fs.mkdirSync(path.join(dir, 'src', `d${i}`));
@@ -1439,14 +1453,16 @@ test("in a worktree, a look ahead holds until its own HEAD or index, or its repo
   const again = taken(wt, home);
   git(wt, 'add', 'src/b.ts');
   assert.equal(lookAgain(wt, home, BOTH, again).reused, false, 'the index changed');
-  // The main checkout's config, which git reads for the worktree, and a
-  // file it includes, each edited in place.
+  // The main checkout's config, which git reads for the worktree, edited
+  // in place.
   const third = taken(wt, home);
   fs.appendFileSync(path.join(dir, '.git', 'config'), '[core]\n\tworktree = /nowhere\n');
   assert.equal(lookAgain(wt, home, BOTH, third).reused, false, 'the common config changed');
+  // The common folder's entries: objects gone, which git fails on.
+  git(dir, 'config', '--unset', 'core.worktree');
   const fourth = taken(wt, home);
-  fs.writeFileSync(path.join(dir, '.git', 'extra.conf'), '[core\n');
-  assert.equal(lookAgain(wt, home, BOTH, fourth).reused, false, 'an included config changed');
+  fs.renameSync(path.join(dir, '.git', 'objects'), path.join(dir, '.git', 'objects.away'));
+  assert.equal(lookAgain(wt, home, BOTH, fourth).reused, false, "the common folder's objects went");
 });
 
 test('a folder reached through a link looks afresh once the link leads elsewhere; a thread in home is looked ahead too', AHEAD_UNIX, (t) => {
@@ -1492,6 +1508,24 @@ test('a folder swapped for a link shows at the folder, before anything is read t
   const elsewhere = path.join(home, 'elsewhere');
   fs.renameSync(path.join(dir, '.claude'), elsewhere);
   fs.symlinkSync(elsewhere, path.join(dir, '.claude'));
-  // The folder the link was put in, not the settings file under it.
-  assert.equal(aheadFails(dir, home, BOTH, ahead), `${dir} changed`);
+  // At the link itself (an lstat, which doesn't follow it), not the
+  // settings file under it.
+  assert.equal(aheadFails(dir, home, BOTH, ahead), `${path.join(dir, '.claude')} changed`);
+});
+
+test('a folder reached through a link checks where the link leads before the folder', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  // home/s leads deep into another folder, which holds the repo.
+  const deep = path.join(home, 'deep', 'a', 'b', 'c');
+  fs.mkdirSync(path.dirname(deep), { recursive: true });
+  fs.renameSync(path.dirname(dir), deep);
+  fs.symlinkSync(deep, path.join(home, 's'));
+  const cwd = path.join(home, 's', 'repo');
+  const ahead = taken(cwd, home);
+  // b swapped for a link: found at b, before the repo is resolved through it.
+  const b = path.join(home, 'deep', 'a', 'b');
+  fs.renameSync(b, `${b}.was`);
+  fs.symlinkSync(`${b}.was`, b);
+  assert.equal(aheadFails(cwd, home, BOTH, ahead), `${b} changed`);
 });
