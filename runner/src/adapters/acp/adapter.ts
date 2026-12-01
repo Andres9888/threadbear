@@ -1074,7 +1074,11 @@ export class AcpSession implements AgentSession {
         }
       }
       if (this.turn.afterEndTurn) {
-        if (outputs.some((o) => o.kind === 'event' && o.event.type === 'tool.call' && o.event.name !== END_TURN_FULL_NAME)) this.turn.afterEndTurn = 'work';
+        // A call announced with its input still to come gets no row yet
+        // (normalize.ts waits for it), but the turn has opened again all the
+        // same (Codex's second review, 1 Dec 2026).
+        const announced = updateKind === 'tool_call' && isPlainObject(update) && !/end_turn/.test(String(update.title ?? ''));
+        if (announced || outputs.some((o) => o.kind === 'event' && o.event.type === 'tool.call' && o.event.name !== END_TURN_FULL_NAME)) this.turn.afterEndTurn = 'work';
         else if (this.turn.afterEndTurn === 'reply' && outputs.some((o) => (o.kind === 'delta' && o.delta.type === 'assistant.text.delta' && o.delta.text.trim()) || (o.kind === 'event' && o.event.type === 'assistant.text' && o.event.text.trim()))) this.turn.afterEndTurn = 'done';
       }
     }

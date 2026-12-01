@@ -595,6 +595,8 @@ async function prompt(id, p) {
     if (spec.reply) update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: spec.reply } });
     const afterId = `after-${Math.random().toString(36).slice(2)}`;
     if (spec.toolAfter) update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: afterId, title: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'echo hi' } });
+    // A new call announced with nothing filled in yet (OpenCode's "write" with rawInput {}).
+    if (spec.pendingAfter) update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: afterId, title: 'write', kind: 'edit', status: 'pending', rawInput: {} });
     if (spec.toolAfter === 'done') update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: afterId, status: 'completed', kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: 'hi' } }] });
     // Asks first, with no tool_call frame before it.
     if (spec.askAfter) await ask('session/request_permission', { sessionId: p.sessionId, toolCall: { toolCallId: `ask-${Math.random().toString(36).slice(2)}`, title: 'bash', kind: 'execute', rawInput: { command: 'echo hi' } }, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'reject', kind: 'reject_once' }] });

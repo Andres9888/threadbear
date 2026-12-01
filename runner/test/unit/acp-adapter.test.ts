@@ -3629,8 +3629,12 @@ test('Runner + ACP: a bare internal error after an accepted end_turn and its rep
     // A tool that asked first, with no tool_call frame.
     completed = await next({ endTurn: { headline: 'Asked after reply', needs: 'nothing' }, reply: 'Done.', askAfter: true, error: internal }, 8);
     assert.equal(completed?.outcome, 'failed');
+    // A call announced with its input still to come: no row for it yet,
+    // but the turn had opened again (Codex's second review, 1 Dec 2026).
+    completed = await next({ endTurn: { headline: 'Pending after reply', needs: 'nothing' }, reply: 'Done.', pendingAfter: true, error: internal }, 9);
+    assert.equal(completed?.outcome, 'failed');
     // And a later one that finished cleanly is kept again.
-    completed = await next({ endTurn: { headline: 'Clean again', needs: 'nothing' }, reply: 'Done.', error: internal }, 9);
+    completed = await next({ endTurn: { headline: 'Clean again', needs: 'nothing' }, reply: 'Done.', error: internal }, 10);
     assert.equal(completed?.outcome, 'completed');
   } finally {
     await h.runner.shutdown();
