@@ -127,3 +127,37 @@ test('the first schedule removed after a start re-sends its thread', async () =>
   h.runner.publish({ method: 'schedules.updated', params: { schedules } });
   await until(() => sent.includes('done'), 'the re-sent summary');
 });
+
+test('a message from Mike waiting in the queue is Running, not the last turn\'s Inbox', () => {
+  const asked: WaitInputs = { status: 'idle', needsYou: true, needs: 'you', asks: [{}] };
+  assert.equal(waitStateOf(asked, { now, scheduled: false }), 'needsYou');
+  assert.equal(waitStateOf(asked, { now, scheduled: false, queued: true }), 'working');
+  assert.equal(waitStateOf({ status: 'idle', needsYou: false, needs: 'nothing' }, { now, scheduled: true, queued: true }), 'working');
+  assert.equal(waitStateOf({ ...asked, pendingReviews: 1 }, { now, scheduled: false, queued: true }), 'working');
+  // Still behind a card, a snooze or a usage limit.
+  assert.equal(waitStateOf({ ...asked, status: 'waiting' }, { now, scheduled: false, queued: true }), 'card');
+  assert.equal(waitStateOf({ ...asked, snoozedUntil: '2999-01-01T00:00:00Z' }, { now, scheduled: false, queued: true }), 'hibernating');
+  assert.equal(waitStateOf({ ...asked, waitingForRoom: { until: '2999-01-01T00:00:00Z' } }, { now, scheduled: false, queued: true }), 'needsYou');
+  assert.equal(waitStateOf({ status: 'idle', needsYou: false, waitingForRoom: {} }, { now, scheduled: false, queued: true }), 'limit');
+});
+
+test('a summary says working as soon as a message of Mike\'s is queued for an idle thread', async () => {
+  const h = makeHarness(tmpDir());
+  const { thread } = h.runner.create({ text: 'Fix it', accountId: 'claude-main' });
+  const s = h.adapter.sessions.at(-1)!;
+  s.init();
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: END_TURN, kind: 'mcp', title: 'end_turn', input: { needs: 'you', asks: [{ question: 'Which bed?' }] } } });
+  s.text('m1', 'Which one?');
+  s.result('completed');
+  await until(() => h.runner.get(thread.id).waitState === 'needsYou', 'needs you');
+  // Something holds turns back for a moment (a save, a setup), so the
+  // message waits in the queue rather than starting a turn.
+  const st = h.runner.threads.get(thread.id)!;
+  st.rt.holds = new Set(['setup']);
+  h.runner.send(thread.id, 'The king one');
+  assert.equal(st.rec.queue.length, 1);
+  assert.equal(h.runner.get(thread.id).waitState, 'working');
+  // A box that can't run anything isn't starting: it's back on Mike.
+  st.rt.holds = new Set(['broken']);
+  assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
+});

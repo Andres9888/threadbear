@@ -956,7 +956,7 @@ that isn't archived):
 
 | `waitState` | Section | What it means |
 |---|---|---|
-| `working` | Running | A turn is running or starting. |
+| `working` | Running | A turn is running or starting, or a message from Mike (or another thread) waits in the runner's queue to start one, unless the thread is on a card, out of usage, or held for a broken box or a missing token. |
 | `job` | Running | No turn, a background job or (for a project coordinator) a helper still going, and nothing asked of Mike that it isn't still working on. |
 | `onThreads` | Running | Its agent put it away to hear back from other threads (`waitingOn`). |
 | `landing` | Running | Its agent put it away until something it watches for, with commits not on main, or until GitHub workflow runs finish (`awaitingRuns`). |

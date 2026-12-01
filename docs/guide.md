@@ -819,7 +819,8 @@ them. Windows and Linux have no spell checker here.
 A message shows in the thread as soon as you send it, faded, with a
 spinner beside it until the runner has it (a busy Mac can hold the runner
 up for a few seconds). A clock instead means it's waiting for the turn
-that's running to finish, and it starts its own turn then. If it can't be
+that's running to finish, and it starts its own turn then. Either way the
+thread moves out of the Inbox to Running at once. If it can't be
 sent, it goes and its text is back in the composer. Starting a new thread
 keeps your message in the composer, greyed, with a spinner in place of
 Send, until the thread exists.

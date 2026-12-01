@@ -1989,7 +1989,13 @@ export class Runner {
     // its line, for the moment before the turn began (Gemini's review, 26 Nov
     // 2026).
     const starting = st.rec.queue.length > 0 && !st.rt.turn;
-    return waitStateOf(sum, { now: this.clock.now(), scheduled: this.hibernatesForSchedule(st.rec.id) && !starting, helpers: this.coordinators?.helpersWorking(st.rec.id) ?? 0 });
+    // One from Mike (or another thread) puts it under Running at once
+    // (waitStateOf's `queued`), unless the thread is held for something only a
+    // person can fix (a broken box, a missing token). A schedule's or the
+    // runner's own input doesn't: it may be held behind a saved message.
+    const stuck = st.rt.holds?.has('broken') || st.rt.holds?.has('token');
+    const queued = !stuck && st.rec.queue.some((q) => !isAutomaticInput(q) && !q.waitForRoom);
+    return waitStateOf(sum, { now: this.clock.now(), scheduled: this.hibernatesForSchedule(st.rec.id) && !starting, helpers: this.coordinators?.helpersWorking(st.rec.id) ?? 0, queued });
   }
 
   // Turn ends and folder moves, for the librarian.
