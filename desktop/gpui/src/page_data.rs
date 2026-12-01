@@ -114,7 +114,11 @@ impl PageData {
         }
         // Most used first; a stable sort keeps first-seen order among equals.
         counts.sort_by_key(|c| std::cmp::Reverse(c.1));
-        counts.into_iter().take(MAX_COLUMNS).map(|(k, _)| k).collect()
+        counts
+            .into_iter()
+            .take(MAX_COLUMNS)
+            .map(|(k, _)| k)
+            .collect()
     }
 }
 
@@ -178,7 +182,11 @@ pub(crate) fn cell_text(value: Option<&Value>) -> String {
 /// A cell on screen: on one line and cut short.
 fn cell_line(value: Option<&Value>) -> String {
     let text = cell_text(value);
-    let mut line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(CELL_CHARS).collect();
+    let mut line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(CELL_CHARS)
+        .collect();
     if text.chars().count() > CELL_CHARS {
         line.push('…');
     }
@@ -190,11 +198,12 @@ fn cell_line(value: Option<&Value>) -> String {
 /// quote mark first, so a visitor's words never run as one.
 pub(crate) fn csv_field(text: &str) -> String {
     let trimmed = text.trim_start_matches([' ', '\t', '\r', '\n']);
-    let guarded = if trimmed.starts_with(['=', '+', '-', '@']) || text.starts_with(['\t', '\r', '\n']) {
-        format!("'{text}")
-    } else {
-        text.to_owned()
-    };
+    let guarded =
+        if trimmed.starts_with(['=', '+', '-', '@']) || text.starts_with(['\t', '\r', '\n']) {
+            format!("'{text}")
+        } else {
+            text.to_owned()
+        };
     if guarded.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
@@ -246,9 +255,18 @@ pub(crate) fn to_csv(columns: &[String], other: bool, rows: &[Row]) -> String {
             let rest: serde_json::Map<String, Value> = row
                 .data
                 .as_object()
-                .map(|o| o.iter().filter(|(k, _)| !named.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
+                .map(|o| {
+                    o.iter()
+                        .filter(|(k, _)| !named.contains(k.as_str()))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect()
+                })
                 .unwrap_or_default();
-            fields.push(csv_field(&if rest.is_empty() { String::new() } else { Value::Object(rest).to_string() }));
+            fields.push(csv_field(&if rest.is_empty() {
+                String::new()
+            } else {
+                Value::Object(rest).to_string()
+            }));
         }
         fields.push(iso_time(row.created_at));
         out.push_str(&fields.join(","));
@@ -306,7 +324,13 @@ fn access_words(access: &str) -> &'static str {
 fn export_path(title: &str, table: &str) -> std::path::PathBuf {
     let clean = |s: &str| -> String {
         s.chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
             .collect::<String>()
             .trim_matches('-')
             .chars()
@@ -340,7 +364,12 @@ impl SidePane {
 
     /// What the runner's asked: the page's file, and the web link the shown
     /// rows came from, so a change lands on that copy or nowhere.
-    fn page_data_call(&self, real: &str, url: Option<&str>, req: Value) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
+    fn page_data_call(
+        &self,
+        real: &str,
+        url: Option<&str>,
+        req: Value,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let call = crate::call_action(
             self.client.clone(),
             "artifacts.data",
@@ -392,9 +421,9 @@ impl SidePane {
                         }
                         let tables = parse_tables(&result);
                         let was = data.table().map(|t| (t.name.clone(), t.id.clone()));
-                        let keep = was
-                            .as_ref()
-                            .and_then(|(name, id)| tables.iter().position(|t| &t.name == name && &t.id == id));
+                        let keep = was.as_ref().and_then(|(name, id)| {
+                            tables.iter().position(|t| &t.name == name && &t.id == id)
+                        });
                         data.selected = keep.unwrap_or(0);
                         data.tables = tables;
                         // Another table now, or none: its rows and their
@@ -506,7 +535,13 @@ impl SidePane {
         }
     }
 
-    fn select_page_table(&mut self, panel_id: &str, opened: u64, index: usize, cx: &mut Context<Self>) {
+    fn select_page_table(
+        &mut self,
+        panel_id: &str,
+        opened: u64,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some((data, _)) = self.page_data_mut(panel_id, opened) else {
             return;
         };
@@ -590,7 +625,13 @@ impl SidePane {
     /// Every row of the selected table, oldest first, as a CSV in Downloads,
     /// shown in Finder. The rows come in pages over the runner; the CSV is
     /// made and written off the main thread.
-    fn export_page_table(&mut self, panel_id: &str, opened: u64, title: String, cx: &mut Context<Self>) {
+    fn export_page_table(
+        &mut self,
+        panel_id: &str,
+        opened: u64,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
         let (real, table, url, shown) = {
             let Some((data, real)) = self.page_data_mut(panel_id, opened) else {
                 return;
@@ -615,7 +656,8 @@ impl SidePane {
             let mut cursor: Option<String> = None;
             let fetched: Result<(), String> = async {
                 loop {
-                    let mut req = json!({ "op": "list", "table": table, "order": "asc", "limit": 200 });
+                    let mut req =
+                        json!({ "op": "list", "table": table, "order": "asc", "limit": 200 });
                     if let Some(c) = &cursor {
                         req["cursor"] = json!(c);
                     }
@@ -642,9 +684,12 @@ impl SidePane {
                         .spawn(async move {
                             let (columns, other) = export_columns(&shown, &rows);
                             let path = export_path(&title, &table);
-                            std::fs::write(&path, to_csv(&columns, other, &rows))
-                                .map(|()| path)
-                                .map_err(|e| e.to_string())
+                            threadbear_core::private_file::write(
+                                &path,
+                                to_csv(&columns, other, &rows).as_bytes(),
+                            )
+                            .map(|()| path)
+                            .map_err(|e| e.to_string())
                         })
                         .await
                 }
@@ -684,7 +729,11 @@ impl SidePane {
             return None;
         }
         let label = if data.tables.is_empty() {
-            if data.showing { "Show page".to_owned() } else { "Data".to_owned() }
+            if data.showing {
+                "Show page".to_owned()
+            } else {
+                "Data".to_owned()
+            }
         } else if data.showing {
             "Show page".to_owned()
         } else {
@@ -722,7 +771,12 @@ impl SidePane {
         let label = px(style::size::LABEL);
         if data.tables.is_empty() {
             let words = data.error.clone().unwrap_or_else(|| {
-                if data.loading { "Loading…" } else { "This page has no saved data." }.to_owned()
+                if data.loading {
+                    "Loading…"
+                } else {
+                    "This page has no saved data."
+                }
+                .to_owned()
             });
             return div()
                 .size_full()
@@ -730,7 +784,9 @@ impl SidePane {
                 .items_center()
                 .justify_center()
                 .gap(px(6.))
-                .when(data.loading, |d| d.child(Spinner::new().with_size(px(12.)).color(p.secondary)))
+                .when(data.loading, |d| {
+                    d.child(Spinner::new().with_size(px(12.)).color(p.secondary))
+                })
                 .child(div().text_size(label).text_color(p.secondary).child(words))
                 .into_any_element();
         }
@@ -747,13 +803,21 @@ impl SidePane {
                 let panel_id = panel_id.to_owned();
                 div()
                     .id(("hl-page-data-tab", i))
+                    .role(gpui_kit::Role::Tab)
+                    .aria_selected(on)
                     .px(px(9.))
                     .py(px(5.))
                     .rounded_t(px(6.))
                     .text_size(label)
                     .cursor_pointer()
-                    .when(on, |d| d.bg(p.hover).text_color(p.fg).font_weight(FontWeight::SEMIBOLD))
-                    .when(!on, |d| d.text_color(p.secondary).hover(|s| s.text_color(p.fg)))
+                    .when(on, |d| {
+                        d.bg(p.hover)
+                            .text_color(p.fg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |d| {
+                        d.text_color(p.secondary).hover(|s| s.text_color(p.fg))
+                    })
                     .child(format!("{} · {}", t.name, t.rows))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_page_table(&panel_id, opened, i, cx)
@@ -771,7 +835,11 @@ impl SidePane {
             .text_size(small)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.secondary)
-            .children(columns.iter().map(|c| div().flex_1().min_w_0().truncate().child(c.clone())))
+            .children(
+                columns
+                    .iter()
+                    .map(|c| div().flex_1().min_w_0().truncate().child(c.clone())),
+            )
             .child(div().w(px(64.)).flex_none().child("Added"))
             .child(div().w(px(58.)).flex_none());
 
@@ -780,6 +848,12 @@ impl SidePane {
             let (panel_id, id) = (panel_id.to_owned(), row.id.clone());
             let delete = div()
                 .id(("hl-page-data-delete", i))
+                .role(gpui_kit::Role::Button)
+                .aria_label(if confirming {
+                    "Confirm delete row"
+                } else {
+                    "Delete row"
+                })
                 .w(px(58.))
                 .flex_none()
                 .flex()
@@ -924,7 +998,11 @@ impl SidePane {
                     .child(
                         PushButton::new(
                             "hl-page-data-export",
-                            if data.exporting { "Exporting…" } else { "Export CSV" },
+                            if data.exporting {
+                                "Exporting…"
+                            } else {
+                                "Export CSV"
+                            },
                             "Save every row as a CSV in Downloads",
                         )
                         .busy(data.exporting)
@@ -946,18 +1024,16 @@ impl SidePane {
                             ),
                     ),
             )
-            .children(data.notice.clone().map(|e| {
-                div()
-                    .text_size(small)
-                    .text_color(p.status_failed)
-                    .child(e)
-            }))
-            .children(data.error.clone().map(|e| {
-                div()
-                    .text_size(small)
-                    .text_color(p.status_failed)
-                    .child(e)
-            }))
+            .children(
+                data.notice
+                    .clone()
+                    .map(|e| div().text_size(small).text_color(p.status_failed).child(e)),
+            )
+            .children(
+                data.error
+                    .clone()
+                    .map(|e| div().text_size(small).text_color(p.status_failed).child(e)),
+            )
             .children(data.exported.clone().map(|path| {
                 div()
                     .text_size(small)
@@ -971,7 +1047,9 @@ impl SidePane {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in gpui's own `test` attribute.
-    use super::{csv_field, export_columns, iso_time, to_csv, PageData, Row, Table, MAX_EXPORT_COLUMNS};
+    use super::{
+        csv_field, export_columns, iso_time, to_csv, PageData, Row, Table, MAX_EXPORT_COLUMNS,
+    };
     use serde_json::{json, Value};
 
     #[test]
@@ -981,7 +1059,11 @@ mod tests {
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
         assert_eq!(csv_field("+1"), "'+1");
-        let rows = vec![Row { id: "a".into(), data: json!({ "name": "Ann", "coming": true }), created_at: 0. }];
+        let rows = vec![Row {
+            id: "a".into(),
+            data: json!({ "name": "Ann", "coming": true }),
+            created_at: 0.,
+        }];
         assert_eq!(
             to_csv(&["name".into(), "coming".into()], false, &rows),
             "name,coming,added\nAnn,Yes,1970-01-01T00:00:00Z\n"
@@ -989,10 +1071,17 @@ mod tests {
         assert_eq!(csv_field(" =1+1"), "' =1+1");
         assert_eq!(csv_field("\n=1"), "\"'\n=1\"");
         // Past the cap, other keys share one column.
-        let wide = vec![Row { id: "w".into(), data: Value::Object((0..100).map(|i| (format!("k{i:03}"), json!(i))).collect()), created_at: 0. }];
+        let wide = vec![Row {
+            id: "w".into(),
+            data: Value::Object((0..100).map(|i| (format!("k{i:03}"), json!(i))).collect()),
+            created_at: 0.,
+        }];
         let (columns, other) = export_columns(&[], &wide);
         assert_eq!((columns.len(), other), (MAX_EXPORT_COLUMNS, true));
-        assert!(to_csv(&columns, other, &wide).lines().next().is_some_and(|h| h.ends_with(",other,added")));
+        assert!(to_csv(&columns, other, &wide)
+            .lines()
+            .next()
+            .is_some_and(|h| h.ends_with(",other,added")));
     }
 
     #[test]
@@ -1004,8 +1093,19 @@ mod tests {
     #[test]
     fn columns_follow_fields_or_the_rows() {
         let mut data = PageData {
-            tables: vec![Table { name: "t".into(), access: "owner".into(), max_rows: 5, rows: 1, fields: vec![], id: None }],
-            rows: vec![Row { id: "a".into(), data: json!({ "b": 1, "a": 2 }), created_at: 0. }],
+            tables: vec![Table {
+                name: "t".into(),
+                access: "owner".into(),
+                max_rows: 5,
+                rows: 1,
+                fields: vec![],
+                id: None,
+            }],
+            rows: vec![Row {
+                id: "a".into(),
+                data: json!({ "b": 1, "a": 2 }),
+                created_at: 0.,
+            }],
             ..Default::default()
         };
         assert_eq!(data.columns().len(), 2);
@@ -1013,13 +1113,34 @@ mod tests {
         assert_eq!(data.columns(), vec!["x".to_owned()]);
         // The keys most rows use win over one row's junk.
         data.tables[0].fields = vec![];
-        data.rows = (0..3).map(|i| Row { id: i.to_string(), data: json!({ "name": "n" }), created_at: 0. }).collect();
-        data.rows.insert(0, Row { id: "junk".into(), data: Value::Object((0..9).map(|i| (format!("j{i}"), json!(1))).collect()), created_at: 0. });
+        data.rows = (0..3)
+            .map(|i| Row {
+                id: i.to_string(),
+                data: json!({ "name": "n" }),
+                created_at: 0.,
+            })
+            .collect();
+        data.rows.insert(
+            0,
+            Row {
+                id: "junk".into(),
+                data: Value::Object((0..9).map(|i| (format!("j{i}"), json!(1))).collect()),
+                created_at: 0.,
+            },
+        );
         assert_eq!(data.columns()[0], "name");
         // Used as often: the oldest row's keys win over a newer junk row's.
         data.rows = vec![
-            Row { id: "junk".into(), data: Value::Object((0..8).map(|i| (format!("j{i}"), json!(1))).collect()), created_at: 2. },
-            Row { id: "ann".into(), data: json!({ "name": "Ann", "email": "a@x" }), created_at: 1. },
+            Row {
+                id: "junk".into(),
+                data: Value::Object((0..8).map(|i| (format!("j{i}"), json!(1))).collect()),
+                created_at: 2.,
+            },
+            Row {
+                id: "ann".into(),
+                data: json!({ "name": "Ann", "email": "a@x" }),
+                created_at: 1.,
+            },
         ];
         let mut first: Vec<String> = data.columns()[..2].to_vec();
         first.sort();

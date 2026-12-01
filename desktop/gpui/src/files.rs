@@ -986,7 +986,8 @@ impl SidePane {
                 // starts again from what the runner says now.
                 if let Ok(answer) = &result {
                     let url = answer["url"].as_str().map(str::to_owned);
-                    let tables = answer["available"] == true && answer["hasTables"] == true && url.is_some();
+                    let tables =
+                        answer["available"] == true && answer["hasTables"] == true && url.is_some();
                     let known = answer["available"] != true || answer.get("hasTables").is_some();
                     if known && (!tables || page.data.url != url) {
                         // The count of requests carries on, so no answer to
@@ -2384,10 +2385,22 @@ impl SidePane {
                         .unwrap_or_else(|| "page".to_owned());
                     let public = matches!(
                         &page.publication,
-                        Publication::Ready { visibility: Visibility::Public, .. }
-                            | Publication::Working { visibility: Visibility::Public, .. }
+                        Publication::Ready {
+                            visibility: Visibility::Public,
+                            ..
+                        } | Publication::Working {
+                            visibility: Visibility::Public,
+                            ..
+                        }
                     );
-                    self.page_data_view(&page.data, &panel_key, open.opened, &crate::page_data::PageInfo { title, public }, p, cx)
+                    self.page_data_view(
+                        &page.data,
+                        &panel_key,
+                        open.opened,
+                        &crate::page_data::PageInfo { title, public },
+                        p,
+                        cx,
+                    )
                 } else {
                     let main = self
                         .app

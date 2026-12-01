@@ -302,9 +302,9 @@ test('the owner sees row counts and can read every row a page at a time (API 123
   await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'add', table: 'votes', data: { v: 'old' }, id: 'same' } });
   const seenAt = (await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'list', table: 'votes', limit: 1 } })).result.rows[0].createdAt;
   await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'remove', table: 'votes', id: 'same' } });
-  await new Promise((r) => setTimeout(r, 2));
   await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'add', table: 'votes', data: { v: 'new' }, id: 'same' } });
-  assert.equal((await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'remove', table: 'votes', id: 'same', createdAt: seenAt } })).result.removed, false);
+  // As seen before the new one went in (an earlier time than it has).
+  assert.equal((await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'remove', table: 'votes', id: 'same', createdAt: seenAt - 1 } })).result.removed, false);
   const tableId = (await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'tables' } })).result.tables.find((t: { name: string }) => t.name === 'votes').id;
   assert.equal((await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'remove', table: 'votes', id: 'same', tableId: 'tables:other' } })).status, 404);
   assert.equal((await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'remove', table: 'votes', id: 'same', tableId } })).result.removed, true);
