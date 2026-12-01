@@ -125,8 +125,8 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
             composable("inbox") { entry ->
                 InboxScreen(
                     open = { id -> nav.fromTop(entry) { openThread(id) } },
-                    newThread = { nav.navigate("new") { launchSingleTop = true } },
-                    settings = { nav.navigate("settings") { launchSingleTop = true } },
+                    newThread = { nav.fromTop(entry) { navigate("new") { launchSingleTop = true } } },
+                    settings = { nav.fromTop(entry) { navigate("settings") { launchSingleTop = true } } },
                 )
             }
             composable("new") { entry ->
@@ -134,7 +134,7 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
                 NewThreadScreen(close = { nav.fromTop(entry) { popBackStack() } })
             }
             composable("settings") { entry ->
-                SettingsScreen(back = { nav.fromTop(entry) { popBackStack() } }, runnerOrder = { nav.navigate("settings/runners") { launchSingleTop = true } })
+                SettingsScreen(back = { nav.fromTop(entry) { popBackStack() } }, runnerOrder = { nav.fromTop(entry) { navigate("settings/runners") { launchSingleTop = true } } })
             }
             composable("settings/runners") { entry -> RunnerOrderScreen(back = { nav.fromTop(entry) { popBackStack() } }) }
             composable("thread/{id}") { entry ->

@@ -255,7 +255,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
                 ownSends += id
                 watch(key, id, pairingEpoch) { note ->
                     cardBack()
-                    if (note != "Cancelled" && refusalsSaid.add(id)) {
+                    if (note != "Cancelled" && model.firstRefusal(id)) {
                         model.note("Didn't go through: ${note ?: "the runner refused it"}")
                         onRefused(words)
                     }
@@ -355,27 +355,28 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
 
     /** Sends from this page, which its own [watch] follows to the end. */
     private val ownSends = HashSet<String>()
-    /** Sends whose refusal has been said, so it's said once. */
-    private val refusalsSaid = HashSet<String>()
+    /** The waiting list last seen, and the pairing it was for (followWaiting). */
+    private var waitingSeen: Pair<Int, List<WaitingSend>>? = null
 
     /**
      * While the page is up: a send that leaves the waiting list is read once
      * more for how it ended (the iPhone's followWaiting and settle). One the
      * runner took and then refused says why and gives its words back. This
      * is for sends no watch of this page follows: made before it opened (the
-     * thread left and opened again mid-send).
+     * thread left and opened again mid-send). A cancel from here ends as
+     * "Cancelled", which says nothing; one that lost the race to the runner
+     * is a refusal like any other.
      */
     suspend fun followWaiting(giveBack: (String) -> Unit): Nothing = coroutineScope {
-        var before: List<WaitingSend>? = null
         waiting.collect { list ->
-            val left = before.orEmpty().filter { old ->
-                list.none { it.commandId == old.commandId } && old.commandId !in ownSends && old.commandId !in cancelling.value
+            val pairingEpoch = model.currentPairingEpoch
+            val left = waitingSeen?.takeIf { it.first == pairingEpoch }?.second.orEmpty().filter { old ->
+                list.none { it.commandId == old.commandId } && old.commandId !in ownSends
             }
-            before = list
+            waitingSeen = pairingEpoch to list
             for (send in left) launch {
-                val pairingEpoch = model.currentPairingEpoch
                 val status = commandUntil(send.commandId, pairingEpoch) { it.state == CommandState.DONE || it.state == CommandState.FAILED }
-                if (status?.state != CommandState.FAILED || status.note == "Cancelled" || !refusalsSaid.add(send.commandId)) return@launch
+                if (status?.state != CommandState.FAILED || status.note == "Cancelled" || !model.firstRefusal(send.commandId)) return@launch
                 model.note("Didn't go through: ${status.note ?: "the runner refused it"}")
                 giveBack(send.text)
             }

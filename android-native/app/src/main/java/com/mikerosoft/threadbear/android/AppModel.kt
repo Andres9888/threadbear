@@ -1314,6 +1314,15 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
 
     fun note(text: String) { _notes.tryEmit(text) }
 
+    /**
+     * Sends whose refusal has been said (ThreadViewModel), so it's said once
+     * though a thread's page can be open twice in the back stack.
+     */
+    private val refusalsSaid = HashSet<String>()
+
+    /** True the first time for a send: its refusal is this caller's to say. Main thread only. */
+    fun firstRefusal(commandId: String): Boolean = refusalsSaid.add(commandId)
+
     fun report(e: Throwable) {
         if (e is TransportError.Unauthorized) {
             probeJob?.cancel()

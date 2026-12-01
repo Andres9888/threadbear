@@ -138,6 +138,8 @@ class ReplyButtonsTest {
         // A button at the end, after the same run, is still found.
         val ending = "| ".repeat(50) + "Ship it [Go](button:abcd1234). "
         assertEquals(listOf(ReplyButtons.Link("abcd1234", "Go")), ReplyButtons.trailing(ending).links)
+        // Android's regexes took a no-break space as `\s`, as the iPhone does.
+        assertEquals(ReplyButtons.Trailing("Ship it", go), ReplyButtons.trailing("Ship it\u00A0[Go](button:abcd1234)\u00A0."))
     }
 
     /** The regex the scan replaced, as the reference for what it should find. */

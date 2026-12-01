@@ -55,8 +55,11 @@ object ReplyButtons {
         return text.substring(0, before) to Link(id, text.substring(open + 1, close))
     }
 
-    /** `\s` as Java's regexes have it: space, tab, line breaks, form feed. */
-    private fun isSpace(c: Char) = c == ' ' || c in '\t'..'\r'
+    /**
+     * `\s` as the phone's regexes had it: Android's are Unicode, so a
+     * no-break space counted too (as on the iPhone), where a JVM's are ASCII.
+     */
+    private fun isSpace(c: Char) = c.isWhitespace()
 
     private val anyButton = Regex("""\[([^\]\n]+)\]\(button:([^)\s]*)\)""")
 
