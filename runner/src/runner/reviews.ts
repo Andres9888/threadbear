@@ -111,7 +111,9 @@ export const reviewsPart = {
   },
 
   reviewAnswered(this: Runner, st: ThreadState, review: DesignReview, turnId: string | undefined): { review: DesignReview; turnId?: string; queued?: { text: string; images: ImageRef[]; afterSeq: number } } {
-    let waiting = turnId ? st.rec.queue.find(q => q.turnId === turnId && q.reviewId === review.id) : undefined;
+    // Only behind a turn: one held a moment on an idle thread (its folder's
+    // settings looked at first) isn't waiting for a turn to finish.
+    let waiting = turnId && st.rt.turn ? st.rec.queue.find(q => q.turnId === turnId && q.reviewId === review.id) : undefined;
     // Its row already written (a start whose turn.started failed, which
     // goes again reusing it): the thread shows it, so no bubble.
     if (waiting) {

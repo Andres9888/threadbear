@@ -894,8 +894,7 @@ impl ReviewWindow {
                     // Behind the running turn: shown in the thread now, even
                     // with this window closed meanwhile.
                     if let Some(queued) = answered.as_ref().and_then(|_| queued_answer(&v)) {
-                        cx.update(|cx| crate::thread::review_answer_queued(&thread_id, queued, cx))
-                            .ok();
+                        cx.update(|cx| crate::thread::review_answer_queued(&thread_id, queued, cx));
                     }
                     this.update(cx, |this, cx| {
                         match answered {
@@ -997,7 +996,9 @@ impl ReviewWindow {
     // ------------------------------------------------------------ closing
 
     /// The window's going (its red button): its last edit is saved, and the
-    /// window stays alive until that's done, as the save needs it.
+    /// window stays alive until that's done, as the save needs it, and until
+    /// an answer on its way has its reply, whose task (`call_task`) shows a
+    /// queued answer in the thread (`review_answer_queued`).
     fn closing(&mut self, cx: &mut Context<Self>) {
         if self.closed {
             return;
@@ -1014,7 +1015,9 @@ impl ReviewWindow {
         write_drafts(cx);
         let keep = cx.entity();
         cx.spawn(async move |_, cx| {
-            while keep.read_with(cx, |this, _| this.session.saving()) {
+            while keep.read_with(cx, |this, _| {
+                this.session.saving() || this.session.submitting()
+            }) {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;

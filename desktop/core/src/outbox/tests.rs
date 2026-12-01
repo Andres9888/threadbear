@@ -720,10 +720,9 @@ mod specs {
         assert!(!pending.is_landed_by(&row), "not another turn's row");
         row.turn_id = pending.turn_id.clone();
         assert!(pending.is_landed_by(&row));
-        let mut early = row.clone();
-        early.seq = 40;
+        row.seq = 40;
         assert!(
-            !pending.is_landed_by(&early),
+            !pending.is_landed_by(&row),
             "only after the seq it was queued at"
         );
         // Its turn starts and the transcript shows its row.
