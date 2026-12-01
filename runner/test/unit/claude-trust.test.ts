@@ -1462,11 +1462,10 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
     fs.mkdirSync(path.join(dir, 'src', 'deep', '.GIT'));
     notKept(dir, home, /repository of its own|ran git/);
     const top = aheadRepo();
-    const odd = path.join(top.dir, '.Git');
-    if (!fs.existsSync(odd)) {
-      fs.mkdirSync(odd);
-      notKept(top.dir, top.home, /spelled unlike/);
-    }
+    // Renamed: on a Mac's disk git still finds it as .git; on Linux git
+    // fails there, which fails the look.
+    fs.renameSync(path.join(top.dir, '.git'), path.join(top.dir, '.Git'));
+    notKept(top.dir, top.home, /spelled unlike|settings, agents or skills/);
   }
   for (const extra of ['[extensions]\n\tobjectFormat = sha256\n']) {
     const { home, dir } = aheadRepo();
