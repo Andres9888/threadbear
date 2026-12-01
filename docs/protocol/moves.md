@@ -171,7 +171,7 @@ these strings, written from it. Its one state runners don't see is
   waits for that with no timeout (a long turn can take hours); Mike can
   Cancel. At `moveFrozen` the CLI is released, so background shells stop.
   `ThreadSummary.moving` says so (below).
-- **The bundle.** A tar, gzipped, of: `thread.json`, `events.ndjson`,
+- **The bundle.** A gzipped archive of its own format (not tar; `runner/src/move-pack.ts`): the magic `TBMOVE1\n`, a 4-byte big-endian header length, a JSON header `[{ path, size, mode? }]`, then the files' bytes in that order. Unpacking refuses anything but plain files at plain relative paths. It holds: `thread.json`, `events.ndjson`,
   `blobs/` and `media/` from the thread's folder; the Claude session's
   transcript and its `<sessionId>/` folder; the thread's schedules (from
   `schedules.list`); and `git.bundle` with `git.json`. Sealed to `key` as

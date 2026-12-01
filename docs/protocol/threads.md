@@ -898,7 +898,7 @@ own secret questions were declined (Codex approvals). Now:
   and calls `phone:secret { token, threadId, approvalId, sealed?: { epk,
   nonce, box }, decline?: true }` (backend API 35), which queues a
   `respond` command with `{ approvalId, decision: "answered" | "deny",
-  sealed? }`. The runner opens it; `sync:finishCommand` drops `sealed`
+  secret: true, sealed? }`. The runner opens it; `sync:finishCommand` drops `sealed`
   from the row whether or not that worked. A runner only puts a secret on
   the row for a backend of 35 or later (an older one's schema would refuse
   the write). A phone from before API 35 draws a card it doesn't know as

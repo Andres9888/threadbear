@@ -116,7 +116,7 @@ music badge, never playing by itself. Paths can be absolute, home-relative or
 relative to the thread's folder. An option's shots are `path` then
 `shots`, or `shots` alone; it needs at least one. Limit: 12 options, 8
 shots each and 40 in all, each image at most 25 MB, video 200 MB, sound
-100 MB and page 5 MB (videos, sounds and pages 500 MB in all), nonempty unique option
+100 MB and page 10 MB (videos, sounds and pages 500 MB in all), nonempty unique option
 IDs and titles, title/note at most 200/4000 characters, `url` http or https.
 Draft notes are at most 4000 characters per option and the reply 8000;
 unknown option IDs, picks of reference options and `none` with picks are
@@ -301,12 +301,12 @@ Backend API 106 adds the comparison board. Each shot can carry the agent's
 `marks` (`[{ kind, box, note?, ink }]`, as on the shot, with `ink` filled
 in as `yellow` when the agent gave none) and `media`, an opaque source
 named like a still's, for a video (`video/mp4`, `video/quicktime`) or
-sound (`audio/mpeg`, `audio/mp4`, `audio/aac`, `audio/wav`) of at most
+sound (`audio/mpeg`, `audio/mp4`, `audio/aac`, `audio/wav`) or a single HTML page (`text/html`, shot `kind: "page"`) of at most
 10 MB in the review's own folder. The runner sends `media` only to a
 backend of 106 or later, and uploads those files with the stills, as reply
 pictures at seq 0 (`sync:addReplyImage` takes the sound types only for a
 seq 0 row with a `review:` src); the phone fetches them with
-`phone:reviewImages` (up to 80 sources a call). A page never goes. The
+`phone:reviewImages` (up to 80 sources a call). The
 answer's draft can carry the phone's own `marks`, `[{ n, kind: circle |
 highlight | pin, optionId, shot, box, storageId? }]`, at most 20, each box
 fractions 0..1; `storageId` is the mark's cut-out (a JPEG the phone
