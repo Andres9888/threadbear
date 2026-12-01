@@ -49,12 +49,13 @@ public enum ReplyButtons {
 
     /// Whether `text` can end in a button link, looked at from its end: the
     /// match above tries every start, which took seconds on the main thread
-    /// for a long paragraph of `[` or `|` with no button in it.
+    /// for a long paragraph of `[` or `|` with no button in it. (Text made to
+    /// end in one while defeating the match can still take a while.)
     static func endsInButton(_ text: Substring) -> Bool {
         let tail = text.unicodeScalars.reversed().drop { $0.properties.isWhitespace || ".,;·|".unicodeScalars.contains($0) }
         var last = String.UnicodeScalarView()
-        last.append(contentsOf: tail.prefix(17).reversed())
-        return tail.first == ")" && String(last).hasPrefix("(button:")
+        last.append(contentsOf: tail.prefix(18).reversed())
+        return tail.first == ")" && String(last).hasPrefix("](button:")
     }
 
     /// The text with every button link whose id isn't in `known` as just its

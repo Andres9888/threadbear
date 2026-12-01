@@ -45,10 +45,28 @@ public enum WaitingSends {
             // A few seconds' slack for the runner's clock against Convex's.
             let sentAt = Date(timeIntervalSince1970: send.createdAt / 1000).addingTimeInterval(-5)
             let words = mirrored(send)
-            guard let i = arrived.firstIndex(where: { $0.at >= sentAt && $0.text == words }) else { return true }
+            guard let i = arrived.firstIndex(where: { $0.at >= sentAt && landed(send, words: words, as: $0.text) }) else { return true }
             arrived.remove(at: i)
             return false
         }
+    }
+
+    /// Whether `text` is the transcript's copy of `send`. Its videos are the
+    /// runner's: each `[Video N]` (or the "[1 video]" line) becomes the saved
+    /// file's backticked path there (media.ts placeVideoPaths), so a video
+    /// send is matched on its words around them and one path a video.
+    static func landed(_ send: WaitingSend, words: String, as text: String) -> Bool {
+        let videos = send.videos ?? 0
+        guard videos > 0 else { return text == words }
+        let paths = text.matches(of: /`[^`\n]*\.(?:mp4|mov)`/).count
+        return paths == videos && wordsAround(text) == wordsAround(words)
+    }
+
+    private static func wordsAround(_ text: String) -> String {
+        text.replacing(/`[^`\n]*\.(?:mp4|mov)`/, with: " ")
+            .replacing(/\[Video \d{1,3}\]|\[\d+ videos?\]/, with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
     }
 
     /// The send's words as the transcript will have them: photos its
