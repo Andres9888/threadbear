@@ -982,16 +982,22 @@ impl SidePane {
                 let FileBody::Page(page) = &mut open.body else {
                     return;
                 };
-                let had_tables = page.data.has_tables;
+                // The Data view follows the web copy: gone or replaced, it
+                // starts again from what the runner says now.
                 if let Ok(answer) = &result {
-                    if answer["available"] == true && answer.get("hasTables").is_some() {
-                        page.data.has_tables = answer["hasTables"] == true && answer["url"].is_string();
+                    let url = answer["url"].as_str().map(str::to_owned);
+                    let tables = answer["available"] == true && answer["hasTables"] == true && url.is_some();
+                    let known = answer["available"] != true || answer.get("hasTables").is_some();
+                    if known && (!tables || page.data.url != url) {
+                        page.data = Default::default();
+                    }
+                    if known {
+                        page.data.has_tables = tables;
+                        page.data.url = url;
                     }
                 }
-                let load_counts = page.data.has_tables && (!had_tables || page.data.tables.is_empty());
-                if !page.data.has_tables {
-                    page.data = Default::default();
-                }
+                let load_counts = page.data.has_tables;
+                let reload_rows = page.data.showing;
                 page.publication = match result {
                     Ok(answer) if answer["available"] == true => {
                         let url = answer["url"].as_str().map(str::to_owned);
@@ -1018,7 +1024,7 @@ impl SidePane {
                     },
                 };
                 if load_counts {
-                    this.load_page_tables(&panel_id, opened, false, cx);
+                    this.load_page_tables(&panel_id, opened, reload_rows, cx);
                 }
                 cx.notify();
             })
@@ -2377,7 +2383,7 @@ impl SidePane {
                         Publication::Ready { visibility: Visibility::Public, .. }
                             | Publication::Working { visibility: Visibility::Public, .. }
                     );
-                    self.page_data_view(&page.data, &panel_key, open.opened, &title, public, p, cx)
+                    self.page_data_view(&page.data, &panel_key, open.opened, &crate::page_data::PageInfo { title, public }, p, cx)
                 } else {
                     let main = self
                         .app

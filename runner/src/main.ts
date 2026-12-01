@@ -1732,7 +1732,8 @@ async function main(): Promise<void> {
     } else if (r?.op === 'remove' && table && typeof r.id === 'string' && r.id.length <= 64) req = { op: 'remove', table, id: r.id };
     else throw new RpcError(ErrorCode.badParams, 'Ask for tables, list or remove.');
     const source = crypto.createHash('sha256').update(p.path).digest('hex');
-    return sync.artifactData(source, req);
+    const expected = typeof p.expected === 'string' && p.expected.length <= 4096 ? p.expected : undefined;
+    return sync.artifactData(source, req, expected);
   };
   methods['artifacts.manage'] = (p) => {
     if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {

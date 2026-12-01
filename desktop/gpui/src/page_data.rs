@@ -17,6 +17,11 @@ use serde_json::{json, Value};
 const PAGE: u64 = 100;
 /// Columns shown when a table doesn't fix its fields.
 const MAX_COLUMNS: usize = 8;
+/// Columns an export takes; any other keys go in one "other" column as JSON,
+/// so a visitor's rows can't make a sheet a quarter-million columns wide.
+const MAX_EXPORT_COLUMNS: usize = 64;
+/// A cell on screen: one line, this many characters at most.
+const CELL_CHARS: usize = 200;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PageData {
@@ -37,6 +42,21 @@ pub(crate) struct PageData {
     pub confirming: Option<String>,
     /// Where the last export went.
     pub exported: Option<String>,
+    /// A delete the runner refused, kept past the reload it starts.
+    pub notice: Option<String>,
+    /// The web link the rows came from: a delete names it, so it never
+    /// lands on a copy put up in its place since.
+    pub url: Option<String>,
+    /// Bumped by every request that replaces what's shown: an answer to an
+    /// older one is dropped.
+    pub generation: u64,
+}
+
+/// The page the Data view stands in for: its name, for an export's file,
+/// and whether visitors can reach it now.
+pub(crate) struct PageInfo {
+    pub title: String,
+    pub public: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -64,22 +84,30 @@ impl PageData {
         self.tables.get(self.selected)
     }
 
-    /// The columns to show: the table's own fields, or the keys its rows use.
+    /// The columns to show: the table's own fields, or the keys most of its
+    /// rows use (one visitor's row of junk keys can't take them over).
     fn columns(&self) -> Vec<String> {
         if let Some(table) = self.table().filter(|t| !t.fields.is_empty()) {
             return table.fields.clone();
         }
-        let mut seen: Vec<String> = Vec::new();
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for row in &self.rows {
             if let Some(obj) = row.data.as_object() {
                 for key in obj.keys() {
-                    if !seen.contains(key) && seen.len() < MAX_COLUMNS {
-                        seen.push(key.clone());
+                    match index.get(key) {
+                        Some(&i) => counts[i].1 += 1,
+                        None => {
+                            index.insert(key.clone(), counts.len());
+                            counts.push((key.clone(), 1));
+                        }
                     }
                 }
             }
         }
-        seen
+        // Most used first; a stable sort keeps first-seen order among equals.
+        counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+        counts.into_iter().take(MAX_COLUMNS).map(|(k, _)| k).collect()
     }
 }
 
@@ -139,10 +167,22 @@ pub(crate) fn cell_text(value: Option<&Value>) -> String {
     }
 }
 
-/// One CSV field, quoted when it has to be. A leading =, +, - or @ gets a
-/// quote mark first, so a spreadsheet doesn't run a visitor's text as a formula.
+/// A cell on screen: on one line and cut short.
+fn cell_line(value: Option<&Value>) -> String {
+    let text = cell_text(value);
+    let mut line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(CELL_CHARS).collect();
+    if text.chars().count() > CELL_CHARS {
+        line.push('…');
+    }
+    line
+}
+
+/// One CSV field, quoted when it has to be. Text a spreadsheet could take as
+/// a formula (=, +, -, @ first, after any spaces or line breaks too) gets a
+/// quote mark first, so a visitor's words never run as one.
 pub(crate) fn csv_field(text: &str) -> String {
-    let guarded = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    let trimmed = text.trim_start_matches([' ', '\t', '\r', '\n']);
+    let guarded = if trimmed.starts_with(['=', '+', '-', '@']) || text.starts_with(['\t', '\r', '\n']) {
         format!("'{text}")
     } else {
         text.to_owned()
@@ -154,11 +194,37 @@ pub(crate) fn csv_field(text: &str) -> String {
     }
 }
 
-pub(crate) fn to_csv(columns: &[String], rows: &[Row]) -> String {
+/// An export's columns: what's shown first, then other keys up to the cap,
+/// and the rest in one "other" column.
+pub(crate) fn export_columns(shown: &[String], rows: &[Row]) -> (Vec<String>, bool) {
+    let mut columns = shown.to_vec();
+    let mut seen: std::collections::HashSet<String> = columns.iter().cloned().collect();
+    let mut other = false;
+    for row in rows {
+        if let Some(obj) = row.data.as_object() {
+            for key in obj.keys() {
+                if seen.contains(key) {
+                    continue;
+                }
+                if columns.len() < MAX_EXPORT_COLUMNS {
+                    seen.insert(key.clone());
+                    columns.push(key.clone());
+                } else {
+                    other = true;
+                }
+            }
+        }
+    }
+    (columns, other)
+}
+
+pub(crate) fn to_csv(columns: &[String], other: bool, rows: &[Row]) -> String {
+    let named: std::collections::HashSet<&str> = columns.iter().map(String::as_str).collect();
     let mut out = String::new();
     let head: Vec<String> = columns
         .iter()
         .map(|c| csv_field(c))
+        .chain(other.then(|| "other".to_owned()))
         .chain(["added".to_owned()])
         .collect();
     out.push_str(&head.join(","));
@@ -168,6 +234,14 @@ pub(crate) fn to_csv(columns: &[String], rows: &[Row]) -> String {
             .iter()
             .map(|c| csv_field(&cell_text(row.data.get(c))))
             .collect();
+        if other {
+            let rest: serde_json::Map<String, Value> = row
+                .data
+                .as_object()
+                .map(|o| o.iter().filter(|(k, _)| !named.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            fields.push(csv_field(&if rest.is_empty() { String::new() } else { Value::Object(rest).to_string() }));
+        }
         fields.push(iso_time(row.created_at));
         out.push_str(&fields.join(","));
         out.push('\n');
@@ -256,6 +330,17 @@ impl SidePane {
         Some((&mut page.data, real))
     }
 
+    /// What the runner's asked: the page's file, and the web link the shown
+    /// rows came from, so a change lands on that copy or nowhere.
+    fn page_data_call(&self, real: &str, url: Option<&str>, req: Value) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
+        let call = crate::call_action(
+            self.client.clone(),
+            "artifacts.data",
+            json!({ "path": real, "expected": url, "req": req }),
+        );
+        async move { call.await.map_err(|e| e.message) }
+    }
+
     /// The tables and their counts: after an upload says the page has tables,
     /// on Refresh, and before the rows when the view opens.
     pub(crate) fn load_page_tables(
@@ -268,30 +353,43 @@ impl SidePane {
         let Some((data, real)) = self.page_data_mut(panel_id, opened) else {
             return;
         };
+        data.generation += 1;
+        let generation = data.generation;
         data.loading = true;
         data.error = None;
-        let call = crate::call_action(
-            self.client.clone(),
-            "artifacts.data",
-            json!({ "path": real, "req": { "op": "tables" } }),
-        );
+        let url = data.url.clone();
+        let call = self.page_data_call(&real, url.as_deref(), json!({ "op": "tables" }));
         let panel_id = panel_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call.await.map_err(|e| e.message);
+            let result = call.await;
             this.update(cx, |this, cx| {
                 let Some((data, _)) = this.page_data_mut(&panel_id, opened) else {
                     return;
                 };
+                if data.generation != generation {
+                    return;
+                }
                 match result {
                     Ok(result) => {
                         let tables = parse_tables(&result);
-                        let keep = data
-                            .table()
-                            .and_then(|t| tables.iter().position(|n| n.name == t.name));
+                        let was = data.table().map(|t| t.name.clone());
+                        let keep = was
+                            .as_ref()
+                            .and_then(|name| tables.iter().position(|t| &t.name == name));
                         data.selected = keep.unwrap_or(0);
                         data.tables = tables;
+                        // Another table now, or none: its rows and their
+                        // Delete don't carry over.
+                        if keep.is_none() {
+                            data.rows.clear();
+                            data.more = None;
+                            data.confirming = None;
+                        }
                         data.has_tables = !data.tables.is_empty();
+                        if !data.has_tables {
+                            data.showing = false;
+                        }
                         if then_rows && data.has_tables {
                             this.load_page_rows(&panel_id, opened, false, cx);
                             return;
@@ -322,27 +420,28 @@ impl SidePane {
         if more && cursor.is_none() {
             return;
         }
+        if !more {
+            data.generation += 1;
+        }
+        let generation = data.generation;
         data.loading = true;
         data.error = None;
         let mut req = json!({ "op": "list", "table": table, "order": "desc", "limit": PAGE });
         if let Some(cursor) = cursor {
             req["cursor"] = json!(cursor);
         }
-        let call = crate::call_action(
-            self.client.clone(),
-            "artifacts.data",
-            json!({ "path": real, "req": req }),
-        );
+        let url = data.url.clone();
+        let call = self.page_data_call(&real, url.as_deref(), req);
         let panel_id = panel_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call.await.map_err(|e| e.message);
+            let result = call.await;
             this.update(cx, |this, cx| {
                 let Some((data, _)) = this.page_data_mut(&panel_id, opened) else {
                     return;
                 };
-                // Another tab chosen meanwhile: this answer is for the old one.
-                if data.table().map(|t| t.name.as_str()) != Some(table.as_str()) {
+                // Another tab, a refresh or a delete since: this answer is old.
+                if data.generation != generation || data.table().map(|t| t.name.as_str()) != Some(table.as_str()) {
                     return;
                 }
                 data.loading = false;
@@ -372,7 +471,12 @@ impl SidePane {
         };
         data.showing = !data.showing;
         data.confirming = None;
+        data.notice = None;
+        data.generation += 1;
         let showing = data.showing;
+        if !showing {
+            data.loading = false;
+        }
         cx.notify();
         if showing {
             self.load_page_tables(panel_id, opened, true, cx);
@@ -390,11 +494,12 @@ impl SidePane {
         data.rows.clear();
         data.more = None;
         data.confirming = None;
+        data.notice = None;
         self.load_page_rows(panel_id, opened, false, cx);
     }
 
     /// Delete, after its second click: gone from the list at once, and back
-    /// with the error if the runner says no.
+    /// with the runner's reason if it says no.
     fn delete_page_row(&mut self, panel_id: &str, opened: u64, id: String, cx: &mut Context<Self>) {
         let Some((data, real)) = self.page_data_mut(panel_id, opened) else {
             return;
@@ -405,28 +510,33 @@ impl SidePane {
             return;
         }
         data.confirming = None;
+        data.notice = None;
         let Some(table) = data.table().map(|t| t.name.clone()) else {
             return;
         };
+        // Anything still loading was read before the delete: drop it.
+        data.generation += 1;
+        data.loading = false;
         data.rows.retain(|r| r.id != id);
         if let Some(t) = data.tables.get_mut(data.selected) {
             t.rows = t.rows.saturating_sub(1);
         }
-        let call = crate::call_action(
-            self.client.clone(),
-            "artifacts.data",
-            json!({ "path": real, "req": { "op": "remove", "table": table, "id": id } }),
+        let url = data.url.clone();
+        let call = self.page_data_call(
+            &real,
+            url.as_deref(),
+            json!({ "op": "remove", "table": table, "id": id }),
         );
         let panel_id = panel_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
-                if let Err(e) = result {
-                    this.load_page_tables(&panel_id, opened, true, cx);
+                if let Err(message) = result {
                     if let Some((data, _)) = this.page_data_mut(&panel_id, opened) {
-                        data.error = Some(e.message);
+                        data.notice = Some(format!("Couldn't delete: {message}"));
                     }
+                    this.load_page_tables(&panel_id, opened, true, cx);
                     cx.notify();
                 }
             })
@@ -436,10 +546,10 @@ impl SidePane {
     }
 
     /// Every row of the selected table, oldest first, as a CSV in Downloads,
-    /// shown in Finder.
+    /// shown in Finder. The rows come in pages over the runner; the CSV is
+    /// made and written off the main thread.
     fn export_page_table(&mut self, panel_id: &str, opened: u64, title: String, cx: &mut Context<Self>) {
-        let columns_now;
-        let (real, table) = {
+        let (real, table, url, shown) = {
             let Some((data, real)) = self.page_data_mut(panel_id, opened) else {
                 return;
             };
@@ -452,8 +562,8 @@ impl SidePane {
             data.exporting = true;
             data.exported = None;
             data.error = None;
-            columns_now = data.columns();
-            (real, table)
+            data.notice = None;
+            (real, table, data.url.clone(), data.columns())
         };
         let client = self.client.clone();
         let panel_id = panel_id.to_owned();
@@ -461,7 +571,7 @@ impl SidePane {
         cx.spawn(async move |this, cx| {
             let mut rows: Vec<Row> = Vec::new();
             let mut cursor: Option<String> = None;
-            let outcome: Result<std::path::PathBuf, String> = async {
+            let fetched: Result<(), String> = async {
                 loop {
                     let mut req = json!({ "op": "list", "table": table, "order": "asc", "limit": 200 });
                     if let Some(c) = &cursor {
@@ -470,7 +580,7 @@ impl SidePane {
                     let result = crate::call_action(
                         client.clone(),
                         "artifacts.data",
-                        json!({ "path": real, "req": req }),
+                        json!({ "path": real, "expected": url, "req": req }),
                     )
                     .await
                     .map_err(|e| e.message)?;
@@ -478,24 +588,25 @@ impl SidePane {
                     rows.extend(page);
                     cursor = next;
                     if cursor.is_none() {
-                        break;
+                        return Ok(());
                     }
                 }
-                let mut columns = columns_now.clone();
-                for row in &rows {
-                    if let Some(obj) = row.data.as_object() {
-                        for key in obj.keys() {
-                            if !columns.contains(key) {
-                                columns.push(key.clone());
-                            }
-                        }
-                    }
-                }
-                let path = export_path(&title, &table);
-                std::fs::write(&path, to_csv(&columns, &rows)).map_err(|e| e.to_string())?;
-                Ok(path)
             }
             .await;
+            let outcome = match fetched {
+                Err(message) => Err(message),
+                Ok(()) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let (columns, other) = export_columns(&shown, &rows);
+                            let path = export_path(&title, &table);
+                            std::fs::write(&path, to_csv(&columns, other, &rows))
+                                .map(|()| path)
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                }
+            };
             this.update(cx, |this, cx| {
                 if let Some((data, _)) = this.page_data_mut(&panel_id, opened) {
                     data.exporting = false;
@@ -561,15 +672,16 @@ impl SidePane {
         data: &PageData,
         panel_id: &str,
         opened: u64,
-        title: &str,
-        public: bool,
+        page: &PageInfo,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let small = px(style::size::SMALL);
         let label = px(style::size::LABEL);
         if data.tables.is_empty() {
-            let words = data.error.clone().unwrap_or_else(|| "Loading…".to_owned());
+            let words = data.error.clone().unwrap_or_else(|| {
+                if data.loading { "Loading…" } else { "This page has no saved data." }.to_owned()
+            });
             return div()
                 .size_full()
                 .flex()
@@ -665,7 +777,7 @@ impl SidePane {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(cell_text(row.data.get(c)))
+                        .child(cell_line(row.data.get(c)))
                 }))
                 .child(
                     div()
@@ -710,18 +822,41 @@ impl SidePane {
                 )
             });
 
+        let footer = self.page_data_footer(data, panel_id, opened, page, p, cx);
+
+        v_flex()
+            .id("hl-page-data")
+            .size_full()
+            .child(tabs)
+            .child(header)
+            .child(list)
+            .child(footer)
+            .into_any_element()
+    }
+
+    /// Who can do what, the counts, Export CSV and Refresh, and what went wrong.
+    fn page_data_footer(
+        &self,
+        data: &PageData,
+        panel_id: &str,
+        opened: u64,
+        page: &PageInfo,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let small = px(style::size::SMALL);
         let table = data.table();
         let mut summary = table
             .map(|t| access_words(&t.access).to_owned())
             .unwrap_or_default();
-        if !public && table.is_some_and(|t| t.access != "owner") {
+        if !page.public && table.is_some_and(|t| t.access != "owner") {
             summary.push_str(" (once the page is Anyone with link)");
         }
         if let Some(t) = table {
             summary.push_str(&format!(" · {} of {}", t.rows, t.max_rows));
         }
         let (export_panel, refresh_panel) = (panel_id.to_owned(), panel_id.to_owned());
-        let title = title.to_owned();
+        let title = page.title.clone();
         let footer = v_flex()
             .flex_none()
             .px(px(10.))
@@ -769,6 +904,12 @@ impl SidePane {
                             ),
                     ),
             )
+            .children(data.notice.clone().map(|e| {
+                div()
+                    .text_size(small)
+                    .text_color(p.status_failed)
+                    .child(e)
+            }))
             .children(data.error.clone().map(|e| {
                 div()
                     .text_size(small)
@@ -781,23 +922,15 @@ impl SidePane {
                     .text_color(p.secondary)
                     .child(format!("Saved to {path}"))
             }));
-
-        v_flex()
-            .id("hl-page-data")
-            .size_full()
-            .child(tabs)
-            .child(header)
-            .child(list)
-            .child(footer)
-            .into_any_element()
+        footer
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in gpui's own `test` attribute.
-    use super::{csv_field, iso_time, to_csv, PageData, Row, Table};
-    use serde_json::json;
+    use super::{csv_field, export_columns, iso_time, to_csv, PageData, Row, Table, MAX_EXPORT_COLUMNS};
+    use serde_json::{json, Value};
 
     #[test]
     fn csv_quotes_and_defuses_formulas() {
@@ -808,9 +941,16 @@ mod tests {
         assert_eq!(csv_field("+1"), "'+1");
         let rows = vec![Row { id: "a".into(), data: json!({ "name": "Ann", "coming": true }), created_at: 0. }];
         assert_eq!(
-            to_csv(&["name".into(), "coming".into()], &rows),
+            to_csv(&["name".into(), "coming".into()], false, &rows),
             "name,coming,added\nAnn,Yes,1970-01-01T00:00:00Z\n"
         );
+        assert_eq!(csv_field(" =1+1"), "' =1+1");
+        assert_eq!(csv_field("\n=1"), "\"'\n=1\"");
+        // Past the cap, other keys share one column.
+        let wide = vec![Row { id: "w".into(), data: Value::Object((0..100).map(|i| (format!("k{i:03}"), json!(i))).collect()), created_at: 0. }];
+        let (columns, other) = export_columns(&[], &wide);
+        assert_eq!((columns.len(), other), (MAX_EXPORT_COLUMNS, true));
+        assert!(to_csv(&columns, other, &wide).lines().next().is_some_and(|h| h.ends_with(",other,added")));
     }
 
     #[test]
@@ -829,5 +969,10 @@ mod tests {
         assert_eq!(data.columns().len(), 2);
         data.tables[0].fields = vec!["x".into()];
         assert_eq!(data.columns(), vec!["x".to_owned()]);
+        // The keys most rows use win over one row's junk.
+        data.tables[0].fields = vec![];
+        data.rows = (0..3).map(|i| Row { id: i.to_string(), data: json!({ "name": "n" }), created_at: 0. }).collect();
+        data.rows.insert(0, Row { id: "junk".into(), data: Value::Object((0..9).map(|i| (format!("j{i}"), json!(1))).collect()), created_at: 0. });
+        assert_eq!(data.columns()[0], "name");
     }
 }

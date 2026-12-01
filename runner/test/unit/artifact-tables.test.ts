@@ -298,6 +298,9 @@ test('the owner sees row counts and can read every row a page at a time (API 122
     cursor = page.cursor;
   } while (cursor);
   assert.deepEqual(seen, [0, 1, 2, 3, 4]);
+  // A made-up cursor is the caller's mistake, not the server's.
+  assert.equal((await visitor(b, slug, { op: 'list', table: 'votes', cursor: 'bogus' })).status, 400);
+  assert.equal(parseArtifactDataRequest({ op: 'list', table: 'votes', cursor: '' }), null);
 });
 
 test('rows keep to keys Convex stores, and updates can clear a field or outlive a dropped one', () => {

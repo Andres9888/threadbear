@@ -582,7 +582,7 @@ export async function readArtifactData(ctx: QueryCtx, opts: { slug: string; isOw
     ...(req.order !== undefined ? { order: req.order } : {}),
     ...(req.cursor !== undefined ? { cursor: req.cursor } : {}),
   });
-  if (!res.ok) return { ok: false, status: 404, error: res.error };
+  if (!res.ok) return { ok: false, status: res.code === 'invalid' ? 400 : 404, error: res.error };
   return { ok: true, status: 200, result: { rows: res.rows, ...(res.cursor ? { cursor: res.cursor } : {}) } };
 }
 

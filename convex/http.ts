@@ -145,7 +145,7 @@ export function parseArtifactDataRequest(body: Record<string, unknown>) {
       if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit))) return null;
       if (order !== undefined && order !== 'asc' && order !== 'desc') return null;
       const cursor = body.cursor;
-      if (cursor !== undefined && cursor !== null && (typeof cursor !== 'string' || cursor.length > 4096)) return null;
+      if (cursor !== undefined && cursor !== null && (typeof cursor !== 'string' || cursor.length === 0 || cursor.length > 4096)) return null;
       return { op: 'list' as const, table, ...(limit !== undefined ? { limit } : {}), ...(order !== undefined ? { order: order as 'asc' | 'desc' } : {}), ...(typeof cursor === 'string' ? { cursor } : {}) };
     }
     case 'add': {

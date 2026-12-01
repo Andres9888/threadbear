@@ -67,7 +67,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               updatedAt: number;
             }>;
           }
-        | { code: "missing"; error: string; ok: false },
+        | { code: "missing" | "invalid"; error: string; ok: false },
         Name
       >;
       listTables: FunctionReference<

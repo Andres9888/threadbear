@@ -2504,7 +2504,7 @@ export class ConvexSync {
 
   // A hosted page's own tables, for its owner's Data view in the app
   // (API 122): the page is found by its file, as manageArtifact finds it.
-  async artifactData(source: string, req: Record<string, unknown>): Promise<unknown> {
+  async artifactData(source: string, req: Record<string, unknown>, expected?: string): Promise<unknown> {
     const key = this.deps.key;
     if (this.off || !key || !this.ownerKey()) throw new Error('Connect Threadbear to its backend to see a page\'s data.');
     if (this.backendHeard && (this.backendApiVersion ?? 0) < ARTIFACT_DATA_API_VERSION) {
@@ -2513,6 +2513,10 @@ export class ConvexSync {
     const status = (await this.backend('mutation', 'sync:manageArtifact', { key, source, change: { action: 'status' } })) as { url: string | null; hasTables?: boolean };
     const slug = status.url ? /\/a\/([a-f0-9]{32})$/.exec(new URL(status.url).pathname)?.[1] : undefined;
     if (!slug || !status.hasTables) throw new Error('This page has no saved data.');
+    // The app names the web copy its rows came from: one put up in its place
+    // since (removed and published again) is another page's data.
+    const expectedSlug = expected ? /\/a\/([a-f0-9]{32})$/.exec(new URL(expected).pathname)?.[1] : undefined;
+    if (expected !== undefined && expectedSlug !== slug) throw new Error('The web copy changed. Refresh to see its data.');
     const res = (await this.backend('mutation', 'sync:artifactData', { key, slug, req })) as { ok: boolean; result?: unknown; error?: string };
     if (!res.ok) throw new Error(res.error ?? 'Could not read this page\'s data.');
     return res.result;

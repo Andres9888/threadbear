@@ -131,17 +131,23 @@ export const listRows = query({
   },
   returns: v.union(
     v.object({ ok: v.literal(true), rows: v.array(rowResultValidator), cursor: v.optional(v.string()) }),
-    v.object({ ok: v.literal(false), code: v.literal('missing'), error: v.string() }),
+    v.object({ ok: v.literal(false), code: v.union(v.literal('missing'), v.literal('invalid')), error: v.string() }),
   ),
   handler: async (ctx, { slug, table, limit, order, cursor }) => {
     const spec = await tableByName(ctx, slug, table);
     if (!spec) return { ok: false as const, code: 'missing' as const, error: `Table "${table}" does not exist.` };
     const take = Math.max(1, Math.min(MAX_LIST_LIMIT, Number.isInteger(limit) ? limit! : DEFAULT_LIST_LIMIT));
-    const page = await ctx.db
-      .query('rows')
-      .withIndex('by_table', (q) => q.eq('tableId', spec._id))
-      .order(order === 'asc' ? 'asc' : 'desc')
-      .paginate({ numItems: take, cursor: cursor ?? null });
+    let page;
+    try {
+      page = await ctx.db
+        .query('rows')
+        .withIndex('by_table', (q) => q.eq('tableId', spec._id))
+        .order(order === 'asc' ? 'asc' : 'desc')
+        .paginate({ numItems: take, cursor: cursor ?? null });
+    } catch {
+      // A cursor from another list, a different order, or made up.
+      return { ok: false as const, code: 'invalid' as const, error: 'That page of rows is no longer valid. Load the list again.' };
+    }
     return { ok: true as const, rows: page.page.map(rowResult), ...(page.isDone ? {} : { cursor: page.continueCursor }) };
   },
 });
