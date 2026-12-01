@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Account, EffortLevel, ModelChoice, PermissionMode } from '../../protocol.ts';
 import { isEffortLevel } from '../../protocol.ts';
+import type { RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, RewindRequest, RewindResult, SessionSink, StartSessionOptions, TurnResult, UseResetResult, UserInput } from '../types.ts';
@@ -89,8 +90,8 @@ export type CodexAdapterDeps = {
   // The threadbear tools for a thread, given to new threads as dynamic tools.
   toolsFor?: (threadId: string) => ToolDefinition[];
   // MCP servers a thread gets besides config.toml's, read at each start or
-  // resume (Agent Archive's, with its experiment on).
-  mcpServers?: () => Record<string, { command: string; args: string[] }>;
+  // resume (Agent Archive's and trusted Agent Plugins, with their experiments on).
+  mcpServers?: (opts?: { coordinator?: boolean }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // ~/.codex: a session on any other login first has it share that
   // home's instructions, hooks, skills and config.toml, and gets the trust
   // its hooks have there (codex-home-share.ts, readyHome). Unset in tests.
@@ -529,8 +530,23 @@ export function coordinatorMcpLeaks(statuses: readonly McpStatus[], keepArchive:
 }
 
 // Servers as config overrides, beside config.toml's own [mcp_servers].
-export function mcpServerConfig(servers: Record<string, { command: string; args: string[] }> = {}): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(servers).flatMap(([name, s]) => [[`mcp_servers.${name}.command`, s.command], [`mcp_servers.${name}.args`, s.args]]));
+export function mcpServerConfig(servers: Record<string, { command: string; args: string[] } | RunnerMcpServer> = {}): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(servers).flatMap(([name, s]): [string, unknown][] => {
+      if ('url' in s) {
+        const out: [string, unknown][] = [[`mcp_servers.${name}.url`, s.url]];
+        if (s.headers && Object.keys(s.headers).length) out.push([`mcp_servers.${name}.http_headers`, s.headers]);
+        return out;
+      }
+      const out: [string, unknown][] = [
+        [`mcp_servers.${name}.command`, s.command],
+        [`mcp_servers.${name}.args`, s.args],
+      ];
+      if ('cwd' in s && s.cwd) out.push([`mcp_servers.${name}.cwd`, s.cwd]);
+      if ('env' in s && s.env && Object.keys(s.env).length) out.push([`mcp_servers.${name}.env`, s.env]);
+      return out;
+    }),
+  );
 }
 
 function enabledSkills(r: SkillsListResponse | undefined) {
@@ -788,7 +804,7 @@ export class CodexSession implements AgentSession {
       return;
     }
     const coordinator = opts.coordinator?.role === 'coordinator';
-    const supplied = mcpServerConfig(this.deps.mcpServers?.());
+    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator }));
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;
     if (this.state !== 'starting') return;

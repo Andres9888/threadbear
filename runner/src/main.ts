@@ -41,6 +41,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
+import { AGENT_PLUGINS_EXPERIMENT, AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryVaultMethods, repoFolderForCwd, VAULT_EXPERIMENT } from './memory-vault.ts';
 import { Reinstaller } from './reinstall.ts';
@@ -441,19 +442,44 @@ async function main(): Promise<void> {
     const s = await connectors.refresh(true);
     return s.state === 'ok' ? s.services : undefined;
   };
-  // Agent Archive's own MCP server for every thread while its experiment's
-  // on (agent-archive.ts, archiveMcpServer), read at each session's start.
-  const archiveServers = (): Record<string, { command: string; args: string[] }> => {
-    const s = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
-    return s ? { [ARCHIVE_MCP_NAME]: s } : {};
+  // Agent Archive's own MCP server and trusted Agent Plugins (agent-plugins.ts),
+  // read at each session's start. Coordinators stay on Agent Archive only.
+  const agentPlugins = new AgentPluginsStore({
+    dataDir: cfg.home,
+    log,
+    claudeMainDir: cfg.claudeMainDir,
+    codexMainDir: cfg.codexMainDir,
+    publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
+  });
+  agentPlugins.syncSkills();
+  let lastPluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
+  const sessionMcpServers = (opts?: { coordinator?: boolean }): Record<string, RunnerMcpServer> => {
+    const out: Record<string, RunnerMcpServer> = {};
+    const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
+    if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
+    if (!opts?.coordinator) {
+      for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
+        if (!(name in out)) out[name] = server;
+      }
+    }
+    return out;
   };
   const claude = new ClaudeAdapter({
     claudePath: cfg.claudePath,
     registry,
     log,
-    mcpServersFor: (threadId) => ({
+    mcpServersFor: (threadId, opts) => ({
       [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => experimentOn(cfg.home, 'livePages'), () => runner.coordinators),
-      ...Object.fromEntries(Object.entries(archiveServers()).map(([name, server]) => [name, { type: 'stdio' as const, ...server }])),
+      ...Object.fromEntries(
+        Object.entries(sessionMcpServers(opts)).map(([name, server]) => [
+          name,
+          server.kind === 'stdio'
+            ? { type: 'stdio' as const, ...wrapStdioWithCwd(server) }
+            : server.kind === 'http'
+              ? { type: 'http' as const, url: server.url, ...(server.headers ? { headers: server.headers } : {}) }
+              : { type: 'sse' as const, url: server.url, ...(server.headers ? { headers: server.headers } : {}) },
+        ]),
+      ),
     }),
     oneReply: () => cfg.oneReply,
     alwaysAsk: ALWAYS_ASK_TOOLS,
@@ -473,7 +499,7 @@ async function main(): Promise<void> {
     registry,
     log,
     toolsFor: codexStyleTools,
-    mcpServers: archiveServers,
+    mcpServers: sessionMcpServers,
     // An extra Codex login gets ~/.codex's instructions, hooks, skills and
     // config.toml, linked, and the trust its hooks have there.
     codexMainDir: cfg.codexMainDir,
@@ -493,7 +519,7 @@ async function main(): Promise<void> {
         toolsFor: (threadId) => codexStyleTools(threadId, 'nextPrompt'),
         extraGuidance: () => richGuidance(),
         dataDir: cfg.home,
-        mcpServers: archiveServers,
+        mcpServers: sessionMcpServers,
       }),
     ]),
   );
@@ -1477,6 +1503,13 @@ async function main(): Promise<void> {
   runner.onNotification((n) => {
     if (n.method === 'thread.updated') updates.threadChanged(n.params.thread.id);
     else if (n.method === 'thread.deleted') updates.threadChanged(n.params.threadId);
+    else if (n.method === 'settings.updated') {
+      const pluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
+      if (pluginsOn !== lastPluginsOn) {
+        lastPluginsOn = pluginsOn;
+        agentPlugins.reload();
+      }
+    }
   });
   const methods = {
     ...restartMethods(restarter),
@@ -1494,6 +1527,7 @@ async function main(): Promise<void> {
       publish: () => runner.publish({ method: 'memoryVault.updated', params: {} }),
     }),
     ...connectorsMethods(connectors),
+    ...agentPluginMethods(agentPlugins),
     ...recipeMethods(recipes),
     ...settingsMethods(settings),
     ...instructionsMethods(instructions),

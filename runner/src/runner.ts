@@ -195,6 +195,7 @@ export type Notification =
   | { method: 'connectors.updated'; params: { connectors: ConnectorsStatus } }
   | { method: 'recipes.updated'; params: Record<string, never> }
   | { method: 'memoryVault.updated'; params: Record<string, never> }
+  | { method: 'plugins.updated'; params: import('./agent-plugins.ts').PluginsListResponse }
   // Only from a draining runner, to the primary (handover.ts).
   | { method: 'drain.handedOver'; params: { threadId: string } }
   | { method: 'drain.projectWait'; params: { threadId: string; turnId: string; waiting: boolean } }

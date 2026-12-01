@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question } from '../../protocol.ts';
+import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
@@ -141,8 +142,8 @@ export type AcpAdapterDeps = {
   // (Grok's hook: grok-guard.ts).
   dataDir?: string;
   // Extra MCP servers for every session, for an agent that takes them
-  // (AcpAgent.takesMcpServers): Agent Archive, read at each session's start.
-  mcpServers?: () => Record<string, { command: string; args: string[] }>;
+  // (AcpAgent.takesMcpServers): Agent Archive and trusted Agent Plugins.
+  mcpServers?: (opts?: { coordinator?: boolean }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // Test overrides for background liveness polling and unsolicited turn settle windows.
   shellPidAlive?: (pid: number) => boolean;
   probeSubagents?: (ids: string[]) => OpencodeSubagentProbe;
@@ -810,14 +811,32 @@ export class AcpSession implements AgentSession {
           return [];
         }
       });
-      for (const [name, s] of Object.entries(deps.mcpServers?.() ?? {})) {
+      const coordinator = opts.coordinator?.role === 'coordinator';
+      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator }) ?? {})) {
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
         if (own.some((text) => text.includes(name))) {
           deps.log.warn('acp: not adding a runner MCP server the agent config already names', { threadId: opts.threadId, name });
           continue;
         }
-        mcpServers.push({ name, command: s.command, args: s.args, env: [] });
+        if ('url' in s) {
+          if (s.kind === 'http' && !this.init.agentCapabilities?.mcpCapabilities?.http) continue;
+          if (s.kind === 'sse' && !this.init.agentCapabilities?.mcpCapabilities?.sse) continue;
+          mcpServers.push({
+            type: s.kind,
+            name,
+            url: s.url,
+            headers: Object.entries(s.headers ?? {}).map(([k, v]) => ({ name: k, value: v })),
+          });
+        } else {
+          const wrapped = 'kind' in s ? wrapStdioWithCwd(s) : { command: s.command, args: s.args };
+          mcpServers.push({
+            name,
+            command: wrapped.command,
+            args: wrapped.args,
+            env: Object.entries(wrapped.env ?? {}).map(([k, v]) => ({ name: k, value: v })),
+          });
+        }
         if (name === 'agent-archive') this.archiveOurs = true;
       }
     }
