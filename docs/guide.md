@@ -1158,6 +1158,19 @@ in a panel of its own, as the Terminal shows the main panel's thread's
 shell: open the thread in the main panel to use it. It's on the Mac app only.
 A block with control or invisible characters in it has no play icon.
 
+A message that starts with `!` is a command for the Terminal, not the
+agent, as in Claude Code's bash mode. Type `!npm test` in the message box
+and press Return: the Terminal opens, the command runs in the thread's
+shell straight away, and the keyboard goes there. The agent never sees it,
+and a card of questions waiting for you stays as it was. Only what you type
+yourself runs like this: a command from a reply's play icon still waits for
+your Return. If the shell is busy, or another command is waiting there for
+Return, the command goes back in the box and the bar at the top says why.
+It works where the play icon does (a thread on this Mac, open in the main
+panel); anywhere else the words stay in the box and the bar says so. A
+message with a picture in it, or one that starts with a markdown picture
+(`![...](...)`), goes to the agent as usual.
+
 A link in the Terminal (one a program prints, or a path you click) opens
 the way a link in a reply does: a web page in your browser, a document in
 its app, and anything that would run something, or start another app,
