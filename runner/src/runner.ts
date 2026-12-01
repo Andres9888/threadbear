@@ -171,6 +171,7 @@ import { placeBucket, placeOf } from './place.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
 import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
 import type { Coordinators, CoordinatorView } from './coordinators.ts';
+import { VAULT_VIEW_ACTIVE_MS, type VaultBrief, type VaultRole } from './memory-vault.ts';
 import { COORDINATOR_TASK_WAKE } from './coordinator-asks.ts';
 
 export type Notification =
@@ -685,6 +686,13 @@ export type Drain = {
   cardMs: number;
 };
 
+// What a session's vault brief covers (Runner.vaultScope, RunnerDeps.memoryBrief).
+export type VaultBriefRequest = { role: VaultRole; projectIds: string[]; projectsOnly?: boolean };
+
+// The snapshot views a thread's record keeps naming (ThreadRecord.vaultViews):
+// one per project joined mid-session at most, so a few.
+const VAULT_VIEWS_KEPT = 16;
+
 export type RunnerDeps = {
   // Box mode (src/box-mode.ts): the one thread this runner exists for
   // (Runner.boxThread), known before start loads anything from disk.
@@ -762,8 +770,15 @@ export type RunnerDeps = {
   projects?: Projects;
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
   standingInstructions?: () => string;
-  /** Unified Memory Vault brief (memory-vault.ts, memoryVault experiment). */
-  memoryBrief?: (rec: ThreadRecord, role: 'normal' | 'helper' | 'coordinator') => string | undefined;
+  /**
+   * Unified Memory Vault (memory-vault.ts, memoryVault experiment): the brief
+   * for a session's memory and the snapshot view it names, `{}` when there's
+   * none, undefined while the experiment is off. `projectsOnly`: just these
+   * projects, for a session given the rest when it started.
+   */
+  memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
+  /** Whether a snapshot view a session was pointed at is still on disk. */
+  memoryViewKept?: (view: string) => boolean;
   // A completed turn asked Mike to Restart to Update, by end_turn or in its
   // closing "What I need from you" (app-restarts.ts signs the thread up).
   appRestartAsked?: (threadId: string) => void;
@@ -881,7 +896,8 @@ export class Runner {
   models?: Pick<Models, 'generate'>;
   projects?: Projects;
   standingInstructions?: () => string;
-  memoryBrief?: (rec: ThreadRecord, role: 'normal' | 'helper' | 'coordinator') => string | undefined;
+  memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
+  memoryViewKept?: (view: string) => boolean;
   coordinators?: Coordinators;
   activity = new Set<(a: ThreadActivity) => void>();
   patchCache: PatchCache = new Map();
@@ -1019,6 +1035,7 @@ export class Runner {
     this.projects = deps.projects;
     this.standingInstructions = deps.standingInstructions;
     this.memoryBrief = deps.memoryBrief;
+    this.memoryViewKept = deps.memoryViewKept;
     this.appRestartAsked = deps.appRestartAsked;
     this.awaitingAppRestart = deps.awaitingAppRestart;
     this.appRestartWant = deps.appRestartWant;
@@ -6127,9 +6144,15 @@ export class Runner {
       if (brief) parts.push(brief);
     }
     if (this.memoryBrief) {
-      const role = this.coordinators?.forThread(rec.id) ? 'coordinator' : this.coordinators?.helperOwner(rec.id) ? 'helper' : 'normal';
-      const vaultBrief = this.memoryBrief(rec, role);
-      if (vaultBrief) parts.push(vaultBrief);
+      const scope = this.vaultScope(rec);
+      const vault = this.memoryBrief(rec, scope);
+      // What this session has been given, for vaultNews; nothing while the
+      // experiment is off, so turning it on brings only what's new since.
+      if (vault) rec.vaultTold = scope.projectIds;
+      else delete rec.vaultTold;
+      if (vault?.view) rec.vaultViews = [vault.view];
+      else delete rec.vaultViews;
+      if (vault?.text) parts.push(vault.text);
     }
     // Where its worktree is and how its work gets to main.
     if (rec.worktree && !rec.worktree.removedAt) parts.push(worktreeInstructions(rec.worktree));
@@ -6380,13 +6403,68 @@ export class Runner {
   // put before its next message, or undefined. A thread whose session
   // predates projects (never told anything) gets the whole brief.
   projectNews(rec: ThreadRecord): string | undefined {
-    if (!this.projects) return undefined;
+    // First: it reads projectsTold as it was.
+    const vault = this.vaultNews(rec);
+    if (!this.projects) return vault;
     const ids = this.projects.briefIds(rec);
     const told = rec.projectsTold;
     const fresh = ids.filter((id) => !told?.includes(id));
     rec.projectsTold = ids;
-    if (!fresh.length) return undefined;
-    return told === undefined ? this.projects.brief(rec) : this.projects.joinedLines(fresh);
+    const news = !fresh.length ? undefined : told === undefined ? this.projects.brief(rec) : this.projects.joinedLines(fresh);
+    return [news, vault].filter(Boolean).join('\n\n') || undefined;
+  }
+
+  // The vault role a thread's session gets and the projects its memory
+  // covers (memoryVault experiment). A coordinator's helper is in no project
+  // itself, so it gets its coordinator's project too, but never that
+  // project's COORDINATOR.md, which is for the coordinator alone.
+  vaultScope(rec: ThreadRecord): VaultBriefRequest {
+    const own = this.projects?.briefIds(rec) ?? [];
+    if (this.coordinators?.forThread(rec.id)) return { role: 'coordinator', projectIds: own };
+    const owner = this.coordinators?.helperOwner(rec.id);
+    if (!owner) return { role: 'normal', projectIds: own };
+    const project = this.projects?.record(owner.projectId);
+    const theirs = project && !project.archived ? [owner.projectId] : [];
+    return { role: 'helper', projectIds: [...new Set([...theirs, ...own])] };
+  }
+
+  // Vault memory the session hasn't been given (memoryVault experiment), as
+  // a block to go before its next message, as projectNews's lines do: the
+  // projects it joined since it started (the librarian files most threads
+  // after their first message, and an agent's own join_project says nothing
+  // of the vault), each once. And when a snapshot folder it was pointed at
+  // has gone (its thread was archived, or idle past VAULT_VIEW_ACTIVE_MS),
+  // its whole brief again with a fresh one.
+  vaultNews(rec: ThreadRecord): string | undefined {
+    if (!this.memoryBrief) return undefined;
+    const scope = this.vaultScope(rec);
+    // A session from before vaultTold was told the vault of its projects then.
+    const told = rec.vaultTold ?? rec.projectsTold ?? [];
+    const fresh = scope.projectIds.filter((id) => !told.includes(id));
+    const gone = Boolean(this.memoryViewKept && rec.vaultViews?.some((v) => !this.memoryViewKept!(v)));
+    if (!fresh.length && !gone) return undefined;
+    const vault = this.memoryBrief(rec, gone ? scope : { ...scope, projectIds: fresh, projectsOnly: true });
+    if (!vault) return undefined;
+    rec.vaultTold = scope.projectIds;
+    if (gone) rec.vaultViews = vault.view ? [vault.view] : [];
+    else if (vault.view) rec.vaultViews = [...new Set([...(rec.vaultViews ?? []), vault.view])].slice(-VAULT_VIEWS_KEPT);
+    if (!rec.vaultViews?.length) delete rec.vaultViews;
+    if (!vault.text) return undefined;
+    return gone ? `Note from Threadbear: the memory snapshot folder this session was given has since been cleared, so here is its memory brief again with a fresh one.\n\n${vault.text}` : vault.text;
+  }
+
+  // Snapshot views (memory-vault-views/) a session may still read: those of
+  // threads with a CLI running, or not archived and active within
+  // VAULT_VIEW_ACTIVE_MS. The vault removes any other an hour after it was
+  // made or last given out; one a thread comes back to is told again (vaultNews).
+  vaultViewsInUse(): string[] {
+    const since = this.clock.now() - VAULT_VIEW_ACTIVE_MS;
+    const out: string[] = [];
+    for (const { rec, rt } of this.threads.values()) {
+      if (rt.deleted || !rec.vaultViews) continue;
+      if (rt.session || (!rec.archivedAt && !(Date.parse(rec.lastActivityAt) < since))) out.push(...rec.vaultViews);
+    }
+    return out;
   }
 
   isoNow(): string {

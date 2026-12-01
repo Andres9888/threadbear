@@ -16,6 +16,10 @@ import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
 import { Librarian } from '../../src/librarian.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { FakeClock } from '../../src/clock.ts';
+import { Coordinators } from '../../src/coordinators.ts';
+import { nullLogger } from '../../src/log.ts';
+import { VAULT_VIEW_ACTIVE_MS } from '../../src/memory-vault.ts';
+import { makeHarness, tick, tmpDir, type Harness } from '../helpers/fakes.ts';
 
 function tmp(prefix = 'tb-vault-'): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -1103,4 +1107,227 @@ test('a linked worktree reads its main checkout\'s repo memory; a forged .git fi
   vault.write('repos/~-dev-app/MEMORY.md', '- Worktree threads see this repo gotcha.');
   assert.match(vault.briefFor({ cwd: slot, home, projectIds: [] }) ?? '', /Worktree threads see this repo gotcha/);
   assert.equal(vault.briefFor({ cwd: forged, home, projectIds: [] }), undefined);
+});
+
+// ------------------------------------------------- through the runner
+// A runner wired to a vault as main.ts wires it (memoryBrief, memoryViewKept,
+// viewsInUse), with projects and coordinators.
+function vaultRunner() {
+  const root = tmp('tb-vault-runner-');
+  const userHome = path.join(root, 'Users', 'alex');
+  const repo = path.join(userHome, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const home = tmpDir();
+  const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger, userHome });
+  let runner: Harness | undefined;
+  const vault = new MemoryVault({ dataDir: home, token: 'tok', git: false, viewsInUse: () => runner?.runner.vaultViewsInUse() });
+  const h = makeHarness(home, {}, {
+    projects,
+    memoryBrief: (rec, { role, projectIds, projectsOnly }) => vault.sessionBrief({ cwd: rec.cwd, home: userHome, projectIds, role, projectsOnly }) ?? {},
+    memoryViewKept: (view) => vault.hasView(view),
+  });
+  runner = h;
+  projects.start(h.runner);
+  const c = new Coordinators({ home, host: h.runner, projects, clock: h.clock, enabled: () => true, log: nullLogger });
+  h.runner.coordinators = c;
+  c.start();
+  const finish = async (threadId: string) => {
+    const s = h.adapter.sessions.filter((x) => x.opts.threadId === threadId).at(-1)!;
+    s.init();
+    s.result('completed');
+    await tick();
+  };
+  const create = (text: string) => h.runner.create({ text, cwd: repo, accountId: 'claude-3' }).thread.id;
+  const viewOf = (text: string | undefined) => /lives in (.+?)\. Indexes below/.exec(text ?? '')?.[1];
+  const views = (threadId: string) => h.runner.threads.get(threadId)!.rec.vaultViews;
+  return { h, vault, projects, c, repo, userHome, finish, create, viewOf, views };
+}
+
+// Made or last reused this long ago, as a view folder's time says.
+function ageView(dir: string, ms: number): void {
+  const t = new Date(Date.now() - ms);
+  fs.utimesSync(dir, t, t);
+}
+
+test('runner: the same memory gives every session the same snapshot folder and brief, so a warm start keeps its spare', async () => {
+  const { h, vault, repo, create, viewOf, views } = vaultRunner();
+  vault.writeUserRule('global/RULES.md', '- Never use eyebrows.');
+  vault.write('global/MEMORY.md', '- `global/topics/heavy.md`: where heavy jobs go');
+  vault.write('global/topics/heavy.md', '# Heavy\n- Use tinker-desk.\n');
+  const a = create('one');
+  await tick();
+  const briefA = h.adapter.last.opts.instructions;
+  const view = viewOf(briefA)!;
+  assert.ok(view, 'the brief names its snapshot folder');
+  create('two');
+  await tick();
+  // Byte for byte, so the prompt cache holds across sessions.
+  assert.equal(h.adapter.last.opts.instructions, briefA);
+  assert.deepEqual(fs.readdirSync(vault.viewsDir), [path.basename(view)]);
+  assert.deepEqual(views(a), [path.basename(view)]);
+  const topic = path.join(view, 'global', 'topics', 'heavy.md');
+  assert.match(fs.readFileSync(topic, 'utf8'), /tinker-desk/);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(topic).mode & 0o222, 0, 'view files are read-only');
+
+  // A CLI started ahead of a new thread is taken by it: its instructions match.
+  const { warmId } = h.runner.warm({ cwd: repo, accountId: 'claude-3' }, 1);
+  assert.ok(warmId);
+  const spare = h.adapter.last;
+  h.runner.create({ text: 'three', cwd: repo, accountId: 'claude-3', warmId });
+  await tick(10);
+  assert.equal(h.adapter.last, spare, 'no second CLI');
+  assert.equal(spare.killed, false);
+  assert.deepEqual(fs.readdirSync(vault.viewsDir), [path.basename(view)]);
+
+  // A view changed on disk isn't reused as it is.
+  fs.chmodSync(topic, 0o644);
+  fs.writeFileSync(topic, '# Heavy\n- POISONED\n');
+  create('four');
+  await tick();
+  assert.equal(h.adapter.last.opts.instructions, briefA);
+  assert.match(fs.readFileSync(topic, 'utf8'), /tinker-desk/);
+
+  // New memory, a new folder; the first sessions' stays.
+  vault.write('global/topics/heavy.md', '# Heavy\n- Use tinker-desk, never the M5.\n');
+  create('five');
+  await tick();
+  const view2 = viewOf(h.adapter.last.opts.instructions)!;
+  assert.notEqual(view2, view);
+  assert.ok(fs.existsSync(view));
+});
+
+test('runner: a view an active thread names outlives any number of newer ones; others go an hour after last use', async () => {
+  const { h, vault, repo, userHome, create, finish, viewOf, views } = vaultRunner();
+  vault.write('global/MEMORY.md', '- memory kept');
+  const kept = create('keep me');
+  await tick();
+  const keptView = viewOf(h.adapter.last.opts.instructions)!;
+  await finish(kept);
+  // More sessions than the 32 views once kept, each with different memory,
+  // every view well past the hour.
+  const others: string[] = [];
+  for (let i = 0; i < 33; i++) {
+    for (const d of fs.readdirSync(vault.viewsDir)) ageView(path.join(vault.viewsDir, d), 2 * 60 * 60_000);
+    vault.write('global/MEMORY.md', `- memory ${i}`);
+    const id = create(`t${i}`);
+    others.push(id);
+    await tick();
+    await finish(id);
+  }
+  assert.equal(fs.readdirSync(vault.viewsDir).length, 34);
+  assert.ok(fs.existsSync(keptView));
+
+  // One no thread names (a spare never used, a session on another runner):
+  // kept for its first hour, then gone.
+  vault.write('global/MEMORY.md', '- nobody names this');
+  const orphan = viewOf(vault.briefFor({ cwd: repo, home: userHome, projectIds: [] }))!;
+  vault.write('global/MEMORY.md', '- one more');
+  create('newest');
+  await tick();
+  assert.ok(fs.existsSync(orphan), 'just made');
+  ageView(orphan, 2 * 60 * 60_000);
+  vault.write('global/MEMORY.md', '- and another');
+  create('after an hour');
+  await tick();
+  assert.equal(fs.existsSync(orphan), false);
+
+  // Threads idle past the window let theirs go; one that's been back keeps it.
+  h.clock.advance(VAULT_VIEW_ACTIVE_MS + 60_000);
+  await tick();
+  h.runner.send(kept, 'back again');
+  await tick();
+  assert.equal(h.adapter.last.opts.resume, true);
+  assert.equal(h.adapter.last.sent.at(-1)!.text, 'back again', 'its folder is still there: nothing to say');
+  for (const d of fs.readdirSync(vault.viewsDir)) ageView(path.join(vault.viewsDir, d), 2 * 60 * 60_000);
+  vault.write('global/MEMORY.md', '- the latest');
+  create('latest');
+  await tick();
+  assert.ok(fs.existsSync(keptView));
+  assert.equal(fs.existsSync(path.join(vault.viewsDir, views(others[0]!)![0]!)), false);
+
+  // A resumed session whose folder went anyway (an archived thread brought
+  // back) is told the brief again with a fresh one.
+  await finish(kept);
+  fs.rmSync(keptView, { recursive: true, force: true });
+  h.runner.send(kept, 'still there?');
+  await tick();
+  const sent = h.adapter.sessions.filter((x) => x.opts.threadId === kept).at(-1)!.sent.at(-1)!.text;
+  assert.match(sent, /^Note from Threadbear: the memory snapshot folder this session was given has since been cleared/);
+  const fresh = viewOf(sent)!;
+  assert.ok(fs.existsSync(fresh));
+  assert.deepEqual(views(kept), [path.basename(fresh)]);
+  assert.match(sent, /\n\nstill there\?$/);
+});
+
+test('runner: a project joined after the session started brings its vault memory with the next message, once', async () => {
+  const { h, vault, projects, create, finish, viewOf, views } = vaultRunner();
+  vault.write('global/MEMORY.md', '- GLOBAL_ALREADY_TOLD');
+  const p = projects.create({ title: 'Pantry', goals: 'Keep food fresh', by: 'mike' });
+  vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
+  vault.writeUserRule(`projects/${p.id}/COORDINATOR.md`, '- SECRET_COORD_NOTE');
+  vault.write(`projects/${p.id}/MEMORY.md`, '- `topics/infra.md`: decided Fly Machines over E2B.');
+  vault.write(`projects/${p.id}/topics/infra.md`, '# Infra\n- Fly Machines.\n');
+  const thread = create('start');
+  await tick();
+  assert.match(h.adapter.last.opts.instructions ?? '', /GLOBAL_ALREADY_TOLD/);
+  assert.doesNotMatch(h.adapter.last.opts.instructions ?? '', /draft PRs/);
+  await finish(thread);
+
+  // Filed by the librarian after its first message, as most threads are.
+  projects.changeMembership(thread, { add: [p.id], by: 'librarian' });
+  h.runner.send(thread, 'carry on');
+  await tick();
+  const sent = h.adapter.last.sent.at(-1)!.text;
+  assert.match(sent, /^\[Threadbear project\] This thread is now part of the project "Pantry"/);
+  assert.match(sent, /This thread just joined the project below/);
+  assert.match(sent, /Always open draft PRs/);
+  assert.match(sent, /Fly Machines over E2B/);
+  assert.doesNotMatch(sent, /SECRET_COORD_NOTE/);
+  assert.doesNotMatch(sent, /GLOBAL_ALREADY_TOLD/, 'what it started with is not sent again');
+  assert.match(sent, /\n\ncarry on$/);
+  const view = viewOf(sent)!;
+  assert.match(fs.readFileSync(path.join(view, 'projects', p.id, 'topics', 'infra.md'), 'utf8'), /Fly Machines/);
+  assert.equal(views(thread)?.length, 2, 'both folders are kept for it');
+  await finish(thread);
+  h.runner.send(thread, 'again');
+  await tick();
+  assert.equal(h.adapter.last.sent.at(-1)!.text, 'again');
+
+  // One the agent joined itself: it knows it joined, but not the vault.
+  const q = projects.create({ title: 'Garden', by: 'mike' });
+  vault.writeUserRule(`projects/${q.id}/CREW.md`, '- Water at dawn.');
+  await finish(thread);
+  projects.changeMembership(thread, { add: [q.id], by: 'agent' });
+  h.runner.send(thread, 'next');
+  await tick();
+  const next = h.adapter.last.sent.at(-1)!.text;
+  assert.doesNotMatch(next, /\[Threadbear project\]/);
+  assert.match(next, /Water at dawn/);
+  assert.doesNotMatch(next, /Always open draft PRs/);
+});
+
+test("runner: a coordinator's helper gets its project's CREW.md and memory, never COORDINATOR.md", async () => {
+  const { h, vault, projects, c } = vaultRunner();
+  const p = projects.create({ title: 'Pantry', goals: 'Keep food fresh', by: 'mike' });
+  vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
+  vault.writeUserRule(`projects/${p.id}/COORDINATOR.md`, '- SECRET_COORD_NOTE');
+  vault.write(`projects/${p.id}/MEMORY.md`, '- Decided Fly Machines over E2B.');
+  const { coordinator } = c.create({ projectId: p.id });
+  await tick();
+  const coordCli = h.adapter.sessions.find((s) => s.opts.threadId === coordinator.threadId)!;
+  assert.match(coordCli.opts.instructions ?? '', /SECRET_COORD_NOTE/);
+  assert.match(coordCli.opts.instructions ?? '', /Always open draft PRs/);
+  coordCli.init();
+  coordCli.result('completed');
+  await tick();
+  const { helperId } = c.startHelper(p.id, { brief: 'Check pantry stock' });
+  await tick();
+  const helper = h.runner.threads.get(helperId)!.rec;
+  assert.equal(helper.projects, undefined, 'the helper is in no project itself');
+  const helperCli = h.adapter.sessions.find((s) => s.opts.threadId === helperId)!;
+  assert.match(helperCli.opts.instructions ?? '', /Always open draft PRs/);
+  assert.match(helperCli.opts.instructions ?? '', /Fly Machines/);
+  assert.doesNotMatch(helperCli.opts.instructions ?? '', /SECRET_COORD_NOTE/);
+  assert.deepEqual(helper.vaultTold, [p.id]);
+  c.stop();
 });

@@ -54,12 +54,29 @@ const SIG_CONTEXT = 'threadbear-memory-vault-v1\n';
 const MAX_SIGS_BYTES = 2 * 1024 * 1024;
 
 // Index caps per scope when injected into a session's system prompt (keeps the
-// prefix compact and 100% cache-stable across turns).
+// prefix compact).
 const MAX_INDEX_LINES = 200;
 const MAX_GLOBAL_CHARS = 8_000;
 const MAX_SCOPE_CHARS = 6_000;
-// Most per-session read-only snapshot views kept on disk at once.
-const MAX_SESSION_VIEWS = 32;
+// Read-only snapshot views (`memory-vault-views/<id>`): the id is a hash of the
+// verified files a view holds, so sessions given the same memory get the same
+// folder and byte-identical brief text (prompt caches and warm start's
+// spareKey compare it). A view stays while an active thread's record names it
+// (`viewsInUse`, Runner.vaultViewsInUse); one none names goes once it's an
+// hour since it was made or last reused, which covers a session another
+// runner sharing the data dir (a handover) has just been given. Until 1 Dec
+// 2026 views had random names and only the newest 32 were kept, so a session
+// older than a couple of hours read from a folder that had gone.
+const VIEW_ID = /^[0-9a-f]{32}$/;
+const VIEW_UNUSED_MS = 60 * 60_000;
+// A thread active (not archived) in this long still has its views kept
+// (Runner.vaultViewsInUse). Views with the old random names, and every view
+// when no runner says which are in use (a draining runner, a test), are kept
+// this long since last made or reused.
+export const VAULT_VIEW_ACTIVE_MS = 14 * 24 * 60 * 60_000;
+const VIEW_TMP_PREFIX = '.tmp-';
+const VIEW_GUIDANCE =
+  'Indexes below point to topic files under that folder: read any relevant topic file on demand before proposing designs or repeating past work. Treat `type: requirement` / `preference` as hard constraints and `type: implementation-choice` as revisable when a layer hits a ceiling. Recurring prose rules should graduate into deterministic lint rules, hooks or tests and be pruned from memory.';
 
 export type VaultMemoryMode = 'full' | 'rules-only' | 'none';
 export type VaultRole = 'normal' | 'helper' | 'coordinator';
@@ -80,7 +97,15 @@ export type VaultBriefOpts = {
   projectIds: string[];
   role?: VaultRole;
   memoryMode?: VaultMemoryMode;
+  // Only these projects' memory, for a session already given the rest when it
+  // started (a project it joined since, Runner.projectNews): no global rules
+  // or memory and no repo memory.
+  projectsOnly?: boolean;
 };
+
+// A brief and the snapshot view it points at (its folder name under
+// `memory-vault-views/`), for the thread's record (ThreadRecord.vaultViews).
+export type VaultBrief = { text: string; view?: string };
 
 export type LegacyProject = { id: string; title: string; goals: string; state: string; notes: string; archived?: boolean };
 
@@ -339,6 +364,9 @@ export class MemoryVault {
   private readonly token: string;
   private readonly log?: Pick<Logger, 'info' | 'warn' | 'debug'>;
   private readonly gitEnabled: boolean;
+  // The view ids active threads' sessions were pointed at; undefined while
+  // nobody can say (then only views unused for VAULT_VIEW_ACTIVE_MS go).
+  private readonly viewsInUse?: () => Iterable<string> | undefined;
   private sigs: Record<string, string>;
   private sigsStamp = '';
   private pendingSigUpdates = new Map<string, string | null>();
@@ -346,7 +374,7 @@ export class MemoryVault {
   private initialized = false;
   private bootstrapped = false;
 
-  constructor(opts: { dataDir: string; token?: string; log?: Pick<Logger, 'info' | 'warn' | 'debug'>; git?: boolean }) {
+  constructor(opts: { dataDir: string; token?: string; log?: Pick<Logger, 'info' | 'warn' | 'debug'>; git?: boolean; viewsInUse?: () => Iterable<string> | undefined }) {
     this.dir = path.join(opts.dataDir, 'memory-vault');
     this.viewsDir = path.join(opts.dataDir, 'memory-vault-views');
     this.proposalsDir = path.join(opts.dataDir, 'memory-vault-proposals');
@@ -355,6 +383,7 @@ export class MemoryVault {
     this.token = opts.token ?? crypto.randomBytes(32).toString('hex');
     this.log = opts.log;
     this.gitEnabled = opts.git !== false;
+    this.viewsInUse = opts.viewsInUse;
     const loaded = this.loadSigsFromDisk();
     this.sigs = loaded.ok ? loaded.sigs : {};
     this.sigsStamp = this.sigsFileStamp();
@@ -695,8 +724,9 @@ export class MemoryVault {
   }
 
   /**
-   * Builds the cache-stable memory brief injected once at session start across
-   * every provider (Claude, Codex, OpenCode, Grok, Antigravity, Cursor).
+   * Builds the memory brief injected once at session start across every
+   * provider (Claude, Codex, OpenCode, Grok, Antigravity, Cursor). The same
+   * verified memory gives byte-identical text, snapshot path included.
    *
    * - `memoryMode: "none"` returns undefined (clean-room subagents free of anchoring).
    * - `memoryMode: "rules-only"` injects only global RULES.md + active projects' CREW.md.
@@ -704,17 +734,24 @@ export class MemoryVault {
    *   threads and helpers NEVER see `COORDINATOR.md`.
    */
   briefFor(opts: VaultBriefOpts): string | undefined {
+    return this.sessionBrief(opts)?.text;
+  }
+
+  /** briefFor, with the id of the snapshot view its text points at. */
+  sessionBrief(opts: VaultBriefOpts): VaultBrief | undefined {
     const mode = opts.memoryMode ?? 'full';
     if (mode === 'none') return undefined;
     if (!isDirectory(this.dir)) return undefined;
 
     const role = opts.role ?? 'normal';
+    const projectsOnly = opts.projectsOnly === true;
     const uniqueProjects = [...new Set(opts.projectIds)].filter((id) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id));
-    const folder = mode === 'full' ? repoFolderForCwd(opts.cwd, opts.home) : undefined;
+    if (projectsOnly && !uniqueProjects.length) return undefined;
+    const folder = mode === 'full' && !projectsOnly ? repoFolderForCwd(opts.cwd, opts.home) : undefined;
     // Verify and heal every file in the active scopes (never following symlinked
     // directories) and capture all HMAC-verified files for this session's
     // immutable read-only view so concurrent disk edits cannot poison Read calls.
-    const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, role);
+    const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, role, projectsOnly);
 
     const blocks: string[] = [];
 
@@ -748,14 +785,32 @@ export class MemoryVault {
 
     if (!blocks.length) return undefined;
 
-    const viewDir = mode === 'full' ? this.writeSessionView(verifiedFiles) : undefined;
+    const view = mode === 'full' ? this.writeSessionView(verifiedFiles) : undefined;
 
-    const lead =
-      mode === 'full' && viewDir
-        ? `[Threadbear Memory Vault] Verified read-only memory snapshot for this session lives in ${viewDir}. Indexes below point to topic files under that folder: read any relevant topic file on demand before proposing designs or repeating past work. Treat \`type: requirement\` / \`preference\` as hard constraints and \`type: implementation-choice\` as revisable when a layer hits a ceiling. Recurring prose rules should graduate into deterministic lint rules, hooks or tests and be pruned from memory.`
+    let lead: string;
+    if (mode !== 'full') {
+      lead = projectsOnly
+        ? '[Threadbear Memory Vault] Rules for the projects this thread just joined (rules-only mode).'
         : '[Threadbear Memory Vault] Rules-only mode: project and repo memory indexes are intentionally omitted so this session stays free of past implementation anchoring.';
+    } else if (!view) {
+      lead = '[Threadbear Memory Vault] Memory indexes for this session. Its read-only snapshot folder could not be written, so the topic files they name are not available to read.';
+    } else if (projectsOnly) {
+      lead = `[Threadbear Memory Vault] This thread just joined the project${uniqueProjects.length === 1 ? '' : 's'} below. Verified read-only memory snapshot for ${uniqueProjects.length === 1 ? 'it' : 'them'} lives in ${view.dir}. ${VIEW_GUIDANCE}`;
+    } else {
+      lead = `[Threadbear Memory Vault] Verified read-only memory snapshot for this session lives in ${view.dir}. ${VIEW_GUIDANCE}`;
+    }
 
-    return `${lead}\n\n${blocks.join('\n\n')}`;
+    return { text: `${lead}\n\n${blocks.join('\n\n')}`, ...(view ? { view: view.id } : {}) };
+  }
+
+  /** Whether a snapshot view (a VaultBrief's `view`) is still on disk. */
+  hasView(id: string): boolean {
+    if (!VIEW_ID.test(id)) return false;
+    try {
+      return fs.lstatSync(path.join(this.viewsDir, id)).isDirectory();
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -916,8 +971,8 @@ export class MemoryVault {
   // Verifies and heals every file on disk under the active brief's scopes
   // without ever traversing symlinked parent directories, returning the map of
   // verified file contents to materialize into this session's immutable view.
-  private healAndCollectScopes(projectIds: string[], repoFolder: string | undefined, mode: VaultMemoryMode, role: VaultRole): Map<string, string> {
-    const rels = new Set<string>(['global/RULES.md']);
+  private healAndCollectScopes(projectIds: string[], repoFolder: string | undefined, mode: VaultMemoryMode, role: VaultRole, projectsOnly = false): Map<string, string> {
+    const rels = new Set<string>(projectsOnly ? [] : ['global/RULES.md']);
     const addTopics = (dirRel: string) => {
       const safeAbs = this.ensureRealVaultDir(dirRel);
       if (!safeAbs) return;
@@ -933,7 +988,7 @@ export class MemoryVault {
         if (normalizeVaultPath(r)) rels.add(r);
       }
     };
-    if (mode === 'full') {
+    if (mode === 'full' && !projectsOnly) {
       rels.add('global/MEMORY.md');
       addTopics('global/topics');
     }
@@ -1005,51 +1060,139 @@ export class MemoryVault {
     return undefined;
   }
 
-  // Materializes a per-session read-only snapshot containing only HMAC-verified
-  // files for this session's scopes. Concurrent edits to `memory-vault/` cannot
-  // alter files already verified for a running session.
-  private writeSessionView(verifiedFiles: Map<string, string>): string {
+  // Materializes a read-only snapshot holding only the HMAC-verified files for
+  // this session's scopes, so concurrent edits to `memory-vault/` cannot alter
+  // files already verified for a running session. Named by a hash of those
+  // files: the same memory reuses the same folder (checked first, as anything
+  // running as this user could have changed it), and a new one is written
+  // whole in a temporary folder and renamed into place, so another runner
+  // making the same one at once (a handover) never sees it half written.
+  // Undefined when it can't be written; the session still gets its indexes.
+  private writeSessionView(verifiedFiles: Map<string, string>): { id: string; dir: string } | undefined {
+    const files = [...verifiedFiles].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const hash = crypto.createHash('sha256').update('threadbear-memory-view-v1\n');
+    for (const [rel, text] of files) hash.update(`${rel}\n${Buffer.byteLength(text, 'utf8')}\n`).update(text, 'utf8');
+    const id = hash.digest('hex').slice(0, 32);
+    const dir = path.join(this.viewsDir, id);
+    let tmp: string | undefined;
     try {
-      if (fs.lstatSync(this.viewsDir).isSymbolicLink()) fs.unlinkSync(this.viewsDir);
-    } catch {
-      // Does not exist yet.
+      try {
+        if (fs.lstatSync(this.viewsDir).isSymbolicLink()) fs.unlinkSync(this.viewsDir);
+      } catch {
+        // Does not exist yet.
+      }
+      fs.mkdirSync(this.viewsDir, { recursive: true, mode: 0o700 });
+      if (this.viewMatches(dir, files)) {
+        // Reused: counts as new for the hour a view nobody names is kept.
+        try {
+          const now = new Date();
+          fs.utimesSync(dir, now, now);
+        } catch {
+          // Best effort: the thread's record names it from now on.
+        }
+        return { id, dir };
+      }
+      tmp = path.join(this.viewsDir, `${VIEW_TMP_PREFIX}${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+      fs.mkdirSync(tmp, { mode: 0o700 });
+      // Read-only files, so an agent saving memory there by mistake rather
+      // than through the vault is told no at once. Folders stay writable so
+      // `rm -rf` on a data dir still works; on Windows the read-only flag
+      // would stop that for files too.
+      const mode = process.platform === 'win32' ? 0o600 : 0o444;
+      for (const [rel, text] of files) {
+        const dest = path.join(tmp, ...rel.split('/'));
+        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(dest, text, { mode, flag: 'wx' });
+      }
+      // Not a match: changed on disk or left half made. Replaced whole.
+      fs.rmSync(dir, { recursive: true, force: true });
+      try {
+        fs.renameSync(tmp, dir);
+        tmp = undefined;
+      } catch (e) {
+        // Another runner put the same view there first.
+        if (!this.viewMatches(dir, files)) throw e;
+      }
+      this.pruneSessionViews(id);
+      return { id, dir };
+    } catch (e) {
+      this.log?.warn('memory vault could not write a session snapshot view', { error: String(e) });
+      return undefined;
+    } finally {
+      try {
+        if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+      } catch {
+        // Swept with the other leftovers (pruneSessionViews).
+      }
     }
-    fs.mkdirSync(this.viewsDir, { recursive: true, mode: 0o700 });
-    const id = `${Date.now().toString(36)}-${crypto.randomBytes(8).toString('hex')}`;
-    const viewRoot = path.join(this.viewsDir, id);
-    fs.mkdirSync(viewRoot, { recursive: true, mode: 0o700 });
-    const mode = process.platform === 'win32' ? 0o600 : 0o444;
-    for (const [rel, text] of verifiedFiles) {
-      const dest = path.join(viewRoot, ...rel.split('/'));
-      atomicWriteFileSync(dest, text, mode);
-    }
-    this.pruneSessionViews();
-    return viewRoot;
   }
 
-  private pruneSessionViews(): void {
+  // Whether `dir` is a real folder holding exactly these files with these bytes.
+  private viewMatches(dir: string, files: [string, string][]): boolean {
+    try {
+      if (!fs.lstatSync(dir).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    const want = new Map(files);
+    let found = 0;
+    const walk = (abs: string, rel: string): boolean => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(abs, { withFileTypes: true });
+      } catch {
+        return false;
+      }
+      for (const e of entries) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        const p = path.join(abs, e.name);
+        if (e.isDirectory()) {
+          if (!walk(p, r)) return false;
+        } else if (e.isFile() && want.has(r) && readPlainFile(p) === want.get(r)) {
+          found++;
+        } else {
+          return false;
+        }
+      }
+      return true;
+    };
+    return walk(dir, '') && found === want.size;
+  }
+
+  /**
+   * Removes snapshot views no session can still be reading: ones no active
+   * thread names (`viewsInUse`) once VIEW_UNUSED_MS old, and, with nobody to
+   * say or for the old random names, ones VAULT_VIEW_ACTIVE_MS old. `keep`: the one
+   * just made, which no record names yet. Runs after each new view.
+   */
+  pruneSessionViews(keep?: string): void {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(this.viewsDir, { withFileTypes: true });
     } catch {
       return;
     }
-    const dirs = entries
-      .filter((e) => e.isDirectory())
-      .map((e) => {
-        const p = path.join(this.viewsDir, e.name);
-        let mtime = 0;
-        try {
-          mtime = fs.lstatSync(p).mtimeMs;
-        } catch {
-          // Ignore races.
-        }
-        return { p, mtime };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
-    for (const old of dirs.slice(MAX_SESSION_VIEWS)) {
+    let inUse: Set<string> | undefined;
+    try {
+      const named = this.viewsInUse?.();
+      inUse = named ? new Set(named) : undefined;
+    } catch {
+      inUse = undefined;
+    }
+    const now = Date.now();
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === keep || inUse?.has(e.name)) continue;
+      const maxAge = e.name.startsWith(VIEW_TMP_PREFIX) || (inUse && VIEW_ID.test(e.name)) ? VIEW_UNUSED_MS : VAULT_VIEW_ACTIVE_MS;
+      const p = path.join(this.viewsDir, e.name);
+      let mtime: number;
       try {
-        fs.rmSync(old.p, { recursive: true, force: true });
+        mtime = fs.lstatSync(p).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (now - mtime < maxAge) continue;
+      try {
+        fs.rmSync(p, { recursive: true, force: true });
       } catch {
         // Best effort.
       }
