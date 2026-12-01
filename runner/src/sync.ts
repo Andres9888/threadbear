@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
+import { parseArtifactTables, type ArtifactTableSpec } from './artifact-tables.ts';
 import { phonePicture } from './project-icons.ts';
 import { RunnerStats, type MachineStats } from './runner-stats.ts';
 import { draftFromPhone, mergePhoneMarks, phoneReview, reviewStills } from './phone-reviews.ts';
@@ -2515,10 +2516,24 @@ export class ConvexSync {
       url: string | null;
       visibility?: 'private' | 'public' | null;
       digest?: string | null;
+      hasTables?: boolean;
       changed: boolean;
       error?: string;
     };
     if (current.error) throw new Error(current.error);
+
+    // A backend that knows tables (API 121, so its status says hasTables)
+    // gets the page's declaration with every upload, empty included, so
+    // taking the block out of the file drops its tables.
+    let tables: ArtifactTableSpec[] | undefined;
+    if ('hasTables' in current) {
+      const parsed = parseArtifactTables(opts.bytes.toString('utf8'));
+      if (!parsed.ok) throw new Error(parsed.error);
+      tables = parsed.tables;
+    }
+    // Same bytes, but tables the backend doesn't have (a file published
+    // before API 121): upload again so they're made.
+    const tablesMissing = tables !== undefined && tables.length > 0 && !current.hasTables;
 
     const supportsStorage = 'visibility' in current;
     if (!supportsStorage) {
@@ -2555,7 +2570,7 @@ export class ConvexSync {
 
     const expected = opts.expected !== undefined ? opts.expected : current.url;
 
-    if (current.url && current.digest === opts.digest) {
+    if (current.url && current.digest === opts.digest && !tablesMissing) {
       if (opts.visibility && (current.visibility ?? 'public') !== opts.visibility) {
         const updated = (await this.backend('mutation', 'sync:manageArtifact', {
           key,
@@ -2592,6 +2607,7 @@ export class ConvexSync {
         digest: opts.digest,
         expected,
         ...(opts.visibility ? { visibility: opts.visibility } : {}),
+        ...(tables !== undefined ? { tables } : {}),
       },
     })) as { url: string | null; visibility?: 'private' | 'public' | null; digest?: string | null; changed: boolean; error?: string };
     if (result.error) throw new Error(result.error);

@@ -542,6 +542,34 @@ the link down. The hosted page keeps inline styles, embedded media and inline
 scripts inside a sandbox isolated from your Threadbear sign-in, with background
 requests, subresources and forms blocked. Files beside the page stay on your Mac.
 
+#### Pages with data
+
+A hosted page can keep data of its own, such as RSVPs, votes or a running
+log, in tables stored in your deployment apart from Threadbear's own data.
+Declare them once in the page:
+
+```html
+<script id="threadbear-tables" type="application/json">
+{ "rsvps": { "access": "public-write", "maxRows": 200,
+             "fields": { "name": "string", "coming": "boolean" } } }
+</script>
+```
+
+and the page's scripts get `window.threadbear.data` on the web copy:
+`list(table, {limit, order})`, `add(table, data, {id})`, `update(table, id,
+patch)` and `remove(table, id)`, each a promise. `window.threadbear` is
+missing in the app's own preview, so a page should check for it.
+
+Each table has an `access`: `owner` (only you), `public-read` (anyone with
+the link can list), `public-write` (anyone can add, only you can list) or
+`public-read-write`. Anyone else only reaches a table while the page is
+**Anyone with link**; you always can. On a public page, **Owner sign-in** in
+its header opens it with your access, for reading the RSVPs, say. A table
+holds at most `maxRows` rows (500 unless set, 1000 at most) of up to 16 KB
+each, and `fields`, when given, fixes each row's fields and their types
+(`string`, `number`, `boolean` or `any`). Taking a table out of the
+declaration deletes its rows; **Remove web copy** deletes them all.
+
 To share a file somewhere else, drag it out of the app: a file link in a
 reply, a picture in the transcript, a file in Highlights, a row in a folder
 in the side pane, or the picture or video showing there. It drops as the file itself, so you can
