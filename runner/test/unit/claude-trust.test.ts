@@ -1207,6 +1207,7 @@ function aheadRepo(): { home: string; dir: string } {
   // Untracked, for a change to the index alone; and a link the look reads
   // through, above the folder.
   fs.writeFileSync(path.join(dir, 'src', 'deep', 'b.ts'), 'x\n');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n');
   fs.mkdirSync(path.join(home, 'code', 'real-claude', 'agents'), { recursive: true });
   fs.symlinkSync(path.join(home, 'code', 'real-claude'), path.join(home, 'code', 'parent-claude'));
   fs.symlinkSync('parent-claude', path.join(home, 'code', '.claude'));
@@ -1313,6 +1314,10 @@ test('every change to what the look read makes the next look a fresh one, which 
       fs.renameSync(`${link}.away`, link);
     },
     'HEAD moved': (dir) => git(dir, 'checkout', '-qb', 'other'),
+    'a folder on the way made bare-shaped': (dir) => fs.writeFileSync(path.join(dir, 'HEAD'), 'ref: refs/heads/main\n'),
+    // Only what git ignores: nothing new on disk, but git's listing could
+    // grow past what it has room for.
+    'an ignore file edited in place': (dir) => fs.writeFileSync(path.join(dir, '.gitignore'), 'vendor/\n'),
     'settings.json made unreadable': (dir) => fs.chmodSync(path.join(dir, '.claude', 'settings.json'), 0o000),
   };
   // The ones that bring something to ask about, which the fresh look finds.
@@ -1393,6 +1398,40 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
     fs.appendFileSync(path.join(dir, '.git', 'config'), extra);
     // Or git itself fails on it (another work tree), which fails the look.
     notKept(dir, home, /doesn't follow|settings, agents or skills/);
+  }
+  {
+    // A .git file naming its git folder with a space at the end (git keeps
+    // it), or through a folder and back out (git goes through links).
+    const { home, dir } = aheadRepo();
+    const wt = path.join(home, 'code', 'wt');
+    git(dir, 'worktree', 'add', '-q', '-b', 'side', wt);
+    const real = fs.readFileSync(path.join(wt, '.git'), 'utf8').trim().slice('gitdir: '.length);
+    // Both lead to a real git folder, so git lists from them.
+    fs.symlinkSync(real, `${real} `);
+    fs.mkdirSync(path.join(path.dirname(real), 'x'));
+    for (const named of [`${real} `, `${path.dirname(real)}/x/../${path.basename(real)}`]) {
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${named}\n`);
+      assert.ok(git(wt, 'ls-files').length > 0, named);
+      notKept(wt, home, /doesn't follow/);
+    }
+  }
+  for (const extra of ['[core]\n\texcludesFile = /tmp/x\n', '[extensions]\n\trefStorage = reftable\n']) {
+    const { home, dir } = aheadRepo();
+    fs.appendFileSync(path.join(dir, '.git', 'config'), extra);
+    notKept(dir, home, /doesn't follow|settings, agents or skills/);
+  }
+  {
+    // A folder between the thread's and its .git that git would take for
+    // a bare repository.
+    const { home, dir } = aheadRepo();
+    fs.writeFileSync(path.join(dir, 'src', 'HEAD'), 'ref: refs/heads/main\n');
+    notKept(path.join(dir, 'src', 'deep'), home, /has a HEAD/);
+  }
+  {
+    // A repository inside, by another case.
+    const { home, dir } = aheadRepo();
+    fs.mkdirSync(path.join(dir, 'src', 'deep', '.GIT'));
+    notKept(dir, home, /repository of its own|ran git/);
   }
   {
     // A .git git looks past (no objects), to the repository above.
@@ -1528,4 +1567,14 @@ test('a folder reached through a link checks where the link leads before the fol
   fs.renameSync(b, `${b}.was`);
   fs.symlinkSync(`${b}.was`, b);
   assert.equal(aheadFails(cwd, home, BOTH, ahead), `${b} changed`);
+});
+
+test("a thread in a folder of a repo looks afresh when an ignore file above it in the repo changes", AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  const sub = path.join(dir, 'src');
+  const ahead = taken(sub, home);
+  assert.equal(lookAgain(sub, home, BOTH, ahead).reused, true);
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'deep/\n');
+  assert.equal(lookAgain(sub, home, BOTH, ahead).reused, false);
 });

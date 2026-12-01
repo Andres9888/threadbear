@@ -513,25 +513,45 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
   const links = new Set<string>();
   let found = false;
   for (let d = realpath(dir); ; d = path.dirname(d)) {
+    // What git ignores here applies below: noted, so an edit looks again.
+    fs.existsSync(path.join(d, '.gitignore'));
     const dotGit = path.join(d, '.git');
+    // Git takes a folder shaped like a bare repository (a HEAD in it) on
+    // its way up too, after a .git there: noted, so one made later shows.
+    if (!fs.existsSync(dotGit) && fs.existsSync(path.join(d, 'HEAD'))) return { skills, links, why: `${d} has a HEAD, so git may take it for a repository` };
     if (fs.existsSync(dotGit)) {
       found = true;
-      // A worktree's or submodule's .git is a file naming its git folder.
-      let gitDir = dotGit;
+      // A worktree's or submodule's .git is a file naming its git folder,
+      // and a worktree's git folder names its common one. Read only when
+      // there's one way to read it (no spaces around it, which git keeps,
+      // and no going into a folder and back out, which git does through
+      // links; leading `..`s, a worktree's `../..`, are fine), from the
+      // real folder it's in.
+      const named = (from: string, text: string, prefix: string): string | undefined => {
+        const line = text.replace(/\n$/, '');
+        if (!line.startsWith(prefix) || line.includes('\n')) return undefined;
+        const v = line.slice(prefix.length);
+        if (!v || v !== v.trim() || /(^|\/)(?!\.\.(\/|$))[^/]+\/(.*\/)?\.\.(\/|$)/.test(v)) return undefined;
+        return path.resolve(realpath(from), v);
+      };
+      let gitDir: string | undefined = dotGit;
       if (!isDir(dotGit)) {
         try {
-          const m = /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-          if (m) gitDir = path.resolve(d, m[1].trim());
+          gitDir = named(d, fs.readFileSync(dotGit, 'utf8'), 'gitdir: ');
         } catch {
-          // Unreadable: git fails there too, and its stat is noted.
+          gitDir = undefined;
         }
       }
-      let common = gitDir;
-      try {
-        common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
-      } catch {
-        // Not a worktree's: its own folder is the common one.
+      if (!gitDir) return { skills, links, why: `${dotGit} names its git folder in a way a look taken ahead doesn't follow` };
+      let common: string | undefined = gitDir;
+      if (fs.existsSync(path.join(gitDir, 'commondir'))) {
+        try {
+          common = named(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8'), '');
+        } catch {
+          common = undefined;
+        }
       }
+      if (!common) return { skills, links, why: `${gitDir} names its common folder in a way a look taken ahead doesn't follow` };
       // Only a git folder git itself would take (a HEAD naming a branch or
       // a commit, objects and refs): one it wouldn't, it looks past, to a
       // repository further up that isn't followed here.
@@ -567,7 +587,7 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
         } catch {
           continue;
         }
-        const odd = /\b(include|includeif|sparse|sparsecheckout|splitindex|partialclone|promisor)\b|\bworktree\s*=/i.exec(text);
+        const odd = /\b(include|includeif|sparse|sparsecheckout|splitindex|partialclone|promisor|excludesfile|refstorage|reftable)\b|\bworktree\s*=/i.exec(text);
         if (odd) return { skills, links, why: `${config} sets ${odd[0]}, which a look taken ahead doesn't follow` };
       }
       fs.existsSync(path.join(common, 'info', 'exclude'));
@@ -590,11 +610,17 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
     }
     for (const e of entries) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.name === '.git') {
+      // Without case: a Mac's disk opens .GIT for .git, as git does.
+      const lower = e.name.toLowerCase();
+      if (lower === '.git') {
         // A repository of its own inside, which git doesn't list into.
         if (rel) return { skills, links, why: `${path.join(dir, rel)} is a repository of its own` };
         continue;
       }
+      // An ignore file: noted, as an edit to it changes what git lists
+      // (all of it can't be more than what's on disk, but enough could be
+      // more than git's listing has room for, which fails a fresh look).
+      if (lower === '.gitignore') fs.existsSync(path.join(dir, r));
       if (e.isSymbolicLink()) links.add(r);
       else if (e.isDirectory()) {
         queue.push(r);
