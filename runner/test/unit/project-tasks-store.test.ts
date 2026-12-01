@@ -441,9 +441,11 @@ test('a thread finishing on a runner that is handing over changes tasks on the n
   assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [mine.id]);
   // Connected: the calls go across as drain.tasks, the maker kept.
   const methods = drainTaskMethods(primary.store);
-  link = { call: async <T>(method: string, params: Record<string, unknown> = {}) => JSON.parse(JSON.stringify(await methods[method](params))) as T };
+  const wire = <T>(v: unknown): T => JSON.parse(JSON.stringify(v)) as T;
+  link = { call: async <T>(method: string, params: Record<string, unknown> = {}) => wire<T>(await methods[method](wire(params))) };
   assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [theirs.id]);
   assert.equal((await tasks.find('#1', 'p1'))?.id, theirs.id);
+  assert.equal((await tasks.find(theirs.id))?.id, theirs.id);
   assert.equal(await tasks.find('#9', 'p1'), undefined);
   assert.equal((await tasks.list()).length, 1);
   const made = await tasks.create({ projectId: 'p1', title: 'Added late', by: 'agent', threadId: 'th1' });
@@ -456,6 +458,10 @@ test('a thread finishing on a runner that is handing over changes tasks on the n
   // A rollback to an older release as the new runner.
   link = { call: async () => { throw new RpcError(ErrorCode.methodNotFound, 'Unknown method drain.tasks'); } };
   await assert.rejects(tasks.update(theirs.id, { state: 'todo' }), /older release/);
+  // Or still starting: reads use the old copy, changes wait.
+  link = { call: async () => { throw new RpcError(ErrorCode.busy, 'starting'); } };
+  assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [mine.id]);
+  await assert.rejects(tasks.update(theirs.id, { state: 'todo' }), /starting/);
   assert.equal((await tasks.find('#1', 'p1'))?.id, mine.id);
   // Not draining: this runner's own store.
   const here = taskRouter(primary.store, () => undefined, { draining: () => false });

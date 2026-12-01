@@ -1406,8 +1406,8 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     const here = () => (local[op] as (...a: unknown[]) => ReturnType<ProjectTaskStore[K]>).apply(local, args);
     const read = op === 'list' || op === 'find';
     const l = link();
-    // Reads use this runner's last copy until the new one can be asked, as
-    // projectRouter's do; changes wait for it.
+    // Reads use this runner's last copy until the new one answers; changes
+    // wait for it.
     if (!l) {
       if (opts.draining() && !read) throw new Error('Threadbear is starting its new runner; try the task tool again in a few seconds.');
       return here();
@@ -1415,9 +1415,9 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     try {
       return (await l.call<{ result: ReturnType<ProjectTaskStore[K]> }>('drain.tasks', { op, args })).result;
     } catch (e) {
-      // A rollback can leave an older release as the primary.
+      // The new runner still starting, or an older release (a rollback).
+      if (read) return here();
       if (e instanceof RpcError && e.code === ErrorCode.methodNotFound) {
-        if (read) return here();
         throw new Error("The new runner is an older release that can't change tasks for a thread finishing its turn on this one. Make the change in your next turn.");
       }
       throw e;
@@ -1427,7 +1427,7 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     on: () => local.on(),
     list: (o) => via('list', [o ?? {}]),
     // No such task comes back as null.
-    find: async (ref, projectId) => (await via('find', [ref, projectId])) ?? undefined,
+    find: async (ref, projectId) => (await via('find', projectId === undefined ? [ref] : [ref, projectId])) ?? undefined,
     create: (p) => via('create', [p]),
     update: (id, e) => via('update', [id, e]),
   };
