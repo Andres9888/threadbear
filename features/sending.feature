@@ -85,18 +85,20 @@ Feature: Sending a message
     Then the composer says "in the thread"
 
   # As Mac text views do (David Clark, 18 Nov). Elsewhere the cursor stays
-  # where it is, as Windows edit boxes leave it.
+  # where it is, as Windows edit boxes leave it. Up and Down keep the cursor's
+  # x on screen, so both lines say the same: elsewhere, Up from the end of one
+  # lands at the end of the other in any font, and so does Down.
   @composer.textbox
   Scenario: Up on the first line goes to the start, Down on the last to the end
-    When I paste "first\nsecond" into the composer
+    When I paste "same\nsame" into the composer
     And I press the up arrow
     And I press the up arrow
     And I type "X" where the cursor is
-    Then the composer says the lines "Xfirst\nsecond" on a Mac, "firstX\nsecond" elsewhere
+    Then the composer says the lines "Xsame\nsame" on a Mac, "sameX\nsame" elsewhere
     When I press the down arrow
     And I press the down arrow
     And I type "Y" where the cursor is
-    Then the composer says the lines "Xfirst\nsecondY" on a Mac, "firstX\nsecondY" elsewhere
+    Then the composer says the lines "Xsame\nsameY" on a Mac, "sameX\nsameY" elsewhere
 
   @composer.textbox
   Scenario: What I've typed stays with its thread
