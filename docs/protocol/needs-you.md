@@ -894,7 +894,13 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   or pictures in a box hold up the app's restart onto a new build, as a
   draft does. The runner
   keeps `answers` on the `user.message` and otherwise treats it as a
-  normal `threads.send`; the next turn closes the card as usual.
+  normal `threads.send` (but for Rule asks, below); the next turn closes the card as usual.
+  Only Mike's apps send `answers`: the gate drops them from a thread's key.
+- **Rule asks.** With the memoryVault experiment on, each rule the agent proposed with `propose_rule`
+  that turn gets an ask the runner adds after the agent's own (at most three; none for a tainted thread),
+  worded from the stored proposal (`Add this rule to <where>: "<line>"`, options `Add` and `Skip`),
+  so the card needs Mike. Add or Skip in `answers` approves or dismisses that proposal, matched by the
+  ask the runner put up; settled in Librarian, the ask is `resolved`. More in runner/src/experiments/memoryVault.md.
 
 ```ts
 type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] }

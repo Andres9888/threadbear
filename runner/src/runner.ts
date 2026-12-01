@@ -97,7 +97,7 @@ import type { Models } from './models/index.ts';
 import { LATE_CHECK_LOST, LATE_CHECK_QUEUED, LATE_NEWS_KEPT_MS, localWhen } from './wake-when.ts';
 import { parseWhen } from './when.ts';
 import { SERVER_NAME } from './threadbear-mcp.ts';
-import { archiveFromTool, bylineFromTool, END_TURN_TOOL, endTurnRefusedUnreadNextPrompt, endTurnTaken, needsFromText, openAskState, runsFromTool, snoozeFromTool, waitForFromTool, WakeRead } from './needs.ts';
+import { archiveFromTool, bylineFromTool, END_TURN_TOOL, endTurnRefusedUnreadNextPrompt, endTurnTaken, MAX_ASKS, needsFromText, openAskState, runsFromTool, snoozeFromTool, waitForFromTool, WakeRead } from './needs.ts';
 import { dropsStream, replyTurn, turnNeeds, type ReplyEvent, type ReplyMove, type ReplyOut } from './reply-phase.ts';
 import { cliHears, cliOf, cliRuntime, runningSession, STALE, type CliEvent, type CliMove } from './cli-session.ts';
 import type { Needs } from './needs.ts';
@@ -171,7 +171,8 @@ import { placeBucket, placeOf } from './place.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
 import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
 import type { Coordinators, CoordinatorView } from './coordinators.ts';
-import { VAULT_VIEW_ACTIVE_MS, type VaultBrief, type VaultRole } from './memory-vault.ts';
+import { VAULT_VIEW_ACTIVE_MS, type RuleProposalNote, type VaultBrief, type VaultRole } from './memory-vault.ts';
+import { goneNote, ruleAsks, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
 import { COORDINATOR_TASK_WAKE } from './coordinator-asks.ts';
 
 export type Notification =
@@ -343,6 +344,10 @@ export type Turn = {
   // Shell jobs the CLI started during this turn, by id, so one it ends
   // without end_turn to wait for them stays unfinished (awaitedShells).
   shellsStarted?: Set<string>;
+  // Rules its agent proposed with propose_rule, for the card it ends with
+  // (rule-cards.ts). Only here: a turn that doesn't complete leaves them in
+  // Librarian alone.
+  ruleProposals?: RuleProposalNote[];
   // Snapshot of shellsStarted at each own end_turn call, by itemId, so an
   // accepted result still clears pre-call shells even if steer() cleared
   // endTurnCall before the result arrived (Codex's review, round 3).
@@ -732,6 +737,9 @@ export type RunnerDeps = {
   // rpc-gate.ts), with that card's asks. For an answer the runner acts on
   // itself, like the full sync question's (main.ts).
   answered?: (threadId: string, answers: AskAnswer[], card: Ask[] | undefined) => void;
+  // The memory vault's rule proposals, for the "Add this rule" card
+  // (rule-cards.ts): only while the memoryVault experiment is on.
+  ruleProposals?: RuleProposalHost;
   // The release it runs, when not this code's own (tests).
   release?: string;
   // A thread's RPC credential, for its CLI's environment (rpc-auth.ts).
@@ -1033,11 +1041,15 @@ export class Runner {
 
   private threadKey?: (threadId: string) => string;
   private answered?: RunnerDeps['answered'];
+  ruleProposals?: RuleProposalHost;
+  // While Mike's Add or Skip goes through: the vault's news of it is his card's, not Librarian's.
+  private settlingRules = false;
   constructor(deps: RunnerDeps) {
     if (deps.boxThread !== undefined) this.boxThread = deps.boxThread;
     this.boxHolds = deps.boxHolds ?? [];
     this.threadKey = deps.threadKey;
     this.answered = deps.answered;
+    this.ruleProposals = deps.ruleProposals;
     if ('release' in deps) this.release = deps.release;
     this.cfg = deps.config;
     this.store = deps.store;
@@ -2583,6 +2595,11 @@ export class Runner {
     }
     if (opts.answers?.length && fromMike(text, opts)) {
       this.coordinators?.checkCardAnswers(rec, opts.answers);
+      try {
+        this.settleRuleAnswers(st, opts.answers);
+      } catch (e) {
+        this.log.warn('settling a rule card failed', { threadId: rec.id, error: String((e as Error)?.message ?? e) });
+      }
       if (this.answered) {
         const open = rec.needs?.needs === 'you' && rec.needs.seq === rec.lastTurnCompletedSeq ? rec.needs.asks : undefined;
         try {
@@ -4035,7 +4052,10 @@ export class Runner {
       rec.needs?.needs === 'nothing' && rec.needs.seq === rec.lastTurnCompletedSeq && rec.needs.next?.length
         ? { next: rec.needs.next, ...(rec.needs.nextPick ? { nextPick: rec.needs.nextPick } : {}), ...(rec.needs.nextSuggested !== undefined ? { nextSuggested: rec.needs.nextSuggested } : {}) }
         : undefined;
-    const said = outcome === 'completed' ? turnNeeds(turn) : undefined;
+    const agentSaid = outcome === 'completed' ? turnNeeds(turn) : undefined;
+    // The rules it proposed this turn, as asks the runner writes (rule-cards.ts).
+    const rules = outcome === 'completed' && !turn.local ? this.withRuleAsks(turn, agentSaid) : undefined;
+    const said = rules?.said ?? agentSaid;
     // Ended without a say (no end_turn, nothing asked in its text) while a
     // shell it started still runs: it's waiting on that, not on Mike. A wake
     // turn that reads one result and goes on waiting keeps the rest (Codex
@@ -4069,7 +4089,7 @@ export class Runner {
     // Here rather than only in end_turn's handler: a refused end_turn
     // leaves the asks in the reply's text, and that thread never heard
     // Mike had restarted (29 Oct 2026).
-    if (!deferNewAsks && said?.needs === 'you' && asksForAppRestart(said.asks)) this.appRestartAsked?.(rec.id);
+    if (!deferNewAsks && said?.needs === 'you' && asksForAppRestart(agentSaid?.asks)) this.appRestartAsked?.(rec.id);
     // Review by another lab (runner/lab-review.ts): a review thread's
     // verdict is kept for the thread it reviewed (deliverReview), and the
     // turn that answers a round's findings takes the ledger to its card.
@@ -4110,11 +4130,19 @@ export class Runner {
           ...(body.nextSuggested !== undefined ? { nextSuggested: body.nextSuggested } : {}),
           ...(said && !deferNewAsks ? this.afterJobs(st, said) : {}),
         };
+        // Which of its asks stand for which rule proposal.
+        if (rules && body.asks) rec.ruleAsks = { seq: ev.seq, items: rules.held };
+        else delete rec.ruleAsks;
       }
       // Said nothing at all (no end_turn): asks held for a job and never
       // seen stay as the card, rather than going with a "Landed".
-      else if (rec.needs?.afterJobs) rec.needs = { ...rec.needs, seq: ev.seq };
-      else delete rec.needs;
+      else if (rec.needs?.afterJobs) {
+        rec.needs = { ...rec.needs, seq: ev.seq };
+        if (rec.ruleAsks) rec.ruleAsks.seq = ev.seq;
+      } else {
+        delete rec.needs;
+        delete rec.ruleAsks;
+      }
       // How it came out replaces why it was started, on the row of a thread
       // Mike didn't start. His own threads have no byline, so it's dropped.
       const byline = bylineFromTool(turn.endTurn);
@@ -5386,7 +5414,7 @@ export class Runner {
     const card = rec.needs;
     if (!card?.asks || card.seq !== asksSeq || card.seq !== rec.lastTurnCompletedSeq) throw new RpcError(ErrorCode.badParams, "That isn't the thread's open card of asks.");
     if (!Number.isInteger(index) || index < 0 || index >= card.asks.length) throw new RpcError(ErrorCode.badParams, 'No such ask.');
-    if (card.resolved?.includes(index)) throw new RpcError(ErrorCode.badParams, 'That decision was already handled on the task board.');
+    if (card.resolved?.includes(index)) throw new RpcError(ErrorCode.badParams, 'That ask was already handled elsewhere.');
     const set = new Set(card.ticked);
     if (ticked) set.add(index);
     else set.delete(index);
@@ -5395,7 +5423,84 @@ export class Runner {
     return { thread: this.summary(st) };
   }
 
-  resolveCoordinatorAsks(st: ThreadState, indexes: number[]): void {
+  // The "Add this rule" card (rule-cards.ts). propose_rule notes each
+  // proposal its agent makes on the turn it's made in (memory-vault.ts
+  // memoryToolControl, which leaves out tainted threads and followers):
+  // true when the card the turn ends with will have it.
+  noteRuleProposal(threadId: string, note: RuleProposalNote): boolean {
+    const st = this.threads.get(threadId);
+    const turn = st?.rt.turn;
+    if (!st || !turn || turn.local || !this.ruleProposals || st.rec.coordinatorHelperFor || this.coordinators?.forThread(threadId)) return false;
+    (turn.ruleProposals ??= []).push(note);
+    return ruleCarded(turn.ruleProposals, this.ruleProposals, note.id);
+  }
+
+  // A completed turn's card with an ask for each rule it proposed that
+  // still waits, after the agent's own (any repeating one's words go), as
+  // needing Mike; undefined when there are none. Its follow-ups go, as a
+  // card of asks has none.
+  private withRuleAsks(turn: Turn, said: ReturnType<typeof turnNeeds>): { said: NonNullable<ReturnType<typeof turnNeeds>>; held: RuleAsk[] } | undefined {
+    if (!this.ruleProposals || !turn.ruleProposals?.length) return undefined;
+    const { asks, held } = ruleAsks(turn.ruleProposals, this.ruleProposals, 0);
+    if (!held.length) return undefined;
+    const own = (said?.needs === 'you' ? (said.asks ?? []) : []).filter((a) => !held.some((h) => sameAsk(h, a.action))).slice(0, MAX_ASKS - held.length);
+    const { next: _n, nextPick: _p, nextSuggested: _s, ...rest } = said ?? { from: 'tool' as const };
+    return { said: { ...rest, needs: 'you', asks: [...own, ...asks] }, held: held.map((h, i) => ({ ...h, index: own.length + i })) };
+  }
+
+  // Mike's answers to the open card's rule asks (sendTo: only a message of
+  // his, from his apps, and never an agent's, which rpc-gate.ts strips):
+  // Add approves the proposal the ask stands for, Skip dismisses it, by
+  // the ask the runner put up, never the words. His own words leave it
+  // waiting. What came of it goes to the agent with this message.
+  private settleRuleAnswers(st: ThreadState, answers: AskAnswer[]): void {
+    const { rec } = st;
+    const card = rec.needs;
+    const open = rec.ruleAsks;
+    const host = this.ruleProposals;
+    if (!host || host.on?.() === false || !open || !card?.asks || open.seq !== card.seq || card.seq !== rec.lastTurnCompletedSeq) return;
+    const resolved: number[] = [];
+    const notes: string[] = [];
+    this.settlingRules = true;
+    try {
+      for (const a of answers) {
+        const held = open.items.find((h) => sameAsk(h, a.action) && card.asks![h.index] !== undefined && sameAsk(h, card.asks![h.index]!.action));
+        const pick = held && !card.resolved?.includes(held.index) && !resolved.includes(held.index) ? rulePick(a.answer) : undefined;
+        if (!held || !pick) continue;
+        const out = settleRuleAsk(held, pick, host);
+        notes.push(out.note);
+        if (out.resolved) resolved.push(held.index);
+      }
+    } finally {
+      this.settlingRules = false;
+    }
+    if (!notes.length) return;
+    rec.ruleNews = [...(rec.ruleNews ?? []), ...notes];
+    if (resolved.length) this.resolveAsks(st, resolved);
+    else this.markDirty(st);
+    // Another thread's card for the same proposal.
+    this.syncRuleAsks();
+  }
+
+  // A proposal approved or dismissed elsewhere (Librarian, another thread's
+  // card): its ask on any open card is done with, and that thread's agent
+  // hears what came of it with its next message.
+  syncRuleAsks(): void {
+    const host = this.ruleProposals;
+    if (!host || host.on?.() === false || this.settlingRules) return;
+    for (const st of this.threads.values()) {
+      const { rec, rt } = st;
+      const open = rec.ruleAsks;
+      const card = rec.needs;
+      if (!open || rt.deleted || !card?.asks || open.seq !== card.seq || card.seq !== rec.lastTurnCompletedSeq) continue;
+      const gone = open.items.filter((h) => !card.resolved?.includes(h.index) && !host.change(h.id));
+      if (!gone.length) continue;
+      rec.ruleNews = [...(rec.ruleNews ?? []), ...gone.map((h) => goneNote(h, host))];
+      this.resolveAsks(st, gone.map((h) => h.index));
+    }
+  }
+
+  resolveAsks(st: ThreadState, indexes: number[]): void {
     const card = st.rec.needs;
     if (!card?.asks || card.seq !== st.rec.lastTurnCompletedSeq) return;
     const resolved = new Set(card.resolved);
@@ -6131,7 +6236,9 @@ export class Runner {
     const unfinished = running || this.awaitingShells(st, Boolean(card)) || (this.coordinators?.forThread(rec.id) ? afterJobs : agentsStillWorking(background, afterJobs));
     const asks = card?.asks;
     const active = card && asks && this.coordinators?.activeAsks(rec.id, asks, card.seq);
-    const cleared = Boolean(asks?.length && active?.length === 0);
+    // Every ask settled elsewhere (a coordinator's task board, a rule
+    // approved or dismissed in Librarian): nothing is left on it for him.
+    const cleared = Boolean(asks?.length && (active?.length === 0 || (!this.coordinators?.forThread(rec.id) && asks.every((_, i) => card!.resolved?.includes(i)))));
     const pendingReviews = rec.reviews?.filter((review) => review.status === 'pending' && this.coordinators?.reviewAskVisible(rec.id, review.id) !== false);
     // A coordinator can do background work while the same decision is open.
     // Keep that attention signal steady instead of retracting and pushing it again.
@@ -6587,7 +6694,11 @@ export class Runner {
       ? `[Threadbear note: your previous turn left these carry-on items for the user (${prevNext.nextPick === 'one' ? 'pick one' : 'pick any'}): ${prevNext.next!.map((s, i) => `${i + 1}. "${s}"${prevNext.nextPick === 'one' && prevNext.nextSuggested === i ? ' (recommended)' : ''}`).join('; ')}. If you end with needs "nothing" and omit next, Threadbear will keep them; pass next: [...] to replace them or next: [] to clear them.]`
       : '';
     if (nextNote && rt.turn) rt.turn.nextReminded = true;
-    const lead = [standing, this.coordinators?.context(rec.id), woke, pressed, nextNote].filter(Boolean).join('\n\n');
+    // What became of its rule cards (rule-cards.ts), told once.
+    const ruleNews = rec.ruleNews;
+    const rules = ruleNews?.length ? ruleNewsLine(ruleNews) : '';
+    delete rec.ruleNews;
+    const lead = [standing, this.coordinators?.context(rec.id), woke, pressed, nextNote, rules].filter(Boolean).join('\n\n');
     try {
       this.sendWithVaultNews(st, message, (m) => rt.session!.send(lead ? { ...m, text: `${lead}\n\n${m.text}` } : m));
     } catch (e) {
@@ -6596,6 +6707,7 @@ export class Runner {
       rec.presses = presses;
       if (wokeBefore) rec.wakeNews = wokeBefore;
       if (nextNote && rt.turn) delete rt.turn.nextReminded;
+      if (ruleNews) rec.ruleNews = ruleNews;
       throw e;
     }
     if (!standing) return;

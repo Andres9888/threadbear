@@ -62,6 +62,32 @@ export function isGlobalRulesPath(rel: string): boolean {
   return GLOBAL_RULES_PATH.test(rel);
 }
 const PROPOSAL_ID_RE = /^[0-9a-f]{12}-[A-Za-z0-9._-]+\.md$/;
+// Beside a proposal: the approved text it was made against (saveProposal).
+const PROPOSAL_BASE = '.base';
+
+/**
+ * What approving a proposal writes: the text proposed, unless the file has
+ * changed since it was made (`base`, as it was then) and the proposal only
+ * added lines to it, as propose_rule's do. Then those lines go on the end
+ * of the file as it is now, any it has already left out: two rules proposed
+ * side by side, approved one after the other, keep both. A proposal that
+ * changed lines, or one with no base kept, is written as proposed.
+ */
+export function proposalResult(proposed: string, base: string | undefined, current: string): string {
+  if (base === undefined || current.trimEnd() === base.trimEnd()) return proposed;
+  const head = base.trimEnd();
+  if (head && !(proposed.startsWith(head) && (proposed.length === head.length || proposed[head.length] === '\n'))) return proposed;
+  const have = new Set(current.split('\n').map((l) => l.trim()));
+  const added = proposed
+    .slice(head.length)
+    .split('\n')
+    .filter((l) => l.trim() && !have.has(l.trim()));
+  if (!added.length) return current;
+  return current.trim() ? `${current.trimEnd()}\n${added.join('\n')}\n` : `${added.join('\n')}\n`;
+}
+
+/** The lines a pending proposal adds to its file, and takes out, as approving it would now. */
+export type ProposalChange = { id: string; targetPath: string; added: string[]; removed: string[] };
 
 const SIG_CONTEXT = 'threadbear-memory-vault-v1\n';
 const MAX_SIGS_BYTES = 2 * 1024 * 1024;
@@ -758,7 +784,6 @@ export class MemoryVault {
       return { outcome: 'rejected', path: rel, reason: `File exceeds the ${isGlobalRulesPath(rel) ? MAX_RULES_BODY : MAX_MEMORY_FILE}-byte limit.` };
     }
     const clean = text.replace(/\r\n/g, '\n');
-    const hash = sha256(clean).slice(0, 12);
     // A remote runner id that isn't a plain id still quarantines, under a
     // fixed name, never falls through to a trusted write.
     const screened = opts.screen ? newInstructionLike(this.read(rel) ?? '', clean) : undefined;
@@ -776,8 +801,7 @@ export class MemoryVault {
         const dest = this.offer(untrustedSource, rel, clean);
         return { outcome: 'quarantined_offer', path: dest, reason: why ?? `Blocked Tier-1 write from ${untrustedSource}; saved as untrusted offer.` };
       }
-      const dest = path.join(this.proposalsDir, `${hash}-${rel.replace(/\//g, '__')}`);
-      atomicWriteFileSync(dest, clean, 0o600);
+      const dest = this.saveProposal(rel, clean);
       return { outcome: 'proposed_tier1', path: dest, reason: 'Tier-1 rule requires user approval; saved in memory-vault-proposals/.' };
     }
 
@@ -787,6 +811,17 @@ export class MemoryVault {
     }
 
     return this.commitFile(this.dir, rel, clean, opts.author ?? 'agent', true);
+  }
+
+  // A Tier-1 proposal, named by its text's hash, with the approved text it
+  // was made against beside it (`<id>.base`, which no proposal id matches),
+  // so approving it after another proposal for the same file still keeps
+  // that one's lines (proposalResult).
+  private saveProposal(rel: string, text: string): string {
+    const dest = path.join(this.proposalsDir, `${sha256(text).slice(0, 12)}-${rel.replace(/\//g, '__')}`);
+    atomicWriteFileSync(dest, text, 0o600);
+    atomicWriteFileSync(`${dest}${PROPOSAL_BASE}`, this.read(rel) ?? '', 0o600);
+    return dest;
   }
 
   /** Explicit user-approved write for Tier-1 files (e.g. from Settings or UI approval). */
@@ -860,9 +895,7 @@ export class MemoryVault {
           continue;
         }
         if (isTier1VaultPath(rel)) {
-          const hash = sha256(text).slice(0, 12);
-          const dest = path.join(this.proposalsDir, `${hash}-${rel.replace(/\//g, '__')}`);
-          atomicWriteFileSync(dest, text, 0o600);
+          const dest = this.saveProposal(rel, text);
           results.push({ outcome: 'proposed_tier1', path: dest, reason: 'Tier-1 rule requires user approval; saved as proposal.' });
           continue;
         }
@@ -2315,12 +2348,14 @@ export class MemoryVault {
         continue;
       }
       if (st.isSymbolicLink() || !st.isFile()) continue;
-      const proposedText = readPlainFile(abs);
-      if (proposedText === undefined) continue;
+      const raw = readPlainFile(abs);
+      if (raw === undefined) continue;
       // Integrity check: filename prefix binds the proposal's content hash.
-      if (sha256(proposedText).slice(0, 12) !== e.name.slice(0, 12)) continue;
+      if (sha256(raw).slice(0, 12) !== e.name.slice(0, 12)) continue;
       const currentText = this.read(targetPath) ?? '';
-      const firstLine = proposedText
+      // What approving it writes now, so the panel's diff is what it does.
+      const proposedText = proposalResult(raw, readPlainFile(`${abs}${PROPOSAL_BASE}`), currentText);
+      const firstLine = raw
         .split('\n')
         .map((l) => l.trim())
         .find((l) => l && !l.startsWith('#')) ?? proposedText.trim().slice(0, 120);
@@ -2356,11 +2391,22 @@ export class MemoryVault {
     if (sha256(proposedText).slice(0, 12) !== id.slice(0, 12)) {
       return { ok: false, error: 'Proposal content changed on disk since it was created.' };
     }
-    const res = this.writeUserRule(targetPath, proposedText);
+    const res = this.writeUserRule(targetPath, proposalResult(proposedText, readPlainFile(`${abs}${PROPOSAL_BASE}`), this.read(targetPath) ?? ''));
     if (res.outcome !== 'written') return { ok: false, error: res.reason };
     fs.rmSync(abs, { force: true });
+    fs.rmSync(`${abs}${PROPOSAL_BASE}`, { force: true });
     this.log?.info('memory vault approved Tier-1 rule proposal', { id, path: targetPath });
     return { ok: true, path: targetPath };
+  }
+
+  /** What a pending proposal would change now (the "Add this rule" card, rule-cards.ts), or undefined once it's gone. */
+  proposalChange(id: string): ProposalChange | undefined {
+    const p = this.listProposals().find((x) => x.id === id);
+    if (!p) return undefined;
+    const lines = (t: string) => t.split('\n').map((l) => l.trim()).filter(Boolean);
+    const now = new Set(lines(p.currentText));
+    const after = new Set(lines(p.proposedText));
+    return { id, targetPath: p.targetPath, added: [...after].filter((l) => !now.has(l)), removed: [...now].filter((l) => !after.has(l)) };
   }
 
   /** Dismisses (deletes) a pending Tier-1 rule proposal without applying it. */
@@ -2384,6 +2430,7 @@ export class MemoryVault {
     }
     if (st.isSymbolicLink() || !st.isFile()) return { ok: false, error: 'Invalid proposal file.' };
     fs.rmSync(abs, { force: true });
+    fs.rmSync(`${abs}${PROPOSAL_BASE}`, { force: true });
     this.log?.info('memory vault dismissed Tier-1 rule proposal', { id });
     return { ok: true };
   }
@@ -2513,6 +2560,11 @@ export type MemoryThread = {
 export type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
 export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
 
+// A rule a thread's agent proposed with propose_rule, for the card its turn
+// ends with (rule-cards.ts): the proposal's id, and the project whose crew
+// rules it's for, by the title the thread knew it by.
+export type RuleProposalNote = { id: string; project?: { id: string; title: string } };
+
 export type MemoryToolControl = {
   on(): boolean;
   remember(thread: MemoryThread, args: RememberArgs): string;
@@ -2626,6 +2678,9 @@ export function memoryToolControl(deps: {
   scrub?: (text: string) => string;
   onChange?: () => void;
   now?: () => number;
+  // A proposal made by a thread that may have it on its card (Runner
+  // .noteRuleProposal): true when the card will have it.
+  proposed?: (threadId: string, note: RuleProposalNote) => boolean;
 }): MemoryToolControl {
   const { vault } = deps;
   const mustBeOn = () => {
@@ -2718,8 +2773,10 @@ export function memoryToolControl(deps: {
       // Topics are written out only once the vault has the global rules (vault-rules.ts).
       if (topic && vault.read('global/RULES.md') === undefined) throw new Error('No global rules (RULES.md) are approved yet, so a rule topic would reach no thread. Propose the rule without topic instead.');
       const rel = project ? `projects/${project.id}/CREW.md` : topic ? `global/rules/${topic}.md` : 'global/RULES.md';
+      const where = project ? `the "${project.title}" project's crew rules (CREW.md)` : topic ? `the global rule topic ${topic} (global/rules/${topic}.md)` : 'the global rules (RULES.md)';
       const current = vault.read(rel) ?? '';
       const line = /^[-*+]\s/.test(rule) ? rule : `- ${rule}`;
+      if (current.split('\n').some((l) => l.trim() === line.trim())) return `That rule is in ${where} already, so nothing was proposed.`;
       // Rules are instructions by nature and the user reads each before it
       // applies, so they aren't screened like memories; untrusted callers
       // still only reach memory-offers/.
@@ -2728,7 +2785,13 @@ export function memoryToolControl(deps: {
       if (r.outcome === 'rejected') throw new Error(`Not proposed: ${r.reason}`);
       deps.onChange?.();
       if (r.outcome !== 'proposed_tier1') return held(r, opts);
-      return `Proposed for ${project ? `the "${project.title}" project's crew rules (CREW.md)` : topic ? `the global rule topic ${topic} (global/rules/${topic}.md)` : 'the global rules (RULES.md)'}. Nothing changes until the user approves it in the Memory panel.`;
+      // Only a thread that could have written it itself gets the card: never
+      // one started from outside or at another runner's request (taint), or
+      // on another runner (which only reaches memory-offers/ above anyway).
+      const carded = !t.taint && !deps.remoteRunner?.() && deps.proposed?.(t.id, { id: path.basename(r.path), ...(project ? { project } : {}) });
+      return carded
+        ? `Proposed for ${where}. The user gets an Add or Skip card for it under your reply, so don't ask about it in your own end_turn asks.`
+        : `Proposed for ${where}. Nothing changes until the user approves it in the Memory panel.`;
     },
   };
 }
