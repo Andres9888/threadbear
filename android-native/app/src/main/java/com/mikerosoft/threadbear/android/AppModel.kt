@@ -941,7 +941,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
                     val claimed = shown.pairing.claimed(trial)
                     claimed to PhoneBackend(trial, claimed.token).me()
                 } ?: run {
-                    trial.close()
+                    closeLater(trial)
                     note("Couldn't reach ${shown.host}. Check this phone can reach it and try again.")
                     return@launch
                 }
@@ -953,16 +953,16 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
                 // Nothing on its way to the old pairing is watched on the new one.
                 commands.clear()
                 store.save(pairing)
-                trial.close()
+                closeLater(trial)
                 connect(pairing)
                 setIdentity(me)
                 note("Paired with ${shown.host}")
                 registerPush()
             } catch (e: CancellationException) {
-                trial.close()
+                closeLater(trial)
                 throw e
             } catch (e: Exception) {
-                trial.close()
+                closeLater(trial)
                 report(e)
             } finally {
                 pairingBusy.value = false

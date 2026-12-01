@@ -17,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
@@ -123,27 +122,27 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
         // Forward to the thread last backed out of, for a swipe left on a thread.
         CompositionLocalProvider(LocalPageForward provides rememberPageForward(nav)) {
         NavHost(nav, startDestination = "inbox") {
-            composable("inbox") {
+            composable("inbox") { entry ->
                 InboxScreen(
-                    open = whenResumed { id: String -> nav.openThread(id) },
-                    newThread = dropUnlessResumed { nav.navigate("new") { launchSingleTop = true } },
-                    settings = dropUnlessResumed { nav.navigate("settings") { launchSingleTop = true } },
+                    open = { id -> nav.fromTop(entry) { openThread(id) } },
+                    newThread = { nav.navigate("new") { launchSingleTop = true } },
+                    settings = { nav.navigate("settings") { launchSingleTop = true } },
                 )
             }
-            composable("new") {
+            composable("new") { entry ->
                 // The thread opens by itself through shell.justStarted (above), once the runner's made it.
-                NewThreadScreen(close = { nav.popBackStack() })
+                NewThreadScreen(close = { nav.fromTop(entry) { popBackStack() } })
             }
-            composable("settings") {
-                SettingsScreen(back = dropUnlessResumed { nav.popBackStack() }, runnerOrder = dropUnlessResumed { nav.navigate("settings/runners") })
+            composable("settings") { entry ->
+                SettingsScreen(back = { nav.fromTop(entry) { popBackStack() } }, runnerOrder = { nav.navigate("settings/runners") { launchSingleTop = true } })
             }
-            composable("settings/runners") { RunnerOrderScreen(back = dropUnlessResumed { nav.popBackStack() }) }
+            composable("settings/runners") { entry -> RunnerOrderScreen(back = { nav.fromTop(entry) { popBackStack() } }) }
             composable("thread/{id}") { entry ->
                 val context = androidx.compose.ui.platform.LocalContext.current
                 LaunchedEffect(entry.arguments?.getString("id")) { entry.arguments?.getString("id")?.let { Push.clear(context, it) } }
                 entry.arguments?.getString("id")?.let { ReportViewing(model, it) }
-                ThreadScreen(threadId = entry.arguments?.getString("id") ?: "", back = dropUnlessResumed { nav.popBackStack() },
-                    open = whenResumed { id: String -> nav.openThread(id) })
+                ThreadScreen(threadId = entry.arguments?.getString("id") ?: "", back = { nav.fromTop(entry) { popBackStack() } },
+                    open = { id -> nav.fromTop(entry) { openThread(id) } })
             }
         }
         }
@@ -216,15 +215,13 @@ private fun AskForNotifications(model: AppModel) {
 }
 
 /**
- * A tap on a page that isn't the one in front (sliding away, or not yet
- * in) does nothing, as [dropUnlessResumed] for a tap with a value: a quick
- * second tap went back twice, past the inbox to a blank screen, or opened
- * a thread twice.
+ * Only from the page on top: a second tap while a page slides away (Back
+ * twice, X twice, a row tapped twice) went back past the inbox to a blank
+ * screen, or opened a thread twice. A page covered meanwhile (a
+ * notification's thread over New thread) isn't popped from under it.
  */
-@Composable
-private fun <T> whenResumed(action: (T) -> Unit): (T) -> Unit {
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    return { if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) action(it) }
+private fun androidx.navigation.NavController.fromTop(entry: androidx.navigation.NavBackStackEntry, go: androidx.navigation.NavController.() -> Unit) {
+    if (currentBackStackEntry?.id == entry.id) go()
 }
 
 /**

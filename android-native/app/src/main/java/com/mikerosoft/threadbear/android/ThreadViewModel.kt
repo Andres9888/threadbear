@@ -28,6 +28,7 @@ import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -251,9 +252,10 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
                 sent(photos)
                 onSent()
                 locals.update { list -> list.map { if (it.key == key) it.copy(commandId = id) else it } }
+                ownSends += id
                 watch(key, id, pairingEpoch) { note ->
                     cardBack()
-                    if (note != "Cancelled") {
+                    if (note != "Cancelled" && refusalsSaid.add(id)) {
                         model.note("Didn't go through: ${note ?: "the runner refused it"}")
                         onRefused(words)
                     }
@@ -349,6 +351,35 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
             commandUntil(commandId, pairingEpoch) { it.state == CommandState.DONE || it.state == CommandState.FAILED }
         } else first
         if (last?.state == CommandState.FAILED) refused(last.note)
+    }
+
+    /** Sends from this page, which its own [watch] follows to the end. */
+    private val ownSends = HashSet<String>()
+    /** Sends whose refusal has been said, so it's said once. */
+    private val refusalsSaid = HashSet<String>()
+
+    /**
+     * While the page is up: a send that leaves the waiting list is read once
+     * more for how it ended (the iPhone's followWaiting and settle). One the
+     * runner took and then refused says why and gives its words back. This
+     * is for sends no watch of this page follows: made before it opened (the
+     * thread left and opened again mid-send).
+     */
+    suspend fun followWaiting(giveBack: (String) -> Unit): Nothing = coroutineScope {
+        var before: List<WaitingSend>? = null
+        waiting.collect { list ->
+            val left = before.orEmpty().filter { old ->
+                list.none { it.commandId == old.commandId } && old.commandId !in ownSends && old.commandId !in cancelling.value
+            }
+            before = list
+            for (send in left) launch {
+                val pairingEpoch = model.currentPairingEpoch
+                val status = commandUntil(send.commandId, pairingEpoch) { it.state == CommandState.DONE || it.state == CommandState.FAILED }
+                if (status?.state != CommandState.FAILED || status.note == "Cancelled" || !refusalsSaid.add(send.commandId)) return@launch
+                model.note("Didn't go through: ${status.note ?: "the runner refused it"}")
+                giveBack(send.text)
+            }
+        }
     }
 
     /** The command's first status that [until] takes, or null once it's gone, unpaired or unreadable. */

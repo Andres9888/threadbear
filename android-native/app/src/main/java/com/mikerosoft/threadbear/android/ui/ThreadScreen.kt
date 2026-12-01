@@ -105,6 +105,8 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
     val accounts by model.accounts.collectAsStateWithLifecycle()
     // The reply's words and photos (Composer.kt).
     val box = rememberPhotoBox("photoBox:$threadId")
+    // A send from before this page opened that the runner then refused: its words come back.
+    LaunchedEffect(vm) { vm.followWaiting { words -> if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(words) } }
     val rawThread = (loaded as? Loaded.Here)?.detail?.thread
     val pending by model.commands.entries.collectAsStateWithLifecycle()
     val thread = rawThread?.let { model.shown(it, pending) }
@@ -571,16 +573,18 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
     val done = thread.status == ThreadStatus.IDLE && !thread.needsYou && thread.archivedAt == null && !thread.jobGoing &&
         thread.waitState?.section != PhoneSection.RUNNING &&
         Turns.lastShown(messages)?.role == Role.ASSISTANT && nothingOnItsWay && answeredDone != lastSeq
-    // Saveable, so scrolling the card out of sight or turning the phone keeps them.
-    var picks by rememberSaveable(thread.asksSeq) { mutableStateOf(mapOf<Int, Int>()) }
-    // The card's Add details box: kept if the send's refused, as the card comes back.
-    var note by rememberSaveable(thread.asksSeq) { mutableStateOf("") }
-    var ticked by rememberSaveable(lastSeq, thread.nextPick) { mutableStateOf(setOf<Int>()) }
     val plan = remember(pending, messages) { Plans.plan(pending, messages) }
+    // CardDrafts: what's typed or picked on a card is saveable, as the card is a
+    // row of the transcript's lazy list (which forgets plain state once it
+    // scrolls out of sight) and a rotation makes the screen again. Each is
+    // keyed by its card: a saveable's own inputs don't check what's restored.
     when {
         pending is PendingApproval.Approval && plan != null -> PlanApprovalCard(pending, plan, tapped(pending.id)) { vm.respond(pending.id, it) }
         pending is PendingApproval.Approval -> ApprovalCard(pending, tapped(pending.id)) { vm.respond(pending.id, it) }
-        pending is PendingApproval.Questions -> QuestionCard(pending, tapped(pending.id)) { chosen, typed -> vm.answer(pending.id, pending.questions, chosen, typed) }
+        // Keyed by the card, as what's saved for one (CardDrafts) mustn't come back on another.
+        pending is PendingApproval.Questions -> androidx.compose.runtime.key(pending.id) {
+            QuestionCard(pending, tapped(pending.id)) { chosen, typed -> vm.answer(pending.id, pending.questions, chosen, typed) }
+        }
         pending is PendingApproval.Secret -> SecretCard(
             pending,
             com.mikerosoft.threadbear.kit.RunnerKeyPins.check(pending.key, model.runnerKey(thread.runnerId)),
@@ -600,12 +604,18 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
         // their line above it (the working line alone hid it, ThreadView.swift).
         showsAsks -> Column {
             thread.working?.let { WorkingLine(it) }
-            AsksCard(
-                asks, picks, busy = answeredAsks == thread.asksSeq,
-                pick = { i, c -> picks = if (c == null) picks - i else picks + (i to c) },
-                send = { vm.sendAsks(thread, picks, note) },
-                note = note, onNote = { note = it },
-            )
+            androidx.compose.runtime.key(thread.asksSeq) {
+                // Saveable (CardDrafts), so scrolling the card out of sight or turning the phone keeps them.
+                var picks by rememberSaveable { mutableStateOf(mapOf<Int, Int>()) }
+                // The card's Add details box: kept if the send's refused, as the card comes back.
+                var note by rememberSaveable { mutableStateOf("") }
+                AsksCard(
+                    asks, picks, busy = answeredAsks == thread.asksSeq,
+                    pick = { i, c -> picks = if (c == null) picks - i else picks + (i to c) },
+                    send = { vm.sendAsks(thread, picks, note) },
+                    note = note, onNote = { note = it },
+                )
+            }
         }
         thread.status == ThreadStatus.ERROR -> Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Line.Alert, null, Modifier.size(16.dp), tint = signals.failed)
@@ -615,7 +625,9 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
             )
         }
-        done -> DoneCard(
+        done -> androidx.compose.runtime.key(lastSeq, thread.nextPick) {
+            var ticked by rememberSaveable { mutableStateOf(setOf<Int>()) }
+            DoneCard(
             thread.next.orEmpty(), ticked, busy = answeredDone == lastSeq,
             nextPick = thread.nextPick, nextSuggested = thread.nextSuggestedIndex,
             looseEnds = thread.looseEnds.orEmpty(), openThread = LocalPushThread.current,
@@ -628,7 +640,8 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
             },
             send = { val next = thread.next.orEmpty(); vm.sendFollowUps(ticked.sorted().mapNotNull { next.getOrNull(it) }, lastSeq) },
             archive = { model.change(thread.threadId, ThreadChange.Archive); leave() },
-        )
+            )
+        }
         else -> Spacer(Modifier.height(1.dp))
     }
 }

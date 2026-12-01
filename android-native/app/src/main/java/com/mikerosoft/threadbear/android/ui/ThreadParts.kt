@@ -46,7 +46,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -553,9 +552,7 @@ fun GapView(gap: TurnGap) {
  */
 @Composable
 fun WorkingLine(text: String?) {
-    // Saveable: a row of the transcript's lazy list forgets plain state when it
-    // scrolls out of sight, and a rotation makes the screen again.
-    val started = rememberSaveable { System.currentTimeMillis() }
+    val started = remember { System.currentTimeMillis() }
     val now = rememberNow(1000)
     val seconds = maxOf(0L, (now.toEpochMilli() - started) / 1000)
     val elapsed = if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"

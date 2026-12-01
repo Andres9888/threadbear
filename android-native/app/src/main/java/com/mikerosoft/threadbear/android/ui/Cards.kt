@@ -207,11 +207,9 @@ fun ApprovalCard(card: PendingApproval.Approval, tapped: String?, respond: (Appr
 /** The agent's questions: pick per question, or write something else, then Send. */
 @Composable
 fun QuestionCard(card: PendingApproval.Questions, tapped: String?, send: (Map<Int, Set<String>>, String) -> Unit) {
-    // Saveable: the card is a row of the transcript's lazy list, which forgets
-    // plain state once it scrolls out of sight, and the activity is made
-    // again on a rotation or a theme change.
-    var chosen by rememberSaveable(card.id) { mutableStateOf(mapOf<Int, Set<String>>()) }
-    var typed by rememberSaveable(card.id) { mutableStateOf("") }
+    // Saveable, keyed by the card where it's drawn (ThreadScreen's CardDrafts).
+    var chosen by rememberSaveable { mutableStateOf(mapOf<Int, Set<String>>()) }
+    var typed by rememberSaveable { mutableStateOf("") }
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
     CardFrame(LocalSignals.current.needsYou) {
