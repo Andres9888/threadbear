@@ -1729,7 +1729,10 @@ async function main(): Promise<void> {
       const cursor = typeof r.cursor === 'string' && r.cursor.length <= 4096 ? r.cursor : undefined;
       const limit = Number.isInteger(r.limit) ? r.limit : undefined;
       req = { op: 'list', table, order: r.order === 'asc' ? 'asc' : 'desc', ...(limit !== undefined ? { limit } : {}), ...(cursor ? { cursor } : {}) };
-    } else if (r?.op === 'remove' && table && typeof r.id === 'string' && r.id.length <= 64) req = { op: 'remove', table, id: r.id };
+    } else if (r?.op === 'remove' && table && typeof r.id === 'string' && r.id.length <= 64) {
+      const tableId = typeof r.tableId === 'string' && r.tableId.length <= 64 ? r.tableId : undefined;
+      req = { op: 'remove', table, id: r.id, ...(tableId ? { tableId } : {}) };
+    }
     else throw new RpcError(ErrorCode.badParams, 'Ask for tables, list or remove.');
     const source = crypto.createHash('sha256').update(p.path).digest('hex');
     const expected = typeof p.expected === 'string' && p.expected.length <= 4096 ? p.expected : undefined;

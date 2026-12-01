@@ -989,7 +989,11 @@ impl SidePane {
                     let tables = answer["available"] == true && answer["hasTables"] == true && url.is_some();
                     let known = answer["available"] != true || answer.get("hasTables").is_some();
                     if known && (!tables || page.data.url != url) {
+                        // The count of requests carries on, so no answer to
+                        // one made before can pass for one made after.
+                        let generation = page.data.generation + 1;
                         page.data = Default::default();
+                        page.data.generation = generation;
                     }
                     if known {
                         page.data.has_tables = tables;

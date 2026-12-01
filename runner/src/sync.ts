@@ -2516,10 +2516,12 @@ export class ConvexSync {
     // The app names the web copy its rows came from: one put up in its place
     // since (removed and published again) is another page's data.
     const expectedSlug = expected ? /\/a\/([a-f0-9]{32})$/.exec(new URL(expected).pathname)?.[1] : undefined;
-    if (expected !== undefined && expectedSlug !== slug) throw new Error('The web copy changed. Refresh to see its data.');
-    const res = (await this.backend('mutation', 'sync:artifactData', { key, slug, req })) as { ok: boolean; result?: unknown; error?: string };
+    // Listing the tables is how the app learns the current copy, so it
+    // answers for whatever copy is there now, and says which.
+    if (req.op !== 'tables' && expected !== undefined && expectedSlug !== slug) throw new Error('The web copy changed. Refresh to see its data.');
+    const res = (await this.backend('mutation', 'sync:artifactData', { key, slug, req })) as { ok: boolean; result?: Record<string, unknown>; error?: string };
     if (!res.ok) throw new Error(res.error ?? 'Could not read this page\'s data.');
-    return res.result;
+    return req.op === 'tables' ? { ...res.result, url: this.rewriteArtifactUrl(status.url) } : res.result;
   }
 
   async syncArtifact(

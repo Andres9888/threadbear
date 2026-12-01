@@ -155,10 +155,11 @@ export const listRows = query({
 // How many rows each of a page's tables holds, for its owner.
 export const tableCounts = query({
   args: { slug: v.string() },
-  returns: v.array(v.object({ name: v.string(), rows: v.number() })),
+  // `id` tells this table from one taken out and put back under its name.
+  returns: v.array(v.object({ name: v.string(), rows: v.number(), id: v.string() })),
   handler: async (ctx, { slug }) => {
     const tables = await ctx.db.query('tables').withIndex('by_slug_name', (q) => q.eq('slug', slug)).take(TABLE_SCAN_LIMIT);
-    return tables.map((t) => ({ name: t.name, rows: t.rowCount }));
+    return tables.map((t) => ({ name: t.name, rows: t.rowCount, id: t._id }));
   },
 });
 
@@ -244,14 +245,19 @@ export const removeRow = mutation({
     slug: v.string(),
     table: v.string(),
     id: v.string(),
+    // The table the caller saw (tableCounts' id): a different one under the
+    // same name is missing to it.
+    tableId: v.optional(v.string()),
   },
   returns: v.union(
     v.object({ ok: v.literal(true), removed: v.boolean() }),
     v.object({ ok: v.literal(false), code: v.union(v.literal('missing'), v.literal('invalid')), error: v.string() }),
   ),
-  handler: async (ctx, { slug, table, id }) => {
+  handler: async (ctx, { slug, table, id, tableId }) => {
     const spec = await tableByName(ctx, slug, table);
-    if (!spec) return { ok: false as const, code: 'missing' as const, error: `Table "${table}" does not exist.` };
+    if (!spec || (tableId !== undefined && spec._id !== tableId)) {
+      return { ok: false as const, code: 'missing' as const, error: `Table "${table}" has changed. Refresh to see it.` };
+    }
     if (!ROW_ID_RE.test(id)) {
       return { ok: false as const, code: 'invalid' as const, error: 'Row id must be 1-64 letters, digits, _ or -.' };
     }

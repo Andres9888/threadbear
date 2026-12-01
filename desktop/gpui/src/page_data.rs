@@ -48,8 +48,14 @@ pub(crate) struct PageData {
     /// lands on a copy put up in its place since.
     pub url: Option<String>,
     /// Bumped by every request that replaces what's shown: an answer to an
-    /// older one is dropped.
+    /// older one is dropped. It only ever grows, a reset included.
     pub generation: u64,
+    /// The columns shown, worked out when the rows or the table change
+    /// rather than at every frame.
+    pub cols: Vec<String>,
+    /// Rows deleted here that the runner hasn't confirmed: kept out of
+    /// anything read meanwhile.
+    pub pending: std::collections::HashSet<String>,
 }
 
 /// The page the Data view stands in for: its name, for an export's file,
@@ -66,6 +72,8 @@ pub(crate) struct Table {
     pub max_rows: u64,
     pub rows: u64,
     pub fields: Vec<String>,
+    /// Which table this is, apart from one put back under its name later.
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +100,9 @@ impl PageData {
         }
         let mut counts: Vec<(String, usize)> = Vec::new();
         let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for row in &self.rows {
+        // Oldest rows first, so among keys used as often, the ones there
+        // first win: a visitor can't post a row older than the rest.
+        for row in self.rows.iter().rev() {
             if let Some(obj) = row.data.as_object() {
                 for key in obj.keys() {
                     match index.get(key) {
@@ -123,6 +133,7 @@ fn parse_tables(result: &Value) -> Vec<Table> {
                         access: t["access"].as_str().unwrap_or("owner").to_owned(),
                         max_rows: t["maxRows"].as_u64().unwrap_or(0),
                         rows: t["rows"].as_u64().unwrap_or(0),
+                        id: t["id"].as_str().map(str::to_owned),
                         fields: t["fields"]
                             .as_array()
                             .map(|f| {
@@ -372,11 +383,22 @@ impl SidePane {
                 }
                 match result {
                     Ok(result) => {
+                        // The copy there now: one put up in place of the one
+                        // the rows came from starts the view again.
+                        let url = result["url"].as_str().map(str::to_owned);
+                        if url.is_some() && url != data.url {
+                            data.url = url;
+                            data.tables.clear();
+                            data.rows.clear();
+                            data.more = None;
+                            data.confirming = None;
+                            data.pending.clear();
+                        }
                         let tables = parse_tables(&result);
-                        let was = data.table().map(|t| t.name.clone());
+                        let was = data.table().map(|t| (t.name.clone(), t.id.clone()));
                         let keep = was
                             .as_ref()
-                            .and_then(|name| tables.iter().position(|t| &t.name == name));
+                            .and_then(|(name, id)| tables.iter().position(|t| &t.name == name && &t.id == id));
                         data.selected = keep.unwrap_or(0);
                         data.tables = tables;
                         // Another table now, or none: its rows and their
@@ -386,6 +408,7 @@ impl SidePane {
                             data.more = None;
                             data.confirming = None;
                         }
+                        data.cols = data.columns();
                         data.has_tables = !data.tables.is_empty();
                         if !data.has_tables {
                             data.showing = false;
@@ -440,20 +463,25 @@ impl SidePane {
                 let Some((data, _)) = this.page_data_mut(&panel_id, opened) else {
                     return;
                 };
-                // Another tab, a refresh or a delete since: this answer is old.
-                if data.generation != generation || data.table().map(|t| t.name.as_str()) != Some(table.as_str()) {
+                // Another tab, copy, refresh or delete since: this answer is old.
+                if data.generation != generation
+                    || data.url != url
+                    || data.table().map(|t| t.name.as_str()) != Some(table.as_str())
+                {
                     return;
                 }
                 data.loading = false;
                 match result {
                     Ok(result) => {
-                        let (rows, cursor) = parse_rows(&result);
+                        let (mut rows, cursor) = parse_rows(&result);
+                        rows.retain(|r| !data.pending.contains(&r.id));
                         if more {
                             data.rows.extend(rows);
                         } else {
                             data.rows = rows;
                         }
                         data.more = cursor;
+                        data.cols = data.columns();
                     }
                     Err(message) => data.error = Some(message),
                 }
@@ -492,14 +520,16 @@ impl SidePane {
         }
         data.selected = index;
         data.rows.clear();
+        data.cols = data.columns();
         data.more = None;
         data.confirming = None;
         data.notice = None;
         self.load_page_rows(panel_id, opened, false, cx);
     }
 
-    /// Delete, after its second click: gone from the list at once, and back
-    /// with the runner's reason if it says no.
+    /// Delete, after its second click: gone from the list at once, kept out
+    /// of anything read before the runner confirms, and back with the
+    /// runner's reason if it says no.
     fn delete_page_row(&mut self, panel_id: &str, opened: u64, id: String, cx: &mut Context<Self>) {
         let Some((data, real)) = self.page_data_mut(panel_id, opened) else {
             return;
@@ -511,34 +541,41 @@ impl SidePane {
         }
         data.confirming = None;
         data.notice = None;
-        let Some(table) = data.table().map(|t| t.name.clone()) else {
+        let Some((table, table_id)) = data.table().map(|t| (t.name.clone(), t.id.clone())) else {
             return;
         };
-        // Anything still loading was read before the delete: drop it.
-        data.generation += 1;
-        data.loading = false;
+        data.pending.insert(id.clone());
         data.rows.retain(|r| r.id != id);
         if let Some(t) = data.tables.get_mut(data.selected) {
             t.rows = t.rows.saturating_sub(1);
         }
         let url = data.url.clone();
-        let call = self.page_data_call(
-            &real,
-            url.as_deref(),
-            json!({ "op": "remove", "table": table, "id": id }),
-        );
+        let mut req = json!({ "op": "remove", "table": table, "id": id });
+        if let Some(table_id) = &table_id {
+            req["tableId"] = json!(table_id);
+        }
+        let call = self.page_data_call(&real, url.as_deref(), req);
         let panel_id = panel_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
-                if let Err(message) = result {
-                    if let Some((data, _)) = this.page_data_mut(&panel_id, opened) {
-                        data.notice = Some(format!("Couldn't delete: {message}"));
-                    }
+                let Some((data, _)) = this.page_data_mut(&panel_id, opened) else {
+                    return;
+                };
+                data.pending.remove(&id);
+                let Err(message) = result else {
+                    return;
+                };
+                // Only for the copy and table still on screen.
+                let same = data.showing
+                    && data.url == url
+                    && data.table().map(|t| (&t.name, &t.id)) == Some((&table, &table_id));
+                if same {
+                    data.notice = Some(format!("Couldn't delete: {message}"));
                     this.load_page_tables(&panel_id, opened, true, cx);
-                    cx.notify();
                 }
+                cx.notify();
             })
             .ok();
         })
@@ -563,7 +600,7 @@ impl SidePane {
             data.exported = None;
             data.error = None;
             data.notice = None;
-            (real, table, data.url.clone(), data.columns())
+            (real, table, data.url.clone(), data.cols.clone())
         };
         let client = self.client.clone();
         let panel_id = panel_id.to_owned();
@@ -718,7 +755,7 @@ impl SidePane {
                     }))
             }));
 
-        let columns = data.columns();
+        let columns = data.cols.clone();
         let header = h_flex()
             .flex_none()
             .px(px(10.))
@@ -962,7 +999,7 @@ mod tests {
     #[test]
     fn columns_follow_fields_or_the_rows() {
         let mut data = PageData {
-            tables: vec![Table { name: "t".into(), access: "owner".into(), max_rows: 5, rows: 1, fields: vec![] }],
+            tables: vec![Table { name: "t".into(), access: "owner".into(), max_rows: 5, rows: 1, fields: vec![], id: None }],
             rows: vec![Row { id: "a".into(), data: json!({ "b": 1, "a": 2 }), created_at: 0. }],
             ..Default::default()
         };
@@ -974,5 +1011,13 @@ mod tests {
         data.rows = (0..3).map(|i| Row { id: i.to_string(), data: json!({ "name": "n" }), created_at: 0. }).collect();
         data.rows.insert(0, Row { id: "junk".into(), data: Value::Object((0..9).map(|i| (format!("j{i}"), json!(1))).collect()), created_at: 0. });
         assert_eq!(data.columns()[0], "name");
+        // Used as often: the oldest row's keys win over a newer junk row's.
+        data.rows = vec![
+            Row { id: "junk".into(), data: Value::Object((0..8).map(|i| (format!("j{i}"), json!(1))).collect()), created_at: 2. },
+            Row { id: "ann".into(), data: json!({ "name": "Ann", "email": "a@x" }), created_at: 1. },
+        ];
+        let mut first: Vec<String> = data.columns()[..2].to_vec();
+        first.sort();
+        assert_eq!(first, vec!["email".to_owned(), "name".to_owned()]);
     }
 }

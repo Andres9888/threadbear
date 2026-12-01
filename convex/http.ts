@@ -162,7 +162,9 @@ export function parseArtifactDataRequest(body: Record<string, unknown>) {
     case 'remove': {
       const id = str(body.id);
       if (!table || !id) return null;
-      return { op: 'remove' as const, table, id };
+      const tableId = body.tableId === undefined ? undefined : str(body.tableId);
+      if (tableId === null) return null;
+      return { op: 'remove' as const, table, id, ...(tableId !== undefined ? { tableId } : {}) };
     }
     default:
       return null;

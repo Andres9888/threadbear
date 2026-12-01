@@ -62,6 +62,7 @@ export const artifactDataRequest = v.union(
     op: v.literal('remove'),
     table: v.string(),
     id: v.string(),
+    tableId: v.optional(v.string()),
   }),
 );
 
@@ -571,8 +572,8 @@ export async function readArtifactData(ctx: QueryCtx, opts: { slug: string; isOw
   if (req.op === 'tables') {
     if (!isOwner) return { ok: true, status: 200, result: { mode: 'public', tables: allowed.tables.filter((t) => t.access !== 'owner') } };
     const counts = await ctx.runQuery(components.artifactData.lib.tableCounts, { slug });
-    const rows = Object.fromEntries(counts.map((c) => [c.name, c.rows]));
-    return { ok: true, status: 200, result: { mode: 'owner', tables: allowed.tables.map((t) => ({ ...t, rows: rows[t.name] ?? 0 })) } };
+    const byName = new Map(counts.map((c) => [c.name, c]));
+    return { ok: true, status: 200, result: { mode: 'owner', tables: allowed.tables.map((t) => ({ ...t, rows: byName.get(t.name)?.rows ?? 0, id: byName.get(t.name)?.id })) } };
   }
   if (req.op !== 'list') return { ok: false, status: 400, error: 'Use a mutation for writes.' };
   const res = await ctx.runQuery(components.artifactData.lib.listRows, {
@@ -614,7 +615,7 @@ export async function runArtifactData(ctx: MutationCtx, opts: { slug: string; is
     return { ok: true, status: 200, result: { row: res.row } };
   }
   if (req.op !== 'remove') return { ok: false, status: 400, error: 'Unknown operation.' };
-  const res = await ctx.runMutation(components.artifactData.lib.removeRow, { slug, table: req.table, id: req.id });
+  const res = await ctx.runMutation(components.artifactData.lib.removeRow, { slug, table: req.table, id: req.id, ...(req.tableId !== undefined ? { tableId: req.tableId } : {}) });
   if (!res.ok) return { ok: false, status: res.code === 'missing' ? 404 : 400, error: res.error };
   return { ok: true, status: 200, result: { removed: res.removed } };
 }
