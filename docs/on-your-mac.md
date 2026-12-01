@@ -1086,7 +1086,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   `memory-vault-views/` into every provider's fresh sessions. A snapshot is
   named by a hash of its files, so sessions with the same memory share one;
   it's removed once no thread active in the last 14 days names it and it's
-  an hour old.
+  an hour old (14 days old while a runner handover is under way).
   Agent writes to Tier-1 rule files (`RULES.md`, `CREW.md`, `COORDINATOR.md`)
   save as proposals under `memory-vault-proposals/`, and untrusted or remote
   writes quarantine under `memory-offers/`. On backend API 117 and newer,

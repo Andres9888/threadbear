@@ -492,6 +492,12 @@ export type Runtime = {
   retriedFresh: boolean;
   // News of the standing instructions went out in this turn (settleInstructionsNews).
   instructionsNewsSent?: boolean;
+  // Vault memory went out in this turn (vaultNews, settleInstructionsNews).
+  vaultNewsSent?: boolean;
+  // What the record said the session had of the vault before the last fresh
+  // brief, for a fresh start that turns out to resume the old session
+  // ("Session ID already in use", onExited).
+  vaultBeforeFresh?: { told?: string[]; views?: string[]; newsAt?: number };
   // Where the live session's transcript was carried from, if it moved
   // folder; used only if resuming the copy fails.
   carried?: ThreadRecord['handoff'];
@@ -687,11 +693,18 @@ export type Drain = {
 };
 
 // What a session's vault brief covers (Runner.vaultScope, RunnerDeps.memoryBrief).
-export type VaultBriefRequest = { role: VaultRole; projectIds: string[]; projectsOnly?: boolean };
+// `coordinates`: the project whose COORDINATOR.md a coordinator gets.
+export type VaultBriefRequest = { role: VaultRole; projectIds: string[]; coordinates?: string; projectsOnly?: boolean };
 
-// The snapshot views a thread's record keeps naming (ThreadRecord.vaultViews):
-// one per project joined mid-session at most, so a few.
+// The snapshot views a thread's record keeps naming (ThreadRecord.vaultViews),
+// the first always kept: it's the one its system prompt names.
 const VAULT_VIEWS_KEPT = 16;
+
+function withView(views: string[] | undefined, view: string | undefined): string[] | undefined {
+  const list = [...new Set([...(views ?? []), ...(view ? [view] : [])])];
+  const kept = list.length > VAULT_VIEWS_KEPT ? [list[0]!, ...list.slice(-(VAULT_VIEWS_KEPT - 1))] : list;
+  return kept.length ? kept : undefined;
+}
 
 export type RunnerDeps = {
   // Box mode (src/box-mode.ts): the one thread this runner exists for
@@ -3020,8 +3033,10 @@ export class Runner {
     if (command && rec.provider === 'claude' && /^\/clear\b/i.test(msg.text.trim())) {
       this.emit(st, { type: 'system.note', text: 'Cleared the conversation. The agent starts fresh from your next message; the transcript above stays here for you.' }, msg.turnId);
       // The same CLI goes on with the system prompt it started with, and
-      // whatever a message told it has gone (Codex review).
+      // whatever a message told it has gone (Codex review), vault memory
+      // included: the whole brief goes with the next message.
       if (rec.instructionsTold !== undefined) rec.instructionsTold = INSTRUCTIONS_REWOUND;
+      if (rec.vaultNewsAt !== undefined) delete rec.vaultTold;
     }
     while (rt.preparing) await rt.preparing;
     if (gone()) return;
@@ -3234,7 +3249,7 @@ export class Runner {
       tmpDir: path.join(paths.run(this.cfg.home), 'tmp'),
       allowRules: rec.allowRules ?? [],
       env: threadEnv(rec.id, this.cfg.home, undefined, this.threadKey?.(rec.id)),
-      ...this.briefFor(rec, resume),
+      ...this.briefFor(rec, resume, st.rt),
       ...(claudeSkipped ? { untrustedProjectSettings: claudeSettingsWithoutCommands(rec.cwd) } : {}),
       // Read at each call, from the thread's folder then (the thread's own
       // record once there is one: a CLI started ahead of it was started
@@ -4568,6 +4583,16 @@ export class Runner {
           rec.sessionUsed = true;
           // The old session goes on, not the fresh one the brief was for.
           if (rec.instructionsTold !== undefined) rec.instructionsTold = INSTRUCTIONS_REWOUND;
+          // With what it had of the vault (Neon, 1 Dec).
+          const before = rt.vaultBeforeFresh;
+          if (before) {
+            if (before.told === undefined) delete rec.vaultTold;
+            else rec.vaultTold = before.told;
+            if (before.views === undefined) delete rec.vaultViews;
+            else rec.vaultViews = before.views;
+            if (before.newsAt === undefined) delete rec.vaultNewsAt;
+            else rec.vaultNewsAt = before.newsAt;
+          }
         } else {
           rec.sessionUsed = false;
           rec.nativeSessionId = crypto.randomUUID();
@@ -6125,7 +6150,7 @@ export class Runner {
   // What a starting session is told about the thread's projects. Only a
   // fresh session: Claude Code keeps a resumed session's system prompt and
   // ignores an appended one, so a resume hears through projectNews.
-  briefFor(rec: ThreadRecord, resume: boolean): { instructions?: string } {
+  briefFor(rec: ThreadRecord, resume: boolean, rt?: Runtime): { instructions?: string } {
     if (resume) return {};
     const parts: string[] = [];
     // Mike's own standing instructions first: they're for everything.
@@ -6144,14 +6169,16 @@ export class Runner {
       if (brief) parts.push(brief);
     }
     if (this.memoryBrief) {
+      if (rt) rt.vaultBeforeFresh = { told: rec.vaultTold, views: rec.vaultViews, newsAt: rec.vaultNewsAt };
       const scope = this.vaultScope(rec);
       const vault = this.memoryBrief(rec, scope);
-      // What this session has been given, for vaultNews; nothing while the
-      // experiment is off, so turning it on brings only what's new since.
+      // What this session has been given, for vaultNews: nothing while the
+      // experiment is off, so turning it on brings the whole brief.
       if (vault) rec.vaultTold = scope.projectIds;
       else delete rec.vaultTold;
       if (vault?.view) rec.vaultViews = [vault.view];
       else delete rec.vaultViews;
+      delete rec.vaultNewsAt;
       if (vault?.text) parts.push(vault.text);
     }
     // Where its worktree is and how its work gets to main.
@@ -6338,6 +6365,8 @@ export class Runner {
     const pressed = this.takePressNews(st);
     const wokeBefore = structuredClone(rec.wakeNews);
     const woke = this.takeWakeNews(st, message.id);
+    const vaultBefore = { told: rec.vaultTold, views: rec.vaultViews };
+    const vault = this.vaultNews(rec);
     const prevNext =
       !rt.turn?.byMike &&
       !rt.turn?.nextReminded &&
@@ -6350,7 +6379,7 @@ export class Runner {
       ? `[Threadbear note: your previous turn left these carry-on items for the user (${prevNext.nextPick === 'one' ? 'pick one' : 'pick any'}): ${prevNext.next!.map((s, i) => `${i + 1}. "${s}"${prevNext.nextPick === 'one' && prevNext.nextSuggested === i ? ' (recommended)' : ''}`).join('; ')}. If you end with needs "nothing" and omit next, Threadbear will keep them; pass next: [...] to replace them or next: [] to clear them.]`
       : '';
     if (nextNote && rt.turn) rt.turn.nextReminded = true;
-    const lead = [standing, this.coordinators?.context(rec.id), woke, pressed, nextNote].filter(Boolean).join('\n\n');
+    const lead = [standing, this.coordinators?.context(rec.id), woke, pressed, nextNote, vault].filter(Boolean).join('\n\n');
     try {
       rt.session!.send(lead ? { ...message, text: `${lead}\n\n${message.text}` } : message);
     } catch (e) {
@@ -6359,7 +6388,15 @@ export class Runner {
       rec.presses = presses;
       if (wokeBefore) rec.wakeNews = wokeBefore;
       if (nextNote && rt.turn) delete rt.turn.nextReminded;
+      if (vaultBefore.told === undefined) delete rec.vaultTold;
+      else rec.vaultTold = vaultBefore.told;
+      if (vaultBefore.views === undefined) delete rec.vaultViews;
+      else rec.vaultViews = vaultBefore.views;
       throw e;
+    }
+    if (vault) {
+      rt.vaultNewsSent = true;
+      rec.vaultNewsAt = this.store.log(rec.id).lastSeq;
     }
     if (!standing) return;
     // A turn that ends any other way may have dropped it (a message Codex was
@@ -6397,60 +6434,72 @@ export class Runner {
     this.settlePresses(rec, completed);
     if (rt.instructionsNewsSent && !completed && rec.instructionsTold !== undefined) rec.instructionsTold = INSTRUCTIONS_REWOUND;
     rt.instructionsNewsSent = false;
+    // Vault memory too: the whole brief goes with the next message. Its
+    // folders stay named, as the message may have arrived.
+    if (rt.vaultNewsSent && !completed) delete rec.vaultTold;
+    rt.vaultNewsSent = false;
   }
 
   // The thread's projects its session hasn't been told about, as lines to
   // put before its next message, or undefined. A thread whose session
   // predates projects (never told anything) gets the whole brief.
   projectNews(rec: ThreadRecord): string | undefined {
-    // First: it reads projectsTold as it was.
-    const vault = this.vaultNews(rec);
-    if (!this.projects) return vault;
+    if (!this.projects) return undefined;
     const ids = this.projects.briefIds(rec);
     const told = rec.projectsTold;
     const fresh = ids.filter((id) => !told?.includes(id));
     rec.projectsTold = ids;
-    const news = !fresh.length ? undefined : told === undefined ? this.projects.brief(rec) : this.projects.joinedLines(fresh);
-    return [news, vault].filter(Boolean).join('\n\n') || undefined;
+    if (!fresh.length) return undefined;
+    return told === undefined ? this.projects.brief(rec) : this.projects.joinedLines(fresh);
   }
 
   // The vault role a thread's session gets and the projects its memory
   // covers (memoryVault experiment). A coordinator's helper is in no project
   // itself, so it gets its coordinator's project too, but never that
   // project's COORDINATOR.md, which is for the coordinator alone.
+  // A coordinator can be in other projects too: only the one it coordinates
+  // gives it COORDINATOR.md.
   vaultScope(rec: ThreadRecord): VaultBriefRequest {
     const own = this.projects?.briefIds(rec) ?? [];
-    if (this.coordinators?.forThread(rec.id)) return { role: 'coordinator', projectIds: own };
+    const live = (id: string) => {
+      const project = this.projects?.record(id);
+      return project && !project.archived ? [id] : [];
+    };
+    const coordinator = this.coordinators?.forThread(rec.id);
+    if (coordinator) return { role: 'coordinator', projectIds: [...new Set([...live(coordinator.projectId), ...own])], coordinates: coordinator.projectId };
     const owner = this.coordinators?.helperOwner(rec.id);
     if (!owner) return { role: 'normal', projectIds: own };
-    const project = this.projects?.record(owner.projectId);
-    const theirs = project && !project.archived ? [owner.projectId] : [];
-    return { role: 'helper', projectIds: [...new Set([...theirs, ...own])] };
+    return { role: 'helper', projectIds: [...new Set([...live(owner.projectId), ...own])] };
   }
 
-  // Vault memory the session hasn't been given (memoryVault experiment), as
-  // a block to go before its next message, as projectNews's lines do: the
-  // projects it joined since it started (the librarian files most threads
-  // after their first message, and an agent's own join_project says nothing
-  // of the vault), each once. And when a snapshot folder it was pointed at
-  // has gone (its thread was archived, or idle past VAULT_VIEW_ACTIVE_MS),
-  // its whole brief again with a fresh one.
+  // Vault memory the session hasn't been given (memoryVault experiment), to
+  // go before its next message (sendWithInstructionsNews, so a message sent
+  // into a running turn carries it too): the projects it joined since it
+  // started (the librarian files most threads after their first message,
+  // and an agent's own join_project says nothing of the vault), each once.
+  // The whole brief instead when the record doesn't say what it has
+  // (vaultTold unset: a session from before vaultTold, one started with the
+  // experiment off, or one whose messages carrying it may have gone: a
+  // clear, a rewind, a turn that didn't complete), or when a snapshot folder
+  // it was pointed at has gone (its thread was archived, or idle past
+  // VAULT_VIEW_ACTIVE_MS).
   vaultNews(rec: ThreadRecord): string | undefined {
     if (!this.memoryBrief) return undefined;
     const scope = this.vaultScope(rec);
-    // A session from before vaultTold was told the vault of its projects then.
-    const told = rec.vaultTold ?? rec.projectsTold ?? [];
-    const fresh = scope.projectIds.filter((id) => !told.includes(id));
+    const told = rec.vaultTold;
     const gone = Boolean(this.memoryViewKept && rec.vaultViews?.some((v) => !this.memoryViewKept!(v)));
-    if (!fresh.length && !gone) return undefined;
-    const vault = this.memoryBrief(rec, gone ? scope : { ...scope, projectIds: fresh, projectsOnly: true });
+    const whole = told === undefined || gone;
+    const fresh = whole ? scope.projectIds : scope.projectIds.filter((id) => !told.includes(id));
+    if (!whole && !fresh.length) return undefined;
+    const vault = this.memoryBrief(rec, whole ? scope : { ...scope, projectIds: fresh, projectsOnly: true });
     if (!vault) return undefined;
     rec.vaultTold = scope.projectIds;
-    if (gone) rec.vaultViews = vault.view ? [vault.view] : [];
-    else if (vault.view) rec.vaultViews = [...new Set([...(rec.vaultViews ?? []), vault.view])].slice(-VAULT_VIEWS_KEPT);
-    if (!rec.vaultViews?.length) delete rec.vaultViews;
+    rec.vaultViews = withView(gone ? rec.vaultViews?.filter((v) => this.memoryViewKept!(v)) : rec.vaultViews, vault.view);
+    if (!rec.vaultViews) delete rec.vaultViews;
     if (!vault.text) return undefined;
-    return gone ? `Note from Threadbear: the memory snapshot folder this session was given has since been cleared, so here is its memory brief again with a fresh one.\n\n${vault.text}` : vault.text;
+    if (!whole) return vault.text;
+    const why = gone ? 'the memory snapshot folder this session was given has since been cleared, so here is its memory brief again with a fresh one' : "here is this session's memory brief, as what it had of it may be missing or out of date. It replaces any earlier one";
+    return `Note from Threadbear: ${why}.\n\n${vault.text}`;
   }
 
   // Snapshot views (memory-vault-views/) a session may still read: those of

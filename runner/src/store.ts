@@ -408,6 +408,9 @@ export type ThreadRecord = {
   // session has been pointed at, oldest first: kept on disk while the thread
   // is active (Runner.vaultViewsInUse).
   vaultViews?: string[];
+  // Where the event log was up to when a message last carried vault memory
+  // (Runner.vaultNews), so a clear or a rewind past it sends it again.
+  vaultNewsAt?: number;
   // The hash of Mike's standing instructions the native session was last
   // told, so it hears each change once; 'cleared' or 'rewound' (instructions.ts).
   // Absent while it has never held any.

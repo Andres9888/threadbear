@@ -548,11 +548,17 @@ async function main(): Promise<void> {
   const instructions = new InstructionsStore({ home: cfg.home, token, publish: (n) => runner.publish(n) });
   // Unified git-backed Markdown Memory Vault (memory-vault.ts, memoryVault experiment),
   // HMAC-keyed by the runner's startup token so direct filesystem edits cannot bypass gates.
-  // Its snapshot views stay while a thread names one, which only a runner
-  // holding every thread can say: not a draining one (its threads went to the
-  // new one), nor one whose draining peers still have threads it hasn't
-  // loaded (Handovers). Meanwhile only views unused for 14 days go.
-  const memoryVault = new MemoryVault({ dataDir: cfg.home, token, log, viewsInUse: () => (draining || !runner || peers.status().length ? undefined : runner.vaultViewsInUse()) });
+  // A snapshot view a thread here names stays. Whether one none names is
+  // unused only a runner holding every thread can say: not a draining one
+  // (its other threads went to the new one), nor one whose draining peers
+  // still have threads it hasn't loaded, or that are on their way (Handovers).
+  // Meanwhile those go only once unused for 14 days.
+  const memoryVault = new MemoryVault({
+    dataDir: cfg.home,
+    token,
+    log,
+    viewsInUse: () => (runner ? { views: runner.vaultViewsInUse(), complete: !draining && !peers.status().length && !peers.arrivingIds().length } : undefined),
+  });
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
   // main thread only, and the look runs git.
   const trustWorker = box ? undefined : new TrustOffThread();

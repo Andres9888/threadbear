@@ -232,10 +232,18 @@ test('briefFor enforces coordinator isolation and clean-room opt-out modes', () 
     assert.doesNotMatch(brief, /SECRET_COORD_RETRY_2/);
   }
 
-  // Coordinator gets its private COORDINATOR.md too.
-  const coordBrief = vault.briefFor({ cwd: repo, home, projectIds: ['p_app'], role: 'coordinator' })!;
-  assert.match(coordBrief, /SECRET_COORD_RETRY_2/);
-  assert.match(coordBrief, /Always open draft PRs/);
+  // Coordinator gets its private COORDINATOR.md too, for the project it
+  // coordinates only: one it's also in keeps its own coordinator's notes.
+  vault.writeUserRule('projects/p_other/COORDINATOR.md', '- OTHER_PROJECTS_COORD_NOTE');
+  vault.writeUserRule('projects/p_other/CREW.md', '- Other crew rule.');
+  const coord = vault.sessionBrief({ cwd: repo, home, projectIds: ['p_app', 'p_other'], role: 'coordinator', coordinates: 'p_app' })!;
+  assert.match(coord.text, /SECRET_COORD_RETRY_2/);
+  assert.match(coord.text, /Always open draft PRs/);
+  assert.match(coord.text, /Other crew rule/);
+  assert.doesNotMatch(coord.text, /OTHER_PROJECTS_COORD_NOTE/);
+  assert.equal(fs.existsSync(path.join(vault.viewsDir, coord.view!, 'projects', 'p_other', 'COORDINATOR.md')), false);
+  assert.ok(fs.existsSync(path.join(vault.viewsDir, coord.view!, 'projects', 'p_app', 'COORDINATOR.md')));
+  assert.doesNotMatch(vault.briefFor({ cwd: repo, home, projectIds: ['p_app'], role: 'coordinator' })!, /SECRET_COORD_RETRY_2/, 'not without saying which');
 
   // Clean-room subagents can opt out completely or keep rules only.
   assert.equal(vault.briefFor({ cwd: repo, home, projectIds: ['p_app'], memoryMode: 'none' }), undefined);
@@ -1120,10 +1128,11 @@ function vaultRunner() {
   const home = tmpDir();
   const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger, userHome });
   let runner: Harness | undefined;
-  const vault = new MemoryVault({ dataDir: home, token: 'tok', git: false, viewsInUse: () => runner?.runner.vaultViewsInUse() });
+  // Clean-up after every new view here; its own pacing has a test below.
+  const vault = new MemoryVault({ dataDir: home, token: 'tok', git: false, gcEveryMs: 0, viewsInUse: () => (runner ? { views: runner.runner.vaultViewsInUse(), complete: true } : undefined) });
   const h = makeHarness(home, {}, {
     projects,
-    memoryBrief: (rec, { role, projectIds, projectsOnly }) => vault.sessionBrief({ cwd: rec.cwd, home: userHome, projectIds, role, projectsOnly }) ?? {},
+    memoryBrief: (rec, { role, projectIds, coordinates, projectsOnly }) => vault.sessionBrief({ cwd: rec.cwd, home: userHome, projectIds, role, coordinates, projectsOnly }) ?? {},
     memoryViewKept: (view) => vault.hasView(view),
   });
   runner = h;
@@ -1242,8 +1251,10 @@ test('runner: a view an active thread names outlives any number of newer ones; o
   vault.write('global/MEMORY.md', '- the latest');
   create('latest');
   await tick();
+  // (A pass removes 20 at most.)
+  vault.pruneSessionViews();
   assert.ok(fs.existsSync(keptView));
-  assert.equal(fs.existsSync(path.join(vault.viewsDir, views(others[0]!)![0]!)), false);
+  for (const id of others) assert.equal(fs.existsSync(path.join(vault.viewsDir, views(id)![0]!)), false);
 
   // A resumed session whose folder went anyway (an archived thread brought
   // back) is told the brief again with a fresh one.
@@ -1278,8 +1289,8 @@ test('runner: a project joined after the session started brings its vault memory
   h.runner.send(thread, 'carry on');
   await tick();
   const sent = h.adapter.last.sent.at(-1)!.text;
-  assert.match(sent, /^\[Threadbear project\] This thread is now part of the project "Pantry"/);
-  assert.match(sent, /This thread just joined the project below/);
+  assert.match(sent, /^\[Threadbear Memory Vault\] This thread just joined the project below/);
+  assert.match(sent, /\[Threadbear project\] This thread is now part of the project "Pantry"/);
   assert.match(sent, /Always open draft PRs/);
   assert.match(sent, /Fly Machines over E2B/);
   assert.doesNotMatch(sent, /SECRET_COORD_NOTE/);
@@ -1330,4 +1341,269 @@ test("runner: a coordinator's helper gets its project's CREW.md and memory, neve
   assert.doesNotMatch(helperCli.opts.instructions ?? '', /SECRET_COORD_NOTE/);
   assert.deepEqual(helper.vaultTold, [p.id]);
   c.stop();
+});
+
+// ------------------------------------------------- review of 1 Dec (Codex, Neon)
+
+test('a view another runner has just published is kept, not removed and written again', () => {
+  const root = tmp();
+  const home = path.join(root, 'Users', 'alex');
+  const repo = path.join(home, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const dataDir = path.join(root, 'data');
+  const a = new MemoryVault({ dataDir, token: 'tok', git: false });
+  const b = new MemoryVault({ dataDir, token: 'tok', git: false });
+  a.write('global/MEMORY.md', '- shared memory');
+  const view = a.sessionBrief({ cwd: repo, home, projectIds: [] })!.view!;
+  const dir = path.join(a.viewsDir, view);
+  const ino = fs.statSync(dir).ino;
+  // B looked before A's rename, so it built its own copy.
+  const hook = b as unknown as { viewMatches: (...args: unknown[]) => boolean };
+  const real = hook.viewMatches.bind(b);
+  let looked = false;
+  hook.viewMatches = (...args: unknown[]) => {
+    if (looked) return real(...args);
+    looked = true;
+    return false;
+  };
+  assert.equal(b.sessionBrief({ cwd: repo, home, projectIds: [] })!.view, view);
+  assert.equal(fs.statSync(dir).ino, ino, "A's folder was never replaced");
+  assert.deepEqual(fs.readdirSync(a.viewsDir), [view], 'no copy left behind');
+});
+
+test('view clean-up: a handover keeps every view a thread here names, at most VIEW_GC_MAX a pass, paced, never through a link', () => {
+  const root = tmp();
+  const home = path.join(root, 'Users', 'alex');
+  const repo = path.join(home, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const dataDir = path.join(root, 'data');
+  let inUse: { views: string[]; complete: boolean } | undefined;
+  const vault = new MemoryVault({ dataDir, token: 'tok', git: false, gcEveryMs: 0, viewsInUse: () => inUse });
+  const make = (text: string) => {
+    vault.write('global/MEMORY.md', text);
+    return vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.view!;
+  };
+  const days = 24 * 60 * 60_000;
+  const named = make('- named, used daily by a running CLI');
+  const recent = make('- nobody here names this, two hours old');
+  const stale = make('- nobody names this, three weeks old');
+  ageView(path.join(vault.viewsDir, named), 20 * days);
+  ageView(path.join(vault.viewsDir, recent), 2 * 60 * 60_000);
+  ageView(path.join(vault.viewsDir, stale), 21 * days);
+  // A handover: other runners' threads may name views this one can't see.
+  inUse = { views: [named], complete: false };
+  make('- a new view sets off clean-up');
+  const left = new Set(fs.readdirSync(vault.viewsDir));
+  assert.ok(left.has(named), 'named here: kept however old');
+  assert.ok(left.has(recent), 'maybe another runner\'s: kept for 14 days');
+  assert.equal(left.has(stale), false);
+
+  // At most 20 a pass.
+  const made: string[] = [];
+  inUse = { views: made, complete: true };
+  for (let i = 0; i < 25; i++) made.push(make(`- unused ${i}`));
+  for (const d of fs.readdirSync(vault.viewsDir)) ageView(path.join(vault.viewsDir, d), 2 * 60 * 60_000);
+  inUse = { views: [], complete: true };
+  const before = fs.readdirSync(vault.viewsDir).length;
+  assert.ok(before >= 25);
+  vault.pruneSessionViews();
+  assert.equal(before - fs.readdirSync(vault.viewsDir).length, 20);
+
+  // Paced: a second new view within ten minutes clears nothing.
+  const paced = new MemoryVault({ dataDir, token: 'tok', git: false, viewsInUse: () => ({ views: [], complete: true }) });
+  paced.pruneSessionViews();
+  for (const d of fs.readdirSync(vault.viewsDir)) ageView(path.join(vault.viewsDir, d), 2 * 60 * 60_000);
+  const count = fs.readdirSync(vault.viewsDir).length;
+  paced.pruneSessionViews();
+  assert.equal(fs.readdirSync(vault.viewsDir).length, count);
+
+  // A views folder swapped for a link: what it points at is left alone.
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(path.join(outside, 'a'.repeat(32)), { recursive: true });
+  ageView(path.join(outside, 'a'.repeat(32)), 30 * days);
+  fs.rmSync(vault.viewsDir, { recursive: true, force: true });
+  fs.symlinkSync(outside, vault.viewsDir);
+  vault.pruneSessionViews();
+  assert.ok(fs.existsSync(path.join(outside, 'a'.repeat(32))));
+});
+
+test('runner: a coordinator also in another project never gets that project\'s COORDINATOR.md', async () => {
+  const { h, vault, projects, c } = vaultRunner();
+  const p = projects.create({ title: 'Pantry', by: 'mike' });
+  const q = projects.create({ title: 'Garden', by: 'mike' });
+  vault.writeUserRule(`projects/${p.id}/COORDINATOR.md`, '- PANTRY_COORD_NOTE');
+  vault.writeUserRule(`projects/${q.id}/COORDINATOR.md`, '- GARDEN_COORD_NOTE');
+  vault.writeUserRule(`projects/${q.id}/CREW.md`, '- Water at dawn.');
+  const { coordinator } = c.create({ projectId: p.id });
+  await tick();
+  const cli = h.adapter.sessions.find((s) => s.opts.threadId === coordinator.threadId)!;
+  assert.match(cli.opts.instructions ?? '', /PANTRY_COORD_NOTE/);
+  cli.init();
+  cli.result('completed');
+  await tick();
+  projects.changeMembership(coordinator.threadId, { add: [q.id], by: 'mike' });
+  h.runner.send(coordinator.threadId, 'and the garden');
+  await tick();
+  const sent = cli.sent.at(-1)!.text;
+  assert.match(sent, /Water at dawn/);
+  assert.doesNotMatch(sent, /GARDEN_COORD_NOTE/);
+  c.stop();
+});
+
+test('runner: however many projects a session joins, the folder its system prompt names stays named', async () => {
+  const { h, vault, projects, create, finish, viewOf, views } = vaultRunner();
+  vault.write('global/MEMORY.md', '- base memory');
+  const thread = create('start');
+  await tick();
+  const base = path.basename(viewOf(h.adapter.last.opts.instructions)!);
+  await finish(thread);
+  for (let i = 0; i < 17; i++) {
+    const p = projects.create({ title: `Project ${i}`, by: 'mike' });
+    vault.writeUserRule(`projects/${p.id}/CREW.md`, `- Rule ${i}.`);
+    projects.changeMembership(thread, { add: [p.id], by: 'librarian' });
+    h.runner.send(thread, `go ${i}`);
+    await tick();
+    await finish(thread);
+  }
+  assert.equal(views(thread)![0], base);
+  assert.equal(views(thread)!.length, 16);
+});
+
+test('runner: a session from before vaultTold, or with the experiment off when it started, gets the whole brief once', async () => {
+  const { h, vault, create, finish } = vaultRunner();
+  vault.write('global/MEMORY.md', '- WHOLE_BRIEF_MEMORY');
+  const thread = create('start');
+  await tick();
+  await finish(thread);
+  const rec = h.runner.threads.get(thread)!.rec;
+  delete rec.vaultTold;
+  delete rec.vaultViews;
+  h.runner.send(thread, 'carry on');
+  await tick();
+  const sent = h.adapter.last.sent.at(-1)!.text;
+  assert.match(sent, /^Note from Threadbear: here is this session's memory brief/);
+  assert.match(sent, /WHOLE_BRIEF_MEMORY/);
+  assert.deepEqual(rec.vaultTold, []);
+  assert.equal((rec.vaultViews as string[] | undefined)?.length, 1);
+  await finish(thread);
+  h.runner.send(thread, 'again');
+  await tick();
+  assert.equal(h.adapter.last.sent.at(-1)!.text, 'again');
+});
+
+// A thread filed into a project with a CREW.md after its first turn.
+async function joinedThread() {
+  const r = vaultRunner();
+  r.vault.write('global/MEMORY.md', '- GLOBAL_MEMORY');
+  const p = r.projects.create({ title: 'Pantry', by: 'mike' });
+  r.vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
+  const thread = r.create('start');
+  await tick();
+  await r.finish(thread);
+  r.projects.changeMembership(thread, { add: [p.id], by: 'librarian' });
+  const last = () => r.h.adapter.sessions.filter((x) => x.opts.threadId === thread).at(-1)!.sent.at(-1)!.text;
+  return { ...r, p, thread, last };
+}
+
+test("runner: vault news a send didn't deliver, or a turn that didn't complete, goes again", async () => {
+  const { h, thread, finish, last } = await joinedThread();
+  const st = h.runner.threads.get(thread)!;
+  const session = h.adapter.last;
+  const send = session.send.bind(session);
+  session.send = () => {
+    throw new Error('a picture went missing');
+  };
+  assert.throws(() => h.runner.sendWithInstructionsNews(st, { id: 'x', text: 'lost', images: [] }), /picture/);
+  assert.equal(st.rec.vaultTold?.length, 0, 'not marked told');
+  session.send = send;
+  h.runner.send(thread, 'carry on');
+  await tick();
+  assert.match(last(), /^\[Threadbear Memory Vault\] This thread just joined[\s\S]*Always open draft PRs/);
+  // Stopped: whatever it carried may not have arrived.
+  h.runner.interrupt(thread);
+  await tick();
+  h.adapter.last.result('interrupted');
+  await tick();
+  h.runner.send(thread, 'next');
+  await tick();
+  assert.match(last(), /^Note from Threadbear: here is this session's memory brief[\s\S]*GLOBAL_MEMORY[\s\S]*Always open draft PRs[\s\S]*next$/);
+  await finish(thread);
+  h.runner.send(thread, 'then');
+  await tick();
+  assert.equal(last(), 'then');
+});
+
+test("runner: after Claude's /clear or a rewind past it, vault news a message carried goes again", async () => {
+  const { h, thread, finish, last } = await joinedThread();
+  h.adapter.rewind = async () => ({ resumeAt: 'entry-1' });
+  const { turnId } = h.runner.send(thread, 'carry on');
+  await tick();
+  assert.match(last(), /Always open draft PRs/);
+  await finish(thread);
+  const seq = h.store.log(thread).read(1, h.store.log(thread).lastSeq).find((e) => e.type === 'user.message' && e.turnId === turnId)!.seq;
+  await h.runner.editMessage(thread, seq, 'carry on, edited');
+  await tick();
+  assert.match(last(), /^Note from Threadbear: here is this session's memory brief[\s\S]*Always open draft PRs[\s\S]*carry on, edited$/);
+  await finish(thread);
+  h.runner.send(thread, '/clear');
+  await tick();
+  await finish(thread);
+  h.runner.send(thread, 'fresh');
+  await tick();
+  assert.match(last(), /^Note from Threadbear: here is this session's memory brief[\s\S]*Always open draft PRs[\s\S]*fresh$/);
+});
+
+test("runner: after Claude's /clear with nothing sent by message, its system prompt still has it all", async () => {
+  const { h, vault, create, finish } = vaultRunner();
+  vault.write('global/MEMORY.md', '- GLOBAL_MEMORY');
+  const thread = create('start');
+  await tick();
+  await finish(thread);
+  h.runner.send(thread, '/clear');
+  await tick();
+  await finish(thread);
+  h.runner.send(thread, 'fresh');
+  await tick();
+  assert.equal(h.adapter.last.sent.at(-1)!.text, 'fresh');
+});
+
+test('runner: a message sent into a running turn carries vault news too', async () => {
+  const { h, vault, projects, create, last } = await (async () => {
+    const r = vaultRunner();
+    return { ...r, last: (id: string) => r.h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!.sent.at(-1)!.text };
+  })();
+  const thread = create('a long first turn');
+  await tick();
+  h.adapter.last.init();
+  const p = projects.create({ title: 'Pantry', by: 'mike' });
+  vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
+  projects.changeMembership(thread, { add: [p.id], by: 'librarian' });
+  h.runner.send(thread, 'and one more thing');
+  await tick();
+  assert.match(last(thread), /Always open draft PRs[\s\S]*and one more thing$/);
+});
+
+test('runner: a fresh start that turns out to resume the old session keeps what that session was told', async () => {
+  const { h, thread, p, finish, views, last } = await joinedThread();
+  const st = h.runner.threads.get(thread)!;
+  const before = { told: [...st.rec.vaultTold!], views: [...st.rec.vaultViews!] };
+  // As a first turn cut off before its init: the next start is fresh.
+  h.runner.releaseSession(st);
+  await tick();
+  st.rec.sessionUsed = false;
+  h.runner.send(thread, 'carry on');
+  await tick();
+  const fresh = h.adapter.last;
+  assert.equal(fresh.opts.resume, false);
+  assert.match(fresh.opts.instructions ?? '', /Always open draft PRs/);
+  fresh.sink.exited(new Error(`Claude Code process exited with code 1\nError: Session ID ${fresh.opts.sessionId} is already in use.`));
+  await tick();
+  assert.equal(h.adapter.last.opts.resume, true);
+  assert.deepEqual(st.rec.vaultTold, before.told);
+  assert.deepEqual(views(thread), before.views);
+  await finish(thread);
+  h.runner.send(thread, 'next');
+  await tick();
+  assert.match(last(), /This thread just joined the project below[\s\S]*Always open draft PRs[\s\S]*next$/);
+  assert.deepEqual(st.rec.vaultTold, [p.id]);
 });
