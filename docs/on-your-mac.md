@@ -19,7 +19,7 @@ each wake.
 
 With the optional `projectTasks` experiment on (`runner/src/project-tasks-store.ts`),
 each project's tasks and open questions are kept in `tasks.json` in the runner
-data folder and, with sync on and a backend of API 121 or later, in your Convex
+data folder and, with sync on and a backend of API 122 or later, in your Convex
 deployment's `projectTasks` table: the runner follows that table and sends its
 changes there, checking every 30 seconds whether it can. The librarian's looks
 (below) also send a project's open question titles to the small model.

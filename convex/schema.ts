@@ -59,7 +59,7 @@ export const lastPickerPrefs = v.object({
   efforts: v.optional(v.record(v.string(), v.string())),
 });
 // A project's task or open question (docs/protocol/projects.md, "Tasks",
-// API 121). The runner that owns the project writes them; phones read them.
+// API 122). The runner that owns the project writes them; phones read them.
 const taskOwner = v.union(v.object({ kind: v.literal('you') }), v.object({ kind: v.literal('agent') }), v.object({ kind: v.literal('person'), name: v.string() }));
 export const projectTaskFields = {
   id: v.string(),
@@ -1424,7 +1424,7 @@ export const appSchema = defineSchema({
   // a newer live subscription snapshot from another device.
   starredModels: defineTable({ models: v.array(v.string()), rev: v.optional(v.number()) }),
 
-  // Each project's tasks and open questions (API 121), keyed like
+  // Each project's tasks and open questions (API 122), keyed like
   // projects by (runnerId, id). docs/protocol/projects.md, "Tasks".
   projectTasks: defineTable({ runnerId: v.string(), ...projectTaskFields })
     .index('by_runner_id', ['runnerId', 'id'])

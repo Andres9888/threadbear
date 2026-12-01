@@ -1,5 +1,5 @@
 // Each project's tasks and open questions (docs/protocol/projects.md,
-// "Tasks"; the projectTasks experiment). Kept in Convex from API 121, so the
+// "Tasks"; the projectTasks experiment). Kept in Convex from API 122, so the
 // phone and the web read the same list; this runner follows its rows there
 // and keeps a copy in tasks.json, which is the store itself with sync off or
 // an older backend. A change made here is written to the copy at once and

@@ -216,10 +216,10 @@ after a card it refuses the call if the notes aren't the ones judged.
 
 With the `projectTasks` experiment on, every project has its own tasks, a
 Linear-style list that threads, the librarian, sweepers and Mike all keep.
-They're kept in Convex (`projectTasks`, API 121), so the phone and the web
+They're kept in Convex (`projectTasks`, API 122), so the phone and the web
 read the same ones; the runner follows the table and keeps a copy in
 `tasks.json` in the data dir, which is the store itself with sync off or a
-backend before 121. The app only talks to its runner.
+backend before 122. The app only talks to its runner.
 
 ```ts
 type ProjectTask = {
