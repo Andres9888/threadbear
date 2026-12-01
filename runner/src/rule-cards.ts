@@ -69,7 +69,11 @@ export function ruleProposalHost(o: { on: () => boolean; vault: Pick<MemoryVault
 // `sig` signs which thread's card, which ask on it, which proposal and its
 // file, the project, and the words shown (ruleBinding), as thread.json isn't
 // signed: two projects can share a title, so the words alone don't say which.
-export type RuleAsk = { index: number; id: string; question: string; rel: string; where: string; lines: string[]; project?: { id: string; title: string }; more?: number; sig?: string };
+export type RuleAsk = { index: number; id: string; question: string; rel: string; where: string; lines: string[]; project?: RuleProject; more?: number; sig?: string };
+// A crew rule's project, as the card names it: `folder` (its first folder,
+// else its id) when another live project has the same title, so a card for
+// one can't read as one for the other (Runner.noteRuleProposal).
+export type RuleProject = { id: string; title: string; folder?: string };
 
 /** What a rule ask's signature covers. */
 export function ruleBinding(threadId: string, seq: number, h: RuleAsk): string {
@@ -102,12 +106,12 @@ export function literal(text: string): string {
   return text.replace(/[\\`*_[\]()<>!&~{}|]/g, '\\$&');
 }
 
-function targetLabel(rel: string, project?: { id: string; title: string }): string | undefined {
+function targetLabel(rel: string, project?: RuleProject): string | undefined {
   if (rel === 'global/RULES.md') return 'your global rules';
   const topic = /^global\/rules\/(.+)\.md$/.exec(rel)?.[1];
   if (topic) return `your rule topic "${topic}"`;
   const crew = /^projects\/([^/]+)\/CREW\.md$/.exec(rel)?.[1];
-  if (crew) return `the "${project?.id === crew ? project.title : crew}" project's crew rules`;
+  if (crew) return project?.id === crew ? `the "${project.title}" project's crew rules${project.folder ? ` (${project.folder})` : ''}` : `the "${crew}" project's crew rules`;
   return undefined;
 }
 
@@ -118,7 +122,7 @@ const quoted = (lines: string[]) => lines.map((l) => `"${l}"`).join(' and ');
  * Librarian, on the last card), then its exact lines, last and literal, so
  * nothing in a rule can change what comes before or hide any of itself.
  */
-export function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines'>, project?: { id: string; title: string }, more = 0): { question: string; where: string } | undefined {
+export function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines'>, project?: RuleProject, more = 0): { question: string; where: string } | undefined {
   const where = targetLabel(p.targetPath, project);
   if (!where || !p.lines.length) return undefined;
   const rest = more ? ` (${more} more ${more === 1 ? 'waits' : 'wait'} in Librarian > Memory)` : '';

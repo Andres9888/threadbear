@@ -5443,6 +5443,16 @@ export class Runner {
     const turn = st?.rt.turn;
     if (!st || !turn || turn.local || !this.ruleProposals || st.rec.coordinatorHelperFor || this.coordinators?.forThread(threadId)) return false;
     const noted = { ...note };
+    // Another live project with its title: the card says which by its folder.
+    const project = note.project && this.projects?.record(note.project.id);
+    if (noted.project && project) {
+      const title = (t: string) => t.trim().toLowerCase();
+      if (this.projects!.list().filter((p) => title(p.title) === title(noted.project!.title)).length > 1) {
+        const home = os.homedir();
+        const folder = project.folders[0];
+        noted.project = { ...noted.project, folder: folder ? (folder === home || folder.startsWith(`${home}${path.sep}`) ? `~${folder.slice(home.length)}` : folder) : project.id };
+      }
+    }
     (turn.ruleProposals ??= []).push(noted);
     noted.told = ruleCarded(turn.ruleProposals, this.ruleProposals, note.id);
     return noted.told;

@@ -2659,7 +2659,9 @@ export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; t
 // ends with (rule-cards.ts): the proposal's id, and the project whose crew
 // rules it's for, by the title the thread knew it by.
 // `told`: the agent was told a card would have it (noteRuleProposal).
-export type RuleProposalNote = { id: string; project?: { id: string; title: string }; told?: boolean };
+// `project.folder`: set by the runner when another live project has the
+// same title, so the card's words say which (rule-cards.ts targetLabel).
+export type RuleProposalNote = { id: string; project?: { id: string; title: string; folder?: string }; told?: boolean };
 
 export type MemoryToolControl = {
   on(): boolean;

@@ -896,10 +896,10 @@ const LINTER = 'Add this rule to your global rules: "- Always run the linter bef
 
 // A runner wired as main.ts wires it: Add and Skip through the vault's own
 // RPC methods (Librarian's), propose_rule noting each proposal on its turn.
-function cardRig() {
+function cardRig(extra: { projects?: Projects } = {}) {
   const vault = new MemoryVault({ dataDir: tmp('tb-data-'), token: 'tok', git: false });
   let methods: ReturnType<typeof memoryVaultMethods> | undefined;
-  const h = makeHarness(undefined, {}, { ruleProposals: ruleProposalHost({ on: () => true, vault, methods: () => methods ?? {} }) });
+  const h = makeHarness(undefined, {}, { ruleProposals: ruleProposalHost({ on: () => true, vault, methods: () => methods ?? {} }), ...extra });
   methods = memoryVaultMethods({ vault, on: () => true, ensureImported: () => {}, publish: () => h.runner.syncRuleAsks() });
   const memory = memoryToolControl({ vault, on: () => true, home: tmp('tb-home-'), remoteRunner: () => undefined, proposed: (id, note) => h.runner.noteRuleProposal(id, note) });
   vault.writeUserRule('global/RULES.md', '# Rules\n- Existing rule\n');
@@ -1306,4 +1306,33 @@ test("rule cards: a rule too long for a card isn't also told to have had no room
   assert.equal(t.card().asks, undefined);
   t.answer('next', 'x');
   assert.doesNotMatch(t.told(), /no room/);
+});
+
+test("rule cards: a crew rule's card names its project's folder when another live project has its title", async () => {
+  // Codex, replaying an older signed card for a same-titled project: its words now differ.
+  const list = new Projects({ home: tmp('tb-projects-'), clock: new FakeClock(), log: { info() {}, warn() {}, error() {}, debug() {} } });
+  const folderA = path.join(os.homedir(), 'dev', 'app-a');
+  const folderB = path.join(os.homedir(), 'dev', 'app-b');
+  for (const f of [folderA, folderB]) fs.mkdirSync(f, { recursive: true });
+  const r = cardRig({ projects: list });
+  list.start(r.h.runner);
+  const a = list.create({ title: 'App', folders: [folderA], by: 'mike' });
+  const t = cardThread(r, { projects: [{ id: a.id, title: 'App' }] });
+  await t.propose({ scope: 'project', rule: 'Keep the API stable.' });
+  await t.end();
+  assert.deepEqual(t.card().asks?.map((x) => x.action), ['Add this rule to the "App" project\'s crew rules: "- Keep the API stable."'], 'one App: its title is enough');
+  const b = list.create({ title: 'app', folders: [folderB], by: 'mike' });
+  r.h.runner.send(t.id, 'Again, now there are two.');
+  await t.propose({ scope: 'project', rule: 'Write the changelog.' });
+  await t.end();
+  const mine = 'Add this rule to the "App" project\'s crew rules \\(\\~/dev/app-a\\): "- Write the changelog."';
+  assert.deepEqual(t.card().asks?.map((x) => x.action), [mine]);
+  // The other's card for the same rule reads differently, so a reply to one never matches the other.
+  const other = cardThread(r, { projects: [{ id: b.id, title: 'app' }] });
+  await other.propose({ scope: 'project', rule: 'Write the changelog.' });
+  await other.end();
+  assert.deepEqual(other.card().asks?.map((x) => x.action), ['Add this rule to the "app" project\'s crew rules \\(\\~/dev/app-b\\): "- Write the changelog."']);
+  t.answer(mine, 'Add');
+  assert.equal(r.vault.read(`projects/${a.id}/CREW.md`), '- Write the changelog.\n');
+  assert.equal(r.vault.read(`projects/${b.id}/CREW.md`), undefined);
 });
