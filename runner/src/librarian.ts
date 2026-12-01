@@ -733,6 +733,10 @@ export class Librarian {
     return this.wakeGen.get(wakeKey(r.from, r.wait.threadId)) === r.gen;
   }
 
+  private dropWakeGen(r: WakeRetry): void {
+    if (this.wakeCurrent(r)) this.wakeGen.delete(wakeKey(r.from, r.wait.threadId));
+  }
+
   private armWakeRetry(): void {
     this.wakeRetryTimer?.cancel();
     this.wakeRetryTimer = undefined;
@@ -759,11 +763,17 @@ export class Librarian {
           this.wakeRetries.push(...due.slice(i));
           break;
         }
-        if (!live(r)) continue;
+        if (!live(r)) {
+          this.dropWakeGen(r);
+          continue;
+        }
         const shows = await this.confirmWake(r.cwd, r.wait, r.thread);
         // As look does after its model calls: anything may have changed.
         if (this.stopped) return;
-        if (!live(r)) continue;
+        if (!live(r)) {
+          this.dropWakeGen(r);
+          continue;
+        }
         if (shows === undefined) {
           this.retryWake({ ...r, tries: r.tries + 1 });
           continue;
@@ -778,8 +788,9 @@ export class Librarian {
       }
     } finally {
       this.wakeRetrying = false;
+      // Even after a throw, so the rest aren't stranded.
+      this.armWakeRetry();
     }
-    this.armWakeRetry();
   }
 
 
