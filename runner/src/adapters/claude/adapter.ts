@@ -488,7 +488,7 @@ class ClaudeSession implements AgentSession {
     this.sink = sink;
     this.deps = deps;
     this.mode = opts.permissionMode;
-    this.normalizer = new ClaudeNormalizer(fileContext(opts.cwd, opts.mediaDir, opts.blobsDir));
+    this.normalizer = new ClaudeNormalizer(fileContext(opts.cwd, opts.mediaDir, opts.blobsDir, undefined, opts.account.configDir));
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
   }
 
