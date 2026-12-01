@@ -54,6 +54,10 @@ pub struct TextFileDocument {
     /// The bytes weren't UTF-8 (shown with replacement characters), so saving
     /// would change what the file holds: read only.
     lossy: bool,
+    /// Where the path led when it was loaded: a save goes there or nowhere,
+    /// never through a link swapped in since (open_policy's
+    /// `local_open_for_write`).
+    read_from: Option<PathBuf>,
 }
 
 impl TextFileDocument {
@@ -63,6 +67,7 @@ impl TextFileDocument {
             saved: String::new(),
             truncated: false,
             lossy: false,
+            read_from: None,
         }
     }
 
@@ -108,6 +113,7 @@ impl TextFileDocument {
 
     /// Reads the file. An error if it can't be read at all.
     pub fn load(&mut self) -> io::Result<&str> {
+        self.read_from = crate::open_policy::local_real(&self.path);
         let read = self.read()?;
         self.truncated = read.truncated;
         self.lossy = read.lossy;
@@ -123,7 +129,8 @@ impl TextFileDocument {
         if !self.is_editable() || text == self.saved {
             return Ok(());
         }
-        let mut file = crate::open_policy::local_open_for_write(&self.path)?;
+        let mut file =
+            crate::open_policy::local_open_for_write(&self.path, self.read_from.as_deref())?;
         file.set_len(0)?;
         file.write_all(text.as_bytes())?;
         self.saved = text.to_owned();
@@ -642,6 +649,52 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(doc.save("b").is_err());
         assert!(!path.exists());
+    }
+
+    /// A link swapped in for the file after it was read (an agent sandboxed
+    /// to the folder pointing it at ~/.zshrc) isn't written through: Keep
+    /// mine would have put Mike's text over the file it points to.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_doesnt_follow_a_link_swapped_in_since_the_read() {
+        let folder = Folder::new("swapped");
+        let path = folder.file("notes.md", b"a");
+        let outside = folder.file("outside.txt", b"keep me");
+        let mut doc = TextFileDocument::new(&path);
+        doc.load().unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert_eq!(doc.changed_on_disk().unwrap().as_deref(), Some("keep me"));
+        doc.adopt("keep me");
+        assert!(doc.save("mine").is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me");
+    }
+
+    /// A file that was a link when read still saves through it, and one an
+    /// editor replaced (a new file renamed over it) saves to the new one.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_goes_where_the_file_was_read_from() {
+        let folder = Folder::new("linked");
+        let target = folder.file("AGENTS.md", b"a");
+        let link = folder.0.join("CLAUDE.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let mut doc = TextFileDocument::new(&link);
+        doc.load().unwrap();
+        doc.save("b").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "b");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let path = folder.file("notes.md", b"a");
+        let mut doc = TextFileDocument::new(&path);
+        doc.load().unwrap();
+        let fresh = folder.file("notes.md.tmp", b"a");
+        fs::rename(&fresh, &path).unwrap();
+        doc.save("c").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "c");
     }
 
     /// Read just before a save: someone else's write the watch hasn't reported

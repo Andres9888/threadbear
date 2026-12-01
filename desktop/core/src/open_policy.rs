@@ -530,14 +530,61 @@ pub fn local_open(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Open the checked file object for a text edit, without another path lookup.
-pub fn local_open_for_write(path: &Path) -> std::io::Result<std::fs::File> {
+/// `read_from` is where `path` led when the text was read (`local_real`): a
+/// path that leads anywhere else now (a link swapped in for the file, or for
+/// a folder on the way, by an agent that can only write in the folder) is
+/// refused rather than written through. A file put back whole at the same
+/// place (an editor's save, `git checkout`) is still the same place.
+pub fn local_open_for_write(
+    path: &Path,
+    read_from: Option<&Path>,
+) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {
+        let _ = read_from;
         crate::local_path::LocalPath::for_read(path)?.writable()
     }
     #[cfg(not(windows))]
     {
-        std::fs::OpenOptions::new().write(true).open(path)
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let moved = || std::io::Error::other("it leads to another file now");
+        let real = std::fs::canonicalize(path)?;
+        if read_from.is_some_and(|was| was != real) {
+            return Err(moved());
+        }
+        // No link at the end, and nothing that waits (a pipe).
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&real)?;
+        // A folder on the way swapped for a link between the look and the
+        // open: the path no longer resolves to the file that was opened.
+        let opened = file.metadata()?;
+        let there = std::fs::metadata(&real)?;
+        if std::fs::canonicalize(path)? != real
+            || (opened.dev(), opened.ino()) != (there.dev(), there.ino())
+        {
+            return Err(moved());
+        }
+        if !opened.is_file() {
+            return Err(std::io::Error::other("Not a file"));
+        }
+        Ok(file)
+    }
+}
+
+/// Where `path` leads, links and all, for `local_open_for_write` to check a
+/// save against. None where that isn't how a save is checked (Windows holds
+/// the path's folders instead).
+pub fn local_real(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::canonicalize(path).ok()
     }
 }
 
