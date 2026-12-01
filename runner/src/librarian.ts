@@ -224,7 +224,7 @@ export class Librarian {
   private shownWaiters = new Map<string, { threadId: string; title: string; until: string }[]>();
   // The open questions a look was shown, by thread: only those can be solved.
   private shownQuestions = new Map<string, ProjectTask[]>();
-  private tasks?: LibrarianTasks;
+  private taskStore?: LibrarianTasks;
   // The topics each look was shown, for its wake (apply): an answer counts
   // only for the wait it judged, not one set since while the model ran
   // (Codex's review, 13 Nov 2026).
@@ -290,7 +290,7 @@ export class Librarian {
 
   constructor(deps: { host: LibrarianHost; projects: Projects; models?: Pick<Models, 'generate'> & { unavailable?(opts?: { poolOnly?: boolean }): string | undefined; isPrivateFolder?(cwd: string): boolean }; clock: Clock; log: Logger; home: string; userHome?: string; vault?: LibrarianVault; tasks?: LibrarianTasks }) {
     this.host = deps.host;
-    this.tasks = deps.tasks;
+    this.taskStore = deps.tasks;
     this.vault = deps.vault;
     this.projects = deps.projects;
     this.models = deps.models;
@@ -585,7 +585,7 @@ export class Librarian {
     // rec is the live record: the title as the model saw it, so a rename
     // during the call isn't undone.
     const title = rec.title;
-    const res = await this.models.generate({ feature: 'projects', cwd: rec.cwd, system: this.tasks?.on() ? SYSTEM + QUESTIONS_SYSTEM : SYSTEM, prompt, maxTokens: 2000 });
+    const res = await this.models.generate({ feature: 'projects', cwd: rec.cwd, system: this.taskStore?.on() ? SYSTEM + QUESTIONS_SYSTEM : SYSTEM, prompt, maxTokens: 2000 });
     // While the model was thinking, the runner may have stopped this
     // librarian for a handover, let the thread go to the new runner, or
     // the thread may have been deleted. Nothing to say or apply then: the
@@ -905,7 +905,7 @@ export class Librarian {
       lines.push('', 'Hibernating threads waiting until this thread has done something:');
       for (const w of waiters) lines.push(`- ${w.threadId.slice(0, 8)} "${w.title}": until ${w.until}`);
     }
-    const asked = this.tasks?.on() && job.reason !== 'first-message' ? this.tasks.list().filter((t) => t.type === 'question' && t.state !== 'done' && t.state !== 'dropped' && (rec.projects ?? []).some((m) => m.id === t.projectId)).slice(0, QUESTIONS_SHOWN) : [];
+    const asked = this.taskStore?.on() && job.reason !== 'first-message' ? this.taskStore.list().filter((t) => t.type === 'question' && t.state !== 'done' && t.state !== 'dropped' && (rec.projects ?? []).some((m) => m.id === t.projectId)).slice(0, QUESTIONS_SHOWN) : [];
     this.shownQuestions.set(rec.id, asked);
     if (asked.length) {
       lines.push('', "Open questions in this thread's projects:");
@@ -937,7 +937,7 @@ export class Librarian {
   // thread is in, at most QUESTIONS_ADDED a look, never a second of one
   // already open, and only shown questions can be solved.
   private applyQuestions(rec: ThreadRecord, a: Answer, member: Set<string>, shown: ProjectTask[]): { added: number; solved: number } {
-    const tasks = this.tasks!;
+    const tasks = this.taskStore!;
     let added = 0;
     let solved = 0;
     const key = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -1121,7 +1121,7 @@ export class Librarian {
     }
     const shownQuestions = this.shownQuestions.get(rec.id) ?? [];
     this.shownQuestions.delete(rec.id);
-    if (this.tasks?.on() && job.reason !== 'first-message') {
+    if (this.taskStore?.on() && job.reason !== 'first-message') {
       const n = this.applyQuestions(rec, a, member, shownQuestions);
       if (n.added) said.push(`Added ${n.added === 1 ? 'an open question' : `${n.added} open questions`}`);
       if (n.solved) said.push(`Ticked off ${n.solved === 1 ? 'a question' : `${n.solved} questions`}`);

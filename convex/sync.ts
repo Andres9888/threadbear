@@ -5037,8 +5037,8 @@ export const putProjectTasks = mutation({
   args: { key: v.string(), runnerId: v.string(), tasks: v.array(v.object({ task: projectTask, baseRev: v.optional(v.number()) })), adopt: v.optional(v.boolean()) },
   returns: v.array(v.object({ id: v.string(), rev: v.optional(v.number()), conflict: v.optional(projectTask) })),
   handler: async (ctx, { key, runnerId, tasks, adopt }) => {
-    if (tasks.length > MAX_TASKS_PER_CALL) throw new ConvexError({ kind: 'badArgs', message: `Send at most ${MAX_TASKS_PER_CALL} tasks at a time` });
     const caller = await runnerAuth(ctx, key, 'putProjectTasks');
+    if (tasks.length > MAX_TASKS_PER_CALL) throw new ConvexError({ kind: 'badArgs', message: `Send at most ${MAX_TASKS_PER_CALL} tasks at a time` });
     await actAs(ctx, caller, runnerId);
     const out: { id: string; rev?: number; conflict?: typeof projectTask.type }[] = [];
     for (const { task, baseRev } of tasks) {

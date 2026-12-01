@@ -1404,7 +1404,7 @@ export function buildThreadbearTools(
     'The few places the user goes for this project, at most 8: its live site, admin page, dashboard, store listing, repo. Short titles ("Live site", "Admin"). Not one-off pages, PRs or docs.';
 
   // Starts a project's coordinator, or hands an existing one a charter and
-  // to-dos (docs/protocol/projects.md, "Handing a project to its
+  // to-dos (docs/protocol/coordinators.md, "Handing a project to its
   // coordinator"). A coordinator thread runs at the runner's default access
   // and its helpers do the work, so from a thread below Full access that's
   // raising access: a card first. Coordinators and helpers never get here.
