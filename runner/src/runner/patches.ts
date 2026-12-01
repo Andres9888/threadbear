@@ -135,7 +135,8 @@ export const patchesPart = {
     const read = this.readPatches(st);
     if (started?.refreshing) started.read = read;
     this.patchReads.add(read);
-    void read.finally(() => this.patchReads.delete(read));
+    // Its caller has the failure; this copy of it is only for the set.
+    void read.finally(() => this.patchReads.delete(read)).catch(() => {});
     return read;
   },
 
