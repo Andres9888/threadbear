@@ -9,6 +9,7 @@ import { LIMITS } from '../protocol.ts';
 import { copyImageFileInto, saveBase64Image, saveDataUrl } from '../media.ts';
 import { safeEnd } from '../safe-cut.ts';
 import { ToolImageQuota, type ToolImageLimits } from '../tool-image-quota.ts';
+import { readRegular } from '../fsutil.ts';
 
 export type NormalizerContext = {
   cwd: string;
@@ -60,10 +61,8 @@ export function fileContext(cwd: string, mediaDir: string, blobsDir: string, ima
     beginTurn: () => quota.beginTurn(),
     readFile(p) {
       try {
-        const abs = path.isAbsolute(p) ? p : path.join(cwd, p);
-        const st = fs.statSync(abs);
-        if (!st.isFile() || st.size > 4 * 1024 * 1024) return null;
-        return fs.readFileSync(abs, 'utf8');
+        // The agent's path: not blocking on a named pipe swapped in (R15).
+        return readRegular(path.isAbsolute(p) ? p : path.join(cwd, p), 4 * 1024 * 1024)?.toString('utf8') ?? null;
       } catch {
         return null;
       }

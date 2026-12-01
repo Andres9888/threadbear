@@ -159,3 +159,66 @@ function pidAlive(pid: number): boolean {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
+
+// Opens a file to read only if, once open, it's a plain file of at most max
+// bytes. A path an agent named can be swapped between a stat and an open
+// for a named pipe (the open would block the runner) or /dev/zero (a read
+// that never ends), so the open doesn't block and the checks are on the
+// open file itself (R15). Null when it isn't one; the caller closes fd.
+export function openRegular(file: string, max = Number.MAX_SAFE_INTEGER): { fd: number; size: number } | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (st.isFile() && st.size <= max) return { fd, size: st.size };
+  } catch {
+    // not one
+  }
+  fs.closeSync(fd);
+  return null;
+}
+
+// A plain file's bytes (openRegular), at most the size it had when opened.
+export function readRegular(file: string, max?: number): Buffer | null {
+  const r = openRegular(file, max);
+  if (!r) return null;
+  try {
+    const buf = Buffer.alloc(r.size);
+    let got = 0;
+    while (got < r.size) {
+      const n = fs.readSync(r.fd, buf, got, r.size - got, got);
+      if (n <= 0) break;
+      got += n;
+    }
+    return buf.subarray(0, got);
+  } finally {
+    fs.closeSync(r.fd);
+  }
+}
+
+// Copies a plain file (openRegular) to dest, at most the size it had when
+// opened. Throws when src isn't one.
+export function copyRegular(src: string, dest: string, max?: number): void {
+  const r = openRegular(src, max);
+  if (!r) throw new Error(`Not a file that can be copied: ${path.basename(src)}`);
+  try {
+    const out = fs.openSync(dest, 'w');
+    try {
+      const buf = Buffer.allocUnsafe(Math.min(r.size, 1024 * 1024) || 1);
+      for (let done = 0; done < r.size; ) {
+        const n = fs.readSync(r.fd, buf, 0, Math.min(buf.length, r.size - done), done);
+        if (n <= 0) break;
+        fs.writeSync(out, buf, 0, n);
+        done += n;
+      }
+    } finally {
+      fs.closeSync(out);
+    }
+  } finally {
+    fs.closeSync(r.fd);
+  }
+}

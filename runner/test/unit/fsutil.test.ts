@@ -1,13 +1,13 @@
 // A new runner's start sweeps up temp files from atomic writes a crash cut
 // short. During a handover the old runner is still writing them without the
 // lock, so the sweep must leave a living process's alone (THREADBEAR-9).
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { atomicWriteFileSync, removeTempFiles, removeTempFilesAsync } from '../../src/fsutil.ts';
+import { atomicWriteFileSync, copyRegular, openRegular, readRegular, removeTempFiles, removeTempFilesAsync } from '../../src/fsutil.ts';
 import { onlyOnWindows } from '../helpers/platform.ts';
 
 function tmpDir(): string {
@@ -182,4 +182,25 @@ test('removeTempFilesAsync removes dead temp files and spares living ones', asyn
   assert.equal(removed, 1);
   assert.equal(fs.existsSync(dead), false);
   assert.equal(fs.existsSync(alive), true);
+});
+
+// R15 (2 Dec 2026): paths an agent names (a review's page, a picture, a
+// file it edited) were stat'ed, then opened blocking later: a named pipe
+// swapped in between blocked the runner for good, and /dev/zero read on
+// for ever. openRegular checks the open file, and never blocks.
+test('openRegular, readRegular and copyRegular take only a plain file, without blocking', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-regular-'));
+  const file = path.join(dir, 'a.html');
+  fs.writeFileSync(file, '<p>hi</p>');
+  assert.equal(readRegular(file)?.toString(), '<p>hi</p>');
+  assert.equal(readRegular(file, 3), null, 'over max');
+  copyRegular(file, path.join(dir, 'b.html'));
+  assert.equal(fs.readFileSync(path.join(dir, 'b.html'), 'utf8'), '<p>hi</p>');
+  const pipe = path.join(dir, 'pipe.html');
+  execFileSync('mkfifo', [pipe]);
+  assert.equal(openRegular(pipe), null);
+  assert.equal(readRegular(pipe), null);
+  assert.throws(() => copyRegular(pipe, path.join(dir, 'c.html')));
+  assert.equal(readRegular('/dev/zero'), null);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
