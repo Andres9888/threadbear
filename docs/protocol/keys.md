@@ -189,7 +189,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   write stops sharing); any other is refused, unless the write stops sharing (then the row's own link stops). `/s/<slug>` never shows a
   retired slug. The owner key may use any, which un-retires it, and other
   rows with it lose it. `/s/<slug>` and its card show nothing if two rows
-  have one slug (from before this).
+  have one slug (from before this). A runner key's new link is at most 64 of `A-Z a-z 0-9 _ -`,
+  and a thread with 50 tombstones keeps the link it has (each new link
+  leaves one for good).
 - **Taking a thread over.** Apart from a move (Moving a thread to another runner), threads don't change runner, but if the
   owner key writes a thread id another runner's row has, the thread starts
   clean: everything that runner wrote under the id (messages, pictures,
