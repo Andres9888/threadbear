@@ -1024,7 +1024,9 @@ then goes, with a note in the thread saying when it'll be back. A time
 works, or words like "until the phone arrives", read the same way as Wake
 when…. When the words are something to happen ("until the GPUI app
 replaces the Swift app"), the librarian wakes it once another thread shows
-it has, not just when it's talked about, and the thread gets a turn to
+it has, not just when it's talked about (a second, stronger model checks
+that thread's messages against the wait first, so an unrelated thread
+can't wake it), and the thread gets a turn to
 check for itself: if it hasn't really happened, it goes back to sleep.
 While it checks it isn't marked unread and nothing notifies you or your
 phone, so a wrong guess passes unnoticed. It comes to your inbox, unread,

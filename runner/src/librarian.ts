@@ -183,11 +183,16 @@ type Answer = {
   why?: unknown;
   // From the second opinion on a pick (CHECK_SYSTEM).
   belongs?: unknown;
+  // From the second opinion on a wake (WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM).
+  shows?: unknown;
 };
 
 // How many picks one look may ask a second opinion on. Haiku has listed nine
 // projects for one thread; the rest of such a list wait for a later look.
 export const PICK_CHECKS_PER_LOOK = 3;
+
+// The same for wakes (checkWakes): the rest wait for a later look.
+export const WAKE_CHECKS_PER_LOOK = 3;
 
 export class Librarian {
   private host: LibrarianHost;
@@ -568,7 +573,8 @@ export class Librarian {
       this.note(job, 'failed', "The model's answer wasn't JSON");
       return;
     }
-    const checked = await this.checkPicks(job, rec, answer);
+    const picked = await this.checkPicks(job, rec, answer);
+    const checked = { ...picked, answer: await this.checkWakes(rec, picked.answer) };
     // As after the first call: the thread or this librarian may have gone.
     if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
@@ -622,6 +628,56 @@ export class Librarian {
     // (markLooked keeps the old ones when given none). And no new project
     // on the back of a pick that was turned down: it'd be a copy of it.
     return { answer: { ...a, projects: keep, ...(dropped.size ? { new: null } : {}) }, refused: [...refused] };
+  }
+
+  // Every wake the look's answer gives goes to a second opinion, one wait
+  // at a time, as picks do: a wake is a turn on a long thread (about $1.50)
+  // or a thread back in Mike's inbox. Haiku's look listed every wait it was
+  // shown: on 20 Nov 2026 a thread about lost rings and a Facebook post
+  // woke six, among them one waiting until "Dad's Pixel has shown up on
+  // wireless adb", and on 1 Dec one about a Christmas lights video and an
+  // X post woke that same one again. Asked about one wait on its own, with
+  // no-for-unrelated spelled out, Opus says no to both. Only the waits the
+  // look was shown, by an id that matches one of them alone; a check with
+  // no answer (no room, junk) wakes nothing now, and a later look can ask
+  // again.
+  private async checkWakes(rec: ThreadRecord, a: Answer): Promise<Answer> {
+    if (!Array.isArray(a.wake) || !a.wake.length) return a;
+    const shown = this.shownTopics.get(rec.id) ?? [];
+    const keep: string[] = [];
+    let asked = 0;
+    for (const id of a.wake) {
+      const hits = typeof id === 'string' && id.length >= 8 ? shown.filter((x) => x.threadId.startsWith(id)) : [];
+      const w = hits.length === 1 ? hits[0] : undefined;
+      if (!w || keep.includes(w.threadId)) continue;
+      if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
+      if (asked++ >= WAKE_CHECKS_PER_LOOK) break;
+      const shows = await this.confirmWake(rec, w);
+      if (shows) keep.push(w.threadId);
+      else this.log.info('librarian dropped a wake the check refused', { threadId: rec.id, waiting: w.threadId, topic: w.topic, shows: shows ?? null });
+    }
+    return { ...a, wake: keep };
+  }
+
+  // Whether this thread really shows what a hibernating one waits for (or,
+  // for Mike's own topic, is him talking about it), or undefined when that
+  // couldn't be found out. Shown the wait's words alone, not the waiting
+  // thread's title or the first answer, so it judges afresh.
+  private async confirmWake(rec: ThreadRecord, w: { topic: string; happened?: true }): Promise<boolean | undefined> {
+    const gist = this.host.threadGist(rec.id);
+    const lines = [
+      w.happened ? `Waiting until: ${w.topic}` : `Waiting for the user to talk about: ${w.topic}`,
+      '',
+      `Thread "${rec.title}"`,
+      ...(gist.first ? ['', `First message${attached(gist.firstImages)}: ${gist.first}`] : []),
+      ...(gist.recent.length ? ['', 'Latest messages:', ...gist.recent.map((m) => `${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`)] : []),
+    ];
+    const res = await this.models!.generate({ feature: 'projects', cwd: rec.cwd, system: w.happened ? WAKE_HAPPENED_SYSTEM : WAKE_TALK_SYSTEM, prompt: lines.join('\n'), maxTokens: 300, strong: true });
+    if (!res.ok) return undefined;
+    this.rollDay();
+    this.used(res);
+    const shows = parseAnswer(res.value)?.shows;
+    return typeof shows === 'boolean' ? shows : undefined;
   }
 
   // The thread runs in one of these folders or has edited files there.
@@ -908,7 +964,8 @@ export class Librarian {
     if (Array.isArray(a.wake)) {
       const woke: string[] = [];
       for (const id of a.wake) {
-        const w = typeof id === 'string' && id.length >= 8 ? shownTopics.find((x) => x.threadId.startsWith(id)) : undefined;
+        const hits = typeof id === 'string' && id.length >= 8 ? shownTopics.filter((x) => x.threadId.startsWith(id)) : [];
+        const w = hits.length === 1 ? hits[0] : undefined;
         if (w && !woke.includes(w.title) && this.host.wakeForTopic?.(w.threadId, rec.id, { topic: w.topic, happened: Boolean(w.happened) })) woke.push(w.title);
       }
       if (woke.length) {
@@ -1776,6 +1833,24 @@ Say yes when the thread does something for that project: building, fixing, triag
 Say no when all they share is a subject: a technology, company, person, tool or platform. Nearly everything the user builds uses Convex and they work at Convex, so Convex in common means nothing. Say no too when the project is only mentioned in passing or is one of several things listed.
 
 Reply with JSON only, no prose and no code fence: {"belongs": true or false, "why": "under 12 words"}`;
+
+// The second opinion on a wake (confirmWake), for a wait its agent set and
+// for one of Mike's own topics.
+export const WAKE_HAPPENED_SYSTEM = `You check one wake-up decision in Threadbear, an app where the user runs AI agents in threads. ${userLine()}A hibernating thread is waiting until something has happened. Another look suggested this thread's messages show it has; you decide whether they really do.
+
+Say yes only when this thread's messages, the agent's or the user's, say that very thing has happened: done, arrived, replied, shipped or decided, not only planned, under way or hoped for.
+
+Say no when this thread is about something else, even when it shares a person, a device, an app, a tool or a word with what's waited for, or mentions it only in passing, or when you can't tell. Most threads are about something else, so no is the usual answer.
+
+Reply with JSON only, no prose and no code fence: {"shows": true or false, "why": "under 12 words"}`;
+
+export const WAKE_TALK_SYSTEM = `You check one wake-up decision in Threadbear, an app where the user runs AI agents in threads. ${userLine()}A hibernating thread is waiting for the user to talk about something again. Another look suggested the user is talking about it in this thread; you decide whether they really are.
+
+Say yes only when the user's own messages in this thread are about that: working on it, planning it or asking about it.
+
+Say no when this thread is about something else, even when it shares a person, a tool or a word with it, when it comes up only in passing or only from the agent, or when you can't tell. Most threads are about something else, so no is the usual answer.
+
+Reply with JSON only, no prose and no code fence: {"shows": true or false, "why": "under 12 words"}`;
 
 const NOTES_SYSTEM = `You tidy a project's notes in Threadbear, the user's app for running AI coding agents in threads. ${userLine()}Agents add to a project's notes as they work, and these have grown into a log. Rewrite them as short markdown notes that a later agent reads before working on the project.
 

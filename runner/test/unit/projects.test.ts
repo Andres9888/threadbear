@@ -6,7 +6,7 @@ import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { Projects, drainProjectMethods, projectMethods, applyNoteEdits, BRIEF_MAX, NOTES_LONG, type ProjectHost } from '../../src/projects.ts';
 import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
-import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM } from '../../src/librarian.ts';
+import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_CHECKS_PER_LOOK, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM } from '../../src/librarian.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { PROJECT_STEP_NUDGE } from '../../src/needs.ts';
 import { AGENT_MESSAGE_PREFIX, type Schedule } from '../../src/protocol.ts';
@@ -17,8 +17,8 @@ import { commandFolders } from '../../src/tools.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 
 // A harness whose runner has projects, with a fake home holding repos.
-// `check` answers the second opinion on a pick (a `strong` call), kept apart
-// from `asked`; left out, it agrees.
+// `check` answers the second opinion on a pick or a wake (a `strong` call),
+// kept apart from `asked`; left out, it agrees.
 function setup(opts: { models?: (p: GenerateParams) => Promise<ModelResult<string>> | ModelResult<string>; check?: (p: GenerateParams) => ModelResult<string>; log?: Logger; privateFolder?: (cwd: string) => boolean } = {}) {
   const root = tmpDir();
   const repo = (rel: string, files: Record<string, string> = {}) => {
@@ -43,7 +43,7 @@ function setup(opts: { models?: (p: GenerateParams) => Promise<ModelResult<strin
           if (p.system === KEYWORDS_SYSTEM) return { ok: true, value: '{}', model: 'haiku' } as ModelResult<string>;
           if (p.strong) {
             checks.push(p);
-            return opts.check ? opts.check(p) : ({ ok: true, value: '{"belongs":true}', model: 'opus' } as ModelResult<string>);
+            return opts.check ? opts.check(p) : ({ ok: true, value: '{"belongs":true,"shows":true}', model: 'opus' } as ModelResult<string>);
           }
           asked.push(p);
           return opts.models!(p);
@@ -1614,6 +1614,78 @@ test('the librarian wakes a thread hibernating on a topic when Alex talks about 
   assert.equal(h.runner.get(waiting).snoozedUntil, undefined);
   assert.equal(h.runner.get(waiting).needsYou, true);
   assert.notEqual(other, waiting);
+});
+
+// A look on Haiku listed every wait it was shown. On 20 Nov 2026 a thread
+// finding lost rings and drafting a Facebook post woke six, one of them
+// waiting until "Dad's Pixel has shown up on wireless adb"; on 1 Dec one
+// exporting a Christmas lights video for an X post woke that same thread
+// again. Now each wake is a second opinion's, on Opus, shown that one wait.
+test('a wake the look gives goes to a second opinion, and an unrelated thread wakes nothing', async () => {
+  const topic = "Dad's Pixel has shown up on wireless adb";
+  const unrelated = ['Find who lost two rings at the foreshore and draft a Facebook post', 'Export the Christmas lights video and schedule an X post for it'];
+  const s = setup({
+    models: (p) => {
+      if (!unrelated.some((u) => p.prompt.includes(u))) return reply({ projects: [], new: null, state: {}, why: 'x' });
+      assert.match(p.prompt, new RegExp(`Hibernating threads waiting until something has happened:\\n- ${waiting.slice(0, 8)} "Hiding the blue location arrow": ${topic}`));
+      return reply({ projects: [], new: null, state: {}, wake: [waiting.slice(0, 8)], why: 'x' });
+    },
+    check: () => reply({ shows: false, why: 'About something else' }),
+  });
+  const { h, create, librarian, checks } = s;
+  const waiting = create('Hiding the blue location arrow').thread.id;
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  h.runner.update({ threadId: waiting, snoozedUntil: new Date(h.clock.now() + 30 * 86_400_000).toISOString() });
+  rec(h, waiting).wakeWhen = { said: "when Dad's Pixel shows up on wireless adb", topic, by: 'agent' };
+  for (const u of unrelated) {
+    const sessions = h.adapter.sessions.length;
+    create(u);
+    h.clock.advance(FIRST_MESSAGE_MS);
+    await tick(6);
+    const check = checks.at(-1)!;
+    assert.equal(check.system, WAKE_HAPPENED_SYSTEM);
+    assert.match(check.prompt, new RegExp(`^Waiting until: ${topic}\\n`));
+    assert.ok(check.prompt.includes(u), "shown the thread's messages");
+    assert.doesNotMatch(check.prompt, /Hiding the blue location arrow/, "judged on the wait's words alone");
+    assert.ok(h.runner.get(waiting).snoozedUntil, `still asleep after "${u}"`);
+    assert.equal(h.adapter.sessions.length, sessions + 1, 'no turn to check, only the new thread');
+    assert.doesNotMatch(librarian.status().recent[0].text, /Woke/);
+  }
+  assert.equal(checks.length, unrelated.length);
+});
+
+test('a wake the second opinion confirms goes ahead; no answer, an unknown id or one past the cap wakes nothing', async () => {
+  let verdict: ModelResult<string> = { ok: false, reason: 'failed', message: 'no answer' } as ModelResult<string>;
+  const waiters: string[] = [];
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('Router table jig')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+      return reply({ projects: [], new: null, state: {}, wake: ['nothere1', ...waiters.map((w) => w.slice(0, 8))], why: 'Woodworking again' });
+    },
+    check: () => verdict,
+  });
+  const { h, create, librarian, checks } = s;
+  for (let i = 0; i < WAKE_CHECKS_PER_LOOK + 1; i++) {
+    const id = create(`Plan workbench part ${i}`).thread.id;
+    waiters.push(id);
+    h.runner.update({ threadId: id, snoozedUntil: new Date(h.clock.now() + 30 * 86_400_000).toISOString() });
+    rec(h, id).wakeWhen = { said: 'next time I talk about woodworking', topic: 'woodworking' };
+  }
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  const other = create('Router table jig').thread.id;
+  const before = checks.length;
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  assert.equal(checks.length - before, WAKE_CHECKS_PER_LOOK, 'an unknown id costs no check, and a look checks a few at most');
+  assert.equal(checks.at(-1)!.system, WAKE_TALK_SYSTEM);
+  assert.ok(waiters.every((w) => h.runner.get(w).snoozedUntil), 'no answer is no wake');
+  verdict = reply({ shows: true, why: 'Building a router jig' });
+  librarian.run(other);
+  await tick(8);
+  const woke = waiters.filter((w) => !h.runner.get(w).snoozedUntil);
+  assert.deepEqual(woke, waiters.slice(0, WAKE_CHECKS_PER_LOOK), 'confirmed ones wake, the rest wait for a later look');
 });
 
 test('a thread another is waiting on gets a look soon after any turn, and its met wakes the waiter', async () => {
