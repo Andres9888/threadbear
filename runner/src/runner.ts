@@ -3067,7 +3067,7 @@ export class Runner {
     // Between turns, worded as a login's move is so the desktop keeps it on
     // show (row.rs is_login_note): Mike didn't ask for this move.
     this.emit(st, { type: 'system.note', text: `Moved to the default folder, ${to}: this thread's folder ${from} wasn't there.`, folder: true });
-    const notice = `[Threadbear] Your folder ${from} isn't there any more, so this thread now runs in ${to}, the default folder for new threads. It's a different folder: nothing that was in ${from} is here, and it isn't that project or checkout. Don't carry on the old work here as if it were. If you need those files, clone or recreate them first, or ask Mike where the work went.`;
+    const notice = `[Threadbear] Your folder ${from} isn't there any more, so this thread now runs in ${to}, the default folder for new threads. It's a different folder: nothing that was in ${from} is here, and it isn't that project or checkout. Don't carry on the old work here as if it were. If you need those files, clone or recreate them first, or ask the user where the work went.`;
     rec.agentNotice = rec.agentNotice ? `${rec.agentNotice}\n\n${notice}` : notice;
     this.markDirty(st);
     return true;
