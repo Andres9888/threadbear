@@ -1590,3 +1590,24 @@ test('a duplicate turn/completed for u1 while the nudge turn/start is in flight 
   await h.session.end();
 });
 
+test('a duplicate turn/completed from an earlier logical turn does not end the next pending turn', async () => {
+  const h = await open();
+  await started(h);
+  h.session.send({ id: 'm1', text: 'first', images: [] });
+  await turnStarts(h, 'u1');
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  // Start a new logical turn m2; before turn/start responds, a duplicate
+  // turn/completed(u1) arrives.
+  h.session.send({ id: 'm2', text: 'second', images: [] });
+  const req2 = await h.conn.request('turn/start');
+  complete(h, 'u1');
+  assert.equal(h.rec.results().length, 1, 'duplicate u1 completion must not end pending m2');
+  h.conn.respond(req2.id, { turn: { id: 'u2', rootTurnId: 'u2', status: 'inProgress', error: null, durationMs: null, items: [] } });
+  h.conn.notify('turn/started', { threadId: 'th-1', turn: { id: 'u2', rootTurnId: 'u2', status: 'inProgress' } });
+  complete(h, 'u2');
+  await waitFor(() => h.rec.results().length === 2);
+  assert.deepEqual(h.rec.results()[1].answered, ['m2']);
+  await h.session.end();
+});
+

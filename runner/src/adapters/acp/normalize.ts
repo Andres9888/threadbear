@@ -454,7 +454,7 @@ export class AcpNormalizer {
   // What Threadbear's own MCP server answered a call of one of its tools
   // (adapter.ts), matched by tool and input: for an agent whose frames don't
   // carry it, the runner's only way to see the real tool output.
-  private ownResult?: (tool: string, input: Record<string, unknown>) => { ok: boolean; text: string } | undefined;
+  private ownResult?: (tool: string, input: Record<string, unknown>, ok: boolean) => { ok: boolean; text: string } | undefined;
   private now: () => number;
 
   constructor(
@@ -462,7 +462,7 @@ export class AcpNormalizer {
     o: {
       movesAskedCalls?: boolean;
       wrapsMcpCalls?: boolean;
-      ownResult?: (tool: string, input: Record<string, unknown>) => { ok: boolean; text: string } | undefined;
+      ownResult?: (tool: string, input: Record<string, unknown>, ok: boolean) => { ok: boolean; text: string } | undefined;
       now?: () => number;
     } = {},
   ) {
@@ -817,7 +817,7 @@ export class AcpNormalizer {
     // Consume our own MCP server's recorded result on both completed and failed
     // ACP frames so failures never leave stale entries behind for later calls.
     const own = this.wrapsMcpCalls && !t.refusal && name.startsWith('mcp__threadbear__')
-      ? this.ownResult?.(name.slice('mcp__threadbear__'.length), t.input)
+      ? this.ownResult?.(name.slice('mcp__threadbear__'.length), t.input, ok)
       : undefined;
     if (own && (ok || !own.ok)) {
       out.push({ kind: 'event', event: { type: 'tool.result', itemId: t.row, ok: ok && own.ok, ...truncateResultText(own.text, t.row, this.ctx), images: [] } });

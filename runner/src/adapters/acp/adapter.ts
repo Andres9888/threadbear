@@ -721,7 +721,7 @@ export class AcpSession implements AgentSession {
     this.normalizer = new AcpNormalizer(this.ctx, {
       movesAskedCalls: this.deps.agent.movesAskedCalls === true,
       wrapsMcpCalls: this.deps.agent.wrapsMcpCalls === true,
-      ownResult: (tool, input) => this.takeOwnResult(tool, input),
+      ownResult: (tool, input, ok) => this.takeOwnResult(tool, input, ok),
       now: this.now,
     });
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
@@ -1375,10 +1375,12 @@ export class AcpSession implements AgentSession {
     }
   }
 
-  private takeOwnResult(tool: string, input: Record<string, unknown>): { ok: boolean; text: string } | undefined {
+  private takeOwnResult(tool: string, input: Record<string, unknown>, acpOk: boolean): { ok: boolean; text: string } | undefined {
     const list = this.ownResults.get(tool);
     if (!list?.length) return undefined;
     const key = stableJson(input);
+    const exactOutcome = list.findIndex((e) => (e.rawKey === key || e.argsKey === key) && e.result.ok === acpOk);
+    if (exactOutcome >= 0) return list.splice(exactOutcome, 1)[0].result;
     const idx = list.findIndex((e) => e.rawKey === key || e.argsKey === key);
     if (idx >= 0) return list.splice(idx, 1)[0].result;
     // Only fall back when the ACP frame carried no arguments at all and a
@@ -3098,7 +3100,7 @@ function stripJsonc(raw: string): string {
     }
     if (ch === '/' && raw[i + 1] === '/') {
       i += 2;
-      while (i < raw.length && raw[i] !== '\n') i++;
+      while (i < raw.length && raw[i] !== '\n' && raw[i] !== '\r' && raw[i] !== '\u2028' && raw[i] !== '\u2029') i++;
       continue;
     }
     if (ch === '/' && raw[i + 1] === '*') {
