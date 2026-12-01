@@ -49,6 +49,10 @@ const IN_PANE: &str = "Running in the side pane.";
 const PANE_STOPPED: &str =
     "This page has stopped. Press Run or Full size on its card to start it again.";
 const SEALED: &str = "Runs sealed: no internet, and no files but its own.";
+/// Run on a copy whose web engine isn't inside the app, so Chromium's own
+/// sandbox is off (web_runtime::pages_may_run). An update puts it there once
+/// the engine is installed (make-bundle.sh).
+const NOT_SEALED: &str = "Pages run once Threadbear's web engine is inside the app, so it's fully sealed. That happens at the app's next update.";
 
 /// The card's measures, in points at 100%.
 const HEADER: f32 = 34.;
@@ -198,10 +202,12 @@ pub(crate) fn prepare(path: &str) -> Result<(String, String), String> {
 
 fn run(page: &LivePage, window: &mut Window, cx: &mut App) {
     // The experiment's switch again, at the click.
-    let found = if on(cx) {
-        prepare(&page.path)
-    } else {
+    let found = if !on(cx) {
         Err("Live pages are off (Settings > General > Experiments).".into())
+    } else if !crate::web_runtime::pages_may_run() {
+        Err(NOT_SEALED.into())
+    } else {
+        prepare(&page.path)
     };
     let state = cx.default_global::<LivePages>();
     state.runs += 1;
