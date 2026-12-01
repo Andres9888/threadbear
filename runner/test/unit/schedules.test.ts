@@ -2763,3 +2763,17 @@ test('a new schedule left unchecked whose maker still has its access is kept', a
   assert.equal(fs.existsSync(path.join(h.home, 'schedule-activating.json')), false);
   sched.stop();
 });
+
+test('a new schedule still waiting for its maker to be checked again is not run by hand', async () => {
+  const h = makeHarness();
+  const b = fakeBackend(h.clock, [LAPTOP]);
+  const maker = h.runner.create({ text: 'Maker', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  await b.for('primary', LAPTOP.id).save({ id: 'Pending', title: 'Pending', text: 'x', cron: '@daily', nextRunAt: new Date(h.clock.now() + 3_600_000).toISOString(), paused: false, createdAt: new Date(h.clock.now()).toISOString(), updatedAt: new Date(h.clock.now()).toISOString(), runs: 0, cwd: h.home, permissionMode: 'auto', createdBy: maker.id, runnerId: LAPTOP.id, whenText: '' } as StoredSchedule);
+  fs.writeFileSync(path.join(h.home, 'schedule-activating.json'), JSON.stringify({ Pending: { createdBy: maker.id, creatorMode: 'auto' } }));
+  h.runner.update({ threadId: maker.id, permissionMode: 'ask' });
+  const sched = backendScheduler(h);
+  await sched.attach({ ...b.for('primary', LAPTOP.id) });
+  await assert.rejects(sched.runNow('Pending'));
+  assert.equal(h.runner.list().some((t) => t.title === 'Pending'), false);
+  sched.stop();
+});

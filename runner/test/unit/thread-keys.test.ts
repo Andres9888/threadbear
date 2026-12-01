@@ -1709,3 +1709,12 @@ test("a limited thread's key can't start a thread above Ask on another runner, w
   assert.equal(gate.check(me.id, 'threads.create', { text: 'x', runnerId: 'r-other', permissionMode: 'ask' }).permissionMode, 'ask');
   assert.equal(gate.check(me.id, 'threads.create', { text: 'x' }).permissionMode, 'auto', 'here, as before');
 });
+
+test("a limited thread's key can't schedule new threads above Ask on another runner", () => {
+  const h = makeHarness();
+  const me = thread(h, 'auto');
+  const scheduler = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger, zone: () => 'UTC' });
+  const gate = new CallerGate({ runner: h.runner, schedules: scheduler });
+  assert.throws(() => gate.check(me.id, 'schedules.create', { text: 'x', cron: '@daily', runnerId: 'r-other' }), (e: { code?: number }) => refused(e));
+  assert.equal(gate.check(me.id, 'schedules.create', { text: 'x', cron: '@daily', runnerId: 'r-other', permissionMode: 'ask' }).permissionMode, 'ask');
+});

@@ -1160,7 +1160,9 @@ export function buildThreadbearTools(
         // Where its threads would run, as the card says it.
         const where = new_thread && !runner ? await folder(f ?? '.') : f;
         const reasons = [
-          ...(caller && mode && above({ mode }, caller) ? [`Schedule new threads with ${accessName({ mode })}${where ? ` in ${where}` : ''}${runner ? ` on ${runner}` : ''}`] : []),
+          // On another runner, above Ask asks too: that runner can't check
+          // this thread again once it has the schedule (Daybreak finding 222).
+          ...(caller && mode && (above({ mode }, caller) || (runner && raises(mode, 'ask'))) ? [`Schedule new threads with ${accessName({ mode })}${where ? ` in ${where}` : ''}${runner ? ` on ${runner}` : ''}`] : []),
           ...(toThread ? await sendReason(toThread, caller, 'Schedule a message to') : []),
           ...checkReason(check, caller),
         ];

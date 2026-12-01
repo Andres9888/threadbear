@@ -973,6 +973,12 @@ export class Scheduler {
   }
 
   // An id or a name from runners.list, as an id.
+  // Whether a runner id or name is this runner's.
+  isHere(idOrName: string): boolean {
+    const want = idOrName.trim();
+    return want === this.self.id || want.toLowerCase() === this.self.name.toLowerCase();
+  }
+
   private async resolveRunner(idOrName: string): Promise<string> {
     const want = idOrName.trim();
     if (want === this.self.id || want.toLowerCase() === this.self.name.toLowerCase()) return this.self.id;
@@ -1441,6 +1447,8 @@ export class Scheduler {
   private async runNowOnce(scheduleId: string, by: PermissionMode, expectedAuthority?: string): Promise<{ schedule: Schedule; threadId?: string; turnId?: string; queued?: boolean }> {
     const rec = this.mustGet(scheduleId);
     if (this.mine(rec) && this.frozenForMove(rec.threadId)) throw new RpcError(ErrorCode.busy, 'That thread is moving to another runner; this runs once the move is done.');
+    // Still being made: its maker isn't checked again yet (create).
+    if (this.stillActivating(rec)) throw new RpcError(ErrorCode.busy, "That schedule is still being made; run it once it's saved.");
     if (!this.mine(rec)) {
       const at = this.iso();
       const ok = await this.mustHaveBackend()
@@ -1897,6 +1905,8 @@ export class Scheduler {
     const request = row.runRequestedAt!;
     // An old backend cannot bind this request: leave it for an explicit rerun.
     if (!row.runRequestedAuthority || !row.runRequestedBy) return;
+    // Still being made here: left until its maker is checked again (create).
+    if (this.stillActivating(row)) return;
     if (this.ranElsewhere(row.id, (r) => r.request === request)) return;
     const claimed = await backend.claim(row.id, 'request', request).catch(() => false);
     if (!claimed || this.stopped) return;

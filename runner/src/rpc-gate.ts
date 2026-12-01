@@ -79,6 +79,7 @@ export type CallerGateDeps = {
   images?: { take(threadId: string, images: unknown): { path: string }[]; releaseHeld(images: unknown): void };
   schedules?: {
     find(idOrPrefix: string): { id: string; title: string; threadId?: string; permissionMode?: PermissionMode; check?: string; paused?: boolean };
+    isHere?(runnerId: string): boolean;
     list(threadId?: string): { threadId?: string; check?: string }[];
   };
 };
@@ -396,6 +397,10 @@ export class CallerGate {
     }
     const mode = (p.permissionMode ?? caller.mode) as PermissionMode;
     if (above({ mode }, caller)) throw needs(`scheduling new threads with ${MODE_NAMES[mode] ?? mode}`, 'schedule_message');
+    // Another runner can't check this thread again once it has the
+    // schedule: above Ask, it asks (Daybreak finding 222).
+    const there = str(p, 'runnerId');
+    if (there && !this.deps.schedules?.isHere?.(there) && raises(mode, 'ask')) throw needs(`scheduling new threads with ${MODE_NAMES[mode] ?? mode} on another runner`, 'schedule_message');
     return { ...p, permissionMode: mode, createdBy: threadId };
   }
 

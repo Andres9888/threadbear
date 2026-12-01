@@ -1045,3 +1045,11 @@ test('auto: create_thread on another runner above Ask asks, since that runner ca
   assert.equal(started.length, 1);
   s.sched.stop();
 });
+
+test('auto: a schedule for another runner above Ask asks, since that runner can\'t check this thread again', async () => {
+  const s = setup('auto');
+  const denied = await withCard(s, 'deny', 'schedule_message', { text: 'x', cron: '@daily', new_thread: true, title: 'There', runner: 'bruce' });
+  assert.equal(denied.error, true);
+  assert.match(denied.card.title, /^Schedule new threads with Auto/);
+  s.sched.stop();
+});

@@ -620,7 +620,9 @@ export class Coordinators {
     const handed = seed ? this.checkHandOff(project, seed) : undefined;
     const cwd = path.join(this.deps.home, 'coordinators', project.id);
     fs.mkdirSync(cwd, { recursive: true });
-    const params = { ...p, cwd, title: `${project.title} coordinator`, text: 'Coordinate this project.', worktree: false };
+    // Its title as a Full thread is told it (projects.ts, Brief ceilings):
+    // the coordinator's title reaches the librarian and other threads.
+    const params = { ...p, cwd, title: `${this.deps.projects.briefAt(project.id, 'full')?.title || 'Project'} coordinator`, text: 'Coordinate this project.', worktree: false };
     // The normal account/pool picker resolves the selection before any thread exists.
     const draft = this.deps.host.draftRecord(params);
     // If every login for the chosen provider in the pool is out of usage, fail

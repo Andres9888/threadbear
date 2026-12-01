@@ -61,9 +61,10 @@ would do) and waits for it, whatever the CLI's rules or Auto's classifier
 said about the tool: `update_thread` or `update_schedule` setting a mode
 above the target's (`ask` < `auto` < `full`), `create_thread` or a
 `new_thread` `schedule_message` with a mode above the caller's,
-`create_thread` on another runner with a mode above Ask (that runner can't
-check the caller again once the request has gone, so a lowering meanwhile
-couldn't stop it; a thread's own key is refused the same),
+`create_thread` or a `new_thread` `schedule_message` on another runner with
+a mode above Ask (that runner can't check the caller again once it has the
+request, so a lowering meanwhile couldn't stop it; a thread's own key is
+refused the same),
 `send_message`, `move_thread`, `schedule_message` or `update_thread`'s
 `title` to a thread with more access than the caller (a title reaches its
 agent and others', as in list_threads; `tb` refuses the
@@ -92,7 +93,8 @@ after the resume (this runner doesn't run it until then; one for another
 runner has its first run a minute out at the soonest, so that check comes
 first). A save that fails takes it out again, or leaves it paused. Until
 that last check it's in `schedule-activating.json`, so a runner that
-restarts or takes over checks it before running it. An
+restarts or takes over checks it before running it, and Run now and a run
+asked for from another runner wait for it too. An
 `update_project` with no card still sets the brief's ceiling to the
 caller's mode, so a thread raised later isn't told it at the start of its
 sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a
