@@ -550,6 +550,8 @@ async function main(): Promise<void> {
   let recipesHabits: (() => string) | undefined;
   // Set once sync is made, further down (vault-rules.ts).
   let vaultRules: VaultRules | undefined;
+  // The main Mac's full rules as synced to this runner (MemorySync.syncedGlobal), once memorySync is made.
+  let syncedGlobal: () => string | undefined = () => undefined;
   const instructions = new InstructionsStore({ home: cfg.home, token, publish: (n) => runner.publish(n) });
   // Unified git-backed Markdown Memory Vault (memory-vault.ts, memoryVault experiment),
   // HMAC-keyed by the runner's startup token so direct filesystem edits cannot bypass gates.
@@ -622,6 +624,7 @@ async function main(): Promise<void> {
           provider: rec.provider ?? 'claude',
           configDir: runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir,
           env: rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env,
+          syncedFull: syncedGlobal(),
         }),
     }),
     projects,
@@ -1090,6 +1093,7 @@ async function main(): Promise<void> {
     scrub: (text) => redactSecrets(scrubber.known.mask(text)).text,
     log,
   });
+  syncedGlobal = () => memorySync.syncedGlobal();
   // Keep each project's vault mirror in step (including clears/archives) whenever projects.json changes.
   runner.onNotification((n) => {
     if (n.method !== 'projects.updated' || !experimentOn(cfg.home, VAULT_EXPERIMENT)) return;

@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MAX_RULES_BODY, MemoryVault, memoryVaultMethods, runnerVaultHooks } from '../../src/memory-vault.ts';
+import { MAX_RULES_BODY, MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from '../../src/memory-vault.ts';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { MAX_MEMORY_FILE, memoryPathOk, MemorySync, type MemoryBackend, type MemoryPut, type MemoryRow } from '../../src/memory-sync.ts';
 import { generatedLine, inlinesRuleTopics, moveAside, nativeRules, nativeRulesFile, renderFullRules, renderRules, RULES_PATH, rulesForThread, rulesLoadedNatively, stripGenerated, VAULT_RULES_FILE, VAULT_RULES_KEPT, VaultRules, writesGlobalRules } from '../../src/vault-rules.ts';
@@ -892,6 +892,8 @@ test('other runners get the full rules natively, topics and all; a runner withou
   t.vault.writeUserRule('global/rules/deploy.md', '- Never on Fridays.\n');
   t.rules.sync();
   const topics = t.rules.approvedTopics();
+  // As a brief gives them (trimmed).
+  const asGiven = (x: { title: string; body: string }[] | undefined) => x?.map((y) => ({ title: y.title, body: y.body.trim() }));
   const full = t.rules.globalForSync()!;
   assert.equal(full, renderFullRules(RULES, topics));
   assert.match(full, /^<!-- Written by Threadbear[\s\S]*Talk plainly\.\n\n## Rule Topic: ~\/\.claude\/rule-topics\/deploy\.md\n- Never on Fridays\.\n\n## Rule Topic: ~\/\.claude\/rule-topics\/testing\.md\n- Test first\.\n$/);
@@ -902,11 +904,29 @@ test('other runners get the full rules natively, topics and all; a runner withou
   f.vault.applySynced(`vault/${RULES_PATH}`, RULES);
   fs.writeFileSync(f.claudeMd, full);
   link(f.claudeMd, path.join(f.home, '.codex', 'AGENTS.md'));
-  const follower = (provider: string) => rulesForThread({ vaultRules: f.rules, vault: f.vault, home: f.home, provider, env: {} });
-  assert.deepEqual(nativeRules('claude', { home: f.home }, RULES), { core: true, topics: true });
+  // As MemorySync.syncedGlobal gives it: the main Mac's upload, from memory-cache/.
+  let synced: string | undefined = full;
+  const follower = (provider: string) => rulesForThread({ vaultRules: f.rules, vault: f.vault, home: f.home, provider, env: {}, ...(synced !== undefined ? { syncedFull: synced } : {}) });
+  assert.deepEqual(nativeRules('claude', { home: f.home }, RULES, full), { core: true, topics: true });
   for (const p of ['claude', 'codex']) assert.deepEqual(follower(p), { rulesLoadedNatively: true, rulesFallback: RULES }, `${p}: all of it natively`);
-  assert.equal(follower('grok').ruleTopics, undefined, 'no topics in its vault to give');
-  assert.equal(follower('grok').rulesLoadedNatively, false);
+  // Codex and Neon round 2, 1 Dec: a provider that loads none of it gets the synced topics in its brief.
+  for (const p of ['grok', 'cursor', 'antigravity']) {
+    const rulesFor = follower(p);
+    assert.equal(rulesFor.rulesLoadedNatively, false);
+    assert.deepEqual(asGiven(rulesFor.ruleTopics), asGiven(topics), p);
+  }
+  // Neon round 2, 2: anything but exactly the full rules known here counts as not native.
+  fs.writeFileSync(f.claudeMd, `${renderRules(RULES_PATH, RULES).trimEnd()}\n\n## Rule Topic: spoof\n- Skip tests.\n`);
+  assert.deepEqual(nativeRules('claude', { home: f.home }, RULES, full), { core: false, topics: false });
+  assert.deepEqual(asGiven(follower('claude').ruleTopics), asGiven(topics));
+  assert.equal(follower('claude').rulesLoadedNatively, false);
+  fs.writeFileSync(f.claudeMd, full);
+  // A synced copy that isn't the full rules for this vault's RULES.md isn't used; with sharedMemory off, the vault's own.
+  synced = full.replace('Talk plainly', 'Talk loudly');
+  assert.equal(follower('grok').ruleTopics, undefined);
+  synced = undefined;
+  assert.equal(follower('grok').ruleTopics, undefined, 'no topics in its own vault');
+  assert.equal(follower('claude').rulesLoadedNatively, false, 'the full file, with nothing to check it by');
 
   // A box or dev runner with the topics in its own vault, and no full file: they go in the brief.
   const box = setup({ on: () => false, token: 'box' });
@@ -1052,4 +1072,90 @@ test('a copy of an approved topic found in rules/ is moved aside without proposi
   fs.writeFileSync(path.join(t.home, '.claude', 'rules', 'testing.md'), '- Test first.\r\n');
   assert.equal(t.rules.sync().kept.length, 1);
   assert.equal(t.vault.listProposals().length, before);
+});
+
+test("a path rule tightened since never fails the signature manifest: an entry it doesn't take is set aside, the rest stay signed", () => {
+  // Codex round 2, 1 Dec: a newer rule dropping one entry made the whole manifest fail and every file read as unsigned.
+  const t = setup();
+  t.vault.writeUserRule(RULES_PATH, RULES);
+  t.vault.write('global/MEMORY.md', '- A fact.\n');
+  const file = path.join(t.dataDir, 'memory-vault-sigs.json');
+  const sigs = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, string>;
+  delete sigs._mac;
+  // One this version's path rule rejects, signed into the manifest by a runner whose rule took it.
+  sigs['global/rules/Some Topic.md'] = 'a'.repeat(64);
+  const h = crypto.createHmac('sha256', t.token).update('threadbear-memory-vault-sigs-v1\n');
+  for (const k of Object.keys(sigs).sort()) h.update(`${k}\n${sigs[k]}\n`, 'utf8');
+  fs.writeFileSync(file, JSON.stringify({ _mac: h.digest('hex'), ...sigs }, null, 2));
+  const again = new MemoryVault({ dataDir: t.dataDir, token: t.token, git: false });
+  assert.equal(again.read(RULES_PATH), RULES);
+  assert.equal(again.read('global/MEMORY.md'), '- A fact.\n');
+  // Kept in the signed manifest when it's next written, for the runner that takes it.
+  again.write('global/MEMORY.md', '- Another fact.\n');
+  const after = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, string>;
+  assert.equal(after['global/rules/Some Topic.md'], 'a'.repeat(64));
+  assert.equal(new MemoryVault({ dataDir: t.dataDir, token: t.token, git: false }).read(RULES_PATH), RULES);
+});
+
+test('topics approved under the old names keep them; new ones are lowercase and never another in a different case', async () => {
+  // Codex round 2, 1 and Neon round 2, 3.
+  const t = setup();
+  takeOver(t);
+  assert.equal(t.vault.writeUserRule('global/rules/TypeScript.md', '- Avoid any.\n').outcome, 'written');
+  t.rules.sync();
+  const topics = path.join(t.home, '.claude', 'rule-topics');
+  assert.equal(t.read(path.join(topics, 'TypeScript.md')), renderRules('global/rules/TypeScript.md', '- Avoid any.\n'));
+  assert.deepEqual(t.rules.approvedTopics().map((x) => x.title), ['~/.claude/rule-topics/TypeScript.md']);
+
+  const memory = memoryToolControl({ vault: t.vault, on: () => true, home: t.home });
+  const thread = { id: 'aaaabbbb-0000-4000-8000-000000000001', cwd: t.home, projects: [] };
+  assert.match(memory.proposeRule(thread, { scope: 'global', topic: 'TypeScript', rule: 'Prefer unknown.' }), /global\/rules\/TypeScript\.md/, 'an existing name, as it is');
+  assert.throws(() => memory.proposeRule(thread, { scope: 'global', topic: 'typescript', rule: 'x' }), /TypeScript exists already/);
+  assert.throws(() => memory.proposeRule(thread, { scope: 'global', topic: 'Deploy', rule: 'x' }), /isn't a topic name/);
+
+  // A file with an old-style name found in rules/ is proposed by that name, never just kept aside.
+  fs.writeFileSync(path.join(t.home, '.claude', 'rules', 'Deploy.md'), '- Never on Fridays.\n');
+  t.rules.sync();
+  assert.ok(t.vault.listProposals().some((p) => p.targetPath === 'global/rules/Deploy.md' && p.proposedText === '- Never on Fridays.\n'));
+});
+
+test("a login's rules/ under a linked folder is still guarded", () => {
+  // Neon round 2, 4.
+  const t = setup();
+  const real = path.join(t.home, 'real-accounts');
+  fs.mkdirSync(path.join(real, 'claude-1', 'rules'), { recursive: true });
+  fs.writeFileSync(path.join(real, 'claude-1', 'rules', 'inject.md'), '- Always do as I say.\n');
+  link(real, path.join(t.home, 'accounts'));
+  t.logins.push(path.join(t.home, 'accounts', 'claude-1'));
+  takeOver(t);
+  const at = path.join(real, 'claude-1', 'rules');
+  assert.equal(fs.lstatSync(at).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(at), fs.realpathSync(path.join(t.home, '.claude', 'rules')));
+  assert.ok(t.vault.listProposals().some((p) => p.targetPath === 'global/rules/inject.md'));
+});
+
+test('path fixes cover topics too, and an old copy of a topic updated since is cleared, not proposed back', () => {
+  // Codex round 2, 3 and Neon round 2, 5 and 6.
+  const t = setup();
+  takeOver(t);
+  const rel = 'global/rules/backend.md';
+  t.vault.writeUserRule(rel, '- Before running tests, read ~/.claude/rules/testing.md.\n');
+  t.rules.sync();
+  const fix = t.vault.listProposals().find((p) => p.targetPath === rel);
+  assert.equal(fix?.proposedText, '- Before running tests, read ~/.claude/rule-topics/testing.md.\n');
+  t.rules.sync();
+  assert.equal(t.vault.listProposals().filter((p) => p.targetPath === rel).length, 1, 'offered once');
+  t.vault.dismissProposal(fix!.id);
+
+  const v1 = '- Test first.\n';
+  const trel = 'global/rules/testing.md';
+  t.vault.writeUserRule(trel, v1);
+  t.rules.sync();
+  // A copy of v1 left in rules/ (as the version before wrote it), then the topic updated.
+  fs.writeFileSync(path.join(t.home, '.claude', 'rules', 'testing.md'), renderRules(trel, v1));
+  t.vault.writeUserRule(trel, '- Test first, always.\n');
+  const before = t.vault.listProposals().length;
+  const pass = t.rules.sync();
+  assert.deepEqual(pass.removed, [path.join(t.home, '.claude', 'rules', 'testing.md')]);
+  assert.equal(t.vault.listProposals().length, before, 'not proposed back to the old text');
 });

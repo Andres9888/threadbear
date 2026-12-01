@@ -41,12 +41,12 @@ export const VAULT_EXPERIMENT = 'memoryVault';
 const NAME = '[A-Za-z0-9][A-Za-z0-9._-]*\\.md';
 const PROJ = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}';
 const REPO = '~(?:-[A-Za-z0-9-]*)?';
-// A global rule topic's name: a lowercase slug, so no two differ only in case
-// (a Mac's disk would take them for one file, Neon, 1 Dec 2026).
-const RULE_TOPIC = '[a-z0-9][a-z0-9_-]{0,59}';
-export const RULE_TOPIC_SLUG = new RegExp(`^${RULE_TOPIC}$`);
+// A new global rule topic's name (propose_rule): a lowercase slug, so no two
+// differ only in case (a Mac's disk would take them for one file, Neon,
+// 1 Dec 2026). One approved before keeps the name it has.
+export const RULE_TOPIC_SLUG = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 
-export const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${RULE_TOPIC}\\.md|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
+export const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${NAME}|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
 export const VAULT_TIER2_TOPIC_PATH = new RegExp(`^(?:global/topics/${NAME}|projects/${PROJ}/topics/${NAME}|repos/${REPO}/topics/${NAME})$`);
 export const VAULT_TIER2_PATH = new RegExp(
   `^(?:global/MEMORY\\.md|global/topics/${NAME}|projects/${PROJ}/(?:GOALS|STATE|NOTES|MEMORY)\\.md|projects/${PROJ}/topics/${NAME}|repos/${REPO}/MEMORY\\.md|repos/${REPO}/topics/${NAME})$`,
@@ -649,6 +649,10 @@ export class MemoryVault {
   private readonly gcEveryMs: number;
   private lastGc = -Infinity;
   private sigs: Record<string, string>;
+  // Signed entries whose path this version's rules don't take (one a newer or
+  // older runner wrote): never used, but kept in the signed manifest, so it
+  // still verifies whole for every runner (Codex, 1 Dec 2026).
+  private otherSigs: Record<string, string> = {};
   private sigsStamp = '';
   private pendingSigUpdates = new Map<string, string | null>();
   private warnedTamper = new Map<string, string>();
@@ -689,6 +693,7 @@ export class MemoryVault {
     this.gcEveryMs = opts.gcEveryMs ?? VIEW_GC_EVERY_MS;
     const loaded = this.loadSigsFromDisk();
     this.sigs = loaded.ok ? loaded.sigs : {};
+    if (loaded.ok && loaded.authentic) this.otherSigs = loaded.others;
     this.sigsStamp = this.sigsFileStamp();
   }
 
@@ -1663,6 +1668,7 @@ export class MemoryVault {
     } else if (loaded.authentic) {
       // Authentic _mac-verified sigs file from another runner (e.g. primary during handover).
       base = { ...loaded.sigs };
+      this.otherSigs = loaded.others;
     } else {
       // Legacy unsigned flat sigs file (e.g. rolling upgrade from an older runner, or
       // shell tampering like `echo {} >` / bogus hex). Never drop existing valid sigs,
@@ -1716,25 +1722,34 @@ export class MemoryVault {
     this.pendingSigUpdates.set(rel, null);
   }
 
-  private loadSigsFromDisk(): { ok: true; authentic: boolean; sigs: Record<string, string> } | { ok: false } {
+  // The manifest's MAC is checked over every entry as written, before any is
+  // set aside: a path rule tightened since (lowercase rule topics, 1 Dec 2026)
+  // once made the whole manifest fail and dropped every signature (Codex).
+  private loadSigsFromDisk(): { ok: true; authentic: boolean; sigs: Record<string, string>; others: Record<string, string> } | { ok: false } {
     const raw = readPlainFile(this.sigsFile, MAX_SIGS_BYTES);
     if (!raw) return { ok: false };
     try {
       const parsed = JSON.parse(raw) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false };
       const obj = parsed as Record<string, unknown>;
-      const sigs: Record<string, string> = {};
+      const all: Record<string, string> = {};
       for (const [k, v] of Object.entries(obj)) {
-        if (normalizeVaultPath(k) && typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)) sigs[k] = v;
+        if (k !== '_mac' && typeof v === 'string') all[k] = v;
+      }
+      const sigs: Record<string, string> = {};
+      const others: Record<string, string> = {};
+      for (const [k, v] of Object.entries(all)) {
+        if (normalizeVaultPath(k) && /^[0-9a-f]{64}$/.test(v)) sigs[k] = v;
+        else others[k] = v;
       }
       if ('_mac' in obj) {
         if (typeof obj._mac !== 'string' || !/^[0-9a-f]{64}$/.test(obj._mac)) return { ok: false };
-        const want = Buffer.from(this.sigsFileMac(sigs), 'utf8');
+        const want = Buffer.from(this.sigsFileMac(all), 'utf8');
         const actual = Buffer.from(obj._mac, 'utf8');
         if (actual.length !== want.length || !crypto.timingSafeEqual(actual, want)) return { ok: false };
-        return { ok: true, authentic: true, sigs };
+        return { ok: true, authentic: true, sigs, others };
       }
-      return { ok: true, authentic: false, sigs };
+      return { ok: true, authentic: false, sigs, others: {} };
     } catch {
       return { ok: false };
     }
@@ -2363,7 +2378,8 @@ export class MemoryVault {
 
   private saveSigs(): void {
     this.sigs = this.mergeLoadedSigs();
-    const payload: Record<string, string> = { _mac: this.sigsFileMac(this.sigs), ...this.sigs };
+    const signed = { ...this.otherSigs, ...this.sigs };
+    const payload: Record<string, string> = { _mac: this.sigsFileMac(signed), ...signed };
     atomicWriteFileSync(this.sigsFile, JSON.stringify(payload, null, 2) + '\n', 0o600);
     this.sigsStamp = this.sigsFileStamp();
     this.pendingSigUpdates.clear();
@@ -2548,6 +2564,24 @@ function oneLine(text: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
 }
 
+// A rule topic name propose_rule takes: an existing topic's, exactly, or a new
+// lowercase slug no existing topic has in another case. Never a path or .md,
+// and never flattened into another name.
+function checkRuleTopicName(vault: MemoryVault, topic: string): void {
+  const notName = `"${topic}" isn't a topic name: give just the name, in lowercase letters, digits and dashes, like testing (no path or .md).`;
+  if (/[/\\~]/.test(topic) || /\.md$/i.test(topic) || !normalizeVaultPath(`global/rules/${topic}.md`)) throw new Error(notName);
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(path.join(vault.dir, 'global', 'rules')).filter((n) => n.endsWith('.md'));
+  } catch {
+    names = [];
+  }
+  if (names.includes(`${topic}.md`)) return;
+  if (!RULE_TOPIC_SLUG.test(topic)) throw new Error(notName);
+  const other = names.find((n) => n.toLowerCase() === `${topic}.md`);
+  if (other) throw new Error(`A rule topic named ${other.slice(0, -3)} exists already; give that name to add to it.`);
+}
+
 /** A topic name as a file slug: `Deploy flags` is `deploy-flags`. */
 export function topicSlug(raw: string): string | undefined {
   const s = raw
@@ -2668,7 +2702,7 @@ export function memoryToolControl(deps: {
       // A global rule topic (global/rules/<topic>.md), read when the rules point there.
       const topic = a.topic?.trim() || undefined;
       if (topic && project) throw new Error('topic is for scope global: a project has one CREW.md.');
-      if (topic && !RULE_TOPIC_SLUG.test(topic)) throw new Error(`"${topic}" isn't a topic name: give just the name, in lowercase letters, digits and dashes, like testing (no path or .md).`);
+      if (topic) checkRuleTopicName(vault, topic);
       // Topics are written out only once the vault has the global rules (vault-rules.ts).
       if (topic && vault.read('global/RULES.md') === undefined) throw new Error('No global rules (RULES.md) are approved yet, so a rule topic would reach no thread. Propose the rule without topic instead.');
       const rel = project ? `projects/${project.id}/CREW.md` : topic ? `global/rules/${topic}.md` : 'global/RULES.md';

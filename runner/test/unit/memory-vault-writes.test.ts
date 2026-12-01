@@ -178,7 +178,6 @@ test('propose_rule with a topic proposes a global rule topic, which approving wr
   for (const bad of ['!!!', 'Testing', 'testing.md', '~/.claude/rule-topics/testing.md', 'global/rules/testing', 'deploy flags']) {
     assert.match((await call(tools, 'propose_rule', { scope: 'global', topic: bad, rule: 'y' })).text, /isn't a topic name/, bad);
   }
-  assert.equal(r.vault.write('global/rules/Testing.md', '- x\n').outcome, 'rejected', 'no mixed-case topic path at all');
   assert.equal(toolTitle('mcp__threadbear__propose_rule', { scope: 'global', topic: 'testing', rule: 'Test first.' }, r.repo), 'Propose a rule for topic testing: Test first.');
 });
 
