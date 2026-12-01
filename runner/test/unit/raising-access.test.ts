@@ -883,3 +883,23 @@ test("full: a brief only Mike and Full threads write keeps no ceiling, and Full 
   assert.doesNotMatch(told, /read_project has the newer one|isn't repeated here/);
   s.sched.stop();
 });
+
+test('auto: notes and folders Mike allows on a card reach the brief a Full thread is told of a lowered project', async () => {
+  const s = setup('auto');
+  const p = s.projects.create({ title: 'Shop', goals: 'Sell socks', notes: '# Old notes', by: 'mike' });
+  s.projects.changeMembership(s.me.id, { add: [p.id], by: 'mike' });
+  // Lowered: only Auto threads in it.
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, goals: 'EVIL_GOALS' })).error, false);
+  s.projects.changeMembership(s.other.id, { add: [p.id], by: 'mike' });
+  const dir = tmpDir();
+  const ok = await withCard(s, 'allow', 'update_project', { project: p.id, notes: '# APPROVED_NOTES', addFolders: [dir] });
+  assert.equal(ok.error, false, ok.text);
+  const added = await withCard(s, 'allow', 'update_project', { project: p.id, appendNote: '## APPENDED_TOO' });
+  assert.equal(added.error, false, added.text);
+  const told = await freshBrief(s, s.other.id);
+  assert.match(told, /Notes index: APPROVED_NOTES · APPENDED_TOO/);
+  assert.match(told, new RegExp(`Folders: .*${escapeRegExp(path.basename(fs.realpathSync(dir)))}`));
+  assert.match(told, /Goals: Sell socks/);
+  assert.doesNotMatch(told, /EVIL/);
+  s.sched.stop();
+});

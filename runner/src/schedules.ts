@@ -1081,14 +1081,23 @@ export class Scheduler {
     if (p.checkTimeoutSecs !== undefined) rec.checkTimeoutSecs = checkedTimeout(p.checkTimeoutSecs);
     if (p.createdBy) rec.createdBy = p.createdBy;
     if (this.mode === 'backend') rec.runnerId = runnerId;
-    // No await from here to put's write: the thread that asked still has
-    // the access the call was allowed with, or nothing is made.
+    // The thread that asked still has the access the call was allowed
+    // with, or nothing is made: checked with no await before the write
+    // starts, and again once the backend has it (below).
     this.checkCreator(p.createdBy, p.creatorMode);
     this.plan(rec);
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
     await this.put(rec);
+    // Lowered while the backend's write was out: it doesn't stay, as a
+    // schedule packed meanwhile doesn't (Codex's review of finding 222).
+    try {
+      this.checkCreator(p.createdBy, p.creatorMode);
+    } catch (e) {
+      await this.deleteRecord(rec).catch(() => undefined);
+      throw e;
+    }
     // Packed while the save was out: it isn't in the bundle, so it doesn't stay.
     if (rec.threadId && this.mine(rec)) {
       try {

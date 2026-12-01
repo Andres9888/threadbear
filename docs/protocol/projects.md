@@ -45,8 +45,10 @@ goals, state, notes or Notion board since Mike last saved the project
 himself. An `update_project` or `create_project` from a thread on Ask or
 Auto lowers it to that thread's mode, or, when Mike allowed the change on a
 card, to the access the card was shown for; Mike's own save
-(`projects.update` from the app or `tb`) lifts it to Full, and the
-librarian's changes leave it as it was. A project with none is Full: every
+(`projects.update` from the app or `tb`) lifts it to Full. The
+librarian's state, folders, title and new projects come from the thread it
+looked at, so they lower it to that thread's saved mode (never refused);
+its shortening of notes it already has leaves it as it was. A project with none is Full: every
 one from before, and every one only Mike and Full threads change. A thread
 with more access than the ceiling (raised since, or put in the project
 since) isn't told the brief as it stands: a fresh session's brief, a
@@ -54,7 +56,11 @@ since) isn't told the brief as it stands: a fresh session's brief, a
 it last stood at that thread's level, ending with a line saying a thread
 with less access has changed it since and `read_project` has the newer one;
 with none kept at that level (a project an Auto thread made), only the
-project's id and that `read_project` has it. The memory vault's copy of a
+project's id and that `read_project` has it. A change a writer at a kept
+level makes (a Full thread's, or one Mike allowed on a card) goes into that
+level's copy too, as far as it's the writer's own: a new title, goals,
+state or Notion board, whole new notes or a paragraph on the end, and the
+folders it adds or takes off. The memory vault's copy of a
 project's goals, state and notes is the one Full threads are told. An
 agent's change is checked again as it's saved, on the runner that owns the
 project: a thread in the project (other than the writer) with more access

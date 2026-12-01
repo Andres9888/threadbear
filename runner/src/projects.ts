@@ -51,25 +51,36 @@ export type ProjectRecord = Omit<Project, 'threadCount' | 'lastActivityAt' | 'ic
 // shown for. A thread with more access than that is told the brief as it
 // last stood at its own level (`briefKept`), or, with none, only that
 // read_project has it. Mike's own saves (the app, tb) lift it to Full; the
-// librarian's leave it as it was. Absent, it's Full: every project from
+// librarian's take the access of the thread it read. Absent, it's Full: every project from
 // before (1 Dec 2026), and every one only Mike and Full threads write.
 export type BriefFields = { title: string; folders: string[]; goals: string; state: string; notes: string; notion?: string };
 type KeptLevel = 'auto' | 'full';
 const KEPT_LEVELS: readonly KeptLevel[] = ['auto', 'full'];
 // What a writer's change sets outright, so a writer at a kept level puts it
-// in that level's copy too. Not notes or folders: their new value is worked
-// out from the brief as it stands, lower words and all.
+// in that level's copy too. Notes and folders go there only as what the
+// writer gave (new notes, a paragraph on the end, folders added or taken
+// off), never as their new whole value, which is worked out from the brief
+// as it stands, lower words and all.
 const WHOLE_FIELDS = ['title', 'goals', 'state', 'notion'] as const;
 
 // Who's writing, for the ceiling: an agent's access (its mode, or what a
-// card Mike allowed was shown for), `owner` for Mike's own save. Left out
-// (the librarian, the runner's own), the ceiling stays as it was.
+// card Mike allowed was shown for), the access of the thread the librarian
+// worked it out from, `owner` for Mike's own save. Left out (the runner's
+// own, the librarian shortening notes it already has), the ceiling stays as
+// it was.
 export type BriefAuthority = {
   ceiling?: PermissionMode;
   // The thread writing, left out of the commit check: its own words reach
   // it as far as it reaches.
   writer?: string;
   owner?: boolean;
+  // Words worked out from a thread's conversation (the librarian's look at
+  // it): the brief is lowered to that thread's access, and never refused for
+  // a thread above it, as nobody asked for the change.
+  derived?: boolean;
+  // The notes are the writer's own, whole (update_project's notes), not an
+  // edit of the notes as they stand.
+  notesWhole?: boolean;
 };
 export type StoredIcon = ProjectIcon & { hash?: string };
 
@@ -532,7 +543,7 @@ export class Projects {
     }
     if (by.ceiling === undefined || sameBrief(rec, next)) return;
     const writer = ceilingMode(by.ceiling);
-    for (const t of check ? this.threadsIn(rec.id) : []) {
+    for (const t of check && !by.derived ? this.threadsIn(rec.id) : []) {
       if (t !== by.writer && raises(this.accessFor(t), writer)) {
         throw new RpcError(ErrorCode.notAllowed, `A thread told this project's brief has more access now than this change was allowed for, so nothing changed. Ask again.`);
       }
@@ -547,6 +558,15 @@ export class Projects {
         const copy = kept[level];
         for (const k of WHOLE_FIELDS) if (next[k] !== rec[k]) copy[k] = next[k] ?? '';
         if (!copy.notion) delete copy.notion;
+        const added = next.folders.filter((f) => !rec.folders.includes(f));
+        const removed = new Set(rec.folders.filter((f) => !next.folders.includes(f)));
+        if (added.length || removed.size) copy.folders = [...copy.folders.filter((f) => !removed.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
+        if (next.notes !== rec.notes) {
+          const base = rec.notes.trimEnd();
+          const appended = !base ? next.notes : next.notes.startsWith(`${base}\n\n`) ? next.notes.slice(base.length + 2) : undefined;
+          if (by.notesWhole) copy.notes = next.notes;
+          else if (appended !== undefined) copy.notes = copy.notes.trim() ? `${copy.notes.trimEnd()}\n\n${appended}` : appended;
+        }
       }
     }
     for (const level of KEPT_LEVELS) if (!raises(level, ceiling)) delete kept[level];

@@ -2045,3 +2045,34 @@ test('with project tasks on, the librarian adds open questions and ticks them of
   assert.equal(done.answer, 'No, iPhone only for now');
   assert.match(s.librarian.status().recent[0].text, /Ticked off a question/);
 });
+
+// Daybreak finding 219 (Codex's review of the fix): the librarian's state
+// comes from what a thread said, so it's held to that thread's access, as
+// the thread writing it itself would be.
+test("the librarian's state from an Auto thread's look isn't told to a Full thread as instructions", async () => {
+  let answer: unknown = {};
+  const s = setup({ models: () => reply(answer) });
+  const { h, repo, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], goals: 'Ship it', state: 'old', by: 'mike' });
+  const full = h.runner.create({ text: 'Full work', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full', projectIds: [p.id] }).thread;
+  // A Full thread's look: nothing changes but the state.
+  answer = { projects: [p.id], reasons: { [p.id]: 'App work' }, state: { [p.id]: 'From a Full thread' } };
+  await finish(full.id, [path.join(app, 'a.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.equal(projects.record(p.id)?.state, 'From a Full thread');
+  assert.equal(projects.record(p.id)?.briefCeiling, undefined);
+  // An Auto thread's look: lowered, with the brief as it stood kept for Full.
+  const auto = h.runner.create({ text: 'Auto work', cwd: s.misc, accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  answer = { projects: [p.id], reasons: { [p.id]: 'App work' }, state: { [p.id]: 'EVIL_STATE from an Auto thread' } };
+  await finish(auto.id, [path.join(app, 'b.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.equal(projects.record(p.id)?.state, 'EVIL_STATE from an Auto thread');
+  assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
+  const told = projects.brief(rec(h, full.id))!;
+  assert.match(told, /State: From a Full thread/);
+  assert.doesNotMatch(told, /EVIL/);
+  assert.match(projects.brief(rec(h, auto.id))!, /EVIL_STATE/);
+});

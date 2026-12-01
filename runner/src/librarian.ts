@@ -1006,6 +1006,10 @@ export class Librarian {
       if (order.indexOf(o) > order.indexOf(outcome)) outcome = o;
     };
     // A new project, when nothing fits.
+    // What it writes into a project's brief came from this thread's
+    // conversation: as far as that thread reaches (projects.ts, Brief
+    // ceilings), as it would writing it itself.
+    const readFrom = { ceiling: this.host.threadRecords().find((t) => t.id === rec.id)?.permissionMode ?? rec.permissionMode ?? 'ask', derived: true } as const;
     const fresh = readNew(a.new);
     const given = fresh ? fresh.folders.map((f) => this.expand(f)) : [];
     const proposed = given.map((f) => this.canonical(f));
@@ -1023,7 +1027,7 @@ export class Librarian {
       this.log.info('librarian did not make a project on folders other projects have', { threadId: rec.id, title: fresh.title, folders: proposed.map((f) => this.tilde(f)) });
     } else if (fresh && !wanted.length) {
       try {
-        const p = this.projects.create({ title: fresh.title, folders, goals: fresh.goals, state: fresh.state, by: 'librarian', byThread: rec.id });
+        const p = this.projects.create({ title: fresh.title, folders, goals: fresh.goals, state: fresh.state, by: 'librarian', byThread: rec.id, ...readFrom });
         this.projects.changeMembership(rec.id, { add: [p.id], by: 'librarian', why: fresh.why ? { [p.id]: fresh.why } : undefined });
         said.push(`Made ${p.title} and put it there`);
         if (fresh.why) joinedWhy[p.id] = fresh.why;
@@ -1086,7 +1090,7 @@ export class Librarian {
           .map((f) => this.canonical(this.expand(f)))
           .filter((f) => this.freeFolder(f, pid) && !p.folders.includes(f));
         if (!add.length) continue;
-        this.projects.update(pid, { folders: [...p.folders, ...add] });
+        this.projects.update(pid, { folders: [...p.folders, ...add], ...readFrom });
         said.push(`Added ${add.map((f) => this.tilde(f)).join(', ')} to ${p.title}`);
         ids.add(pid);
         bump('updated');
@@ -1119,7 +1123,7 @@ export class Librarian {
       for (const [pid, text] of Object.entries(a.state as Record<string, unknown>)) {
         const p = this.projects.record(pid);
         if (!p || !member.has(pid) || typeof text !== 'string' || !text.trim() || text.trim() === p.state) continue;
-        this.projects.update(pid, { state: text.trim().slice(0, 2000) });
+        this.projects.update(pid, { state: text.trim().slice(0, 2000), ...readFrom });
         updated.push(p.title);
         ids.add(pid);
       }
@@ -1147,7 +1151,7 @@ export class Librarian {
         const next = projectTitle(name);
         if (!next || next.toLowerCase() === p.title.toLowerCase()) continue;
         try {
-          this.projects.update(pid, { title: next, by: 'librarian' });
+          this.projects.update(pid, { title: next, by: 'librarian', ...readFrom });
         } catch (e) {
           this.log.warn('librarian could not rename a project', { projectId: pid, error: String(e) });
           continue;

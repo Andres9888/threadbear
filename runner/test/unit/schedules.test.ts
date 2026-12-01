@@ -2664,3 +2664,31 @@ test('a manual restricted run carries its caller ceiling even for an owner sched
   assert.equal(ceiling, 'ask', 'a later promotion must hold the queued manual message');
   sched.stop();
 });
+
+// Daybreak finding 222 (Codex's review of the fix): a thread lowered while
+// the backend's write of its new schedule is out doesn't keep the schedule.
+test('a schedule whose maker is lowered while the backend saves it is taken out again', async () => {
+  const h = makeHarness();
+  const sched = backendScheduler(h);
+  const b = fakeBackend(h.clock, [LAPTOP]);
+  const be = b.for('primary', LAPTOP.id);
+  let unblock: (() => void) | undefined;
+  let hold = false;
+  await sched.attach({ ...be, save: async (s) => { if (hold) { hold = false; await new Promise<void>((r) => { unblock = r; }); } await be.save(s); } });
+  await tick();
+  const maker = h.runner.create({ text: 'Maker', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  // Unchanged, it stays.
+  const kept = await sched.create({ text: 'Fine', cron: '@daily', permissionMode: 'auto', createdBy: maker.id, creatorMode: 'auto' });
+  assert.equal(sched.find(kept.id).permissionMode, 'auto');
+  hold = true;
+  const made = sched.create({ text: 'Stale', title: 'Stale', cron: '@daily', permissionMode: 'auto', createdBy: maker.id, creatorMode: 'auto' });
+  const rejected = assert.rejects(made, /less access now/);
+  await tick();
+  h.runner.update({ threadId: maker.id, permissionMode: 'ask' });
+  unblock!();
+  await rejected;
+  await tick();
+  assert.equal(sched.list().find((s) => s.title === 'Stale'), undefined);
+  assert.equal([...b.rows.values()].some((r) => r.title === 'Stale'), false, 'and not in the backend');
+  sched.stop();
+});

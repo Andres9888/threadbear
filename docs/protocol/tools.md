@@ -80,7 +80,9 @@ raise it back if it lands after the mode was lowered. `schedule_message`,
 before they make or change anything, and a caller lowered while one waited
 (on a folder, a card, a login) is refused; the schedule and the thread
 carry the mode the call was allowed at to the scheduler and the runner,
-which check it once more as they save (Daybreak finding 222). An
+which check it once more as they save (a schedule the backend saved is
+deleted again if its maker was lowered meanwhile), and a thread started on
+another runner is checked just before the request goes (Daybreak finding 222). An
 `update_project` with no card still sets the brief's ceiling to the
 caller's mode, so a thread raised later isn't told it at the start of its
 sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a
@@ -185,4 +187,9 @@ of the requested update.
 The same serialization protects restricted delete/run requests and binds the target
 thread's current authority. A draining runner advertises `scheduleMutationGuard: 1`
 in its owner hello before forwarding schedule mutations; older drains wait until
-their current turn finishes instead of forwarding an unbound permission decision.
+their current turn finishes instead of forwarding an unbound permission decision. It
+advertises `creationGuard: 1` too, before forwarding `threads.create`,
+`schedules.create` (both with `creatorMode`) or a `drain.projects`
+`create`, `update`, `editNotes` or `appendNote` (with the brief's
+`ceiling`); an older drain is refused those, so a kept turn on it can't make a
+thread or schedule past a lowering, or change a brief with no ceiling.

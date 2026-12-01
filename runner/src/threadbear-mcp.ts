@@ -1725,7 +1725,7 @@ export function buildThreadbearTools(
         let out =
           editNotes !== undefined
             ? await pc.editNotes(p.id, editNotes, { ...fields, appendNote, ...(judged ? { ifNotes: p.notes } : {}) })
-            : await pc.update(p.id, { ...fields, notes: whole });
+            : await pc.update(p.id, { ...fields, notes: whole, ...(notes !== undefined ? { notesWhole: true } : {}) });
         if (add && notes === undefined && editNotes === undefined) out = await pc.appendNote(p.id, appendNote!, authority);
         if (addLinks?.length || removeLinks?.length) {
           if (!pc.addLinks || !pc.removeLinks) throw new Error("This runner can't change project links yet.");
