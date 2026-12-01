@@ -44,7 +44,7 @@ import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
 import { AGENT_PLUGINS_EXPERIMENT, AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
-import { MemoryVault, memoryVaultMethods, repoFolderForCwd, VAULT_EXPERIMENT } from './memory-vault.ts';
+import { MemoryVault, memoryVaultMethods, repoFolderForCwd, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
@@ -552,12 +552,12 @@ async function main(): Promise<void> {
   // unused only a runner holding every thread can say: not a draining one
   // (its other threads went to the new one), nor one whose draining peers
   // still have threads it hasn't loaded, or that are on their way (Handovers).
-  // Meanwhile those go only once unused for 14 days.
+  // Meanwhile none of those goes.
   const memoryVault = new MemoryVault({
     dataDir: cfg.home,
     token,
     log,
-    viewsInUse: () => (runner ? { views: runner.vaultViewsInUse(), complete: !draining && !peers.status().length && !peers.arrivingIds().length } : undefined),
+    viewsInUse: () => ({ views: runner ? runner.vaultViewsInUse() : [], complete: Boolean(runner) && !draining && !peers.status().length && !peers.arrivingIds().length }),
   });
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
   // main thread only, and the look runs git.
@@ -577,16 +577,16 @@ async function main(): Promise<void> {
     // His own, then the habits of the recipes that are on (recipes.ts): both
     // are for every thread, and a change to either is news the same way.
     standingInstructions: () => [instructions.given().trim(), recipesHabits?.() ?? ''].filter(Boolean).join('\n\n'),
-    memoryBrief: (rec, { role, projectIds, projectsOnly }) => {
-      if (!experimentOn(cfg.home, VAULT_EXPERIMENT)) return undefined;
-      memoryVault.importLegacyOnce({
-        home: os.homedir(),
-        claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
-        projects: projects.list({ archived: true }),
-      });
-      return memoryVault.sessionBrief({ cwd: rec.cwd, home: os.homedir(), projectIds, role, projectsOnly }) ?? {};
-    },
-    memoryViewKept: (view) => memoryVault.hasView(view),
+    ...runnerVaultHooks(memoryVault, {
+      on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
+      home: os.homedir(),
+      prepare: () =>
+        memoryVault.importLegacyOnce({
+          home: os.homedir(),
+          claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
+          projects: projects.list({ archived: true }),
+        }),
+    }),
     projects,
     atMac: () => atMac,
     config: cfg,

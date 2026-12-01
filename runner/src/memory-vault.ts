@@ -70,10 +70,9 @@ const MAX_SCOPE_CHARS = 6_000;
 const VIEW_ID = /^[0-9a-f]{32}$/;
 const VIEW_UNUSED_MS = 60 * 60_000;
 // A thread active (not archived) in this long still has its views kept
-// (Runner.vaultViewsInUse). Views none names but that another runner's
-// threads may (a handover under way), views with the old random names, and
-// every view when nobody says which are in use, are kept this long since
-// last made or reused.
+// (Runner.vaultViewsInUse). Views with the old random names, and every view
+// when nobody says which are in use, are kept this long since last made or
+// used. While a handover is under way, no view another runner may name goes.
 export const VAULT_VIEW_ACTIVE_MS = 14 * 24 * 60 * 60_000;
 // Removal runs at most this often, and removes at most this many folders a
 // time, as it runs on the runner's main thread (Neon, 1 Dec).
@@ -843,6 +842,22 @@ export class MemoryVault {
   }
 
   /**
+   * hasView for a session about to use the view, which counts as using it:
+   * its time is refreshed, so a runner that can't see the thread naming it
+   * (a handover, the old random names) still reads it as recent.
+   */
+  useView(id: string): boolean {
+    if (!this.hasView(id)) return false;
+    try {
+      const now = new Date();
+      fs.utimesSync(path.join(this.viewsDir, id), now, now);
+    } catch {
+      // Still there; only its time is older.
+    }
+    return true;
+  }
+
+  /**
    * Lists HMAC-verified Markdown files in the vault as `vault/<rel>` -> text,
    * for the main Mac's cross-runner upload. Tampered or unsigned files on disk
    * are never published.
@@ -1140,18 +1155,31 @@ export class MemoryVault {
       try {
         fs.renameSync(staged, dir);
         tmp = undefined;
-      } catch (e) {
+      } catch {
         if (!this.viewMatches(dir, files)) {
           // Changed on disk or left half made: moved aside, then replaced.
+          // Another runner may be repairing it at once (Neon, 1 Dec): what
+          // counts is that a good copy ends up there, whoever's it is.
           const aside = path.join(this.viewsDir, `${VIEW_TMP_PREFIX}old-${crypto.randomBytes(6).toString('hex')}`);
           try {
-            fs.renameSync(dir, aside);
-          } catch {
-            throw e;
+            try {
+              fs.renameSync(dir, aside);
+            } catch {
+              // Gone already, or moved aside by the other runner.
+            }
+            try {
+              fs.renameSync(staged, dir);
+              tmp = undefined;
+            } catch (e) {
+              if (!this.viewMatches(dir, files)) throw e;
+            }
+          } finally {
+            try {
+              fs.rmSync(aside, { recursive: true, force: true });
+            } catch {
+              // Swept with the other leftovers (pruneSessionViews).
+            }
           }
-          fs.renameSync(staged, dir);
-          tmp = undefined;
-          fs.rmSync(aside, { recursive: true, force: true });
         }
       }
       this.pruneSessionViews(id);
@@ -1203,11 +1231,13 @@ export class MemoryVault {
 
   /**
    * Removes snapshot views no session can still be reading. Never one an
-   * active thread here names (`viewsInUse`). One none names: once
-   * VIEW_UNUSED_MS old when that's every thread, else (a handover, nobody to
-   * say, or the old random names) once VAULT_VIEW_ACTIVE_MS old. `keep`: the
-   * one just made, which no record names yet. Runs after a new view, at most
-   * every `gcEveryMs`, VIEW_GC_MAX folders a time.
+   * active thread here names (`viewsInUse`), nor, while a handover is under
+   * way (not `complete`), any other but leftover temporary folders. One none
+   * names: once VIEW_UNUSED_MS old when that's every thread, else (nobody to
+   * say, or the old random names) once VAULT_VIEW_ACTIVE_MS since last made or
+   * used (useView). `keep`: the one just made, which no record names yet.
+   * Runs after a new view, at most every `gcEveryMs`, VIEW_GC_MAX folders a
+   * time.
    */
   pruneSessionViews(keep?: string): void {
     const now = Date.now();
@@ -1232,7 +1262,10 @@ export class MemoryVault {
     for (const e of entries) {
       if (removed >= VIEW_GC_MAX) break;
       if (!e.isDirectory() || e.name === keep || named.has(e.name)) continue;
-      const maxAge = e.name.startsWith(VIEW_TMP_PREFIX) || (inUse?.complete && VIEW_ID.test(e.name)) ? VIEW_UNUSED_MS : VAULT_VIEW_ACTIVE_MS;
+      const tmp = e.name.startsWith(VIEW_TMP_PREFIX);
+      // A handover under way: another runner's threads may name it.
+      if (!tmp && inUse && !inUse.complete) continue;
+      const maxAge = tmp || (inUse?.complete && VIEW_ID.test(e.name)) ? VIEW_UNUSED_MS : VAULT_VIEW_ACTIVE_MS;
       const p = path.join(this.viewsDir, e.name);
       let mtime: number;
       try {
@@ -1616,6 +1649,29 @@ export class MemoryVault {
     this.sigsStamp = this.sigsFileStamp();
     this.pendingSigUpdates.clear();
   }
+}
+
+/**
+ * The Runner's vault hooks (RunnerDeps.memoryBrief and memoryViewInUse) as
+ * main.ts gives them, and the tests too, so every field of a request reaches
+ * the vault: a coordinator's `coordinates` once didn't (Codex and Neon, 1 Dec
+ * 2026). `prepare` runs before each brief (the one-time import).
+ */
+export function runnerVaultHooks(
+  vault: MemoryVault,
+  opts: { on: () => boolean; home: string; prepare?: () => void },
+): {
+  memoryBrief: (rec: { cwd: string }, req: Omit<VaultBriefOpts, 'cwd' | 'home'>) => Partial<VaultBrief> | undefined;
+  memoryViewInUse: (view: string) => boolean;
+} {
+  return {
+    memoryBrief: (rec, req) => {
+      if (!opts.on()) return undefined;
+      opts.prepare?.();
+      return vault.sessionBrief({ ...req, cwd: rec.cwd, home: opts.home }) ?? {};
+    },
+    memoryViewInUse: (view) => vault.useView(view),
+  };
 }
 
 /**

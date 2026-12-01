@@ -123,6 +123,7 @@ export const commandsPart = {
           delete rec.vaultTold;
           delete rec.vaultViews;
           delete rec.vaultNewsAt;
+          delete rec.vaultInFlight;
           say('Cleared the conversation. The agent starts fresh from your next message; the transcript above stays here for you.');
           break;
         case 'status':
