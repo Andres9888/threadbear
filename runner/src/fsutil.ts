@@ -197,14 +197,15 @@ export function isRunnerSecret(st: fs.Stats): boolean {
 // Whether file (or the nearest folder of it that's there) is in the runner's
 // own folder, its real place.
 export function inRunnerHome(file: string): boolean {
-  const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+  // The disk's own spelling (Windows' long names, not 8.3), one Unicode form.
+  const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.normalize('NFC').toLowerCase() : p);
   let at = path.resolve(file);
   for (;;) {
     try {
-      const real = fold(fs.realpathSync(at));
+      const real = fold(fs.realpathSync.native(at));
       const homes = guarded.home.flatMap((h) => {
         try {
-          return [h, fs.realpathSync(h)];
+          return [h, fs.realpathSync.native(h)];
         } catch {
           return [h];
         }
@@ -213,7 +214,11 @@ export function inRunnerHome(file: string): boolean {
         const home = fold(h);
         return real === home || real.startsWith(home.endsWith(path.sep) ? home : home + path.sep);
       });
-    } catch {
+    } catch (e) {
+      // Only a folder that isn't there yet is looked past; anything else
+      // can't be told apart from the runner's, so it counts as it.
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
       const up = path.dirname(at);
       if (up === at) return false;
       at = up;

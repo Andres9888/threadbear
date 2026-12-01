@@ -477,6 +477,7 @@ function unreadable(src: string): string | undefined {
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return `The file went away before it could be added: ${name}`;
+    if (code === 'EISDIR') return `Not a file: ${name}`;
     if (code === 'EACCES' || code === 'EPERM') return `Threadbear isn't allowed to read ${name}`;
     return `Couldn't read ${name}${code ? ` (${code})` : ''}`;
   } finally {

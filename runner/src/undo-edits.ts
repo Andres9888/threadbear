@@ -65,6 +65,7 @@ type FileState = { exists: boolean; lines: string[]; trailingNewline: boolean; m
 
 const NOT_A_FILE = "It's a link or not a plain file now, so it isn't the file the agent changed. Left as it is.";
 const IN_HOME = "It's in Threadbear's own folder. Left as it is.";
+const MAX_UNDO_READ = 16 * 1024 * 1024;
 
 // Whether the way to file goes through a link: an agent can swap a file or
 // folder it changed for a link to one outside its folder, and the undo
@@ -74,9 +75,9 @@ const IN_HOME = "It's in Threadbear's own folder. Left as it is.";
 // doesn't; on Windows, where every owner reads as 0, any link or junction
 // does. Gone from some point on: nothing to follow from there.
 function throughLink(file: string, cwd: string): boolean {
-  // A Mac's and Windows' disks don't care about case, nor does this.
-  const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
-  const rel = fold(file).startsWith(fold(cwd) + path.sep) ? file.slice(cwd.length + 1) : path.relative(cwd, file);
+  // As written: a path in another case is walked from the top (Gemini's
+  // review: folding case let a link in a case-sensitive volume by).
+  const rel = path.relative(cwd, file);
   const inFolder = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   const from = inFolder ? cwd : path.parse(file).root;
   let at = from;
@@ -128,9 +129,14 @@ function read(file: string): FileState | null {
   try {
     // A hard link here is a file elsewhere too (an agent can make one).
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || st.size > 16 * 1024 * 1024) return null;
+    if (!st.isFile() || st.nlink !== 1 || st.size > MAX_UNDO_READ) return null;
     mode = st.mode & 0o7777;
-    text = fs.readFileSync(fd, 'utf8');
+    // No more than the cap, even if it grows while read.
+    const buf = Buffer.alloc(MAX_UNDO_READ + 1);
+    let got = 0;
+    for (let n; got < buf.length && (n = fs.readSync(fd, buf, got, buf.length - got, got)) > 0; ) got += n;
+    if (got > MAX_UNDO_READ) return null;
+    text = buf.subarray(0, got).toString('utf8');
   } catch {
     return null;
   } finally {
