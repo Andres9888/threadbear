@@ -95,6 +95,8 @@ import com.mikerosoft.threadbear.kit.Turns
 import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import java.time.Instant
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,12 +108,20 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
     val accounts by model.accounts.collectAsStateWithLifecycle()
     // The reply's words and photos (Composer.kt).
     val box = rememberPhotoBox("photoBox:$threadId")
-    // A send from before this page opened that the runner then refused: its words come back.
-    // Only while it's in sight, as the other lists are (collectAsStateWithLifecycle).
+    // Refused sends: this page checks those it didn't send itself (followWaiting),
+    // and the page of this thread in front takes back a refused one's words. Only
+    // while it's in sight, as the other lists are (collectAsStateWithLifecycle).
     val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(vm, life) {
         life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            vm.followWaiting { words -> if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(words) }
+            launch {
+                model.refusedWords.collect { all ->
+                    val words = all[threadId] ?: return@collect
+                    model.refusedWords.update { it - threadId }
+                    if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(words)
+                }
+            }
+            vm.followWaiting()
         }
     }
     val rawThread = (loaded as? Loaded.Here)?.detail?.thread
@@ -172,12 +182,10 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
                         // a send that fails puts it all back if nothing's been typed since.
                         val typed = box.text.text.toString()
                         box.clear()
-                        vm.send(
-                            message,
-                            photos = photos,
-                            // Refused after it went: the words come back, as the iPhone's.
-                            onRefused = { words -> if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(words) },
-                        ) { if (box.isEmpty) box.restore(typed, photos) else photos.forEach { it.abandon() } }
+                        // Refused after it went: the words come back, as the iPhone's.
+                        vm.send(message, photos = photos, wordsBack = true) {
+                            if (box.isEmpty) box.restore(typed, photos) else photos.forEach { it.abandon() }
+                        }
                     },
                     onStop = { model.stop(threadId) },
                 )
@@ -587,13 +595,14 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
     // with the card it's for, as a saveable's own inputs don't check what's
     // restored. The asks and done cards' are kept out here, so they outlive the
     // card hiding while its answer goes, and are there if it's refused.
+    // Read when they're used, not when drawn: a one-ask card picks and sends in one tap.
     var picksFor by rememberSaveable { mutableStateOf<Pair<Double?, Map<Int, Int>>>(null to emptyMap()) }
-    val picks = picksFor.second.takeIf { picksFor.first == thread.asksSeq } ?: emptyMap()
+    fun picks() = picksFor.second.takeIf { picksFor.first == thread.asksSeq } ?: emptyMap()
     var noteFor by rememberSaveable { mutableStateOf<Pair<Double?, String>>(null to "") }
-    val note = noteFor.second.takeIf { noteFor.first == thread.asksSeq } ?: ""
+    fun note() = noteFor.second.takeIf { noteFor.first == thread.asksSeq } ?: ""
     val doneCard = lastSeq to thread.nextPick
     var tickedFor by rememberSaveable { mutableStateOf<Pair<Pair<Int?, String?>, Set<Int>>>(doneCard to emptySet()) }
-    val ticked = tickedFor.second.takeIf { tickedFor.first == doneCard } ?: emptySet()
+    fun ticked() = tickedFor.second.takeIf { tickedFor.first == doneCard } ?: emptySet()
     when {
         pending is PendingApproval.Approval && plan != null -> PlanApprovalCard(pending, plan, tapped(pending.id)) { vm.respond(pending.id, it) }
         pending is PendingApproval.Approval -> ApprovalCard(pending, tapped(pending.id)) { vm.respond(pending.id, it) }
@@ -621,11 +630,11 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
         showsAsks -> Column {
             thread.working?.let { WorkingLine(it) }
             AsksCard(
-                asks, picks, busy = answeredAsks == thread.asksSeq,
-                pick = { i, c -> picksFor = thread.asksSeq to (if (c == null) picks - i else picks + (i to c)) },
-                send = { vm.sendAsks(thread, picks, note) },
+                asks, picks(), busy = answeredAsks == thread.asksSeq,
+                pick = { i, c -> picksFor = thread.asksSeq to picks().let { if (c == null) it - i else it + (i to c) } },
+                send = { vm.sendAsks(thread, picks(), note()) },
                 // The card's Add details box: kept if the send's refused, as the card comes back.
-                note = note, onNote = { noteFor = thread.asksSeq to it },
+                note = note(), onNote = { noteFor = thread.asksSeq to it },
             )
         }
         thread.status == ThreadStatus.ERROR -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -637,17 +646,18 @@ private fun StatusCard(vm: ThreadViewModel, thread: PhoneThread, messages: List<
             )
         }
         done -> DoneCard(
-            thread.next.orEmpty(), ticked, busy = answeredDone == lastSeq,
+            thread.next.orEmpty(), ticked(), busy = answeredDone == lastSeq,
             nextPick = thread.nextPick, nextSuggested = thread.nextSuggestedIndex,
             looseEnds = thread.looseEnds.orEmpty(), openThread = LocalPushThread.current,
             tick = { i ->
+                val now = ticked()
                 tickedFor = doneCard to when {
-                    i in ticked -> ticked - i
+                    i in now -> now - i
                     thread.nextPickOne -> setOf(i)
-                    else -> ticked + i
+                    else -> now + i
                 }
             },
-            send = { val next = thread.next.orEmpty(); vm.sendFollowUps(ticked.sorted().mapNotNull { next.getOrNull(it) }, lastSeq) },
+            send = { val next = thread.next.orEmpty(); vm.sendFollowUps(ticked().sorted().mapNotNull { next.getOrNull(it) }, lastSeq) },
             archive = { model.change(thread.threadId, ThreadChange.Archive); leave() },
         )
         else -> Spacer(Modifier.height(1.dp))

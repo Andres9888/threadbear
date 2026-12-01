@@ -28,7 +28,6 @@ import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -215,9 +214,9 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
     /**
      * Sends what's typed. It shows straight away under the transcript, then
      * as the backend's waiting row, then as the message itself. [onFailed]
-     * is a send the backend never got; [cardBack] and [onRefused] are one
-     * it got that the runner then refused (cancelled from here or not, and
-     * not, with its words to give back).
+     * is a send the backend never got; [cardBack] is one it got that the
+     * runner then refused or that was cancelled, and [wordsBack] puts a
+     * refused one's words back in the reply box (AppModel.refused).
      */
     fun send(
         text: String,
@@ -225,7 +224,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
         photos: List<PickedPhoto> = emptyList(),
         onSent: () -> Unit = {},
         cardBack: () -> Unit = {},
-        onRefused: (String) -> Unit = {},
+        wordsBack: Boolean = false,
         onFailed: (String) -> Unit,
     ) {
         val pairingEpoch = model.currentPairingEpoch
@@ -255,10 +254,7 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
                 ownSends += id
                 watch(key, id, pairingEpoch) { note ->
                     cardBack()
-                    if (note != "Cancelled" && model.firstRefusal(id)) {
-                        model.note("Didn't go through: ${note ?: "the runner refused it"}")
-                        onRefused(words)
-                    }
+                    if (note != "Cancelled") model.refused(threadId, id, note, words.takeIf { wordsBack })
                 }
             } catch (e: CancellationException) {
                 // Left the thread mid-send: not a failure to report.
@@ -367,18 +363,17 @@ class ThreadViewModel(private val model: AppModel, val threadId: String) : ViewM
      * "Cancelled", which says nothing; one that lost the race to the runner
      * is a refusal like any other.
      */
-    suspend fun followWaiting(giveBack: (String) -> Unit): Nothing = coroutineScope {
+    suspend fun followWaiting(): Nothing {
         waiting.collect { list ->
             val pairingEpoch = model.currentPairingEpoch
             val left = waitingSeen?.takeIf { it.first == pairingEpoch }?.second.orEmpty().filter { old ->
                 list.none { it.commandId == old.commandId } && old.commandId !in ownSends
             }
             waitingSeen = pairingEpoch to list
-            for (send in left) launch {
+            // On the page's own scope: the page going out of sight mid-read mustn't lose it.
+            for (send in left) viewModelScope.launch {
                 val status = commandUntil(send.commandId, pairingEpoch) { it.state == CommandState.DONE || it.state == CommandState.FAILED }
-                if (status?.state != CommandState.FAILED || status.note == "Cancelled" || !model.firstRefusal(send.commandId)) return@launch
-                model.note("Didn't go through: ${status.note ?: "the runner refused it"}")
-                giveBack(send.text)
+                if (status?.state == CommandState.FAILED && status.note != "Cancelled") model.refused(threadId, send.commandId, status.note, send.text)
             }
         }
     }

@@ -1320,8 +1320,19 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
      */
     private val refusalsSaid = HashSet<String>()
 
-    /** True the first time for a send: its refusal is this caller's to say. Main thread only. */
-    fun firstRefusal(commandId: String): Boolean = refusalsSaid.add(commandId)
+    /**
+     * Words of refused sends, by thread, for the page of that thread in
+     * front to put back in its reply box (ThreadScreen): not a page under
+     * another, which may be the one that heard first.
+     */
+    val refusedWords = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** A send the runner refused (after taking it, or before): said once, and its words, if any, given back. Main thread only. */
+    fun refused(threadId: String, commandId: String, why: String?, words: String?) {
+        if (!refusalsSaid.add(commandId)) return
+        note("Didn't go through: ${why ?: "the runner refused it"}")
+        if (!words.isNullOrEmpty()) refusedWords.update { it + (threadId to words) }
+    }
 
     fun report(e: Throwable) {
         if (e is TransportError.Unauthorized) {
