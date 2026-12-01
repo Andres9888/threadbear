@@ -185,9 +185,8 @@ fork's own clock (as well as at the tag's time); once kept, it stays. So a
 weekly key that leaked is good for its week at most, however the tags
 upstream are arranged. One whose week ended before the fork saw it is
 passed over from then on, so older releases stay in reach. An older
-release read for its revocations never lets a waiting key in. Mike's runner waits for
-UTC's day only on its hourly look: `tb updates publish` signs with the
-release key then.
+release read for its revocations never lets a waiting key in. Mike's runner names
+its releases by UTC's day, so a weekly key can sign at any hour.
 `release.commit` is the commit
 the verified tag names, and that is what a bring-in merges. It never
 changes main: bringing a release in is a thread (docs/bringing-in-updates.md).
@@ -263,7 +262,7 @@ than one. What it last did is in `<home>/runner/bring-in.json`.
 
 Mike's runner makes the tags when runner.json has `"releases": { "publish":
 true, "signingKey": "~/.ssh/<key>" }`: once an hour it looks, and tags
-main's tip as `release/<local date>` (SSH-signed, its message the subjects
+main's tip as `release/<UTC date>` (SSH-signed, its message the subjects
 since the last release) and pushes it to origin, when there's no tag for
 today, main has moved since the last one, main's tip is an hour old, and the
 runner it's running is main's runner/, marked good and up for an hour.
