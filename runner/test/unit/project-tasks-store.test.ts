@@ -207,6 +207,64 @@ test('a write that lost to a change elsewhere takes that change', async () => {
   store.stop();
 });
 
+// A put held until let go, so a change can land while it's on its way.
+function slowly(cx: ReturnType<typeof fakeConvex>) {
+  let gate: Promise<void> | undefined;
+  let go = () => {};
+  const source: TasksSource = {
+    ...cx.source,
+    post: async (...args) => {
+      if (gate) await gate;
+      return cx.source.post(...args);
+    },
+  };
+  return { source, hold: () => (gate = new Promise((r) => (go = () => { gate = undefined; r(); }))), go: () => go() };
+}
+
+test('a second change made while the first is on its way to Convex is kept, not lost as a conflict', async () => {
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  const { store } = make({ source: () => slow.source });
+  store.start();
+  await settle();
+  const t = store.create({ projectId: 'p1', title: 'Ship it', by: 'agent' });
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.rev, 1);
+  slow.hold();
+  store.update(t.id, { state: 'doing' });
+  void store.flush();
+  await settle();
+  // Ticked off while the first change is still on its way.
+  store.update(t.id, { state: 'done' });
+  slow.go();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.state, 'done', 'Convex has the second change');
+  assert.equal(store.get(t.id)?.state, 'done', 'the second change is still here');
+  store.stop();
+});
+
+test('a change made during the first upload to Convex is sent after it, not dropped', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const early = offline.store.create({ projectId: 'p1', title: 'Made before sync', by: 'agent' });
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  slow.hold();
+  const { store } = make({ home, source: () => slow.source });
+  store.start();
+  await settle();
+  store.update(early.id, { state: 'doing' });
+  slow.go();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(early.id)?.state, 'doing', 'Convex has the change');
+  assert.equal(store.get(early.id)?.state, 'doing', 'the change is still here');
+  store.stop();
+});
+
 test('list_tasks nests subtasks under their parent and marks questions', () => {
   const { store } = make();
   const a = store.create({ projectId: 'p1', title: 'Parent', by: 'agent', owner: { kind: 'person', name: 'Wayne' } });

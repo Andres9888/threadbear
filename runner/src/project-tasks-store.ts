@@ -96,6 +96,9 @@ export type ProjectTaskDeps = {
   projectExists: (projectId: string) => boolean;
 };
 
+// What putProjectTasks answers for each task.
+type PutResult = { id: string; rev?: number; conflict?: ProjectTask };
+
 export class ProjectTaskStore {
   private file: string;
   private items = new Map<string, ProjectTask>();
@@ -268,11 +271,19 @@ export class ProjectTaskStore {
     if (this.adopted) return;
     const all = [...this.items.values()];
     try {
+      const revs = new Map<string, number>();
       for (let i = 0; i < all.length; i += MAX_TASKS_PER_CALL) {
         const chunk = all.slice(i, i + MAX_TASKS_PER_CALL);
-        await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks: chunk.map((task) => ({ task })) });
+        const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks: chunk.map((task) => ({ task })) })) as PutResult[];
+        for (const r of res ?? []) if (!r.conflict && r.rev !== undefined) revs.set(r.id, r.rev);
       }
-      for (const t of all) this.pending.delete(t.id);
+      for (const t of all) {
+        // Changed again meanwhile: that goes next, from the rev Convex has
+        // now, or it would be refused and lost.
+        const rev = revs.get(t.id);
+        if (this.items.get(t.id) === t) this.pending.delete(t.id);
+        else if (rev !== undefined && this.pending.has(t.id)) this.pending.set(t.id, rev);
+      }
       this.adopted = true;
       this.save();
     } catch (e) {
@@ -311,13 +322,19 @@ export class ProjectTaskStore {
       try {
         const ids = [...this.pending.keys()].slice(0, MAX_TASKS_PER_CALL);
         const sent = ids.map((id) => ({ task: this.items.get(id)!, baseRev: this.pending.get(id) }));
-        const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, tasks: sent.map((s) => (s.baseRev === undefined ? { task: s.task } : s)) })) as { id: string; rev?: number; conflict?: ProjectTask }[];
+        const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, tasks: sent.map((s) => (s.baseRev === undefined ? { task: s.task } : s)) })) as PutResult[];
         const projects = new Set<string>();
         for (const r of res ?? []) {
           const now = this.items.get(r.id);
           const was = sent.find((s) => s.task.id === r.id)?.task;
-          // Changed again while this was on its way: send that next time.
-          if (now !== was) continue;
+          // Changed again while this was on its way: send that next time,
+          // from the rev Convex has now. With the old one it would be
+          // refused as a change made elsewhere and the newer change here
+          // lost to Convex's copy.
+          if (now !== was) {
+            if (!r.conflict && r.rev !== undefined) this.pending.set(r.id, r.rev);
+            continue;
+          }
           this.pending.delete(r.id);
           if (r.conflict) {
             this.deps.log.warn('project tasks: changed elsewhere meanwhile; kept that change', { id: r.id });
