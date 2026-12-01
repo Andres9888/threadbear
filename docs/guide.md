@@ -373,7 +373,7 @@ you want the pictures clean.
 Next and Back take a tour through every picture, then show everything.
 The mouse wheel or a pinch zooms at the pointer; drag the background to
 move around. Over a scrollable live HTML option the mouse wheel scrolls that page
-instead (over a non-scrollable card it zooms the board); hold ⌘ or Ctrl, or pinch, to zoom there. A clip or sound plays where it sits: press Play or double-click
+instead, if the page can scroll the way the wheel turns (otherwise it zooms the board); hold ⌘ or Ctrl, or pinch, to zoom there. A clip or sound plays where it sits: press Play or double-click
 it. Sounds show a waveform with a play bar.
 
 HTML options start as static snapshots. Double-click to look closer with

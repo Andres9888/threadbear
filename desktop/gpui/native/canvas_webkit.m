@@ -132,7 +132,11 @@ static NSString *const TBSubframeClientGuard =
      "    host.insertBefore(bar, host.firstChild);"
      "  };"
      "  const isScrollStyle = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';"
+     // Which ways the card can scroll: 1 up and down, 2 sideways. A page a
+     // little wider than its card scrolls only sideways, and an up-and-down
+     // wheel there must zoom the board, not vanish into it (1 Dec 2026).
      "  const canScroll = () => {"
+     "  let ways = 0;"
      "    const root = document.scrollingElement || document.documentElement;"
      "    const body = document.body;"
      "    if (root) {"
@@ -140,24 +144,24 @@ static NSString *const TBSubframeClientGuard =
      "      const bs = body ? getComputedStyle(body) : null;"
      "      const oy = bs && bs.overflowY !== 'visible' ? bs.overflowY : rs.overflowY;"
      "      const ox = bs && bs.overflowX !== 'visible' ? bs.overflowX : rs.overflowX;"
-     "      if (oy !== 'hidden' && oy !== 'clip' && root.scrollHeight > root.clientHeight + 2) return true;"
-     "      if (ox !== 'hidden' && ox !== 'clip' && root.scrollWidth > root.clientWidth + 2) return true;"
+     "      if (oy !== 'hidden' && oy !== 'clip' && root.scrollHeight > root.clientHeight + 2) ways |= 1;"
+     "      if (ox !== 'hidden' && ox !== 'clip' && root.scrollWidth > root.clientWidth + 2) ways |= 2;"
      "    }"
      "    if (body) {"
      "      const bs = getComputedStyle(body);"
-     "      if (isScrollStyle(bs.overflowY) && body.scrollHeight > body.clientHeight + 2) return true;"
-     "      if (isScrollStyle(bs.overflowX) && body.scrollWidth > body.clientWidth + 2) return true;"
+     "      if (isScrollStyle(bs.overflowY) && body.scrollHeight > body.clientHeight + 2) ways |= 1;"
+     "      if (isScrollStyle(bs.overflowX) && body.scrollWidth > body.clientWidth + 2) ways |= 2;"
      "    }"
      "    const all = body ? body.getElementsByTagName('*') : [];"
      "    const cap = Math.min(all.length, 2000);"
-     "    for (let i = 0; i < cap; i++) {"
+     "    for (let i = 0; i < cap && ways !== 3; i++) {"
      "      const el = all[i];"
      "      if (el.scrollHeight <= el.clientHeight + 2 && el.scrollWidth <= el.clientWidth + 2) continue;"
      "      const cs = getComputedStyle(el);"
-     "      if (isScrollStyle(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) return true;"
-     "      if (isScrollStyle(cs.overflowX) && el.scrollWidth > el.clientWidth + 2) return true;"
+     "      if (isScrollStyle(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) ways |= 1;"
+     "      if (isScrollStyle(cs.overflowX) && el.scrollWidth > el.clientWidth + 2) ways |= 2;"
      "    }"
-     "    return false;"
+     "    return ways;"
      "  };"
      "  const report = () => {"
      "    timer = 0;"
@@ -323,11 +327,13 @@ static void tb_place_in_parent(NSView *view, NSRect slot) {
 // leftover notches once the pointer leaves that specific card.
 static const NSTimeInterval TBWheelLatchGap = 0.4;
 
-- (NSString * _Nullable)scrollZoneTokenAtEvent:(NSEvent *)event {
+// The scrollable card under the event that scrolls the way it asks (1 up and
+// down, 2 sideways, 3 either).
+- (NSString * _Nullable)scrollZoneTokenAtEvent:(NSEvent *)event ways:(NSInteger)ways {
   NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
   NSPoint top = NSMakePoint(pt.x, self.isFlipped ? pt.y : (NSHeight(self.bounds) - pt.y));
   for (TBScrollZone *zone in self.scrollZones) {
-    if (NSPointInRect(top, zone.rect) && [self.scrollableCards[zone.token] boolValue]) {
+    if (NSPointInRect(top, zone.rect) && ([self.scrollableCards[zone.token] integerValue] & ways)) {
       return zone.token;
     }
   }
@@ -342,7 +348,9 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
   // and the rest of that spin follows that card's token (TBWheelLatchGap). Leftover
   // notches after leaving that card are dropped rather than panning or zooming.
   if (isWheel && !zoomMod) {
-    NSString *overToken = [self scrollZoneTokenAtEvent:event];
+    // A wheel (or Shift-wheel) asks one way; a card that can't go that way zooms the board.
+    NSInteger ways = fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY) ? 2 : 1;
+    NSString *overToken = [self scrollZoneTokenAtEvent:event ways:ways];
     BOOL latched = _wheelAt > 0 && event.timestamp - _wheelAt < TBWheelLatchGap;
     NSString *targetToken = latched ? _wheelToken : overToken;
     _wheelAt = event.timestamp;
@@ -387,7 +395,7 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
   // Plain two-finger trackpad scroll: latch destination at gesture start and keep
   // it across changed + momentum phases so leaving a card doesn't pan the board
   // and panning the board doesn't get hijacked by a card sliding under the cursor.
-  NSString *overToken = [self scrollZoneTokenAtEvent:event];
+  NSString *overToken = [self scrollZoneTokenAtEvent:event ways:3];
   if (event.phase == NSEventPhaseMayBegin || event.phase == NSEventPhaseBegan || !_trackpadLatched) {
     _trackpadToken = overToken;
     _trackpadLatched = YES;
@@ -624,7 +632,9 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
     if (token.length == 0 || token.length > 64 || ![message.body isKindOfClass:[NSNumber class]]) {
       return;
     }
-    BOOL scrollable = [(NSNumber *)message.body boolValue];
+    // Which ways it scrolls (1 up and down, 2 sideways); an older guard sent a bool.
+    NSInteger ways = [(NSNumber *)message.body integerValue] & 3;
+    BOOL scrollable = ways != 0;
     if (self.webView.cardFrames.count < 64 || self.webView.cardFrames[token]) {
       self.webView.cardFrames[token] = frame;
     }
@@ -647,7 +657,7 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
         return;
       }
     }
-    self.webView.scrollableCards[token] = @YES;
+    self.webView.scrollableCards[token] = @(ways);
     return;
   }
   // Defense in depth: strictly allow bridge messages ONLY from our trusted main canvas frame.
@@ -1085,6 +1095,8 @@ void tb_canvas_debug_wheel(void *handle, double x, double y, int32_t notches) {
       return;
     }
     CGEventSetLocation(e, CGPointMake(inWindow.x, screenH - inWindow.y));
+    // No keys held, whatever the session thinks is down.
+    CGEventSetFlags(e, 0);
     NSEvent *ev = [NSEvent eventWithCGEvent:e];
     CFRelease(e);
     [window sendEvent:ev];

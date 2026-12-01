@@ -317,8 +317,6 @@ async function wheelOverBoard(world: ThreadbearWorld, withCommand: boolean, star
   const { guardInput, screenWindows, swiftTool } = await import('../tools/real-screen.ts');
   await world.app.do({ cmd: 'front', review: reviewId(world) });
   await sleep(400);
-  wheelFrom.set(world, await stillCamera(world));
-  pageFrom.set(world, await cardScrolls(world).catch(() => []));
   const pid = (world.app as unknown as { pid?: number }).pid;
   assert.ok(pid, 'the app is running');
   // Front to back, so the first big one of the app's is the review it just brought forward.
@@ -331,9 +329,18 @@ async function wheelOverBoard(world: ThreadbearWorld, withCommand: boolean, star
   const point = (where: WheelAt): [number, number] => [Math.round(where === 'middle' ? x + w / 2 : x + 60), Math.round(y + h * 0.45)];
   const at = point(start);
   const then = point('beside');
+  // The pointer in place first, and only then where the board sits: the
+  // pointer coming into the window can settle the board a little (16 points,
+  // 1 Dec), which isn't the wheel's doing.
+  guardInput(pid, [at]);
+  execFileSync(swiftTool('post-wheel'), [String(at[0]), String(at[1]), '0']);
+  await sleep(600);
+  wheelFrom.set(world, await stillCamera(world));
+  pageFrom.set(world, await cardScrolls(world).catch(() => []));
   guardInput(pid, carryOnBeside ? [at, then] : [at]);
-  const args = [String(at[0]), String(at[1]), '3', ...(withCommand ? ['cmd'] : [])];
-  if (carryOnBeside) args.push('then', String(then[0]), String(then[1]), '4');
+  // Down, away from the top a page opens at: up there it has nowhere to go.
+  const args = [String(at[0]), String(at[1]), '-3', ...(withCommand ? ['cmd'] : [])];
+  if (carryOnBeside) args.push('then', String(then[0]), String(then[1]), '-4');
   execFileSync(swiftTool('post-wheel'), args);
   await sleep(500);
 }

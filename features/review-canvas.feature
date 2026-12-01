@@ -139,6 +139,22 @@ Feature: The review as a canvas
     Then HTML option "B", shot 2 scrolled its own page
     And the board kept its zoom
 
+  # 1 Dec 2026: a page a little wider than its card scrolls only sideways, and
+  # an up-and-down wheel over it vanished instead of zooming the board.
+  @review.canvas @review.media @swift-pending @windows-pending @linux-pending
+  Scenario Outline: A mouse wheel over live HTML that can't scroll its way zooms the board
+    Given the agent shows an HTML option <page>
+    When I open that review
+    And the board flies to option "B", shot 2
+    Then HTML option "B", shot 2 is live on the board
+    When the mouse wheel turns over the middle of the board, with nothing clicked
+    Then the board zoomed
+
+    Examples:
+      | page                       |
+      | that fits its card         |
+      | that only scrolls sideways |
+
   # Mike, 30 Nov 2026: scrolling a page and moving out quickly zoomed the
   # board with the scroll's last notches. A spin stays where it started, and
   # only a new one (after a pause) beside the page zooms.
@@ -157,7 +173,7 @@ Feature: The review as a canvas
   # the board rather than chaining into a vertical board pan.
   @review.canvas @review.media @swift-pending @windows-pending @linux-pending @real-screen
   Scenario: A mouse wheel over non-scrollable live HTML zooms the board
-    Given the agent shows options with several shots each
+    Given the agent shows an HTML option that fits its card
     When I open that review
     And the board flies to option "B", shot 2
     Then HTML option "B", shot 2 is live on the board
