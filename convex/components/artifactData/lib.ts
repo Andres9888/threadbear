@@ -126,21 +126,33 @@ export const listRows = query({
     table: v.string(),
     limit: v.optional(v.number()),
     order: v.optional(v.union(v.literal('asc'), v.literal('desc'))),
+    // Where the last page ended (API 122): an export reads every row.
+    cursor: v.optional(v.union(v.string(), v.null())),
   },
   returns: v.union(
-    v.object({ ok: v.literal(true), rows: v.array(rowResultValidator) }),
+    v.object({ ok: v.literal(true), rows: v.array(rowResultValidator), cursor: v.optional(v.string()) }),
     v.object({ ok: v.literal(false), code: v.literal('missing'), error: v.string() }),
   ),
-  handler: async (ctx, { slug, table, limit, order }) => {
+  handler: async (ctx, { slug, table, limit, order, cursor }) => {
     const spec = await tableByName(ctx, slug, table);
     if (!spec) return { ok: false as const, code: 'missing' as const, error: `Table "${table}" does not exist.` };
     const take = Math.max(1, Math.min(MAX_LIST_LIMIT, Number.isInteger(limit) ? limit! : DEFAULT_LIST_LIMIT));
-    const rows = await ctx.db
+    const page = await ctx.db
       .query('rows')
       .withIndex('by_table', (q) => q.eq('tableId', spec._id))
       .order(order === 'asc' ? 'asc' : 'desc')
-      .take(take);
-    return { ok: true as const, rows: rows.map(rowResult) };
+      .paginate({ numItems: take, cursor: cursor ?? null });
+    return { ok: true as const, rows: page.page.map(rowResult), ...(page.isDone ? {} : { cursor: page.continueCursor }) };
+  },
+});
+
+// How many rows each of a page's tables holds, for its owner.
+export const tableCounts = query({
+  args: { slug: v.string() },
+  returns: v.array(v.object({ name: v.string(), rows: v.number() })),
+  handler: async (ctx, { slug }) => {
+    const tables = await ctx.db.query('tables').withIndex('by_slug_name', (q) => q.eq('slug', slug)).take(TABLE_SCAN_LIMIT);
+    return tables.map((t) => ({ name: t.name, rows: t.rowCount }));
   },
 });
 

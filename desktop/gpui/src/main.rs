@@ -72,6 +72,7 @@ mod file_thumbs;
 mod file_watch;
 mod files;
 mod files_store;
+mod page_data;
 mod fit_picture;
 mod folders;
 mod fonts;

@@ -252,6 +252,8 @@ pub(crate) struct LocalPage {
     /// here (live_pages::pane_view), not the file's own preview.
     pub live: bool,
     publication: Publication,
+    /// Its saved rows, when it has tables (page_data.rs).
+    pub data: crate::page_data::PageData,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -793,6 +795,7 @@ impl SidePane {
                     url: None,
                     visibility: Visibility::Private,
                 },
+                data: Default::default(),
             };
             self.files.open.insert(
                 panel_id.to_owned(),
@@ -811,6 +814,7 @@ impl SidePane {
                 url: None,
                 visibility: Visibility::Private,
             },
+            data: Default::default(),
         };
         self.files.open.insert(
             panel_id.to_owned(),
@@ -978,6 +982,16 @@ impl SidePane {
                 let FileBody::Page(page) = &mut open.body else {
                     return;
                 };
+                let had_tables = page.data.has_tables;
+                if let Ok(answer) = &result {
+                    if answer["available"] == true && answer.get("hasTables").is_some() {
+                        page.data.has_tables = answer["hasTables"] == true && answer["url"].is_string();
+                    }
+                }
+                let load_counts = page.data.has_tables && (!had_tables || page.data.tables.is_empty());
+                if !page.data.has_tables {
+                    page.data = Default::default();
+                }
                 page.publication = match result {
                     Ok(answer) if answer["available"] == true => {
                         let url = answer["url"].as_str().map(str::to_owned);
@@ -1003,6 +1017,9 @@ impl SidePane {
                         copied: false,
                     },
                 };
+                if load_counts {
+                    this.load_page_tables(&panel_id, opened, false, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1250,6 +1267,7 @@ impl SidePane {
                     }),
                 ),
             );
+            row = row.children(self.page_data_button(&page.data, thread_id, opened, cx));
         } else {
             let sync_thread = thread_id.to_owned();
             row = row.child(
@@ -2349,6 +2367,17 @@ impl SidePane {
                         .justify_center()
                         .child(Spinner::new().with_size(px(14.)).color(p.secondary))
                         .into_any_element()
+                } else if page.data.showing {
+                    let title = Path::new(path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "page".to_owned());
+                    let public = matches!(
+                        &page.publication,
+                        Publication::Ready { visibility: Visibility::Public, .. }
+                            | Publication::Working { visibility: Visibility::Public, .. }
+                    );
+                    self.page_data_view(&page.data, &panel_key, open.opened, &title, public, p, cx)
                 } else {
                     let main = self
                         .app

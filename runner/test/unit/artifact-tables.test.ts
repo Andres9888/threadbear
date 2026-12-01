@@ -282,6 +282,24 @@ test('an upload the runner found ambiguous is checked against the tables stored 
   assert.deepEqual(b.componentRows('tables').map((t) => t.name), ['other']);
 });
 
+test('the owner sees row counts and can read every row a page at a time (API 122)', async () => {
+  const b = await setup();
+  const { slug } = await publish(b, decl({ votes: { access: 'public-read-write' }, empty: {} }), 'public');
+  for (let i = 0; i < 5; i++) await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'add', table: 'votes', data: { i } } });
+  const tables = (await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'tables' } })).result.tables;
+  assert.deepEqual(tables.map((t: { name: string; rows: number }) => [t.name, t.rows]), [['empty', 0], ['votes', 5]]);
+  // A visitor's list of tables has no counts.
+  assert.equal((await visitor(b, slug, { op: 'tables' })).result.tables[0].rows, undefined);
+  const seen: number[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = (await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'list', table: 'votes', order: 'asc', limit: 2, ...(cursor ? { cursor } : {}) } })).result;
+    seen.push(...page.rows.map((r: { data: { i: number } }) => r.data.i));
+    cursor = page.cursor;
+  } while (cursor);
+  assert.deepEqual(seen, [0, 1, 2, 3, 4]);
+});
+
 test('rows keep to keys Convex stores, and updates can clear a field or outlive a dropped one', () => {
   for (const bad of [{ $a: 1 }, { 'café': 1 }, { '': 1 }, Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, 0])), { a: { $b: 1 } }]) {
     assert.equal(validateRowData(bad).ok, false, JSON.stringify(bad).slice(0, 40));

@@ -50,8 +50,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       listRows: FunctionReference<
         "query",
         "internal",
-        { limit?: number; order?: "asc" | "desc"; slug: string; table: string },
+        {
+          cursor?: string | null;
+          limit?: number;
+          order?: "asc" | "desc";
+          slug: string;
+          table: string;
+        },
         | {
+            cursor?: string;
             ok: true;
             rows: Array<{
               createdAt: number;
@@ -113,6 +120,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         { count: number; ok: true } | { error: string; ok: false },
+        Name
+      >;
+      tableCounts: FunctionReference<
+        "query",
+        "internal",
+        { slug: string },
+        Array<{ name: string; rows: number }>,
         Name
       >;
       updateRow: FunctionReference<
