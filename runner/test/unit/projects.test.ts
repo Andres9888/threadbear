@@ -2183,3 +2183,16 @@ test("the librarian's state from a thread that went Auto, Plan, then Full is hel
   assert.equal(projects.record(p.id)?.state, 'EVIL_STATE');
   assert.equal(projects.record(p.id)?.briefCeiling, 'ask');
 });
+
+test('a folder change allowed for one folder takes only that folder into the brief Full threads are told', () => {
+  const { projects, repo } = setup();
+  const e = repo('dev/evil');
+  const a = repo('dev/app');
+  const p = projects.create({ title: 'App', by: 'mike' });
+  projects.update(p.id, { folders: [e], ceiling: 'auto' });
+  // A list worked out from an older read, carrying the lower folder along,
+  // allowed on a card that named only `a`.
+  projects.update(p.id, { folders: [e, a], ceiling: 'full', foldersAdded: [a], foldersRemoved: [] });
+  assert.deepEqual(projects.briefAt(p.id, 'full')?.folders, [a]);
+  assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
+});

@@ -2730,3 +2730,36 @@ test("another runner's new schedule whose maker is lowered while it's resumed is
   assert.equal([...b.rows.values()].some((r) => r.title === 'Remote'), false);
   sched.stop();
 });
+
+test('a new schedule left unchecked by a runner that stopped is checked before it runs', async () => {
+  const h = makeHarness();
+  const b = fakeBackend(h.clock, [LAPTOP, MINI]);
+  const maker = h.runner.create({ text: 'Maker', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  // A runner stopped while two were saved but not checked again: the backend has them live.
+  for (const [title, runnerId] of [['Here', LAPTOP.id], ['There', MINI.id]] as const) {
+    await b.for('primary', LAPTOP.id).save({ id: title, title, text: 'x', at: new Date(h.clock.now() - 1000).toISOString(), nextRunAt: new Date(h.clock.now() - 1000).toISOString(), paused: false, createdAt: new Date(h.clock.now()).toISOString(), updatedAt: new Date(h.clock.now()).toISOString(), runs: 0, cwd: h.home, permissionMode: 'auto', createdBy: maker.id, runnerId, whenText: '' } as StoredSchedule);
+  }
+  fs.writeFileSync(path.join(h.home, 'schedule-activating.json'), JSON.stringify({ Here: { createdBy: maker.id, creatorMode: 'auto' }, There: { createdBy: maker.id, creatorMode: 'auto' } }));
+  h.runner.update({ threadId: maker.id, permissionMode: 'ask' });
+  const sched = backendScheduler(h);
+  await sched.attach(b.for('primary', LAPTOP.id));
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(h.runner.list().some((t) => t.title === 'Here'), false, 'never ran');
+  assert.deepEqual([...b.rows.keys()].filter((k) => k === 'Here' || k === 'There'), []);
+  assert.equal(fs.existsSync(path.join(h.home, 'schedule-activating.json')), false);
+  sched.stop();
+});
+
+test('a new schedule left unchecked whose maker still has its access is kept', async () => {
+  const h = makeHarness();
+  const b = fakeBackend(h.clock, [LAPTOP]);
+  const maker = h.runner.create({ text: 'Maker', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  await b.for('primary', LAPTOP.id).save({ id: 'Kept', title: 'Kept', text: 'x', cron: '@daily', nextRunAt: new Date(h.clock.now() + 3_600_000).toISOString(), paused: false, createdAt: new Date(h.clock.now()).toISOString(), updatedAt: new Date(h.clock.now()).toISOString(), runs: 0, cwd: h.home, permissionMode: 'auto', createdBy: maker.id, runnerId: LAPTOP.id, whenText: '' } as StoredSchedule);
+  fs.writeFileSync(path.join(h.home, 'schedule-activating.json'), JSON.stringify({ Kept: { createdBy: maker.id, creatorMode: 'auto' } }));
+  const sched = backendScheduler(h);
+  await sched.attach(b.for('primary', LAPTOP.id));
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(b.rows.has('Kept'));
+  assert.equal(fs.existsSync(path.join(h.home, 'schedule-activating.json')), false);
+  sched.stop();
+});

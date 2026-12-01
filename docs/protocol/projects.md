@@ -47,7 +47,8 @@ card, to the access the card was shown for. The librarian's state,
 folders, title and new projects come from the thread it looked at, so they
 lower it to that thread's saved mode as the look began, or the least it was
 ever raised from (`lowestMode`, any raise through `threads.update`), and of any other thread whose
-words are in its prompt (threads waiting on it or on a topic), never
+words are in its prompt (threads waiting on it or on a topic, the threads
+of open questions it's shown that aren't Mike's), never
 refused; its prompt leaves project links out, and
 the projects in that look's prompt are as a thread with that mode is told
 them; its shortening of notes keeps the ceiling the brief had as it began. Taking folders off, and nothing

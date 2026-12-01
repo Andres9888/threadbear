@@ -281,8 +281,11 @@ export class Scheduler {
   // messages still queued before a turn starts (Runner.scheduleDeleted).
   private deleted = new Set<string>();
   // Thread-made schedules saved to the backend whose maker isn't checked
-  // again yet: never run until it is (create).
-  private activating = new Set<string>();
+  // again yet: never run until it is (create). Kept in
+  // schedule-activating.json too, so a restart, or the runner taking over
+  // from this one, checks them before running one (settleActivating).
+  private activating = new Map<string, { createdBy: string; creatorMode: PermissionMode; here?: true }>();
+  private activatingLoaded = false;
   // Schedule checks (schedule-check.ts).
   private home: string;
   private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
@@ -617,6 +620,51 @@ export class Scheduler {
     } catch (e) {
       await this.revoke(rec);
       throw e;
+    }
+  }
+
+  private get activatingFile(): string {
+    return path.join(this.home, 'schedule-activating.json');
+  }
+
+  private loadActivating(): void {
+    if (this.activatingLoaded) return;
+    this.activatingLoaded = true;
+    const saved = readJsonSync<Record<string, { createdBy?: unknown; creatorMode?: unknown }>>(this.activatingFile) ?? {};
+    for (const [id, a] of Object.entries(saved)) {
+      if (!this.activating.has(id) && typeof a?.createdBy === 'string') this.activating.set(id, { createdBy: a.createdBy, creatorMode: ceilingParam(a.creatorMode) ?? 'ask' });
+    }
+  }
+
+  private markActivating(id: string, a: { createdBy: string; creatorMode: PermissionMode; here?: true } | undefined): void {
+    this.loadActivating();
+    if (a) this.activating.set(id, a);
+    else this.activating.delete(id);
+    try {
+      const all = Object.fromEntries([...this.activating].map(([k, v]) => [k, { createdBy: v.createdBy, creatorMode: v.creatorMode }]));
+      if (Object.keys(all).length) atomicWriteFileSync(this.activatingFile, JSON.stringify(all));
+      else fs.rmSync(this.activatingFile, { force: true });
+    } catch (e) {
+      this.log.warn("couldn't save schedule-activating.json", { error: String((e as Error)?.message ?? e) });
+    }
+  }
+
+  // Whether a schedule is still waiting for its maker's check (create). One
+  // left by a process that stopped before it checked is checked here: kept
+  // if its maker still has the access it was made with, taken out if not.
+  private stillActivating(rec: ScheduleRecord): boolean {
+    this.loadActivating();
+    const a = this.activating.get(rec.id);
+    if (!a) return false;
+    if (a.here) return true;
+    try {
+      this.checkCreator(a.createdBy, a.creatorMode);
+      this.markActivating(rec.id, undefined);
+      return false;
+    } catch {
+      this.markActivating(rec.id, { ...a, here: true });
+      void this.revoke(rec).finally(() => this.markActivating(rec.id, undefined));
+      return true;
     }
   }
 
@@ -1138,7 +1186,7 @@ export class Scheduler {
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
-    if (checkAfter) this.activating.add(rec.id);
+    if (checkAfter) this.markActivating(rec.id, { createdBy: p.createdBy ?? '', creatorMode: p.creatorMode!, here: true });
     try {
       // Saved or not, as far as this runner can tell: taken out again.
       await this.put(rec).catch(async (e: unknown) => {
@@ -1164,7 +1212,7 @@ export class Scheduler {
         await this.stillAllowed(live, p);
       }
     } finally {
-      this.activating.delete(rec.id);
+      if (checkAfter) this.markActivating(rec.id, undefined);
     }
     // Packed while the save was out: it isn't in the bundle, so it doesn't stay.
     if (rec.threadId && this.mine(rec)) {
@@ -1643,6 +1691,13 @@ export class Scheduler {
 
   private tick(): void {
     if (this.refuse) return;
+    // Left by a process that stopped before it checked them, another
+    // runner's included (that one can't check them): settled now.
+    this.loadActivating();
+    for (const [id, a] of this.activating) {
+      const rec = this.items.get(id);
+      if (!a.here && rec) this.stillActivating(rec);
+    }
     if (this.mode === 'backend') {
       void this.backendTick();
       return;
@@ -1656,7 +1711,7 @@ export class Scheduler {
     this.bindAllOld();
     for (const rec of [...this.items.values()]) {
       if (rec.paused || !rec.nextRunAt || Date.parse(rec.nextRunAt) > now) continue;
-      if (this.checking.has(rec.id) || this.frozenForMove(rec.threadId) || this.activating.has(rec.id)) continue;
+      if (this.checking.has(rec.id) || this.frozenForMove(rec.threadId) || this.stillActivating(rec)) continue;
       // Keep a run in flight through its send too: a handover's RPC is
       // asynchronous, and a new tick mustn't send the same local slot again.
       this.checking.add(rec.id);
@@ -1742,7 +1797,7 @@ export class Scheduler {
           await this.runRequested(backend, rec);
         }
         if (rec.paused || !rec.nextRunAt || Date.parse(rec.nextRunAt) > now) continue;
-        if (this.frozenForMove(rec.threadId) || this.activating.has(rec.id)) continue;
+        if (this.frozenForMove(rec.threadId) || this.stillActivating(rec)) continue;
         if (this.slotRan(rec.id, rec.nextRunAt) || this.ranElsewhere(rec.id, (r) => r.slot === rec.nextRunAt)) continue;
         const due = rec.nextRunAt;
         const claimed = await backend.claim(rec.id, 'due', due).catch((e) => {

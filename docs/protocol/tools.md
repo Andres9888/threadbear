@@ -87,7 +87,9 @@ backend has it, and deleted if its maker was lowered meanwhile: it goes
 there paused, is resumed only after that check, and is checked once more
 after the resume (this runner doesn't run it until then; one for another
 runner has its first run a minute out at the soonest, so that check comes
-first). A save that fails takes it out again, or leaves it paused. An
+first). A save that fails takes it out again, or leaves it paused. Until
+that last check it's in `schedule-activating.json`, so a runner that
+restarts or takes over checks it before running it. An
 `update_project` with no card still sets the brief's ceiling to the
 caller's mode, so a thread raised later isn't told it at the start of its
 sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a

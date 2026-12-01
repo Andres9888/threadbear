@@ -86,9 +86,12 @@ export type BriefAuthority = {
   // The edits made to the notes (editNotes), made to a kept copy too where
   // they fit it.
   noteEdits?: { edits: NoteEdit[]; append?: string };
-  // Folders the writer named to add (update_project's addFolders), ones the
-  // project has already included: they go into a kept copy all the same.
+  // Folders the writer named to add and take off (update_project's
+  // addFolders and removeFolders): given, only these change a kept copy's
+  // folders, never the rest of a list worked out from an older read, and
+  // one the project already had goes in all the same.
   foldersAdded?: string[];
+  foldersRemoved?: string[];
 };
 export type StoredIcon = ProjectIcon & { hash?: string };
 
@@ -589,9 +592,11 @@ export class Projects {
         const copy = (kept[level] ??= { title: '', folders: [], goals: '', state: '', notes: '' });
         for (const k of WHOLE_FIELDS) if (given.has(k) || next[k] !== rec[k]) copy[k] = next[k] ?? '';
         if (!copy.notion) delete copy.notion;
-        const added = [...new Set([...next.folders.filter((f) => !rec.folders.includes(f)), ...(by.foldersAdded ?? []).filter((f) => next.folders.includes(f))])];
-        if (whole && (added.length || removed.size || given.has('folders'))) copy.folders = [...next.folders];
-        else if (added.length || removed.size) copy.folders = [...copy.folders.filter((f) => !removed.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
+        const named = by.foldersAdded !== undefined || by.foldersRemoved !== undefined;
+        const added = named ? (by.foldersAdded ?? []).filter((f) => next.folders.includes(f)) : next.folders.filter((f) => !rec.folders.includes(f));
+        const dropped = named ? new Set((by.foldersRemoved ?? []).filter((f) => !next.folders.includes(f))) : removed;
+        if (whole && (added.length || dropped.size || given.has('folders'))) copy.folders = [...next.folders];
+        else if (added.length || dropped.size) copy.folders = [...copy.folders.filter((f) => !dropped.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
         if (next.notes !== rec.notes || given.has('notes')) {
           const base = rec.notes.trimEnd();
           const appended = !base ? next.notes : next.notes.startsWith(`${base}\n\n`) ? next.notes.slice(base.length + 2) : undefined;

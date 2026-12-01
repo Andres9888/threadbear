@@ -1722,8 +1722,10 @@ export function buildThreadbearTools(
           }
         }
         let folders: string[] | undefined;
+        let dropped: string[] = [];
         if (addFolders?.length || removeFolders?.length) {
           const drop = new Set(await Promise.all((removeFolders ?? []).map(projectFolder)));
+          dropped = [...drop];
           const add = added ?? [];
           folders = [...p.folders.filter((f) => !drop.has(f)), ...add.filter((f) => !p.folders.includes(f))];
         }
@@ -1740,7 +1742,7 @@ export function buildThreadbearTools(
         // Lowered while this waited: nothing changes (Daybreak finding 222's
         // check, as for the other changes that wait).
         await sameCaller(caller);
-        const authority = { ceiling, writer: selfId, ...(added?.length ? { foldersAdded: added } : {}) };
+        const authority = { ceiling, writer: selfId, ...(folders ? { foldersAdded: added ?? [], foldersRemoved: dropped } : {}) };
         const fields = { ...authority, title, goals, state, links, folders, notion, by: mikeAsked ? ('mike' as const) : ('agent' as const),
           ...(coordinatorEdit ? { ifUnchanged: { ...(goals !== undefined ? { goals: p.goals } : {}), ...(state !== undefined ? { state: p.state } : {}), ...(notes !== undefined ? { notes: p.notes } : {}) } } : {}),
         };

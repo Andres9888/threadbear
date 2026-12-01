@@ -885,9 +885,11 @@ export class Librarian {
   }
 
   // The least access of the other threads whose words a look's prompt has
-  // (waitingFor's topics, waitedOnFor's conditions), and `at`.
+  // (waitingFor's topics, waitedOnFor's conditions, the threads of the open
+  // questions it was shown that aren't Mike's), and `at`.
   private promptFloor(rec: ThreadRecord, at: PermissionMode): PermissionMode {
-    const ids = [...this.waitingFor(rec).map((w) => w.threadId), ...(this.host.waitedOnFor?.(rec.id) ?? []).map((w) => w.threadId)];
+    const asked = (this.shownQuestions.get(rec.id) ?? []).filter((q) => q.by !== 'you');
+    const ids = [...this.waitingFor(rec).map((w) => w.threadId), ...(this.host.waitedOnFor?.(rec.id) ?? []).map((w) => w.threadId), ...asked.flatMap((q) => (q.threadIds.length ? q.threadIds : ['']))];
     let floor = at;
     for (const id of ids) {
       const t = this.host.threadRecords().find((r) => r.id === id);
