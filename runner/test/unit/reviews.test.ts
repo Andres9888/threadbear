@@ -243,8 +243,10 @@ test('review reply survives a failed turn.started append after its user.message 
   const log=h.store.log(thread.id);
   const append=log.append.bind(log);
   log.append=(event)=>{if(event.type==='turn.started') throw new Error('disk full');append(event)};
-  h.runner.respondReview(thread.id,review.id,0,{pickedId:'B',notes:{}});
+  const result=h.runner.respondReview(thread.id,review.id,0,{pickedId:'B',notes:{}});
   assert.equal(h.adapter.last.sent.length,1,'no second message reached the CLI');
+  assert.equal((h.runner as any).threads.get(thread.id).rec.queue.length,1,'still to go');
+  assert.equal(result.queued,undefined,'its row is in the thread already: no bubble as well');
   log.append=append;
   const again=h.restart();await tick();
   assert.equal(again.adapter.last.sent.length,1);

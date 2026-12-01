@@ -235,6 +235,9 @@ struct Message<D> {
     /// it's still to go. Let go once the runner has answered.
     draft: Option<D>,
     gate: Gate,
+    /// The runner's id for it, for one it queued before it showed
+    /// (`Event::Queued`): what it lands on.
+    turn_id: Option<String>,
     /// How many summaries of its thread had come when it was sent, until
     /// it's taken (`Outbox::taken`).
     sent_at: Option<u64>,
@@ -252,6 +255,7 @@ impl<D> Message<D> {
             after_seq: self.after_seq,
             queued: bubble == Pending::Queued,
             waiting_for_runner: bubble == Pending::WaitingForRunner,
+            turn_id: self.turn_id.clone(),
         })
     }
 }
@@ -350,8 +354,11 @@ pub enum Event<D> {
     /// starts, as a typed one that queued does. Until 1 Dec 2026 such an
     /// answer showed nowhere until then: the card said Picked and the
     /// thread nothing for 40 s.
+    /// `turn_id`: the runner's id for it, what it lands on; a second word
+    /// of the same one (a retried answer) adds nothing.
     Queued {
         thread: String,
+        turn_id: String,
         text: String,
         images: Vec<ImageRef>,
         after_seq: i64,
@@ -475,10 +482,18 @@ impl<D: Clone> Outbox<D> {
             }
             Event::Queued {
                 thread,
+                turn_id,
                 text,
                 images,
                 after_seq,
             } => {
+                if self
+                    .messages
+                    .iter()
+                    .any(|m| m.turn_id.as_deref() == Some(turn_id.as_str()))
+                {
+                    return fx;
+                }
                 self.next_id += 1;
                 self.changes += 1;
                 self.messages.push(Message {
@@ -489,6 +504,7 @@ impl<D: Clone> Outbox<D> {
                     after_seq,
                     draft: None,
                     gate: Gate::new(false),
+                    turn_id: Some(turn_id),
                     sent_at: None,
                     state: State::Queued,
                 });
@@ -549,6 +565,7 @@ impl<D: Clone> Outbox<D> {
             images: send.images,
             after_seq: send.after_seq,
             draft: send.draft,
+            turn_id: None,
             // Not yet on its way: held for a restart, or waiting behind
             // another message to this thread.
             gate: Gate::new(!send.remote),

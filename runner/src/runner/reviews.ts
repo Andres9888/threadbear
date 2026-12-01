@@ -111,7 +111,13 @@ export const reviewsPart = {
   },
 
   reviewAnswered(this: Runner, st: ThreadState, review: DesignReview, turnId: string | undefined): { review: DesignReview; turnId?: string; queued?: { text: string; images: ImageRef[]; afterSeq: number } } {
-    const waiting = turnId ? st.rec.queue.find(q => q.turnId === turnId && q.reviewId === review.id) : undefined;
+    let waiting = turnId ? st.rec.queue.find(q => q.turnId === turnId && q.reviewId === review.id) : undefined;
+    // Its row already written (a start whose turn.started failed, which
+    // goes again reusing it): the thread shows it, so no bubble.
+    if (waiting) {
+      const log = this.store.log(st.rec.id);
+      if (log.read(1, log.lastSeq).some(e => e.type === 'user.message' && e.reviewId === review.id && e.turnId === turnId)) waiting = undefined;
+    }
     return {
       review: structuredClone(review), turnId,
       ...(waiting ? {queued: {text: waiting.text, images: structuredClone(waiting.images), afterSeq: st.rec.lastSeq}} : {}),

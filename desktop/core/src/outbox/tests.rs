@@ -682,6 +682,7 @@ mod specs {
             o.next(
                 Event::Queued {
                     thread: "m".into(),
+                    turn_id: format!("turn-{text}"),
                     text: text.into(),
                     images: Vec::new(),
                     after_seq: 40,
@@ -705,9 +706,28 @@ mod specs {
         assert!(o.held_drafts("m").is_empty());
         assert!(!o.sending_now("m"));
         assert_eq!(o.deadline(), None);
+        // Told again (a retried answer): still the one.
+        answer(&mut o, "Review: Header (r1)\n\nPicked B. Damp-wiped.");
+        assert_eq!(o.pending("m").len(), 1);
+        // It lands on its turn's row, whatever the words it went as: the
+        // runner may leave out a picture that's gone.
+        let pending = o.pending("m")[0].clone();
+        assert_eq!(
+            pending.turn_id.as_deref(),
+            Some("turn-Review: Header (r1)\n\nPicked B. Damp-wiped.")
+        );
+        let mut row = user_message("m", 41, "Review: Header (r1)\n\nPicked B.");
+        assert!(!pending.is_landed_by(&row), "not another turn's row");
+        row.turn_id = pending.turn_id.clone();
+        assert!(pending.is_landed_by(&row));
+        let mut early = row.clone();
+        early.seq = 40;
+        assert!(
+            !pending.is_landed_by(&early),
+            "only after the seq it was queued at"
+        );
         // Its turn starts and the transcript shows its row.
-        let id = o.pending("m")[0].id.clone();
-        landed(&mut o, "m", &id, t + ms(40_000));
+        landed(&mut o, "m", &pending.id, t + ms(40_000));
         assert!(o.pending("m").is_empty());
         // One whose turn never came goes once the thread sits idle.
         answer(&mut o, "Review: Nav (r2)\n\nPicked A.");

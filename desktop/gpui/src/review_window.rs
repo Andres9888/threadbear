@@ -133,12 +133,12 @@ fn reviews(cx: &mut App) -> &mut Reviews {
     cx.global_mut::<Reviews>()
 }
 
-/// `reviews.respond`'s `queued`: the words, pictures and seq of an answer
-/// the runner holds behind the running turn. None from an older runner.
-fn queued_answer(v: &Value) -> Option<(String, Vec<threadbear_core::reducer::ImageRef>, i64)> {
-    let text = v.get("text")?.as_str()?.to_owned();
-    let after_seq = v.get("afterSeq")?.as_i64()?;
-    let images = v
+/// From `reviews.respond`'s answer, its `queued`: an answer the runner
+/// holds behind the running turn, with the id of the turn it goes as. None
+/// from an older runner, or one that started it at once.
+fn queued_answer(v: &Value) -> Option<crate::thread::QueuedAnswer> {
+    let queued = &v["queued"];
+    let images = queued
         .get("images")
         .and_then(Value::as_array)
         .map(|list| {
@@ -147,7 +147,12 @@ fn queued_answer(v: &Value) -> Option<(String, Vec<threadbear_core::reducer::Ima
                 .collect()
         })
         .unwrap_or_default();
-    Some((text, images, after_seq))
+    Some(crate::thread::QueuedAnswer {
+        turn_id: v.get("turnId")?.as_str()?.to_owned(),
+        text: queued.get("text")?.as_str()?.to_owned(),
+        images,
+        after_seq: queued.get("afterSeq")?.as_i64()?,
+    })
 }
 
 fn window_key(thread_id: &str, review_id: &str) -> String {
@@ -886,18 +891,13 @@ impl ReviewWindow {
             match riding_out(client.clone(), "reviews.respond", params, cx).await {
                 Ok(v) => {
                     let answered = DesignReview::decode(&v["review"]);
-                    let queued = queued_answer(&v["queued"]);
+                    // Behind the running turn: shown in the thread now, even
+                    // with this window closed meanwhile.
+                    if let Some(queued) = answered.as_ref().and_then(|_| queued_answer(&v)) {
+                        cx.update(|cx| crate::thread::review_answer_queued(&thread_id, queued, cx))
+                            .ok();
+                    }
                     this.update(cx, |this, cx| {
-                        // Behind the running turn: shown in the thread now.
-                        if let Some((text, images, after_seq)) = queued {
-                            crate::thread::review_answer_queued(
-                                &this.ids().0,
-                                text,
-                                images,
-                                after_seq,
-                                cx,
-                            );
-                        }
                         match answered {
                             Some(answered) => this.session.submit_done(answered),
                             None => this.session.submit_failed_then_loaded(&sent, None),
