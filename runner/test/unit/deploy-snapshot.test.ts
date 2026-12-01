@@ -157,3 +157,26 @@ test('backend snapshots carry every runner file convex/ and web/ import', async 
     }
   }
 });
+
+// The deploy copies only FUNCTION_PATHS into its clean folder, so a runner
+// module convex/ imports and the list leaves out breaks the prod deploy
+// after landing (artifact-tables.ts, 1 Dec 2026).
+test('every runner module convex/ imports is in the deploy snapshot', async () => {
+  const { FUNCTION_PATHS } = await import(pathToFileURL(path.resolve(import.meta.dirname, '../../scripts/backend-snapshot.mjs')).href);
+  const convex = path.resolve(import.meta.dirname, '../../../convex');
+  const missing: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) { if (entry.name !== '_generated' && entry.name !== 'node_modules') walk(file); continue; }
+      if (!/\.tsx?$/.test(entry.name)) continue;
+      for (const m of fs.readFileSync(file, 'utf8').matchAll(/from '((?:\.\.\/)+runner\/[^']+)'/g)) {
+        const rel = path.relative(path.resolve(convex, '..'), path.resolve(path.dirname(file), m[1]!)).replace(/\\/g, '/');
+        const withExt = rel.endsWith('.ts') ? rel : `${rel}.ts`;
+        if (!FUNCTION_PATHS.includes(withExt)) missing.push(`${path.relative(convex, file)} -> ${withExt}`);
+      }
+    }
+  };
+  walk(convex);
+  assert.deepEqual(missing, []);
+});
