@@ -567,17 +567,19 @@ impl SidePane {
                 let Some((data, _)) = this.page_data_mut(&panel_id, opened) else {
                     return;
                 };
-                // Only for the copy and table still on screen.
-                let same = data.showing
-                    && data.url == url
-                    && data.table().map(|t| (&t.name, &t.id)) == Some((&table, &table_id));
-                if !same {
+                // Counts are read again for the copy still open, whichever
+                // table is up; the reason only shows on the table it was for.
+                if data.url != url {
                     return;
                 }
+                let same = data.table().map(|t| (&t.name, &t.id)) == Some((&table, &table_id));
                 if let Err(message) = result {
-                    data.notice = Some(format!("Couldn't delete: {message}"));
+                    if same && data.showing {
+                        data.notice = Some(format!("Couldn't delete: {message}"));
+                    }
                 }
-                this.load_page_tables(&panel_id, opened, true, cx);
+                let showing = data.showing;
+                this.load_page_tables(&panel_id, opened, showing, cx);
                 cx.notify();
             })
             .ok();
