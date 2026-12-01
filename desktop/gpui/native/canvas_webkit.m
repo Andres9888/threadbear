@@ -127,7 +127,7 @@ static NSString *const TBSubframeClientGuard =
      // none, and a gutter there could push a page into scrolling sideways. Put
      // first, so a card's own scrollbar styles still win.
      "    const probe = document.createElement('div');"
-     "    probe.style.cssText = 'position:absolute;top:-9999px;width:100px;height:100px;overflow:scroll';"
+     "    probe.style.cssText = 'all:initial;display:block;position:absolute;top:-9999px;width:100px;height:100px;border:0;padding:0;overflow:scroll';"
      "    document.documentElement.appendChild(probe);"
      "    const gutter = probe.offsetWidth - probe.clientWidth;"
      "    probe.remove();"
@@ -150,9 +150,10 @@ static NSString *const TBSubframeClientGuard =
      "    if (root) {"
      "      const rs = getComputedStyle(root);"
      "      const bs = body ? getComputedStyle(body) : null;"
-     // The page's own overflow is html's, or body's when html leaves it visible.
-     "      const oy = rs.overflowY === 'visible' && bs ? bs.overflowY : rs.overflowY;"
-     "      const ox = rs.overflowX === 'visible' && bs ? bs.overflowX : rs.overflowX;"
+     // The page's own overflow is html's, or body's when html leaves it visible both ways.
+     "      const fromBody = bs && rs.overflowX === 'visible' && rs.overflowY === 'visible';"
+     "      const oy = fromBody ? bs.overflowY : rs.overflowY;"
+     "      const ox = fromBody ? bs.overflowX : rs.overflowX;"
      "      if (oy !== 'hidden' && oy !== 'clip' && root.scrollHeight > root.clientHeight + 2) ways |= 1;"
      "      if (ox !== 'hidden' && ox !== 'clip' && root.scrollWidth > root.clientWidth + 2) ways |= 2;"
      "    }"
