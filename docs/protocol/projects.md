@@ -212,7 +212,71 @@ same call) and `notes` (all of them, for a restructure; not with
 the notes in one step (`editNotes` on it, a `drain.projects` op too), and
 after a card it refuses the call if the notes aren't the ones judged.
 
-### Project tasks
+### Tasks
+
+With the `projectTasks` experiment on, every project has its own tasks, a
+Linear-style list that threads, the librarian, sweepers and Mike all keep.
+They're kept in Convex (`projectTasks`, API 121), so the phone and the web
+read the same ones; the runner follows the table and keeps a copy in
+`tasks.json` in the data dir, which is the store itself with sync off or a
+backend before 121. The app only talks to its runner.
+
+```ts
+type ProjectTask = {
+  id: string             // "t_" and 10 letters and digits
+  number: number         // 1, 2, 3 in each project, shown as #41
+  projectId: string
+  type: "task" | "question"
+  title: string          // short and plain, at most 80 characters
+  state: "todo" | "doing" | "waiting" | "done" | "dropped"
+                         // a question is open in todo and solved in done
+  owner?: { kind: "you" } | { kind: "agent" } | { kind: "person"; name: string }
+                         // none: an agent's task, or Mike's question
+  parentId?: string      // nests under another task of the same project
+  details?: string       // markdown, at most 2,000 characters
+  answer?: string        // a question: what settled it
+  options?: { label: string; does?: string }[]   // a question's choices
+  due?: string           // ISO date or time
+  threadIds: string[]    // the first is where it came from, the rest work on it
+  order: number          // sorts it among its siblings, lowest first
+  by: "you" | "agent" | "librarian"
+  rev: number            // goes up by one each write
+  createdAt: string; updatedAt: string; closedAt?: string
+}
+```
+
+Nesting goes as deep as it likes, never in a loop, and only inside one
+project. Taking a task out drops its children too (state `dropped`); done
+and dropped tasks stay listed for 30 days after `closedAt`.
+
+**Questions fill in by themselves.** When a thread in a project and Mike
+work out where to go next, the librarian's look (above) lists the open
+questions about the project that came up (`questions: [{ title, details? }]`),
+added as `type: "question"` with `by: "librarian"` and the thread in
+`threadIds`, unless an open one says the same. Its answer also names any of
+the project's open questions Mike has settled in that thread
+(`solved: [{ id, answer }]`): they move to done with the answer. Only Mike's
+own words settle one, never the agent's guess. Agents can add and close
+them too, with `update_tasks`. Mike can tick or untick any of them.
+
+| Method | Params | Reply |
+| --- | --- | --- |
+| `tasks.list` | `{ projectId? }` | `{ tasks: ProjectTask[], on: boolean }` |
+| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, threadId? }` | `{ task }` |
+| `tasks.update` | `{ taskId, rev?, title?, type?, state?, owner?, parentId?, details?, answer?, options?, due?, addThread?, beforeId? }` | `{ task }` |
+
+`null` clears `owner`, `parentId`, `details`, `answer`, `options` or `due`. A
+`rev` that isn't the task's refuses the write (someone else changed it), and
+the app loads it again. `tasks.updated` carries `{ projectId, tasks }`, the
+project's whole list, after every change. With the experiment off `tasks.list`
+answers `on: false` and an empty list, and writes refuse.
+
+Agents get two tools: `list_tasks` (a project's tasks, open ones nested,
+done ones with `all`) and `update_tasks` (`add` and `edit` lists in one
+call). `read_project` lists the open ones, and a thread's brief says how
+many there are.
+
+### Notion task boards
 
 A project can name a Notion page (`notion`) with its task board on it: a
 database with a Status column, like a Notion board. The runner reads it
