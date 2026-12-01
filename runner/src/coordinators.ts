@@ -1350,7 +1350,9 @@ export class Coordinators {
 
   private resolveHelperCwd(project: Project, row: Coordinator, requested?: string): string {
     const coordCwd = this.deps.host.threads.get(row.threadId)?.rec.cwd ?? path.join(this.deps.home, 'coordinators', project.id);
-    const projectRoots = project.folders.map((f) => path.resolve(expandHome(f)));
+    // Only folders a Full thread is told of (projects.ts, Brief ceilings):
+    // a helper isn't started in a folder a thread with less access added.
+    const projectRoots = (this.deps.projects.briefAt(project.id, 'full')?.folders ?? []).map((f) => path.resolve(expandHome(f)));
     const allowed = [...projectRoots, coordCwd];
     if (requested !== undefined) {
       const target = path.resolve(expandHome(text(requested, 1000)));

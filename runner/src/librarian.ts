@@ -589,11 +589,12 @@ export class Librarian {
       this.log.info('librarian skipped a quiet catch-up', { threadId: rec.id });
       return;
     }
-    const prompt = this.prompt(rec, job);
-    // Its access as the prompt is read: raised while the model thinks, what
-    // comes back is still from words it wrote before (projects.ts, Brief
-    // ceilings).
-    const readAt: PermissionMode = rec.permissionMode ?? 'ask';
+    // Its access as the prompt is read, or the least it was raised from:
+    // what comes back is from words it wrote then (projects.ts, Brief
+    // ceilings). The projects in the prompt are as a thread with that access
+    // is told them, so nothing in it is from a thread with less.
+    const readAt: PermissionMode = lowerMode(rec.permissionMode ?? 'ask', rec.lowestMode ?? rec.permissionMode ?? 'ask');
+    const prompt = this.prompt(rec, job, readAt);
     const seenThread = this.shownThread.get(rec.id) ?? [];
     this.shownThread.delete(rec.id);
     // rec is the live record: the title as the model saw it, so a rename
@@ -875,8 +876,8 @@ export class Librarian {
     return !since.links && since.chars < CATCH_UP_MIN_CHARS;
   }
 
-  private prompt(rec: ThreadRecord, job: LibrarianJob): string {
-    const list = this.projects.list();
+  private prompt(rec: ThreadRecord, job: LibrarianJob, readAt: PermissionMode = 'ask'): string {
+    const list = this.projects.list().map((p) => ({ ...p, ...(this.projects.briefAt(p.id, readAt) ?? { title: '(written by a thread with less access)', folders: [], goals: '', state: '' }) }));
     const lines: string[] = [];
     lines.push('Projects:');
     if (!list.length) lines.push('(none yet)');
@@ -1756,7 +1757,9 @@ export class Librarian {
       return;
     }
     const kept = this.keepOldNotes(rec.id, before);
-    this.projects.update(rec.id, { notes: after });
+    // Its prompt had the brief as it stood then: held below Full, the new
+    // notes are no higher, whatever it is now (projects.ts, Brief ceilings).
+    this.projects.update(rec.id, { notes: after, ...(rec.briefCeiling !== undefined ? { ceiling: rec.briefCeiling, derived: true } : {}) });
     this.entry({
       threadId: '',
       threadTitle: '',

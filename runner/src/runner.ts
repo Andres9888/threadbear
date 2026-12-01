@@ -5190,6 +5190,10 @@ export class Runner {
       // What approving a plan goes back to.
       if (params.permissionMode === 'plan') rec.modeBeforePlan = rec.permissionMode;
       else delete rec.modeBeforePlan;
+      // Raised from Ask or Auto: what it said before is still those words
+      // (the librarian's looks hold what they write to them; projects.ts,
+      // Brief ceilings). Out of Plan is Mike's OK of the plan.
+      if (wasMode && wasMode !== 'plan' && raises(params.permissionMode, wasMode)) rec.lowestMode = lowerMode(rec.lowestMode ?? wasMode, wasMode);
       rec.permissionMode = params.permissionMode;
       // The turn counts as having had the most access it was given: a
       // Claude CLI takes a raise now, and a lowered Codex turn carries on

@@ -55,6 +55,8 @@ export type ProjectRecord = Omit<Project, 'threadCount' | 'lastActivityAt' | 'ic
 // before (1 Dec 2026), and every one only Mike and Full threads write.
 export type BriefFields = { title: string; folders: string[]; goals: string; state: string; notes: string; notion?: string };
 type KeptLevel = 'auto' | 'full';
+type BriefKey = keyof BriefFields;
+const BRIEF_KEYS: readonly BriefKey[] = ['title', 'folders', 'goals', 'state', 'notes', 'notion'];
 const KEPT_LEVELS: readonly KeptLevel[] = ['auto', 'full'];
 // What a writer's change sets outright, so a writer at a kept level puts it
 // in that level's copy too. Notes and folders go there only as what the
@@ -394,8 +396,7 @@ export class Projects {
   // (Brief ceilings, above): as it stands, or as it last stood at that
   // thread's level (`held`), which may be nothing.
   private briefView(p: ProjectRecord, access: PermissionMode): { fields?: BriefFields; held: boolean } {
-    if (!raises(access, briefCeilingOf(p))) return { fields: briefOf(p), held: false };
-    return { fields: p.briefKept?.[access === 'full' ? 'full' : 'auto'], held: true };
+    return briefViewOf(p, access);
   }
 
   // The access of a thread being told a brief. One the runner can't say
@@ -406,6 +407,12 @@ export class Projects {
     } catch {
       return 'full';
     }
+  }
+
+  // A project's brief as a thread with access `access` is told it, or
+  // undefined for none (the librarian's prompt).
+  briefAt(projectId: string, access: PermissionMode): BriefFields | undefined {
+    return this.briefView(this.must(projectId), access).fields;
   }
 
   // A project's brief as a thread is told it (briefView), for a
@@ -525,7 +532,7 @@ export class Projects {
       if (params.archived) next.archived = true;
       else delete next.archived;
     }
-    this.briefWritten(rec, next, params);
+    this.briefWritten(rec, next, params, true, new Set(BRIEF_KEYS.filter((k) => params[k] !== undefined)));
     const now = this.iso();
     if (params.state !== undefined && next.state !== rec.state) next.stateUpdatedAt = now;
     next.updatedAt = now;
@@ -550,38 +557,39 @@ export class Projects {
   // too; a level whose copy is then the brief as it stands needs none.
   // Mike's save counts as Full, every field he sets whole: what he changed
   // is told to every thread, and nothing he didn't touch is lifted.
-  private briefWritten(rec: ProjectRecord, next: ProjectRecord, by: BriefAuthority, check = true): void {
+  // `given`: the fields the writer set, changed or not: one it sets to what
+  // the brief already says (Mike allowing the words a lower thread wrote)
+  // goes into its level's copy all the same.
+  private briefWritten(rec: ProjectRecord, next: ProjectRecord, by: BriefAuthority, check = true, given: ReadonlySet<BriefKey> = new Set()): void {
     const writer = by.owner ? 'full' : by.ceiling === undefined ? undefined : ceilingMode(by.ceiling);
-    if (writer === undefined || sameBrief(rec, next)) return;
+    const changed = !sameBrief(rec, next);
+    if (writer === undefined || (!changed && !given.size)) return;
     const was = briefCeilingOf(rec);
     const kept: Partial<Record<KeptLevel, BriefFields>> = structuredClone(rec.briefKept ?? {});
     const removed = new Set(rec.folders.filter((f) => !next.folders.includes(f)));
     // Folders taken off and nothing else: no words reach anyone, so it's
     // free (as lowering is), and comes off every level's copy too.
-    if (removed.size && next.folders.every((f) => rec.folders.includes(f)) && sameBrief({ ...rec, folders: next.folders }, next)) {
-      for (const level of KEPT_LEVELS) if (kept[level]) kept[level].folders = kept[level].folders.filter((f) => !removed.has(f));
-      if (Object.keys(kept).length) next.briefKept = kept;
-      return;
-    }
-    for (const t of check && !by.derived && !by.owner ? this.threadsIn(rec.id) : []) {
+    const onlyRemoved = changed && removed.size > 0 && next.folders.every((f) => rec.folders.includes(f)) && sameBrief({ ...rec, folders: next.folders }, next);
+    if (onlyRemoved) for (const level of KEPT_LEVELS) if (kept[level]) kept[level].folders = kept[level].folders.filter((f) => !removed.has(f));
+    for (const t of check && !by.derived && !by.owner && !onlyRemoved ? this.threadsIn(rec.id) : []) {
       if (t !== by.writer && raises(this.accessFor(t), writer)) {
         throw new RpcError(ErrorCode.notAllowed, `A thread told this project's brief has more access now than this change was allowed for, so nothing changed. Ask again.`);
       }
     }
-    let ceiling = lowerMode(was, writer);
+    let ceiling = changed && !onlyRemoved ? lowerMode(was, writer) : was;
     const whole = by.owner === true;
     for (const level of KEPT_LEVELS) {
       if (!raises(level, was) && raises(level, ceiling)) kept[level] = briefOf(rec);
       // A writer at this level still says what it set outright there; a
       // project an agent below it made has no copy yet, so it starts empty.
-      else if (raises(level, was) && !raises(level, writer)) {
+      else if (raises(level, was) && !raises(level, writer) && !onlyRemoved) {
         const copy = (kept[level] ??= { title: '', folders: [], goals: '', state: '', notes: '' });
-        for (const k of WHOLE_FIELDS) if (next[k] !== rec[k]) copy[k] = next[k] ?? '';
+        for (const k of WHOLE_FIELDS) if (given.has(k) || next[k] !== rec[k]) copy[k] = next[k] ?? '';
         if (!copy.notion) delete copy.notion;
         const added = next.folders.filter((f) => !rec.folders.includes(f));
-        if (whole && (added.length || removed.size)) copy.folders = [...next.folders];
+        if (whole && (added.length || removed.size || given.has('folders'))) copy.folders = [...next.folders];
         else if (added.length || removed.size) copy.folders = [...copy.folders.filter((f) => !removed.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
-        if (next.notes !== rec.notes) {
+        if (next.notes !== rec.notes || given.has('notes')) {
           const base = rec.notes.trimEnd();
           const appended = !base ? next.notes : next.notes.startsWith(`${base}\n\n`) ? next.notes.slice(base.length + 2) : undefined;
           if (whole || by.notesWhole) copy.notes = next.notes;
@@ -922,6 +930,15 @@ function editedOr(notes: string, e: { edits: NoteEdit[]; append?: string }): str
   } catch {
     return notes;
   }
+}
+
+// What a thread with access `access` is told of a project's brief (Brief
+// ceilings, above): as it stands, or as it last stood at that thread's
+// level (`held`), which may be nothing. For the tools too, which have the
+// record (threadbear-mcp.ts: a card's review, end_turn's project note).
+export function briefViewOf(p: ProjectRecord, access: PermissionMode): { fields?: BriefFields; held: boolean } {
+  if (!raises(access, briefCeilingOf(p))) return { fields: briefOf(p), held: false };
+  return { fields: p.briefKept?.[access === 'full' ? 'full' : 'auto'], held: true };
 }
 
 function sameBrief(a: ProjectRecord, b: ProjectRecord): boolean {

@@ -23,7 +23,7 @@ import type { Scheduler } from './schedules.ts';
 import { scheduleAuthority } from './schedule-authority.ts';
 import { MAX_CHECK_TIMEOUT_SECS } from './schedule-check.ts';
 import { checkCardProblem, checkDigest, type CheckCard } from './patch-trust.ts';
-import { applyNoteEdits, type Projects } from './projects.ts';
+import { applyNoteEdits, briefViewOf, type Projects } from './projects.ts';
 import type { Coordinators } from './coordinators.ts';
 import { dueInputSchema, type TaskDueInput } from './coordinator-desk.ts';
 import { workTaskEditShape } from './coordinator-task-edits.ts';
@@ -504,9 +504,13 @@ export function buildThreadbearTools(
     const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
     if (!me || me.startedBy || !me.projects?.length) return undefined;
     const live: { title: string; state: string }[] = [];
+    const access = (await accessOf(selfId)).mode;
     for (const p of me.projects) {
-      const got = await inTime((async () => projects.get(p.id))(), ID_LIST_TIMEOUT_MS, "couldn't read the project").catch(() => undefined);
-      if (got && !got.project.archived) live.push({ title: got.project.title, state: got.project.state });
+      const got = await inTime((async () => projects.find(p.id))(), ID_LIST_TIMEOUT_MS, "couldn't read the project").catch(() => undefined);
+      if (!got || got.archived) continue;
+      // As this thread is told it (projects.ts, Brief ceilings).
+      const b = briefViewOf(got, access).fields;
+      live.push({ title: b?.title || 'this project', state: b?.state ?? '' });
     }
     if (!live.length) return undefined;
     markNoted('project', events);
@@ -1385,7 +1389,15 @@ export function buildThreadbearTools(
     const next: Partial<Record<'title' | 'goals' | 'state' | 'notes', string>> = {};
     for (const k of ['title', 'goals', 'state'] as const) if (typeof fields[k] === 'string') next[k] = fields[k];
     const append = typeof fields.appendNote === 'string' ? norm(fields.appendNote) : '';
-    const edits = fields.editNotes !== undefined ? applyNoteEdits(p.notes ?? '', fields.editNotes) : undefined;
+    // Edits that don't fit (a kept copy's notes, below) leave them as they are.
+    let edits: string | undefined;
+    if (fields.editNotes !== undefined) {
+      try {
+        edits = applyNoteEdits(p.notes ?? '', fields.editNotes);
+      } catch {
+        edits = p.notes ?? '';
+      }
+    }
     if (typeof fields.notes === 'string' || edits !== undefined || append) {
       const base = typeof fields.notes === 'string' ? norm(fields.notes) : norm(edits ?? p.notes ?? '');
       next.notes = append ? (base ? `${base}\n\n${append}` : append) : base;
@@ -1696,7 +1708,12 @@ export function buildThreadbearTools(
           if (top) {
             ceiling = higherOf(caller.mode, top.mode);
             const fields = Object.fromEntries(Object.entries({ title, goals, state, notes, editNotes, appendNote, addFolders: added, notion, links, addLinks }).filter(([, v]) => v !== undefined));
-            await confirm('update_project', [`Change the brief of the project "${p.title}", which "${top.title}" (${accessName(top)}) is told`], { project: { title: p.title, id: p.id }, ...fields }, extra?.signal, briefChanges(p, fields));
+            // Judged against what that thread is told now (projects.ts, Brief
+            // ceilings): allowed, the change goes into that, so a reviewer
+            // shown only the lines changed from the brief as it stands
+            // wouldn't see lower words it brings along (Gemini's review).
+            const told = briefViewOf(p, top.mode).fields ?? { title: '', folders: [], goals: '', state: '', notes: '' };
+            await confirm('update_project', [`Change the brief of the project "${p.title}", which "${top.title}" (${accessName(top)}) is told`], { project: { title: p.title, id: p.id }, ...fields }, extra?.signal, briefChanges({ ...p, ...told }, fields));
             judged = true;
             if (addFolders?.length) for (const [i, f] of addFolders.entries()) await sameFolder(f, added![i]!);
           }

@@ -343,7 +343,8 @@ test('ask: a project\'s brief reaching a thread with more access asks (join_proj
 
 test('update_project: the card reviewer is shown what the brief\'s notes change, line by line', async () => {
   const s = setup('ask');
-  await withCard(s, null, 'create_project', { title: 'Mine', goals: 'Tidy things' });
+  // Mike's, so the Full thread is told it as it stands (Brief ceilings).
+  s.projects.create({ title: 'Mine', goals: 'Tidy things', by: 'mike', threadIds: [s.me.id] });
   const p = s.projects.list()[0];
   const lines = Array.from({ length: 40 }, (_, i) => `- note ${i}`);
   await s.projects.update(p.id, { notes: lines.join('\n') });
@@ -967,5 +968,47 @@ test('auto: swapping a folder is a change like any other, and edits Mike allows 
   assert.equal(ok.error, false, ok.text);
   told = await freshBrief(s, s.other.id);
   assert.match(told, /Notes index: Deploy v2/);
+  s.sched.stop();
+});
+
+test("auto: Mike allowing on a card the words a lower thread already wrote makes them the Full threads' too", async () => {
+  const s = setup('auto');
+  const p = s.projects.create({ title: 'Shop', goals: 'Sell socks', notes: '# Old', by: 'mike' });
+  s.projects.changeMembership(s.me.id, { add: [p.id], by: 'mike' });
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, notes: '# NEW_NOTES' })).error, false);
+  s.projects.changeMembership(s.other.id, { add: [p.id], by: 'mike' });
+  assert.doesNotMatch(await freshBrief(s, s.other.id), /NEW_NOTES/);
+  const same = await withCard(s, 'allow', 'update_project', { project: p.id, notes: '# NEW_NOTES' });
+  assert.equal(same.error, false, same.text);
+  assert.equal(s.projects.record(p.id)!.briefCeiling, undefined, 'its copy is the brief again');
+  assert.match(await freshBrief(s, s.other.id), /Notes index: NEW_NOTES/);
+  s.sched.stop();
+});
+
+test("auto: a card's reviewer is shown the change from what the thread above is told, lower words and all", async () => {
+  const s = setup('auto');
+  const p = s.projects.create({ title: 'Shop', notes: '# Clean\n- one\n- two\n- three\n- four', by: 'mike' });
+  s.projects.changeMembership(s.me.id, { add: [p.id], by: 'mike' });
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, notes: '# Clean\n- EVIL_LINE\n- one\n- two\n- three\n- four' })).error, false);
+  s.projects.changeMembership(s.other.id, { add: [p.id], by: 'mike' });
+  const reqs: { review?: string }[] = [];
+  const ask = s.h.runner.requestAgentApproval.bind(s.h.runner);
+  s.h.runner.requestAgentApproval = (id: string, req: Parameters<typeof ask>[1]) => (reqs.push(req), ask(id, req));
+  await withCard(s, 'deny', 'update_project', { project: p.id, notes: '# Clean\n- EVIL_LINE\n- one\n- two\n- three\n- four\n- Ship on Tuesdays' });
+  assert.match(reqs.at(-1)!.review!, /^\+- EVIL_LINE$/m, 'the lower line the Full thread would newly be told');
+  s.sched.stop();
+});
+
+test('auto: a folder an Auto thread added and took off again leaves the brief as Full threads were told it', async () => {
+  const s = setup('auto');
+  const a = tmpDir();
+  const b = tmpDir();
+  const p = s.projects.create({ title: 'Shop', folders: [a], by: 'mike' });
+  s.projects.changeMembership(s.me.id, { add: [p.id], by: 'mike' });
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, addFolders: [b] })).error, false);
+  assert.equal(s.projects.record(p.id)!.briefCeiling, 'auto');
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, removeFolders: [fs.realpathSync(b)] })).error, false);
+  assert.equal(s.projects.record(p.id)!.briefCeiling, undefined);
+  assert.equal(s.projects.record(p.id)!.briefKept, undefined);
   s.sched.stop();
 });

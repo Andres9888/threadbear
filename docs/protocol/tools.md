@@ -80,9 +80,13 @@ raise it back if it lands after the mode was lowered. `schedule_message`,
 before they make or change anything, and a caller lowered while one waited
 (on a folder, a card, a login) is refused; the schedule and the thread
 carry the mode the call was allowed at to the scheduler and the runner,
-which check it once more as they save (a schedule the backend saved is
-deleted again if its maker was lowered meanwhile), and a thread started on
-another runner is checked just before the request goes (Daybreak finding 222). An
+which check it once more as they save, and a thread started on another
+runner is checked just before the request goes (Daybreak finding 222). With
+schedules in the backend, a thread's new schedule is checked again once the
+backend has it, and deleted if its maker was lowered meanwhile; until then
+this runner doesn't run it, and one for another runner goes there paused and
+is resumed only after that check (and checked once more after; a run that
+other runner started in that last moment isn't undone). An
 `update_project` with no card still sets the brief's ceiling to the
 caller's mode, so a thread raised later isn't told it at the start of its
 sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a

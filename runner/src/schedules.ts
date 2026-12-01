@@ -276,6 +276,9 @@ export class Scheduler {
   // backend's rows after it had shown them. The runner drops any of their
   // messages still queued before a turn starts (Runner.scheduleDeleted).
   private deleted = new Set<string>();
+  // Thread-made schedules saved to the backend whose maker isn't checked
+  // again yet: never run until it is (create).
+  private activating = new Set<string>();
   // Schedule checks (schedule-check.ts).
   private home: string;
   private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
@@ -599,6 +602,24 @@ export class Scheduler {
   private checkCreator(createdBy: string | undefined, creatorMode: PermissionMode | undefined): void {
     if (!createdBy || creatorMode === undefined) return;
     if (raises(ceilingMode(creatorMode), this.savedMode(createdBy) ?? 'ask')) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+  }
+
+  // After a thread's schedule is saved: its maker lowered meanwhile, it
+  // doesn't stay, as a schedule packed meanwhile doesn't. One that can't be
+  // deleted is paused here and in the backend (best effort), never left to run.
+  private async stillAllowed(rec: ScheduleRecord, p: Pick<CreateScheduleParams, 'createdBy' | 'creatorMode'>): Promise<void> {
+    try {
+      this.checkCreator(p.createdBy, p.creatorMode);
+    } catch (e) {
+      await this.deleteRecord(rec).catch(async () => {
+        const left = this.items.get(rec.id);
+        if (!left) return;
+        left.paused = true;
+        this.plan(left);
+        await this.put(left).catch(() => undefined);
+      });
+      throw e;
+    }
   }
 
   // What a thread's agent may do now. One that can't be known here (on a
@@ -1084,29 +1105,36 @@ export class Scheduler {
     // with, or nothing is made: checked with no await before the write
     // starts, and again once the backend has it (below).
     this.checkCreator(p.createdBy, p.creatorMode);
-    // A thread's schedule goes to the backend paused first, so no runner
-    // (another Mac's included) runs it before its maker is checked again
-    // once the backend has it; then as asked.
-    const held = this.mode === 'backend' && p.creatorMode !== undefined && !rec.paused;
-    if (held) rec.paused = true;
+    // A thread's schedule in the backend isn't run before its maker is
+    // checked again once the backend has it (Daybreak finding 222): this
+    // runner's own skip it until then (`activating`), and one for another
+    // runner goes there paused first, then as asked once checked.
+    const checkAfter = this.mode === 'backend' && p.creatorMode !== undefined;
+    const pausedFirst = checkAfter && away && !rec.paused;
+    if (pausedFirst) rec.paused = true;
     this.plan(rec);
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
-    await this.put(rec);
-    // Lowered while the backend's write was out: it doesn't stay, as a
-    // schedule packed meanwhile doesn't (Codex's review of finding 222). One
-    // that can't be deleted stays paused.
+    if (checkAfter) this.activating.add(rec.id);
     try {
-      this.checkCreator(p.createdBy, p.creatorMode);
-    } catch (e) {
-      await this.deleteRecord(rec).catch(() => undefined);
-      throw e;
-    }
-    if (held) {
-      const live: ScheduleRecord = { ...rec, paused: false };
-      this.plan(live);
-      await this.put(live);
+      await this.put(rec);
+      await this.stillAllowed(rec, p);
+      if (pausedFirst) {
+        const live: ScheduleRecord = { ...rec, paused: false };
+        this.plan(live);
+        // Not resumed there: it doesn't stay paused for nobody to find.
+        await this.put(live).catch(async (e: unknown) => {
+          await this.deleteRecord(rec).catch(() => undefined);
+          throw e;
+        });
+        // The other runner may have its row by now: checked again, and
+        // taken out if its maker was lowered while that write was out (a
+        // run already started there isn't undone; docs/protocol/tools.md).
+        await this.stillAllowed(live, p);
+      }
+    } finally {
+      this.activating.delete(rec.id);
     }
     // Packed while the save was out: it isn't in the bundle, so it doesn't stay.
     if (rec.threadId && this.mine(rec)) {
@@ -1598,7 +1626,7 @@ export class Scheduler {
     this.bindAllOld();
     for (const rec of [...this.items.values()]) {
       if (rec.paused || !rec.nextRunAt || Date.parse(rec.nextRunAt) > now) continue;
-      if (this.checking.has(rec.id) || this.frozenForMove(rec.threadId)) continue;
+      if (this.checking.has(rec.id) || this.frozenForMove(rec.threadId) || this.activating.has(rec.id)) continue;
       // Keep a run in flight through its send too: a handover's RPC is
       // asynchronous, and a new tick mustn't send the same local slot again.
       this.checking.add(rec.id);
@@ -1684,7 +1712,7 @@ export class Scheduler {
           await this.runRequested(backend, rec);
         }
         if (rec.paused || !rec.nextRunAt || Date.parse(rec.nextRunAt) > now) continue;
-        if (this.frozenForMove(rec.threadId)) continue;
+        if (this.frozenForMove(rec.threadId) || this.activating.has(rec.id)) continue;
         if (this.slotRan(rec.id, rec.nextRunAt) || this.ranElsewhere(rec.id, (r) => r.slot === rec.nextRunAt)) continue;
         const due = rec.nextRunAt;
         const claimed = await backend.claim(rec.id, 'due', due).catch((e) => {
