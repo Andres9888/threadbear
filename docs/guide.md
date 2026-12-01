@@ -2966,6 +2966,13 @@ landed are listed in the panel's App section, each saying whether its fix
 is in the version that's building, in the one that's ready, or still to
 come in the next build; click one to open it.
 
+If the app's build of a new version fails, it isn't tried again by itself
+until something else lands on `main`, so the icon gets the coloured dot and
+the panel says what went wrong (the line in the build's output that says
+why, like `cargo: command not found`). Try Again builds it again straight
+away, turning while it builds, and Show the Log opens the whole build log.
+Right-clicking the icon offers Try Again too.
+
 A few parts of the runner (the program that keeps it going, and the small
 Threadbear Runner app macOS names in its privacy prompts) don't come with
 its updates. When one of them is behind, the runner updates it by itself,
