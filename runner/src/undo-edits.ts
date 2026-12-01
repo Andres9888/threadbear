@@ -23,7 +23,8 @@ export function appliedChanges(events: PersistedEvent[]): Change[] {
   for (const e of events) if (e.type === 'tool.result' && e.ok) ok.add(e.itemId);
   const byKey = new Map<string, Change>();
   for (const e of events) {
-    if (e.type !== 'edit.diff' || !ok.has(e.itemId)) continue;
+    // One that came with a moved thread is the other machine's (R15).
+    if (e.type !== 'edit.diff' || !ok.has(e.itemId) || e.moved === true) continue;
     const key = `${e.itemId}\u0000${e.path}`;
     const had = byKey.get(key);
     byKey.set(key, { itemId: e.itemId, path: e.path, hunks: e.hunks, seq: had?.seq ?? e.seq });
@@ -56,8 +57,34 @@ export function undoChanges(changes: Change[], cwd: string): Omit<RewoundFiles, 
 
 type FileState = { exists: boolean; lines: string[]; trailingNewline: boolean };
 
+const NOT_A_FILE = "It's a link or not a plain file now, so it isn't the file the agent changed. Left as it is.";
+
+// Whether the way to file goes through a link a person or an agent made
+// (not one of the system's own, which root owns): an agent can swap a file
+// or folder it changed for a link to one outside its folder, and the undo
+// would write there as Mike (R15). Gone from some point on: nothing to
+// follow from there.
+function throughLink(file: string): boolean {
+  const { root } = path.parse(file);
+  let at = root;
+  for (const part of file.slice(root.length).split(path.sep).filter(Boolean)) {
+    at = path.join(at, part);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(at);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink() && st.uid !== 0) return true;
+  }
+  return false;
+}
+
 function undoFile(file: string, newestFirst: Change[]): { ok: true } | { reason: string } {
-  let state = read(file);
+  if (throughLink(file)) return { reason: NOT_A_FILE };
+  const first = read(file);
+  if (!first) return { reason: NOT_A_FILE };
+  let state = first;
   for (const c of newestFirst) {
     const next = reverse(state, c.hunks);
     if (!next) return { reason: "It has changed since, so the agent's edit no longer fits. Left as it is." };
@@ -68,16 +95,33 @@ function undoFile(file: string, newestFirst: Change[]): { ok: true } | { reason:
     return { ok: true };
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, state.lines.join('\n') + (state.trailingNewline && state.lines.length ? '\n' : ''));
+  // Not through a link put at the end since it was read.
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0), 0o666);
+  try {
+    fs.writeSync(fd, state.lines.join('\n') + (state.trailingNewline && state.lines.length ? '\n' : ''));
+  } finally {
+    fs.closeSync(fd);
+  }
   return { ok: true };
 }
 
-function read(file: string): FileState {
+// The file as it is now; null when it's there but not a plain file (a
+// link, a folder, or a named pipe, which would block the runner).
+function read(file: string): FileState | null {
   let text: string;
+  let fd: number;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { exists: false, lines: [], trailingNewline: true } : null;
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) return null;
+    text = fs.readFileSync(fd, 'utf8');
   } catch {
-    return { exists: false, lines: [], trailingNewline: true };
+    return null;
+  } finally {
+    fs.closeSync(fd);
   }
   if (text === '') return { exists: true, lines: [], trailingNewline: true };
   const trailingNewline = text.endsWith('\n');

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { diffLines } from '../../src/diff.ts';
@@ -116,4 +117,49 @@ test('cutPointBefore resumes at the entry before the message, or starts fresh fo
   assert.equal(cutPointBefore(lines, 'nope'), null);
   // Only a user entry counts as the message.
   assert.equal(cutPointBefore(lines, 'a1'), null);
+});
+
+// R15 (2 Dec 2026): the undo wrote through whatever was at the path now, as
+// Mike. An agent confined to its folder could swap a file (or a folder) it
+// had changed for a link to one outside, or for a named pipe that blocks
+// the runner; and a moved thread's diffs are the other machine's paths.
+test("undo leaves a file alone that's a link, behind a linked folder, or a pipe now", () => {
+  const dir = tmpDir();
+  const outside = tmpDir();
+  const target = path.join(outside, 'agent.plist');
+  // A file the agent emptied (an undo makes it again), then swapped for a
+  // link to one outside.
+  const a = path.join(dir, 'agent.plist');
+  fs.writeFileSync(a, 'payload\n');
+  const emptiedA = edit(a, '');
+  fs.rmSync(a);
+  fs.symlinkSync(target, a);
+  // The same in a folder the agent then swapped for a linked one.
+  fs.mkdirSync(path.join(dir, 'sub'));
+  const b = path.join(dir, 'sub', 'agent.plist');
+  fs.writeFileSync(b, 'payload\n');
+  const emptiedB = edit(b, '');
+  fs.rmSync(path.join(dir, 'sub'), { recursive: true });
+  fs.symlinkSync(outside, path.join(dir, 'sub'));
+  const r = undoChanges(appliedChanges([...emptiedA, ...emptiedB]), dir);
+  assert.deepEqual(r.undone, []);
+  assert.deepEqual(r.failed.map((f) => f.path).sort(), [a, b].sort());
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing written outside');
+  if (process.platform !== 'win32') {
+    const c = path.join(dir, 'c.txt');
+    const changed = edit(c, 'x\n');
+    fs.rmSync(c);
+    execFileSync('mkfifo', [c]);
+    const p = undoChanges(appliedChanges(changed), dir);
+    assert.deepEqual(p.failed.map((f) => f.path), [c]);
+  }
+});
+
+test("a moved thread's diffs are shown but never undone here", () => {
+  const dir = tmpDir();
+  const a = path.join(dir, 'a.txt');
+  fs.writeFileSync(a, 'before\n');
+  const events = edit(a, 'after\n').map((e) => (e.type === 'edit.diff' ? { ...e, moved: true as const } : e));
+  assert.deepEqual(appliedChanges(events), []);
+  assert.equal(fs.readFileSync(a, 'utf8'), 'after\n');
 });
