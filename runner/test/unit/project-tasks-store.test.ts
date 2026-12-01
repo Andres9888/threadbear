@@ -481,4 +481,6 @@ test('drain.tasks reads its arguments as the tools would, and the maker is alway
   // The store itself refuses what Convex would, whoever calls it.
   assert.throws(() => store.create({ projectId: 'p1', title: 'x', state: 'nope' as never, by: 'agent' }), /state must be one of/);
   assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: 'robot' as never }), /by must be one of/);
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: undefined as never }), /by must be one of/);
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: 'agent', owner: { kind: 'person' } as never }), /needs a name/);
 });

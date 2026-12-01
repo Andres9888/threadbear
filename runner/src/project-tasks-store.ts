@@ -411,10 +411,11 @@ export class ProjectTaskStore {
     const problem = badProjectTask(t);
     if (problem) throw bad(problem.charAt(0).toUpperCase() + problem.slice(1) + '.');
     // Convex refuses anything else, and one it refuses holds up every later write.
-    oneOf(t.type, TASK_TYPES, 'type');
-    oneOf(t.state, TASK_STATES, 'state');
-    oneOf(t.by, ['you', 'agent', 'librarian'] as const, 'by');
-    if (t.owner) oneOf(t.owner.kind, ['you', 'agent', 'person'] as const, 'owner');
+    oneOf(t.type ?? null, TASK_TYPES, 'type');
+    oneOf(t.state ?? null, TASK_STATES, 'state');
+    oneOf(t.by ?? null, ['you', 'agent', 'librarian'] as const, 'by');
+    if (t.owner) oneOf(t.owner.kind ?? null, ['you', 'agent', 'person'] as const, 'owner');
+    if (t.owner?.kind === 'person' && typeof t.owner.name !== 'string') throw bad('A person owner needs a name.');
     if (t.due !== undefined && typeof t.due !== 'string') throw bad('due must be an ISO date or time.');
     if (t.due !== undefined && Number.isNaN(Date.parse(t.due))) throw bad('due must be an ISO date or time.');
     if (t.owner?.kind === 'person' && !t.owner.name.trim()) throw bad("A person owner needs a name.");
@@ -505,7 +506,7 @@ function setOrClear<K extends 'owner' | 'details' | 'answer' | 'options' | 'due'
 }
 
 function applyOptional(task: ProjectTask, p: Pick<TaskEdit, 'owner' | 'details' | 'options' | 'due'>): void {
-  if (p.owner !== undefined) setOrClear(task, 'owner', p.owner === null ? undefined : p.owner.kind === 'person' ? { kind: 'person', name: p.owner.name.trim() } : { kind: p.owner.kind });
+  if (p.owner !== undefined) setOrClear(task, 'owner', p.owner === null ? undefined : p.owner.kind === 'person' ? { kind: 'person', name: typeof p.owner.name === 'string' ? p.owner.name.trim() : '' } : { kind: p.owner.kind });
   if (p.details !== undefined) setOrClear(task, 'details', p.details === null || !p.details.trim() ? undefined : clip(p.details));
   if (p.options !== undefined) {
     if ((p.options?.length ?? 0) > TASK_OPTIONS_MAX) throw bad(`At most ${TASK_OPTIONS_MAX} options.`);
