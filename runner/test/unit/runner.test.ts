@@ -904,6 +904,28 @@ test("Stop before the CLI read a moved thread's message keeps its notice for the
   assert.match(last, /Try again/);
 });
 
+// Codex's fourth review, 1 Dec 2026: only the message that carried the
+// notice going unread brings it back, not a later one.
+test("Stop dropping a later message doesn't tell a moved thread's notice twice", async () => {
+  const h = makeHarness();
+  const { thread } = await folderGone(h);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  const s2 = h.adapter.last;
+  s2.init();
+  const first = s2.sent[0].id!;
+  s2.out({ kind: 'messageState', id: first, state: 'started' });
+  s2.text('w', 'Committing.');
+  h.runner.send(thread.id, 'and push');
+  const later = s2.sent.at(-1)!.id!;
+  h.runner.interrupt(thread.id);
+  s2.result('interrupted', 0, undefined, { unreceived: [later], answered: [later], usage: { inputTokens: 50 } });
+  await tick();
+  h.runner.send(thread.id, 'Try again');
+  await tick();
+  assert.ok(!h.adapter.last.sent.at(-1)!.text.includes("isn't there any more"));
+});
+
 // Codex's review, 1 Dec 2026: a notice still waiting for the agent names the
 // folder it was moved to; once Mike picks another it's wrong, so it goes.
 test("picking another folder drops a moved thread's notice that hasn't gone yet", async () => {

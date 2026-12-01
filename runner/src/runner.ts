@@ -331,8 +331,11 @@ export type Turn = {
   // (runner/cold-compact.ts).
   precompact?: Precompact;
   // The notice its message carried (noticeFor), told again to a fresh
-  // session put in for one that couldn't be found (onExited).
+  // session put in for one that couldn't be found (onExited), and the id
+  // of the input that carried it, so only that input going unread brings
+  // the notice back (saveInterruptedMessages).
   notice?: string;
+  noticeCarrier?: string;
   // Opened by the runner for work the CLI started itself (a background
   // shell or async subagent finished, or a background subagent asked for
   // approval). There's no user.message.
@@ -3079,14 +3082,21 @@ export class Runner {
   // turn's message already carried, for a fresh session put in for one that
   // couldn't be found (onExited). Never in front of a command, which it
   // would make words (runCommandPlan).
-  noticeFor(st: ThreadState, command: boolean, again?: string): { notice?: string; told: () => void } {
+  noticeFor(st: ThreadState, command: boolean, again?: string): { notice?: string; told: (carrier: string) => void } {
     const { rec, rt } = st;
     const pending = typeof rec.agentNotice === 'string' ? rec.agentNotice : undefined;
     const parts = command ? [] : [again, pending !== again ? pending : undefined].filter((p): p is string => p !== undefined);
     const notice = parts.length ? parts.join('\n\n') : undefined;
-    const told = () => {
-      if (notice === undefined) return;
-      if (rt.turn) rt.turn.notice = notice;
+    // The folder the notice names. A send that goes later (after a cold
+    // compaction) once Mike has picked another mustn't arm it again
+    // (Codex's fourth review, 1 Dec 2026).
+    const cwd = rec.cwd;
+    const told = (carrier: string) => {
+      if (notice === undefined || rec.cwd !== cwd) return;
+      if (rt.turn) {
+        rt.turn.notice = notice;
+        rt.turn.noticeCarrier = carrier;
+      }
       if (pending === undefined || rec.agentNotice !== pending) return;
       delete rec.agentNotice;
       this.markDirty(st);
@@ -3288,7 +3298,7 @@ export class Runner {
     if (rt.turn) rt.turn.dispatched = true;
     const send = () => {
       this.sendWithInstructionsNews(st, { ...input, text, images });
-      told();
+      told(input.id ?? msg.turnId);
     };
     if (command) rt.session!.send({ ...input, text, images });
     else if (!this.compactFirst(st, msg, send)) send();
@@ -4812,7 +4822,7 @@ export class Runner {
             // what the old session was told was put back just above.
             if (command) rt.session!.send({ ...input, text, images });
             else this.sendWithVaultNews(st, { ...input, text, images }, (m) => rt.session!.send(m));
-            told();
+            told(input.id ?? turn.turnId);
             // Messages sent into the turn before the CLI went go again, in
             // order, matched to their ids when the counts agree.
             if (msgs.length === turn.messages.length) {
@@ -5055,7 +5065,7 @@ export class Runner {
       // And the copy a running turn keeps to tell a fresh session again
       // (onExited), or that session would start here being told it's in
       // the old place (Codex's third review, 1 Dec 2026).
-      if (st.rt.turn?.notice !== undefined) st.rt.turn.notice = undefined;
+      if (st.rt.turn) st.rt.turn.notice = st.rt.turn.noticeCarrier = undefined;
     }
     // The account the settings are checked against, after any change.
     const account = newAccount ?? this.accounts.get(rec.accountId);
@@ -5518,6 +5528,17 @@ export class Runner {
     const turn = rt.turn;
     if (!turn || (!turn.interruptRequested && !forHandover) || turn.local || rt.editing) return;
     const unreceived = new Set(result?.unreceived);
+    // The notice in front of a message the CLI never read wasn't read
+    // either (Codex takes one while it starts and drops it unread on Stop),
+    // so it waits for the next message again, whatever becomes of that
+    // message (Codex's third and fourth reviews, 1 Dec 2026).
+    const renotice = () => {
+      if (turn.notice === undefined) return;
+      if (!rec.agentNotice?.includes(turn.notice)) rec.agentNotice = rec.agentNotice ? `${turn.notice}\n\n${rec.agentNotice}` : turn.notice;
+      turn.notice = turn.noticeCarrier = undefined;
+      this.markDirty(st);
+    };
+    if (turn.noticeCarrier !== undefined && unreceived.has(turn.noticeCarrier)) renotice();
     const usage = result?.own ? undefined : result?.usage;
     const zero = usage?.inputTokens === 0 && usage.outputTokens === 0 &&
       !Object.values(usage).some(n => typeof n === 'number' && n > 0);
@@ -5530,6 +5551,7 @@ export class Runner {
       if (!unreceived.has(id) && (turn.startedMessages?.has(id) || (turn.deliveryKnown && !turn.cancelledMessages?.has(id) && (turn.modelOutput || (usage && !zero))))) continue;
       const e = this.store.log(rec.id).read(seq, seq)[0];
       if (e?.type !== 'user.message' || this.commandPlan(st, e.text) || cutOut(rec, seq)) continue;
+      if (id === turn.noticeCarrier) renotice();
       if (fromMike(e.text, e)) ids.add(seq);
       else if (id !== turn.turnId && !isAutomaticInput(e) && !turn.requeuedMessages?.has(id)) {
         // A peer's instruction is just as current as the user's. The CLI
@@ -5540,13 +5562,6 @@ export class Runner {
       }
     }
     if (ids.size === before && !requeuedInputs.length) return;
-    // The notice in front of a message the CLI never read wasn't read either
-    // (Codex takes one while it starts and drops it unread on Stop), so it
-    // waits for the next message again (Codex's third review, 1 Dec 2026).
-    if (turn.notice !== undefined && !rec.agentNotice?.includes(turn.notice)) {
-      rec.agentNotice = rec.agentNotice ? `${turn.notice}\n\n${rec.agentNotice}` : turn.notice;
-      turn.notice = undefined;
-    }
     rec.queue.unshift(...requeuedInputs);
     if (ids.size !== before) {
       rec.interruptedMessages = [...ids];
