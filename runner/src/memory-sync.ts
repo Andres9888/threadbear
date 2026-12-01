@@ -553,10 +553,16 @@ export class MemorySync {
     return this.cached(GLOBAL_PATH);
   }
 
+  // Signed like the vault's: the global file carries the rules (the full rules,
+  // topics and all, with the memory vault on) to every login here.
+  private signedPath(p: string): boolean {
+    return p.startsWith('vault/') || p === GLOBAL_PATH;
+  }
+
   private cached(p: string): string | undefined {
     const hash = this.manifest.files[p];
     if (!hash) return undefined;
-    if (p.startsWith('vault/') && !this.cacheVerified(p, hash)) return undefined;
+    if (this.signedPath(p) && !this.cacheVerified(p, hash)) return undefined;
     const s = look(this.cacheFile(p));
     return s.state === 'text' && s.hash === hash ? s.text : undefined;
   }
@@ -601,7 +607,7 @@ export class MemorySync {
       repullPaths.add(p);
     };
     for (const [p, want] of Object.entries(this.manifest.files)) {
-      if (p.startsWith('vault/') && !this.cacheVerified(p, want)) {
+      if (this.signedPath(p) && !this.cacheVerified(p, want)) {
         this.deps.log.warn('memory sync rejected forged or unsigned vault cache entry; will re-pull from backend', { path: p });
         dropBadCache(p);
         continue;

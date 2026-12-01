@@ -1732,14 +1732,26 @@ export class MemoryVault {
       const parsed = JSON.parse(raw) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false };
       const obj = parsed as Record<string, unknown>;
+      const signed = '_mac' in obj;
       const all: Record<string, string> = {};
       for (const [k, v] of Object.entries(obj)) {
-        if (k !== '_mac' && typeof v === 'string') all[k] = v;
+        if (k === '_mac') continue;
+        const plain = typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) && !/[\r\n]/.test(k);
+        // A signed manifest holds only what this writes: a signature per key,
+        // nothing with a line break, as the MAC joins entries with them. Anything
+        // else could regroup entries under the same MAC (Codex, 1 Dec 2026), so
+        // the whole manifest counts as forged. An unsigned (older) one just
+        // loses the odd entry, as before.
+        if (!plain) {
+          if (signed) return { ok: false };
+          continue;
+        }
+        all[k] = v as string;
       }
       const sigs: Record<string, string> = {};
       const others: Record<string, string> = {};
       for (const [k, v] of Object.entries(all)) {
-        if (normalizeVaultPath(k) && /^[0-9a-f]{64}$/.test(v)) sigs[k] = v;
+        if (normalizeVaultPath(k)) sigs[k] = v;
         else others[k] = v;
       }
       if ('_mac' in obj) {
