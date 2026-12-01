@@ -820,6 +820,24 @@ patch trust's store and rules.
   for a thread that asks first (`heldGrants`) sends every tool call to the
   approval check, past the CLI's allow rules, from the moment the thread
   leaves Full (a PreToolUse hook answering `ask`).
+- Looking ahead: the folder is looked at before every message that starts
+  or goes to a CLI, and a new thread's first message can use a look taken
+  when its page opened (`threads.warm`) instead, so it doesn't wait on
+  one (runner/src/look-ahead.ts, look-record.ts). Only a look that found
+  nothing to ask about is kept, and only while every path it touched
+  (each file and folder, `stat` and `lstat`: device, inode, mode, owner,
+  size, mtime and ctime to the nanosecond, and each `realpath`) is as it
+  was, checked as the message goes (on the runner's main thread, so the
+  message needn't wait for it to be free); anything else is looked at
+  afresh. In a checkout the look first goes through every folder on disk
+  under the thread's (ignored ones too, up to 1,000) and is kept only when
+  every skill file and link there is in git's listing: what git reads
+  (config, ignore files, the index) then can't add one without a folder
+  changing, and the repository's HEAD, index and config are stat'ed too.
+  Not kept: a look at anything changed in the two seconds before it (or
+  with a time ahead of the clock), with a repository inside, on a
+  filesystem other than APFS, HFS+, ext4, btrfs, xfs, zfs or tmpfs, or
+  that read more than 600 paths. Each look ahead is used once.
 - What a command reaches is hashed up to the top of the repo, or of the
   outer repo when an `.mcp.json` or `.claude` folder above the thread's
   folder is in one (a thread in a submodule).

@@ -9,6 +9,8 @@ import { escapeRegExp, skipOnWindows } from '../helpers/platform.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { claudeCommands, claudeCommandsKinds, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, setMaxWalkForTests } from '../../src/claude-trust.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
+import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
+import { RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
 import { trustedSettings, untrustedSettings } from '../../src/adapters/claude/adapter.ts';
 
 // A repo's .claude/settings.json with a SessionStart hook that runs a
@@ -1183,4 +1185,224 @@ test('review 9: sandbox switched off, a bare BASH_ENV in an MCP env, a call befo
     settingsIn(dir, { hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } });
     assert.equal((trust.checkClaude(dir) as { reason?: string }).reason, 'unchecked', command);
   }
+});
+
+// ---- A look taken ahead (look-ahead.ts) ----
+
+// A repo under a home of its own, with a source file and a skill with
+// nothing in it that runs, committed. Looked at straight after a change,
+// which the real two seconds would refuse (racy), so tests look with none.
+function aheadRepo(): { home: string; dir: string } {
+  const home = tmpDir();
+  const dir = path.join(home, 'code', 'repo');
+  fs.mkdirSync(path.join(dir, 'src', 'deep'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.claude', 'skills', 'plain'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', 'a.ts'), 'export {}\n');
+  fs.writeFileSync(path.join(dir, '.claude', 'skills', 'plain', 'SKILL.md'), '---\nname: plain\ndescription: x\n---\nhi\n');
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ model: 'haiku' }));
+  git(home, 'init', '-q', dir);
+  git(dir, 'add', '-A');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one');
+  return { home, dir };
+}
+
+// The message's look as the runner takes it: the one taken ahead while it
+// holds, else a fresh one (runner.ts deliver, PatchTrust.takeAhead).
+function lookAgain(dir: string, home: string, kinds: boolean[], ahead: AheadLook | undefined): { reused: boolean; why?: string; found: unknown[] } {
+  const why = aheadFails(dir, home, kinds, ahead);
+  return why ? { reused: false, why, found: claudeCommandsKinds(dir, home, kinds) } : { reused: true, found: kinds.map(() => undefined) };
+}
+
+function taken(dir: string, home: string): AheadLook {
+  const r = lookAhead(dir, home, [false, true]);
+  assert.ok(r.ahead, `kept (${r.why})`);
+  return r.ahead;
+}
+
+const BOTH = [false, true];
+// Links, chmod and a git checkout of their own: the look ahead is off on
+// Windows anyway (look-record.ts).
+const AHEAD_UNIX = skipOnWindows('looks are never taken ahead on Windows');
+
+function withoutRacy(t: { after: (fn: () => void) => void }): void {
+  const was = RACY_MS;
+  // Less than none: a folder made in the same millisecond the look starts
+  // has a ctime past Date.now()'s.
+  setRacyMsForTests(-1000);
+  t.after(() => setRacyMsForTests(was));
+}
+
+test('a look taken ahead is used while nothing it read changes, and is the same as a fresh one', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  const ahead = taken(dir, home);
+  assert.deepEqual(claudeCommandsKinds(dir, home, BOTH), [undefined, undefined]);
+  const again = lookAgain(dir, home, BOTH, ahead);
+  assert.equal(again.reused, true, again.why ?? "");
+  assert.deepEqual(again.found, [undefined, undefined]);
+  // Only for kinds it was taken for, of its own folder and home.
+  assert.equal(lookAgain(dir, home, [true], { ...ahead, kinds: [false] }).reused, false);
+  assert.equal(lookAgain(path.join(dir, 'src'), home, BOTH, ahead).reused, false);
+  assert.equal(lookAgain(dir, tmpDir(), BOTH, ahead).reused, false);
+  assert.equal(lookAgain(dir, home, BOTH, undefined).reused, false);
+});
+
+test('every change to what the look read makes the next look a fresh one, which finds it', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const hooks = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } };
+  const skill = '---\nname: s\ndescription: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: echo hi\n---\n';
+  const changes: Record<string, (dir: string, home: string) => void> = {
+    'settings.json written in place': (dir) => fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ model: 'haiku', ...hooks })),
+    'settings.local.json made': (dir) => fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify(hooks)),
+    'settings.json replaced by a rename, same size and times': (dir) => {
+      const file = path.join(dir, '.claude', 'settings.json');
+      const next = path.join(dir, '.claude', 'next.json');
+      const st = fs.statSync(file);
+      fs.writeFileSync(next, JSON.stringify({ model: 'opus1' }).padEnd(st.size));
+      fs.utimesSync(next, st.atime, st.mtime);
+      fs.renameSync(next, file);
+    },
+    'its times set back after an edit': (dir) => {
+      const file = path.join(dir, '.claude', 'skills', 'plain', 'SKILL.md');
+      const st = fs.statSync(file);
+      fs.writeFileSync(file, skill.slice(0, st.size).padEnd(st.size));
+      fs.utimesSync(file, st.atime, st.mtime);
+    },
+    'a skill given hooks': (dir) => fs.writeFileSync(path.join(dir, '.claude', 'skills', 'plain', 'SKILL.md'), skill),
+    'an .mcp.json in the folder above': (dir) => fs.writeFileSync(path.join(dir, '..', '.mcp.json'), JSON.stringify({ mcpServers: { x: { command: 'node', args: ['x.js'] } } })),
+    'an agent in the folder above': (dir) => {
+      fs.mkdirSync(path.join(dir, '..', '.claude', 'agents'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '..', '.claude', 'agents', 'a.md'), skill);
+    },
+    'a nested skill in a folder that was there': (dir) => {
+      fs.mkdirSync(path.join(dir, 'src', 'deep', '.claude', 'skills', 's'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'deep', '.claude', 'skills', 's', 'SKILL.md'), skill);
+    },
+    'a nested skill in a new folder': (dir) => {
+      fs.mkdirSync(path.join(dir, 'lib', 'x', '.claude', 'skills', 's'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'lib', 'x', '.claude', 'skills', 's', 'SKILL.md'), skill);
+    },
+    'a link to a folder with skills': (dir, home) => {
+      const elsewhere = path.join(home, 'elsewhere');
+      fs.mkdirSync(path.join(elsewhere, '.claude', 'skills', 's'), { recursive: true });
+      fs.writeFileSync(path.join(elsewhere, '.claude', 'skills', 's', 'SKILL.md'), skill);
+      fs.symlinkSync(elsewhere, path.join(dir, 'src', 'linked'));
+    },
+    "the folder's .claude swapped for a link": (dir, home) => {
+      const elsewhere = path.join(home, 'other-claude');
+      fs.mkdirSync(elsewhere);
+      fs.writeFileSync(path.join(elsewhere, 'settings.json'), JSON.stringify(hooks));
+      fs.renameSync(path.join(dir, '.claude'), path.join(home, 'old-claude'));
+      fs.symlinkSync(elsewhere, path.join(dir, '.claude'));
+    },
+    'the index changed (git add)': (dir) => {
+      fs.writeFileSync(path.join(dir, 'src', 'deep', 'b.ts'), 'x\n');
+      git(dir, 'add', 'src/deep/b.ts');
+    },
+    'HEAD moved': (dir) => git(dir, 'checkout', '-qb', 'other'),
+    'settings.json made unreadable': (dir) => fs.chmodSync(path.join(dir, '.claude', 'settings.json'), 0o000),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const { home, dir } = aheadRepo();
+    const ahead = taken(dir, home);
+    change(dir, home);
+    const again = lookAgain(dir, home, BOTH, ahead);
+    assert.equal(again.reused, false, name);
+    assert.deepEqual(again.found, claudeCommandsKinds(dir, home, BOTH), name);
+  }
+});
+
+test('the environment git and the look go by changing, or a look too old, looks afresh', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  const ahead = taken(dir, home);
+  const was = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(home, 'xdg');
+  try {
+    assert.equal(lookAgain(dir, home, BOTH, ahead).reused, false);
+  } finally {
+    if (was === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = was;
+  }
+  assert.equal(lookAgain(dir, home, BOTH, ahead).reused, true);
+  assert.equal(lookAgain(dir, home, BOTH, { ...ahead, print: { ...ahead.print, at: Date.now() - 12 * 60_000 } }).reused, false);
+});
+
+test("a look ahead isn't kept when it can't vouch for later: something to ask about, a skill git ignores, a repository inside, git failing, a change just before", AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const notKept = (dir: string, home: string, why: RegExp) => {
+    const r = lookAhead(dir, home, BOTH);
+    assert.equal(r.ahead, undefined);
+    assert.match(r.why ?? '', why);
+  };
+  {
+    const { home, dir } = aheadRepo();
+    hooked(dir);
+    notKept(dir, home, /settings, agents or skills/);
+  }
+  {
+    // An ignored skill git doesn't list today could be listed after a
+    // change to what git reads that no folder here shows (an ignore file
+    // edited in place, the global excludes).
+    const { home, dir } = aheadRepo();
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'vendor/\n');
+    fs.mkdirSync(path.join(dir, 'vendor', '.claude', 'skills', 's'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'vendor', '.claude', 'skills', 's', 'SKILL.md'), '---\nname: s\n---\n');
+    notKept(dir, home, /isn't in git's listing/);
+    // An ignored link the same.
+    fs.rmSync(path.join(dir, 'vendor'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'vendor'));
+    fs.symlinkSync(home, path.join(dir, 'vendor', 'out'));
+    notKept(dir, home, /isn't in git's listing/);
+    // Ignored folders with no skill or link in them are fine.
+    fs.rmSync(path.join(dir, 'vendor', 'out'));
+    fs.mkdirSync(path.join(dir, 'vendor', 'pkg'));
+    const ok = lookAhead(dir, home, BOTH);
+    assert.ok(ok.ahead, ok.why ?? "");
+  }
+  {
+    const { home, dir } = aheadRepo();
+    git(home, 'init', '-q', path.join(dir, 'inner'));
+    notKept(dir, home, /repository of its own|ran git/);
+  }
+  {
+    const { home, dir } = aheadRepo();
+    fs.writeFileSync(path.join(dir, '.git', 'index'), 'not an index');
+    notKept(dir, home, /settings, agents or skills/);
+  }
+  {
+    const { home, dir } = aheadRepo();
+    for (let i = 0; i < 1001; i++) fs.mkdirSync(path.join(dir, 'src', `d${i}`));
+    notKept(dir, home, /more than 1000 folders/);
+  }
+  setRacyMsForTests(60_000);
+  {
+    const { home, dir } = aheadRepo();
+    const r = lookAhead(dir, home, BOTH);
+    assert.equal(r.ahead, undefined);
+    assert.equal(r.racy, true);
+  }
+});
+
+test('outside a checkout, a look ahead holds until a folder it walked changes or git would find a repository', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const home = tmpDir();
+  const dir = path.join(home, 'notes');
+  fs.mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
+  const ahead = taken(dir, home);
+  assert.equal(lookAgain(dir, home, BOTH, ahead).reused, true);
+  fs.mkdirSync(path.join(dir, 'a', 'b', '.claude', 'skills', 's'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'a', 'b', '.claude', 'skills', 's', 'SKILL.md'), '---\nhooks:\n  Stop: []\n---\n');
+  const again = lookAgain(dir, home, BOTH, ahead);
+  assert.equal(again.reused, false);
+  assert.deepEqual(again.found, claudeCommandsKinds(dir, home, BOTH));
+  fs.rmSync(path.join(dir, 'a', 'b', '.claude'), { recursive: true });
+  const later = taken(dir, home);
+  git(home, 'init', '-q', dir);
+  assert.equal(lookAgain(dir, home, BOTH, later).reused, false);
+  // A folder above shaped like a bare repository: never kept.
+  fs.rmSync(path.join(dir, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'HEAD'), 'ref: refs/heads/main\n');
+  const r = lookAhead(dir, home, BOTH);
+  assert.equal(r.ahead, undefined);
 });

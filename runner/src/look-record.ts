@@ -1,0 +1,219 @@
+// A look at a folder's Claude Code settings taken ahead (a new thread's
+// page opening, runner/warm-start.ts) and used at Enter only when nothing
+// it read has changed since: the look itself is claude-trust.ts's, this
+// records what it read and checks that again (docs/protocol/trust.md,
+// "Looking ahead").
+//
+// The guarantee stays the one a look at Enter gives: what the CLI loads is
+// what the folder holds as the message goes. Every path the look touches
+// is stat'ed (lstat and stat, so a link swapped on the way shows too)
+// before it's used, and at Enter each must stat the same: device, inode,
+// mode, owner, links, size, and mtime and ctime to the nanosecond. ctime
+// moves on every change to a file or a folder's entries (a write, a
+// rename, chmod, utimes) and nobody but the kernel sets it, so a change
+// since can't stat the same, even with its mtime set back. A folder's
+// entries are covered by the folder's own times, its files by theirs.
+// What it can't see, it doesn't take (lookPrint says why):
+// - anything changed within RACY_MS of the look (a change in the same
+//   clock tick as the one it saw would stat the same, as racy-git's), or
+//   with a time in the future;
+// - a filesystem whose times can't be relied on (network or FUSE ones);
+// - a look that ran anything but the git listing claude-trust.ts runs
+//   itself, whose own reads are made up for there (nestedSkills).
+import fs from 'node:fs';
+import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+
+// Before anything wraps them.
+const lstat = fs.lstatSync;
+const stat = fs.statSync;
+const realpath = fs.realpathSync;
+const statfs = fs.statfsSync;
+
+// Changed within this long before the look began: not taken. HFS+ and
+// some Linux filesystems keep times to the second.
+export let RACY_MS = 2000;
+
+// For tests, which change a folder and look straight after.
+export function setRacyMsForTests(ms: number): void {
+  RACY_MS = ms;
+}
+// More paths than this and the check at Enter, on the runner's main
+// thread, would cost more than a moment (a stat pair is a few
+// microseconds): the look is taken afresh instead.
+export const MAX_PRINTED = 600;
+// How long a print is kept for, at most: a new thread's page left open
+// (SPARE_MS) and a little more.
+export const PRINT_MAX_AGE_MS = 11 * 60_000;
+
+// Filesystems whose ctime moves with every change, by statfs type: APFS
+// and HFS+ on a Mac; ext2/3/4, btrfs, xfs, zfs and tmpfs on Linux.
+const LOCAL_FS: Record<string, Set<number>> = {
+  darwin: new Set([26, 17]),
+  linux: new Set([0xef53, 0x9123683e, 0x58465342, 0x2fc12fc1, 0x01021994]),
+};
+
+// What a look read, as checked again at Enter: each path's lstat and stat,
+// and each realpath it asked for with what it got.
+export type LookPrint = {
+  paths: [string, string][];
+  reals: [string, string][];
+  // The environment git and the look go by.
+  env: string;
+  at: number;
+};
+
+// One path's state: `-` for not there, `!CODE` for an error, else what
+// identifies its bytes or entries.
+function one(get: () => fs.BigIntStats | undefined): string {
+  try {
+    const s = get();
+    if (!s) return '-';
+    return `${s.dev}:${s.ino}:${s.mode}:${s.uid}:${s.gid}:${s.nlink}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  } catch (e) {
+    return `!${(e as NodeJS.ErrnoException).code ?? 'ERR'}`;
+  }
+}
+
+export function pathSig(p: string): string {
+  return `${one(() => lstat(p, { bigint: true, throwIfNoEntry: false }))}|${one(() => stat(p, { bigint: true, throwIfNoEntry: false }))}`;
+}
+
+function realOf(p: string): string {
+  try {
+    return realpath(p);
+  } catch (e) {
+    return `!${(e as NodeJS.ErrnoException).code ?? 'ERR'}`;
+  }
+}
+
+export function lookEnv(): string {
+  const e = process.env;
+  return JSON.stringify([process.platform, e.HOME ?? null, e.PATH ?? null, e.XDG_CONFIG_HOME ?? null, e.GIT_CEILING_DIRECTORIES ?? null]);
+}
+
+export class Recorder {
+  readonly paths = new Map<string, string>();
+  readonly reals = new Map<string, string>();
+  readonly git: { dir: string; args: string[]; ok: boolean }[] = [];
+  // Why the look can't be taken ahead, once something says so.
+  why?: string;
+  readonly start = Date.now();
+
+  // A read by file descriptor is of a file opened by name, noted then.
+  note(p: unknown): void {
+    if (typeof p === 'number') return;
+    if (typeof p !== 'string') {
+      this.refuse('the look read a path given as a URL or bytes');
+      return;
+    }
+    const abs = path.resolve(p);
+    if (!this.paths.has(abs)) this.paths.set(abs, pathSig(abs));
+  }
+
+  refuse(why: string): void {
+    this.why ??= why;
+  }
+}
+
+// The look under way with a recorder, if any.
+export let recording: Recorder | undefined;
+
+type AnyFn = (...args: never[]) => unknown;
+const NOTED = ['statSync', 'lstatSync', 'existsSync', 'readFileSync', 'readdirSync', 'openSync', 'accessSync', 'readlinkSync'] as const;
+// Reads a look doesn't make: one that does is one this can't vouch for.
+const REFUSED = ['opendirSync', 'globSync', 'readvSync', 'statfsSync', 'watch', 'watchFile'] as const;
+
+// Runs `fn` (a look) with every read it makes recorded.
+export function record<T>(fn: () => T): { value: T; rec: Recorder } {
+  if (recording) throw new Error('A recorded look is already under way.');
+  const rec = new Recorder();
+  const fsx = fs as unknown as Record<string, AnyFn & { native?: AnyFn }>;
+  const saved = new Map<string, AnyFn & { native?: AnyFn }>();
+  for (const name of [...NOTED, ...REFUSED, 'realpathSync'] as const) saved.set(name, fsx[name]);
+  for (const name of NOTED) {
+    const orig = saved.get(name)!;
+    fsx[name] = function noted(this: unknown, ...args: unknown[]) {
+      rec.note(args[0]);
+      return (orig as (...a: unknown[]) => unknown).apply(fs, args);
+    } as AnyFn;
+  }
+  for (const name of REFUSED) {
+    const orig = saved.get(name)!;
+    fsx[name] = function refused(this: unknown, ...args: unknown[]) {
+      rec.refuse(`the look used fs.${name}`);
+      return (orig as (...a: unknown[]) => unknown).apply(fs, args);
+    } as AnyFn;
+  }
+  const origReal = saved.get('realpathSync')!;
+  // A realpath is checked by asking again, which follows the same links:
+  // not by its folders' times, which change with every file made in them
+  // (/tmp, home).
+  const real = function realNoted(this: unknown, ...args: unknown[]) {
+    if (typeof args[0] !== 'string') rec.refuse('the look read a path given as a URL or bytes');
+    const abs = path.resolve(String(args[0]));
+    let out: unknown;
+    try {
+      out = (origReal as (...a: unknown[]) => unknown).apply(fs, args);
+    } catch (e) {
+      if (!rec.reals.has(abs)) rec.reals.set(abs, `!${(e as NodeJS.ErrnoException).code ?? 'ERR'}`);
+      throw e;
+    }
+    if (!rec.reals.has(abs)) rec.reals.set(abs, String(out));
+    return out;
+  } as AnyFn & { native?: AnyFn };
+  // The native one the same way (Windows' realPath), never unrecorded.
+  const origNative = origReal.native!;
+  real.native = function nativeNoted(this: unknown, ...args: unknown[]) {
+    rec.refuse('the look used fs.realpathSync.native');
+    return (origNative as (...a: unknown[]) => unknown).apply(fs, args);
+  } as AnyFn;
+  fsx.realpathSync = real;
+  syncBuiltinESMExports();
+  recording = rec;
+  try {
+    return { value: fn(), rec };
+  } finally {
+    recording = undefined;
+    for (const [name, f] of saved) fsx[name] = f;
+    syncBuiltinESMExports();
+  }
+}
+
+// What a recorded look read, for checking again later; or why it can't be.
+// `racy`: only for having changed lately, which a later look may not be.
+export function lookPrint(rec: Recorder): { print: LookPrint } | { why: string; racy?: true } {
+  if (rec.why) return { why: rec.why };
+  if (!LOCAL_FS[process.platform]) return { why: `looks aren't taken ahead on ${process.platform}` };
+  if (rec.paths.size > MAX_PRINTED) return { why: `the look read ${rec.paths.size} paths, more than it's worth checking again` };
+  const newest = BigInt(rec.start - RACY_MS) * 1_000_000n;
+  const now = BigInt(Date.now()) * 1_000_000n;
+  const devs = new Map<string, string>();
+  for (const [p, sig] of rec.paths) {
+    for (const half of sig.split('|')) {
+      if (half === '-' || half.startsWith('!')) continue;
+      const [dev, , , , , , , mtime, ctime] = half.split(':');
+      if (BigInt(ctime) > newest || BigInt(mtime) > now) return { why: `${p} changed too lately to tell a later change from it`, racy: true };
+      if (!devs.has(dev)) devs.set(dev, p);
+    }
+  }
+  for (const p of devs.values()) {
+    let type: number;
+    try {
+      type = Number(statfs(p).type);
+    } catch {
+      return { why: `can't tell what filesystem ${p} is on` };
+    }
+    if (!LOCAL_FS[process.platform].has(type)) return { why: `${p} is on a filesystem (type ${type}) whose times can't be relied on` };
+  }
+  return { print: { paths: [...rec.paths], reals: [...rec.reals], env: lookEnv(), at: rec.start } };
+}
+
+// Whether everything the look read is as it was then; or what isn't.
+export function printHolds(print: LookPrint, now = Date.now()): string | undefined {
+  if (now - print.at > PRINT_MAX_AGE_MS || now < print.at) return 'the look is too old';
+  if (print.env !== lookEnv()) return 'the environment changed';
+  for (const [p, sig] of print.paths) if (pathSig(p) !== sig) return `${p} changed`;
+  for (const [p, real] of print.reals) if (realOf(p) !== real) return `${p} now leads elsewhere`;
+  return undefined;
+}

@@ -26,6 +26,7 @@ import { untrustedGitSync } from './safe-git.ts';
 import { dirKey, hashFileCached, inspectPathEntry, isStandardRuntimeBinary, looksRunnable, reachOf, reachOfCommand, Reads, trustedProgramDirs } from './script-trust.ts';
 import { allowCommand } from './shell-allowlist.ts';
 import { IS_WINDOWS, realPath } from './platform.ts';
+import { recording } from './look-record.ts';
 
 // The id the folder's entry has in a thread's `patches`.
 export const CLAUDE_PATCH_ID = 'claude-settings';
@@ -413,11 +414,17 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
     try {
       // Not plain git: the folder's own .git/config could name an fsmonitor
       // program, and this runs before the folder is trusted.
-      return untrustedGitSync(dir, args);
+      const out = untrustedGitSync(dir, args);
+      recording?.git.push({ dir, args, ok: true });
+      return out;
     } catch {
+      recording?.git.push({ dir, args, ok: false });
       return undefined;
     }
   };
+  // A look taken ahead (look-ahead.ts) can't see what git reads, so it
+  // looks at what's on disk first: the listing only ever picks from that.
+  const disk = recording && depth === 0 ? onDisk(dir) : undefined;
   // One listing of the tracked files (with their modes) and the untracked
   // ones, each line tagged with which it is (`-t`: `?` untracked, a letter
   // for tracked), and the skill files picked from it here. It was three
@@ -447,6 +454,10 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
       else if (m[1] === '120000') links.add(path.join(dir, m[2]));
       if (isSkillFile(m[2])) listed.add(m[2]);
     }
+    if (recording && disk) {
+      if (disk.why) recording.refuse(disk.why);
+      else if ([...disk.skills].some((f) => !listed.has(f)) || [...disk.links].some((f) => !links.has(path.join(dir, f)))) recording.refuse("a skill file or link on disk isn't in git's listing, and a change to what git ignores could bring it in");
+    }
     const files = [...listed].map((f) => path.join(dir, f)).filter(isFile);
     for (const l of links) {
       if (!isLink(l) || !isDir(l)) continue;
@@ -474,8 +485,66 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
   // (through a link into a repo), or as git itself says (a repo shaped
   // like a bare one, with no .git); either is enough.
   if (inCheckout(realpath(dir)) || git('rev-parse', '--is-inside-work-tree') !== undefined) return { files: [], problem: "git couldn't list the folder's files, so Threadbear can't tell which skills Claude would load." };
-  // Not a git checkout: look through the folders.
+  // Not a git checkout: look through the folders. Taken ahead, only while
+  // no folder above could be a repository git finds by itself (one shaped
+  // like a bare one has a HEAD): then git's failing isn't a passing fault.
+  if (recording) {
+    for (let d = realpath(dir); ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, 'HEAD'))) recording.refuse(`${d} has a HEAD, so git may find a repository there`);
+      if (path.dirname(d) === d) break;
+    }
+  }
   return walkForSkills(dir, false);
+}
+
+// At most this many folders are looked through for a look taken ahead.
+const MAX_AHEAD_DIRS = 1000;
+
+// For a look taken ahead, in a checkout: the skill files and links on disk
+// under `dir`, every folder but .git's (ignored ones too), each folder
+// read through fs so its times are recorded before its entries are. If
+// every one is in git's listing, nothing git reads (its config, what it
+// ignores, its index) can add a file to what the look found without a
+// folder here changing: a new file changes its folder's times. Stated
+// first: where git finds the repository, and its HEAD, index and config,
+// so a change there looks again too, as git may answer differently.
+function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: string } {
+  const skills = new Set<string>();
+  const links = new Set<string>();
+  for (let d = realpath(dir); ; d = path.dirname(d)) {
+    const dotGit = path.join(d, '.git');
+    if (fs.existsSync(dotGit)) {
+      if (isDir(dotGit)) for (const f of ['HEAD', 'index', 'config']) fs.existsSync(path.join(dotGit, f));
+      break;
+    }
+    if (path.dirname(d) === d) break;
+  }
+  const queue = [''];
+  for (let seen = 0; queue.length; seen++) {
+    if (seen >= MAX_AHEAD_DIRS) return { skills, links, why: `the folder has more than ${MAX_AHEAD_DIRS} folders, more than a look taken ahead goes through` };
+    const rel = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true });
+    } catch {
+      return { skills, links, why: `${path.join(dir, rel)} couldn't be read` };
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name === '.git') {
+        // A repository of its own inside, which git doesn't list into.
+        if (rel) return { skills, links, why: `${path.join(dir, rel)} is a repository of its own` };
+        continue;
+      }
+      if (e.isSymbolicLink()) links.add(r);
+      else if (e.isDirectory()) {
+        queue.push(r);
+        continue;
+      }
+      if (isSkillFile(r)) skills.add(r);
+    }
+  }
+  return { skills, links };
 }
 
 // Whether `dir` or a folder above it has a .git (a folder, or a file for a
