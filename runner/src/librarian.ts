@@ -150,11 +150,9 @@ const DREAM_MAX_PRUNES = 4;
 const DREAM_INDEX_SHOWN = 2500;
 const shownIndex = (idx: string) => {
   if (idx.length <= DREAM_INDEX_SHOWN) return idx;
+  // Nothing of a first line longer than that: its write is merged anyway.
   const cut = idx.lastIndexOf('\n', DREAM_INDEX_SHOWN);
-  if (cut > 0) return idx.slice(0, cut + 1);
-  // A first line longer than that is shown whole.
-  const first = idx.indexOf('\n');
-  return first < 0 ? idx : idx.slice(0, first + 1);
+  return cut >= 0 ? idx.slice(0, cut + 1) : '';
 };
 
 type DreamState = {
@@ -1626,12 +1624,11 @@ export class Librarian {
       // now, and the lines of topics just pruned go from both.
       for (const [rel, body] of Object.entries(tier2Writes)) {
         if (!rel.endsWith('/MEMORY.md')) continue;
-        const now = vault.read(rel);
-        if (now === undefined || now.length <= DREAM_INDEX_SHOWN) continue;
         const scope = scopeOf(rel);
         const gone = pruned.filter((p) => scopeOf(p) === scope).map((p) => `topics/${p.split('/').at(-1)}`);
         const kept = (text: string) => text.split('\n').filter((l) => !gone.some((g) => l.includes(g))).join('\n');
-        tier2Writes[rel] = mergeIndexLines(kept(now), kept(body));
+        const now = vault.read(rel);
+        tier2Writes[rel] = now === undefined || now.length <= DREAM_INDEX_SHOWN ? kept(body) : mergeIndexLines(kept(now), kept(body));
       }
 
       let appliedWrites = 0;

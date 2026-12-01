@@ -536,6 +536,15 @@ export class Recipes {
       if (this.pausing.has(sid)) continue;
       const pause = this.deps.schedules
         .update({ scheduleId: sid, paused: true })
+        // Paid at once: left owed until the next look, a resume by hand
+        // meanwhile would be paused again.
+        .then(() => {
+          const now = this.kept[id];
+          if (!now?.pauseOwed?.includes(sid)) return;
+          now.pauseOwed = now.pauseOwed.filter((x) => x !== sid);
+          if (!now.pauseOwed.length) delete now.pauseOwed;
+          this.save();
+        })
         .catch((e: unknown) => this.deps.log?.('recipes: could not pause a schedule its setup made', { error: (e as Error).message }))
         .finally(() => this.pausing.delete(sid));
       this.pausing.set(sid, pause);

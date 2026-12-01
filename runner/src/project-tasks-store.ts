@@ -107,6 +107,11 @@ export class ProjectTaskStore {
   private pending = new Map<string, number | undefined>();
   private adopted = false;
   private adopting?: Promise<void>;
+  // Put up already by a first upload that failed part way, kept in
+  // tasks.json until it's done: adopted again, one changed since would come
+  // back as a row Convex had, and its change go. A change to one goes by
+  // flush, from Convex's rev.
+  private uploaded = new Set<string>();
   private unsubscribe?: () => void;
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
@@ -116,10 +121,11 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ tasks?: ProjectTask[]; pending?: [string, number | null][]; adopted?: boolean }>(this.file);
+    const saved = readJsonSync<{ tasks?: ProjectTask[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     this.adopted = saved?.adopted === true;
+    if (!this.adopted) for (const id of saved?.uploaded ?? []) if (typeof id === 'string' && this.items.has(id)) this.uploaded.add(id);
   }
 
   // Follows Convex once it can, and checks again every 30 seconds (sync can
@@ -277,19 +283,18 @@ export class ProjectTaskStore {
   }
 
   private async adoptNow(src: TasksSource): Promise<void> {
-    // One Convex has seen already (changed since an earlier part of an
-    // upload that failed put it up: its base is Convex's rev) goes as a
-    // change, by flush. Adopted again it would come back as a row Convex
-    // had, and its change go.
-    const all = [...this.items.values()].filter((t) => typeof this.pending.get(t.id) !== 'number');
+    const all = [...this.items.values()].filter((t) => !this.uploaded.has(t.id));
     try {
       for (let i = 0; i < all.length; i += MAX_TASKS_PER_CALL) {
         const chunk = all.slice(i, i + MAX_TASKS_PER_CALL);
         const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks: chunk.map((task) => ({ task })) })) as PutResult[];
+        // A runner handing over writes nothing more (freeze).
+        if (this.frozen) return;
         const projects = new Set<string>();
         for (const r of res ?? []) {
           const sent = chunk.find((t) => t.id === r.id);
           if (!sent) continue;
+          this.uploaded.add(r.id);
           const now = this.items.get(r.id);
           if (now === sent) {
             // As Convex has it now: at the rev it took it at, or its own copy
@@ -312,6 +317,7 @@ export class ProjectTaskStore {
         if (projects.size) this.publish([...projects]);
       }
       this.adopted = true;
+      this.uploaded.clear();
       this.save();
       if (this.pending.size) void this.flush();
     } catch (e) {
@@ -453,7 +459,7 @@ export class ProjectTaskStore {
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ adopted: this.adopted, pending: [...this.pending].map(([id, base]) => [id, base ?? null]), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ adopted: this.adopted, pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }

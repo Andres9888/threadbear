@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ProjectTaskStore, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
 import { taskLines } from '../../src/threadbear-mcp.ts';
@@ -366,6 +368,27 @@ test('two first uploads at once (the tick came round) are one', async () => {
   slow.go();
   await settle();
   assert.equal(cx.calls.filter((c) => c.adopt).length, 1);
+  store.stop();
+});
+
+test("a task edited before the first upload, with no pending mark, is adopted, so it never overwrites Convex's copy", async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Shared', by: 'agent' });
+  // A tasks.json from before pending was kept: the task, no mark.
+  const file = path.join(home, 'tasks.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...json, pending: [] }));
+  const cx = fakeConvex();
+  // Another copy of the data dir put it up already, at the same rev.
+  cx.rows.set(t.id, { ...t, title: 'Convex copy', rev: 1 });
+  const before = make({ home });
+  before.store.update(t.id, { title: 'Local edit' });
+  const { store } = make({ home, source: () => cx.source });
+  store.start();
+  await settle();
+  await store.flush();
+  assert.equal(cx.rows.get(t.id)?.title, 'Convex copy', 'adopting never overwrites');
   store.stop();
 });
 

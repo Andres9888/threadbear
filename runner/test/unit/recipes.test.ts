@@ -266,6 +266,22 @@ test('recipes: a pause still owed when the runner restarts is asked again after 
   assert.equal(w.schedules[0].paused, true, 'still owed, so paused after the restart');
 });
 
+test('recipes: a schedule its pause has reached, resumed by hand, stays resumed', async () => {
+  const w = world();
+  writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
+  w.recipes.add('daily-brief');
+  await w.recipes.setOn('daily-brief', false);
+  w.schedules.push(schedule('s1', { createdBy: 't1' }));
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true);
+  // Mike resumes it in Schedules before the next look.
+  w.schedules[0].paused = false;
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, false, 'nothing was owed any more');
+});
+
 test("recipes: one that switches an experiment is on while it is, and its switch is the experiment's", async () => {
   const w = world();
   writeRecipe(w.builtin, 'email-watcher', { name: 'Email watcher', icon: '✉️', description: 'Wakes threads.', experiment: 'mailWatch' }, { About: 'Why.' });

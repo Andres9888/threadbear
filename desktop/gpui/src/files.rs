@@ -1657,7 +1657,8 @@ impl SidePane {
             open.changed_away = previous.changed_away;
         }
         let local = self.file_panels.get(thread_id).is_some_and(|p| !p.remote);
-        if local && open._file_watch.is_none() {
+        let text = core::viewer_for_path(path) == Viewer::Text;
+        if local && text && open._file_watch.is_none() {
             open._file_watch = self.watch_file(thread_id, path, cx);
         }
         self.files.open.insert(thread_id.to_owned(), open);
@@ -1772,8 +1773,10 @@ impl SidePane {
                 open.edit = previous.edit;
             }
             open._file_watch = previous._file_watch;
-            // A re-read a newer change booked while this read was out.
+            // A re-read a newer change booked while this read was out, or
+            // one put off as the panel was hidden (reread_file).
             open._reread = previous._reread;
+            open.changed_away = previous.changed_away;
             open.lines_shown = previous.lines_shown;
             open.line_marks = previous.line_marks;
         }
