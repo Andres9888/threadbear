@@ -1488,9 +1488,18 @@ test("an open card's seq that isn't one, or is a row's, places it as an older ru
   };
   const older = await shown(undefined);
   assert.ok(older.includes(`${14 * SCALE + 3}:approval.requested`), older.join(' '));
-  for (const bad of [...BAD_SEQS, 12, 14]) assert.deepEqual(await shown(bad), older, String(bad));
+  for (const bad of [...BAD_SEQS, 0, 12, 14]) assert.deepEqual(await shown(bad), older, String(bad));
   // A good one still goes where it says.
   assert.ok((await shown(13)).includes(`${13 * SCALE + 1}:approval.requested`));
+  // Nor another card's (Gemini's review): the second would be dropped as
+  // a seq already given.
+  const h = harness({ row: () => card(13) });
+  await h.relay.call(T, 'threads.events', { threadId: T, limit: 200 });
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
+  h.subs.get('relay:remoteThread')![0]!.onUpdate({ ...card(13), pendingApproval: { ...card(13).pendingApproval, approvalId: 'ap2' } });
+  const page = (await h.relay.call(T, 'threads.events', { threadId: T, limit: 200 })) as { events: { seq: number; type: string }[] };
+  const cards = page.events.filter((e) => e.type === 'approval.requested').map((e) => e.seq);
+  assert.equal(new Set(cards).size, 2, cards.join(' '));
 });
 
 // Pictures in another runner's messages (backend API 87, 17 Nov 2026): one

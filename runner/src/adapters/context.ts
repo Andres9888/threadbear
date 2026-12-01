@@ -43,14 +43,19 @@ export function cliSavedOutput(src: string, configDir: string): string | null {
   try {
     const real = fs.realpathSync(src);
     const projects = path.join(fs.realpathSync(configDir), 'projects') + path.sep;
-    return real.startsWith(projects) && path.basename(path.dirname(real)) === 'tool-results' ? real : null;
+    // The CLI may name it with another case (a drive letter) on a disk that
+    // doesn't care.
+    const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+    return fold(real).startsWith(fold(projects)) && path.basename(path.dirname(real)) === 'tool-results' ? real : null;
   } catch {
     return null;
   }
 }
 
 // cliConfigDir: the Claude login's folder, the only place copyBlob copies
-// from (cliSavedOutput); without one it copies nothing.
+// from (cliSavedOutput); without one it copies nothing. Only a live CLI's
+// own results: a sub-agent's transcript there is a file an agent can write,
+// naming any file it likes (Gemini's review).
 export function fileContext(cwd: string, mediaDir: string, blobsDir: string, imageLimits?: ToolImageLimits, cliConfigDir?: string): NormalizerContext {
   const quota = new ToolImageQuota(mediaDir, imageLimits);
   const imageOptions = { maxBytes: quota.limits.imageBytes, reserve: (bytes: number) => quota.reserve(bytes) };

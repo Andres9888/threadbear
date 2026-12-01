@@ -1156,11 +1156,11 @@ export class Relay {
     if (open && !w.cards.has(open.approvalId)) {
       // An older runner doesn't say the card's seq: after the newest row.
       // Two slots after each row (3 and 5), each with its answer one after.
-      // A seq that isn't one (isRelaySeq) or is a row's own would put the
-      // card on top or hide that row's event, so it's placed the same way.
+      // A seq that isn't one (isRelaySeq), or is a row's or another card's,
+      // would put the card on top or hide that event: placed the same way.
       const newest = w.rows.size ? Math.max(...w.rows.keys()) : 0;
       const used = new Set([...w.cards.values()].map((c) => c.slot));
-      const own = isRelaySeq(open.seq) && !w.rows.has(open.seq) ? open.seq : undefined;
+      const own = isRelaySeq(open.seq) && open.seq >= 1 && !w.rows.has(open.seq) && !used.has(open.seq * SCALE + 1) ? open.seq : undefined;
       const slot = own !== undefined ? own * SCALE + 1 : [3, 5].map((k) => newest * SCALE + k).find((s) => !used.has(s));
       if (slot !== undefined) w.cards.set(open.approvalId, { pending: open, slot });
     }

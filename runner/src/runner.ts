@@ -2396,7 +2396,7 @@ export class Runner {
     const cwd = known?.cwd ?? rec.cwd;
     const account = this.accounts.get(known?.accountId ?? rec.accountId);
     const sessionId = known?.sessionId ?? rec.nativeSessionId;
-    const ctx = fileContext(cwd, this.store.mediaDir(rec.id), path.join(this.store.blobsDir(rec.id), 'subagents'), undefined, account?.provider === 'claude' ? account.configDir : undefined);
+    const ctx = fileContext(cwd, this.store.mediaDir(rec.id), path.join(this.store.blobsDir(rec.id), 'subagents'));
     const isOpencode = account?.provider === 'opencode' || (!account && rec.provider === 'opencode');
     let read: ReturnType<typeof readSubagentTranscript>;
     if (isOpencode) {
