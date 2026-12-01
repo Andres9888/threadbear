@@ -190,7 +190,7 @@ test('recipes: adding one starts a thread in its working folder, and the schedul
   assert.throws(() => w.recipes.add('nope'), /no recipe/);
 });
 
-test('recipes: off pauses its schedules and on resumes them; one still setting up just keeps the choice', async () => {
+test('recipes: off pauses its schedules and on resumes them; one still setting up keeps the choice for the schedule its setup makes', async () => {
   const w = world();
   writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
   w.recipes.add('daily-brief');
@@ -198,7 +198,8 @@ test('recipes: off pauses its schedules and on resumes them; one still setting u
   assert.equal(w.recipes.get('daily-brief').state, 'settingUp');
   w.schedules.push(schedule('s1', { createdBy: 't1' }));
   assert.equal(w.recipes.get('daily-brief').state, 'off', 'it was switched off while setting up');
-  assert.equal(w.schedules[0].paused, false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true, "off, so the schedule its setup made doesn't run");
   await w.recipes.setOn('daily-brief', false);
   assert.equal(w.schedules[0].paused, true);
   const r = await w.recipes.setOn('daily-brief', true);

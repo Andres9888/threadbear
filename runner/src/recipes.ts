@@ -417,8 +417,10 @@ export class Recipes {
       if (!this.kept[id] && instant(f) && on) this.kept[id] = { on, schedules: [], addedAt: new Date(this.deps.now()).toISOString() };
       const k = this.kept[id];
       if (!k) throw new RpcError(ErrorCode.badParams, `${f.name} isn't added yet`);
-      this.adopt(id, k);
+      // The choice first, so a schedule its setup just made is adopted
+      // as this switch wants it (adopt pauses one for a recipe that's off).
       k.on = on;
+      this.adopt(id, k);
       // Switching it on is taking its habit as the file has it now. Off
       // forgets the signed wording: left there, anything that can write
       // recipes.json could switch it back on by changing `on` alone (Codex's
@@ -505,12 +507,20 @@ export class Recipes {
   }
 
   // Schedules its setup thread made become its own; ones deleted elsewhere
-  // drop off.
+  // drop off. One switched off while it was setting up stays off: what its
+  // setup makes is paused as it comes, or the card would say Off while it
+  // ran.
   private adopt(id: string, k: Kept): void {
     const all = this.deps.schedules.list();
     const ids = new Set(all.map((s) => s.id));
     const mine = k.schedules.filter((s) => ids.has(s));
-    for (const s of all) if (k.setupThreadId && s.createdBy === k.setupThreadId && !mine.includes(s.id)) mine.push(s.id);
+    for (const s of all) {
+      if (!k.setupThreadId || s.createdBy !== k.setupThreadId || mine.includes(s.id)) continue;
+      mine.push(s.id);
+      if (!k.on && !s.paused) {
+        this.deps.schedules.update({ scheduleId: s.id, paused: true }).catch((e: unknown) => this.deps.log?.('recipes: could not pause a schedule its setup made', { error: (e as Error).message }));
+      }
+    }
     if (mine.join() !== k.schedules.join()) {
       k.schedules = mine;
       this.kept[id] = k;
