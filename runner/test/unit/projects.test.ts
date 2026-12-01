@@ -6,7 +6,7 @@ import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { Projects, drainProjectMethods, projectMethods, applyNoteEdits, BRIEF_MAX, NOTES_LONG, type ProjectHost } from '../../src/projects.ts';
 import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
-import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM } from '../../src/librarian.ts';
+import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM } from '../../src/librarian.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { PROJECT_STEP_NUDGE } from '../../src/needs.ts';
 import { AGENT_MESSAGE_PREFIX, type Schedule } from '../../src/protocol.ts';
@@ -1655,7 +1655,7 @@ test('a wake the look gives goes to a second opinion, and an unrelated thread wa
   assert.equal(checks.length, unrelated.length);
 });
 
-test('every wake listed is checked once; a yes wakes, a no does not, and no answer asks again later', async () => {
+test('every wake listed is checked once; a yes wakes, a no does not, and no answer is asked again by itself', async () => {
   let answers: Record<string, ModelResult<string>> = {};
   const waiters: string[] = [];
   const s = setup({
@@ -1666,7 +1666,7 @@ test('every wake listed is checked once; a yes wakes, a no does not, and no answ
     },
     check: (p) => answers[waiters.find((w) => p.prompt.includes(`talk about: topic ${waiters.indexOf(w)}\n`))!] ?? reply({ shows: false, why: 'Something else' }),
   });
-  const { h, create, librarian, checks } = s;
+  const { h, create, checks } = s;
   for (let i = 0; i < 5; i++) {
     const id = create(`Plan workbench part ${i}`).thread.id;
     waiters.push(id);
@@ -1678,20 +1678,44 @@ test('every wake listed is checked once; a yes wakes, a no does not, and no answ
   // The first three say no, the fourth yes (a real one listed after three
   // refusals), the fifth gets no answer.
   answers = { [waiters[3]]: reply({ shows: true, why: 'Building a router jig' }), [waiters[4]]: { ok: false, reason: 'timeout', message: 'no answer' } };
-  const other = create('Router table jig').thread.id;
+  create('Router table jig');
   const before = checks.length;
   h.clock.advance(FIRST_MESSAGE_MS);
   await tick(10);
   assert.equal(checks.length - before, waiters.length, 'one check per wait listed: an unknown id or a repeat costs none');
   assert.equal(checks.at(-1)!.system, WAKE_TALK_SYSTEM);
   assert.deepEqual(waiters.filter((w) => !h.runner.get(w).snoozedUntil), [waiters[3]], 'only the confirmed one wakes');
-  const retry = librarian.status().queue.find((j) => j.threadId === other);
-  assert.equal(retry?.reason, 'waited-on', 'no answer asks again with a look that is never skipped as quiet');
+  const looksAt = () => s.asked.filter((p) => p.prompt.includes('Router table jig')).length;
+  const looks = looksAt();
+  const checked = checks.length;
   answers = { [waiters[4]]: reply({ shows: true, why: 'Building a router jig' }) };
   h.clock.advance(10 * 60_000);
   await tick(10);
   assert.equal(h.runner.get(waiters[4]).snoozedUntil, undefined, 'woken on the retry');
+  assert.equal(checks.length - checked, 1, 'only the check with no answer is asked again');
+  assert.equal(looksAt(), looks, 'with no new look of that thread');
   assert.ok(waiters.slice(0, 3).every((w) => h.runner.get(w).snoozedUntil));
+});
+
+test('a wake check that never answers is asked again a few times, then dropped', async () => {
+  const s = setup({
+    models: (p) => reply(p.prompt.includes('Router table jig') ? { projects: [], new: null, state: {}, wake: [waiting.slice(0, 8)], why: 'x' } : { projects: [], new: null, state: {}, why: 'x' }),
+    check: () => ({ ok: false, reason: 'timeout', message: 'no answer' }),
+  });
+  const { h, create, checks } = s;
+  const waiting = create('Plan the workbench drawers').thread.id;
+  h.runner.update({ threadId: waiting, snoozedUntil: new Date(h.clock.now() + 30 * 86_400_000).toISOString() });
+  rec(h, waiting).wakeWhen = { said: 'next time I talk about woodworking', topic: 'woodworking' };
+  create('Router table jig');
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  const first = checks.length;
+  for (let i = 0; i < 6; i++) {
+    h.clock.advance(3_600_000);
+    await tick(6);
+  }
+  assert.equal(checks.length - first, WAKE_RETRIES);
+  assert.ok(h.runner.get(waiting).snoozedUntil);
 });
 
 test('a thread another is waiting on gets a look soon after any turn, and its met wakes the waiter', async () => {

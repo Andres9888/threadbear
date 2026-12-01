@@ -191,6 +191,11 @@ type Answer = {
 // projects for one thread; the rest of such a list wait for a later look.
 export const PICK_CHECKS_PER_LOOK = 3;
 
+// How many more times a wake check with no answer is asked (retryWake).
+export const WAKE_RETRIES = 3;
+
+type WakeRetry = { from: string; cwd: string; wait: { threadId: string; title: string; topic: string; happened?: true }; thread: string[]; tries: number; at?: number };
+
 export class Librarian {
   private host: LibrarianHost;
   private projects: Projects;
@@ -200,6 +205,13 @@ export class Librarian {
   // only for the wait it judged, not one set since while the model ran
   // (Codex's review, 13 Nov 2026).
   private shownTopics = new Map<string, { threadId: string; title: string; topic: string; happened?: true }[]>();
+  // The thread as each look saw it (prompt), for its wake checks: what a
+  // check is shown is what the look listed the wait from, however many
+  // messages come meanwhile, and its folders are gone once it's marked.
+  private shownThread = new Map<string, string[]>();
+  // Wake checks that got no answer, asked again on their own (retryWakes).
+  private wakeRetries: WakeRetry[] = [];
+  private wakeRetryTimer?: TimerHandle;
   private models?: Pick<Models, 'generate'> & { unavailable?(opts?: { poolOnly?: boolean }): string | undefined; isPrivateFolder?(cwd: string): boolean };
   private clock: Clock;
   private log: Logger;
@@ -298,6 +310,7 @@ export class Librarian {
     this.notesTimer?.cancel();
     this.keywordTimer?.cancel();
     this.dreamTimer?.cancel();
+    this.wakeRetryTimer?.cancel();
     for (const u of this.unsubs) u();
   }
 
@@ -571,18 +584,15 @@ export class Librarian {
       return;
     }
     const picked = await this.checkPicks(job, rec, answer);
-    const wakes = await this.checkWakes(rec, picked.answer);
+    const wakes = await this.checkWakes(rec, picked.answer, this.shownThread.get(rec.id) ?? []);
+    this.shownThread.delete(rec.id);
     // As after the first call: the thread or this librarian may have gone.
     if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
       return;
     }
-    this.apply(job, rec, wakes.answer, prompt, title);
+    this.apply(job, rec, wakes, prompt, title);
     this.markLooked(rec, job, picked.refused);
-    // A wake check that got no answer is asked again by a look of its own,
-    // never skipped as quiet: this thread may say nothing more, and the
-    // sweep counts it as looked at.
-    if (wakes.unanswered) this.enqueue(rec.id, 'waited-on', 'A check on a waiting thread got no answer', this.clock.now() + OFF_RETRY_MS);
   }
 
   // Picks of a project the thread shows no folder evidence for go to a
@@ -644,51 +654,83 @@ export class Librarian {
   // listed fourth behind three refusals, look after look (Codex's and
   // Gemini's reviews, 1 Dec 2026), and there are only as many as are
   // hibernating. A check with no answer (no room, junk) wakes nothing now
-  // and says so (`unanswered`), for look to ask again later.
-  private async checkWakes(rec: ThreadRecord, a: Answer): Promise<{ answer: Answer; unanswered?: true }> {
-    if (!Array.isArray(a.wake) || !a.wake.length) return { answer: a };
+  // and is asked again by itself (retryWakes). `thread`: the thread as the
+  // look saw it.
+  private async checkWakes(rec: ThreadRecord, a: Answer, thread: string[]): Promise<Answer> {
+    if (!Array.isArray(a.wake) || !a.wake.length) return a;
     const shown = this.shownTopics.get(rec.id) ?? [];
     const keep: string[] = [];
     const asked = new Set<string>();
-    let unanswered = false;
     for (const id of a.wake) {
       const hits = typeof id === 'string' && id.length >= 8 ? shown.filter((x) => x.threadId.startsWith(id)) : [];
       const w = hits.length === 1 ? hits[0] : undefined;
       if (!w || asked.has(w.threadId)) continue;
       asked.add(w.threadId);
-      // Gone mid-check: threadGist would throw, and look's guard drops it.
       if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
-      const shows = await this.confirmWake(rec, w);
+      const shows = await this.confirmWake(rec.cwd, w, thread);
       if (shows) keep.push(w.threadId);
       else {
-        if (shows === undefined) unanswered = true;
+        if (shows === undefined) this.retryWake({ from: rec.id, cwd: rec.cwd, wait: w, thread, tries: 1 });
         this.log.info('librarian dropped a wake the check refused', { threadId: rec.id, waiting: w.threadId, topic: w.topic, shows: shows ?? null });
       }
     }
-    return { answer: { ...a, wake: keep }, ...(unanswered ? { unanswered: true as const } : {}) };
+    return { ...a, wake: keep };
   }
 
-  // Whether this thread really shows what a hibernating one waits for (or,
-  // for Mike's own topic, is him talking about it), or undefined when that
-  // couldn't be found out. Shown the wait's words alone, not the waiting
-  // thread's title or the first answer, so it judges afresh.
-  private async confirmWake(rec: ThreadRecord, w: { topic: string; happened?: true }): Promise<boolean | undefined> {
-    const gist = this.host.threadGist(rec.id);
-    const worked = [...new Set([...(this.edited.get(rec.id) ?? []), ...(this.workedIn.get(rec.id) ?? [])])].map((r) => this.tilde(r));
-    const lines = [
-      w.happened ? `Waiting until: ${w.topic}` : `Waiting for the user to talk about: ${w.topic}`,
-      '',
-      `Thread "${rec.title}", in ${this.tilde(rec.cwd)}`,
-      ...(worked.length ? [`Worked in: ${worked.join(', ')}`] : []),
-      ...(gist.first ? ['', `First message${attached(gist.firstImages)}: ${gist.first}`] : []),
-      ...(gist.recent.length ? ['', 'Latest messages:', ...gist.recent.map((m) => `${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`)] : []),
-    ];
-    const res = await this.models!.generate({ feature: 'projects', cwd: rec.cwd, system: w.happened ? WAKE_HAPPENED_SYSTEM : WAKE_TALK_SYSTEM, prompt: lines.join('\n'), maxTokens: 300, strong: true });
+  // Whether the thread (`thread`, as its look saw it) really shows what a
+  // hibernating one waits for (or, for Mike's own topic, is him talking
+  // about it), or undefined when that couldn't be found out. Shown the
+  // wait's words alone, not the waiting thread's title or the first
+  // answer, so it judges afresh.
+  private async confirmWake(cwd: string, w: { topic: string; happened?: true }, thread: string[]): Promise<boolean | undefined> {
+    const lines = [w.happened ? `Waiting until: ${w.topic}` : `Waiting for the user to talk about: ${w.topic}`, '', ...thread];
+    const res = await this.models!.generate({ feature: 'projects', cwd, system: w.happened ? WAKE_HAPPENED_SYSTEM : WAKE_TALK_SYSTEM, prompt: lines.join('\n'), maxTokens: 300, strong: true });
     if (!res.ok) return undefined;
     this.rollDay();
     this.used(res);
     const shows = parseAnswer(res.value)?.shows;
     return typeof shows === 'boolean' ? shows : undefined;
+  }
+
+  // A wake check with no answer is asked again on its own, on what its
+  // look saw, up to WAKE_RETRIES more times, 10, 20 and 40 minutes on:
+  // its thread may say nothing more, so no look of it comes, and a whole
+  // look again would ask Haiku afresh. Kept in memory only: a restart in
+  // between loses it, as it does the look in flight.
+  private retryWake(r: WakeRetry): void {
+    if (this.stopped) return;
+    this.wakeRetries = this.wakeRetries.filter((x) => !(x.from === r.from && x.wait.threadId === r.wait.threadId));
+    if (r.tries > WAKE_RETRIES) {
+      this.log.info('librarian gave up on a wake check with no answer', { threadId: r.from, waiting: r.wait.threadId, topic: r.wait.topic });
+      return;
+    }
+    this.wakeRetries.push({ ...r, at: this.clock.now() + OFF_RETRY_MS * 2 ** (r.tries - 1) });
+    this.armWakeRetry();
+  }
+
+  private armWakeRetry(): void {
+    this.wakeRetryTimer?.cancel();
+    this.wakeRetryTimer = undefined;
+    if (this.stopped || !this.wakeRetries.length) return;
+    const at = Math.min(...this.wakeRetries.map((r) => r.at!));
+    this.wakeRetryTimer = this.clock.setTimeout(() => void this.retryWakes().catch((e: unknown) => this.log.error('librarian wake retry failed', { error: String(e) })), Math.max(0, at - this.clock.now()));
+  }
+
+  private async retryWakes(): Promise<void> {
+    this.wakeRetryTimer = undefined;
+    const now = this.clock.now();
+    const due = this.wakeRetries.filter((r) => r.at! <= now);
+    this.wakeRetries = this.wakeRetries.filter((r) => r.at! > now);
+    for (const r of due) {
+      if (this.stopped || !this.models) return;
+      // Its wait set again, or gone, since: wakeForTopic refuses those too.
+      if (!this.host.waitingTopics?.().some((w) => w.threadId === r.wait.threadId && w.topic === r.wait.topic)) continue;
+      if (!this.host.threadRecords().some((t) => t.id === r.from)) continue;
+      const shows = await this.confirmWake(r.cwd, r.wait, r.thread);
+      if (shows === undefined) this.retryWake({ ...r, tries: r.tries + 1 });
+      else if (shows && this.host.wakeForTopic?.(r.wait.threadId, r.from, { topic: r.wait.topic, happened: Boolean(r.wait.happened) })) this.log.info('librarian woke a thread on a retried check', { threadId: r.from, waiting: r.wait.threadId, topic: r.wait.topic });
+    }
+    this.armWakeRetry();
   }
 
   // The thread runs in one of these folders or has edited files there.
@@ -780,6 +822,15 @@ export class Librarian {
       for (const w of waiters) lines.push(`- ${w.threadId.slice(0, 8)} "${w.title}": until ${w.until}`);
     }
     const gist = this.host.threadGist(rec.id);
+    if (waiting.length) {
+      const where = [...new Set([...(this.edited.get(rec.id) ?? []), ...(this.workedIn.get(rec.id) ?? [])])].map((r) => this.tilde(r));
+      this.shownThread.set(rec.id, [
+        `Thread "${rec.title}", in ${this.tilde(rec.cwd)}`,
+        ...(where.length ? [`Worked in: ${where.join(', ')}`] : []),
+        ...(gist.first ? ['', `First message${attached(gist.firstImages)}: ${gist.first}`] : []),
+        ...(gist.recent.length ? ['', 'Latest messages:', ...gist.recent.map((m) => `${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`)] : []),
+      ]);
+    } else this.shownThread.delete(rec.id);
     if (job.reason === 'first-message') lines.push("It has only just started: file it from what it's about, and don't change any project's state yet.");
     if (gist.first) lines.push('', `First message${attached(gist.firstImages)}: ${gist.first}`);
     if (gist.recent.length) {
