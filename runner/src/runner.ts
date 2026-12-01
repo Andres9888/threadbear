@@ -5042,7 +5042,17 @@ export class Runner {
       }
       release = true;
     }
-    if (cwdChanged) this.tellActivity({ kind: 'moved', threadId: rec.id, from: fromCwd, to: rec.cwd });
+    if (cwdChanged) {
+      this.tellActivity({ kind: 'moved', threadId: rec.id, from: fromCwd, to: rec.cwd });
+      // A notice of a move still waiting for the agent (a gone folder's, a
+      // worktree's) says where it was moved to, which is no longer where it
+      // is: Mike's pick goes as any other move does (Codex's review, 1 Dec
+      // 2026).
+      if (rec.agentNotice !== undefined) {
+        delete rec.agentNotice;
+        this.markDirty(st);
+      }
+    }
     // The account the settings are checked against, after any change.
     const account = newAccount ?? this.accounts.get(rec.accountId);
     let model = rec.model;

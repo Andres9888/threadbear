@@ -849,6 +849,23 @@ test("a fresh session put in for one that couldn't be found is told the folder m
   assert.equal(sent.split("isn't there any more").length, 2, 'once');
 });
 
+// Codex's review, 1 Dec 2026: a notice still waiting for the agent names the
+// folder it was moved to; once Mike picks another it's wrong, so it goes.
+test("picking another folder drops a moved thread's notice that hasn't gone yet", async () => {
+  const h = makeHarness();
+  const { thread } = await folderGone(h);
+  const st = h.runner.threads.get(thread.id)!;
+  assert.ok(h.runner.leaveMissingFolder(st));
+  assert.equal(typeof st.rec.agentNotice, 'string');
+  const picked = tmpDir();
+  h.runner.update({ threadId: thread.id, cwd: picked });
+  assert.equal(st.rec.agentNotice, undefined);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  assert.equal(h.adapter.last.opts.cwd, picked);
+  assert.ok(!h.adapter.last.sent.some((m) => m.text.includes("isn't there any more")));
+});
+
 test('a send while the CLI is shutting down waits for it, then starts the next one', async () => {
   for (const how of ['idle', 'folder'] as const) {
     const h = makeHarness();
