@@ -261,9 +261,15 @@ export class Restarter {
   // Kept in deferredResumesPath too, tried again while that can't be saved.
   private deferred = new Map<string, Delivery>();
   private deferredRetry?: TimerHandle;
-  // The file was there but couldn't be read: writing it would drop what's in
-  // it, so this runner keeps its own in memory and leaves the file be.
-  private deferredUnread = false;
+  // Set while the file is there but can't be read: writing it would drop
+  // what's in it, so each save reads it first, until that works, and adds
+  // what it holds, all but the threads taken off here meanwhile (these).
+  private deferredUnread?: Set<string>;
+  // begin() refuses new turns: a resume can't go any more.
+  private turnsRefused = false;
+  // From startup's resumes until the runner stops: deferred resumes for
+  // threads already here can go.
+  private resuming = false;
   private checkQueued = false;
   // Re-checks when background work stops holding the restart.
   private backgroundTimer?: TimerHandle;
@@ -514,9 +520,10 @@ export class Restarter {
   // A thread a draining runner kept has come across: the resume it was
   // waiting for goes now, and its 15 minutes count from now.
   resumeAdopted(threadId: string): void {
-    // Too late to send (turns are refused) or to note it taken: the next
-    // runner finds the thread here and its resume still in the file.
-    if (this.restarting) return;
+    // Too late to send: the next runner finds the thread here and its resume
+    // still in the file. (While a handover is under way it still goes; the
+    // file is the next runner's then, which knows it by its note.)
+    if (this.turnsRefused) return;
     const r = this.takeDeferred(threadId);
     if (r) this.resumeOne(r, { deferred: true, adoptedAt: this.deps.clock.now() });
   }
@@ -527,6 +534,7 @@ export class Restarter {
     const r = this.deferred.get(threadId);
     if (!r) return undefined;
     this.deferred.delete(threadId);
+    this.deferredUnread?.add(threadId);
     this.saveDeferred();
     return r;
   }
@@ -536,9 +544,16 @@ export class Restarter {
     this.deferredRetry = undefined;
     // Once a restart has begun the file is the next runner's: one draining
     // alongside it mustn't write back what it last knew.
-    if (this.restarting || this.deferredUnread) return;
+    if (this.restarting) return;
     const file = deferredResumesPath(this.deps.home);
+    let read: Map<string, Delivery> | undefined;
     try {
+      if (this.deferredUnread) {
+        read = readDeferred(this.deps.home, this.deps.log);
+        if (!read) throw new Error('could not read deferred-resumes.json');
+        for (const [id, r] of read) if (!this.deferred.has(id) && !this.deferredUnread.has(id)) this.deferred.set(id, r);
+        this.deferredUnread = undefined;
+      }
       if (this.deferred.size) atomicWriteFileSync(file, JSON.stringify([...this.deferred.values()], null, 2) + '\n', 0o600);
       else fs.rmSync(file, { force: true });
     } catch (e) {
@@ -548,6 +563,8 @@ export class Restarter {
       this.deps.log.warn('could not save deferred resumes', { error: String(e) });
       this.deferredRetry = this.deps.clock.setTimeout(() => this.saveDeferred(Math.min(retryMs * 2, 30_000)), retryMs);
     }
+    // Threads among those just read may have come across meanwhile.
+    if (read?.size && this.resuming) this.resumeArrived();
   }
 
   // The last word on the file before a restart or handover, if a save failed.
@@ -561,6 +578,7 @@ export class Restarter {
     if (this.restarting || !this.pending) return;
     this.settleDeferred();
     this.restarting = true;
+    this.turnsRefused = true;
     this.backgroundTimer?.cancel();
     this.backgroundTimer = undefined;
     // A turn started now would be cut off before it got going.
@@ -583,6 +601,7 @@ export class Restarter {
   // counts as done from here, so a resume's age starts now rather than when
   // the restart was first asked for.
   stopping(): void {
+    this.resuming = false;
     this.settleDeferred();
     // Stopping cleanly isn't crashing: the restart this runner handled is done.
     this.proven();
@@ -616,11 +635,17 @@ export class Restarter {
   // across from a draining runner before then (handoverResumes), and when.
   resumeAfterRestart(adoptedDuringStartup?: ReadonlyMap<string, number>): void {
     const read = readDeferred(this.deps.home, this.deps.log);
-    this.deferredUnread = !read;
+    this.deferredUnread = read ? undefined : new Set();
     this.deferred = read ?? new Map();
     this.resumeSaved(adoptedDuringStartup);
-    // Kept threads that came across before this start: the runner that had
-    // them stopped (they load from disk), or one arrived while it started.
+    this.resumeArrived(adoptedDuringStartup);
+    this.resuming = true;
+  }
+
+  // Kept threads that came across before this start: the runner that had
+  // them stopped (they load from disk), or one arrived while it started.
+  private resumeArrived(adoptedDuringStartup?: ReadonlyMap<string, number>): void {
+    if (this.turnsRefused || this.restarting) return;
     for (const id of [...this.deferred.keys()]) {
       if (this.deps.elsewhere?.(id)) continue;
       const r = this.takeDeferred(id);
@@ -738,7 +763,10 @@ export class Restarter {
       // A deferred resume may have been dealt with already: sent or declined
       // by an older release after a rollback (it doesn't know the deferred
       // file), or by this one before a failed save of the file.
-      const checkSent = deferred && r.replacesSince === undefined;
+      // A rollback's replay (replacesSince) only on the start that rolled
+      // back: kept in the file, it would otherwise skip this check for good.
+      const replacesSince = !deferred || (this.deps.rolledBack !== undefined && r.rolledBackOn === this.deps.release) ? r.replacesSince : undefined;
+      const checkSent = deferred && replacesSince === undefined;
       const seen = deferred ? this.sinceRequest(r) : undefined;
       if (checkSent && seen?.handled) {
         log.info('a deferred resume was already dealt with; not sending it again', { threadId: r.threadId });
@@ -757,7 +785,7 @@ export class Restarter {
       const fresh = Number.isFinite(at) && now - at < RESUME_MAX_AGE_MS;
       const branch = this.deps.branch && this.deps.branch !== 'main' ? ` (from branch ${this.deps.branch})` : '';
       let note = `${RESTART_NOTE_START}${r.from} to ${this.version}${branch}`;
-      const rolledBack = this.deps.rolledBack ?? (r.rolledBackOn === this.deps.release ? r.rolledBack : undefined);
+      const rolledBack = this.deps.rolledBack ?? (r.rolledBackOn !== undefined && r.rolledBackOn === this.deps.release ? r.rolledBack : undefined);
       if (rolledBack) note += `\n\n${rolledBack}`;
       const warning = this.wrongRelease(r);
       if (warning && !rolledBack) note += `\n\n${warning}`;
@@ -767,9 +795,9 @@ export class Restarter {
       const text = heads.length ? `${RESUME_NOTE_START}${heads.join(' ')}${RESUME_NOTE_END}${r.text}` : r.text;
       // Or queued already. A rollback's replay updates a copy still queued
       // rather than queueing a second.
-      if (checkSent || r.replacesSince !== undefined) {
+      if (checkSent || replacesSince !== undefined) {
         const queued = runner.queuedMessages(r.threadId).find((m) => isResume(m, r.text));
-        if (queued && r.replacesSince !== undefined) {
+        if (queued && replacesSince !== undefined) {
           runner.replaceQueuedText(r.threadId, queued.turnId, text);
           runner.note(r.threadId, note);
           return;
@@ -787,7 +815,7 @@ export class Restarter {
             ? 'this thread is snoozed'
             : undefined;
       if (!why && (seen ?? this.sinceRequest(r)).spoken) why = 'a message was sent to this thread after the restart was asked for';
-      if (!why && !takeResume(home, r.threadId, now, r.replacesSince)) why = `this thread has already been resumed ${RESUMES_PER_HOUR} times in the last hour`;
+      if (!why && !takeResume(home, r.threadId, now, replacesSince)) why = `this thread has already been resumed ${RESUMES_PER_HOUR} times in the last hour`;
       if (why) note += `\n\nNot carrying on by itself: ${why}.`;
       runner.note(r.threadId, note);
       if (why) {

@@ -633,10 +633,11 @@ restart wait for busy threads. It hands over instead:
   runner has already dealt with (sent, queued, or noted as not carried on,
   as a rollback to a release before this file does without updating it)
   isn't sent again or noted twice, and a rollback's replay of a resume
-  still queued updates it rather than queueing a second. Once a runner has
-  begun restarting or handing over, it leaves the file, and any thread that
-  comes across then, to the next one. A file it can't read is left for the
-  next start rather than written over.
+  still queued updates it rather than queueing a second (only on the start
+  that rolled back). Once a runner has begun restarting or handing over, it
+  leaves the file to the next one; a thread that comes across once it has
+  stopped taking turns is left to the next one too. A file it can't read
+  is read again before it's next written, and what it held kept.
 - When a restart stops a turn with messages still queued, recovery's
   `system.note` listing them has `queuedUserInput: true` if any was
   someone's own (not the runner's or a schedule's). That counts as a

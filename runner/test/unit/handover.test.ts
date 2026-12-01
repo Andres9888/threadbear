@@ -547,6 +547,83 @@ test("a rollback's notice isn't repeated when the thread comes across on a later
   assert.match(sent, /Release B isn't running \(this is C\)/);
 });
 
+test("a rollback's replay of a deferred resume is only a replay on the start that rolled back", async (context) => {
+  const { h, t, s, kept, boot } = await deferredResume();
+  boot('B');
+  const rollback = boot('A', true);
+  s.result('completed');
+  await tick();
+  assert.equal(kept.size, 0);
+  assert.ok(rollback.runner.adopt(t.id));
+  // The file can't be updated after the resume goes.
+  const file = deferredFile(h);
+  const remove = fs.rmSync;
+  context.mock.method(fs, 'rmSync', (...args: Parameters<typeof fs.rmSync>) => {
+    if (args[0] === file) throw new Error('file is locked');
+    return remove(...args);
+  });
+  rollback.restarter.resumeAdopted(t.id);
+  assert.ok(rollback.adapter.last.sent[0].text.includes(ROLLBACK_NOTE));
+  rollback.restarter.stopping();
+  context.mock.restoreAll();
+  h.clock.advance(MIN);
+  const next = boot('A');
+  assert.equal(next.adapter.sessions.length, 0);
+  const events = next.runner.events(t.id).events;
+  assert.equal(events.filter((e) => e.type === 'user.message' && e.origin === 'runner').length, 1);
+  assert.equal(events.filter((e) => e.type === 'system.note' && e.text.startsWith('Runner restarted')).length, 1);
+});
+
+test('a deferred file unreadable at startup is read again before it is next written', async (context) => {
+  const { h, t, s, kept, boot } = await deferredResume();
+  boot('B').restarter.proven();
+  const file = deferredFile(h);
+  const at = new Date(h.clock.now()).toISOString();
+  kept.add('other');
+  fs.writeFileSync(restartPath(h.home), JSON.stringify({ when: 'idle', requestedAt: at, fromVersion: 'B', resumes: [{ threadId: 'other', text: 'Other', requestedAt: at }] }));
+  const read = fs.readFileSync;
+  const locked = context.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === file) throw Object.assign(new Error('file is busy'), { code: 'EBUSY' });
+    return read(...args);
+  });
+  const next = boot('B');
+  s.result('completed');
+  await tick();
+  assert.ok(next.runner.adopt(t.id));
+  next.restarter.resumeAdopted(t.id);
+  assert.equal(next.adapter.sessions.length, 0, 'not known here yet');
+  locked.mock.restore();
+  h.clock.advance(1_000);
+  // Both the one it read and the one it added are kept, and the one whose
+  // thread came across meanwhile goes.
+  assert.equal(next.adapter.last.sent[0].text, 'Check the update');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).map((r: { threadId: string }) => r.threadId), ['other']);
+});
+
+test('a thread that comes across while a handover is starting still gets its resume, once', async () => {
+  const { h, t, s, kept, boot } = await deferredResume();
+  const first = boot('B');
+  // Something else is busy on first, so the next restart hands over.
+  const busy = first.runner.create({ text: 'Busy', accountId: 'claude-3' }).thread;
+  first.adapter.last.init();
+  const handOvers: string[][] = [];
+  const restarter = new Restarter({
+    runner: first.runner, home: h.home, clock: h.clock, log: nullLogger, version: 'B', release: 'B',
+    restart: () => assert.fail('expected a handover'), canHandOver: () => true, handOver: (keeps) => handOvers.push(keeps), elsewhere: (id) => kept.has(id),
+  });
+  restarter.resumeAfterRestart();
+  assert.deepEqual(restarter.request({ release: 'C' }).handover?.keeps, [busy.id]);
+  s.result('completed');
+  await tick();
+  assert.ok(first.runner.adopt(t.id));
+  restarter.resumeAdopted(t.id);
+  assert.equal(first.adapter.last.sent[0].text, 'Check the update');
+  // The next runner finds it still in the file, and knows it went.
+  h.clock.advance(MIN);
+  const next = boot('C');
+  assert.equal(next.adapter.sessions.filter((x) => x.sent.some((m) => m.text.endsWith('Check the update'))).length, 0);
+});
+
 test('rollback details survive another start before a deferred resume with no release asked for', async () => {
   const { t, s, kept, boot } = await deferredResume(null);
   boot('B');
