@@ -497,6 +497,51 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
   return walkForSkills(dir, false);
 }
 
+// Why a git index (formats 2 to 4, SHA-1) is one a look taken ahead
+// doesn't follow, if it is: a split index (`link`), a sparse one
+// (`sdir`), one with a directory entry, or one this can't read through
+// to its checksum.
+export function indexOddity(b: Buffer): string | undefined {
+  if (b.length < 12 || b.toString('latin1', 0, 4) !== 'DIRC') return "isn't one this can read";
+  const version = b.readUInt32BE(4);
+  if (version < 2 || version > 4) return `is version ${version}`;
+  const count = b.readUInt32BE(8);
+  let at = 12;
+  for (let i = 0; i < count; i++) {
+    if (at + 62 > b.length) return 'is cut short';
+    const mode = b.readUInt32BE(at + 24);
+    if ((mode & 0o170000) === 0o040000) return 'has a directory entry';
+    const flags = b.readUInt16BE(at + 60);
+    let p = at + 62 + (flags & 0x4000 ? 2 : 0);
+    if (version === 4) {
+      // A varint (how much of the previous name to drop), then the rest of
+      // the name, NUL-ended.
+      for (let k = 0; ; k++) {
+        if (p >= b.length || k > 8) return 'is cut short';
+        if (!(b[p++] & 0x80)) break;
+      }
+      const end = b.indexOf(0, p);
+      if (end < 0) return 'is cut short';
+      at = end + 1;
+    } else {
+      const end = b.indexOf(0, p);
+      if (end < 0) return 'is cut short';
+      // Padded with NULs to a multiple of eight from the entry's start.
+      at = at + Math.ceil((end + 1 - at) / 8) * 8;
+    }
+  }
+  // Extensions, each a four-byte name and size, then a SHA-1 checksum (a
+  // SHA-256 repository isn't taken: onDisk), ending exactly there.
+  const end = b.length - 20;
+  while (at + 8 <= end) {
+    const name = b.toString('latin1', at, at + 4);
+    const size = b.readUInt32BE(at + 4);
+    if (name === 'link' || name === 'sdir') return name === 'link' ? 'is split' : 'is sparse';
+    at += 8 + size;
+  }
+  return at === end ? undefined : "doesn't end where it should";
+}
+
 // At most this many folders are looked through for a look taken ahead.
 const MAX_AHEAD_DIRS = 1000;
 
@@ -573,9 +618,20 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
         } catch {
           // Unreadable: git fails there too, and its stat is noted.
         }
-        if (entries.some((f) => f.startsWith('sharedindex.'))) return { skills, links, why: `${g} has a split index` };
+        if (entries.some((f) => f.toLowerCase().startsWith('sharedindex.'))) return { skills, links, why: `${g} has a split index` };
       }
-      for (const f of ['index', 'config.worktree']) fs.existsSync(path.join(gitDir, f));
+      fs.existsSync(path.join(gitDir, 'config.worktree'));
+      // The index itself, read for what it is: a split or sparse one reads
+      // more than itself (a shared index, tree objects), whatever the
+      // config now says.
+      let index: Buffer | undefined;
+      try {
+        index = fs.readFileSync(path.join(gitDir, 'index'));
+      } catch {
+        // None (a repository with nothing added) or unreadable, noted.
+      }
+      const odd = index && indexOddity(index);
+      if (odd) return { skills, links, why: `${gitDir}'s index ${odd}, which a look taken ahead doesn't follow` };
       // The config git reads there, each file noted, so an edit git would
       // fail on looks again; one that brings in more (an include), or makes
       // the listing read elsewhere (a sparse or split index, a partial
@@ -587,7 +643,7 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
         } catch {
           continue;
         }
-        const odd = /\b(include|includeif|sparse|sparsecheckout|splitindex|partialclone|promisor|excludesfile|refstorage|reftable)\b|\bworktree\s*=/i.exec(text);
+        const odd = /\b(include|includeif|sparse|sparsecheckout|splitindex|partialclone|promisor|excludesfile|refstorage|reftable|objectformat)\b|\bworktree\s*=/i.exec(text);
         if (odd) return { skills, links, why: `${config} sets ${odd[0]}, which a look taken ahead doesn't follow` };
       }
       fs.existsSync(path.join(common, 'info', 'exclude'));
@@ -613,9 +669,12 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
       // Without case: a Mac's disk opens .GIT for .git, as git does.
       const lower = e.name.toLowerCase();
       if (lower === '.git') {
+        // The folder's own .git, by that name only; another spelling at the
+        // top is one thing to git on a Mac's disk and another on Linux's.
+        if (!rel && e.name === '.git') continue;
+        if (!rel) return { skills, links, why: `${path.join(dir, e.name)} is spelled unlike .git` };
         // A repository of its own inside, which git doesn't list into.
-        if (rel) return { skills, links, why: `${path.join(dir, rel)} is a repository of its own` };
-        continue;
+        return { skills, links, why: `${path.join(dir, rel)} is a repository of its own` };
       }
       // An ignore file: noted, as an edit to it changes what git lists
       // (all of it can't be more than what's on disk, but enough could be

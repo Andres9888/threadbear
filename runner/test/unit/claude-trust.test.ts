@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { escapeRegExp, skipOnWindows } from '../helpers/platform.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
-import { claudeCommands, claudeCommandsKinds, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, setMaxWalkForTests } from '../../src/claude-trust.ts';
+import { claudeCommands, claudeCommandsKinds, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, indexOddity, setMaxWalkForTests } from '../../src/claude-trust.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
 import { RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
@@ -1228,6 +1228,14 @@ function taken(dir: string, home: string): AheadLook {
 }
 
 const BOTH = [false, true];
+// A config key gone, whether or not it was set.
+const unset = (dir: string, key: string) => {
+  try {
+    git(dir, 'config', '--unset', key);
+  } catch {
+    // Not set.
+  }
+};
 // Links, chmod and a git checkout of their own: the look ahead is off on
 // Windows anyway (look-record.ts).
 const AHEAD_UNIX = skipOnWindows('looks are never taken ahead on Windows');
@@ -1421,6 +1429,25 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
     notKept(dir, home, /doesn't follow|settings, agents or skills/);
   }
   {
+    // An index that's split, or sparse, whatever the config says now; and
+    // one in format 4, which reads fine.
+    const split = aheadRepo();
+    git(split.dir, 'update-index', '--split-index');
+    unset(split.dir, 'core.splitIndex');
+    const shared = fs.readdirSync(path.join(split.dir, '.git')).find((f) => f.startsWith('sharedindex.'))!;
+    fs.renameSync(path.join(split.dir, '.git', shared), path.join(split.dir, '.git', shared.toUpperCase()));
+    notKept(split.dir, split.home, /split|settings, agents or skills/);
+    const sparse = aheadRepo();
+    git(sparse.dir, 'sparse-checkout', 'init', '--cone', '--sparse-index');
+    git(sparse.dir, 'sparse-checkout', 'set', 'src');
+    for (const k of ['core.sparseCheckout', 'core.sparseCheckoutCone', 'index.sparse']) unset(sparse.dir, k);
+    fs.rmSync(path.join(sparse.dir, '.git', 'info', 'sparse-checkout'), { force: true });
+    notKept(sparse.dir, sparse.home, /sparse|directory entry/);
+    const v4 = aheadRepo();
+    git(v4.dir, 'update-index', '--index-version', '4');
+    assert.ok(lookAhead(v4.dir, v4.home, BOTH).ahead, 'format 4 is read');
+  }
+  {
     // A folder between the thread's and its .git that git would take for
     // a bare repository.
     const { home, dir } = aheadRepo();
@@ -1428,10 +1455,23 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
     notKept(path.join(dir, 'src', 'deep'), home, /has a HEAD/);
   }
   {
-    // A repository inside, by another case.
+    // A repository inside, by another case; and at the top, a folder
+    // spelled like .git another way (git's own on a Mac, a plain folder on
+    // Linux).
     const { home, dir } = aheadRepo();
     fs.mkdirSync(path.join(dir, 'src', 'deep', '.GIT'));
     notKept(dir, home, /repository of its own|ran git/);
+    const top = aheadRepo();
+    const odd = path.join(top.dir, '.Git');
+    if (!fs.existsSync(odd)) {
+      fs.mkdirSync(odd);
+      notKept(top.dir, top.home, /spelled unlike/);
+    }
+  }
+  for (const extra of ['[extensions]\n\tobjectFormat = sha256\n']) {
+    const { home, dir } = aheadRepo();
+    fs.appendFileSync(path.join(dir, '.git', 'config'), extra);
+    notKept(dir, home, /doesn't follow|settings, agents or skills/);
   }
   {
     // A .git git looks past (no objects), to the repository above.
@@ -1577,4 +1617,19 @@ test("a thread in a folder of a repo looks afresh when an ignore file above it i
   assert.equal(lookAgain(sub, home, BOTH, ahead).reused, true);
   fs.writeFileSync(path.join(dir, '.gitignore'), 'deep/\n');
   assert.equal(lookAgain(sub, home, BOTH, ahead).reused, false);
+});
+
+test('a git index read to its checksum: one cut short, or with an extension running past it, is not followed', () => {
+  const home = tmpDir();
+  const dir = path.join(home, 'r');
+  fs.mkdirSync(dir);
+  git(home, 'init', '-q', dir);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
+  git(dir, 'add', 'a.txt');
+  const index = fs.readFileSync(path.join(dir, '.git', 'index'));
+  assert.equal(indexOddity(index), undefined);
+  assert.match(indexOddity(index.subarray(0, index.length - 1)) ?? '', /end|short/);
+  // An extension whose size runs past the checksum.
+  const ext = Buffer.concat([index.subarray(0, index.length - 20), Buffer.from('TREE'), Buffer.from([0, 0, 0x10, 0]), index.subarray(index.length - 20)]);
+  assert.match(indexOddity(ext) ?? '', /end/);
 });
