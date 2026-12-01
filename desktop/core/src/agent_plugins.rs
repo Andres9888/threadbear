@@ -1,4 +1,4 @@
-// Agent Plugins v1.0.0 view model (docs/protocol/settings.md, "Agent plugins"),
+// Agent Plugins v1.0.0 view model (docs/protocol/tools.md, "Agent plugins"),
 // decoded forgivingly from `plugins.list` and `plugins.updated`.
 use serde_json::Value;
 

@@ -994,36 +994,3 @@ thread to another login when the one it's on runs out of room.
   never moves. Threads from before pools stay pinned. A pool's logins
   include noted ones only when it lists them, so a "Convex work only"
   login only runs threads in a pool that names it.
-
-## Agent plugins (`agentPlugins` experiment)
-
-Experimental support for local [agent-plugins.org](https://agent-plugins.org/)
-v1.0.0 folders (`runner/src/agent-plugins.ts`). Off by default; turn on
-`experiments.agentPlugins` in `runner.json` (or Settings > General >
-Experiments) to show Settings > Plugins.
-
-- **`plugins.list`** `{}` -> `{ enabled: boolean, plugins: PluginView[] }`.
-  Each entry carries `id`, `dir`, `name`, optional `version` and
-  `description`, `enabled`, `valid`, `trustState` (`"not-needed"`,
-  `"untrusted"`, `"changed"`, `"trusted"`), `mcpCommands`, `skills`,
-  `mcpServers`, `ignoredExtensions`, `warnings` and `errors`.
-- **`plugins.add`** `{ dir }` -> `{ plugin, list }`. Validates `plugin.json`,
-  `skills/` and `mcp.json` under v1.0.0. Skills-only plugins start enabled;
-  plugins declaring MCP servers start disabled until trusted.
-- **`plugins.trust`** `{ id, enable? }` -> `PluginsListResponse`. Records a
-  SHA-256 digest over `mcp.json` and referenced local plugin files, and turns
-  the plugin on unless `enable` is `false`. Editing `mcp.json` or a bundled
-  script moves `trustState` to `"changed"` and stops MCP injection until
-  trusted again.
-- **`plugins.setEnabled`** `{ id, enabled }` -> `PluginsListResponse`. Refuses
-  enabling an invalid, untrusted or changed plugin.
-- **`plugins.remove`** `{ id }` -> `PluginsListResponse`. Unlinks managed
-  skill symlinks and removes the plugin from `agent-plugins.json`.
-- **`plugins.reload`** `{}` -> `PluginsListResponse`. Re-reads every plugin
-  folder from disk and re-syncs skill symlinks.
-- **Notification:** `plugins.updated` carries the same payload as
-  `plugins.list`.
-- **Access:** `plugins.list` is readable by thread callers (`rpc-gate.ts`).
-  All mutating `plugins.*` methods are refused to thread callers (even on Full
-  access) so only the user in Settings > Plugins can add, trust or toggle
-  plugins. Read-only project coordinators never receive plugin MCP servers.
