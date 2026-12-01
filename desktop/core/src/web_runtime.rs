@@ -715,6 +715,31 @@ pub struct InApp {
 /// What `put_in_app` leaves in the bundle to say which build it put there.
 pub const IN_APP_MARKER: &str = "threadbear-web-runtime";
 
+/// The runtime build an app bundle has inside it: its marker's, if the
+/// framework, its sandbox library and every helper are there too. Any build,
+/// not only this binary's: an update's bundle can have a newer one. The
+/// updater tells bundles apart by it (app_update.rs, BuildInfo::identity),
+/// so a bundle with a marker but parts missing counts as having none, as
+/// `InApp` takes it, and a bundle made again to mend it is swapped in.
+pub fn bundled_runtime(bundle: &Path) -> Option<String> {
+    let in_app = InApp {
+        bundle: bundle.to_owned(),
+    };
+    let version = std::fs::read_to_string(in_app.marker()).ok()?;
+    let version = version.trim();
+    let whole = in_app.framework_binary().is_file()
+        // What each helper loads to sandbox itself (cef's Sandbox).
+        && in_app
+            .framework()
+            .join("Libraries")
+            .join("libcef_sandbox.dylib")
+            .is_file()
+        && HELPER_KINDS
+            .iter()
+            .all(|(suffix, _)| helper_executable_in(&in_app.frameworks(), suffix).is_file());
+    (whole && !version.is_empty()).then(|| version.to_owned())
+}
+
 impl InApp {
     /// The bundle the running app is in, if its executable is in one
     /// (`<bundle>.app/Contents/MacOS/<exe>`), and that bundle has this
@@ -759,17 +784,7 @@ impl InApp {
     /// there: a bundle from before a CEF bump has the old one, which this
     /// binary's C API doesn't match.
     pub fn has_this_build(&self) -> bool {
-        std::fs::read_to_string(self.marker()).is_ok_and(|v| v.trim() == CEF_VERSION)
-            && self.framework_binary().is_file()
-            // What each helper loads to sandbox itself (cef's Sandbox).
-            && self
-                .framework()
-                .join("Libraries")
-                .join("libcef_sandbox.dylib")
-                .is_file()
-            && HELPER_KINDS
-                .iter()
-                .all(|(suffix, _)| helper_executable_in(&self.frameworks(), suffix).is_file())
+        bundled_runtime(&self.bundle).as_deref() == Some(CEF_VERSION)
     }
 }
 
