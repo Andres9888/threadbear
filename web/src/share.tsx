@@ -363,7 +363,12 @@ export function CopyButton({ text, label, className = 'btn' }: { text: () => str
     <button
       className={className}
       onClick={async () => {
-        const said = await navigator.clipboard.writeText(text()).then(() => 'Copied' as const, () => "Couldn't copy" as const);
+        let said: 'Copied' | "Couldn't copy" = 'Copied';
+        try {
+          await navigator.clipboard.writeText(text());
+        } catch {
+          said = "Couldn't copy";
+        }
         setCopied(said);
         setTimeout(() => setCopied(undefined), 1500);
       }}

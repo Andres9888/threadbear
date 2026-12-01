@@ -465,13 +465,14 @@ function unreadable(src: string): string | undefined {
   const name = path.basename(src);
   let fd: number | null = null;
   try {
-    const st = fs.statSync(src);
+    // Open it rather than ask access(): macOS privacy settings can refuse
+    // the open of a file that access() says is readable. Without blocking,
+    // and the checks on what was opened: a named pipe would block the runner.
+    fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    const st = fs.fstatSync(fd);
     if (!st.isFile()) return `Not a file: ${name}`;
     if (st.size === 0) return `${name} is empty`;
     if (st.size > MAX_IMAGE_BYTES) return `${name} is too big to add (over 100 MB)`;
-    // Open it rather than ask access(): macOS privacy settings can refuse
-    // the open of a file that access() says is readable.
-    fd = fs.openSync(src, 'r');
     return undefined;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;

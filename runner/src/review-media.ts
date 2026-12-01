@@ -19,8 +19,10 @@ const STILL_PX = 1600;
 // What a page may bring with it from its own folder.
 const maxPageAssets = 100;
 const maxPageAssetBytes = 50 * 1024 * 1024;
-// reviews.ts's limit for the page itself.
+// reviews.ts's limits for the page itself, a clip and a sound.
 const maxPageBytes = 10 * 1024 * 1024;
+const maxVideoBytes = 200 * 1024 * 1024;
+const maxAudioBytes = 100 * 1024 * 1024;
 
 export type ReviewMediaKind = 'video' | 'audio' | 'page';
 
@@ -36,7 +38,7 @@ function copyAudio(dir: string, src: string): ImageRef {
   if (!info) throw new Error(`Not a sound: ${path.basename(src)}`);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${crypto.randomUUID()}.${AUDIO_EXT[info.mediaType]}`);
-  copyRegular(src, file);
+  copyRegular(src, file, maxAudioBytes);
   return { path: file, mediaType: info.mediaType };
 }
 
@@ -45,7 +47,7 @@ function copyVideo(dir: string, src: string): ImageRef {
   if (!info) throw new Error(`Not a video: ${path.basename(src)}`);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${crypto.randomUUID()}.${info.mediaType === 'video/quicktime' ? 'mov' : 'mp4'}`);
-  copyRegular(src, file);
+  copyRegular(src, file, maxVideoBytes);
   return { path: file, mediaType: info.mediaType, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}) };
 }
 
@@ -82,11 +84,12 @@ function copyPage(dir: string, src: string): ImageRef {
       continue;
     }
     if (!st.isFile() || bytes + st.size > maxPageAssetBytes) continue;
-    bytes += st.size;
+    // What's read counts, not what the name said a moment before.
+    const asset = readRegular(file, maxPageAssetBytes - bytes);
+    if (!asset) continue;
+    bytes += asset.length;
     const out = path.join(into, path.relative(root, file));
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    const asset = readRegular(file, maxPageAssetBytes - (bytes - st.size));
-    if (!asset) continue;
     fs.writeFileSync(out, asset);
     // A stylesheet names its own pictures and fonts.
     if (/\.css$/i.test(file)) for (const named of namedFiles(asset.toString('utf8'), path.dirname(file), root)) queue.push(named);

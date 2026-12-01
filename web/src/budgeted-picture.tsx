@@ -24,6 +24,7 @@ export function BudgetedPicture({ src, style, onRefused, ...props }: ImgHTMLAttr
       let url: string | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
+      let stopped = false;
       // Given up only when no bytes come for a while: a whole-file limit
       // cut off every big screenshot on a slow phone, and nothing tried again.
       const waitForBytes = () => {
@@ -31,6 +32,7 @@ export function BudgetedPicture({ src, style, onRefused, ...props }: ImgHTMLAttr
         timer = setTimeout(() => { timedOut = true; abort.abort(); }, 15_000);
       };
       stop = () => {
+        stopped = true;
         abort.abort(); clearTimeout(timer); downloads.hide(key); decoders.hide(key);
         if (url) URL.revokeObjectURL(url);
         setChecked(undefined);
@@ -66,7 +68,7 @@ export function BudgetedPicture({ src, style, onRefused, ...props }: ImgHTMLAttr
             setChecked({ source: src, url });
             downloads.hide(key);
           }, image.decodedPixels)) throw new Error('Picture exceeds available decoded memory');
-        })().catch(() => { downloads.hide(key); if (!abort.signal.aborted || timedOut) refused.current?.(); }).finally(() => clearTimeout(timer));
+        })().catch(() => { downloads.hide(key); if (!stopped && (!abort.signal.aborted || timedOut)) refused.current?.(); }).finally(() => clearTimeout(timer));
       });
     }, { rootMargin: '100px' });
     observer.observe(img);

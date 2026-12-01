@@ -393,6 +393,9 @@ async function mustMayUseStorage(ctx: MutationCtx, caller: Caller, storageId: Id
   const uploader = await uploadedBy(ctx, storageId);
   if (!mayUseStorage(caller, uploader) || (await ownerFenced(ctx, caller, uploader))) throw forbidden("use a stored file its runner didn't upload");
   const row = await ctx.db.query('storageOwners').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first();
+  // A move's chunk goes when the move ends: named as a picture, it would
+  // go from under it (Gemini's review, R15).
+  if (row?.moveId) throw forbidden("use a move's chunk as a stored file");
   if (row && !row.attachedAt) await ctx.db.patch(row._id, { attachedAt: Date.now() });
 }
 

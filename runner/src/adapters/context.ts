@@ -9,7 +9,7 @@ import { LIMITS } from '../protocol.ts';
 import { copyImageFileInto, saveBase64Image, saveDataUrl } from '../media.ts';
 import { safeEnd } from '../safe-cut.ts';
 import { ToolImageQuota, type ToolImageLimits } from '../tool-image-quota.ts';
-import { readRegular } from '../fsutil.ts';
+import { isRunnerSecret, readRegular } from '../fsutil.ts';
 
 export type NormalizerContext = {
   cwd: string;
@@ -42,7 +42,7 @@ const MAX_BLOB_COPY = 64 * 1024 * 1024;
 export function cliSavedOutput(src: string, configDir: string): string | null {
   try {
     const real = fs.realpathSync(src);
-    const projects = path.join(fs.realpathSync(configDir), 'projects') + path.sep;
+    const projects = fs.realpathSync(path.join(configDir, 'projects')) + path.sep;
     // The CLI may name it with another case (a drive letter) on a disk that
     // doesn't care.
     const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
@@ -91,7 +91,7 @@ export function fileContext(cwd: string, mediaDir: string, blobsDir: string, ima
       try {
         fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
         const st = fs.fstatSync(fd);
-        if (!st.isFile() || st.nlink !== 1 || st.size > MAX_BLOB_COPY) return null;
+        if (!st.isFile() || st.nlink !== 1 || st.size > MAX_BLOB_COPY || isRunnerSecret(st)) return null;
         fs.mkdirSync(blobsDir, { recursive: true });
         const file = path.join(blobsDir, `${itemId.replace(/[^a-zA-Z0-9_-]/g, '_')}.txt`);
         copyFd(fd, file, st.size);
@@ -113,7 +113,7 @@ function copyFd(fd: number, dest: string, size: number): void {
     for (let done = 0; done < size; ) {
       const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - done), null);
       if (n <= 0) break;
-      fs.writeSync(out, buf, 0, n);
+      for (let put = 0; put < n; ) put += fs.writeSync(out, buf, put, n - put);
       done += n;
     }
   } finally {

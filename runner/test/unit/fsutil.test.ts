@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { atomicWriteFileSync, copyRegular, openRegular, readRegular, removeTempFiles, removeTempFilesAsync } from '../../src/fsutil.ts';
+import { atomicWriteFileSync, copyRegular, guardRunnerPaths, inRunnerHome, openRegular, readRegular, removeTempFiles, removeTempFilesAsync } from '../../src/fsutil.ts';
 import { onlyOnWindows } from '../helpers/platform.ts';
 
 function tmpDir(): string {
@@ -203,4 +203,33 @@ test('openRegular, readRegular and copyRegular take only a plain file, without b
   assert.throws(() => copyRegular(pipe, path.join(dir, 'c.html')));
   assert.equal(readRegular('/dev/zero'), null);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Gemini's review: a name checked, then swapped for a link (or a folder on
+// the way), reached the runner's secrets, which an agent can't read but
+// could read a copy of. The open file is compared with them, however it
+// was reached; and nothing is ever undone into the runner's folder.
+test("a runner secret is never opened for a copy, by any path; inRunnerHome follows links", { skip: process.platform === 'win32' }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-guard-'));
+  const home = path.join(root, 'home');
+  const secrets = path.join(home, 'secrets');
+  fs.mkdirSync(path.join(secrets, 'values'), { recursive: true });
+  fs.writeFileSync(path.join(secrets, 'runner-token'), 'tbk_x');
+  fs.writeFileSync(path.join(secrets, 'values', 'v1'), 'pw');
+  fs.symlinkSync(path.join(secrets, 'runner-token'), path.join(root, 'link.txt'));
+  fs.symlinkSync(path.join(secrets, 'values'), path.join(root, 'dir'));
+  fs.writeFileSync(path.join(root, 'plain.txt'), 'ok');
+  fs.symlinkSync(home, path.join(root, 'work'));
+  guardRunnerPaths({ secrets: [secrets], home: [home] });
+  try {
+    assert.equal(readRegular(path.join(root, 'link.txt')), null);
+    assert.equal(readRegular(path.join(root, 'dir', 'v1')), null);
+    assert.equal(readRegular(path.join(secrets, 'runner-token')), null);
+    assert.equal(readRegular(path.join(root, 'plain.txt'))?.toString(), 'ok');
+    assert.equal(inRunnerHome(path.join(root, 'work', 'tools', 'x')), true, 'through a link to it, and a file not there yet');
+    assert.equal(inRunnerHome(path.join(root, 'plain.txt')), false);
+  } finally {
+    guardRunnerPaths({ secrets: [], home: [] });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

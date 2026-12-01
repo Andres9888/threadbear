@@ -9,7 +9,7 @@
 // command did) is left exactly as it is and reported, never half undone.
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWriteFileSync } from './fsutil.ts';
+import { atomicWriteFileSync, inRunnerHome } from './fsutil.ts';
 import type { Hunk, PersistedEvent, RewoundFiles } from './protocol.ts';
 
 type Change = { itemId: string; path: string; hunks: Hunk[]; seq: number };
@@ -49,7 +49,9 @@ export function undoChanges(changes: Change[], cwd: string): Omit<RewoundFiles, 
   }
   for (const [file, list] of byFile) {
     try {
-      const r = throughLink(file, path.resolve(cwd)) ? { reason: NOT_A_FILE } : undoFile(file, [...list].sort((a, b) => b.seq - a.seq));
+      // Never in Threadbear's own folder: a thread's folder swapped for a
+      // link to it (an agent can rename its own) would have it write there.
+      const r = inRunnerHome(file) ? { reason: IN_HOME } : throughLink(file, path.resolve(cwd)) ? { reason: NOT_A_FILE } : undoFile(file, [...list].sort((a, b) => b.seq - a.seq));
       if ('reason' in r) failed.push({ path: file, reason: r.reason });
       else undone.push(file);
     } catch (e) {
@@ -62,6 +64,7 @@ export function undoChanges(changes: Change[], cwd: string): Omit<RewoundFiles, 
 type FileState = { exists: boolean; lines: string[]; trailingNewline: boolean; mode?: number };
 
 const NOT_A_FILE = "It's a link or not a plain file now, so it isn't the file the agent changed. Left as it is.";
+const IN_HOME = "It's in Threadbear's own folder. Left as it is.";
 
 // Whether the way to file goes through a link: an agent can swap a file or
 // folder it changed for a link to one outside its folder, and the undo
@@ -71,7 +74,9 @@ const NOT_A_FILE = "It's a link or not a plain file now, so it isn't the file th
 // doesn't; on Windows, where every owner reads as 0, any link or junction
 // does. Gone from some point on: nothing to follow from there.
 function throughLink(file: string, cwd: string): boolean {
-  const rel = path.relative(cwd, file);
+  // A Mac's and Windows' disks don't care about case, nor does this.
+  const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+  const rel = fold(file).startsWith(fold(cwd) + path.sep) ? file.slice(cwd.length + 1) : path.relative(cwd, file);
   const inFolder = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   const from = inFolder ? cwd : path.parse(file).root;
   let at = from;
@@ -123,7 +128,7 @@ function read(file: string): FileState | null {
   try {
     // A hard link here is a file elsewhere too (an agent can make one).
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1) return null;
+    if (!st.isFile() || st.nlink !== 1 || st.size > 16 * 1024 * 1024) return null;
     mode = st.mode & 0o7777;
     text = fs.readFileSync(fd, 'utf8');
   } catch {
