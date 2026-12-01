@@ -585,3 +585,33 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
     },
   };
 }
+
+// What the task tools drive: this runner's store, or once it is handing
+// over, the new runner's (taskRouter in handover.ts), as this store stops
+// at the handover and a kept turn can last an hour.
+export type TaskControl = {
+  on(): boolean;
+  list(opts?: { projectId?: string; all?: boolean }): Promise<ProjectTask[]>;
+  find(ref: string, projectId?: string): Promise<ProjectTask | undefined>;
+  create(p: NewTask): Promise<ProjectTask>;
+  update(id: string, e: TaskEdit): Promise<ProjectTask>;
+};
+
+export const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;
+export type DrainTaskOp = (typeof DRAIN_TASK_OPS)[number];
+
+// drain.tasks (docs/protocol/updates.md, "Handovers"): a kept thread's task
+// tool call, made here as the tasks are this runner's now. The arguments
+// are the ones the tool built on the draining runner, maker included.
+export function drainTaskMethods(store: ProjectTaskStore): Record<string, (p: Record<string, unknown>) => unknown> {
+  return {
+    'drain.tasks': (p) => {
+      const op = str(p.op, 'op') ?? '';
+      if (!(DRAIN_TASK_OPS as readonly string[]).includes(op)) throw bad(`drain.tasks has no ${op}`);
+      if (!Array.isArray(p.args)) throw bad('args must be a list');
+      const call = store[op as DrainTaskOp] as (...args: unknown[]) => unknown;
+      // find answers undefined for no such task, which JSON can't carry.
+      return { result: call.apply(store, p.args) ?? null };
+    },
+  };
+}

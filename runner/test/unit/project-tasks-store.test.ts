@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ProjectTaskStore, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { ProjectTaskStore, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { taskRouter } from '../../src/handover.ts';
+import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -423,4 +425,35 @@ test('list_tasks nests subtasks under their parent and marks questions', () => {
   assert.match(text, /^#1 Parent \(todo · Wayne\)$/m);
   assert.match(text, /^ {2}#2 Which way\? \(question · todo\)$/m);
   assert.match(text, /Options: Left \| Right/);
+});
+
+test('a thread finishing on a runner that is handing over changes tasks on the new one', async () => {
+  const primary = make();
+  const old = make();
+  const mine = old.store.create({ projectId: 'p1', title: 'Made before the handover', by: 'agent' });
+  old.store.freeze();
+  const theirs = primary.store.create({ projectId: 'p1', title: 'On the new runner', by: 'agent' });
+  // Not yet connected to the new runner: try again shortly.
+  let link: { call: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } | undefined;
+  const tasks = taskRouter(old.store, () => link, { draining: () => true });
+  await assert.rejects(tasks.list({ projectId: 'p1' }), /starting its new runner/);
+  // Connected: the calls go across as drain.tasks, the maker kept.
+  const methods = drainTaskMethods(primary.store);
+  link = { call: async <T>(method: string, params: Record<string, unknown> = {}) => JSON.parse(JSON.stringify(await methods[method](params))) as T };
+  assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [theirs.id]);
+  assert.equal((await tasks.find('#1', 'p1'))?.id, theirs.id);
+  assert.equal(await tasks.find('#9', 'p1'), undefined);
+  const made = await tasks.create({ projectId: 'p1', title: 'Added late', by: 'agent', threadId: 'th1' });
+  assert.equal(primary.store.get(made.id)?.by, 'agent');
+  assert.equal((await tasks.update(theirs.id, { state: 'dropped' })).state, 'dropped');
+  assert.equal(primary.store.get(theirs.id)?.state, 'dropped');
+  // The old copy is left alone, and still refuses a direct write.
+  assert.equal(old.store.get(mine.id)?.title, 'Made before the handover');
+  assert.throws(() => old.store.update(mine.id, { state: 'done' }), /handing over/);
+  // A rollback to an older release as the new runner.
+  link = { call: async () => { throw new RpcError(ErrorCode.methodNotFound, 'Unknown method drain.tasks'); } };
+  await assert.rejects(tasks.update(theirs.id, { state: 'todo' }), /older release/);
+  // Not draining: this runner's own store.
+  const here = taskRouter(primary.store, () => undefined, { draining: () => false });
+  assert.equal((await here.find('#1', 'p1'))?.id, theirs.id);
 });

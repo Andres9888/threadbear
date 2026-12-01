@@ -621,6 +621,15 @@ restart wait for busy threads. It hands over instead:
   project, and moves across with the thread. Until the draining runner
   knows the primary's port, a change is refused with a "try again in a
   few seconds" error.
+- Project tasks belong to the primary too (it follows Convex and owns
+  `tasks.json`). A kept thread's `list_tasks`, `update_tasks` and
+  `read_project` go there with `drain.tasks { op, args }`: `op` is
+  `list`, `find`, `create` or `update`, with the arguments the tool built,
+  the agent as the maker, and the answer is `{ result }` (`null` for no
+  such task). The draining runner's own copy refuses changes. A primary
+  older than this answers `-32601`, and the tool says to make the change
+  next turn; until the draining runner knows the primary's port, it says
+  to try again in a few seconds.
 - A `resume` for a kept thread is sent when the thread moves across,
   rather than when the new runner starts, and the 15-minute limit counts
   from then. One that moves across while the primary is still starting
@@ -685,7 +694,7 @@ restart wait for busy threads. It hands over instead:
 
 The methods between runners (`drain.hello`, `drain.openCards`,
 `drain.stop`) and
-`drain.handedOver`, `drain.usage` and `drain.projects` are for runners only.
+`drain.handedOver`, `drain.usage`, `drain.projects` and `drain.tasks` are for runners only.
 
 ### Stopped background work
 
