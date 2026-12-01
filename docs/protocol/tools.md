@@ -61,6 +61,9 @@ would do) and waits for it, whatever the CLI's rules or Auto's classifier
 said about the tool: `update_thread` or `update_schedule` setting a mode
 above the target's (`ask` < `auto` < `full`), `create_thread` or a
 `new_thread` `schedule_message` with a mode above the caller's,
+`create_thread` on another runner with a mode above Ask (that runner can't
+check the caller again once the request has gone, so a lowering meanwhile
+couldn't stop it; a thread's own key is refused the same),
 `send_message`, `move_thread`, `schedule_message` or `update_thread`'s
 `title` to a thread with more access than the caller (a title reaches its
 agent and others', as in list_threads; `tb` refuses the

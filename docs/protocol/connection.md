@@ -84,7 +84,7 @@ rules as its threadbear tools ("Raising access"). A thread on Full access
 isn't limited. Any other gets the reads, and the writes that
 don't reach past it: a thread or schedule at most as high as its own
 (`permissionMode` is filled in with the caller's when left out), a message to
-a thread no higher, lowering its own mode or that of a thread no higher,
+a thread no higher (on another runner, no higher than Ask), lowering its own mode or that of a thread no higher,
 renaming, interrupting, retuning, starring, waking, snoozing, archiving or moving
 a thread no higher (`unconfine` is forced false, which an
 older runner across a handover reads as an agent's move). Anything else

@@ -1700,3 +1700,12 @@ test("the gate stamps a thread's own mode on what it creates, whatever the call 
   assert.equal(gate.check(me.id, 'threads.create', { text: 'x', creatorMode: 'full' }).creatorMode, 'auto');
   assert.equal(gate.check(full.id, 'threads.create', { text: 'x', creatorMode: 'ask' }).creatorMode, 'full');
 });
+
+test("a limited thread's key can't start a thread above Ask on another runner, which couldn't check it again", () => {
+  const h = makeHarness();
+  const me = thread(h, 'auto');
+  const gate = new CallerGate({ runner: h.runner });
+  assert.throws(() => gate.check(me.id, 'threads.create', { text: 'x', runnerId: 'r-other' }), (e: { code?: number; message?: string }) => refused(e) && /create_thread/.test(e.message ?? ''));
+  assert.equal(gate.check(me.id, 'threads.create', { text: 'x', runnerId: 'r-other', permissionMode: 'ask' }).permissionMode, 'ask');
+  assert.equal(gate.check(me.id, 'threads.create', { text: 'x' }).permissionMode, 'auto', 'here, as before');
+});

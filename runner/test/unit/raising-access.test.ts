@@ -1026,3 +1026,22 @@ test('auto: a folder a lower thread added, allowed on a card, is told to Full th
   assert.match(await freshBrief(s, s.other.id), new RegExp(`Folders: .*${escapeRegExp(path.basename(b))}`));
   s.sched.stop();
 });
+
+test('auto: create_thread on another runner above Ask asks, since that runner can\'t check this thread again', async () => {
+  const started: unknown[] = [];
+  const s = setup('auto', (h) => new Proxy(h.runner, {
+    get(t, k) {
+      if (k === 'startOn') return async (_id: string, req: unknown) => (started.push(req), 'Started there.');
+      const v = (t as unknown as Record<string | symbol, unknown>)[k];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  }));
+  const denied = await withCard(s, 'deny', 'create_thread', { text: 'Remote', runner: 'bruce' });
+  assert.equal(denied.error, true);
+  assert.match(denied.card.title, /^Start a thread with Auto/);
+  assert.equal(started.length, 0);
+  const asAsk = await withCard(s, null, 'create_thread', { text: 'Remote', runner: 'bruce', permissionMode: 'ask' });
+  assert.equal(asAsk.error, false, asAsk.text);
+  assert.equal(started.length, 1);
+  s.sched.stop();
+});

@@ -2715,7 +2715,11 @@ export function buildThreadbearTools(
         const ask = async (there: boolean): Promise<{ cwd?: string }> => {
           const cwd = ownCoord ? scopedCwd : (there ? f?.trim() : await folder(f ?? '.'));
           const target: Authority = { mode: permissionMode ?? 'full' };
-          if (caller && above(target, caller)) {
+          // On another machine, which can't check this thread again once the
+          // request is sent: anything above Ask from a limited thread asks,
+          // so a lowering while it's on its way can't leave more than Mike
+          // allowed (Daybreak finding 222).
+          if (caller && (above(target, caller) || (there && raises(target.mode, 'ask')))) {
             await confirm('create_thread', [`Start a thread with ${accessName(target)}${cwd ? ` in ${cwd}` : ''}${there ? ` on ${runner!.trim()}` : ''}`], { from: head.trim(), text, ...(title?.trim() ? { title: title.trim() } : {}), folder: cwd, permissionMode: target.mode, ...(there ? { runner } : {}) }, extra?.signal);
             if (!there) {
               if (ownCoord) {
