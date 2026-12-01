@@ -1605,6 +1605,9 @@ export class Runner {
       delete rec.stoppedMidTurn;
       // Nor tellStoppedWork's message: the carry-on says to check what's done.
       delete rec.stoppedWork;
+      // Vault memory a turn the restart cut off carried goes again, as for
+      // any thread (settlePresses): a turn still in flight never completed.
+      this.settleVaultNews(rec, false);
       this.markDirty(st);
       return false;
     }
@@ -6343,18 +6346,22 @@ export class Runner {
       else if (rec.wakeNews!.check && !woke.deferred) delete rec.wakeNews;
       else delete woke.inFlight;
     }
-    // Vault memory too: after a turn that didn't complete the whole brief goes
-    // with the next message. Its folders stay named, as it may have arrived.
-    if (rec.vaultInFlight) {
-      if (!completed) delete rec.vaultTold;
-      delete rec.vaultInFlight;
-    }
+    this.settleVaultNews(rec, completed);
     if (!Array.isArray(rec.presses)) return;
     for (const p of rec.presses) {
       if (!p.told?.inFlight) continue;
       if (completed) delete p.told.inFlight;
       else delete p.told;
     }
+  }
+
+  // Vault memory a message carried (sendWithVaultNews): after a turn that
+  // didn't complete the whole brief goes with the next message. Its folders
+  // stay named, as it may have arrived.
+  settleVaultNews(rec: ThreadRecord, completed: boolean): void {
+    if (!rec.vaultInFlight) return;
+    if (!completed) delete rec.vaultTold;
+    delete rec.vaultInFlight;
   }
 
   // Going back to the message at seq cuts what it and later ones told; a

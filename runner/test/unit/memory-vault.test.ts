@@ -1708,3 +1708,35 @@ test('a repair racing another runner ends with a good view and no folder left as
   assert.equal(fs.readFileSync(file, 'utf8'), '- shared memory');
   assert.deepEqual(fs.readdirSync(a.viewsDir), [view], 'nothing left aside');
 });
+
+test("runner: a coordinator's helper whose vault news a crash cut off gets the whole brief again", async () => {
+  const { h, vault, projects, c } = vaultRunner();
+  const p = projects.create({ title: 'Pantry', by: 'mike' });
+  const q = projects.create({ title: 'Garden', by: 'mike' });
+  vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
+  vault.writeUserRule(`projects/${q.id}/CREW.md`, '- Water at dawn.');
+  const { coordinator } = c.create({ projectId: p.id });
+  await tick();
+  const coordCli = h.adapter.sessions.find((s) => s.opts.threadId === coordinator.threadId)!;
+  coordCli.init();
+  coordCli.result('completed');
+  await tick();
+  const { helperId } = c.startHelper(p.id, { brief: 'Check pantry stock' });
+  await tick();
+  const helperCli = h.adapter.sessions.find((s) => s.opts.threadId === helperId)!;
+  helperCli.init();
+  // Filed into another project mid-turn, and told with a message into it.
+  projects.changeMembership(helperId, { add: [q.id], by: 'mike' });
+  h.runner.send(helperId, 'and the garden');
+  await tick();
+  assert.match(helperCli.sent.at(-1)!.text, /Water at dawn/);
+  assert.equal(h.runner.threads.get(helperId)!.rec.vaultInFlight, true);
+  h.runner.flush();
+  c.stop();
+  // The runner dies mid-turn; the next one loads the same data dir.
+  const h2 = h.restart();
+  const rec = h2.runner.threads.get(helperId)!.rec;
+  assert.equal(rec.status, 'stopped');
+  assert.equal(rec.vaultInFlight, undefined);
+  assert.equal(rec.vaultTold, undefined, 'its next message gets the whole brief');
+});

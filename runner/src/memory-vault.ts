@@ -1159,7 +1159,11 @@ export class MemoryVault {
         if (!this.viewMatches(dir, files)) {
           // Changed on disk or left half made: moved aside, then replaced.
           // Another runner may be repairing it at once (Neon, 1 Dec): what
-          // counts is that a good copy ends up there, whoever's it is.
+          // counts is that a good copy ends up there, whoever's it is. Left
+          // as it is: two runners repairing the same broken view can still
+          // leave it missing for a moment, or gone if a third gets in between;
+          // a session pointed at it then gets the whole brief again with its
+          // next message (Runner.vaultNews's gone check).
           const aside = path.join(this.viewsDir, `${VIEW_TMP_PREFIX}old-${crypto.randomBytes(6).toString('hex')}`);
           try {
             try {
