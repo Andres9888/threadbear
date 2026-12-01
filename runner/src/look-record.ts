@@ -28,6 +28,7 @@ import { syncBuiltinESMExports } from 'node:module';
 const lstat = fs.lstatSync;
 const stat = fs.statSync;
 const realpath = fs.realpathSync;
+const readlink = fs.readlinkSync;
 const statfs = fs.statfsSync;
 
 // Changed within this long before the look began: not taken. HFS+ and
@@ -46,18 +47,28 @@ export const MAX_PRINTED = 600;
 // (SPARE_MS) and a little more.
 export const PRINT_MAX_AGE_MS = 11 * 60_000;
 
-// Filesystems whose ctime moves with every change, by statfs type: APFS
-// and HFS+ on a Mac; ext2/3/4, btrfs, xfs, zfs and tmpfs on Linux.
-const LOCAL_FS: Record<string, Set<number>> = {
-  darwin: new Set([26, 17]),
-  linux: new Set([0xef53, 0x9123683e, 0x58465342, 0x2fc12fc1, 0x01021994]),
-};
+// Filesystems whose ctime moves with every change, by statfs type: on
+// Linux by their fixed magic numbers (ext2/3/4, btrfs, xfs, zfs, tmpfs);
+// on a Mac, APFS, whose number is the order it registered in (not fixed
+// across releases), so it's taken from the system volume, always APFS.
+const LINUX_FS = new Set([0xef53, 0x9123683e, 0x58465342, 0x2fc12fc1, 0x01021994]);
+function localFs(): Set<number> | undefined {
+  if (process.platform === 'linux') return LINUX_FS;
+  if (process.platform !== 'darwin') return undefined;
+  try {
+    return new Set([Number(statfs('/').type)]);
+  } catch {
+    return undefined;
+  }
+}
 
 // What a look read, as checked again at Enter: each path's lstat and stat,
 // and each realpath it asked for with what it got.
 export type LookPrint = {
   paths: [string, string][];
   reals: [string, string][];
+  // Each folder and link above those paths (chainSig).
+  chain: [string, string][];
   // The environment git and the look go by.
   env: string;
   at: number;
@@ -75,8 +86,28 @@ function one(get: () => fs.BigIntStats | undefined): string {
   }
 }
 
+const lstatSig = (p: string) => one(() => lstat(p, { bigint: true, throwIfNoEntry: false }));
+const statSig = (p: string) => one(() => stat(p, { bigint: true, throwIfNoEntry: false }));
+
 export function pathSig(p: string): string {
-  return `${one(() => lstat(p, { bigint: true, throwIfNoEntry: false }))}|${one(() => stat(p, { bigint: true, throwIfNoEntry: false }))}`;
+  return `${lstatSig(p)}|${statSig(p)}`;
+}
+
+// A folder or link on the way to a path: which one it is, so one swapped
+// for another (a link put in a folder's place, a link pointed elsewhere
+// and back, which renames or remakes it) shows before anything is read
+// through it. A folder's own times move with every file made in it (home,
+// /tmp), so they aren't part of this; a link's do, and nothing else
+// changes them.
+export function chainSig(p: string): string {
+  try {
+    const s = lstat(p, { bigint: true, throwIfNoEntry: false });
+    if (!s) return '-';
+    if (s.isDirectory()) return `${s.dev}:${s.ino}:d`;
+    return one(() => s);
+  } catch (e) {
+    return `!${(e as NodeJS.ErrnoException).code ?? 'ERR'}`;
+  }
 }
 
 function realOf(p: string): string {
@@ -95,6 +126,7 @@ export function lookEnv(): string {
 export class Recorder {
   readonly paths = new Map<string, string>();
   readonly reals = new Map<string, string>();
+  readonly chain = new Map<string, string>();
   readonly git: { dir: string; args: string[]; ok: boolean }[] = [];
   // Why the look can't be taken ahead, once something says so.
   why?: string;
@@ -108,7 +140,54 @@ export class Recorder {
       return;
     }
     const abs = path.resolve(p);
-    if (!this.paths.has(abs)) this.paths.set(abs, pathSig(abs));
+    if (this.paths.has(abs)) return;
+    this.above(abs);
+    // A link read through (stat, a read) leads on: what it leads to too.
+    try {
+      const target = path.resolve(path.dirname(abs), readlink(abs));
+      this.above(target);
+      this.link(target);
+    } catch {
+      // Not a link.
+    }
+    this.paths.set(abs, pathSig(abs));
+  }
+
+  // `abs` itself as one on the way (a realpath), with what's above it.
+  on(abs: string): void {
+    this.above(abs);
+    this.link(abs);
+  }
+
+  // The folders and links above `abs`, from the top down, as they are
+  // before anything is read through them.
+  above(abs: string): void {
+    const up: string[] = [];
+    for (let d = path.dirname(abs); !this.chain.has(d); d = path.dirname(d)) {
+      up.push(d);
+      if (path.dirname(d) === d) break;
+    }
+    for (const d of up.reverse()) this.link(d);
+  }
+
+  // `p` on the way to a path: and where it leads, when it's a link, as
+  // the kernel goes there too (a link to a link: each is on the way).
+  private link(p: string, hops = 0): void {
+    if (this.chain.has(p)) return;
+    this.chain.set(p, chainSig(p));
+    if (hops > 40) {
+      this.refuse(`${p} goes through more links than a look taken ahead follows`);
+      return;
+    }
+    let to: string;
+    try {
+      to = readlink(p);
+    } catch {
+      return;
+    }
+    const target = path.resolve(path.dirname(p), to);
+    this.above(target);
+    this.link(target, hops + 1);
   }
 
   refuse(why: string): void {
@@ -152,6 +231,7 @@ export function record<T>(fn: () => T): { value: T; rec: Recorder } {
   const real = function realNoted(this: unknown, ...args: unknown[]) {
     if (typeof args[0] !== 'string') rec.refuse('the look read a path given as a URL or bytes');
     const abs = path.resolve(String(args[0]));
+    rec.on(abs);
     let out: unknown;
     try {
       out = (origReal as (...a: unknown[]) => unknown).apply(fs, args);
@@ -184,17 +264,25 @@ export function record<T>(fn: () => T): { value: T; rec: Recorder } {
 // `racy`: only for having changed lately, which a later look may not be.
 export function lookPrint(rec: Recorder): { print: LookPrint } | { why: string; racy?: true } {
   if (rec.why) return { why: rec.why };
-  if (!LOCAL_FS[process.platform]) return { why: `looks aren't taken ahead on ${process.platform}` };
-  if (rec.paths.size > MAX_PRINTED) return { why: `the look read ${rec.paths.size} paths, more than it's worth checking again` };
+  const local = localFs();
+  if (!local) return { why: `looks aren't taken ahead on ${process.platform}` };
+  const count = rec.paths.size + rec.chain.size;
+  if (count > MAX_PRINTED) return { why: `the look read ${count} paths, more than it's worth checking again` };
   const newest = BigInt(rec.start - RACY_MS) * 1_000_000n;
   const now = BigInt(Date.now()) * 1_000_000n;
+  // A path for each device, to ask its filesystem of: never a link's
+  // lstat, as statfs follows the link to whatever it leads to (its own
+  // device is its folder's, which is on the way and asked of itself).
   const devs = new Map<string, string>();
-  for (const [p, sig] of rec.paths) {
-    for (const half of sig.split('|')) {
+  for (const [p, sig] of [...rec.paths, ...rec.chain]) {
+    for (const [i, half] of sig.split('|').entries()) {
       if (half === '-' || half.startsWith('!')) continue;
-      const [dev, , , , , , , mtime, ctime] = half.split(':');
+      const [dev, , mode, , , , , mtime, ctime] = half.split(':');
+      const link = i === 0 && ctime !== undefined && (Number(mode) & 0o170000) === 0o120000;
+      if (!link && !devs.has(dev)) devs.set(dev, p);
+      // A folder on the way: no times kept.
+      if (ctime === undefined) continue;
       if (BigInt(ctime) > newest || BigInt(mtime) > now) return { why: `${p} changed too lately to tell a later change from it`, racy: true };
-      if (!devs.has(dev)) devs.set(dev, p);
     }
   }
   for (const p of devs.values()) {
@@ -204,16 +292,31 @@ export function lookPrint(rec: Recorder): { print: LookPrint } | { why: string; 
     } catch {
       return { why: `can't tell what filesystem ${p} is on` };
     }
-    if (!LOCAL_FS[process.platform].has(type)) return { why: `${p} is on a filesystem (type ${type}) whose times can't be relied on` };
+    if (!local.has(type)) return { why: `${p} is on a filesystem (type ${type}) whose times can't be relied on` };
   }
-  return { print: { paths: [...rec.paths], reals: [...rec.reals], env: lookEnv(), at: rec.start } };
+  return { print: { paths: [...rec.paths], reals: [...rec.reals], chain: [...rec.chain], env: lookEnv(), at: rec.start } };
 }
 
+const depth = (p: string) => p.split(path.sep).length;
+
 // Whether everything the look read is as it was then; or what isn't.
+// From the top down, and each path's lstat before its stat, stopping at
+// the first that differs: a folder swapped for a link into somewhere that
+// hangs (a stalled mount) shows before anything is resolved through it.
 export function printHolds(print: LookPrint, now = Date.now()): string | undefined {
   if (now - print.at > PRINT_MAX_AGE_MS || now < print.at) return 'the look is too old';
   if (print.env !== lookEnv()) return 'the environment changed';
-  for (const [p, sig] of print.paths) if (pathSig(p) !== sig) return `${p} changed`;
+  const all = [...print.chain.map(([p, sig]) => ({ p, sig, chain: true })), ...print.paths.map(([p, sig]) => ({ p, sig, chain: false }))];
+  // Stable: at one depth, a path's folder-or-link entry comes before its full one.
+  all.sort((a, b) => depth(a.p) - depth(b.p));
+  for (const { p, sig, chain } of all) {
+    if (chain) {
+      if (chainSig(p) !== sig) return `${p} changed`;
+      continue;
+    }
+    const [l, s] = sig.split('|');
+    if (lstatSig(p) !== l || statSig(p) !== s) return `${p} changed`;
+  }
   for (const [p, real] of print.reals) if (realOf(p) !== real) return `${p} now leads elsewhere`;
   return undefined;
 }

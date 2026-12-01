@@ -32,6 +32,8 @@ const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, 
 
 // On the trust worker: the look, recorded.
 export function lookAhead(cwd: string, home: string, kinds: boolean[]): AheadReply {
+  // Absolute, so nothing depends on the process's own folder.
+  if (!path.isAbsolute(cwd) || !path.isAbsolute(home)) return { why: 'a folder given relatively' };
   const { value, rec } = record(() => claudeCommandsKinds(cwd, home, kinds));
   if (value.some((f) => f !== undefined)) return { why: 'the folder has settings, agents or skills to look at' };
   // The git it ran: none (a thread in home), the one listing that worked,

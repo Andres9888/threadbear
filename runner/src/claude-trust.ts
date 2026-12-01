@@ -511,14 +511,65 @@ const MAX_AHEAD_DIRS = 1000;
 function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: string } {
   const skills = new Set<string>();
   const links = new Set<string>();
+  let found = false;
   for (let d = realpath(dir); ; d = path.dirname(d)) {
     const dotGit = path.join(d, '.git');
     if (fs.existsSync(dotGit)) {
-      if (isDir(dotGit)) for (const f of ['HEAD', 'index', 'config']) fs.existsSync(path.join(dotGit, f));
+      found = true;
+      // A worktree's or submodule's .git is a file naming its git folder.
+      let gitDir = dotGit;
+      if (!isDir(dotGit)) {
+        try {
+          const m = /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+          if (m) gitDir = path.resolve(d, m[1].trim());
+        } catch {
+          // Unreadable: git fails there too, and its stat is noted.
+        }
+      }
+      // A .git git wouldn't take (no HEAD: it looks further up), or a split
+      // index, whose shared part is a file of its own: not followed here.
+      if (!fs.existsSync(path.join(gitDir, 'HEAD'))) return { skills, links, why: `${dotGit} has no HEAD, so git may look past it` };
+      // The git folder's own entries too: a file made there (a lock
+      // renamed over the index or config, config.worktree) shows.
+      let entries: string[] = [];
+      try {
+        entries = fs.readdirSync(gitDir);
+      } catch {
+        // Unreadable: git fails there too, and its stat is noted.
+      }
+      if (entries.some((f) => f.startsWith('sharedindex.'))) return { skills, links, why: `${gitDir} has a split index` };
+      for (const f of ['index', 'config', 'commondir']) fs.existsSync(path.join(gitDir, f));
+      // And the config git reads there (a worktree's common folder's too),
+      // with the files it includes, so one git would fail on (or that sets
+      // what it ignores) looks again rather than passing for unchanged.
+      let common = gitDir;
+      try {
+        common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+      } catch {
+        // Not a worktree's: its own folder is the common one.
+      }
+      const configs = [path.join(gitDir, 'config'), path.join(common, 'config'), path.join(gitDir, 'config.worktree')];
+      for (let i = 0; i < configs.length && i < 20; i++) {
+        let text: string;
+        try {
+          text = fs.readFileSync(configs[i], 'utf8');
+        } catch {
+          continue;
+        }
+        for (const m of text.matchAll(/^\s*path\s*=\s*"?([^"\n]*?)"?\s*$/gim)) {
+          const inc = m[1].startsWith('~/') ? path.join(os.homedir(), m[1].slice(2)) : path.resolve(path.dirname(configs[i]), m[1]);
+          if (!configs.includes(inc)) configs.push(inc);
+        }
+      }
+      if (configs.length > 20) recording?.refuse('the repository config includes more files than a look taken ahead follows');
+      fs.existsSync(path.join(common, 'info', 'exclude'));
       break;
     }
     if (path.dirname(d) === d) break;
   }
+  // Not a checkout by its .git (git may still find a bare-shaped one): no
+  // walk, and a listing that works anyway isn't one this can follow.
+  if (!found) return { skills, links, why: "git found a repository with no .git folder or file, which a look taken ahead doesn't follow" };
   const queue = [''];
   for (let seen = 0; queue.length; seen++) {
     if (seen >= MAX_AHEAD_DIRS) return { skills, links, why: `the folder has more than ${MAX_AHEAD_DIRS} folders, more than a look taken ahead goes through` };
@@ -540,6 +591,11 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
       else if (e.isDirectory()) {
         queue.push(r);
         continue;
+      } else if (!e.isFile() && !e.isFIFO() && !e.isSocket() && !e.isBlockDevice() && !e.isCharacterDevice()) {
+        // Node lstats an entry the filesystem doesn't type (XFS without
+        // ftype), so this shouldn't be; one it still can't tell could be
+        // a folder not gone through.
+        return { skills, links, why: `couldn't tell what ${path.join(dir, r)} is` };
       }
       if (isSkillFile(r)) skills.add(r);
     }

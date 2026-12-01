@@ -11,6 +11,7 @@ import { claudeCommands, claudeCommandsKinds, claudeSettingsWithoutCommands, CLA
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
 import { RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
+import { noFifoReads } from '../../src/no-fifo-reads.ts';
 import { trustedSettings, untrustedSettings } from '../../src/adapters/claude/adapter.ts';
 
 // A repo's .claude/settings.json with a SessionStart hook that runs a
@@ -1203,6 +1204,14 @@ function aheadRepo(): { home: string; dir: string } {
   git(home, 'init', '-q', dir);
   git(dir, 'add', '-A');
   git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one');
+  // Untracked, for a change to the index alone; a config the repo's
+  // includes; and a link the look reads through, above the folder.
+  fs.writeFileSync(path.join(dir, 'src', 'deep', 'b.ts'), 'x\n');
+  fs.writeFileSync(path.join(dir, '.git', 'extra.conf'), '[user]\n\tname = t\n');
+  git(dir, 'config', 'include.path', 'extra.conf');
+  fs.mkdirSync(path.join(home, 'code', 'real-claude', 'agents'), { recursive: true });
+  fs.symlinkSync(path.join(home, 'code', 'real-claude'), path.join(home, 'code', 'parent-claude'));
+  fs.symlinkSync('parent-claude', path.join(home, 'code', '.claude'));
   return { home, dir };
 }
 
@@ -1247,7 +1256,7 @@ test('a look taken ahead is used while nothing it read changes, and is the same 
   assert.equal(lookAgain(dir, home, BOTH, undefined).reused, false);
 });
 
-test('every change to what the look read makes the next look a fresh one, which finds it', AHEAD_UNIX, (t) => {
+test('every change to what the look read makes the next look a fresh one, which finds what came', AHEAD_UNIX, (t) => {
   withoutRacy(t);
   const hooks = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } };
   const skill = '---\nname: s\ndescription: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: echo hi\n---\n';
@@ -1295,13 +1304,21 @@ test('every change to what the look read makes the next look a fresh one, which 
       fs.renameSync(path.join(dir, '.claude'), path.join(home, 'old-claude'));
       fs.symlinkSync(elsewhere, path.join(dir, '.claude'));
     },
-    'the index changed (git add)': (dir) => {
-      fs.writeFileSync(path.join(dir, 'src', 'deep', 'b.ts'), 'x\n');
-      git(dir, 'add', 'src/deep/b.ts');
+    // Only the index: b.ts was made before the look (aheadRepo).
+    'the index changed (git add)': (dir) => git(dir, 'add', 'src/deep/b.ts'),
+    'a config file the repo config includes, edited in place': (dir) => fs.writeFileSync(path.join(dir, '.git', 'extra.conf'), '[core\n'),
+    'a link above the folder pointed elsewhere and back': (_dir, home) => {
+      const link = path.join(home, 'code', 'parent-claude');
+      fs.renameSync(link, `${link}.away`);
+      fs.symlinkSync(path.join(home, 'nowhere'), link);
+      fs.rmSync(link);
+      fs.renameSync(`${link}.away`, link);
     },
     'HEAD moved': (dir) => git(dir, 'checkout', '-qb', 'other'),
     'settings.json made unreadable': (dir) => fs.chmodSync(path.join(dir, '.claude', 'settings.json'), 0o000),
   };
+  // The ones that bring something to ask about, which the fresh look finds.
+  const finds = new Set(['settings.json written in place', 'settings.local.json made', 'a skill given hooks', 'an .mcp.json in the folder above', 'an agent in the folder above', 'a nested skill in a folder that was there', 'a nested skill in a new folder', 'a link to a folder with skills', "the folder's .claude swapped for a link"]);
   for (const [name, change] of Object.entries(changes)) {
     const { home, dir } = aheadRepo();
     const ahead = taken(dir, home);
@@ -1309,6 +1326,7 @@ test('every change to what the look read makes the next look a fresh one, which 
     const again = lookAgain(dir, home, BOTH, ahead);
     assert.equal(again.reused, false, name);
     assert.deepEqual(again.found, claudeCommandsKinds(dir, home, BOTH), name);
+    if (finds.has(name)) assert.ok(again.found.every((f) => f !== undefined), `${name}: found`);
   }
 });
 
@@ -1405,4 +1423,75 @@ test('outside a checkout, a look ahead holds until a folder it walked changes or
   fs.writeFileSync(path.join(home, 'HEAD'), 'ref: refs/heads/main\n');
   const r = lookAhead(dir, home, BOTH);
   assert.equal(r.ahead, undefined);
+});
+
+test("in a worktree, a look ahead holds until its own HEAD or index, or its repository's config, changes", AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  const wt = path.join(home, 'code', 'wt');
+  git(dir, 'worktree', 'add', '-q', '-b', 'side', wt);
+  const ahead = taken(wt, home);
+  assert.equal(lookAgain(wt, home, BOTH, ahead).reused, true);
+  git(wt, 'checkout', '-q', '-b', 'other');
+  assert.equal(lookAgain(wt, home, BOTH, ahead).reused, false, 'HEAD moved');
+  // Only the index: the file was there when the look was taken.
+  fs.writeFileSync(path.join(wt, 'src', 'b.ts'), 'x\n');
+  const again = taken(wt, home);
+  git(wt, 'add', 'src/b.ts');
+  assert.equal(lookAgain(wt, home, BOTH, again).reused, false, 'the index changed');
+  // The main checkout's config, which git reads for the worktree, and a
+  // file it includes, each edited in place.
+  const third = taken(wt, home);
+  fs.appendFileSync(path.join(dir, '.git', 'config'), '[core]\n\tworktree = /nowhere\n');
+  assert.equal(lookAgain(wt, home, BOTH, third).reused, false, 'the common config changed');
+  const fourth = taken(wt, home);
+  fs.writeFileSync(path.join(dir, '.git', 'extra.conf'), '[core\n');
+  assert.equal(lookAgain(wt, home, BOTH, fourth).reused, false, 'an included config changed');
+});
+
+test('a folder reached through a link looks afresh once the link leads elsewhere; a thread in home is looked ahead too', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  const via = path.join(home, 'via');
+  fs.symlinkSync(path.join(home, 'code'), via);
+  const linked = path.join(via, 'repo');
+  const ahead = taken(linked, home);
+  assert.equal(lookAgain(linked, home, BOTH, ahead).reused, true);
+  // Same names on the other side, but other folders.
+  const other = path.join(home, 'other');
+  fs.cpSync(path.join(home, 'code'), other, { recursive: true, verbatimSymlinks: true });
+  fs.rmSync(via);
+  fs.symlinkSync(other, via);
+  assert.equal(lookAgain(linked, home, BOTH, ahead).reused, false);
+  assert.ok(fs.existsSync(dir));
+  const inHome = taken(home, home);
+  assert.equal(lookAgain(home, home, BOTH, inHome).reused, true);
+});
+
+test('a FIFO for the settings fails the look ahead, as it fails the look, rather than being kept', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  fs.rmSync(path.join(dir, '.claude', 'settings.json'));
+  execFileSync('mkfifo', [path.join(dir, '.claude', 'settings.json')]);
+  assert.throws(() => noFifoReads(() => lookAhead(dir, home, BOTH)), /FIFO/);
+});
+
+test('outside a checkout the look ahead walks only what the look does, not node_modules', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const home = tmpDir();
+  const dir = path.join(home, 'notes');
+  for (let i = 0; i < 700; i++) fs.mkdirSync(path.join(dir, 'node_modules', `p${i}`), { recursive: true });
+  const ahead = taken(dir, home);
+  assert.ok(ahead.print.paths.length < 50, String(ahead.print.paths.length));
+});
+
+test('a folder swapped for a link shows at the folder, before anything is read through it', AHEAD_UNIX, (t) => {
+  withoutRacy(t);
+  const { home, dir } = aheadRepo();
+  const ahead = taken(dir, home);
+  const elsewhere = path.join(home, 'elsewhere');
+  fs.renameSync(path.join(dir, '.claude'), elsewhere);
+  fs.symlinkSync(elsewhere, path.join(dir, '.claude'));
+  // The folder the link was put in, not the settings file under it.
+  assert.equal(aheadFails(dir, home, BOTH, ahead), `${dir} changed`);
 });

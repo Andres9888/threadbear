@@ -833,10 +833,16 @@ patch trust's store and rules.
   under the thread's (ignored ones too, up to 1,000) and is kept only when
   every skill file and link there is in git's listing: what git reads
   (config, ignore files, the index) then can't add one without a folder
-  changing, and the repository's HEAD, index and config are stat'ed too.
+  changing; the repository's git folder (HEAD, index, config and the
+  files it includes) is stat'ed too, and a split index, a `.git` with no
+  HEAD or a repository found without a `.git` isn't kept. Every folder
+  and link on the way to each path is noted too, and checked first, from
+  the top down, so a folder swapped for a link shows before anything is
+  read through it.
   Not kept: a look at anything changed in the two seconds before it (or
   with a time ahead of the clock), with a repository inside, on a
-  filesystem other than APFS, HFS+, ext4, btrfs, xfs, zfs or tmpfs, or
+  filesystem other than APFS (by the system volume's type number), ext4,
+  btrfs, xfs, zfs or tmpfs, or
   that read more than 600 paths. Each look ahead is used once.
 - What a command reaches is hashed up to the top of the repo, or of the
   outer repo when an `.mcp.json` or `.claude` folder above the thread's
