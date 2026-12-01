@@ -133,6 +133,23 @@ fn reviews(cx: &mut App) -> &mut Reviews {
     cx.global_mut::<Reviews>()
 }
 
+/// `reviews.respond`'s `queued`: the words, pictures and seq of an answer
+/// the runner holds behind the running turn. None from an older runner.
+fn queued_answer(v: &Value) -> Option<(String, Vec<threadbear_core::reducer::ImageRef>, i64)> {
+    let text = v.get("text")?.as_str()?.to_owned();
+    let after_seq = v.get("afterSeq")?.as_i64()?;
+    let images = v
+        .get("images")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(threadbear_core::reducer::ImageRef::decode)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((text, images, after_seq))
+}
+
 fn window_key(thread_id: &str, review_id: &str) -> String {
     format!("{thread_id}/{review_id}")
 }
@@ -869,7 +886,18 @@ impl ReviewWindow {
             match riding_out(client.clone(), "reviews.respond", params, cx).await {
                 Ok(v) => {
                     let answered = DesignReview::decode(&v["review"]);
+                    let queued = queued_answer(&v["queued"]);
                     this.update(cx, |this, cx| {
+                        // Behind the running turn: shown in the thread now.
+                        if let Some((text, images, after_seq)) = queued {
+                            crate::thread::review_answer_queued(
+                                &this.ids().0,
+                                text,
+                                images,
+                                after_seq,
+                                cx,
+                            );
+                        }
                         match answered {
                             Some(answered) => this.session.submit_done(answered),
                             None => this.session.submit_failed_then_loaded(&sent, None),

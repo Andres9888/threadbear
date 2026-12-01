@@ -269,6 +269,31 @@ fn clock_came(cx: &mut App) {
     }
 }
 
+/// A review's answer the runner queued behind the running turn
+/// (`reviews.respond`'s `queued`, review_window.rs): its bubble at the end of
+/// the thread, marked queued, until its turn starts and its row comes, as a
+/// typed message that queued has. Until 1 Dec 2026 it showed nowhere: the
+/// card said Picked and the thread nothing for 40 s.
+pub(crate) fn review_answer_queued(
+    thread_id: &str,
+    text: String,
+    images: Vec<ImageRef>,
+    after_seq: i64,
+    cx: &mut App,
+) {
+    let event = OutboxEvent::Queued {
+        thread: thread_id.to_owned(),
+        text,
+        images,
+        after_seq,
+    };
+    move_outbox(event, None, cx);
+    let app = cx.try_global::<Shared>().and_then(|s| s.app.clone());
+    if let Some(app) = app {
+        show_outbox_in(&app, thread_id, cx);
+    }
+}
+
 /// What's on its way to a thread, for its transcript.
 pub(crate) fn outbox(thread_id: &str, cx: &App) -> Vec<PendingMessage> {
     read_outbox(cx, |o| o.pending(thread_id))

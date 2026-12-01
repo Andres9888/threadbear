@@ -344,6 +344,18 @@ pub enum Event<D> {
     QueuedLost {
         thread: String,
     },
+    /// A message the runner queued that didn't come from the box: a review's
+    /// answer sent from its window during a turn (`reviews.respond`'s
+    /// `queued`). It's queued from the start, and lands when its turn
+    /// starts, as a typed one that queued does. Until 1 Dec 2026 such an
+    /// answer showed nowhere until then: the card said Picked and the
+    /// thread nothing for 40 s.
+    Queued {
+        thread: String,
+        text: String,
+        images: Vec<ImageRef>,
+        after_seq: i64,
+    },
     Clock,
 }
 
@@ -460,6 +472,26 @@ impl<D: Clone> Outbox<D> {
                 if news.awaiting.take().is_some() {
                     self.changes += 1;
                 }
+            }
+            Event::Queued {
+                thread,
+                text,
+                images,
+                after_seq,
+            } => {
+                self.next_id += 1;
+                self.changes += 1;
+                self.messages.push(Message {
+                    id: format!("local-{}", self.next_id),
+                    thread,
+                    text,
+                    images,
+                    after_seq,
+                    draft: None,
+                    gate: Gate::new(false),
+                    sent_at: None,
+                    state: State::Queued,
+                });
             }
             Event::QueuedLost { thread } => {
                 let ids: Vec<String> = self
