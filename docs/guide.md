@@ -743,7 +743,9 @@ one thread from the composer's + menu, or change the default in Settings
 default folder and the transcript says so; the agent is told it's in a different
 folder, and nothing that was in the old one comes with it. It doesn't move, and
 asks you to pick a folder, when the folder was its own worktree, is on a disk
-that isn't plugged in, or the default folder is inside a git checkout.
+that isn't plugged in, or the default folder is inside a git checkout. A thread
+whose agent is still running when the folder goes carries on there until it
+stops for being idle; the move comes with the message after that.
 
 The agent starts while you write that first message, so its first reply
 comes about half a second sooner. If you change the folder, login, model,

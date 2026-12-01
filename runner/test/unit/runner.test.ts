@@ -868,6 +868,42 @@ test("a fresh session put in for one that couldn't be found is told the folder m
   assert.equal(sent.split("isn't there any more").length, 2, 'once');
 });
 
+// Codex's third review, 1 Dec 2026: a fresh session after Mike picked
+// another folder mustn't be told the old move, which names the wrong one.
+test("a fresh session after picking another folder isn't told the old move", async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
+  const { thread } = await folderGone(h, { accountId: 'codex-main' }, h.codex);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  const s2 = h.codex.last;
+  assert.match(s2.sent[0].text, /isn't there any more/);
+  const picked = tmpDir();
+  h.runner.update({ threadId: thread.id, cwd: picked });
+  s2.sink.exited(new SessionNotFoundError('gone'));
+  await tick();
+  assert.ok(!h.codex.sessions.slice(h.codex.sessions.indexOf(s2) + 1).some((s) => s.sent.some((m) => m.text.includes("isn't there any more"))));
+});
+
+// Codex's third review, 1 Dec 2026: Codex takes a message while it starts
+// and drops it unread on Stop, so the notice it carried goes with the next.
+test("Stop before the CLI read a moved thread's message keeps its notice for the next one", async () => {
+  const h = makeHarness();
+  const { thread } = await folderGone(h);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  const s2 = h.adapter.last;
+  assert.match(s2.sent[0].text, /isn't there any more/);
+  const id = s2.sent[0].id!;
+  h.runner.interrupt(thread.id);
+  s2.result('interrupted', 0, undefined, { unreceived: [id], answered: [id], usage: { inputTokens: 0, outputTokens: 0 } });
+  await tick();
+  h.runner.send(thread.id, 'Try again');
+  await tick();
+  const last = h.adapter.last.sent.at(-1)!.text;
+  assert.equal(last.split("isn't there any more").length, 2, 'told, once');
+  assert.match(last, /Try again/);
+});
+
 // Codex's review, 1 Dec 2026: a notice still waiting for the agent names the
 // folder it was moved to; once Mike picks another it's wrong, so it goes.
 test("picking another folder drops a moved thread's notice that hasn't gone yet", async () => {

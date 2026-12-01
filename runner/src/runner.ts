@@ -5052,6 +5052,10 @@ export class Runner {
         delete rec.agentNotice;
         this.markDirty(st);
       }
+      // And the copy a running turn keeps to tell a fresh session again
+      // (onExited), or that session would start here being told it's in
+      // the old place (Codex's third review, 1 Dec 2026).
+      if (st.rt.turn?.notice !== undefined) st.rt.turn.notice = undefined;
     }
     // The account the settings are checked against, after any change.
     const account = newAccount ?? this.accounts.get(rec.accountId);
@@ -5536,6 +5540,13 @@ export class Runner {
       }
     }
     if (ids.size === before && !requeuedInputs.length) return;
+    // The notice in front of a message the CLI never read wasn't read either
+    // (Codex takes one while it starts and drops it unread on Stop), so it
+    // waits for the next message again (Codex's third review, 1 Dec 2026).
+    if (turn.notice !== undefined && !rec.agentNotice?.includes(turn.notice)) {
+      rec.agentNotice = rec.agentNotice ? `${turn.notice}\n\n${rec.agentNotice}` : turn.notice;
+      turn.notice = undefined;
+    }
     rec.queue.unshift(...requeuedInputs);
     if (ids.size !== before) {
       rec.interruptedMessages = [...ids];
