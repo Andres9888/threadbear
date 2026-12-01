@@ -2,6 +2,7 @@
 // Claude thread woken after its cache expired compacts first, in the same
 // turn, and a warm or short one never does.
 import { test } from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { SessionNotFoundError } from '../../src/adapters/types.ts';
@@ -360,4 +361,42 @@ test("the held message can't be edited until the compaction is done", async () =
 
 test('a message queued again after a Stop goes straight in, without a second compaction', () => {
   assert.equal(coldWake({ provider: 'claude', contextTokens: 500_000, sessionUsed: true }, { text: 'The build passed.', retryAfterInterrupt: true }, 0, 10 * HOUR), undefined);
+});
+
+// Codex's review, 1 Dec 2026: a thread whose folder was deleted moved, and
+// its CLI resumed with the whole conversation, then compacted first. Stop
+// during that kept only the message, and the next one never told the agent
+// it was in another folder.
+test("Stop while it compacts keeps a moved thread's notice for the next message", async () => {
+  const h = makeHarness(tmpDir());
+  const cwd = tmpDir();
+  const { thread } = h.runner.create({ text: 'Build it', accountId: 'claude-main', cwd });
+  const id = thread.id;
+  h.adapter.sessions.at(-1)!.init();
+  finish(h.adapter.sessions.at(-1)!, 500_000);
+  h.clock.advance(2 * HOUR);
+  await tick(8);
+  fs.rmSync(cwd, { recursive: true, force: true });
+  // The transcript comes along, so the session resumes whole and is still cold.
+  (h.runner as unknown as { copyTranscript: () => boolean }).copyTranscript = () => true;
+  h.runner.send(id, 'Carry on');
+  await tick(8);
+  const cli = last(h);
+  assert.equal(h.runner.get(id).cwd, h.cfg.defaults.cwd);
+  assert.match(cli.sent.at(-1)!.text, /^\/compact /);
+  await h.runner.interrupt(id);
+  cli.result('interrupted');
+  await tick(8);
+  h.runner.send(id, 'Go on then');
+  await tick(8);
+  // Compacts again first, this time to the end.
+  if (/^\/compact /.test(last(h).sent.at(-1)!.text)) {
+    last(h).out({ kind: 'event', event: { type: 'system.note', text: 'Compacted the conversation' } });
+    last(h).result('completed');
+    await tick(8);
+  }
+  const sent = last(h).sent.at(-1)!.text;
+  assert.match(sent, new RegExp(`Your folder ${cwd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} isn't there any more`));
+  assert.ok(sent.endsWith('Go on then'));
+  assert.equal(h.runner.mustGet(id).rec.agentNotice, undefined, 'told once');
 });

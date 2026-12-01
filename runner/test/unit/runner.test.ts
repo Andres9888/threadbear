@@ -7,7 +7,7 @@ import { checkSequence, checkSummary } from '../helpers/protocol-check.ts';
 import { makePng } from '../helpers/png.ts';
 import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/protocol.ts';
 import { MODEL_LIST_TIMEOUT_MS } from '../../src/adapters/types.ts';
-import { askedLine, UNTIL_RESTART, WROTE_INSTEAD } from '../../src/runner.ts';
+import { askedLine, onMissingDisk, UNTIL_RESTART, WROTE_INSTEAD } from '../../src/runner.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 
 const MIN = 60_000;
@@ -721,6 +721,113 @@ test('changing account or folder starts a new native session with a handoff note
   s2.init();
   s2.result('completed', 0.004);
   assert.equal(h.runner.get(thread.id).costUsd, 0.014);
+});
+
+// Yukihiro Shinoda's fork (29 Nov 2026): a thread whose folder was deleted
+// failed every turn with "Folder not found" until Mike picked another.
+// A thread whose folder is gone, with its CLI released.
+async function folderGone(h: ReturnType<typeof makeHarness>, extra: Record<string, unknown> = {}, adapter = h.adapter) {
+  const cwd = tmpDir();
+  const { thread } = create(h, { cwd, ...extra });
+  const s = adapter.last;
+  s.init();
+  s.text('m1:0', 'The tests pass now.');
+  s.result('completed', 0.01);
+  h.clock.advance(30 * MIN);
+  await tick();
+  assert.equal(h.runner.get(thread.id).live, false);
+  fs.rmSync(cwd, { recursive: true, force: true });
+  return { thread, cwd, s };
+}
+
+const escaped = (p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+test('a thread whose folder was deleted carries on in the default folder, and the agent is told it is a different one', async () => {
+  const h = makeHarness();
+  const { thread, cwd } = await folderGone(h);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  const to = h.cfg.defaults.cwd;
+  assert.equal(h.runner.get(thread.id).cwd, to);
+  const s2 = h.adapter.last;
+  assert.equal(h.adapter.sessions.length, 2);
+  assert.equal(s2.opts.cwd, to);
+  const sent = s2.sent[0].text;
+  assert.match(sent, new RegExp(`Your folder ${escaped(cwd)} isn't there any more, so this thread now runs in ${escaped(to)}`));
+  assert.match(sent, /It's a different folder: nothing that was in .* is here, and it isn't that project or checkout\./);
+  assert.ok(sent.endsWith('Now commit it'));
+  const note = h.events(thread.id).find((e) => e.type === 'system.note' && e.folder === true);
+  assert.equal(note?.text, `Moved to the default folder, ${to}: this thread's folder ${cwd} wasn't there.`);
+  assert.equal(note?.turnId, undefined, 'between turns, so it never folds into the next one');
+  assert.ok(!h.events(thread.id).some((e) => e.type === 'error'));
+  s2.init();
+  s2.result();
+  assert.equal(h.events(thread.id).at(-1).outcome, 'completed');
+  // Told once.
+  h.runner.send(thread.id, 'And push');
+  await tick();
+  assert.ok(!h.adapter.last.sent.at(-1)!.text.includes("isn't there any more"));
+});
+
+test('a Codex thread whose folder was deleted resumes its session in the default folder', async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
+  const { thread, cwd, s } = await folderGone(h, { accountId: 'codex-main' }, h.codex);
+  h.runner.send(thread.id, 'carry on');
+  await tick();
+  const s2 = h.codex.last;
+  assert.equal(s2.opts.resume, true);
+  assert.equal(s2.opts.sessionId, s.opts.sessionId);
+  assert.equal(s2.opts.cwd, h.cfg.defaults.cwd);
+  assert.match(s2.sent[0].text, new RegExp(`^\\[Threadbear\\] Your folder ${escaped(cwd)} isn't there any more`));
+});
+
+test("a thread whose folder was deleted stays put when the default folder is a git checkout, or it was the thread's own worktree", async () => {
+  // The default folder is someone's repo: the agent could take it for its own.
+  const h = makeHarness();
+  fs.mkdirSync(path.join(h.cfg.defaults.cwd, '.git'));
+  const { thread, cwd } = await folderGone(h);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  assert.equal(h.runner.get(thread.id).cwd, cwd);
+  assert.match(h.events(thread.id).findLast((e) => e.type === 'turn.completed')?.error ?? '', /^Folder not found/);
+
+  // A link to a folder inside a checkout is in that checkout.
+  const h3 = makeHarness();
+  const repo = tmpDir();
+  fs.mkdirSync(path.join(repo, '.git'));
+  fs.mkdirSync(path.join(repo, 'src'));
+  h3.cfg.defaults.cwd = path.join(tmpDir(), 'default');
+  fs.symlinkSync(path.join(repo, 'src'), h3.cfg.defaults.cwd);
+  const linked = await folderGone(h3);
+  h3.runner.send(linked.thread.id, 'Now commit it');
+  await tick();
+  assert.equal(h3.runner.get(linked.thread.id).cwd, linked.cwd);
+
+  // Its own worktree: the branch may still hold its work.
+  const h2 = makeHarness();
+  const gone = await folderGone(h2);
+  h2.runner.threads.get(gone.thread.id)!.rec.worktree = { repo: 'app', mainCheckout: tmpDir(), path: gone.cwd, branch: 'thread/x', base: 'abc' };
+  h2.runner.send(gone.thread.id, 'Now commit it');
+  await tick();
+  assert.equal(h2.runner.get(gone.thread.id).cwd, gone.cwd);
+  assert.match(h2.events(gone.thread.id).findLast((e) => e.type === 'turn.completed')?.error ?? '', /^Folder not found/);
+});
+
+test('a command to a thread whose folder was deleted waits for a message to move it', async () => {
+  const h = makeHarness();
+  const { thread, cwd } = await folderGone(h);
+  h.runner.send(thread.id, '/compact');
+  await tick();
+  assert.equal(h.runner.get(thread.id).cwd, cwd);
+  assert.equal(h.adapter.sessions.length, 1, 'no CLI started for it');
+  assert.ok(h.events(thread.id).some((e) => e.type === 'system.note' && e.text === `This thread's folder ${cwd} isn't there, so it moves to the default folder with your next message. Send one first, then /compact again.`));
+});
+
+test('a folder on a disk that is not plugged in is not taken for a deleted one', () => {
+  assert.equal(onMissingDisk('/Volumes/No Such Disk 7f3a/work/app'), true);
+  assert.equal(onMissingDisk('/mnt/nosuchdisk7f3a/app'), true);
+  assert.equal(onMissingDisk('/nosuchtop7f3a/app'), true);
+  assert.equal(onMissingDisk(path.join(tmpDir(), 'gone', 'app')), false);
 });
 
 test('a send while the CLI is shutting down waits for it, then starts the next one', async () => {

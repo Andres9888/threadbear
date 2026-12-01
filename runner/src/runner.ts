@@ -144,7 +144,7 @@ import { buttonsPart, MAX_BUTTONS, type ButtonsPart } from './runner/buttons.ts'
 import { clisPart, type ClisPart } from './runner/clis.ts';
 import { editingPart, type EditingPart } from './runner/editing.ts';
 import { patchesPart, type PatchesPart } from './runner/patches.ts';
-import { withThreadId } from './patches.ts';
+import { isInside, withThreadId } from './patches.ts';
 import { highlightsPart, type HighlightsPart } from './runner/highlights.ts';
 import { ciRunsPart, type CiRunsPart, type CiShell } from './runner/ci-runs.ts';
 import { prWatchPart, type PrWatchPart } from './runner/pr-watch.ts';
@@ -3023,6 +3023,50 @@ export class Runner {
     });
   }
 
+  // Where a thread whose folder has gone carries on: the runner's default
+  // folder, or undefined when it stays put and its turn fails with "Folder
+  // not found" (deliver) for Mike to pick one. Not a thread in its own
+  // worktree, whose branch may still hold its work (a removed one moves
+  // itself, leaveRemovedWorktree); not a folder on a disk that isn't
+  // plugged in, which comes back with it; and not into a default folder
+  // inside a git checkout, where the agent could take someone else's repo
+  // for its own.
+  missingFolderMove(rec: ThreadRecord): string | undefined {
+    if (isDirectory(rec.cwd)) return undefined;
+    const from = path.resolve(rec.cwd);
+    if (rec.worktreePending || (rec.worktree && isInside(from, path.resolve(rec.worktree.path)))) return undefined;
+    if (onMissingDisk(from)) return undefined;
+    const to = path.resolve(this.cfg.defaults.cwd);
+    if (to === from || !isDirectory(to) || inGitCheckout(to)) return undefined;
+    return to;
+  }
+
+  // A thread whose folder has gone carries on in the default folder rather
+  // than failing every turn (Yukihiro Shinoda's fork, 29 Nov 2026). Its
+  // transcript is in the data dir, so the conversation survives; what was in
+  // the folder doesn't. The agent is told plainly with its next message, as
+  // it would otherwise work on as if its old project were still there.
+  leaveMissingFolder(st: ThreadState): boolean {
+    const { rec } = st;
+    const to = this.missingFolderMove(rec);
+    if (!to) return false;
+    const from = rec.cwd;
+    if (rec.sessionUsed) {
+      if (this.adapters[rec.provider]?.movesFolders) rec.moved ??= { fromCwd: from };
+      else rec.handoff ??= { fromCwd: from, fromAccountId: rec.accountId };
+    }
+    rec.cwd = to;
+    rec.cwdAt = rec.updatedAt = this.isoNow();
+    this.tellActivity({ kind: 'moved', threadId: rec.id, from, to });
+    // Between turns, worded as a login's move is so the desktop keeps it on
+    // show (row.rs is_login_note): Mike didn't ask for this move.
+    this.emit(st, { type: 'system.note', text: `Moved to the default folder, ${to}: this thread's folder ${from} wasn't there.`, folder: true });
+    const notice = `[Threadbear] Your folder ${from} isn't there any more, so this thread now runs in ${to}, the default folder for new threads. It's a different folder: nothing that was in ${from} is here, and it isn't that project or checkout. Don't carry on the old work here as if it were. If you need those files, clone or recreate them first, or ask Mike where the work went.`;
+    rec.agentNotice = rec.agentNotice ? `${rec.agentNotice}\n\n${notice}` : notice;
+    this.markDirty(st);
+    return true;
+  }
+
   async deliver(st: ThreadState, msg: QueuedSend, live?: LiveLook): Promise<void> {
     const { rec, rt } = st;
     // Deleted (which leaves rt.turn as it was) or interrupted meanwhile.
@@ -3098,6 +3142,9 @@ export class Runner {
     }
     while (rt.preparing) await rt.preparing;
     if (gone()) return;
+    // Before the look below, which is at the folder it starts in. A command
+    // doesn't move it (runCommandPlan): the notice would make it words.
+    if (!rt.session && !command) this.leaveMissingFolder(st);
     // For a new CLI: looked at here, after the waits above, and used only
     // if nothing below waits again before startSession (the worktree steps
     // drop it), so it's as fresh as looking there.
@@ -3158,11 +3205,18 @@ export class Runner {
       const left = this.tellTornDown(st, msg.turnId);
       if (left) text = `${left}\n\n${text}`;
     }
-    if (!rt.session && typeof rec.agentNotice === 'string') {
-      text = `${rec.agentNotice}\n\n${text}`;
+    // Kept on the record until the message carrying it goes to the CLI: a
+    // cold compaction can go first, and Stop during it keeps only the
+    // message (keepHeldMessage), so the next one, to the CLI that's now
+    // running, still tells the agent (Codex's review, 1 Dec 2026). Never in
+    // front of a command, which it would make words (runCommandPlan).
+    const notice = !command && typeof rec.agentNotice === 'string' ? rec.agentNotice : undefined;
+    if (notice !== undefined) text = `${notice}\n\n${text}`;
+    const told = () => {
+      if (notice === undefined || rec.agentNotice !== notice) return;
       delete rec.agentNotice;
       this.markDirty(st);
-    }
+    };
     // Emails the email watcher kept for this thread's next turn.
     const mail = this.takeHeldMail(st);
     if (mail) text = `${mail}\n\n${text}`;
@@ -3215,8 +3269,12 @@ export class Runner {
     }
     // Kept for the next message when this one is a command, as the news is.
     if (rt.turn) rt.turn.dispatched = true;
+    const send = () => {
+      told();
+      this.sendWithInstructionsNews(st, { ...input, text, images });
+    };
     if (command) rt.session!.send({ ...input, text, images });
-    else if (!this.compactFirst(st, msg, () => this.sendWithInstructionsNews(st, { ...input, text, images }))) this.sendWithInstructionsNews(st, { ...input, text, images });
+    else if (!this.compactFirst(st, msg, send)) send();
     if (msg.reviewId && !rec.reviewDeliveries?.includes(msg.reviewId)) {
       (rec.reviewDeliveries ??= []).push(msg.reviewId);
       // A persisted transcript row is not proof of dispatch: both initial
@@ -6778,4 +6836,34 @@ function standingText(text: string): string {
 
 function instructionsHash(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+// Whether a folder that isn't there is on a disk that isn't either (an
+// external drive unplugged, a share not mounted): nothing above it is left
+// but the root or the place disks mount, so it may well come back.
+export function onMissingDisk(folder: string): boolean {
+  let up = path.dirname(folder);
+  while (!isDirectory(up) && path.dirname(up) !== up) up = path.dirname(up);
+  if (!isDirectory(up) || path.dirname(up) === up) return true;
+  // Or the disk's own folder there, which an unmounted disk can leave
+  // behind empty (/mnt/<disk>), and the folder Linux mounts a user's disks
+  // in (/media/<user>). A folder deleted from right inside a disk that's
+  // there reads the same, and keeps its error: the safe side.
+  const mounts = ['/Volumes', '/mnt', '/media', '/run/media'];
+  return mounts.includes(up) || mounts.includes(path.dirname(up));
+}
+
+// Whether a folder is in a git checkout, by its files alone. Where it
+// really is: a link to a folder inside a checkout is in it (Codex's review).
+function inGitCheckout(dir: string): boolean {
+  let real: string;
+  try {
+    real = fs.realpathSync(dir);
+  } catch {
+    return true;
+  }
+  for (let d = real; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+    if (path.dirname(d) === d) return false;
+  }
 }
