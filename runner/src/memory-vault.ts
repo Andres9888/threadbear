@@ -824,6 +824,11 @@ export class MemoryVault {
     return dest;
   }
 
+  /** An HMAC with the runner's token for an "Add this rule" card's binding (rule-cards.ts ruleBinding). */
+  signRuleCard(text: string): string {
+    return crypto.createHmac('sha256', this.token).update('threadbear-rule-card-v1\n').update(text, 'utf8').digest('hex');
+  }
+
   private appendMac(rel: string, lines: string[]): string {
     return crypto.createHmac('sha256', this.token).update(APPEND_CONTEXT).update(`${rel}\n${lines.join('\n')}`, 'utf8').digest('hex');
   }
@@ -2653,7 +2658,8 @@ export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; t
 // A rule a thread's agent proposed with propose_rule, for the card its turn
 // ends with (rule-cards.ts): the proposal's id, and the project whose crew
 // rules it's for, by the title the thread knew it by.
-export type RuleProposalNote = { id: string; project?: { id: string; title: string } };
+// `told`: the agent was told a card would have it (noteRuleProposal).
+export type RuleProposalNote = { id: string; project?: { id: string; title: string }; told?: boolean };
 
 export type MemoryToolControl = {
   on(): boolean;

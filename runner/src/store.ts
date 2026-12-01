@@ -128,8 +128,8 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   if (isObject(rec.looseEnds) && !Array.isArray(rec.looseEnds.ends)) delete rec.looseEnds;
   // Rule asks are read by their card's seq, each by its index, proposal and words.
   if (isObject(rec.ruleAsks)) {
-    // What it says is checked against the signed proposal before Add does anything (rule-cards.ts settleRuleAsk).
-    const items = Array.isArray(rec.ruleAsks.items) ? rec.ruleAsks.items.filter((h: Record<string, unknown>) => Number.isInteger(h.index) && typeof h.id === 'string' && typeof h.question === 'string' && typeof h.rel === 'string' && typeof h.where === 'string' && Array.isArray(h.lines) && h.lines.every((l) => typeof l === 'string') && (h.more === undefined || Number.isInteger(h.more)) && (h.project === undefined || (isObject(h.project) && typeof h.project.id === 'string' && typeof h.project.title === 'string'))) : [];
+    // Each is signed and checked against the signed proposal before Add does anything (rule-cards.ts).
+    const items = Array.isArray(rec.ruleAsks.items) ? rec.ruleAsks.items.filter((h: Record<string, unknown>) => Number.isInteger(h.index) && typeof h.id === 'string' && typeof h.question === 'string' && typeof h.rel === 'string' && typeof h.where === 'string' && Array.isArray(h.lines) && h.lines.every((l) => typeof l === 'string') && (h.more === undefined || Number.isInteger(h.more)) && (h.project === undefined || (isObject(h.project) && typeof h.project.id === 'string' && typeof h.project.title === 'string')) && (h.sig === undefined || typeof h.sig === 'string')) : [];
     if (typeof rec.ruleAsks.seq !== 'number' || !items.length) delete rec.ruleAsks;
     else rec.ruleAsks.items = items;
   }

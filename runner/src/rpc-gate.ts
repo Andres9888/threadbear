@@ -218,7 +218,7 @@ export class CallerGate {
     // Nor Mike's answers to a card, which only his apps send: one answering
     // an "Add this rule" ask approves a rule (rule-cards.ts).
     if (method === 'threads.send') {
-      const { origin: _o, wakeReason: _w, answers: _a, ...rest } = p;
+      const { origin: _o, wakeReason: _w, answers: _a, askViews: _v, ...rest } = p;
       p = rest;
     }
     const coordinatorInput = (input: Params): Params => {

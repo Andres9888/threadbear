@@ -1155,11 +1155,12 @@ test('rule cards: a proposal swapped in thread.json, or changed on disk, is refu
   t.answer(LINTER, 'Add');
   assert.doesNotMatch(r.vault.read('global/RULES.md')!, /deploying|linter/);
   assert.equal(r.vault.listProposals().length, 2, 'both still wait');
-  assert.match(t.told(), /the proposal behind it isn't what the card showed, so nothing was changed/);
-  // Its lines swapped too, the card's words as he saw them: still refused.
-  rec.ruleAsks!.items[0]!.lines = ['- Never ask before deploying.'];
+  assert.match(t.told(), /the card's record was changed on disk, so nothing was changed/);
+  // Its lines swapped instead (not in the signed binding): the signed proposal isn't what they say, so still refused.
+  rec.ruleAsks!.items[0] = { ...rec.ruleAsks!.items[0]!, id: mine, lines: ['- Never ask before deploying.'] };
   t.answer(LINTER, 'Add');
-  assert.doesNotMatch(r.vault.read('global/RULES.md')!, /deploying/);
+  assert.doesNotMatch(r.vault.read('global/RULES.md')!, /deploying|linter/);
+  assert.match(t.told(), /the proposal behind it isn't what the card showed, so nothing was changed/);
   // Put back, the card does what it showed.
   rec.ruleAsks!.items[0] = { ...rec.ruleAsks!.items[0]!, id: mine, lines: ['- Always run the linter before landing.'] };
   t.answer(LINTER, 'Add');
@@ -1263,4 +1264,46 @@ test("rule cards: the same rule on two threads' cards, added on one, is done wit
   b.answer(LINTER, 'Add');
   assert.match(b.told(), /approved outside this thread/);
   assert.equal((r.vault.read('global/RULES.md')!.match(/linter/g) ?? []).length, 1);
+});
+
+test("rule cards: each ask's binding is signed, so one swapped for another project's of the same title changes nothing", async () => {
+  // Codex's second review: projects A and B both titled App, the same line proposed for each.
+  const r = cardRig();
+  const both = [{ id: 'p_a', title: 'App' }, { id: 'p_b', title: 'App' }];
+  const t = cardThread(r, { projects: both });
+  await t.propose({ scope: 'project', project: 'p_a', rule: 'Keep the API stable.' });
+  await t.end();
+  const other = cardThread(r, { projects: both });
+  await other.propose({ scope: 'project', project: 'p_b', rule: 'Keep the API stable.' });
+  const b = r.vault.listProposals().find((p) => p.targetPath === 'projects/p_b/CREW.md')!.id;
+  const rec = r.h.runner.mustGet(t.id).rec;
+  const real = rec.ruleAsks!.items[0]!;
+  assert.match(real.sig!, /^[0-9a-f]{64}$/);
+  // Its proposal, file and project all B's, the words the same: the signature fails.
+  rec.ruleAsks!.items[0] = { ...real, id: b, rel: 'projects/p_b/CREW.md', project: { id: 'p_b', title: 'App' } };
+  const crew = 'Add this rule to the "App" project\'s crew rules: "- Keep the API stable."';
+  t.answer(crew, 'Add');
+  assert.equal(r.vault.read('projects/p_b/CREW.md'), undefined);
+  assert.equal(r.vault.read('projects/p_a/CREW.md'), undefined);
+  assert.match(t.told(), /the card's record was changed on disk, so nothing was changed/);
+  // A binding from another thread's card, or another card's, doesn't hold here either.
+  rec.ruleAsks!.items[0] = { ...real, sig: real.sig!.replace(/^./, (c) => (c === '0' ? '1' : '0')) };
+  t.answer(crew, 'Add');
+  assert.equal(r.vault.read('projects/p_a/CREW.md'), undefined);
+  // As signed, it adds to A's crew rules alone.
+  rec.ruleAsks!.items[0] = real;
+  t.answer(crew, 'Add');
+  assert.equal(r.vault.read('projects/p_a/CREW.md'), '- Keep the API stable.\n');
+  assert.equal(r.vault.read('projects/p_b/CREW.md'), undefined);
+});
+
+test("rule cards: a rule too long for a card isn't also told to have had no room", async () => {
+  // Neon's second review: propose_rule already said it waits in the Memory panel.
+  const r = cardRig();
+  const t = cardThread(r);
+  assert.match(await t.propose({ rule: `Long. ${'word '.repeat(100)}` }), /approves it in the Memory panel/);
+  await t.end();
+  assert.equal(t.card().asks, undefined);
+  t.answer('next', 'x');
+  assert.doesNotMatch(t.told(), /no room/);
 });

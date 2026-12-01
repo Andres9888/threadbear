@@ -10,6 +10,7 @@
 // Only his answer from his own apps counts: the runner matches it to the ask
 // it put up (Runner.settleRuleAnswers), and a thread's key never sends
 // answers (rpc-gate.ts), so an agent can neither answer the card nor forge one.
+import crypto from 'node:crypto';
 import type { Ask } from './protocol.ts';
 import type { AppendProposal, MemoryVault, RuleProposalNote } from './memory-vault.ts';
 
@@ -31,6 +32,9 @@ export type RuleProposalHost = {
   settle(id: string, add: boolean): { ok: boolean; error?: string };
   // A vault file's approved text now.
   read(rel: string): string | undefined;
+  // An HMAC with the runner's token, for a card's binding (ruleBinding).
+  // Without one, no rule ask can be settled from its card.
+  sign?(text: string): string;
 };
 
 /**
@@ -39,8 +43,9 @@ export type RuleProposalHost = {
  * (memoryVaultMethods: Librarian's approve and dismiss, which also write
  * the approved rules out and tell the apps).
  */
-export function ruleProposalHost(o: { on: () => boolean; vault: Pick<MemoryVault, 'appendProposal' | 'read'>; methods: () => Record<string, ((p: Record<string, unknown>) => unknown) | undefined> }): RuleProposalHost {
+export function ruleProposalHost(o: { on: () => boolean; vault: Pick<MemoryVault, 'appendProposal' | 'read' | 'signRuleCard'>; methods: () => Record<string, ((p: Record<string, unknown>) => unknown) | undefined> }): RuleProposalHost {
   return {
+    sign: (text) => o.vault.signRuleCard(text),
     on: o.on,
     change: (id) => (o.on() ? o.vault.appendProposal(id) : undefined),
     settle: (id, add) => {
@@ -61,7 +66,29 @@ export function ruleProposalHost(o: { on: () => boolean; vault: Pick<MemoryVault
 // which proposal, its file and exact lines, and what else went into its
 // words (the project's title, how many more waited), so they can be made
 // again from the signed proposal and checked before Add does anything.
-export type RuleAsk = { index: number; id: string; question: string; rel: string; where: string; lines: string[]; project?: { id: string; title: string }; more?: number };
+// `sig` signs which thread's card, which ask on it, which proposal and its
+// file, the project, and the words shown (ruleBinding), as thread.json isn't
+// signed: two projects can share a title, so the words alone don't say which.
+export type RuleAsk = { index: number; id: string; question: string; rel: string; where: string; lines: string[]; project?: { id: string; title: string }; more?: number; sig?: string };
+
+/** What a rule ask's signature covers. */
+export function ruleBinding(threadId: string, seq: number, h: RuleAsk): string {
+  return JSON.stringify([threadId, seq, h.index, h.id, h.rel, h.project?.id ?? null, h.question]);
+}
+
+/** Its signature holds for this thread's card of `seq`. */
+export function ruleBindingHolds(host: RuleProposalHost, threadId: string, seq: number, h: RuleAsk): boolean {
+  if (!host.sign || typeof h.sig !== 'string') return false;
+  const want = Buffer.from(host.sign(ruleBinding(threadId, seq, h)), 'utf8');
+  const got = Buffer.from(h.sig, 'utf8');
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+// How the phone, the website or another Mac saw the asks an answer of theirs
+// names (sync.ts realAskAnswers): `partial`, asks whose words the scrubbing
+// on the way changed, so the rule there wasn't shown whole; `unclear`, asks
+// an answer could have meant, as several read the same there.
+export type AskViews = { partial?: string[]; unclear?: string[] };
 
 /**
  * Text drawn as itself by the Markdown the Mac, the phone and the website
@@ -108,9 +135,10 @@ const words = (s: string) => s.replace(/\s+/g, ' ').trim();
  * wait in Librarian. Indexes count from `from`, the card's asks before
  * them. `left`: how many wait in Librarian with no card at all.
  */
-export function ruleAsks(notes: RuleProposalNote[], host: RuleProposalHost, from: number, room = MAX_RULE_CARDS): { asks: Ask[]; held: RuleAsk[]; left: number } {
+export function ruleAsks(notes: RuleProposalNote[], host: RuleProposalHost, from: number, room = MAX_RULE_CARDS): { asks: Ask[]; held: RuleAsk[]; left: string[] } {
   const held: (RuleAsk & { change: AppendProposal })[] = [];
   const seen = new Set<string>();
+  const left: string[] = [];
   let rest = 0;
   for (const n of notes) {
     if (seen.has(n.id)) continue;
@@ -121,6 +149,7 @@ export function ruleAsks(notes: RuleProposalNote[], host: RuleProposalHost, from
     const q = ruleQuestion(change, n.project);
     if (!q || held.length >= Math.min(room, MAX_RULE_CARDS) || held.some((h) => words(h.question) === words(q.question))) {
       rest++;
+      left.push(n.id);
       continue;
     }
     held.push({ index: from + held.length, id: n.id, question: q.question, rel: change.targetPath, where: q.where, lines: change.lines, ...(n.project ? { project: n.project } : {}), change });
@@ -134,7 +163,7 @@ export function ruleAsks(notes: RuleProposalNote[], host: RuleProposalHost, from
     }
   }
   const out = held.map(({ change: _c, ...h }) => h);
-  return { asks: out.map((h) => ({ action: h.question, options: [RULE_ADD, RULE_SKIP] })), held: out, left: last ? 0 : rest };
+  return { asks: out.map((h) => ({ action: h.question, options: [RULE_ADD, RULE_SKIP] })), held: out, left: last ? [] : left };
 }
 
 /** Whether a proposal noted now will have a card (propose_rule's answer to the agent). */
@@ -150,6 +179,16 @@ export function rulePick(answer: string): 'add' | 'skip' | undefined {
 
 export function sameAsk(held: RuleAsk, action: string): boolean {
   return words(held.question) === words(action);
+}
+
+/** A note for an Add from somewhere that didn't show the rule whole: refused, as he hasn't seen what it adds. */
+export function partialNote(held: RuleAsk): string {
+  return `The user picked Add on the rule ${quoted(held.lines)} from the phone or the website, which didn't show all of it (part was hidden as a possible secret), so it wasn't added: it can only be added from the Mac app's card or Librarian > Memory. Tell the user.`;
+}
+
+/** A note for an answer from the phone or website that could have meant any of these rule asks: none is settled. */
+export function unclearNote(held: RuleAsk[]): string {
+  return `The user answered one of the rule cards for ${held.map((h) => quoted(h.lines)).join(', ')} from the phone or the website, where they read the same (part was hidden as a possible secret), so none was changed: they can answer them in Librarian > Memory. Tell the user.`;
 }
 
 // What the card showed, made again from the signed proposal: its file and
