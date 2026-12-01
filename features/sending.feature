@@ -84,6 +84,20 @@ Feature: Sending a message
     And I type "in the thread" where the cursor is
     Then the composer says "in the thread"
 
+  # As Mac text views do (David Clark, 18 Nov). Elsewhere the cursor stays
+  # where it is, as Windows edit boxes leave it.
+  @composer.textbox
+  Scenario: Up on the first line goes to the start, Down on the last to the end
+    When I paste "first\nsecond" into the composer
+    And I press the up arrow
+    And I press the up arrow
+    And I type "X" where the cursor is
+    Then the composer says the lines "Xfirst\nsecond" on a Mac, "firstX\nsecond" elsewhere
+    When I press the down arrow
+    And I press the down arrow
+    And I type "Y" where the cursor is
+    Then the composer says the lines "Xfirst\nsecondY" on a Mac, "firstX\nsecondY" elsewhere
+
   @composer.textbox
   Scenario: What I've typed stays with its thread
     When I type "half a thought" in the composer
