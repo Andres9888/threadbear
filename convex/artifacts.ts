@@ -63,6 +63,7 @@ export const artifactDataRequest = v.union(
     table: v.string(),
     id: v.string(),
     tableId: v.optional(v.string()),
+    createdAt: v.optional(v.number()),
   }),
 );
 
@@ -615,7 +616,7 @@ export async function runArtifactData(ctx: MutationCtx, opts: { slug: string; is
     return { ok: true, status: 200, result: { row: res.row } };
   }
   if (req.op !== 'remove') return { ok: false, status: 400, error: 'Unknown operation.' };
-  const res = await ctx.runMutation(components.artifactData.lib.removeRow, { slug, table: req.table, id: req.id, ...(req.tableId !== undefined ? { tableId: req.tableId } : {}) });
+  const res = await ctx.runMutation(components.artifactData.lib.removeRow, { slug, table: req.table, id: req.id, ...(req.tableId !== undefined ? { tableId: req.tableId } : {}), ...(req.createdAt !== undefined ? { createdAt: req.createdAt } : {}) });
   if (!res.ok) return { ok: false, status: res.code === 'missing' ? 404 : 400, error: res.error };
   return { ok: true, status: 200, result: { removed: res.removed } };
 }

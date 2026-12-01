@@ -164,7 +164,8 @@ export function parseArtifactDataRequest(body: Record<string, unknown>) {
       if (!table || !id) return null;
       const tableId = body.tableId === undefined ? undefined : str(body.tableId);
       if (tableId === null) return null;
-      return { op: 'remove' as const, table, id, ...(tableId !== undefined ? { tableId } : {}) };
+      const createdAt = typeof body.createdAt === 'number' && Number.isFinite(body.createdAt) ? body.createdAt : undefined;
+      return { op: 'remove' as const, table, id, ...(tableId !== undefined ? { tableId } : {}), ...(createdAt !== undefined ? { createdAt } : {}) };
     }
     default:
       return null;

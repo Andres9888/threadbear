@@ -1731,7 +1731,8 @@ async function main(): Promise<void> {
       req = { op: 'list', table, order: r.order === 'asc' ? 'asc' : 'desc', ...(limit !== undefined ? { limit } : {}), ...(cursor ? { cursor } : {}) };
     } else if (r?.op === 'remove' && table && typeof r.id === 'string' && r.id.length <= 64) {
       const tableId = typeof r.tableId === 'string' && r.tableId.length <= 64 ? r.tableId : undefined;
-      req = { op: 'remove', table, id: r.id, ...(tableId ? { tableId } : {}) };
+      const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : undefined;
+      req = { op: 'remove', table, id: r.id, ...(tableId ? { tableId } : {}), ...(createdAt !== undefined ? { createdAt } : {}) };
     }
     else throw new RpcError(ErrorCode.badParams, 'Ask for tables, list or remove.');
     const source = crypto.createHash('sha256').update(p.path).digest('hex');

@@ -97,7 +97,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       removeRow: FunctionReference<
         "mutation",
         "internal",
-        { id: string; slug: string; table: string; tableId?: string },
+        {
+          createdAt?: number;
+          id: string;
+          slug: string;
+          table: string;
+          tableId?: string;
+        },
         | { ok: true; removed: boolean }
         | { code: "missing" | "invalid"; error: string; ok: false },
         Name

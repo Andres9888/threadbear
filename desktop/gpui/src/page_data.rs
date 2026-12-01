@@ -53,9 +53,6 @@ pub(crate) struct PageData {
     /// The columns shown, worked out when the rows or the table change
     /// rather than at every frame.
     pub cols: Vec<String>,
-    /// Rows deleted here that the runner hasn't confirmed: kept out of
-    /// anything read meanwhile.
-    pub pending: std::collections::HashSet<String>,
 }
 
 /// The page the Data view stands in for: its name, for an export's file,
@@ -392,7 +389,6 @@ impl SidePane {
                             data.rows.clear();
                             data.more = None;
                             data.confirming = None;
-                            data.pending.clear();
                         }
                         let tables = parse_tables(&result);
                         let was = data.table().map(|t| (t.name.clone(), t.id.clone()));
@@ -473,8 +469,7 @@ impl SidePane {
                 data.loading = false;
                 match result {
                     Ok(result) => {
-                        let (mut rows, cursor) = parse_rows(&result);
-                        rows.retain(|r| !data.pending.contains(&r.id));
+                        let (rows, cursor) = parse_rows(&result);
                         if more {
                             data.rows.extend(rows);
                         } else {
@@ -527,9 +522,10 @@ impl SidePane {
         self.load_page_rows(panel_id, opened, false, cx);
     }
 
-    /// Delete, after its second click: gone from the list at once, kept out
-    /// of anything read before the runner confirms, and back with the
-    /// runner's reason if it says no.
+    /// Delete, after its second click: gone from the list at once. Anything
+    /// still being read was read before it, so that's dropped, and once the
+    /// runner answers the view reads the table again, counts and all, with
+    /// the runner's reason if it said no.
     fn delete_page_row(&mut self, panel_id: &str, opened: u64, id: String, cx: &mut Context<Self>) {
         let Some((data, real)) = self.page_data_mut(panel_id, opened) else {
             return;
@@ -544,15 +540,23 @@ impl SidePane {
         let Some((table, table_id)) = data.table().map(|t| (t.name.clone(), t.id.clone())) else {
             return;
         };
-        data.pending.insert(id.clone());
+        let created = data.rows.iter().find(|r| r.id == id).map(|r| r.created_at);
+        data.generation += 1;
+        data.loading = false;
         data.rows.retain(|r| r.id != id);
+        data.cols = data.columns();
         if let Some(t) = data.tables.get_mut(data.selected) {
             t.rows = t.rows.saturating_sub(1);
         }
         let url = data.url.clone();
+        // The row as shown: one put in its place under the same id since
+        // (a visitor removing it and adding another) isn't this one.
         let mut req = json!({ "op": "remove", "table": table, "id": id });
         if let Some(table_id) = &table_id {
             req["tableId"] = json!(table_id);
+        }
+        if let Some(created) = created {
+            req["createdAt"] = json!(created);
         }
         let call = self.page_data_call(&real, url.as_deref(), req);
         let panel_id = panel_id.to_owned();
@@ -563,18 +567,17 @@ impl SidePane {
                 let Some((data, _)) = this.page_data_mut(&panel_id, opened) else {
                     return;
                 };
-                data.pending.remove(&id);
-                let Err(message) = result else {
-                    return;
-                };
                 // Only for the copy and table still on screen.
                 let same = data.showing
                     && data.url == url
                     && data.table().map(|t| (&t.name, &t.id)) == Some((&table, &table_id));
-                if same {
-                    data.notice = Some(format!("Couldn't delete: {message}"));
-                    this.load_page_tables(&panel_id, opened, true, cx);
+                if !same {
+                    return;
                 }
+                if let Err(message) = result {
+                    data.notice = Some(format!("Couldn't delete: {message}"));
+                }
+                this.load_page_tables(&panel_id, opened, true, cx);
                 cx.notify();
             })
             .ok();
