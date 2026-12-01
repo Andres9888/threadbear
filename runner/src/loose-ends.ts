@@ -170,10 +170,14 @@ export async function editedLooseEnds(edited: string[], commits: string[], skip?
 // one is open, one line per branch, naming the PR when GitHub has one. A
 // merged or closed PR whose head is still the branch's tip isn't (a squash
 // merge leaves the commits off main for good); one from before newer pushes
-// to a reused branch doesn't cover them. A commit no remote branch has any
-// more (rebased and force-pushed) can't be told, so it's left out. Known
-// gaps (Codex's review): only origin is looked at, so work pushed to a fork
-// remote isn't seen; a branch squashed into another thread's stacked base
+// to a reused branch doesn't cover them. In a fork the PR is usually on
+// the repo it came from, its `upstream` remote, so that's asked too, for a
+// PR from origin's owner: one merged there at the branch's tip isn't open
+// either (Crispaul Obana's PR #136, 30 Nov 2026), and one closed there
+// unmerged still is, as main here lacks the work. A commit no remote branch
+// has any more (rebased and force-pushed) can't be told, so it's left out.
+// Known gaps (Codex's review): only origin's branches are looked at, so
+// work pushed to another fork remote isn't seen; a branch squashed into another thread's stacked base
 // counts as done there; and a repo it only reached through a shell, outside
 // its own folder, isn't found. end_turn's needs rule covers what this
 // misses.
@@ -202,13 +206,19 @@ async function unmergedLooseEnds(top: string, pushed: string[], prs: PrLookup, b
   const into = main.slice('origin/'.length);
   const url = await readGit(top, ['remote', 'get-url', 'origin']);
   const repo = url.ok ? githubRepo(url.stdout.trim()) : undefined;
+  const up = repo ? await readGit(top, ['remote', 'get-url', 'upstream']) : undefined;
+  const parent = up?.ok ? githubRepo(up.stdout.trim()) : undefined;
+  const upstream = repo && parent && parent.toLowerCase() !== repo.toLowerCase() ? parent : undefined;
   const out: LooseEnd[] = [];
   for (const branch of [...branches].sort()) {
     if (out.length >= MAX_UNMERGED) break;
-    const pr = repo && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch) : undefined;
-    if (pr && pr.state !== 'OPEN') {
-      const tip = await readGit(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
-      if (tip.ok && tip.stdout.trim() === pr.headRefOid) continue;
+    const tip = await readGit(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
+    const atTip = (p: Pr) => tip.ok && tip.stdout.trim() === p.headRefOid;
+    let pr = repo && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch) : undefined;
+    if (pr && pr.state !== 'OPEN' && atTip(pr)) continue;
+    if (pr?.state !== 'OPEN' && repo && upstream && budget.lookups++ < MAX_LOOKUPS) {
+      pr = await prs(upstream, branch, repo.split('/')[0]);
+      if (pr?.state === 'MERGED' && atTip(pr)) continue;
     }
     out.push({
       kind: 'unmerged',
@@ -225,28 +235,29 @@ export function githubRepo(url: string): string | undefined {
 }
 
 export type Pr = { number: number; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; headRefOid?: string };
-export type PrLookup = (repo: string, branch: string) => Promise<Pr | undefined>;
+export type PrLookup = (repo: string, branch: string, owner?: string) => Promise<Pr | undefined>;
 
-// The newest PR from that branch, through the gh CLI, or undefined (no gh,
-// not signed in, offline, no PR). Run outside the repo with -R, so the
-// repo's own git config never runs under gh. Kept a minute, the lookup
+// The newest PR from that branch (from `owner`'s repo, when given), through
+// the gh CLI, or undefined (no gh, not signed in, offline, no PR). gh's
+// --head takes no owner, and any fork can have a branch of that name, so
+// with one a page of PRs is read and picked from here. Run outside the repo
+// with -R, so the repo's own git config never runs under gh. Kept a minute, the lookup
 // itself included, as opening a thread checks again every few seconds.
 const PR_TTL_MS = 60_000;
 const prCache = new Map<string, { at: number; pr: Promise<Pr | undefined> }>();
-export const githubPr: PrLookup = (repo, branch) => {
-  const key = `${repo}#${branch}`;
+export const githubPr: PrLookup = (repo, branch, owner) => {
+  const key = `${repo}#${branch}#${owner ?? ''}`;
   const hit = prCache.get(key);
   if (hit && Date.now() - hit.at < PR_TTL_MS) return hit.pr;
   const pr = new Promise<Pr | undefined>((resolve) => {
     execFile(
       'gh',
-      ['pr', 'list', '-R', repo, '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,isDraft,headRefOid'],
+      ['pr', 'list', '-R', repo, '--head', branch, '--state', 'all', '--limit', owner ? '30' : '1', '--json', 'number,state,isDraft,headRefOid,headRepositoryOwner'],
       { cwd: os.tmpdir(), timeout: 15_000, killSignal: 'SIGKILL', env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' } },
       (err, stdout) => {
         if (err) return resolve(undefined);
         try {
-          const [p] = JSON.parse(String(stdout)) as Pr[];
-          resolve(p && typeof p.number === 'number' ? p : undefined);
+          resolve(newestPr(JSON.parse(String(stdout)), owner));
         } catch {
           resolve(undefined);
         }
@@ -256,6 +267,15 @@ export const githubPr: PrLookup = (repo, branch) => {
   prCache.set(key, { at: Date.now(), pr });
   return pr;
 };
+
+type GhPr = Pr & { headRepositoryOwner?: { login?: string } | null };
+
+// gh lists newest first: the first, or the first from `owner`'s repo
+// (headRepositoryOwner is null once a fork is deleted).
+export function newestPr(list: GhPr[], owner?: string): Pr | undefined {
+  const p = owner ? list.find((x) => x.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase()) : list[0];
+  return p && typeof p.number === 'number' ? p : undefined;
+}
 
 // Background work the thread's CLI is still running (a shell, a monitor,
 // a sub-agent): archiving stops the CLI and that with it, so the line

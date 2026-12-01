@@ -9,7 +9,7 @@ import { makeHarness, tmpDir } from '../helpers/fakes.ts';
 import { sh, shPath } from '../helpers/platform.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
-import { anyOpen, childLooseEnds, editedLooseEnds, githubRepo, runningLooseEnds, scheduleLooseEnds, worktreeLooseEnds, type Pr, type PrLookup } from '../../src/loose-ends.ts';
+import { anyOpen, childLooseEnds, editedLooseEnds, githubRepo, newestPr, runningLooseEnds, scheduleLooseEnds, worktreeLooseEnds, type Pr, type PrLookup } from '../../src/loose-ends.ts';
 import { droppedOpenLines, needsFromTool } from '../../src/needs.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { Scrubber } from '../../src/scrub.ts';
@@ -398,6 +398,60 @@ test('looseEnds: work pushed to a branch that main lacks is open until its PR is
   assert.equal(githubRepo('git@github.com:convex/website.git'), 'convex/website');
   assert.equal(githubRepo('https://github.com/mikecann/threadbear'), 'mikecann/threadbear');
   assert.equal(githubRepo('https://gitlab.com/a/b.git'), undefined);
+});
+
+// 30 Nov 2026 (Crispaul Obana's fork): his PR #136 was squash-merged on
+// Mike's repo, and his done card went on saying the branch wasn't on main,
+// as only his fork (origin) was asked about a PR.
+test("looseEnds: a fork's branch is done once the upstream repo merged its PR at the branch's tip", async () => {
+  const root = fs.realpathSync(tmpDir('tb-loose-fork-'));
+  const remote = path.join(root, 'remote.git');
+  sh(root, `git init -q --bare -b main ${remote}`);
+  const repo = path.join(root, 'app');
+  fs.mkdirSync(repo);
+  sh(repo, `git init -q -b main && git remote add origin ${remote} && echo one > a.txt && git add -A && git commit -qm init && git push -q -u origin main && git remote set-head origin main`);
+  sh(repo, 'git checkout -q -b feat/x && echo two > a.txt && git commit -qam x && git push -q -u origin feat/x');
+  sh(repo, `git remote set-url origin https://github.com/fan/app.git && git config remote.origin.pushurl ${remote} && git remote add upstream https://github.com/mike/app.git`);
+  const sha = sh(repo, 'git rev-parse HEAD');
+  const asked: string[] = [];
+  const ends = (byRepo: Record<string, Pr>) => {
+    asked.length = 0;
+    const prs: PrLookup = async (r, b, owner) => {
+      asked.push([r, b, owner].filter(Boolean).join(' '));
+      return byRepo[r];
+    };
+    return editedLooseEnds([path.join(repo, 'a.txt')], [], undefined, { pushed: [sha], prs });
+  };
+  const pr = (state: Pr['state'], headRefOid = sha): Pr => ({ number: 136, state, isDraft: false, headRefOid });
+  const notOnMain = [{ kind: 'unmerged', text: "Work it pushed to feat/x in app isn't on main" }];
+  const openPr = [{ kind: 'unmerged', text: "PR #136 in app isn't merged" }];
+  // Merged upstream at the tip: done, and upstream is asked for the fork owner's PR.
+  assert.deepEqual(await ends({ 'mike/app': pr('MERGED') }), []);
+  assert.deepEqual(asked, ['fan/app feat/x', 'mike/app feat/x fan']);
+  // Merged before newer pushes, closed unmerged, or never offered: still open.
+  assert.deepEqual(await ends({ 'mike/app': pr('MERGED', 'f'.repeat(40)) }), notOnMain);
+  assert.deepEqual(await ends({ 'mike/app': pr('CLOSED') }), notOnMain);
+  assert.deepEqual(await ends({}), notOnMain);
+  assert.deepEqual(await ends({ 'mike/app': pr('OPEN') }), openPr);
+  // The fork's own PR answers first; an old merged one there doesn't hide upstream's.
+  assert.deepEqual(await ends({ 'fan/app': pr('MERGED') }), []);
+  assert.deepEqual(asked, ['fan/app feat/x']);
+  assert.deepEqual(await ends({ 'fan/app': pr('OPEN'), 'mike/app': pr('MERGED') }), openPr);
+  assert.deepEqual(await ends({ 'fan/app': pr('MERGED', 'f'.repeat(40)), 'mike/app': pr('MERGED') }), []);
+  // An upstream that's origin itself, or isn't on GitHub, isn't asked.
+  for (const url of ['git@github.com:Fan/App.git', 'https://gitlab.com/mike/app.git']) {
+    sh(repo, `git remote set-url upstream ${url}`);
+    assert.deepEqual(await ends({ 'mike/app': pr('MERGED') }), notOnMain);
+    assert.deepEqual(asked, ['fan/app feat/x']);
+  }
+});
+
+test("looseEnds: upstream's PR is the newest from the fork's owner, not another fork's branch of the same name", () => {
+  const of = (number: number, login?: string) => ({ number, state: 'MERGED' as const, isDraft: false, headRepositoryOwner: login ? { login } : null });
+  assert.equal(newestPr([of(9, 'other'), of(8), of(7, 'Fan'), of(6, 'fan')], 'fan')?.number, 7);
+  assert.equal(newestPr([of(9, 'other'), of(8)], 'fan'), undefined);
+  assert.equal(newestPr([of(9, 'other')])?.number, 9);
+  assert.equal(newestPr([]), undefined);
 });
 
 // 13 Nov 2026 (thread b7dd46fc): of the 14 lines agents had put on Mike's
