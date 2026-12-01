@@ -118,12 +118,26 @@ Feature: The review as a canvas
     And the board flies to option "B", shot 2
     Then HTML option "B", shot 2 is live on the board
     When I turn the mouse wheel over the middle of the board
-    Then the board kept its zoom
+    Then HTML option "B", shot 2 scrolled its own page
+    And the board kept its zoom
     When I turn the mouse wheel with Command over the middle of the board
     Then the board zoomed
     When I press "Circle a part (O)" on the board
     And I turn the mouse wheel over the middle of the board
     Then the board zoomed
+
+  # Mike, 1 Dec 2026: a wheel over a scrollable card did nothing until he
+  # clicked in it. The wheel goes through the window's own dispatch here, so
+  # it runs without the real screen, and checks the page itself moved.
+  @review.canvas @review.media @swift-pending @windows-pending @linux-pending
+  Scenario: A mouse wheel over scrollable live HTML scrolls its page with nothing clicked
+    Given the agent shows a scrollable HTML option
+    When I open that review
+    And the board flies to option "B", shot 2
+    Then HTML option "B", shot 2 is live on the board
+    When the mouse wheel turns over the middle of the board, with nothing clicked
+    Then HTML option "B", shot 2 scrolled its own page
+    And the board kept its zoom
 
   # Mike, 30 Nov 2026: scrolling a page and moving out quickly zoomed the
   # board with the scroll's last notches. A spin stays where it started, and

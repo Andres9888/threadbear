@@ -12,7 +12,7 @@ import { okValue, sleep } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { reviewId } from './review.steps.ts';
 
-type CanvasState = { camera?: number[]; pageBounds?: number[]; on: boolean; stop: number; stops: number; lit: string; notesOn: boolean; agentMarks: number; tool: string; marks: string[]; mediaNotice?: string | null; playing?: string | null; liveCards?: [number, number][] };
+type CanvasState = { camera?: number[]; pageBounds?: number[]; on: boolean; stop: number; stops: number; lit: string; notesOn: boolean; agentMarks: number; tool: string; marks: string[]; mediaNotice?: string | null; playing?: string | null; liveCards?: [number, number][]; cardScrolls?: [number, number, number][] | null };
 type WithCanvas = { status?: string; reply: string; error?: string; replyKeys?: boolean; pageKeys?: boolean; nativeKeyboard?: string; canvas?: CanvasState | null };
 
 async function board(world: ThreadbearWorld, cmd: Record<string, unknown> = {}): Promise<WithCanvas> {
@@ -318,6 +318,7 @@ async function wheelOverBoard(world: ThreadbearWorld, withCommand: boolean, star
   await world.app.do({ cmd: 'front', review: reviewId(world) });
   await sleep(400);
   wheelFrom.set(world, await stillCamera(world));
+  pageFrom.set(world, await cardScrolls(world).catch(() => []));
   const pid = (world.app as unknown as { pid?: number }).pid;
   assert.ok(pid, 'the app is running');
   // Front to back, so the first big one of the app's is the review it just brought forward.
@@ -347,6 +348,36 @@ When('I spin the mouse wheel over the middle of the board and carry on beside it
 });
 When('I turn the mouse wheel beside the middle of the board', async function (this: ThreadbearWorld) {
   await wheelOverBoard(this, false, 'beside');
+});
+// The wheel handed to the board window's own event dispatch (the automation
+// build's canvasWheel), the pointer left where it is, so no real screen is
+// needed: Mike, 1 Dec 2026, a wheel over a scrollable card did nothing until
+// he clicked it, and "the board kept its zoom" alone passes a dead wheel too.
+const pageFrom = new WeakMap<ThreadbearWorld, [number, number, number][]>();
+async function cardScrolls(world: ThreadbearWorld): Promise<[number, number, number][]> {
+  // The app reads each page a call behind, so ask until two answers agree.
+  let last = '';
+  let now: [number, number, number][] = [];
+  await untilBoard(world, 'the cards\' pages still', (s) => {
+    now = s.canvas?.cardScrolls ?? [];
+    const same = JSON.stringify(now) === last && now.length > 0;
+    last = JSON.stringify(now);
+    return same;
+  });
+  return now;
+}
+When('the mouse wheel turns over the middle of the board, with nothing clicked', async function (this: ThreadbearWorld) {
+  wheelFrom.set(this, await stillCamera(this));
+  pageFrom.set(this, await cardScrolls(this));
+  await board(this, { canvasWheel: [0.5, 0.5, -4] });
+  await sleep(600);
+});
+Then('HTML option {string}, shot {int} scrolled its own page', async function (this: ThreadbearWorld, id: string, shot: number) {
+  const opt = id.charCodeAt(0) - 65;
+  const at = (list: [number, number, number][]) => list.find(([o, sh]) => o === opt && sh === shot - 1)?.[2];
+  const before = at(pageFrom.get(this) ?? []);
+  assert.notEqual(before, undefined, `HTML ${id} shot ${shot} never said how far it had scrolled`);
+  await untilBoard(this, `HTML ${id} shot ${shot}'s page scrolled from ${before}`, (s) => (at(s.canvas?.cardScrolls ?? []) ?? 0) > before!);
 });
 Then('the board kept its zoom', async function (this: ThreadbearWorld) {
   const before = wheelFrom.get(this);

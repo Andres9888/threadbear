@@ -121,6 +121,15 @@ static NSString *const TBSubframeClientGuard =
      "    const s = document.createElement('style');"
      "    s.textContent = 'html,body{overscroll-behavior:contain!important;}';"
      "    host.appendChild(s);"
+     // WebKit's own scrollers draw a track but no thumb inside the board's scaled
+     // iframes (Mike, 1 Dec 2026), so draw one in the page. Put first, so a
+     // card's own scrollbar styles still win.
+     "    const bar = document.createElement('style');"
+     "    bar.textContent = '::-webkit-scrollbar{width:12px;height:12px;background:transparent}'"
+     "      + '::-webkit-scrollbar-thumb{background:rgba(140,140,150,.6);border-radius:6px;border:3px solid transparent;background-clip:content-box}'"
+     "      + '::-webkit-scrollbar-thumb:hover{background-color:rgba(170,170,180,.85)}'"
+     "      + '::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}';"
+     "    host.insertBefore(bar, host.firstChild);"
      "  };"
      "  const isScrollStyle = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';"
      "  const canScroll = () => {"
@@ -273,6 +282,11 @@ static void tb_place_in_parent(NSView *view, NSRect slot) {
 @property(nonatomic, copy) NSArray<TBScrollZone *> *scrollZones;
 // Card tokens that reported genuinely scrollable content (from defaultClientWorld).
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *scrollableCards;
+// Each card's frame, as its scrollability report came from (for specs to read
+// how far a card's page has scrolled: tb_canvas_debug_card_scrolls).
+@property(nonatomic, strong) NSMutableDictionary<NSString *, WKFrameInfo *> *cardFrames;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *cardScrolls;
+@property(nonatomic, copy) NSString *cardScrollsJSON;
 @end
 
 @implementation TBCanvasWebView {
@@ -562,6 +576,8 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
     TBCanvasWebView *wv = [[TBCanvasWebView alloc] initWithFrame:NSZeroRect configuration:config];
     wv.instanceId = instanceId;
     wv.scrollableCards = [NSMutableDictionary dictionary];
+    wv.cardFrames = [NSMutableDictionary dictionary];
+    wv.cardScrolls = [NSMutableDictionary dictionary];
     wv.navigationDelegate = self;
     wv.UIDelegate = self;
     wv.allowsLinkPreview = NO;
@@ -609,6 +625,9 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
       return;
     }
     BOOL scrollable = [(NSNumber *)message.body boolValue];
+    if (self.webView.cardFrames.count < 64 || self.webView.cardFrames[token]) {
+      self.webView.cardFrames[token] = frame;
+    }
     if (!scrollable) {
       [self.webView.scrollableCards removeObjectForKey:token];
       return;
@@ -1038,6 +1057,64 @@ bool tb_canvas_edit(void *handle, const char *command) {
     return false;
   }
   return [NSApp sendAction:sel to:nil from:host.webView];
+}
+
+// For specs (the automation build's canvasWheel): mouse-wheel notches handed
+// to the board's window at a point in this view (top-left origin), through
+// AppKit's own dispatch, as a notched wheel sends them. The real pointer never
+// moves, so this runs on a check host's desktop, locked or not.
+void tb_canvas_debug_wheel(void *handle, double x, double y, int32_t notches) {
+  if (!handle || notches == 0) {
+    return;
+  }
+  TBCanvasHost *host = (__bridge TBCanvasHost *)handle;
+  NSWindow *window = host.webView.window;
+  if (!window) {
+    return;
+  }
+  TBCanvasWebView *wv = host.webView;
+  NSPoint inView = NSMakePoint(x, wv.isFlipped ? y : NSHeight(wv.bounds) - y);
+  NSPoint inWindow = [wv convertPoint:inView toView:nil];
+  // A windowless event's locationInWindow is its screen point (bottom-left
+  // origin): put it where that reads as the point in the window.
+  double screenH = NSMaxY(NSScreen.screens.firstObject.frame);
+  int32_t step = notches > 0 ? 1 : -1;
+  for (int32_t i = 0; i < abs(notches); i++) {
+    CGEventRef e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitLine, 1, step, 0, 0);
+    if (!e) {
+      return;
+    }
+    CGEventSetLocation(e, CGPointMake(inWindow.x, screenH - inWindow.y));
+    NSEvent *ev = [NSEvent eventWithCGEvent:e];
+    CFRelease(e);
+    [window sendEvent:ev];
+  }
+}
+
+// For specs: how far each live card's page has scrolled, as JSON
+// ({"<card token>": scrollTop}). Reads what the last call asked each card for
+// and asks again, so call it until it settles. Valid until the next call.
+const char *tb_canvas_debug_card_scrolls(void *handle) {
+  if (!handle) {
+    return "{}";
+  }
+  TBCanvasHost *host = (__bridge TBCanvasHost *)handle;
+  TBCanvasWebView *wv = host.webView;
+  for (NSString *token in wv.cardFrames.allKeys) {
+    WKFrameInfo *frame = wv.cardFrames[token];
+    __weak TBCanvasWebView *weakView = wv;
+    [wv evaluateJavaScript:@"(document.scrollingElement || document.documentElement).scrollTop"
+                   inFrame:frame
+            inContentWorld:WKContentWorld.defaultClientWorld
+         completionHandler:^(id result, NSError *error) {
+           if (!error && [result isKindOfClass:[NSNumber class]]) {
+             weakView.cardScrolls[token] = result;
+           }
+         }];
+  }
+  NSData *json = [NSJSONSerialization dataWithJSONObject:wv.cardScrolls options:0 error:nil];
+  wv.cardScrollsJSON = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"{}";
+  return wv.cardScrollsJSON.UTF8String;
 }
 
 void tb_canvas_close(void *handle) {
