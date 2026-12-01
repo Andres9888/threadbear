@@ -629,11 +629,14 @@ restart wait for busy threads. It hands over instead:
   or are deleted, so another restart before then (a deploy, a crash, a
   rollback) still sends them. If the thread comes across from disk at a
   later start (its runner stopped), the limit counts from the later of the
-  restart and the thread's last activity before that start. A resume that
-  is already in the thread, sent or queued by a rollback to a release
-  before this file, isn't sent again, and a rollback's replay of a resume
+  restart and the thread's last event before that start. A resume a
+  runner has already dealt with (sent, queued, or noted as not carried on,
+  as a rollback to a release before this file does without updating it)
+  isn't sent again or noted twice, and a rollback's replay of a resume
   still queued updates it rather than queueing a second. Once a runner has
-  begun restarting or handing over, it leaves the file to the next one.
+  begun restarting or handing over, it leaves the file, and any thread that
+  comes across then, to the next one. A file it can't read is left for the
+  next start rather than written over.
 - When a restart stops a turn with messages still queued, recovery's
   `system.note` listing them has `queuedUserInput: true` if any was
   someone's own (not the runner's or a schedule's). That counts as a

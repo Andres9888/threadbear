@@ -372,7 +372,7 @@ test('a rollback updates a queued resume rather than queueing a second one', asy
   assert.ok(resumed[0].text.includes(ROLLBACK_NOTE));
 });
 
-test('a failed deferred save leaves ready resumes free to go and is tried again', async () => {
+test('a failed deferred save leaves ready resumes free to go and is tried again', async (context) => {
   const { h, t, s, kept, boot } = await deferredResume();
   const before = primary(h, [...kept]);
   const ready = before.runner.create({ text: 'Ready', accountId: 'claude-3' }).thread;
@@ -383,13 +383,18 @@ test('a failed deferred save leaves ready resumes free to go and is tried again'
   request.resumes.push({ threadId: ready.id, text: 'Resume now', requestedAt: request.requestedAt });
   fs.writeFileSync(requestFile, JSON.stringify(request));
   const file = deferredFile(h);
-  fs.mkdirSync(file);
+  const rename = fs.renameSync;
+  const locked = context.mock.method(fs, 'renameSync', (...args: Parameters<typeof fs.renameSync>) => {
+    if (args[1] === file) throw Object.assign(new Error('file is locked'), { code: 'EBUSY' });
+    return rename(...args);
+  });
 
   const first = boot('B');
   assert.equal(first.adapter.last.sent[0].text, 'Resume now');
   assert.equal(fs.existsSync(requestFile), false);
+  assert.equal(fs.existsSync(file), false);
   h.clock.advance(1_000);
-  fs.rmdirSync(file);
+  locked.mock.restore();
   h.clock.advance(2_000);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].threadId, t.id);
   s.result('completed');
@@ -443,6 +448,103 @@ test("a deleted thread's deferred resume is dropped", async () => {
   assert.ok(fs.existsSync(deferredFile(h)));
   first.runner.publish({ method: 'thread.deleted', params: { threadId: t.id } });
   assert.equal(fs.existsSync(deferredFile(h)), false);
+});
+
+for (const archived of [false, true]) test(`a deferred resume an older rollback declined ${archived ? 'while archived' : 'after a user message'} is discarded quietly`, async () => {
+  const { h, t, kept, boot } = await deferredResume('planned-release');
+  boot('B');
+  await h.runner.shutdown();
+  kept.clear();
+
+  const { file, restore } = hideDeferredResumes(h);
+  const before = primary(h, []);
+  if (archived) {
+    before.runner.update({ threadId: t.id, archived: true });
+  } else {
+    before.runner.send(t.id, 'Please stop here');
+    before.adapter.last.init();
+    before.adapter.last.result('completed');
+  }
+  const older = boot('A', true);
+  assert.equal(older.adapter.sessions.length, 0);
+  const note = older.runner.events(t.id).events.at(-1);
+  assert.equal(note?.type, 'system.note');
+  assert.match(note.text, /Not carrying on by itself/);
+  if (archived) older.runner.update({ threadId: t.id, archived: false });
+  restore();
+
+  h.clock.advance(MIN);
+  const next = boot('D');
+  assert.equal(next.adapter.sessions.length, 0);
+  const notes = next.runner.events(t.id).events.filter((e) => e.type === 'system.note' && e.text.startsWith('Runner restarted'));
+  assert.deepEqual(notes, [note]);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test("a deferred resume's age counts from the old runner's last event when it died mid-turn", async () => {
+  const { h, s, kept, boot } = await deferredResume();
+  boot('B').restarter.proven();
+  h.clock.advance(20 * MIN);
+  s.text('m1:0', 'still working');
+  h.runner.flush();
+  // The old runner dies: no shutdown to record its last activity.
+  kept.clear();
+  h.clock.advance(MIN);
+  const next = boot('B');
+  assert.equal(next.adapter.last.sent[0].text, 'Check the update');
+});
+
+test('a thread that comes across once a restart has begun leaves its resume to the next runner', async () => {
+  const { h, t, s, kept, boot } = await deferredResume();
+  const first = boot('B');
+  first.restarter.request({ release: 'C' });
+  s.result('completed');
+  await tick();
+  assert.equal(kept.size, 0);
+  assert.ok(first.runner.adopt(t.id));
+  first.restarter.resumeAdopted(t.id);
+  assert.equal(first.adapter.sessions.length, 0);
+  await first.runner.shutdown();
+  h.clock.advance(MIN);
+  const next = boot('C');
+  assert.match(next.adapter.last.sent[0].text, /\n\nCheck the update$/);
+  const notes = next.runner.events(t.id).events.filter((e) => e.type === 'system.note' && e.text.startsWith('Runner restarted'));
+  assert.equal(notes.length, 1);
+});
+
+test('an unreadable deferred file is left alone rather than written over', async (context) => {
+  const { h, t, kept, boot } = await deferredResume();
+  boot('B').restarter.proven();
+  const file = deferredFile(h);
+  const saved = fs.readFileSync(file, 'utf8');
+  // Another restart with a resume for another kept thread, which would be saved.
+  const at = new Date(h.clock.now()).toISOString();
+  kept.add('other');
+  fs.writeFileSync(restartPath(h.home), JSON.stringify({ when: 'idle', requestedAt: at, fromVersion: 'B', resumes: [{ threadId: 'other', text: 'Other', requestedAt: at }] }));
+  const read = fs.readFileSync;
+  const locked = context.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === file) throw Object.assign(new Error('file is busy'), { code: 'EBUSY' });
+    return read(...args);
+  });
+  const next = boot('B');
+  next.runner.publish({ method: 'thread.deleted', params: { threadId: t.id } });
+  locked.mock.restore();
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
+});
+
+test("a rollback's notice isn't repeated when the thread comes across on a later release", async () => {
+  const { t, s, kept, boot } = await deferredResume();
+  boot('B');
+  boot('A', true);
+  const next = boot('C');
+  s.result('completed');
+  await tick();
+  assert.equal(kept.size, 0);
+  assert.ok(next.runner.adopt(t.id));
+  next.restarter.resumeAdopted(t.id);
+  const sent = next.adapter.last.sent[0].text;
+  assert.ok(!sent.includes(ROLLBACK_NOTE));
+  assert.match(sent, /Release B isn't running \(this is C\)/);
 });
 
 test('rollback details survive another start before a deferred resume with no release asked for', async () => {
