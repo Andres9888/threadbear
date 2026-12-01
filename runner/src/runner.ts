@@ -5409,6 +5409,11 @@ export class Runner {
     }
     rt.approvals.clear();
     for (const r of [...(rt.reviews?.values() ?? [])]) r.cancel({ decision: 'expired', message: 'The thread was deleted.' });
+    // Its turn never ends now (the CLI's result goes nowhere): an edit
+    // waiting for it to end is let go, and finds the thread gone.
+    const waiters = rt.turnEndWaiters ?? [];
+    rt.turnEndWaiters = undefined;
+    for (const w of waiters) w();
     const session = dropped.ok ? dropped.out.forgot : undefined;
     const ended = session?.end({ hard: true }).catch((e: unknown) => this.log.warn('stopping a deleted thread failed', { threadId, error: String(e) }));
     this.archiveNative(st, ended ?? rt.closing);
