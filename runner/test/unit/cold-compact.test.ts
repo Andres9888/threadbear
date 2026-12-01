@@ -400,3 +400,66 @@ test("Stop while it compacts keeps a moved thread's notice for the next message"
   assert.ok(sent.endsWith('Go on then'));
   assert.equal(h.runner.mustGet(id).rec.agentNotice, undefined, 'told once');
 });
+
+// A thread whose folder was deleted, moved to the default one with its whole
+// conversation, sent a message while cold: it compacts first.
+async function movedCold() {
+  const h = makeHarness(tmpDir());
+  const cwd = tmpDir();
+  const { thread } = h.runner.create({ text: 'Build it', accountId: 'claude-main', cwd });
+  const id = thread.id;
+  h.adapter.sessions.at(-1)!.init();
+  finish(h.adapter.sessions.at(-1)!, 500_000);
+  h.clock.advance(2 * HOUR);
+  await tick(8);
+  fs.rmSync(cwd, { recursive: true, force: true });
+  (h.runner as unknown as { copyTranscript: () => boolean }).copyTranscript = () => true;
+  h.runner.send(id, 'Carry on');
+  await tick(8);
+  assert.match(last(h).sent.at(-1)!.text, /^\/compact /);
+  return { h, id, cwd };
+}
+
+const folderNotice = (cwd: string) => new RegExp(`Your folder ${cwd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} isn't there any more`);
+
+// Codex's review, 1 Dec 2026: the held message couldn't be sent once it had
+// compacted (a picture it can't read), and the notice went with it.
+test("a held message that can't be sent keeps a moved thread's notice for the next one", async () => {
+  const { h, id, cwd } = await movedCold();
+  const cli = last(h);
+  cli.send = () => {
+    throw new Error("Couldn't read the picture");
+  };
+  cli.out({ kind: 'event', event: { type: 'system.note', text: 'Compacted the conversation' } });
+  cli.result('completed');
+  await tick(8);
+  assert.equal(h.events(id).findLast((e) => e.type === 'turn.completed')?.outcome, 'failed');
+  assert.equal(typeof h.runner.mustGet(id).rec.agentNotice, 'string');
+  delete (cli as { send?: unknown }).send;
+  h.runner.send(id, 'Go on then');
+  await tick(8);
+  // Compacts again first, this time to the end.
+  if (/^\/compact /.test(last(h).sent.at(-1)!.text)) {
+    last(h).out({ kind: 'event', event: { type: 'system.note', text: 'Compacted the conversation' } });
+    last(h).result('completed');
+    await tick(8);
+  }
+  const sent = last(h).sent.at(-1)!.text;
+  assert.match(sent, folderNotice(cwd));
+  assert.ok(sent.endsWith('Go on then'));
+  assert.equal(h.runner.mustGet(id).rec.agentNotice, undefined, 'told once');
+});
+
+// Codex's review, 1 Dec 2026: the session couldn't be found while it
+// compacted, and the fresh one got the held message without the notice.
+test("a session that can't be found while a moved thread compacts: the fresh one is told it moved", async () => {
+  const { h, id, cwd } = await movedCold();
+  const cli = last(h);
+  cli.sink.exited(new SessionNotFoundError('gone'));
+  await tick(8);
+  const fresh = last(h);
+  assert.notEqual(fresh, cli);
+  const sent = fresh.sent.find((m) => m.text.includes('Carry on'))!.text;
+  assert.match(sent, folderNotice(cwd));
+  assert.equal(h.runner.mustGet(id).rec.agentNotice, undefined, 'told once');
+});

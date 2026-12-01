@@ -6,7 +6,7 @@ import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from 
 import { checkSequence, checkSummary } from '../helpers/protocol-check.ts';
 import { makePng } from '../helpers/png.ts';
 import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/protocol.ts';
-import { MODEL_LIST_TIMEOUT_MS } from '../../src/adapters/types.ts';
+import { MODEL_LIST_TIMEOUT_MS, SessionNotFoundError } from '../../src/adapters/types.ts';
 import { askedLine, onMissingDisk, UNTIL_RESTART, WROTE_INSTEAD } from '../../src/runner.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 
@@ -828,6 +828,25 @@ test('a folder on a disk that is not plugged in is not taken for a deleted one',
   assert.equal(onMissingDisk('/mnt/nosuchdisk7f3a/app'), true);
   assert.equal(onMissingDisk('/nosuchtop7f3a/app'), true);
   assert.equal(onMissingDisk(path.join(tmpDir(), 'gone', 'app')), false);
+});
+
+// Codex's review, 1 Dec 2026: a session that couldn't be found is started
+// afresh with the turn's message, which must still say the folder moved.
+test("a fresh session put in for one that couldn't be found is told the folder moved too", async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
+  const { thread, cwd } = await folderGone(h, { accountId: 'codex-main' }, h.codex);
+  h.runner.send(thread.id, 'Now commit it');
+  await tick();
+  const s2 = h.codex.last;
+  assert.match(s2.sent[0].text, /isn't there any more/);
+  s2.sink.exited(new SessionNotFoundError('gone'));
+  await tick();
+  const s3 = h.codex.last;
+  assert.notEqual(s3, s2);
+  const sent = s3.sent.at(-1)!.text;
+  assert.match(sent, new RegExp(`Your folder ${escaped(cwd)} isn't there any more`));
+  assert.ok(sent.endsWith('Now commit it'));
+  assert.equal(sent.split("isn't there any more").length, 2, 'once');
 });
 
 test('a send while the CLI is shutting down waits for it, then starts the next one', async () => {

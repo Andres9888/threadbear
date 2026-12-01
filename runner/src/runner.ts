@@ -330,6 +330,9 @@ export type Turn = {
   // A compaction sent ahead of the turn's message, which waits for it
   // (runner/cold-compact.ts).
   precompact?: Precompact;
+  // The notice its message carried (noticeFor), told again to a fresh
+  // session put in for one that couldn't be found (onExited).
+  notice?: string;
   // Opened by the runner for work the CLI started itself (a background
   // shell or async subagent finished, or a background subagent asked for
   // approval). There's no user.message.
@@ -3067,6 +3070,30 @@ export class Runner {
     return true;
   }
 
+  // The notice waiting for the agent (agentNotice: a move it didn't ask
+  // for) to go in front of a turn's first message, and what marks it told
+  // once the CLI has taken that message. Kept on the record until then: a
+  // send that throws (a picture it can't read), or a cold compaction that
+  // goes first and is stopped (keepHeldMessage), leaves it for the next
+  // message (Codex's reviews, 1 Dec 2026). With `again`, the notice the
+  // turn's message already carried, for a fresh session put in for one that
+  // couldn't be found (onExited). Never in front of a command, which it
+  // would make words (runCommandPlan).
+  noticeFor(st: ThreadState, command: boolean, again?: string): { notice?: string; told: () => void } {
+    const { rec, rt } = st;
+    const pending = typeof rec.agentNotice === 'string' ? rec.agentNotice : undefined;
+    const parts = command ? [] : [again, pending !== again ? pending : undefined].filter((p): p is string => p !== undefined);
+    const notice = parts.length ? parts.join('\n\n') : undefined;
+    const told = () => {
+      if (notice === undefined) return;
+      if (rt.turn) rt.turn.notice = notice;
+      if (pending === undefined || rec.agentNotice !== pending) return;
+      delete rec.agentNotice;
+      this.markDirty(st);
+    };
+    return { notice, told };
+  }
+
   async deliver(st: ThreadState, msg: QueuedSend, live?: LiveLook): Promise<void> {
     const { rec, rt } = st;
     // Deleted (which leaves rt.turn as it was) or interrupted meanwhile.
@@ -3205,18 +3232,8 @@ export class Runner {
       const left = this.tellTornDown(st, msg.turnId);
       if (left) text = `${left}\n\n${text}`;
     }
-    // Kept on the record until the message carrying it goes to the CLI: a
-    // cold compaction can go first, and Stop during it keeps only the
-    // message (keepHeldMessage), so the next one, to the CLI that's now
-    // running, still tells the agent (Codex's review, 1 Dec 2026). Never in
-    // front of a command, which it would make words (runCommandPlan).
-    const notice = !command && typeof rec.agentNotice === 'string' ? rec.agentNotice : undefined;
+    const { notice, told } = this.noticeFor(st, Boolean(command));
     if (notice !== undefined) text = `${notice}\n\n${text}`;
-    const told = () => {
-      if (notice === undefined || rec.agentNotice !== notice) return;
-      delete rec.agentNotice;
-      this.markDirty(st);
-    };
     // Emails the email watcher kept for this thread's next turn.
     const mail = this.takeHeldMail(st);
     if (mail) text = `${mail}\n\n${text}`;
@@ -3270,8 +3287,8 @@ export class Runner {
     // Kept for the next message when this one is a command, as the news is.
     if (rt.turn) rt.turn.dispatched = true;
     const send = () => {
-      told();
       this.sendWithInstructionsNews(st, { ...input, text, images });
+      told();
     };
     if (command) rt.session!.send({ ...input, text, images });
     else if (!this.compactFirst(st, msg, send)) send();
@@ -4762,6 +4779,11 @@ export class Runner {
             const command = this.commandPlan(st, first.text);
             let text = command ? first.text : input.text;
             let images = input.images;
+            // A move's notice the message carried, or one still waiting
+            // for it (a compaction went first): the fresh session hears it
+            // too (Codex's review, 1 Dec 2026).
+            const { notice, told } = this.noticeFor(st, Boolean(command), turn.notice);
+            if (notice !== undefined) text = `${notice}\n\n${text}`;
             // What it was told of presses went with the session that's gone:
             // a new one hears all it was told, the old one going on only this
             // turn's (Codex's second look).
@@ -4790,6 +4812,7 @@ export class Runner {
             // what the old session was told was put back just above.
             if (command) rt.session!.send({ ...input, text, images });
             else this.sendWithVaultNews(st, { ...input, text, images }, (m) => rt.session!.send(m));
+            told();
             // Messages sent into the turn before the CLI went go again, in
             // order, matched to their ids when the counts agree.
             if (msgs.length === turn.messages.length) {
