@@ -158,9 +158,11 @@ test('a summary says working as soon as a message of Mike\'s is queued for an id
   assert.equal(st.rec.queue.length, 1);
   assert.equal(h.runner.get(thread.id).waitState, 'working');
   // Nothing starts it by itself: back on Mike.
-  st.rt.queueFailed = true;
+  st.rt.queueFailed = st.rec.queue[0]!.turnId;
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
-  st.rt.queueFailed = undefined;
+  // Once that one's gone, the flag no longer matches what's at the front.
+  st.rt.queueFailed = 'an-earlier-message';
+  assert.equal(h.runner.get(thread.id).waitState, 'working');
   h.runner.holdTurns(thread.id, 'save');
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
   h.runner.releaseTurns(thread.id, 'save');

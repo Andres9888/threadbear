@@ -478,10 +478,12 @@ export type Runtime = {
   // setup still running; 'token', its cloud token refused, until a newer
   // one comes (holdForToken). Messages wait in the queue meanwhile.
   holds?: Set<TurnHold>;
-  // kickQueue couldn't start what's at the front of the queue (a receipt or
-  // the turn's first event couldn't be written): nothing retries it by
-  // itself, so the thread isn't "starting" (queueStarts) until one starts.
-  queueFailed?: true;
+  // The turnId at the front of the queue when kickQueue couldn't start it
+  // (a receipt or the turn's first event couldn't be written): nothing
+  // retries it by itself, so the thread isn't "starting" (queueStarts) while
+  // it's still at the front. Never cleared: once it starts or goes, it no
+  // longer matches, so a nested kickQueue can't have its failure wiped.
+  queueFailed?: string;
   // A restored worktree's setup running (setUpRestored): a writer a
   // stopping save waits for.
   restoreSetup?: Promise<void>;
@@ -2007,8 +2009,8 @@ export class Runner {
   private queueStarts(st: ThreadState): boolean {
     const { rec, rt } = st;
     if (!rec.queue.some((q) => !isAutomaticInput(q) && !q.waitForRoom)) return false;
-    if (rt.holds?.size || rt.queueFailed || this.coordinators?.dispatchRefusal(rec.id)) return false;
     const head = rec.queue[0]!;
+    if (rt.holds?.size || rt.queueFailed === head.turnId || this.coordinators?.dispatchRefusal(rec.id)) return false;
     if (head.waitForRoom === 'message' || (head.waitForRoom && rec.waitingForRoom)) return false;
     return !(isAutomaticInput(head) && rec.interruptedMessages?.length);
   }
@@ -2736,7 +2738,6 @@ export class Runner {
       return turnId;
     }
     this.startTurn(st, msg);
-    st.rt.queueFailed = undefined;
     return turnId;
   }
 
@@ -5634,7 +5635,7 @@ export class Runner {
       // Keep the queue intact and let other threads' wake/idle handling
       // continue even when a receipt cannot be saved (e.g. a full disk).
       this.log.error('could not prepare queued messages', { threadId: st.rec.id, error: String(e) });
-      st.rt.queueFailed = true;
+      st.rt.queueFailed = st.rec.queue[0]?.turnId;
       this.markDirty(st);
       return false;
     }
@@ -5692,11 +5693,11 @@ export class Runner {
     }
     try {
       this.startTurn(st, next, live);
-      st.rt.queueFailed = undefined;
       return true;
     } catch (e) {
       st.rec.queue.unshift(next);
-      st.rt.queueFailed = true;
+      st.rt.queueFailed = next.turnId;
+      this.markDirty(st);
       this.log.error('could not start a queued message', { threadId: st.rec.id, error: String(e) });
       this.notice('error', `Couldn't start a message in "${st.rec.title}": ${(e as Error).message}`);
       return false;
