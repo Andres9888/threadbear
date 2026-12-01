@@ -959,6 +959,11 @@ runner's trash folder, with no Undo in the app. Another Mac's thread can
 only be deleted on that Mac, so there the trash is greyed out and its tip
 names the Mac.
 
+To rename a thread, click its title in the panel's bar, or choose Rename
+from its ... menu or by right-clicking its row: that asks for the new name
+in a small box and leaves you on whatever you were reading. Return saves
+and Escape cancels; the new name shows straight away.
+
 A thread another thread's agent started archives itself when it finishes
 with nothing left for you: nothing asked, no follow-ups suggested, nothing
 uncommitted, unlanded or unmerged, no background job running and no
