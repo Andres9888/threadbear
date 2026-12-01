@@ -345,7 +345,7 @@ export class MemorySync {
   private running = false;
   private timer?: { unref?: () => void };
   private stopped = false;
-  private started = false;
+  private chained = false;
   private fullSaid = false;
 
   constructor(deps: MemorySyncDeps) {
@@ -372,8 +372,8 @@ export class MemorySync {
   // more each time a heartbeat landed in one.
   attach(backend: MemoryBackend): void {
     this.backend = backend;
-    if (this.started || this.stopped) return;
-    this.started = true;
+    if (this.chained || this.stopped) return;
+    this.chained = true;
     this.schedule(1000);
   }
 
