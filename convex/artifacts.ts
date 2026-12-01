@@ -105,6 +105,7 @@ type Payload = {
   storageId?: Id<'_storage'>;
   digest?: string;
   tables?: ArtifactTableSpec[];
+  tablesAmbiguous?: boolean;
 };
 
 type ValidatedPayload =
@@ -225,10 +226,14 @@ async function storeArtifact(
     const oldStorageId = current.storageId;
     // Existing legacy rows without `visibility` were public; preserve that on update.
     const nextVisibility = opts.visibility ?? current.visibility ?? 'public';
-    if (validated.tables !== undefined && current.hasTables && validated.html !== undefined && !mayDropTables(validated.html)) {
+    const ambiguous = payload.tablesAmbiguous === true || (validated.html !== undefined && !mayDropTables(validated.html));
+    if (validated.tables !== undefined && current.hasTables && ambiguous) {
       const kept = new Set(validated.tables.map((t) => t.name));
       const stored = await ctx.runQuery(components.artifactData.lib.listTables, { slug: current.slug });
-      if (stored.some((t) => !kept.has(t.name))) return { ok: false, error: UNREAD_DECLARATION };
+      if (stored.some((t) => !kept.has(t.name))) {
+        if (validated.storageId && opts.deps) await opts.deps.freeStorage(validated.storageId);
+        return { ok: false, error: UNREAD_DECLARATION };
+      }
     }
     const nextHasTables = validated.tables !== undefined ? validated.tables.length > 0 : Boolean(current.hasTables);
     if (validated.tables !== undefined && (validated.tables.length > 0 || current.hasTables)) {
@@ -317,6 +322,9 @@ export const artifactChange = v.union(
     visibility: v.optional(artifactVisibility),
     expected: v.optional(v.union(v.string(), v.null())),
     tables: v.optional(v.array(artifactTableSpec)),
+    // The runner couldn't be sure of the page's declaration (mayDropTables
+    // false): checked against the tables stored when this saves.
+    tablesAmbiguous: v.optional(v.boolean()),
   }),
   v.object({
     action: v.literal('setVisibility'),
@@ -331,6 +339,9 @@ export const artifactChange = v.union(
     storageId: v.optional(v.id('_storage')),
     digest: v.optional(v.string()),
     tables: v.optional(v.array(artifactTableSpec)),
+    // The runner couldn't be sure of the page's declaration (mayDropTables
+    // false): checked against the tables stored when this saves.
+    tablesAmbiguous: v.optional(v.boolean()),
   }),
   v.object({ action: v.literal('unpublish'), expected: v.string() }),
 );
@@ -405,7 +416,7 @@ export async function manageArtifact(
     const saved = await storeArtifact(
       ctx,
       change.title,
-      { html: change.html, storageId: change.storageId, digest: change.digest, tables: change.tables },
+      { html: change.html, storageId: change.storageId, digest: change.digest, tables: change.tables, tablesAmbiguous: change.tablesAmbiguous },
       {
         slug: current?.slug,
         source,

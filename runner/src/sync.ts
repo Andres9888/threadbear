@@ -2527,13 +2527,15 @@ export class ConvexSync {
     // gets the page's declaration with every upload, empty included, so
     // taking the block out of the file drops its tables.
     let tables: ArtifactTableSpec[] | undefined;
+    let tablesAmbiguous = false;
     if ('hasTables' in current) {
       const html = opts.bytes.toString('utf8');
       const parsed = parseArtifactTables(html);
       if (!parsed.ok) throw new Error(parsed.error);
       const kept = new Set(parsed.tables.map((t) => t.name));
       const drops = current.tables ? current.tables.some((t) => !kept.has(t.name)) : Boolean(current.hasTables) && kept.size === 0;
-      if (drops && !mayDropTables(html)) throw new Error(UNREAD_DECLARATION);
+      tablesAmbiguous = !mayDropTables(html);
+      if (drops && tablesAmbiguous) throw new Error(UNREAD_DECLARATION);
       tables = parsed.tables;
     }
     // Same bytes, but the backend's tables don't match the file's (a file
@@ -2614,6 +2616,9 @@ export class ConvexSync {
         expected,
         ...(opts.visibility ? { visibility: opts.visibility } : {}),
         ...(tables !== undefined ? { tables } : {}),
+        // The backend checks again against what's stored as it saves: another
+        // sync may have added tables since the status above.
+        ...(tablesAmbiguous ? { tablesAmbiguous } : {}),
       },
     })) as { url: string | null; visibility?: 'private' | 'public' | null; digest?: string | null; changed: boolean; error?: string };
     if (result.error) throw new Error(result.error);

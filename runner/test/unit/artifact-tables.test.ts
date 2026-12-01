@@ -266,6 +266,22 @@ test('a page that still mentions its declaration never loses its tables to a mis
   assert.deepEqual(b.componentRows('tables'), []);
 });
 
+test('an upload the runner found ambiguous is checked against the tables stored as it saves', async () => {
+  const b = await setup();
+  await publish(b, decl({ other: {}, notes: {} }), 'public');
+  // A storage upload of an ambiguous page whose read declaration has only
+  // "other" (Codex, round 5: another sync added "notes" after this one's status).
+  const f = b.file('ambiguous', 2048);
+  const res = await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'sync', title: 'Party', storageId: f, digest: 'c'.repeat(64), tables: [{ name: 'other', access: 'owner', maxRows: 500 }], tablesAmbiguous: true } });
+  assert.match(res.error, /could not be sure/);
+  assert.deepEqual(b.componentRows('tables').map((t) => t.name).sort(), ['notes', 'other']);
+  assert.equal(b.hasFile(f), false);
+  // Not ambiguous: the same change goes through.
+  const g = b.file('plain', 2048);
+  await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'sync', title: 'Party', storageId: g, digest: 'd'.repeat(64), tables: [{ name: 'other', access: 'owner', maxRows: 500 }] } });
+  assert.deepEqual(b.componentRows('tables').map((t) => t.name), ['other']);
+});
+
 test('rows keep to keys Convex stores, and updates can clear a field or outlive a dropped one', () => {
   for (const bad of [{ $a: 1 }, { 'café': 1 }, { '': 1 }, Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, 0])), { a: { $b: 1 } }]) {
     assert.equal(validateRowData(bad).ok, false, JSON.stringify(bad).slice(0, 40));
