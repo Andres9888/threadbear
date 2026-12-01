@@ -2531,7 +2531,9 @@ export class ConvexSync {
       const html = opts.bytes.toString('utf8');
       const parsed = parseArtifactTables(html);
       if (!parsed.ok) throw new Error(parsed.error);
-      if (parsed.tables.length === 0 && current.hasTables && !mayDropTables(html)) throw new Error(UNREAD_DECLARATION);
+      const kept = new Set(parsed.tables.map((t) => t.name));
+      const drops = current.tables ? current.tables.some((t) => !kept.has(t.name)) : Boolean(current.hasTables) && kept.size === 0;
+      if (drops && !mayDropTables(html)) throw new Error(UNREAD_DECLARATION);
       tables = parsed.tables;
     }
     // Same bytes, but the backend's tables don't match the file's (a file

@@ -570,7 +570,7 @@ its header opens it with your access, for reading the RSVPs, say. A table
 holds at most `maxRows` rows (500 unless set, 1000 at most) of up to 8 KB
 each, and `fields`, when given, fixes each row's fields and their types
 (`string`, `number`, `boolean` or `any`). Taking a table out of the
-declaration deletes its rows; **Remove web copy** deletes them all.
+declaration deletes its rows, but only when the page names `threadbear-tables` in just that one declaration (or nowhere): anything less clear keeps the stored tables and says why. **Remove web copy** deletes them all.
 
 To share a file somewhere else, drag it out of the app: a file link in a
 reply, a picture in the transcript, a file in Highlights, a row in a folder

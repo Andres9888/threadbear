@@ -249,14 +249,19 @@ test('a page that still mentions its declaration never loses its tables to a mis
     `<svg xmlns=http://www.w3.org/2000/svg/><title/></svg>${D}`,
     `<svg><foreignObject><script>const s = "<svg>";</script></foreignObject></svg>${D}`,
     `<svg><circle r="5"/><div>Hello</div>${D}`,
+    // Codex, round 4: a fake empty declaration hidden in a script's text.
+    `<script type="text/plain"><!--<script></script>\n<script id="threadbear-tables" type="application/json">{}</script>\n<style>--></script>\n${D}\n</style>`,
+    `<script type="text/plain"><!--<script></script>\n<script id="threadbear-tables" type="application/json">{"other":{}}</script>\n<style>--></script>\n${D}\n</style>`,
   ]) {
     const res = await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'sync', title: 'Party', html: page } });
-    assert.ok(res.hasTables || /could not read a declaration/.test(res.error), page);
-    assert.deepEqual(b.componentRows('tables').map((t) => t.name), ['notes'], page);
+    assert.ok(res.hasTables || /could not be sure/.test(res.error), page);
+    assert.ok(b.componentRows('tables').some((t) => t.name === 'notes'), page);
   }
   await b.drainComponent();
   assert.equal(b.componentRows('rows').length, 1);
-  // Taking every mention out does drop them.
+  // One plain declaration still changes them, and taking every mention out drops them.
+  await publish(b, '<script id="threadbear-tables" type="application/json">{"other":{}}</script>', 'public');
+  assert.deepEqual(b.componentRows('tables').map((t) => t.name), ['other']);
   await publish(b, '<p>no more tables</p>', 'public');
   assert.deepEqual(b.componentRows('tables'), []);
 });

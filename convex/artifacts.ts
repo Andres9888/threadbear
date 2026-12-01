@@ -225,8 +225,10 @@ async function storeArtifact(
     const oldStorageId = current.storageId;
     // Existing legacy rows without `visibility` were public; preserve that on update.
     const nextVisibility = opts.visibility ?? current.visibility ?? 'public';
-    if (validated.tables?.length === 0 && current.hasTables && validated.html !== undefined && !mayDropTables(validated.html)) {
-      return { ok: false, error: UNREAD_DECLARATION };
+    if (validated.tables !== undefined && current.hasTables && validated.html !== undefined && !mayDropTables(validated.html)) {
+      const kept = new Set(validated.tables.map((t) => t.name));
+      const stored = await ctx.runQuery(components.artifactData.lib.listTables, { slug: current.slug });
+      if (stored.some((t) => !kept.has(t.name))) return { ok: false, error: UNREAD_DECLARATION };
     }
     const nextHasTables = validated.tables !== undefined ? validated.tables.length > 0 : Boolean(current.hasTables);
     if (validated.tables !== undefined && (validated.tables.length > 0 || current.hasTables)) {

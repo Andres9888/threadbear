@@ -204,22 +204,26 @@ function findClose(html: string, name: string, from: number): number {
   }
 }
 
-// Whether a page still says threadbear-tables anywhere, references decoded.
-// The scanner reads HTML closely but isn't a browser's tokenizer: when it
-// finds no declaration in a page that has one somewhere, tables already
-// stored must not be dropped on its word (cross-lab review, round 3).
-export function mentionsTables(html: string): boolean {
-  return /threadbear[\s\S]{0,16}tables/i.test(html) || (html.includes('&') && /threadbear[\s\S]{0,16}tables/i.test(roughlyDecoded(html)));
+// How many times a page says threadbear-tables, character references
+// roughly decoded. The scanner reads HTML closely but isn't a browser's
+// tokenizer, so a page can hide one declaration inside another element's
+// text (cross-lab review, rounds 3 and 4).
+const MENTION = /threadbear[\s\S]{0,16}?tables/gi;
+function mentions(html: string): number {
+  const raw = html.match(MENTION)?.length ?? 0;
+  return html.includes('&') ? Math.max(raw, roughlyDecoded(html).match(MENTION)?.length ?? 0) : raw;
 }
 
 export const UNREAD_DECLARATION =
-  'This page mentions threadbear-tables but Threadbear could not read a declaration, so its stored tables were kept. Put the declaration in a plain <script id="threadbear-tables" type="application/json"> in the page, outside any <svg> and comments, or remove every mention to drop the tables.';
+  'Threadbear could not be sure which tables this page declares, so its stored tables were kept. Use one plain <script id="threadbear-tables" type="application/json"> with no other mention of threadbear-tables in the page, or remove every mention to drop them all.';
 
-// Whether stored tables may be dropped on this page's word: it declares none
-// in a declaration the scanner read, or it doesn't mention one at all.
+// Whether stored tables may be dropped on this page's word: it says
+// threadbear-tables nowhere, or only once, in the declaration that was read.
 export function mayDropTables(html: string): boolean {
+  const count = mentions(html);
+  if (count === 0) return true;
   const found = findDeclaration(html);
-  return (found.ok && found.body !== null) || !mentionsTables(html);
+  return count === 1 && found.ok && found.body !== null;
 }
 
 export function parseArtifactTables(
