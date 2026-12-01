@@ -170,9 +170,10 @@ export async function editedLooseEnds(edited: string[], commits: string[], skip?
 // one is open, one line per branch, naming the PR when GitHub has one. A
 // merged or closed PR whose head is still the branch's tip isn't (a squash
 // merge leaves the commits off main for good); one from before newer pushes
-// to a reused branch doesn't cover them. In a fork the PR is usually on
-// the repo it came from, its `upstream` remote, so that's asked too, for a
-// PR from origin's owner: one merged there at the branch's tip isn't open
+// to a reused branch doesn't cover them. Only a PR from origin's owner's
+// branch counts, as any fork can have a branch of that name. In a fork the
+// PR is usually on the repo it came from, its `upstream` remote, so that's
+// asked too: one merged there at the branch's tip isn't open
 // either (Crispaul Obana's PR #136, 30 Nov 2026), and one closed there
 // unmerged still is, as main here lacks the work. A commit no remote branch
 // has any more (rebased and force-pushed) can't be told, so it's left out.
@@ -214,10 +215,11 @@ async function unmergedLooseEnds(top: string, pushed: string[], prs: PrLookup, b
     if (out.length >= MAX_UNMERGED) break;
     const tip = await readGit(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
     const atTip = (p: Pr) => tip.ok && tip.stdout.trim() === p.headRefOid;
-    let pr = repo && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch) : undefined;
+    const owner = repo?.split('/')[0];
+    let pr = repo && owner && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch, owner) : undefined;
     if (pr && pr.state !== 'OPEN' && atTip(pr)) continue;
-    if (pr?.state !== 'OPEN' && repo && upstream && budget.lookups++ < MAX_LOOKUPS) {
-      pr = await prs(upstream, branch, repo.split('/')[0]);
+    if (pr?.state !== 'OPEN' && owner && upstream && budget.lookups++ < MAX_LOOKUPS) {
+      pr = await prs(upstream, branch, owner);
       if (pr?.state === 'MERGED' && atTip(pr)) continue;
     }
     out.push({
@@ -235,29 +237,29 @@ export function githubRepo(url: string): string | undefined {
 }
 
 export type Pr = { number: number; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; headRefOid?: string };
-export type PrLookup = (repo: string, branch: string, owner?: string) => Promise<Pr | undefined>;
+export type PrLookup = (repo: string, branch: string, owner: string) => Promise<Pr | undefined>;
 
-// The newest PR from that branch (from `owner`'s repo, when given), through
-// the gh CLI, or undefined (no gh, not signed in, offline, no PR). gh's
-// --head takes no owner, and any fork can have a branch of that name, so
-// with one a page of PRs is read and picked from here. Run outside the repo
-// with -R, so the repo's own git config never runs under gh. Kept a minute, the lookup
+// The newest PR into `repo` from `owner`'s branch, or undefined (no gh, not
+// signed in, offline, no PR). Through gh's REST call, as `gh pr list --head`
+// takes no owner: other forks' branches of the same name crowded ours out of
+// a page of them (Codex's review, 1 Dec 2026). Run outside the repo, so the
+// repo's own git config never runs under gh. Kept a minute, the lookup
 // itself included, as opening a thread checks again every few seconds.
 const PR_TTL_MS = 60_000;
 const prCache = new Map<string, { at: number; pr: Promise<Pr | undefined> }>();
 export const githubPr: PrLookup = (repo, branch, owner) => {
-  const key = `${repo}#${branch}#${owner ?? ''}`;
+  const key = `${repo}#${owner}:${branch}`;
   const hit = prCache.get(key);
   if (hit && Date.now() - hit.at < PR_TTL_MS) return hit.pr;
   const pr = new Promise<Pr | undefined>((resolve) => {
     execFile(
       'gh',
-      ['pr', 'list', '-R', repo, '--head', branch, '--state', 'all', '--limit', owner ? '30' : '1', '--json', 'number,state,isDraft,headRefOid,headRepositoryOwner'],
+      ['api', '-X', 'GET', `repos/${repo}/pulls`, '-f', `head=${owner}:${branch}`, '-f', 'state=all', '-f', 'per_page=1'],
       { cwd: os.tmpdir(), timeout: 15_000, killSignal: 'SIGKILL', env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' } },
       (err, stdout) => {
         if (err) return resolve(undefined);
         try {
-          resolve(newestPr(JSON.parse(String(stdout)), owner));
+          resolve(newestPr(JSON.parse(String(stdout))));
         } catch {
           resolve(undefined);
         }
@@ -268,13 +270,18 @@ export const githubPr: PrLookup = (repo, branch, owner) => {
   return pr;
 };
 
-type GhPr = Pr & { headRepositoryOwner?: { login?: string } | null };
-
-// gh lists newest first: the first, or the first from `owner`'s repo
-// (headRepositoryOwner is null once a fork is deleted).
-export function newestPr(list: GhPr[], owner?: string): Pr | undefined {
-  const p = owner ? list.find((x) => x.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase()) : list[0];
-  return p && typeof p.number === 'number' ? p : undefined;
+// GitHub's pulls list, newest first, as a Pr: a closed one with merged_at
+// set was merged.
+type Pull = { number?: unknown; state?: unknown; draft?: unknown; merged_at?: unknown; head?: { sha?: unknown } | null };
+export function newestPr(list: Pull[]): Pr | undefined {
+  const p = Array.isArray(list) ? list[0] : undefined;
+  if (!p || typeof p.number !== 'number' || (p.state !== 'open' && p.state !== 'closed')) return undefined;
+  return {
+    number: p.number,
+    state: p.state === 'open' ? 'OPEN' : p.merged_at ? 'MERGED' : 'CLOSED',
+    isDraft: p.draft === true,
+    headRefOid: typeof p.head?.sha === 'string' ? p.head.sha : undefined,
+  };
 }
 
 // Background work the thread's CLI is still running (a shell, a monitor,

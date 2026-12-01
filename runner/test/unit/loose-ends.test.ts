@@ -358,8 +358,8 @@ test('looseEnds: work pushed to a branch that main lacks is open until its PR is
   sh(repo, 'git checkout -q -b alex/examples && echo two > a.txt && git commit -qam examples && git push -q -u origin alex/examples');
   const sha = sh(repo, 'git rev-parse HEAD');
   const asked: string[] = [];
-  const lookup = (pr: Pr | undefined): PrLookup => async (r, b) => {
-    asked.push(`${r} ${b}`);
+  const lookup = (pr: Pr | undefined): PrLookup => async (r, b, owner) => {
+    asked.push(`${r} ${b} ${owner}`);
     return pr;
   };
   // A local remote isn't GitHub's, so there's no PR to ask about.
@@ -373,7 +373,7 @@ test('looseEnds: work pushed to a branch that main lacks is open until its PR is
   assert.deepEqual(await editedLooseEnds([a], [], undefined, { pushed: [sha], prs: lookup({ number: 1092, state: 'OPEN', isDraft: true }) }), [
     { kind: 'unmerged', text: 'PR #1092 in website is still a draft' },
   ]);
-  assert.deepEqual(asked, ['convex/website alex/examples']);
+  assert.deepEqual(asked, ['convex/website alex/examples convex']);
   assert.deepEqual(await editedLooseEnds([a], [], undefined, { pushed: [sha], prs: lookup({ number: 1092, state: 'OPEN', isDraft: false }) }), [
     { kind: 'unmerged', text: "PR #1092 in website isn't merged" },
   ]);
@@ -425,9 +425,9 @@ test("looseEnds: a fork's branch is done once the upstream repo merged its PR at
   const pr = (state: Pr['state'], headRefOid = sha): Pr => ({ number: 136, state, isDraft: false, headRefOid });
   const notOnMain = [{ kind: 'unmerged', text: "Work it pushed to feat/x in app isn't on main" }];
   const openPr = [{ kind: 'unmerged', text: "PR #136 in app isn't merged" }];
-  // Merged upstream at the tip: done, and upstream is asked for the fork owner's PR.
+  // Merged upstream at the tip: done. Each repo is asked for a PR from the fork owner's branch.
   assert.deepEqual(await ends({ 'mike/app': pr('MERGED') }), []);
-  assert.deepEqual(asked, ['fan/app feat/x', 'mike/app feat/x fan']);
+  assert.deepEqual(asked, ['fan/app feat/x fan', 'mike/app feat/x fan']);
   // Merged before newer pushes, closed unmerged, or never offered: still open.
   assert.deepEqual(await ends({ 'mike/app': pr('MERGED', 'f'.repeat(40)) }), notOnMain);
   assert.deepEqual(await ends({ 'mike/app': pr('CLOSED') }), notOnMain);
@@ -435,23 +435,25 @@ test("looseEnds: a fork's branch is done once the upstream repo merged its PR at
   assert.deepEqual(await ends({ 'mike/app': pr('OPEN') }), openPr);
   // The fork's own PR answers first; an old merged one there doesn't hide upstream's.
   assert.deepEqual(await ends({ 'fan/app': pr('MERGED') }), []);
-  assert.deepEqual(asked, ['fan/app feat/x']);
+  assert.deepEqual(asked, ['fan/app feat/x fan']);
   assert.deepEqual(await ends({ 'fan/app': pr('OPEN'), 'mike/app': pr('MERGED') }), openPr);
   assert.deepEqual(await ends({ 'fan/app': pr('MERGED', 'f'.repeat(40)), 'mike/app': pr('MERGED') }), []);
   // An upstream that's origin itself, or isn't on GitHub, isn't asked.
   for (const url of ['git@github.com:Fan/App.git', 'https://gitlab.com/mike/app.git']) {
     sh(repo, `git remote set-url upstream ${url}`);
     assert.deepEqual(await ends({ 'mike/app': pr('MERGED') }), notOnMain);
-    assert.deepEqual(asked, ['fan/app feat/x']);
+    assert.deepEqual(asked, ['fan/app feat/x fan']);
   }
 });
 
-test("looseEnds: upstream's PR is the newest from the fork's owner, not another fork's branch of the same name", () => {
-  const of = (number: number, login?: string) => ({ number, state: 'MERGED' as const, isDraft: false, headRepositoryOwner: login ? { login } : null });
-  assert.equal(newestPr([of(9, 'other'), of(8), of(7, 'Fan'), of(6, 'fan')], 'fan')?.number, 7);
-  assert.equal(newestPr([of(9, 'other'), of(8)], 'fan'), undefined);
-  assert.equal(newestPr([of(9, 'other')])?.number, 9);
+test("looseEnds: a PR is read from GitHub's pulls list, merged when it was closed with merged_at", () => {
+  const pull = (state: string, merged_at: string | null = null, draft = false) => ({ number: 136, state, draft, merged_at, head: { sha: 'abc' } });
+  assert.deepEqual(newestPr([pull('closed', '2026-11-30T00:53:07Z'), pull('open')]), { number: 136, state: 'MERGED', isDraft: false, headRefOid: 'abc' });
+  assert.deepEqual(newestPr([pull('closed')]), { number: 136, state: 'CLOSED', isDraft: false, headRefOid: 'abc' });
+  assert.deepEqual(newestPr([pull('open', null, true)]), { number: 136, state: 'OPEN', isDraft: true, headRefOid: 'abc' });
   assert.equal(newestPr([]), undefined);
+  assert.equal(newestPr([{ number: 1, state: 'weird' }]), undefined);
+  assert.equal(newestPr({ message: 'Not Found' } as never), undefined);
 });
 
 // 13 Nov 2026 (thread b7dd46fc): of the 14 lines agents had put on Mike's
