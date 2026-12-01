@@ -6046,6 +6046,26 @@ export class ConvexSync {
     return out;
   }
 
+  // The phone, the website and another Mac saw the open card's asks as they
+  // went up, scrubbed (toThreadDoc through scrubber.doc), so an answer may
+  // name its ask in scrubbed words. Each goes back to the ask's real words,
+  // which the runner matches answers by: a rule card's Add did nothing when
+  // they differed (Neon's review, 1 Dec 2026).
+  private realAskAnswers(threadId: string, answers: AskAnswer[]): AskAnswer[] {
+    let asks: { action: string }[] | undefined;
+    try {
+      asks = this.deps.runner.get(threadId).asks;
+    } catch {
+      return answers;
+    }
+    if (!asks?.length) return answers;
+    return answers.map((a) => {
+      if (asks.some((k) => k.action === a.action)) return a;
+      const seen = asks.filter((k) => this.scrubber.safeText(k.action) === a.action);
+      return seen.length === 1 ? { ...a, action: seen[0]!.action } : a;
+    });
+  }
+
   // Applies one command through the runner; returns the new thread's id
   // for a create. Throws with a readable message for the phone.
   private async apply(c: Command): Promise<{ threadId?: string; result?: unknown } | undefined> {
@@ -6062,10 +6082,11 @@ export class ConvexSync {
     switch (c.kind) {
       case 'send': {
         const text = commandText(a);
+        const answers = phoneAnswers(a.answers);
         await this.withPhoneMedia(a.images, a.videos, (images, videos) =>
           host.send(needThread(), text, images, {
             ...origin,
-            ...(phoneAnswers(a.answers) ? { answers: phoneAnswers(a.answers) } : {}),
+            ...(answers ? { answers: this.realAskAnswers(needThread(), answers) } : {}),
             ...(videos.length ? { videos } : {}),
           }),
         );

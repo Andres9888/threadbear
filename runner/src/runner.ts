@@ -172,7 +172,7 @@ import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-
 import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
 import type { Coordinators, CoordinatorView } from './coordinators.ts';
 import { VAULT_VIEW_ACTIVE_MS, type RuleProposalNote, type VaultBrief, type VaultRole } from './memory-vault.ts';
-import { goneNote, ruleAsks, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
+import { ruleAsks, ruleAskSettled, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
 import { COORDINATOR_TASK_WAKE } from './coordinator-asks.ts';
 
 export type Notification =
@@ -1218,6 +1218,12 @@ export class Runner {
     this.armRoomTimer();
     // So are waits for the network.
     this.armNetTimer(true);
+    // Rule cards whose proposals went another way while it was down (rule-cards.ts).
+    try {
+      this.syncRuleAsks();
+    } catch (e) {
+      this.log.warn('could not look over the rule cards', { error: String((e as Error)?.message ?? e) });
+    }
     this.log.info('runner loaded threads', { count: this.threads.size });
     this.accountsShown = accountsKey(this.safeAccounts());
     this.poolsShown = JSON.stringify(this.pools());
@@ -4054,7 +4060,7 @@ export class Runner {
         : undefined;
     const agentSaid = outcome === 'completed' ? turnNeeds(turn) : undefined;
     // The rules it proposed this turn, as asks the runner writes (rule-cards.ts).
-    const rules = outcome === 'completed' && !turn.local ? this.withRuleAsks(turn, agentSaid) : undefined;
+    const rules = outcome === 'completed' && !turn.local ? this.withRuleAsks(st, turn, agentSaid) : undefined;
     const said = rules?.said ?? agentSaid;
     // Ended without a say (no end_turn, nothing asked in its text) while a
     // shell it started still runs: it's waiting on that, not on Mike. A wake
@@ -5436,16 +5442,21 @@ export class Runner {
   }
 
   // A completed turn's card with an ask for each rule it proposed that
-  // still waits, after the agent's own (any repeating one's words go), as
-  // needing Mike; undefined when there are none. Its follow-ups go, as a
-  // card of asks has none.
-  private withRuleAsks(turn: Turn, said: ReturnType<typeof turnNeeds>): { said: NonNullable<ReturnType<typeof turnNeeds>>; held: RuleAsk[] } | undefined {
+  // still waits, after all of the agent's own, in the room they leave (an
+  // answer names at most MAX_ASKS): needing Mike, or undefined when there
+  // are none. One of its own in a rule ask's very words is that rule ask.
+  // Its follow-ups go, as a card of asks has none. Rules with no room on
+  // the card wait in Librarian, and the agent hears so.
+  private withRuleAsks(st: ThreadState, turn: Turn, said: ReturnType<typeof turnNeeds>): { said: NonNullable<ReturnType<typeof turnNeeds>>; held: RuleAsk[] } | undefined {
     if (!this.ruleProposals || !turn.ruleProposals?.length) return undefined;
-    const { asks, held } = ruleAsks(turn.ruleProposals, this.ruleProposals, 0);
+    const theirs = said?.needs === 'you' ? (said.asks ?? []) : [];
+    const all = ruleAsks(turn.ruleProposals, this.ruleProposals, 0);
+    const own = theirs.filter((a) => !all.held.some((h) => sameAsk(h, a.action)));
+    const { asks, held, left } = ruleAsks(turn.ruleProposals, this.ruleProposals, own.length, MAX_ASKS - own.length);
+    if (left) st.rec.ruleNews = [...(st.rec.ruleNews ?? []), `Your card had no room for ${left === 1 ? 'the rule' : `${left} rules`} you proposed, so ${left === 1 ? 'it waits' : 'they wait'} in Librarian > Memory for the user to approve there: tell them.`];
     if (!held.length) return undefined;
-    const own = (said?.needs === 'you' ? (said.asks ?? []) : []).filter((a) => !held.some((h) => sameAsk(h, a.action))).slice(0, MAX_ASKS - held.length);
     const { next: _n, nextPick: _p, nextSuggested: _s, ...rest } = said ?? { from: 'tool' as const };
-    return { said: { ...rest, needs: 'you', asks: [...own, ...asks] }, held: held.map((h, i) => ({ ...h, index: own.length + i })) };
+    return { said: { ...rest, needs: 'you', asks: [...own, ...asks] }, held };
   }
 
   // Mike's answers to the open card's rule asks (sendTo: only a message of
@@ -5463,11 +5474,17 @@ export class Runner {
     const notes: string[] = [];
     this.settlingRules = true;
     try {
+      const taken = new Set<number>();
       for (const a of answers) {
-        const held = open.items.find((h) => sameAsk(h, a.action) && card.asks![h.index] !== undefined && sameAsk(h, card.asks![h.index]!.action));
-        const pick = held && !card.resolved?.includes(held.index) && !resolved.includes(held.index) ? rulePick(a.answer) : undefined;
+        // The first of its words still open on the card as the runner put it up.
+        const held = open.items.find((h) => !taken.has(h.index) && !card.resolved?.includes(h.index) && sameAsk(h, a.action) && card.asks![h.index] !== undefined && sameAsk(h, card.asks![h.index]!.action));
+        const pick = held ? rulePick(a.answer) : undefined;
         if (!held || !pick) continue;
-        const out = settleRuleAsk(held, pick, host);
+        taken.add(held.index);
+        // A crew rule's project by its title now, not as thread.json says it.
+        const live = held.project && this.projects?.record(held.project.id);
+        const out = settleRuleAsk(live ? { ...held, project: { id: live.id, title: live.title } } : held, pick, host, card.asks![held.index]!.action);
+        if (out.refused) this.log.warn("a rule card's proposal isn't what it showed; nothing was changed", { threadId: rec.id, proposal: held.id });
         notes.push(out.note);
         if (out.resolved) resolved.push(held.index);
       }
@@ -5493,10 +5510,13 @@ export class Runner {
       const open = rec.ruleAsks;
       const card = rec.needs;
       if (!open || rt.deleted || !card?.asks || open.seq !== card.seq || card.seq !== rec.lastTurnCompletedSeq) continue;
-      const gone = open.items.filter((h) => !card.resolved?.includes(h.index) && !host.change(h.id));
-      if (!gone.length) continue;
-      rec.ruleNews = [...(rec.ruleNews ?? []), ...gone.map((h) => goneNote(h, host))];
-      this.resolveAsks(st, gone.map((h) => h.index));
+      const settled = open.items.flatMap((h) => {
+        const note = card.resolved?.includes(h.index) ? undefined : ruleAskSettled(h, host);
+        return note ? [{ index: h.index, note }] : [];
+      });
+      if (!settled.length) continue;
+      rec.ruleNews = [...(rec.ruleNews ?? []), ...settled.map((x) => x.note)];
+      this.resolveAsks(st, settled.map((x) => x.index));
     }
   }
 

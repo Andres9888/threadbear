@@ -528,8 +528,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   the same way first. When the
   runner starts, before each new session, after a rule proposal is approved
   or dismissed and once a minute, it reads those files back: an edit there
-  is saved as a proposal in `memory-vault-proposals/`, beside the approved
-  text it was made against (`<id>.base`; one over the size a
+  is saved as a proposal in `memory-vault-proposals/` (an agent's
+  `propose_rule` saves its one line there as a signed `.append`; one over the size a
   proposal holds is moved whole into `vault-rules-kept/` in the data folder)
   and the file is written again. A file that has been made a link
   elsewhere is replaced by the file (where it led is left alone), and one it

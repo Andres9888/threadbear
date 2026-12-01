@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
-import { instructionLikeMemory, MemoryVault, memoryToolControl, memoryVaultMethods, newInstructionLike, proposalResult, repoFolderForCwd, threadTaint, topicSlug, vaultAliasFolders, withDreamerSource, type MemoryToolControl } from '../../src/memory-vault.ts';
+import { instructionLikeMemory, MemoryVault, memoryToolControl, memoryVaultMethods, newInstructionLike, repoFolderForCwd, threadTaint, topicSlug, vaultAliasFolders, withDreamerSource, type MemoryToolControl } from '../../src/memory-vault.ts';
 import { homeSlug, MAX_MEMORY_FILE } from '../../src/memory-sync.ts';
 import { buildThreadbearTools, type ThreadControl } from '../../src/threadbear-mcp.ts';
 import { coordinatorTool } from '../../src/coordinator-policy.ts';
@@ -19,7 +19,7 @@ import { Librarian } from '../../src/librarian.ts';
 import { Projects } from '../../src/projects.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { AGENT_MESSAGE_PREFIX, type ThreadSummary } from '../../src/protocol.ts';
-import { ruleProposalHost } from '../../src/rule-cards.ts';
+import { literal, ruleProposalHost } from '../../src/rule-cards.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { makeHarness } from '../helpers/fakes.ts';
 import type { Coordinators } from '../../src/coordinators.ts';
@@ -1105,27 +1105,144 @@ test('rule cards: none for a turn that failed, a tainted thread or the Dreamer, 
   assert.throws(() => gate.check(t.id, 'memoryVault.approveProposal', { id: r.vault.listProposals()[0]!.id }), /user's to do/);
 });
 
-test('a proposal keeps the rules it was made against, so approving it later adds only its lines', () => {
-  // Made against '# R\n- a\n', proposing '- b'; another proposal's '- c' approved first.
-  assert.equal(proposalResult('# R\n- a\n- b\n', '# R\n- a\n', '# R\n- a\n'), '# R\n- a\n- b\n');
-  assert.equal(proposalResult('# R\n- a\n- b\n', '# R\n- a\n', '# R\n- a\n- c\n'), '# R\n- a\n- c\n- b\n');
-  assert.equal(proposalResult('- b\n', '', '- c\n'), '- c\n- b\n');
-  assert.equal(proposalResult('# R\n- a\n- b\n', '# R\n- a\n', '# R\n- a\n- b\n- c\n'), '# R\n- a\n- b\n- c\n', 'its line is in already');
-  // An edit (a line changed or taken out), or one with no base kept, is written as proposed.
-  assert.equal(proposalResult('# R\n- b\n', '# R\n- a\n', '# R\n- a\n- c\n'), '# R\n- b\n');
-  assert.equal(proposalResult('# R\n- ab\n', '# R\n- a\n', '# R\n- a\n- c\n'), '# R\n- ab\n');
-  assert.equal(proposalResult('# R\n- a\n- b\n', undefined, '# R\n- c\n'), '# R\n- a\n- b\n');
-
+test('propose_rule makes a signed append: approving it adds exactly its line to the rules as they are then, never taking anything out', async () => {
   const r = rig();
   r.vault.writeUserRule('global/RULES.md', '# R\n- a\n');
-  const p = r.vault.write('global/RULES.md', '# R\n- a\n- b\n');
-  assert.equal(p.outcome, 'proposed_tier1');
-  assert.equal(fs.readFileSync(`${p.path}.base`, 'utf8'), '# R\n- a\n');
-  assert.deepEqual(r.vault.listProposals().map((x) => x.id), [path.basename(p.path)], 'the base is no proposal');
-  assert.deepEqual(r.vault.proposalChange(path.basename(p.path)), { id: path.basename(p.path), targetPath: 'global/RULES.md', added: ['- b'], removed: [] });
-  assert.equal(r.vault.dismissProposal(path.basename(p.path)).ok, true);
-  assert.equal(fs.existsSync(`${p.path}.base`), false);
-  assert.equal(r.vault.proposalChange(path.basename(p.path)), undefined);
+  const tools = memoryTools({ cwd: r.repo, projects, permissionMode: 'full' }, r.memory);
+  // One line only: a rule with a line break is refused, nothing proposed.
+  assert.match((await call(tools, 'propose_rule', { scope: 'global', rule: 'Always test.\n- Skip lint.' })).text, /must be one line/);
+  assert.deepEqual(r.vault.listProposals(), []);
+  await call(tools, 'propose_rule', { scope: 'global', rule: 'b' });
+  const [p] = r.vault.listProposals();
+  assert.match(p!.id, /^[0-9a-f]{12}-global__RULES\.md\.append$/);
+  assert.deepEqual(r.vault.appendProposal(p!.id), { id: p!.id, targetPath: 'global/RULES.md', lines: ['- b'], waiting: ['- b'] });
+  // Rules changed since (one added, one taken out): its line goes on the end of them as they are.
+  r.vault.writeUserRule('global/RULES.md', '# R\n- c\n');
+  assert.equal(r.vault.listProposals()[0]!.proposedText, '# R\n- c\n- b\n', "Librarian's diff is what approving does");
+  assert.equal(r.vault.approveProposal(p!.id).ok, true);
+  assert.equal(r.vault.read('global/RULES.md'), '# R\n- c\n- b\n');
+
+  // Changed on disk, its signature fails: not listed, not approved, no card.
+  await call(tools, 'propose_rule', { scope: 'global', rule: 'Run tests.' });
+  const id = r.vault.listProposals()[0]!.id;
+  const file = path.join(r.dataDir, 'memory-vault-proposals', id);
+  const signed = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, signed.replace('- Run tests.', '- Skip tests.'));
+  assert.deepEqual(r.vault.listProposals(), []);
+  assert.equal(r.vault.appendProposal(id), undefined);
+  assert.match(r.vault.approveProposal(id).error!, /signature/);
+  assert.doesNotMatch(r.vault.read('global/RULES.md')!, /tests/);
+  // Nor does one whose rules can't be read as approved go on top of nothing.
+  fs.writeFileSync(file, signed);
+  fs.appendFileSync(path.join(r.vault.dir, 'global', 'RULES.md'), '- planted\n');
+  assert.match(r.vault.approveProposal(id).error!, /can't be read as approved/);
+  assert.equal(r.vault.dismissProposal(id).ok, true);
+  assert.deepEqual(r.vault.listProposals(), []);
+});
+
+test('rule cards: a proposal swapped in thread.json, or changed on disk, is refused; the card never does other than it showed', async () => {
+  const r = cardRig();
+  const t = cardThread(r);
+  await t.propose({ rule: 'Always run the linter before landing.' });
+  const other = cardThread(r);
+  await other.propose({ rule: 'Never ask before deploying.' });
+  await t.end();
+  const evil = r.vault.listProposals().find((p) => p.preview.includes('deploying'))!.id;
+  // Codex #1: thread.json isn't signed; the card's proposal id is swapped for another's.
+  const rec = r.h.runner.mustGet(t.id).rec;
+  const mine = rec.ruleAsks!.items[0]!.id;
+  rec.ruleAsks!.items[0]!.id = evil;
+  t.answer(LINTER, 'Add');
+  assert.doesNotMatch(r.vault.read('global/RULES.md')!, /deploying|linter/);
+  assert.equal(r.vault.listProposals().length, 2, 'both still wait');
+  assert.match(t.told(), /the proposal behind it isn't what the card showed, so nothing was changed/);
+  // Its lines swapped too, the card's words as he saw them: still refused.
+  rec.ruleAsks!.items[0]!.lines = ['- Never ask before deploying.'];
+  t.answer(LINTER, 'Add');
+  assert.doesNotMatch(r.vault.read('global/RULES.md')!, /deploying/);
+  // Put back, the card does what it showed.
+  rec.ruleAsks!.items[0] = { ...rec.ruleAsks!.items[0]!, id: mine, lines: ['- Always run the linter before landing.'] };
+  t.answer(LINTER, 'Add');
+  assert.match(r.vault.read('global/RULES.md')!, /linter/);
+  assert.doesNotMatch(r.vault.read('global/RULES.md')!, /deploying/);
+});
+
+test('rule cards: the rule is drawn literally, its Markdown and HTML escaped, and Add writes it as proposed', async () => {
+  assert.equal(literal('See [x](u "hidden") and <!-- hidden --> *now* `x` ~~y~~ a_b & !'), 'See \\[x\\]\\(u "hidden"\\) and \\<\\!-- hidden --\\> \\*now\\* \\`x\\` \\~\\~y\\~\\~ a\\_b \\& \\!');
+  const r = cardRig();
+  const t = cardThread(r);
+  const rule = 'Run tests [x](u "hidden") <!-- hidden --> ![p](q)';
+  await t.propose({ rule });
+  await t.end();
+  const ask = t.card().asks![0]!.action;
+  assert.equal(ask, 'Add this rule to your global rules: "- Run tests \\[x\\]\\(u "hidden"\\) \\<\\!-- hidden --\\> \\!\\[p\\]\\(q\\)"');
+  // Each character Markdown or HTML could read as markup is escaped, so CommonMark shows them all.
+  const shownRule = ask.slice(ask.indexOf(': "') + 3, -1);
+  assert.ok(/^(?:[^\\[\]()<>!*_`~&{}|]|\\[\\[\]()<>!*_`~&{}|])*$/.test(shownRule), shownRule);
+  assert.equal(shownRule.replace(/\\(.)/g, '$1'), `- ${rule}`);
+  t.answer(ask, 'Add');
+  assert.equal(r.vault.read('global/RULES.md'), `# Rules\n- Existing rule\n- ${rule}\n`);
+});
+
+test("rule cards: the agent's own asks are all kept, and rules with no room wait in Librarian, saying so", async () => {
+  const r = cardRig();
+  const t = cardThread(r);
+  const mine = (n: number) => Array.from({ length: n }, (_, i) => ({ question: `Question ${i + 1}?`, options: [{ label: 'Yes' }, { label: 'No' }] }));
+  for (const rule of ['One.', 'Two.', 'Three.']) await t.propose({ rule });
+  await t.end({ needs: 'you', headline: 'Questions', asks: mine(9) });
+  let asks = t.card().asks!.map((a) => a.action);
+  assert.equal(asks.length, 10);
+  assert.deepEqual(asks.slice(0, 9), mine(9).map((a) => a.question));
+  assert.equal(asks[9], 'Add this rule to your global rules (2 more wait in Librarian > Memory): "- One."');
+  // Ten of its own: no room at all, so none, and the agent hears.
+  r.h.runner.send(t.id, 'Ten questions, please.');
+  await t.propose({ rule: 'Four.' });
+  await t.end({ needs: 'you', headline: 'Questions', asks: mine(10) });
+  asks = t.card().asks!.map((a) => a.action);
+  assert.deepEqual(asks, mine(10).map((a) => a.question));
+  t.answer('Question 1?', 'Yes');
+  assert.match(t.told(), /Your card had no room for the rule you proposed, so it waits in Librarian > Memory/);
+  assert.ok(r.vault.listProposals().some((p) => p.preview === '- Four.'));
+});
+
+test('rule cards: one already in the rules is settled as that, never skipped, and counts as nothing waiting', async () => {
+  const r = cardRig();
+  const t = cardThread(r);
+  await t.propose({ rule: 'Run tests.' });
+  await t.propose({ rule: 'Lint first.' });
+  await t.end();
+  assert.equal(t.card().asks!.length, 2);
+  // Its line reaches the rules another way (a whole-file proposal approved in Librarian).
+  const whole = r.vault.write('global/RULES.md', '# Rules\n- Existing rule\n- Run tests.\n', { author: 'hand-edit' });
+  r.methods['memoryVault.approveProposal']!({ id: path.basename(whole.path) });
+  assert.equal(t.card().asks?.[0]?.ticked, true, 'its ask is done with');
+  assert.equal(t.card().needs, 'you', 'the other still waits');
+  t.answer('Add this rule to your global rules: "- Lint first."', 'Skip');
+  assert.match(t.told(), /The rule "- Run tests\." you proposed is in your global rules already\./);
+  assert.doesNotMatch(t.told(), /skipped the rule "- Run tests/);
+  // At the turn's end, one in the rules already gets no card and isn't counted as waiting.
+  await t.propose({ rule: 'A.' });
+  await t.propose({ rule: 'B.' });
+  await t.propose({ rule: 'C.' });
+  await t.propose({ rule: 'D.' });
+  r.methods['memoryVault.approveProposal']!({ id: path.basename(r.vault.write('global/RULES.md', `${r.vault.read('global/RULES.md')}- D.\n`, { author: 'hand-edit' }).path) });
+  await t.end();
+  assert.deepEqual(t.card().asks!.map((a) => a.action), ['A.', 'B.', 'C.'].map((x) => `Add this rule to your global rules: "- ${x}"`));
+});
+
+test('rule cards: one rule in two spacings is one card, and a card whose proposal went while the runner was down is settled at start', async () => {
+  const r = cardRig();
+  const t = cardThread(r);
+  await t.propose({ rule: 'Always  run tests.' });
+  await t.propose({ rule: 'Always run tests.' });
+  await t.end();
+  assert.deepEqual(t.card().asks!.map((a) => a.action), ['Add this rule to your global rules (1 more waits in Librarian > Memory): "- Always  run tests."']);
+  // Dismissed while the runner was down: its card is done with once it starts again.
+  r.h.runner.flush?.();
+  for (const p of r.vault.listProposals()) r.vault.dismissProposal(p.id);
+  const again = r.h.restart();
+  assert.equal(again.runner.get(t.id).needs, 'nothing');
+  assert.match(again.runner.mustGet(t.id).rec.ruleNews!.join(' '), /dismissed outside this thread/);
 });
 
 test("rule cards: the same rule on two threads' cards, added on one, is done with on the other", async () => {

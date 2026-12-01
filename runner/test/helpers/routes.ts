@@ -231,10 +231,10 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       },
       read: () => { h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq); },
       proposeRule: (line) => {
-        const id = `${String(rules.size + 1).padStart(12, '0')}-global__RULES.md`;
+        const id = `${String(rules.size + 1).padStart(12, '0')}-global__RULES.md.append`;
         rules.set(id, line);
         h.runner.ruleProposals ??= {
-          change: (pid) => (rules.has(pid) ? { id: pid, targetPath: 'global/RULES.md', added: [rules.get(pid)!], removed: [] } : undefined),
+          change: (pid) => (rules.has(pid) ? { id: pid, targetPath: 'global/RULES.md', lines: [rules.get(pid)!], waiting: [rules.get(pid)!] } : undefined),
           settle: () => ({ ok: true }),
           read: () => undefined,
         };
