@@ -597,6 +597,14 @@ fn open_real(real: &Path, write: bool) -> std::io::Result<std::fs::File> {
     let Some((name, folders)) = names.split_last().filter(|_| real.has_root()) else {
         return Err(moved_on());
     };
+    // Folders only searched, not listed: one he can pass through but not
+    // read (0711) still leads to his file.
+    #[cfg(target_os = "macos")]
+    let search = libc::O_SEARCH;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let search = libc::O_PATH | libc::O_DIRECTORY;
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    let search = libc::O_RDONLY | libc::O_DIRECTORY;
     // A link where a folder or the file was: ELOOP, or ENOTDIR for a
     // folder's, said as what it means.
     let failed = || {
@@ -607,12 +615,7 @@ fn open_real(real: &Path, write: bool) -> std::io::Result<std::fs::File> {
         }
     };
     // SAFETY: a NUL-terminated literal, alive for the whole call.
-    let root = unsafe {
-        libc::open(
-            c"/".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+    let root = unsafe { libc::open(c"/".as_ptr(), search | libc::O_CLOEXEC) };
     if root < 0 {
         return Err(failed());
     }
@@ -626,7 +629,7 @@ fn open_real(real: &Path, write: bool) -> std::io::Result<std::fs::File> {
             libc::openat(
                 dir.as_raw_fd(),
                 folder.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                search | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
         if fd < 0 {
