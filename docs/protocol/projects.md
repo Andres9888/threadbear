@@ -38,6 +38,31 @@ been told about at the start of its next message, in a line beginning
 `[Threadbear project]`; a session from before projects existed gets the
 whole brief that way. An agent that joined a project itself isn't told.
 
+**Brief ceilings.** A brief keeps a ceiling, as words held for later do
+(`runner/src/projects.ts`, "Brief ceilings"; Daybreak finding 219, 1 Dec
+2026): the least access of the agents that changed its title, folders,
+goals, state, notes or Notion board since Mike last saved the project
+himself. An `update_project` or `create_project` from a thread on Ask or
+Auto lowers it to that thread's mode, or, when Mike allowed the change on a
+card, to the access the card was shown for; Mike's own save
+(`projects.update` from the app or `tb`) lifts it to Full, and the
+librarian's changes leave it as it was. A project with none is Full: every
+one from before, and every one only Mike and Full threads change. A thread
+with more access than the ceiling (raised since, or put in the project
+since) isn't told the brief as it stands: a fresh session's brief, a
+`[Threadbear project]` line and a coordinator's desk give it the brief as
+it last stood at that thread's level, ending with a line saying a thread
+with less access has changed it since and `read_project` has the newer one;
+with none kept at that level (a project an Auto thread made), only the
+project's id and that `read_project` has it. The memory vault's copy of a
+project's goals, state and notes is the one Full threads are told. An
+agent's change is checked again as it's saved, on the runner that owns the
+project: a thread in the project (other than the writer) with more access
+than the change was allowed for, raised since `update_project` looked or
+since its card, refuses it with `-32060` and nothing changes. The ceiling
+and the kept briefs are in `projects.json` only, never sent to the apps or
+the backend.
+
 With the Memory vault experiment on, sessions also carry vault memory, and a
 project joined mid-session sends its vault memory with the next message;
 `runner/src/experiments/memoryVault.md` says what goes and when.

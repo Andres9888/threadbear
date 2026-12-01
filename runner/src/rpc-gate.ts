@@ -207,12 +207,17 @@ export class CallerGate {
     // this key belongs to, at any access, never what the call says: the
     // memory vault answers a thread's writes by them (memory-vault.ts
     // threadTaint). Only the runner says a schedule or itself started one.
-    if (method === 'schedules.create') p = { ...p, createdBy: threadId };
+    // With the mode it's allowed at now, which the scheduler and the runner
+    // check again just before they save it: requests on one connection run
+    // side by side, so one lowering this thread can land while a create
+    // waits (Daybreak finding 222).
+    const creatorMode = known?.mode ?? 'ask';
+    if (method === 'schedules.create') p = { ...p, createdBy: threadId, creatorMode };
     if (method === 'schedules.update') p = { ...p, by: threadId };
     if (method === 'threads.create') {
       const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {};
       const { scheduledBy: _s, editedBy: _e, ...said } = given;
-      p = { ...p, startedBy: { ...said, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } };
+      p = { ...p, creatorMode, startedBy: { ...said, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } };
     }
     // Words a thread sends are never the runner's note or the phone's, at
     // any access (Codex's review, 25 Nov): only the owner's tools say so.

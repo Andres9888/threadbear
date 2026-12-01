@@ -1373,9 +1373,9 @@ export function projectRouter(
       const l = primary();
       return l ? there(l, 'editNotes', [projectId, edits, o]) : local.editNotes(projectId, edits, o);
     },
-    appendNote: async (projectId, text) => {
+    appendNote: async (projectId, text, by) => {
       const l = primary();
-      return l ? there(l, 'appendNote', [projectId, text]) : local.appendNote(projectId, text);
+      return l ? there(l, 'appendNote', [projectId, text, by]) : local.appendNote(projectId, text, by);
     },
     addLinks: async (projectId, links) => {
       const l = primary();

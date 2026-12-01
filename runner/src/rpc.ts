@@ -893,6 +893,8 @@ export class RpcServer {
           title: optString(p, 'title'),
           ...(p.worktree === false ? { worktree: false } : {}),
           ...optStartedBy(p),
+          // The RPC gate's, for a thread's own key (Daybreak finding 222).
+          ...(p.creatorMode !== undefined ? { creatorMode: isPermissionMode(p.creatorMode) ? p.creatorMode : 'ask' } : {}),
           // Not to nest under the thread in startedBy (Nested threads).
           ...(p.detached === true ? { detached: true } : {}),
           ...optProjectIds(p),

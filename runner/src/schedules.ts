@@ -29,6 +29,7 @@ import { CronError, checkZone, describeAt, describeCron, localZone, nextRun, nex
 import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { CEILING_REFUSED, ceilingMode, lowerMode } from './runner/ceiling.ts';
 import { raises } from './threadbear-mcp.ts';
+import { LOWERED_SINCE } from './access.ts';
 import { scheduleAuthority, storedScheduleAuthority } from './schedule-authority.ts';
 
 // What a check printed, carried by a run: kept (when it was kept) and the
@@ -154,6 +155,12 @@ export type CreateScheduleParams = {
   checkTimeoutSecs?: number;
   paused?: boolean;
   createdBy?: string;
+  // The saved mode `createdBy` had when the call was allowed (the RPC
+  // gate's, or schedule_message's caller). Checked again just before the
+  // schedule is saved: a thread lowered while the call waited makes nothing
+  // (Daybreak finding 222). Left out, nothing is checked (Mike's, the
+  // runner's own).
+  creatorMode?: PermissionMode;
   // Another runner's id or name (runners.list); absent, this one.
   runnerId?: string;
   // For one that sends to a thread: the most access that thread may have
@@ -582,6 +589,17 @@ export class Scheduler {
     } catch {
       return 'ask';
     }
+  }
+
+  // A schedule a thread makes is allowed at the mode it had as it asked
+  // (CreateScheduleParams.creatorMode). Lowered since, while the call waited
+  // on a folder, a card or the backend, it's refused (Daybreak finding 222).
+  // A thread a draining runner has and doesn't say the mode of was checked
+  // there, just before the call came across.
+  private checkCreator(createdBy: string | undefined, creatorMode: PermissionMode | undefined): void {
+    if (!createdBy || creatorMode === undefined) return;
+    const now = this.savedMode(createdBy);
+    if (now !== undefined && raises(ceilingMode(creatorMode), now)) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   }
 
   // What a thread's agent may do now. One that can't be known here (on a
@@ -1063,6 +1081,9 @@ export class Scheduler {
     if (p.checkTimeoutSecs !== undefined) rec.checkTimeoutSecs = checkedTimeout(p.checkTimeoutSecs);
     if (p.createdBy) rec.createdBy = p.createdBy;
     if (this.mode === 'backend') rec.runnerId = runnerId;
+    // No await from here to put's write: the thread that asked still has
+    // the access the call was allowed with, or nothing is made.
+    this.checkCreator(p.createdBy, p.creatorMode);
     this.plan(rec);
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
@@ -2384,6 +2405,7 @@ export function scheduleMethods(s: Scheduler): Record<string, (p: Record<string,
         checkTimeoutSecs: num(p, 'checkTimeoutSecs'),
         paused: bool(p, 'paused'),
         createdBy: str(p, 'createdBy'),
+        ...(p.creatorMode !== undefined ? { creatorMode: ceilingParam(p.creatorMode) ?? 'ask' } : {}),
         runnerId: str(p, 'runnerId'),
         // The RPC gate sets it for a thread's own key; the app and tb answer
         // to nobody.

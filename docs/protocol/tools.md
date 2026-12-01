@@ -75,7 +75,15 @@ project as `{ title, id }` in its input, separately from any proposed new
 has now (`Runner.accessOf`): its mode, or more while a turn that had more is
 still running, as a Codex turn keeps the mode it started with. Setting the
 mode a thread or schedule already has is left out of the write, so it can't
-raise it back if it lands after the mode was lowered. Without a `permissionMode`, a thread such a
+raise it back if it lands after the mode was lowered. `schedule_message`,
+`create_thread` and `update_project` read the caller's mode again just
+before they make or change anything, and a caller lowered while one waited
+(on a folder, a card, a login) is refused; the schedule and the thread
+carry the mode the call was allowed at to the scheduler and the runner,
+which check it once more as they save (Daybreak finding 222). An
+`update_project` with no card still sets the brief's ceiling to the
+caller's mode, so a thread raised later isn't told it at the start of its
+sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a
 caller starts or schedules gets the caller's mode, not `full`. A folder on a card is where it
 really leads, links followed, and that's the folder used; one that leads
 elsewhere by the time Mike answers is refused (full access callers keep

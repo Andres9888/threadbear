@@ -1656,3 +1656,47 @@ test("on Windows the helper's environ and jobsOf questions asked together go as 
   const failing = batched(async () => { throw new Error('the helper exited'); });
   await assert.rejects(failing([9]), /exited/);
 });
+
+// Daybreak finding 222: calls on one connection run side by side, so a
+// thread's own key can start a schedules.create, lower itself in the next
+// frame, and have the create land afterwards. The gate stamps the mode the
+// create was allowed at, and the scheduler checks it again as it saves.
+test('auto: a schedule made over a thread key is refused if the thread lowers itself while it waits', async () => {
+  const { h, server, token, url, scheduler } = await serve();
+  const me = thread(h, 'auto');
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  // Finding the runner it's for waits, as the backend would.
+  const s = scheduler as unknown as { resolveRunner(id: string): Promise<string> };
+  const resolve = s.resolveRunner.bind(scheduler);
+  s.resolveRunner = async (id) => {
+    await held;
+    return resolve(id);
+  };
+  try {
+    const c = await as(url, token, me.id);
+    const at = new Date(Date.now() + 60_000).toISOString();
+    const made = c.call('schedules.create', { text: 'x', at, cwd: h.home, accountId: 'claude-3', runnerId: 'runner', title: 'Stale' });
+    await c.call('threads.update', { threadId: me.id, permissionMode: 'ask' });
+    assert.equal(h.runner.get(me.id).permissionMode, 'ask');
+    release();
+    await assert.rejects(made, (e: { code?: number; message?: string }) => refused(e) && /less access now/.test(e.message ?? ''));
+    assert.equal(scheduler.list().find((x) => x.title === 'Stale'), undefined, 'no Auto schedule kept');
+    // At the mode it has now, the same call goes through.
+    const ok = await c.call<{ schedule: { permissionMode?: string } }>('schedules.create', { text: 'x', at, cwd: h.home, accountId: 'claude-3', runnerId: 'runner', title: 'Fine' });
+    assert.equal(ok.schedule.permissionMode, 'ask');
+    c.close();
+  } finally {
+    await server.close();
+  }
+});
+
+test("the gate stamps a thread's own mode on what it creates, whatever the call says", () => {
+  const h = makeHarness();
+  const me = thread(h, 'auto');
+  const full = thread(h, 'full');
+  const gate = new CallerGate({ runner: h.runner });
+  assert.equal(gate.check(me.id, 'schedules.create', { text: 'x', creatorMode: 'full' }).creatorMode, 'auto');
+  assert.equal(gate.check(me.id, 'threads.create', { text: 'x', creatorMode: 'full' }).creatorMode, 'auto');
+  assert.equal(gate.check(full.id, 'threads.create', { text: 'x', creatorMode: 'ask' }).creatorMode, 'full');
+});

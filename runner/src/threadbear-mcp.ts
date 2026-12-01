@@ -55,7 +55,7 @@ import { starterIn, type StartRequest } from './cross-runner.ts';
 import { SECRET_TIMEOUT_DEFAULT_MIN, SECRET_TIMEOUT_MAX_MIN } from './secrets.ts';
 import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
-import { above, ceilingMode, higherMode, LEAST, raises, type Authority } from './access.ts';
+import { above, ceilingMode, higherMode, LEAST, LOWERED_SINCE, raises, type Authority } from './access.ts';
 import { TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type ProjectTaskStore, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
@@ -725,7 +725,7 @@ export function buildThreadbearTools(
   };
   const sameCaller = async (before: Authority | undefined): Promise<Authority | undefined> => {
     const current = await restricted();
-    if (current && raises(before?.mode ?? 'full', current.mode)) throw new Error('This thread has less access now. Ask again before making this change.');
+    if (current && raises(before?.mode ?? 'full', current.mode)) throw new Error(LOWERED_SINCE);
     return current;
   };
   // A thread's saved mode, for a change to it. A thread this runner can't
@@ -1171,6 +1171,10 @@ export function buildThreadbearTools(
           : runner
             ? { cwd: f, accountId: acc, poolId: pl, model, effort, permissionMode: mode, runnerId: runner }
             : { cwd: where, accountId: await account(acc), poolId: pl === undefined ? undefined : pool(pl), model, effort, permissionMode: mode };
+        // Lowered while this waited (a folder, the card, an account), it makes
+        // nothing; the scheduler checks again as it saves, against the mode
+        // this was allowed at (Daybreak finding 222).
+        await sameCaller(caller);
         const sc = await mustSchedules().create({
           text,
           title,
@@ -1182,6 +1186,7 @@ export function buildThreadbearTools(
           ...(check?.trim() ? { check, ...card } : {}),
           ...(checkTimeoutSecs !== undefined ? { checkTimeoutSecs } : {}),
           createdBy: selfId,
+          creatorMode: caller?.mode ?? 'full',
           ...(ceiling ? { ceiling } : {}),
         });
         return `Scheduled ${sc.id.slice(0, 8)}: ${await scheduleLine(sc)}`;
@@ -1598,7 +1603,11 @@ export function buildThreadbearTools(
       // dropped (28 Nov 2026) is left out of the destructuring, so ignored.
       handle(async ({ title, folders, goals, state, notes, links, join, coordinator }, extra) => {
         if (coordinator) coordinatorFirst(coordinator);
+        // Its brief is this thread's words, as far as it reaches (projects.ts,
+        // Brief ceilings).
+        const caller = await restricted();
         const p = await mustProjects().create({
+          ceiling: caller?.mode ?? 'full',
           title,
           folders: await Promise.all((folders ?? []).map(folder)),
           goals,
@@ -1670,9 +1679,14 @@ export function buildThreadbearTools(
         const caller = await restricted();
         const added = addFolders?.length ? await Promise.all(addFolders.map(folder)) : undefined;
         let judged = false;
+        // The brief's ceiling after this (projects.ts, Brief ceilings): what
+        // this thread reaches, or what the card was shown for. Checked again
+        // where it's saved against every thread in the project then.
+        let ceiling: PermissionMode = caller?.mode ?? 'full';
         if (caller && ([title, goals, state, notes, editNotes, appendNote, notion, links].some((x) => x !== undefined) || addFolders?.length || addLinks?.length)) {
           const top = await topTold([p.id], caller);
           if (top) {
+            ceiling = higherOf(caller.mode, top.mode);
             const fields = Object.fromEntries(Object.entries({ title, goals, state, notes, editNotes, appendNote, addFolders: added, notion, links, addLinks }).filter(([, v]) => v !== undefined));
             await confirm('update_project', [`Change the brief of the project "${p.title}", which "${top.title}" (${accessName(top)}) is told`], { project: { title: p.title, id: p.id }, ...fields }, extra?.signal, briefChanges(p, fields));
             judged = true;
@@ -1695,7 +1709,11 @@ export function buildThreadbearTools(
           }
         }
         const coordinatorEdit = Boolean(opts.coordinators?.()?.forThread(selfId));
-        const fields = { title, goals, state, links, folders, notion, by: mikeAsked ? ('mike' as const) : ('agent' as const),
+        // Lowered while this waited: nothing changes (Daybreak finding 222's
+        // check, as for the other changes that wait).
+        await sameCaller(caller);
+        const authority = { ceiling, writer: selfId };
+        const fields = { ...authority, title, goals, state, links, folders, notion, by: mikeAsked ? ('mike' as const) : ('agent' as const),
           ...(coordinatorEdit ? { ifUnchanged: { ...(goals !== undefined ? { goals: p.goals } : {}), ...(state !== undefined ? { state: p.state } : {}), ...(notes !== undefined ? { notes: p.notes } : {}) } } : {}),
         };
         // New notes and a paragraph on the end are saved as one, as they were
@@ -1708,7 +1726,7 @@ export function buildThreadbearTools(
           editNotes !== undefined
             ? await pc.editNotes(p.id, editNotes, { ...fields, appendNote, ...(judged ? { ifNotes: p.notes } : {}) })
             : await pc.update(p.id, { ...fields, notes: whole });
-        if (add && notes === undefined && editNotes === undefined) out = await pc.appendNote(p.id, appendNote!);
+        if (add && notes === undefined && editNotes === undefined) out = await pc.appendNote(p.id, appendNote!, authority);
         if (addLinks?.length || removeLinks?.length) {
           if (!pc.addLinks || !pc.removeLinks) throw new Error("This runner can't change project links yet.");
           if (removeLinks?.length) out = await pc.removeLinks(p.id, removeLinks);
@@ -2683,6 +2701,8 @@ export function buildThreadbearTools(
         let { cwd } = await ask(elsewhere);
         if (runner?.trim() && control.startOn) {
           const cleanWhy = why?.trim() ? cutSafely(why.replace(/\s+/g, ' ').trim(), MAX_BYLINE) : undefined;
+          // Lowered while the card was up: nothing starts (Daybreak finding 222).
+          await sameCaller(caller);
           const there = await control.startOn(selfId, {
             runner: runner.trim(),
             // As the card was shown (runner/ceiling.ts, far-reports.ts).
@@ -2699,16 +2719,22 @@ export function buildThreadbearTools(
           // That runner is this one: asked again for here, as the card said there.
           ({ cwd } = await ask(false));
         }
+        const accountId = await account(acc);
+        // Lowered while this waited (the folder, the card), it starts
+        // nothing; the runner checks again as it makes the thread, against
+        // the mode this was allowed at (Daybreak finding 222).
+        await sameCaller(caller);
         const r = await control.create({
           text: head + text,
           title: title?.trim() || firstLineSafely(text, 200) || undefined,
           cwd: cwd!,
-          accountId: await account(acc),
+          accountId,
           ...(p !== undefined && !acc ? { poolId: pool(p) } : {}),
           model,
           effort,
           permissionMode,
           startedBy: { kind: 'thread', label: ownCoord ? 'Coordinator' : 'Agent', threadId: selfId, ...(why?.trim() ? { why: cutSafely(why.replace(/\s+/g, ' ').trim(), MAX_BYLINE) } : {}) },
+          creatorMode: caller?.mode ?? 'full',
           // Not part of this thread's work: it keeps a row of its own
           // (docs/protocol/threads.md, "Nested threads").
           ...(nested === false ? { detached: true as const } : {}),
