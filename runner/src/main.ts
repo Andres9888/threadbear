@@ -45,7 +45,7 @@ import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, a
 import { AGENT_PLUGINS_EXPERIMENT, AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
-import { RULES_PATH, rulesLoadedNatively, VaultRules, writesGlobalRules } from './vault-rules.ts';
+import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
@@ -613,20 +613,16 @@ async function main(): Promise<void> {
           claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
           projects: projects.list({ archived: true }),
         }),
-      rules: (rec) => {
-        // On the main Mac an edit to ~/.claude/CLAUDE.md becomes a proposal and
-        // the file goes back first, so the CLI reads the approved rules; a CLI
-        // that reads them itself isn't handed them again. Asked of RULES.md once
-        // healed, or the last approved if the vault's can't be read.
-        vaultRules?.syncSafely();
-        const configDir = runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir;
-        const env = rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env;
-        const rules = vaultRules?.approvedRules() ?? memoryVault.heal(RULES_PATH);
-        return {
-          rulesLoadedNatively: rulesLoadedNatively(rec.provider ?? 'claude', { home: os.homedir(), configDir, env }, rules),
-          ...(rules !== undefined ? { rulesFallback: rules } : {}),
-        };
-      },
+      // The global rules by exactly one route per provider, topics whole for Codex and the injected ones (vault-rules.ts).
+      rules: (rec) =>
+        rulesForThread({
+          vaultRules,
+          vault: memoryVault,
+          home: os.homedir(),
+          provider: rec.provider ?? 'claude',
+          configDir: runner.safeAccounts().find((a) => a.id === rec.accountId)?.configDir,
+          env: rec.provider === 'opencode' ? { ...process.env, ...opencodeEnv() } : process.env,
+        }),
     }),
     projects,
     atMac: () => atMac,

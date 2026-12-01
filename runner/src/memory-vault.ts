@@ -128,6 +128,11 @@ export type VaultBriefOpts = {
   // RULES.md as last approved, for when the vault's own can't be read or
   // healed (vault-rules.ts keeps a signed copy).
   rulesFallback?: string;
+  // Approved rule topics to give whole, by name (vault-rules.ts
+  // inlinesRuleTopics: Codex seldom opens one, and the providers whose brief
+  // carries the rules never see them point there). Each with the path the
+  // rules name it by.
+  ruleTopics?: { title: string; body: string }[];
 };
 
 // The snapshot views threads name (MemoryVault's viewsInUse). `complete`:
@@ -1000,7 +1005,9 @@ export class MemoryVault {
     if (!isDirectory(this.dir)) {
       // The vault gone from disk: the last approved rules still go out (vault-rules.ts).
       const rules = opts.rulesLoadedNatively || opts.projectsOnly ? undefined : opts.rulesFallback?.trim();
-      return rules ? { text: `[Threadbear Memory Vault] The vault can't be read right now; these are the last approved global rules.\n\n## Global Rules\n${rules}` } : undefined;
+      const topics = opts.projectsOnly ? [] : ruleTopicBlocks(opts.ruleTopics);
+      const blocks = [...(rules ? [`## Global Rules\n${rules}`] : []), ...topics];
+      return blocks.length ? { text: `[Threadbear Memory Vault] The vault can't be read right now; these are the last approved global rules.\n\n${blocks.join('\n\n')}` } : undefined;
     }
 
     const role = opts.role ?? 'normal';
@@ -1018,6 +1025,7 @@ export class MemoryVault {
     const rules = opts.rulesLoadedNatively || projectsOnly ? undefined : (verifiedFiles.get('global/RULES.md') ?? opts.rulesFallback)?.trim();
     // Whole: a CLI not loading CLAUDE.md has no other copy of them.
     if (rules) blocks.push(`## Global Rules\n${rules}`);
+    if (!projectsOnly) blocks.push(...ruleTopicBlocks(opts.ruleTopics));
 
     if (mode === 'full') {
       const globalMem = verifiedFiles.get('global/MEMORY.md')?.trim();
@@ -2358,6 +2366,14 @@ export class MemoryVault {
   }
 }
 
+// Rule topics given whole, in name order so the same topics give the same text.
+function ruleTopicBlocks(topics: { title: string; body: string }[] | undefined): string[] {
+  return [...(topics ?? [])]
+    .filter((t) => t.body.trim())
+    .sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0))
+    .map((t) => `## Rule Topic: ${t.title}\n${t.body.trim()}`);
+}
+
 // What runnerVaultHooks reads of a thread's record.
 export type VaultThread = { cwd: string; provider?: string; accountId?: string };
 
@@ -2377,7 +2393,7 @@ export function runnerVaultHooks(
     // its CLI loads them itself, the last approved when the vault's can't be
     // read. Asked for a fresh brief and a whole one re-sent mid-session alike,
     // so either way they come by exactly one route.
-    rules?: (rec: VaultThread) => Pick<VaultBriefOpts, 'rulesLoadedNatively' | 'rulesFallback'>;
+    rules?: (rec: VaultThread) => Pick<VaultBriefOpts, 'rulesLoadedNatively' | 'rulesFallback' | 'ruleTopics'>;
   },
 ): {
   memoryBrief: (rec: VaultThread, req: Omit<VaultBriefOpts, 'cwd' | 'home'>) => Partial<VaultBrief> | undefined;
@@ -2462,7 +2478,7 @@ export type MemoryThread = {
   taint?: ThreadTaint;
 };
 export type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
-export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; rule: string };
+export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
 
 export type MemoryToolControl = {
   on(): boolean;
@@ -2644,7 +2660,13 @@ export function memoryToolControl(deps: {
       const rule = a.rule.replace(/\r\n/g, '\n').trim();
       if (!rule) throw new Error('rule is empty, so nothing was proposed.');
       const project = a.scope === 'project' ? projectOf(t, a.project) : undefined;
-      const rel = project ? `projects/${project.id}/CREW.md` : 'global/RULES.md';
+      // A global rule topic (global/rules/<topic>.md), read when the rules point there.
+      const wants = a.topic?.trim() ? a.topic : undefined;
+      if (wants && project) throw new Error('topic is for scope global: a project has one CREW.md.');
+      const topic = wants ? topicSlug(wants) : undefined;
+      if (wants && !topic) throw new Error(`"${wants}" can't be a topic name: use a few words or a slug like testing.`);
+      const rel = project ? `projects/${project.id}/CREW.md` : topic ? `global/rules/${topic}.md` : 'global/RULES.md';
+      if (!normalizeVaultPath(rel)) throw new Error(`"${wants}" can't be a topic file name.`);
       const current = vault.read(rel) ?? '';
       const line = /^[-*+]\s/.test(rule) ? rule : `- ${rule}`;
       // Rules are instructions by nature and the user reads each before it
@@ -2655,7 +2677,7 @@ export function memoryToolControl(deps: {
       if (r.outcome === 'rejected') throw new Error(`Not proposed: ${r.reason}`);
       deps.onChange?.();
       if (r.outcome !== 'proposed_tier1') return held(r, opts);
-      return `Proposed for ${project ? `the "${project.title}" project's crew rules (CREW.md)` : 'the global rules (RULES.md)'}. Nothing changes until the user approves it in the Memory panel.`;
+      return `Proposed for ${project ? `the "${project.title}" project's crew rules (CREW.md)` : topic ? `the global rule topic ${topic} (global/rules/${topic}.md)` : 'the global rules (RULES.md)'}. Nothing changes until the user approves it in the Memory panel.`;
     },
   };
 }

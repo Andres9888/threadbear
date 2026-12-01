@@ -2223,6 +2223,7 @@ export function buildThreadbearTools(
           {
             scope: z.enum(['global', 'project']),
             project: whichProject,
+            topic: z.string().max(60).optional().describe('Global only: a rule topic file instead of RULES.md.'),
             rule: z.string().min(1).max(2000).describe('The rule, one line.'),
           },
           handle(async (args) => memory.proposeRule(await memoryThread(), args)),

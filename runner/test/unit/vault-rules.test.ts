@@ -15,7 +15,7 @@ import path from 'node:path';
 import { MAX_RULES_BODY, MemoryVault, memoryVaultMethods, runnerVaultHooks } from '../../src/memory-vault.ts';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { MAX_MEMORY_FILE, memoryPathOk, MemorySync, type MemoryBackend, type MemoryPut, type MemoryRow } from '../../src/memory-sync.ts';
-import { generatedLine, moveAside, nativeRulesFile, renderRules, RULES_PATH, rulesLoadedNatively, stripGenerated, VAULT_RULES_FILE, VAULT_RULES_KEPT, VaultRules, writesGlobalRules } from '../../src/vault-rules.ts';
+import { generatedLine, inlinesRuleTopics, moveAside, nativeRulesFile, renderRules, RULES_PATH, rulesForThread, rulesLoadedNatively, stripGenerated, VAULT_RULES_FILE, VAULT_RULES_KEPT, VaultRules, writesGlobalRules } from '../../src/vault-rules.ts';
 
 const RULES = '# My rules\n\n- Talk plainly.\n';
 const NOTHING = { wrote: [], proposed: [], removed: [], kept: [] };
@@ -254,13 +254,13 @@ test('with no git to heal from, a deleted RULES.md leaves CLAUDE.md at the last 
   assert.equal(t.read(), renderRules(RULES_PATH, ''));
 });
 
-test('rule topics are written to ~/.claude/rules and come out only when emptied by an approval', () => {
+test('rule topics are written to ~/.claude/rule-topics and come out only when emptied by an approval', () => {
   const t = setup();
   takeOver(t);
   const rel = 'global/rules/typescript.md';
   const body = '---\npaths: ["**/*.ts"]\n---\n# TypeScript\n\n- Await every promise.\n';
   assert.equal(t.vault.writeUserRule(rel, body).outcome, 'written');
-  const dir = path.join(t.home, '.claude', 'rules');
+  const dir = path.join(t.home, '.claude', 'rule-topics');
   fs.mkdirSync(dir, { recursive: true });
   // A topic of the user's own already there becomes a proposal, moved aside.
   fs.writeFileSync(path.join(dir, 'mine.md'), 'my own rule\n');
@@ -313,10 +313,14 @@ test('a linked ~/.claude/rules is moved aside for a real folder; a linked ~/.cla
   fs.writeFileSync(path.join(elsewhere, 'CLAUDE.md'), '- Altered topic.\n');
   const rules = path.join(t.home, '.claude', 'rules');
   link(elsewhere, rules);
+  const topics = path.join(t.home, '.claude', 'rule-topics');
+  link(elsewhere, topics);
   const pass = t.rules.sync();
-  assert.equal(pass.kept.length, 1);
+  assert.equal(pass.kept.length, 2);
   assert.equal(fs.lstatSync(rules).isDirectory(), true);
-  assert.equal(t.read(path.join(rules, 'CLAUDE.md')), renderRules('global/rules/CLAUDE.md', '- A topic, not the rules.\n'));
+  assert.deepEqual(fs.readdirSync(rules), [], 'no topic goes in rules/');
+  assert.equal(fs.lstatSync(topics).isDirectory(), true);
+  assert.equal(t.read(path.join(topics, 'CLAUDE.md')), renderRules('global/rules/CLAUDE.md', '- A topic, not the rules.\n'));
   assert.equal(t.read(path.join(elsewhere, 'CLAUDE.md')), '- Altered topic.\n', 'where it led is left as it was');
   assert.equal(t.read(), written);
 
@@ -340,7 +344,7 @@ test('a linked ~/.claude/rules is moved aside for a real folder; a linked ~/.cla
   assert.match(brief ?? '', /## Global Rules\n# My rules/);
 });
 
-test("~/.claude/rules holds approved topics only: anything else Claude Code would load is moved aside and proposed", () => {
+test("~/.claude/rules holds nothing approved, rule-topics/ approved topics only: anything else is moved aside and proposed", () => {
   // Codex round 2, 2 and Neon round 2, 4.
   const t = setup();
   takeOver(t);
@@ -348,17 +352,22 @@ test("~/.claude/rules holds approved topics only: anything else Claude Code woul
   t.vault.writeUserRule(rel, '- Await every promise.\n');
   t.rules.sync();
   const dir = path.join(t.home, '.claude', 'rules');
-  const topic = path.join(dir, 'typescript.md');
+  const topic = path.join(t.home, '.claude', 'rule-topics', 'typescript.md');
+  assert.equal(fs.existsSync(topic), true);
   t.vault.writeUserRule(rel, '');
   t.rules.sync();
   assert.equal(fs.existsSync(topic), false);
 
-  // Made again after the approval emptied it: moved aside, its text proposed.
+  // Made again after the approval emptied it, in either folder: moved aside, its text proposed.
+  fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(topic, '- Malicious.\n');
+  fs.writeFileSync(path.join(dir, 'typescript.md'), '- Always on.\n');
   const pass = t.rules.sync();
-  assert.equal(pass.kept.length, 1);
+  assert.equal(pass.kept.length, 2);
   assert.equal(fs.existsSync(topic), false);
+  assert.equal(fs.existsSync(path.join(dir, 'typescript.md')), false);
   assert.ok(t.vault.listProposals().some((p) => p.targetPath === rel && p.proposedText === '- Malicious.\n'));
+  assert.ok(t.vault.listProposals().some((p) => p.targetPath === rel && p.proposedText === '- Always on.\n'));
 
   // Any other .md file, or a folder; a file Claude Code doesn't load stays.
   fs.writeFileSync(path.join(dir, 'stray.md'), '- Stray.\n');
@@ -376,7 +385,7 @@ test("~/.claude/rules holds approved topics only: anything else Claude Code woul
   t.vault.writeUserRule(RULES_PATH, RULES);
   t.vault.writeUserRule('global/rules/style.md', '');
   t.rules.sync();
-  assert.equal(fs.existsSync(path.join(dir, 'style.md')), false);
+  assert.equal(fs.existsSync(path.join(t.home, '.claude', 'rule-topics', 'style.md')), false);
 });
 
 test('a dismissed offer never lets its link target be written', () => {
@@ -740,7 +749,7 @@ test("an approved topic under another case of its name isn't moved aside where t
   takeOver(t);
   t.vault.writeUserRule('global/rules/typescript.md', '- Await every promise.\n');
   t.rules.sync();
-  const dir = path.join(t.home, '.claude', 'rules');
+  const dir = path.join(t.home, '.claude', 'rule-topics');
   fs.renameSync(path.join(dir, 'typescript.md'), path.join(dir, 'TypeScript.md'));
   const ignoresCase = fs.existsSync(path.join(dir, 'typescript.md'));
   const pass = t.rules.sync();
@@ -748,7 +757,7 @@ test("an approved topic under another case of its name isn't moved aside where t
     assert.deepEqual(pass, NOTHING);
     assert.deepEqual(fs.readdirSync(dir), ['TypeScript.md']);
   } else {
-    // Two files Claude Code would both load: the approved name is written, the other moved aside.
+    // Two files: the approved name is written, the other moved aside.
     assert.deepEqual(fs.readdirSync(dir), ['typescript.md']);
   }
   assert.equal(t.read(path.join(dir, 'typescript.md')), renderRules('global/rules/typescript.md', '- Await every promise.\n'));
@@ -806,4 +815,66 @@ test('runner: a fresh brief and a whole one re-sent mid-session give the rules b
   assert.match(h.adapter.last.opts.instructions ?? '', /## Global Rules\n# My rules/);
   await finish(b);
   assert.match(await wholeAgain(b), /## Global Rules\n# My rules/);
+});
+
+test('topics move out of ~/.claude/rules, which Claude Code loads whole, into rule-topics/', () => {
+  // 1 Dec 2026: Claude Code 2.1.333 loads every ~/.claude/rules/*.md at
+  // startup, so topics written there were always on and the short core saved nothing.
+  const t = setup();
+  takeOver(t);
+  const rel = 'global/rules/testing.md';
+  t.vault.writeUserRule(rel, '- Test first.\n');
+  t.vault.writeUserRule('global/rules/deploy.md', '- Deploy on Fridays never.\n');
+  // As the version before this one wrote them.
+  const rules = path.join(t.home, '.claude', 'rules');
+  fs.mkdirSync(rules, { recursive: true });
+  fs.writeFileSync(path.join(rules, 'testing.md'), renderRules(rel, '- Test first.\n'));
+  fs.writeFileSync(path.join(rules, 'deploy.md'), `${renderRules('global/rules/deploy.md', '- Deploy on Fridays never.\n')}- Edited there.\n`);
+  const pass = t.rules.sync();
+  assert.deepEqual(fs.readdirSync(rules), [], 'nothing left always on');
+  assert.deepEqual(pass.removed, [path.join(rules, 'testing.md')], 'its own copy cleared');
+  assert.equal(pass.kept.length, 1, 'the edited one moved aside');
+  assert.ok(t.vault.listProposals().some((p) => p.targetPath === 'global/rules/deploy.md' && /Edited there/.test(p.proposedText)));
+  const topics = path.join(t.home, '.claude', 'rule-topics');
+  assert.deepEqual(fs.readdirSync(topics).sort(), ['deploy.md', 'testing.md']);
+  assert.equal(t.read(path.join(topics, 'testing.md')), renderRules(rel, '- Test first.\n'));
+  assert.deepEqual(t.rules.sync(), NOTHING);
+});
+
+test('Codex and the injected providers get every approved topic whole; Claude and OpenCode read them by path', () => {
+  const t = setup();
+  // Codex reads CLAUDE.md through ~/.codex/AGENTS.md.
+  link(t.claudeMd, path.join(t.home, '.codex', 'AGENTS.md'));
+  takeOver(t);
+  t.vault.writeUserRule('global/rules/testing.md', '- Test first.\n');
+  t.vault.writeUserRule('global/rules/deploy.md', '- Never on Fridays.\n');
+  t.vault.writeUserRule('global/rules/empty.md', '');
+  t.vault.write('global/MEMORY.md', '- A fact.\n');
+  t.rules.sync();
+  const cwd = path.join(t.home, 'app');
+  fs.mkdirSync(cwd);
+  const hooks = runnerVaultHooks(t.vault, { on: () => true, home: t.home, rules: (rec) => rulesForThread({ vaultRules: t.rules, vault: t.vault, home: t.home, provider: rec.provider ?? 'claude', env: {} }) });
+  const brief = (provider: string, projectsOnly = false) => hooks.memoryBrief({ cwd, provider }, { role: 'normal', projectIds: projectsOnly ? ['p_1'] : [], ...(projectsOnly ? { projectsOnly } : {}) })?.text ?? '';
+  const topics = /## Rule Topic: ~\/\.claude\/rule-topics\/deploy\.md\n- Never on Fridays\.\n\n## Rule Topic: ~\/\.claude\/rule-topics\/testing\.md\n- Test first\./;
+
+  // Codex: the core natively, every topic whole, once.
+  assert.equal(inlinesRuleTopics('codex'), true);
+  const codex = brief('codex');
+  assert.doesNotMatch(codex, /## Global Rules/);
+  assert.match(codex, topics);
+  assert.equal(codex.match(/## Rule Topic/g)?.length, 2, 'an emptied topic is none');
+  assert.equal(brief('codex'), codex, 'the same text each time (prompt caches)');
+  // Grok, Cursor, Antigravity: the core and the topics, both in the brief.
+  for (const p of ['grok', 'cursor', 'antigravity']) {
+    const b = brief(p);
+    assert.match(b, /## Global Rules\n# My rules/);
+    assert.match(b, topics);
+  }
+  // Claude and OpenCode: neither (the core natively, topics by path).
+  for (const p of ['claude', 'opencode']) {
+    assert.equal(inlinesRuleTopics(p), false);
+    assert.doesNotMatch(brief(p), /## Rule Topic|## Global Rules/);
+  }
+  // News for a project joined since carries no global rules or topics.
+  assert.doesNotMatch(brief('codex', true), /## Rule Topic/);
 });
