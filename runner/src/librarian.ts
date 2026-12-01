@@ -151,7 +151,10 @@ const DREAM_INDEX_SHOWN = 2500;
 const shownIndex = (idx: string) => {
   if (idx.length <= DREAM_INDEX_SHOWN) return idx;
   const cut = idx.lastIndexOf('\n', DREAM_INDEX_SHOWN);
-  return cut > 0 ? idx.slice(0, cut + 1) : idx.slice(0, DREAM_INDEX_SHOWN);
+  if (cut > 0) return idx.slice(0, cut + 1);
+  // A first line longer than that is shown whole.
+  const first = idx.indexOf('\n');
+  return first < 0 ? idx : idx.slice(0, first + 1);
 };
 
 type DreamState = {
@@ -1613,6 +1616,9 @@ export class Librarian {
           }
         }
       }
+      // Pruned and written in one answer: the prune stands, as it did when
+      // prunes went after the writes.
+      for (const rel of pruned) delete tier2Writes[rel];
 
       // An index longer than the model was shown isn't replaced by its
       // write, or the lines past the cut (the newest, as remember adds at

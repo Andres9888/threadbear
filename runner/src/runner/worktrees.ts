@@ -460,7 +460,9 @@ export const worktreesPart = {
     const borrower = is.kind === 'loose' ? found.snapshot.borrower : is.kind === 'borrowed' ? is.borrower : undefined;
     switch (is.kind) {
       case 'loose':
-        if (borrower) {
+        // One whose record says who (an empty or half-written one is judged
+        // as before, a spare).
+        if (borrower?.thread) {
           if (borrower.thread === rec.id || !since(borrower.at)) return undefined;
           went = 'was lent to another borrower';
           break;

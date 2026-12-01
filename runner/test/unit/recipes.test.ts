@@ -245,6 +245,27 @@ test("recipes: a pause owed to a recipe switched off while setting up is asked a
   assert.deepEqual(w.schedules.map((x) => [x.id, x.paused]), [['s1', false], ['s2', false]], 'on, so both run');
 });
 
+test('recipes: a pause still owed when the runner restarts is asked again after it', async () => {
+  const w = world();
+  writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
+  w.recipes.add('daily-brief');
+  await w.recipes.setOn('daily-brief', false);
+  const update = w.deps.schedules.update;
+  w.deps.schedules.update = async () => {
+    throw new Error('the backend is being updated');
+  };
+  w.schedules.push(schedule('s1', { createdBy: 't1' }));
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, false, 'the pause failed');
+  // A restart: the next runner reads recipes.json.
+  w.deps.schedules.update = update;
+  const again = new Recipes(w.deps);
+  again.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true, 'still owed, so paused after the restart');
+});
+
 test("recipes: one that switches an experiment is on while it is, and its switch is the experiment's", async () => {
   const w = world();
   writeRecipe(w.builtin, 'email-watcher', { name: 'Email watcher', icon: '✉️', description: 'Wakes threads.', experiment: 'mailWatch' }, { About: 'Why.' });

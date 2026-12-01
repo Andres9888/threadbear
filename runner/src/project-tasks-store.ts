@@ -106,8 +106,7 @@ export class ProjectTaskStore {
   // began (undefined for a task Convex hasn't seen).
   private pending = new Map<string, number | undefined>();
   private adopted = false;
-  // Put up by a first upload still going, or one that failed part way.
-  private uploaded = new Set<string>();
+  private adopting?: Promise<void>;
   private unsubscribe?: () => void;
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
@@ -269,20 +268,28 @@ export class ProjectTaskStore {
 
   // The first time this runner reaches a backend that keeps tasks, what it
   // has in tasks.json goes up, without overwriting anything already there.
-  private async adopt(src: TasksSource): Promise<void> {
-    if (this.adopted) return;
-    // Not again what an upload that failed part way already put up: one
-    // changed since would come back as a row Convex had, and its change go.
-    const all = [...this.items.values()].filter((t) => !this.uploaded.has(t.id));
+  private adopt(src: TasksSource): Promise<void> {
+    if (this.adopted) return Promise.resolve();
+    // One at a time: the 30-second tick can come round while one is still
+    // on its way.
+    this.adopting ??= this.adoptNow(src).finally(() => (this.adopting = undefined));
+    return this.adopting;
+  }
+
+  private async adoptNow(src: TasksSource): Promise<void> {
+    // One Convex has seen already (changed since an earlier part of an
+    // upload that failed put it up: its base is Convex's rev) goes as a
+    // change, by flush. Adopted again it would come back as a row Convex
+    // had, and its change go.
+    const all = [...this.items.values()].filter((t) => typeof this.pending.get(t.id) !== 'number');
     try {
-      const projects = new Set<string>();
       for (let i = 0; i < all.length; i += MAX_TASKS_PER_CALL) {
         const chunk = all.slice(i, i + MAX_TASKS_PER_CALL);
         const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks: chunk.map((task) => ({ task })) })) as PutResult[];
+        const projects = new Set<string>();
         for (const r of res ?? []) {
           const sent = chunk.find((t) => t.id === r.id);
           if (!sent) continue;
-          this.uploaded.add(r.id);
           const now = this.items.get(r.id);
           if (now === sent) {
             // As Convex has it now: at the rev it took it at, or its own copy
@@ -300,11 +307,12 @@ export class ProjectTaskStore {
             this.pending.set(r.id, r.rev);
           }
         }
+        // Each part as it lands, so a restart before the rest knows what's up.
+        this.save();
+        if (projects.size) this.publish([...projects]);
       }
       this.adopted = true;
-      this.uploaded.clear();
       this.save();
-      if (projects.size) this.publish([...projects]);
       if (this.pending.size) void this.flush();
     } catch (e) {
       this.deps.log.warn('project tasks: first upload failed, trying again later', { error: String(e) });

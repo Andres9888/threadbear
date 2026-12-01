@@ -321,6 +321,54 @@ test('a first upload that failed part way, retried, keeps a change made between'
   store.stop();
 });
 
+test('a first upload that failed part way keeps a change made before a restart and the retry', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const ids = Array.from({ length: 51 }, (_, i) => offline.store.create({ projectId: 'p1', title: `Task ${i}`, by: 'agent' }).id);
+  const cx = fakeConvex();
+  let calls = 0;
+  const flaky: TasksSource = {
+    ...cx.source,
+    post: async (...args) => {
+      if (++calls === 2) throw new Error('offline');
+      return cx.source.post(...args);
+    },
+  };
+  const first = make({ home, source: () => flaky });
+  first.store.start();
+  await settle();
+  assert.equal(cx.rows.has(ids[50]!), false, 'the second part failed');
+  first.store.update(ids[0]!, { state: 'doing' });
+  first.store.stop();
+  // A restart, then the retry.
+  const again = make({ home, source: () => cx.source });
+  again.store.start();
+  await settle();
+  await again.store.flush();
+  await settle();
+  assert.equal(cx.rows.get(ids[50]!)?.title, 'Task 50');
+  assert.equal(cx.rows.get(ids[0]!)?.state, 'doing', 'the change made before the restart went up');
+  assert.equal(again.store.get(ids[0]!)?.state, 'doing');
+  again.store.stop();
+});
+
+test('two first uploads at once (the tick came round) are one', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  offline.store.create({ projectId: 'p1', title: 'Made before sync', by: 'agent' });
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  slow.hold();
+  const { store } = make({ home, source: () => slow.source });
+  store.start();
+  (store as unknown as { connect(): void }).connect();
+  await settle();
+  slow.go();
+  await settle();
+  assert.equal(cx.calls.filter((c) => c.adopt).length, 1);
+  store.stop();
+});
+
 test('list_tasks nests subtasks under their parent and marks questions', () => {
   const { store } = make();
   const a = store.create({ projectId: 'p1', title: 'Parent', by: 'agent', owner: { kind: 'person', name: 'Wayne' } });

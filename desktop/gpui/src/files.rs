@@ -1643,18 +1643,23 @@ impl SidePane {
         message: String,
         cx: &mut Context<Self>,
     ) {
-        // A re-read that failed (the file gone for a moment: an agent's
+        // A read that failed (the file gone for a moment: an agent's
         // checkout, or rm then write) keeps the folder watch, as show_read
-        // does, so the file coming back reads again. Dropped, the preview
-        // stayed on the error for good.
-        let watch = self
-            .files
-            .open
-            .remove(thread_id)
-            .filter(|f| f.path == path)
-            .and_then(|f| f._file_watch);
+        // does, and a re-read the file's return has already booked, so the
+        // file coming back reads again. Dropped, the preview stayed on the
+        // error for good. One on this Mac that never had a watch (its first
+        // read failed) gets one.
+        let previous = self.files.open.remove(thread_id).filter(|f| f.path == path);
         let mut open = OpenFile::new(path.to_owned(), opened, FileBody::Failed { message });
-        open._file_watch = watch;
+        if let Some(previous) = previous {
+            open._file_watch = previous._file_watch;
+            open._reread = previous._reread;
+            open.changed_away = previous.changed_away;
+        }
+        let local = self.file_panels.get(thread_id).is_some_and(|p| !p.remote);
+        if local && open._file_watch.is_none() {
+            open._file_watch = self.watch_file(thread_id, path, cx);
+        }
         self.files.open.insert(thread_id.to_owned(), open);
         cx.notify();
     }
@@ -1767,6 +1772,8 @@ impl SidePane {
                 open.edit = previous.edit;
             }
             open._file_watch = previous._file_watch;
+            // A re-read a newer change booked while this read was out.
+            open._reread = previous._reread;
             open.lines_shown = previous.lines_shown;
             open.line_marks = previous.line_marks;
         }
