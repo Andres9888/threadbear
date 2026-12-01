@@ -122,8 +122,16 @@ static NSString *const TBSubframeClientGuard =
      "    s.textContent = 'html,body{overscroll-behavior:contain!important;}';"
      "    host.appendChild(s);"
      // WebKit's own scrollers draw a track but no thumb inside the board's scaled
-     // iframes (Mike, 1 Dec 2026), so draw one in the page. Put first, so a
-     // card's own scrollbar styles still win.
+     // iframes (Mike, 1 Dec 2026), so draw one in the page. Only where
+     // scrollbars take room already (a mouse plugged in): overlay ones take
+     // none, and a gutter there could push a page into scrolling sideways. Put
+     // first, so a card's own scrollbar styles still win.
+     "    const probe = document.createElement('div');"
+     "    probe.style.cssText = 'position:absolute;top:-9999px;width:100px;height:100px;overflow:scroll';"
+     "    document.documentElement.appendChild(probe);"
+     "    const gutter = probe.offsetWidth - probe.clientWidth;"
+     "    probe.remove();"
+     "    if (gutter <= 0) return;"
      "    const bar = document.createElement('style');"
      "    bar.textContent = '::-webkit-scrollbar{width:12px;height:12px;background:transparent}'"
      "      + '::-webkit-scrollbar-thumb{background:rgba(140,140,150,.6);border-radius:6px;border:3px solid transparent;background-clip:content-box}'"
@@ -142,8 +150,9 @@ static NSString *const TBSubframeClientGuard =
      "    if (root) {"
      "      const rs = getComputedStyle(root);"
      "      const bs = body ? getComputedStyle(body) : null;"
-     "      const oy = bs && bs.overflowY !== 'visible' ? bs.overflowY : rs.overflowY;"
-     "      const ox = bs && bs.overflowX !== 'visible' ? bs.overflowX : rs.overflowX;"
+     // The page's own overflow is html's, or body's when html leaves it visible.
+     "      const oy = rs.overflowY === 'visible' && bs ? bs.overflowY : rs.overflowY;"
+     "      const ox = rs.overflowX === 'visible' && bs ? bs.overflowX : rs.overflowX;"
      "      if (oy !== 'hidden' && oy !== 'clip' && root.scrollHeight > root.clientHeight + 2) ways |= 1;"
      "      if (ox !== 'hidden' && ox !== 'clip' && root.scrollWidth > root.clientWidth + 2) ways |= 2;"
      "    }"
@@ -297,6 +306,8 @@ static void tb_place_in_parent(NSView *view, NSRect slot) {
   // The last mouse-wheel notch's time, and the originating scrollable card token (nil = board).
   NSTimeInterval _wheelAt;
   NSString *_wheelToken;
+  // Which way that spin went (1 up and down, 2 sideways): a turn the other way is a new spin.
+  NSInteger _wheelWays;
   // Latched destination for the current trackpad gesture + its momentum phase.
   BOOL _trackpadLatched;
   NSString *_trackpadToken;
@@ -351,10 +362,11 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
     // A wheel (or Shift-wheel) asks one way; a card that can't go that way zooms the board.
     NSInteger ways = fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY) ? 2 : 1;
     NSString *overToken = [self scrollZoneTokenAtEvent:event ways:ways];
-    BOOL latched = _wheelAt > 0 && event.timestamp - _wheelAt < TBWheelLatchGap;
+    BOOL latched = _wheelAt > 0 && event.timestamp - _wheelAt < TBWheelLatchGap && ways == _wheelWays;
     NSString *targetToken = latched ? _wheelToken : overToken;
     _wheelAt = event.timestamp;
     _wheelToken = targetToken;
+    _wheelWays = ways;
     if (targetToken != nil) {
       if (overToken != nil && [overToken isEqualToString:targetToken]) {
         [super scrollWheel:event];
@@ -365,6 +377,7 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
     // Command or Control asks for a zoom wherever it is; the spin stays a zoom.
     _wheelAt = event.timestamp;
     _wheelToken = nil;
+    _wheelWays = fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY) ? 2 : 1;
   }
   if (isWheel || zoomMod) {
     double dy = event.scrollingDeltaY;
@@ -635,6 +648,19 @@ static const NSTimeInterval TBWheelLatchGap = 0.4;
     // Which ways it scrolls (1 up and down, 2 sideways); an older guard sent a bool.
     NSInteger ways = [(NSNumber *)message.body integerValue] & 3;
     BOOL scrollable = ways != 0;
+    if (self.webView.cardFrames.count >= 64 && !self.webView.cardFrames[token]) {
+      // Cards gone from the board make room (the board moves on, reviews change).
+      NSMutableSet<NSString *> *live = [NSMutableSet set];
+      for (TBScrollZone *z in self.webView.scrollZones) {
+        if (z.token) [live addObject:z.token];
+      }
+      for (NSString *k in [self.webView.cardFrames.allKeys copy]) {
+        if (![live containsObject:k]) {
+          [self.webView.cardFrames removeObjectForKey:k];
+          [self.webView.cardScrolls removeObjectForKey:k];
+        }
+      }
+    }
     if (self.webView.cardFrames.count < 64 || self.webView.cardFrames[token]) {
       self.webView.cardFrames[token] = frame;
     }
