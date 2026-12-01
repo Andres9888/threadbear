@@ -52,7 +52,7 @@ run() { # <id> <binary> <its process's command> <want: sandboxed|unsandboxed>
   out="$(./scripts/dev-app.sh do --id "$id" '{"cmd":"webRuntime","do":"probe"}' --timeout 120 2>&1)"
   echo "$id probe: $out" | cut -c1-200
   [[ "$out" == *'"reached":0'* ]] || fail "$id: an agent's page reached the network"
-  out="$(./scripts/dev-app.sh do --id "$id" '{"cmd":"webRuntime"}' --timeout 30 2>&1)"
+  out="$(./scripts/dev-app.sh do --id "$id" '{"cmd":"webRuntime","do":"start"}' --timeout 60 2>&1)"
   if [ "$want" = sandboxed ]; then
     [[ "$out" == *'"sandboxed":true'* ]] || fail "$id: the app doesn't say it's sandboxed: $out"
   else

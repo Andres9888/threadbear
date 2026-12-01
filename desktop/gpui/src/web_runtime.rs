@@ -67,6 +67,9 @@ pub(crate) fn init(cx: &mut App) {
     let layout = Layout::default_root().map(Layout::new);
     let state = match (core::this_archive(), &layout) {
         (Some(archive), Some(layout)) if core::is_installed(layout, &archive.pin()) => State::Ready,
+        // The bundle's own copy runs without the data folder's (it only
+        // needs the profile and log there, made as it starts).
+        (Some(_), Some(_)) if in_app().is_some() => State::Ready,
         // A runtime only exists for the Mac so far.
         (Some(_), Some(_)) if cfg!(target_os = "macos") => State::Missing,
         _ => State::Unavailable,
@@ -110,6 +113,35 @@ pub(crate) fn pages_may_run() -> bool {
     in_app().is_some() || crate::scripted::scripted()
 }
 
+/// What a page's card or the side pane says when its scripts can't run as
+/// Chromium isn't sandboxed here: when that changes, for a copy that follows
+/// main, or what to do about it.
+pub(crate) fn not_sealed_words() -> &'static str {
+    let follows = crate::installed::launch().installed
+        && crate::installed::launch()
+            .build
+            .as_ref()
+            .is_some_and(|b| !b.checkout.is_empty());
+    if follows {
+        "Pages run once Threadbear's web engine is inside the app, so it's fully sealed. The app puts it there at its next update."
+    } else {
+        "Pages run only in a copy of Threadbear with its web engine inside the app, so it's fully sealed. A copy installed from source with desktop/scripts/install-app.sh puts it there."
+    }
+}
+
+/// The installed app should be made again so its bundle takes in the
+/// runtime: this build's runtime is installed in the data folder but isn't
+/// in the bundle (it was installed after the bundle was made, or a CEF bump
+/// came before its download). app_update.rs builds main again for it.
+pub(crate) fn wants_runtime_in_bundle() -> bool {
+    in_app().is_none()
+        && core::this_archive().is_some_and(|archive| {
+            Layout::default_root()
+                .map(Layout::new)
+                .is_some_and(|layout| core::is_installed(&layout, &archive.pin()))
+        })
+}
+
 /// `threadbear-gpui --put-web-runtime-in <bundle>`: make-bundle.sh's step
 /// that puts the installed runtime into a bundle it's making, before it signs
 /// it (threadbear_core::web_runtime::put_in_app). Prints what it did; exits 0
@@ -124,6 +156,20 @@ pub(crate) fn put_in_bundle_if_asked() {
         std::process::exit(2);
     };
     let code = (|| {
+        // Only the bundle this binary is in (make-bundle.sh runs it from
+        // there), so the argument can't be pointed at another app.
+        let own = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.ancestors().nth(3).map(std::path::Path::to_owned))
+            .and_then(|b| b.canonicalize().ok());
+        if own.is_none() || own != bundle.canonicalize().ok() {
+            return Err("it only puts the runtime in the bundle it's run from".to_owned());
+        }
+        // And only while make-bundle.sh is making it, before it's signed:
+        // run on an installed app, it would leave its signature broken.
+        if std::env::var_os("THREADBEAR_MAKING_BUNDLE").is_none() {
+            return Err("only make-bundle.sh does this, as it makes a bundle".to_owned());
+        }
         let layout = Layout::default_root()
             .map(Layout::new)
             .ok_or("no data folder to find the web runtime in")?;
@@ -133,7 +179,10 @@ pub(crate) fn put_in_bundle_if_asked() {
             .join("threadbear-web-helper");
         let id = plist_identifier(&bundle.join("Contents").join("Info.plist"))
             .ok_or("the bundle's Info.plist has no CFBundleIdentifier")?;
-        core::put_in_app(&layout, &bundle, &helper, &id)
+        let Some(archive) = core::this_archive() else {
+            return Ok(false);
+        };
+        core::put_in_app(&layout, &archive.pin(), &bundle, &helper, &id)
     })();
     match code {
         Ok(true) => {

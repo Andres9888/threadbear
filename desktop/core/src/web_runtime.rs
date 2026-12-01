@@ -761,6 +761,12 @@ impl InApp {
     pub fn has_this_build(&self) -> bool {
         std::fs::read_to_string(self.marker()).is_ok_and(|v| v.trim() == CEF_VERSION)
             && self.framework_binary().is_file()
+            // What each helper loads to sandbox itself (cef's Sandbox).
+            && self
+                .framework()
+                .join("Libraries")
+                .join("libcef_sandbox.dylib")
+                .is_file()
             && HELPER_KINDS
                 .iter()
                 .all(|(suffix, _)| helper_executable_in(&self.frameworks(), suffix).is_file())
@@ -776,12 +782,23 @@ impl InApp {
 /// (`cp -c`), so 300 MB in every bundle costs no disk.
 pub fn put_in_app(
     layout: &Layout,
+    pin: &Pin,
     app: &Path,
     helper: &Path,
     bundle_id: &str,
 ) -> Result<bool, String> {
-    if !layout.marker().is_file() || !layout.framework_binary().is_file() {
+    // Only what the install checked against the pin and marked as this
+    // build (is_installed), and the framework a real folder, not a link to
+    // somewhere else: the bundle is signed with what's copied in.
+    if !is_installed(layout, pin) {
         return Ok(false);
+    }
+    if !std::fs::symlink_metadata(layout.framework()).is_ok_and(|m| m.is_dir()) {
+        return Err("the installed framework isn't a plain folder".into());
+    }
+    // Something to make the helpers from, before anything in the bundle goes.
+    if !helper.is_file() {
+        return Err(format!("no web helper at {}", helper.display()));
     }
     let in_app = InApp {
         bundle: app.to_owned(),
@@ -826,6 +843,7 @@ fn clone_tree(from: &Path, to: &Path) -> Result<(), String> {
     {
         let cloned = std::process::Command::new("/bin/cp")
             .arg("-cR")
+            .arg("--")
             .arg(from)
             .arg(to)
             .status()
@@ -1466,8 +1484,14 @@ mod tests {
         std::fs::write(&helper, b"helper").unwrap();
         // Not installed: the bundle stays as it was, and the app finds no
         // runtime in it (so Chromium runs unsandboxed and live pages don't).
+        let pin = Pin {
+            bytes: 1,
+            sha1: "x".into(),
+            sha256: "ab".into(),
+            top: "t".into(),
+        };
         assert_eq!(
-            put_in_app(&layout, &app, &helper, "com.example.app"),
+            put_in_app(&layout, &pin, &app, &helper, "com.example.app"),
             Ok(false)
         );
         assert!(!app.join("Contents/Frameworks").exists());
@@ -1477,14 +1501,34 @@ mod tests {
         std::fs::create_dir_all(framework.join("Libraries")).unwrap();
         std::fs::write(layout.framework_binary(), b"cef").unwrap();
         std::fs::write(framework.join("Libraries/libcef_sandbox.dylib"), b"sandbox").unwrap();
-        std::fs::write(layout.marker(), b"{}").unwrap();
+        // A marker for another hash isn't this install.
+        std::fs::write(
+            layout.marker(),
+            serde_json::json!({ "version": CEF_VERSION, "sha256": "cd" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            put_in_app(&layout, &pin, &app, &helper, "com.example.app"),
+            Ok(false)
+        );
+        std::fs::write(
+            layout.marker(),
+            serde_json::json!({ "version": CEF_VERSION, "sha256": "ab" }).to_string(),
+        )
+        .unwrap();
+        // No helper to make the helpers from: refused before the bundle's
+        // Frameworks is touched.
+        std::fs::create_dir_all(app.join("Contents/Frameworks/Keep.framework")).unwrap();
+        assert!(put_in_app(&layout, &pin, &app, &dir.join("missing"), "com.example.app").is_err());
+        assert!(app.join("Contents/Frameworks/Keep.framework").exists());
         // Something an older build left goes.
         std::fs::create_dir_all(app.join("Contents/Frameworks/Old.framework")).unwrap();
         assert_eq!(
-            put_in_app(&layout, &app, &helper, "com.example.app"),
+            put_in_app(&layout, &pin, &app, &helper, "com.example.app"),
             Ok(true)
         );
         assert!(!app.join("Contents/Frameworks/Old.framework").exists());
+        assert!(!app.join("Contents/Frameworks/Keep.framework").exists());
         let in_app = InApp::for_exe(&exe).expect("the runtime in the bundle");
         assert_eq!(in_app.bundle, app);
         assert_eq!(std::fs::read(in_app.framework_binary()).unwrap(), b"cef");
@@ -1506,6 +1550,12 @@ mod tests {
                 "{plist}"
             );
         }
+        // Nor one whose sandbox library is missing.
+        let sandbox = in_app.framework().join("Libraries/libcef_sandbox.dylib");
+        std::fs::remove_file(&sandbox).unwrap();
+        assert_eq!(InApp::for_exe(&exe), None);
+        std::fs::write(&sandbox, b"sandbox").unwrap();
+        assert!(InApp::for_exe(&exe).is_some());
         // A bundle marked with another build isn't this one's.
         std::fs::write(
             app.join("Contents/Resources").join(IN_APP_MARKER),

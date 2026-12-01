@@ -165,15 +165,15 @@ fi
 # pins. Its parts are signed first, inside out, so the bundle's own signature
 # takes them in. A public release (CI) has no runtime, and gets none.
 if [ "${THREADBEAR_PUBLIC_RELEASE:-}" != "1" ] && [ "$(uname -s)" = Darwin ]; then
-  "$bundle/Contents/MacOS/threadbear-gpui" --put-web-runtime-in "$bundle"
+  THREADBEAR_MAKING_BUNDLE=1 "$bundle/Contents/MacOS/threadbear-gpui" --put-web-runtime-in "$bundle"
   frameworks="$bundle/Contents/Frameworks"
   if [ -d "$frameworks" ]; then
     find "$frameworks" -name '*.dylib' -type f -print0 | while IFS= read -r -d '' lib; do
-      codesign --force --timestamp=none --sign "$identity" "$lib" >/dev/null 2>&1
+      codesign --force --timestamp=none --sign "$identity" "$lib" >/dev/null
     done
     for part in "$frameworks"/*.framework "$frameworks"/*.app; do
       [ -e "$part" ] || continue
-      codesign --force --timestamp=none --sign "$identity" "$part" >/dev/null 2>&1
+      codesign --force --timestamp=none --sign "$identity" "$part" >/dev/null
     done
   fi
 fi

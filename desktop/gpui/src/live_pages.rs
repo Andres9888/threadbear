@@ -49,10 +49,6 @@ const IN_PANE: &str = "Running in the side pane.";
 const PANE_STOPPED: &str =
     "This page has stopped. Press Run or Full size on its card to start it again.";
 const SEALED: &str = "Runs sealed: no internet, and no files but its own.";
-/// Run on a copy whose web engine isn't inside the app, so Chromium's own
-/// sandbox is off (web_runtime::pages_may_run). An update puts it there once
-/// the engine is installed (make-bundle.sh).
-const NOT_SEALED: &str = "Pages run once Threadbear's web engine is inside the app, so it's fully sealed. That happens at the app's next update.";
 
 /// The card's measures, in points at 100%.
 const HEADER: f32 = 34.;
@@ -186,8 +182,22 @@ impl MarkdownPlugin for Cards {
 
 // ---------------------------------------------------------------- running
 
-/// What Run found: the page to run, or why it can't.
+/// What Run found: the page to run in Chromium, or why it can't. Every
+/// place an agent's page runs there with its scripts on comes through here
+/// (the card, Full size, the review window's pages), so this is where it's
+/// refused while Chromium runs without its own sandbox
+/// (web_runtime::pages_may_run). WebKit's views (the comparison board) are
+/// sandboxed by macOS, and use `check` alone.
 pub(crate) fn prepare(path: &str) -> Result<(String, String), String> {
+    if !crate::web_runtime::pages_may_run() {
+        return Err(crate::web_runtime::not_sealed_words().into());
+    }
+    check(path)
+}
+
+/// The page `path` names, if the open gate lets it run and it's at most 10
+/// MB, with its digest; nothing about where it runs.
+pub(crate) fn check(path: &str) -> Result<(String, String), String> {
     let real = threadbear_core::local_preview::decide_page(
         path,
         threadbear_core::open_policy::Origin::ThisMac,
@@ -202,12 +212,10 @@ pub(crate) fn prepare(path: &str) -> Result<(String, String), String> {
 
 fn run(page: &LivePage, window: &mut Window, cx: &mut App) {
     // The experiment's switch again, at the click.
-    let found = if !on(cx) {
-        Err("Live pages are off (Settings > General > Experiments).".into())
-    } else if !crate::web_runtime::pages_may_run() {
-        Err(NOT_SEALED.into())
-    } else {
+    let found = if on(cx) {
         prepare(&page.path)
+    } else {
+        Err("Live pages are off (Settings > General > Experiments).".into())
     };
     let state = cx.default_global::<LivePages>();
     state.runs += 1;

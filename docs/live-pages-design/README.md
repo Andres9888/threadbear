@@ -155,15 +155,23 @@ For Mike:
   it, so `make-bundle.sh` puts the installed runtime into each bundle it
   makes (`put_in_app`, APFS clones, no extra disk or download; Neon agreed
   over a separate WebKit view or an out-of-process host), and the app runs
-  Chromium sandboxed when its bundle has the build it pins (`InApp`). A
-  live page runs only then; otherwise its card says it will after the
-  app's next update. `desktop/scripts/test-web-sandbox.sh` checks every
-  helper is sandboxed with the runtime in the bundle (`sandbox_check`).
+  Chromium sandboxed when its bundle has the build it pins (`InApp`).
+  Every agent page that runs scripts in Chromium (the card, Full size,
+  the review window's pages through `live_pages::prepare`, the side
+  pane's Run them) runs only then; otherwise it says when it will. A
+  copy that follows main builds itself again once the runtime is
+  installed but not in its bundle (`wants_runtime_in_bundle` in
+  app_update.rs), so that's its next update. With the sandbox on, the
+  app's own command line can't turn it off (`command_line_args_disabled`).
+  `desktop/scripts/test-web-sandbox.sh` checks every helper is sandboxed
+  with the runtime in the bundle (`sandbox_check`). Codex and Gemini tried
+  to break it on 1 Dec: the review window's and the side pane's script
+  runs got round the first gate, `--no-sandbox` on the app's command
+  line turned it off, and the copy step took any folder: all fixed.
   Still open: the browser process is the app itself, unsandboxed, as in
   Chrome, so an escape from a renderer into it would still be the user's;
-  and a public release's zip (built on CI, no runtime) or a copy that
-  installs the runtime before its first update runs pages only once it's
-  made again.
+  and a public release's zip (built on CI, no runtime, no self-update)
+  never runs agents' scripts: it says to install from source.
 
 Not fixed, lower:
 

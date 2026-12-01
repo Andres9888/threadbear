@@ -358,6 +358,11 @@ pub fn start(launch: Launch) -> Result<(), String> {
         // puts an installed runtime into the bundle (put_in_app), and live
         // pages, agent-written scripts, run only then (live_pages.rs).
         no_sandbox: i32::from(!launch.sandboxed),
+        // And nothing on the app's own command line can turn it off again
+        // (`open --args --no-sandbox`, Codex's review): with the sandbox on,
+        // Chromium takes only the switches the app adds itself
+        // (on_before_command_line_processing).
+        command_line_args_disabled: i32::from(launch.sandboxed),
         // Chromium's "main bundle": the app's own when the runtime is in
         // it, else the runtime's in the data folder (RUNTIME_BUNDLE in
         // web_runtime.rs says why), where its helpers and framework are.
