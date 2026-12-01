@@ -457,3 +457,18 @@ test('a thread finishing on a runner that is handing over changes tasks on the n
   const here = taskRouter(primary.store, () => undefined, { draining: () => false });
   assert.equal((await here.find('#1', 'p1'))?.id, theirs.id);
 });
+
+test('drain.tasks reads its arguments as the tools would, and the maker is always the agent', () => {
+  const { store } = make();
+  const m = drainTaskMethods(store)['drain.tasks'];
+  assert.throws(() => m({ op: 'create', args: [{ projectId: 'p1', title: 'x', state: 'invalid' }] }), /state must be one of/);
+  assert.throws(() => m({ op: 'constructor', args: [] }), /has no constructor/);
+  assert.throws(() => m({ op: 'heard', args: [[]] }), /has no heard/);
+  const made = (m({ op: 'create', args: [{ projectId: 'p1', title: 'Forged', by: 'you' }] }) as { result: ProjectTask }).result;
+  assert.equal(made.by, 'agent');
+  assert.throws(() => m({ op: 'update', args: [made.id, { type: 'bug' }] }), /type must be one of/);
+  assert.equal((m({ op: 'find', args: ['#9', 'p1'] }) as { result: unknown }).result, null);
+  // The store itself refuses what Convex would, whoever calls it.
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', state: 'nope' as never, by: 'agent' }), /state must be one of/);
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: 'robot' as never }), /by must be one of/);
+});
