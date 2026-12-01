@@ -171,7 +171,9 @@ export async function editedLooseEnds(edited: string[], commits: string[], skip?
 // merged or closed PR whose head is still the branch's tip isn't (a squash
 // merge leaves the commits off main for good); one from before newer pushes
 // to a reused branch doesn't cover them. Only a PR from origin's owner's
-// branch counts, as any fork can have a branch of that name. In a fork the
+// branch counts, as any fork can have a branch of that name (a repo moved
+// to a new owner, its clone's origin still on the old name, misses its PRs
+// and keeps its lines: the safe way to be wrong). In a fork the
 // PR is usually on the repo it came from, its `upstream` remote, so that's
 // asked too: one merged there at the branch's tip isn't open
 // either (Crispaul Obana's PR #136, 30 Nov 2026), and one closed there
@@ -216,11 +218,16 @@ async function unmergedLooseEnds(top: string, pushed: string[], prs: PrLookup, b
     const tip = await readGit(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
     const atTip = (p: Pr) => tip.ok && tip.stdout.trim() === p.headRefOid;
     const owner = repo?.split('/')[0];
-    let pr = repo && owner && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch, owner) : undefined;
-    if (pr && pr.state !== 'OPEN' && atTip(pr)) continue;
-    if (pr?.state !== 'OPEN' && owner && upstream && budget.lookups++ < MAX_LOOKUPS) {
-      pr = await prs(upstream, branch, owner);
-      if (pr?.state === 'MERGED' && atTip(pr)) continue;
+    const own = repo && owner && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch, owner) : undefined;
+    // In a fork, one closed on the fork itself (opened there by mistake)
+    // doesn't hide a PR upstream (Gemini's review, 1 Dec 2026).
+    if (own && own.state !== 'OPEN' && atTip(own) && (own.state === 'MERGED' || !upstream)) continue;
+    let pr = own;
+    if (own?.state !== 'OPEN' && owner && upstream && budget.lookups++ < MAX_LOOKUPS) {
+      const theirs = await prs(upstream, branch, owner);
+      if (theirs?.state === 'MERGED' && atTip(theirs)) continue;
+      if (theirs) pr = theirs;
+      else if (own?.state === 'CLOSED' && atTip(own)) continue;
     }
     out.push({
       kind: 'unmerged',
