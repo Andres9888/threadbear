@@ -1096,6 +1096,9 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         Push.pairingChanged(appContext, forget = forget)
         pairingEpoch++
         _connection.value += 1
+        // A refused send's words wait for its thread's page; not another server's.
+        refusedWords.value = emptyMap()
+        refusalsSaid.clear()
         _pushToken.value = null
         shell.pushToken.value = null
         if (forget) scope.launch { pushLock.withLock { Push.forget(appContext) } }

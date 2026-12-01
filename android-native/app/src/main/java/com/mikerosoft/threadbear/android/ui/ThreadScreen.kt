@@ -96,7 +96,6 @@ import com.mikerosoft.threadbear.kit.WaitingSend
 import com.mikerosoft.threadbear.kit.WaitingSends
 import java.time.Instant
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,20 +107,21 @@ fun ThreadScreen(threadId: String, back: () -> Unit, open: (String) -> Unit) {
     val accounts by model.accounts.collectAsStateWithLifecycle()
     // The reply's words and photos (Composer.kt).
     val box = rememberPhotoBox("photoBox:$threadId")
-    // Refused sends: this page checks those it didn't send itself (followWaiting),
-    // and the page of this thread in front takes back a refused one's words. Only
-    // while it's in sight, as the other lists are (collectAsStateWithLifecycle).
+    // Refused sends: this page checks those it didn't send itself (followWaiting)
+    // while it's in sight, as the other lists are (collectAsStateWithLifecycle),
+    // and takes back a refused one's words only while it's the page in front
+    // (resumed): one sliding out, or under another, stays started a while.
     val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(vm, life) {
-        life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            launch {
-                model.refusedWords.collect { all ->
-                    val words = all[threadId] ?: return@collect
-                    model.refusedWords.update { it - threadId }
-                    if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(words)
-                }
+        life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { vm.followWaiting() }
+    }
+    LaunchedEffect(life) {
+        life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            model.refusedWords.collect { all ->
+                val words = all[threadId] ?: return@collect
+                model.refusedWords.update { it - threadId }
+                if (box.isEmpty) box.text.setTextAndPlaceCursorAtEnd(words)
             }
-            vm.followWaiting()
         }
     }
     val rawThread = (loaded as? Loaded.Here)?.detail?.thread
