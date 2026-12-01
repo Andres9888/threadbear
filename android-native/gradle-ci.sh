@@ -7,9 +7,9 @@
 # try failed as well, and the same files passed six minutes later. Wait,
 # then try again, twice, ignoring the cache so a cached miss can't stick.
 # Any other failure stops at once. The last of these still stands: rerun
-# the job and it starts on another machine. A plain 404 from Maven
-# Central ("Could not find", 1 Dec) falls through to Google's mirror of it
-# (ci-mirror.init.gradle.kts).
+# the job and it starts on another machine. Maven Central's own files
+# come from Google's mirror of it first, as Central rate limited GitHub's
+# runners on 1 Dec (ci-mirror.init.gradle.kts).
 #   ./gradle-ci.sh :kit:test :app:assembleGithubDebug :app:assembleFdroidRelease
 set -euo pipefail
 cd "$(dirname "$0")"
