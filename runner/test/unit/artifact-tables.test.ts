@@ -223,6 +223,44 @@ test('the parser reads tags as a browser does', () => {
   assert.deepEqual(names(`<script id="my-tables&v=1"></script>${real}`), ['rsvps']);
 });
 
+test('the status tells a runner which tables are stored, for unchanged bytes synced by an older runner', async () => {
+  const b = await setup();
+  await publish(b, decl({ b: {}, a: { access: 'public-read', fields: { n: 'number' } } }));
+  const status = await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'status' } });
+  const parsed = parseArtifactTables(decl({ b: {}, a: { access: 'public-read', fields: { n: 'number' } } }));
+  assert.ok(parsed.ok);
+  assert.equal(JSON.stringify(status.tables), JSON.stringify(parsed.tables));
+});
+
+test('a page that still mentions its declaration never loses its tables to a misread', async () => {
+  const b = await setup();
+  const D = '<script id="threadbear-tables" type="application/json">{"notes":{}}</script>';
+  const { slug } = await publish(b, D, 'public');
+  await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'add', table: 'notes', data: { keep: true } } });
+  // Codex, round 3: places where a browser and the scanner disagree.
+  for (const page of [
+    `<svg><foreignObject>${D}</foreignObject></svg>`,
+    `<svg><p></p>${D}`,
+    `<style></style data-x="><style>">${D}`,
+    `<style\u00a0></style\u00a0>${D}`,
+    `<script>const x = '<!--<script></script><style>-->';</script>${D}`,
+    // Gemini, round 3.
+    `<svg><text><![CDATA[a > b <svg>]]></text></svg>${D}`,
+    `<svg xmlns=http://www.w3.org/2000/svg/><title/></svg>${D}`,
+    `<svg><foreignObject><script>const s = "<svg>";</script></foreignObject></svg>${D}`,
+    `<svg><circle r="5"/><div>Hello</div>${D}`,
+  ]) {
+    const res = await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'sync', title: 'Party', html: page } });
+    assert.ok(res.hasTables || /could not read a declaration/.test(res.error), page);
+    assert.deepEqual(b.componentRows('tables').map((t) => t.name), ['notes'], page);
+  }
+  await b.drainComponent();
+  assert.equal(b.componentRows('rows').length, 1);
+  // Taking every mention out does drop them.
+  await publish(b, '<p>no more tables</p>', 'public');
+  assert.deepEqual(b.componentRows('tables'), []);
+});
+
 test('rows keep to keys Convex stores, and updates can clear a field or outlive a dropped one', () => {
   for (const bad of [{ $a: 1 }, { 'café': 1 }, { '': 1 }, Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, 0])), { a: { $b: 1 } }]) {
     assert.equal(validateRowData(bad).ok, false, JSON.stringify(bad).slice(0, 40));

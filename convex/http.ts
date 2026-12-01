@@ -191,6 +191,9 @@ http.route({
     }
     const body = await cappedJson(request, ARTIFACT_DATA_MAX_BODY);
     if (body === 'tooBig') return artifactDataJson(413, { ok: false, error: 'Request is too large.' });
+    // The page's own mistake in its row data, said plainly.
+    const rowCheck = body?.op === 'add' ? validateRowData(body.data) : body?.op === 'update' ? validateRowData(body.patch) : null;
+    if (rowCheck && !rowCheck.ok) return artifactDataJson(400, { ok: false, error: rowCheck.error });
     const req = body ? parseArtifactDataRequest(body) : null;
     if (!req) return artifactDataJson(400, { ok: false, error: 'Invalid request.' });
     const args = { slug, req, ...(token !== undefined ? { token } : {}) };

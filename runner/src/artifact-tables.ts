@@ -121,7 +121,7 @@ export function validateTableSpecs(
 // (or inside a comment) is no tag at all.
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript']);
 // A tag name runs to whitespace, / or > (so <style.css> is no <style>).
-const TAG_NAME_RE = /[a-zA-Z][^\s/>]*/y;
+const TAG_NAME_RE = /[a-zA-Z][^\t\n\f\r />]*/y;
 const FOREIGN = new Set(['svg', 'math']);
 
 // ASCII-only lowercasing: String#toLowerCase can change a string's length
@@ -204,9 +204,33 @@ function findClose(html: string, name: string, from: number): number {
   }
 }
 
+// Whether a page still says threadbear-tables anywhere, references decoded.
+// The scanner reads HTML closely but isn't a browser's tokenizer: when it
+// finds no declaration in a page that has one somewhere, tables already
+// stored must not be dropped on its word (cross-lab review, round 3).
+export function mentionsTables(html: string): boolean {
+  return /threadbear[\s\S]{0,16}tables/i.test(html) || (html.includes('&') && /threadbear[\s\S]{0,16}tables/i.test(roughlyDecoded(html)));
+}
+
+export const UNREAD_DECLARATION =
+  'This page mentions threadbear-tables but Threadbear could not read a declaration, so its stored tables were kept. Put the declaration in a plain <script id="threadbear-tables" type="application/json"> in the page, outside any <svg> and comments, or remove every mention to drop the tables.';
+
+// Whether stored tables may be dropped on this page's word: it declares none
+// in a declaration the scanner read, or it doesn't mention one at all.
+export function mayDropTables(html: string): boolean {
+  const found = findDeclaration(html);
+  return (found.ok && found.body !== null) || !mentionsTables(html);
+}
+
 export function parseArtifactTables(
   html: string,
 ): { ok: true; tables: ArtifactTableSpec[] } | { ok: false; error: string } {
+  const found = findDeclaration(html);
+  if (!found.ok) return found;
+  return parseDeclarationBody(found.body);
+}
+
+function findDeclaration(html: string): { ok: true; body: string | null } | { ok: false; error: string } {
   let foundBody: string | null = null;
   // Inside <svg> or <math> nothing is raw text (<title/> closes itself
   // there), and a script is SVG's, not a declaration.
@@ -262,10 +286,14 @@ export function parseArtifactTables(
       }
     }
     if (close === -1) break;
-    const closeEnd = html.indexOf('>', close);
-    i = closeEnd === -1 ? html.length : closeEnd + 1;
+    // The whole closing tag, quoted attribute values and all.
+    i = readTag(html, close + 2 + name.length).end + 1;
   }
 
+  return { ok: true, body: foundBody };
+}
+
+function parseDeclarationBody(foundBody: string | null): { ok: true; tables: ArtifactTableSpec[] } | { ok: false; error: string } {
   if (foundBody === null) return { ok: true, tables: [] };
   if (encoder.encode(foundBody).byteLength > MAX_DECL_BYTES) {
     return { ok: false, error: 'threadbear-tables declaration exceeds 64 KiB.' };

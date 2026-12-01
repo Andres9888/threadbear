@@ -4,7 +4,9 @@ import { env, internalMutation, type MutationCtx, type QueryCtx } from './_gener
 import type { Id } from './_generated/dataModel';
 import { ARTIFACT_PATH, ARTIFACT_SLUG, MAX_ARTIFACT_BYTES, slugFromUrl } from './artifactPage';
 import {
+  UNREAD_DECLARATION,
   canPerformTableOp,
+  mayDropTables,
   parseArtifactTables,
   validateTableSpecs,
   type ArtifactTableSpec,
@@ -223,6 +225,9 @@ async function storeArtifact(
     const oldStorageId = current.storageId;
     // Existing legacy rows without `visibility` were public; preserve that on update.
     const nextVisibility = opts.visibility ?? current.visibility ?? 'public';
+    if (validated.tables?.length === 0 && current.hasTables && validated.html !== undefined && !mayDropTables(validated.html)) {
+      return { ok: false, error: UNREAD_DECLARATION };
+    }
     const nextHasTables = validated.tables !== undefined ? validated.tables.length > 0 : Boolean(current.hasTables);
     if (validated.tables !== undefined && (validated.tables.length > 0 || current.hasTables)) {
       const synced = await ctx.runMutation(components.artifactData.lib.syncTables, {
@@ -333,6 +338,7 @@ export const artifactManageResult = v.object({
   visibility: v.union(artifactVisibility, v.null()),
   digest: v.union(v.string(), v.null()),
   hasTables: v.optional(v.boolean()),
+  tables: v.optional(v.array(artifactTableSpec)),
   changed: v.boolean(),
   error: v.optional(v.string()),
 });
@@ -354,7 +360,10 @@ export async function manageArtifact(
   const hasTables = Boolean(current?.hasTables);
 
   if (change.action === 'status') {
-    return { url, visibility, digest, hasTables, changed: false };
+    // The stored tables too, so a runner can tell that unchanged bytes still
+    // need their declaration sent (one synced by a runner from before API 121).
+    const tables = current && hasTables ? await ctx.runQuery(components.artifactData.lib.listTables, { slug: current.slug }) : undefined;
+    return { url, visibility, digest, hasTables, ...(tables ? { tables } : {}), changed: false };
   }
 
   if (!expectedMatches(change.expected, current)) {
