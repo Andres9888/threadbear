@@ -265,6 +265,62 @@ test('a change made during the first upload to Convex is sent after it, not drop
   store.stop();
 });
 
+test("after the first upload a task is at Convex's rev, so a change before Convex's list arrives goes through", async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Made before sync', by: 'agent' });
+  offline.store.update(t.id, { state: 'doing' });
+  assert.equal(offline.store.get(t.id)?.rev, 2);
+  const cx = fakeConvex();
+  // Convex's list never comes, as before the first one lands.
+  const quiet: TasksSource = { ...cx.source, subscribe: () => () => {} };
+  const { store } = make({ home, source: () => quiet });
+  store.start();
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.rev, 1);
+  assert.equal(store.get(t.id)?.rev, 1, "Convex's rev");
+  store.update(t.id, { state: 'done' });
+  await settle();
+  await store.flush();
+  assert.equal(cx.rows.get(t.id)?.state, 'done', 'the change went through');
+  store.stop();
+});
+
+test('a first upload that failed part way, retried, keeps a change made between', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const ids = Array.from({ length: 51 }, (_, i) => offline.store.create({ projectId: 'p1', title: `Task ${i}`, by: 'agent' }).id);
+  const cx = fakeConvex();
+  let calls = 0;
+  let changeMeanwhile = () => {};
+  const flaky: TasksSource = {
+    ...cx.source,
+    post: async (...args) => {
+      calls++;
+      if (calls === 2) {
+        changeMeanwhile();
+        throw new Error('offline');
+      }
+      return cx.source.post(...args);
+    },
+  };
+  const { store } = make({ home, source: () => flaky });
+  changeMeanwhile = () => void store.update(ids[0]!, { state: 'doing' });
+  store.start();
+  await settle();
+  assert.equal(cx.rows.get(ids[0]!)?.state, 'todo', 'up in the first part');
+  assert.equal(cx.rows.has(ids[50]!), false, 'the second part failed');
+  // The 30-second tick tries again.
+  (store as unknown as { connect(): void }).connect();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(ids[50]!)?.title, 'Task 50');
+  assert.equal(cx.rows.get(ids[0]!)?.state, 'doing', 'the change made between went up');
+  assert.equal(store.get(ids[0]!)?.state, 'doing');
+  store.stop();
+});
+
 test('list_tasks nests subtasks under their parent and marks questions', () => {
   const { store } = make();
   const a = store.create({ projectId: 'p1', title: 'Parent', by: 'agent', owner: { kind: 'person', name: 'Wayne' } });

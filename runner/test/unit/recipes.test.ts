@@ -207,6 +207,44 @@ test('recipes: off pauses its schedules and on resumes them; one still setting u
   assert.equal(w.schedules[0].paused, false);
 });
 
+test("recipes: a pause owed to a recipe switched off while setting up is asked again when it fails, and a switch back on waits for one on its way", async () => {
+  const w = world();
+  writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
+  w.recipes.add('daily-brief');
+  await w.recipes.setOn('daily-brief', false);
+  const update = w.deps.schedules.update;
+  let fails = 1;
+  let release = () => {};
+  let gate: Promise<void> | undefined;
+  w.deps.schedules.update = async (p) => {
+    if (gate) await gate;
+    if (fails > 0) {
+      fails--;
+      throw new Error('the backend is being updated');
+    }
+    return update(p);
+  };
+  w.schedules.push(schedule('s1', { createdBy: 't1' }));
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, false, 'the first pause failed');
+  // The next look asks again.
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true, 'paused at the second ask');
+
+  // Another, whose pause is still on its way when Mike switches it back on.
+  w.schedules.push(schedule('s2', { createdBy: 't1' }));
+  gate = new Promise((r) => (release = () => { gate = undefined; r(); }));
+  w.recipes.get('daily-brief');
+  const on = w.recipes.setOn('daily-brief', true);
+  await new Promise((r) => setImmediate(r));
+  release();
+  const r = await on;
+  assert.equal(r.state, 'on');
+  assert.deepEqual(w.schedules.map((x) => [x.id, x.paused]), [['s1', false], ['s2', false]], 'on, so both run');
+});
+
 test("recipes: one that switches an experiment is on while it is, and its switch is the experiment's", async () => {
   const w = world();
   writeRecipe(w.builtin, 'email-watcher', { name: 'Email watcher', icon: '✉️', description: 'Wakes threads.', experiment: 'mailWatch' }, { About: 'Why.' });

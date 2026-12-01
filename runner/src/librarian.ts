@@ -145,8 +145,14 @@ const DREAM_SEEN_CAP = 500;
 const DREAM_MAX_WRITES = 6;
 const DREAM_MAX_PROPOSALS = 3;
 const DREAM_MAX_PRUNES = 4;
-// How much of each scope's MEMORY.md the Dreamer is shown.
+// How much of each scope's MEMORY.md the Dreamer is shown: whole lines, so
+// one it writes back is never a line cut short (merged in as a new one).
 const DREAM_INDEX_SHOWN = 2500;
+const shownIndex = (idx: string) => {
+  if (idx.length <= DREAM_INDEX_SHOWN) return idx;
+  const cut = idx.lastIndexOf('\n', DREAM_INDEX_SHOWN);
+  return cut > 0 ? idx.slice(0, cut + 1) : idx.slice(0, DREAM_INDEX_SHOWN);
+};
 
 type DreamState = {
   lastRunAt?: string;
@@ -1533,7 +1539,7 @@ export class Librarian {
         const idx = vault.read(idxPath);
         const topics = vault.listTopicFiles(scope);
         vaultLines.push(`### ${scope}`);
-        vaultLines.push(idx ? `MEMORY.md:\n${idx.slice(0, DREAM_INDEX_SHOWN)}` : 'MEMORY.md: (none yet)');
+        vaultLines.push(idx ? `MEMORY.md:\n${shownIndex(idx)}` : 'MEMORY.md: (none yet)');
         if (topics.length) vaultLines.push(`Existing topic files: ${topics.join(', ')}`);
         vaultLines.push('');
       }
@@ -1591,18 +1597,35 @@ export class Librarian {
         const gone = [...held].filter((t) => scopeOf(t) === scope).map((t) => `topics/${t.split('/').at(-1)}`);
         if (gone.length) tier2Writes[rel] = body.split('\n').filter((l) => !gone.some((g) => l.includes(g))).join('\n');
       }
+      // Prunes first, so an index merged below leaves out exactly the topics
+      // that went (at most DREAM_MAX_PRUNES; one pruneTopic refuses stays).
+      let prunedCount = 0;
+      const pruned: string[] = [];
+      if (Array.isArray(parsed?.prune)) {
+        for (const rawRel of parsed.prune) {
+          if (prunedCount >= DREAM_MAX_PRUNES) break;
+          if (typeof rawRel !== 'string') continue;
+          const rel = normalizeVaultPath(rawRel);
+          if (!rel || !isTier2TopicPath(rel) || !swept(rel)) continue;
+          if (vault.pruneTopic(rel, 'dreamer')) {
+            prunedCount++;
+            pruned.push(rel);
+          }
+        }
+      }
+
       // An index longer than the model was shown isn't replaced by its
       // write, or the lines past the cut (the newest, as remember adds at
       // the end) would go: its new lines are added to the index as it is
-      // now, without the lines of topics it prunes.
-      const pruning = (Array.isArray(parsed?.prune) ? parsed.prune : []).map((p) => (typeof p === 'string' ? normalizeVaultPath(p) : undefined)).filter((p): p is string => Boolean(p && isTier2TopicPath(p) && swept(p)));
+      // now, and the lines of topics just pruned go from both.
       for (const [rel, body] of Object.entries(tier2Writes)) {
         if (!rel.endsWith('/MEMORY.md')) continue;
         const now = vault.read(rel);
         if (now === undefined || now.length <= DREAM_INDEX_SHOWN) continue;
         const scope = scopeOf(rel);
-        const pruned = pruning.filter((p) => scopeOf(p) === scope).map((p) => `topics/${p.split('/').at(-1)}`);
-        tier2Writes[rel] = mergeIndexLines(now.split('\n').filter((l) => !pruned.some((g) => l.includes(g))).join('\n'), body);
+        const gone = pruned.filter((p) => scopeOf(p) === scope).map((p) => `topics/${p.split('/').at(-1)}`);
+        const kept = (text: string) => text.split('\n').filter((l) => !gone.some((g) => l.includes(g))).join('\n');
+        tier2Writes[rel] = mergeIndexLines(kept(now), kept(body));
       }
 
       let appliedWrites = 0;
@@ -1623,17 +1646,6 @@ export class Librarian {
           const out = vault.proposeRule(rel, rawBody, { author: 'dreamer', scrub: vault.scrub, screen: true });
           if (out.outcome === 'proposed_tier1') proposedCount++;
           else if (out.outcome === 'quarantined_offer') heldWrites++;
-        }
-      }
-
-      let prunedCount = 0;
-      if (Array.isArray(parsed?.prune)) {
-        for (const rawRel of parsed.prune) {
-          if (prunedCount >= DREAM_MAX_PRUNES) break;
-          if (typeof rawRel !== 'string') continue;
-          const rel = normalizeVaultPath(rawRel);
-          if (!rel || !isTier2TopicPath(rel) || !swept(rel)) continue;
-          if (vault.pruneTopic(rel, 'dreamer')) prunedCount++;
         }
       }
 

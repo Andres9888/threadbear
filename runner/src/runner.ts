@@ -340,8 +340,10 @@ export type Turn = {
   notice?: string;
   noticeCarrier?: string;
   // The emails its message carried (heldMailFor), told again to a fresh
-  // session as the notice is.
+  // session as the notice is, and put back on the record if that input
+  // goes unread.
   mail?: HeldMail[];
+  mailCarrier?: string;
   // Opened by the runner for work the CLI started itself (a background
   // shell or async subagent finished, or a background subagent asked for
   // approval). There's no user.message.
@@ -3332,7 +3334,7 @@ export class Runner {
     const send = () => {
       this.sendWithInstructionsNews(st, { ...input, text, images });
       told(input.id ?? msg.turnId);
-      held.told();
+      held.told(input.id ?? msg.turnId);
     };
     if (command) rt.session!.send({ ...input, text, images });
     else if (!this.compactFirst(st, msg, send)) send();
@@ -4878,7 +4880,7 @@ export class Runner {
             if (command) rt.session!.send({ ...input, text, images });
             else this.sendWithVaultNews(st, { ...input, text, images }, (m) => rt.session!.send(m));
             told(input.id ?? turn.turnId);
-            held.told();
+            held.told(input.id ?? turn.turnId);
             // Messages sent into the turn before the CLI went go again, in
             // order, matched to their ids when the counts agree.
             if (msgs.length === turn.messages.length) {
@@ -5722,7 +5724,16 @@ export class Runner {
       turn.notice = turn.noticeCarrier = undefined;
       this.markDirty(st);
     };
+    // The emails kept for it, the same (runner/mail.ts).
+    const remail = () => {
+      if (!turn.mail?.length) return;
+      const kept = rec.heldMail ?? [];
+      rec.heldMail = [...turn.mail.filter((m) => !kept.some((k) => k.text === m.text && k.at === m.at)), ...kept];
+      turn.mail = turn.mailCarrier = undefined;
+      this.markDirty(st);
+    };
     if (turn.noticeCarrier !== undefined && unreceived.has(turn.noticeCarrier)) renotice();
+    if (turn.mailCarrier !== undefined && unreceived.has(turn.mailCarrier)) remail();
     const usage = result?.own ? undefined : result?.usage;
     const zero = usage?.inputTokens === 0 && usage.outputTokens === 0 &&
       !Object.values(usage).some(n => typeof n === 'number' && n > 0);
@@ -5736,6 +5747,7 @@ export class Runner {
       const e = this.store.log(rec.id).read(seq, seq)[0];
       if (e?.type !== 'user.message' || this.commandPlan(st, e.text) || cutOut(rec, seq)) continue;
       if (id === turn.noticeCarrier) renotice();
+      if (id === turn.mailCarrier) remail();
       if (fromMike(e.text, e)) ids.add(seq);
       else if (id !== turn.turnId && !isAutomaticInput(e) && !turn.requeuedMessages?.has(id)) {
         // A peer's instruction is just as current as the user's. The CLI

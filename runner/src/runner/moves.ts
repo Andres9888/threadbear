@@ -792,7 +792,7 @@ export const movesPart = {
     const was = st.rt.moving;
     st.rt.moving = moving;
     if (JSON.stringify(was) !== JSON.stringify(moving)) this.markDirty(st);
-    if (was && !movingFreezes(moving)) this.kickQueue(st);
+    if (movingFreezes(was) && !movingFreezes(moving)) this.kickQueue(st);
   },
 
   // Nothing would be cut short by packing it now. Background shells are

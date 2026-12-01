@@ -86,12 +86,18 @@ export const mailPart = {
   // to a CLI), so a turn that fails before then keeps them for the next; the
   // turn keeps what it told, for a fresh session put in for one that
   // couldn't be found (onExited), as a move's notice is (noticeFor).
-  heldMailFor(this: Runner, st: ThreadState, command: boolean, again?: HeldMail[]): { mail?: string; told: () => void } {
+  // `carrier`: the input it went in front of, so that input going unread
+  // (a Stop the CLI never read it before, a handover) puts it back on the
+  // record (saveInterruptedMessages), as the notice's does.
+  heldMailFor(this: Runner, st: ThreadState, command: boolean, again?: HeldMail[]): { mail?: string; told: (carrier: string) => void } {
     const held = command ? [] : [...(st.rec.heldMail ?? [])];
     const all = command ? [] : [...(again ?? []), ...held];
-    const told = () => {
+    const told = (carrier: string) => {
       if (!all.length) return;
-      if (st.rt.turn) st.rt.turn.mail = all;
+      if (st.rt.turn) {
+        st.rt.turn.mail = all;
+        st.rt.turn.mailCarrier = carrier;
+      }
       if (!held.length) return;
       const left = st.rec.heldMail?.filter((h) => !held.includes(h));
       if (left?.length) st.rec.heldMail = left;

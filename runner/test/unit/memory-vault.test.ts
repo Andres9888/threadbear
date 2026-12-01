@@ -1039,7 +1039,7 @@ test("the Dreamer adds to an index longer than it was shown, rather than cutting
   const folder = repoFolderForCwd(repo, home)!;
   const old = Array.from({ length: 40 }, (_, i) => `- \`topics/old-${i}.md\` — an older memory about part ${i} of the app, kept for later`);
   vault.write(`repos/${folder}/MEMORY.md`, `${old.join('\n')}\n- \`topics/newest.md\` — the newest memory, past what the Dreamer is shown\n`);
-  vault.write(`repos/${folder}/topics/old-0.md`, '# Old\n- stale\n');
+  for (let i = 0; i < 5; i++) vault.write(`repos/${folder}/topics/old-${i}.md`, '# Old\n- stale\n');
   assert.ok(vault.read(`repos/${folder}/MEMORY.md`)!.length > 2500);
   const clock = new FakeClock(Date.parse('2026-11-30T10:00:00Z'));
   const log = { info() {}, warn() {}, error() {}, debug() {} };
@@ -1058,13 +1058,14 @@ test("the Dreamer adds to an index longer than it was shown, rather than cutting
       isPrivateFolder: () => false,
       generate: async () => ({
         ok: true as const,
-        // What it saw of the index, with its new line, and old-0 pruned.
+        // What it saw of the index, with its new line, and five pruned, past
+        // the four a pass may prune.
         value: JSON.stringify({
           writes: {
             [`repos/${folder}/topics/staging-flag.md`]: '- Always pass `--prod=false` on staging.\n',
             [`repos/${folder}/MEMORY.md`]: `${old.slice(1, 10).join('\n')}\n- \`topics/staging-flag.md\` — staging deploy flag\n`,
           },
-          prune: [`repos/${folder}/topics/old-0.md`],
+          prune: [0, 1, 2, 3, 4].map((i) => `repos/${folder}/topics/old-${i}.md`),
           summary: 'Staging flag',
         }),
         model: 'haiku',
@@ -1092,8 +1093,12 @@ test("the Dreamer adds to an index longer than it was shown, rather than cutting
   assert.match(index, /topics\/newest\.md/, 'the line past the cut is still there');
   assert.match(index, /topics\/old-39\.md/);
   assert.match(index, /topics\/staging-flag\.md/, 'its new line was added');
-  assert.doesNotMatch(index, /topics\/old-0\.md/, 'the pruned topic\'s line went');
-  assert.equal(vault.read(`repos/${folder}/topics/old-0.md`), undefined);
+  for (const i of [0, 1, 2, 3]) {
+    assert.doesNotMatch(index, new RegExp(`topics/old-${i}\\.md`), `old-${i} was pruned, so its line went, though the write still had it`);
+    assert.equal(vault.read(`repos/${folder}/topics/old-${i}.md`), undefined);
+  }
+  assert.match(index, /topics\/old-4\.md/, 'past the four prunes, old-4 stays, so its line does');
+  assert.ok(vault.read(`repos/${folder}/topics/old-4.md`));
 });
 
 test('MemorySync backfills vault rows once when an existing sharedMemory follower enables memoryVault', async () => {

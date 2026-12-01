@@ -306,6 +306,11 @@ export function readRecipes(builtinDir: string | undefined, folder: string | und
 export class Recipes {
   private deps: RecipesDeps;
   private kept: Record<string, Kept>;
+  // Schedules a recipe switched off while setting up made, to pause (adopt),
+  // and the pauses on their way: a switch waits for them before it looks at
+  // what's paused, or a late pause would undo its On.
+  private owedPause = new Set<string>();
+  private pausing = new Map<string, Promise<unknown>>();
   private seen = '';
   private timer?: ReturnType<typeof setInterval>;
 
@@ -429,6 +434,7 @@ export class Recipes {
       delete k.habit;
       if (on) Object.assign(k, this.snapshot(f));
       this.save();
+      await Promise.allSettled([...this.pausing.values()]);
       for (const s of this.deps.schedules.list()) {
         if (k.schedules.includes(s.id) && s.paused === on) await this.deps.schedules.update({ scheduleId: s.id, paused: !on });
       }
@@ -467,6 +473,7 @@ export class Recipes {
     const k = this.kept[id];
     if (k) {
       this.adopt(id, k);
+      await Promise.allSettled([...this.pausing.values()]);
       for (const s of this.deps.schedules.list()) if (k.schedules.includes(s.id)) await this.deps.schedules.delete(s.id);
     }
     if (f.experiment) this.deps.setExperiment(f.experiment, false);
@@ -517,9 +524,23 @@ export class Recipes {
     for (const s of all) {
       if (!k.setupThreadId || s.createdBy !== k.setupThreadId || mine.includes(s.id)) continue;
       mine.push(s.id);
-      if (!k.on && !s.paused) {
-        this.deps.schedules.update({ scheduleId: s.id, paused: true }).catch((e: unknown) => this.deps.log?.('recipes: could not pause a schedule its setup made', { error: (e as Error).message }));
+      if (!k.on && !s.paused) this.owedPause.add(s.id);
+    }
+    // Paused until it holds: one that failed is asked again at the next
+    // look, and none is owed once the recipe is on again.
+    for (const s of all) {
+      if (!this.owedPause.has(s.id) || !mine.includes(s.id)) continue;
+      if (k.on || s.paused) {
+        this.owedPause.delete(s.id);
+        continue;
       }
+      if (this.pausing.has(s.id)) continue;
+      const pause = this.deps.schedules
+        .update({ scheduleId: s.id, paused: true })
+        .then(() => this.owedPause.delete(s.id))
+        .catch((e: unknown) => this.deps.log?.('recipes: could not pause a schedule its setup made', { error: (e as Error).message }))
+        .finally(() => this.pausing.delete(s.id));
+      this.pausing.set(s.id, pause);
     }
     if (mine.join() !== k.schedules.join()) {
       k.schedules = mine;
