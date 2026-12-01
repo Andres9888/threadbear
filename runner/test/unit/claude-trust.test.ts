@@ -1259,7 +1259,9 @@ test('a look taken ahead is used while nothing it read changes, and is the same 
   // Only for kinds it was taken for, of its own folder and home.
   assert.equal(lookAgain(dir, home, [true], { ...ahead, kinds: [false] }).reused, false);
   assert.equal(lookAgain(path.join(dir, 'src'), home, BOTH, ahead).reused, false);
-  assert.equal(lookAgain(dir, tmpDir(), BOTH, ahead).reused, false);
+  // Only asked whether it holds: a fresh look with a home not above the
+  // folder would walk up into the real one's .claude.
+  assert.equal(aheadFails(dir, tmpDir(), BOTH, ahead), 'taken of another folder');
   assert.equal(lookAgain(dir, home, BOTH, undefined).reused, false);
 });
 
