@@ -28,7 +28,7 @@ import { findUp, isInside } from './patches.ts';
 import { SYMBOLS, fileHash, findIcons, storeIcon, storedIconOk } from './project-icons.ts';
 import { userLine } from './user-name.ts';
 import { trimEndOf, trimStartOf } from './linear-text.ts';
-import { instructionLikeMemory, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, normalizeVaultPath, threadTaint, withDreamerSource, type VaultDreamerStatus } from './memory-vault.ts';
+import { instructionLikeMemory, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mergeIndexLines, normalizeVaultPath, threadTaint, withDreamerSource, type VaultDreamerStatus } from './memory-vault.ts';
 import { TASK_TITLE_MAX, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
 
 export type LibrarianVault = {
@@ -145,6 +145,8 @@ const DREAM_SEEN_CAP = 500;
 const DREAM_MAX_WRITES = 6;
 const DREAM_MAX_PROPOSALS = 3;
 const DREAM_MAX_PRUNES = 4;
+// How much of each scope's MEMORY.md the Dreamer is shown.
+const DREAM_INDEX_SHOWN = 2500;
 
 type DreamState = {
   lastRunAt?: string;
@@ -1529,7 +1531,7 @@ export class Librarian {
         const idx = vault.read(idxPath);
         const topics = vault.listTopicFiles(scope);
         vaultLines.push(`### ${scope}`);
-        vaultLines.push(idx ? `MEMORY.md:\n${idx.slice(0, 2500)}` : 'MEMORY.md: (none yet)');
+        vaultLines.push(idx ? `MEMORY.md:\n${idx.slice(0, DREAM_INDEX_SHOWN)}` : 'MEMORY.md: (none yet)');
         if (topics.length) vaultLines.push(`Existing topic files: ${topics.join(', ')}`);
         vaultLines.push('');
       }
@@ -1586,6 +1588,19 @@ export class Librarian {
         const scope = scopeOf(rel);
         const gone = [...held].filter((t) => scopeOf(t) === scope).map((t) => `topics/${t.split('/').at(-1)}`);
         if (gone.length) tier2Writes[rel] = body.split('\n').filter((l) => !gone.some((g) => l.includes(g))).join('\n');
+      }
+      // An index longer than the model was shown isn't replaced by its
+      // write, or the lines past the cut (the newest, as remember adds at
+      // the end) would go: its new lines are added to the index as it is
+      // now, without the lines of topics it prunes.
+      const pruning = (Array.isArray(parsed?.prune) ? parsed.prune : []).map((p) => (typeof p === 'string' ? normalizeVaultPath(p) : undefined)).filter((p): p is string => Boolean(p && isTier2TopicPath(p) && swept(p)));
+      for (const [rel, body] of Object.entries(tier2Writes)) {
+        if (!rel.endsWith('/MEMORY.md')) continue;
+        const now = vault.read(rel);
+        if (now === undefined || now.length <= DREAM_INDEX_SHOWN) continue;
+        const scope = scopeOf(rel);
+        const pruned = pruning.filter((p) => scopeOf(p) === scope).map((p) => `topics/${p.split('/').at(-1)}`);
+        tier2Writes[rel] = mergeIndexLines(now.split('\n').filter((l) => !pruned.some((g) => l.includes(g))).join('\n'), body);
       }
 
       let appliedWrites = 0;
