@@ -2166,3 +2166,20 @@ test("the librarian's look holds what it writes to the threads whose words are i
   assert.equal(projects.record(p.id)?.state, 'New state');
   assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
 });
+
+test("the librarian's state from a thread that went Auto, Plan, then Full is held to the least of them", async () => {
+  let answer: unknown = {};
+  const s = setup({ models: () => reply(answer) });
+  const { h, repo, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], goals: 'Ship it', state: 'old', by: 'mike' });
+  const t = h.runner.create({ text: 'Auto work', cwd: s.misc, accountId: 'claude-3', permissionMode: 'auto', projectIds: [p.id] }).thread;
+  answer = { projects: [p.id], reasons: { [p.id]: 'App work' }, state: { [p.id]: 'EVIL_STATE' } };
+  await finish(t.id, [path.join(app, 'b.ts')]);
+  h.runner.update({ threadId: t.id, permissionMode: 'plan' });
+  h.runner.update({ threadId: t.id, permissionMode: 'full' });
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.equal(projects.record(p.id)?.state, 'EVIL_STATE');
+  assert.equal(projects.record(p.id)?.briefCeiling, 'ask');
+});

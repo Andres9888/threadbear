@@ -1309,6 +1309,8 @@ export function buildThreadbearTools(
             if (!current.runnerId) throw e;
           }
         }
+        // Lowered while this waited (a folder, the card, a login): nothing changes.
+        await sameCaller(caller);
         const sc = await s.update({
           scheduleId: current.id,
           // Its threads answer for this one's words too (memory-vault.ts threadTaint).
@@ -1367,6 +1369,7 @@ export function buildThreadbearTools(
           ];
           await confirm('delete_schedule', reasons, { scheduleId: sc.id, title: sc.title }, extra?.signal);
         }
+        await sameCaller(caller);
         await s.delete(sc.id, caller ? scheduleAuthority(sc, targetMode) : undefined);
         return `Deleted the schedule "${sc.title}" (${sc.id.slice(0, 8)}).`;
       }),
