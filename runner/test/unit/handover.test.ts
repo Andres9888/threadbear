@@ -547,7 +547,7 @@ test("a rollback's notice isn't repeated when the thread comes across on a later
   assert.match(sent, /Release B isn't running \(this is C\)/);
 });
 
-test("a rollback's replay of a deferred resume is only a replay on the start that rolled back", async (context) => {
+for (const again of [false, true]) test(`a rollback's replay of a deferred resume is only a replay on the start that rolled back${again ? ', not on a later rollback' : ''}`, async (context) => {
   const { h, t, s, kept, boot } = await deferredResume();
   boot('B');
   const rollback = boot('A', true);
@@ -567,7 +567,7 @@ test("a rollback's replay of a deferred resume is only a replay on the start tha
   rollback.restarter.stopping();
   context.mock.restoreAll();
   h.clock.advance(MIN);
-  const next = boot('A');
+  const next = boot('A', again);
   assert.equal(next.adapter.sessions.length, 0);
   const events = next.runner.events(t.id).events;
   assert.equal(events.filter((e) => e.type === 'user.message' && e.origin === 'runner').length, 1);
@@ -598,6 +598,28 @@ test('a deferred file unreadable at startup is read again before it is next writ
   // thread came across meanwhile goes.
   assert.equal(next.adapter.last.sent[0].text, 'Check the update');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).map((r: { threadId: string }) => r.threadId), ['other']);
+});
+
+test('a thread that comes across while the deferred file is unreadable gets its resume once it can be read, counted from its arrival', async (context) => {
+  const { h, t, s, boot } = await deferredResume();
+  boot('B').restarter.proven();
+  const file = deferredFile(h);
+  const read = fs.readFileSync;
+  const locked = context.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === file) throw Object.assign(new Error('file is busy'), { code: 'EBUSY' });
+    return read(...args);
+  });
+  h.clock.advance(40 * MIN);
+  const next = boot('B');
+  s.result('completed');
+  await tick();
+  assert.ok(next.runner.adopt(t.id));
+  next.restarter.resumeAdopted(t.id);
+  assert.equal(next.adapter.sessions.length, 0);
+  locked.mock.restore();
+  h.clock.advance(1_000);
+  assert.equal(next.adapter.last.sent[0].text, 'Check the update');
+  assert.equal(fs.existsSync(file), false);
 });
 
 test('a thread that comes across while a handover is starting still gets its resume, once', async () => {

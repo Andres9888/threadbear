@@ -10,6 +10,7 @@ import type { ArchiveStatus } from './agent-archive.ts';
 import type { SecretCheckStatus } from './secret-check.ts';
 import type { MacScreenStatus } from './mac-screen.ts';
 import type { UpstreamStatus } from './upstream.ts';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Runner } from './runner.ts';
@@ -38,10 +39,10 @@ export type SavedResume = ResumeRequest & { requestedAt: string; release?: strin
 // while the thread is still on a draining runner. from: the runner that took
 // the request, for the note. restartAt: when its 15 minutes start, unless
 // the thread comes across later. replacesSince: set when this is a crash
-// rollback's replay (takeResume). rolledBack: the rollback notice of the
-// start that handled it, so a later start of that same release (rolledBackOn)
-// still says so.
-type Delivery = SavedResume & { from: string; restartAt?: string; replacesSince?: number; rolledBack?: string; rolledBackOn?: string };
+// rollback's replay (takeResume), by the start replayBy names only. rolledBack:
+// the rollback notice of the start that handled it, so a later start of that
+// same release (rolledBackOn) still says so.
+type Delivery = SavedResume & { from: string; restartAt?: string; replacesSince?: number; replayBy?: string; rolledBack?: string; rolledBackOn?: string };
 
 // <home>/restart.json. Several requests merge into one: "now" wins and
 // every thread's resume is kept (a later one for the same thread replaces
@@ -270,6 +271,10 @@ export class Restarter {
   // From startup's resumes until the runner stops: deferred resumes for
   // threads already here can go.
   private resuming = false;
+  // Threads that came across while the file couldn't be read, and when.
+  private arrivedUnread = new Map<string, number>();
+  // This start, for a replay it put in the file (Delivery.replayBy).
+  private readonly startId = crypto.randomUUID();
   private checkQueued = false;
   // Re-checks when background work stops holding the restart.
   private backgroundTimer?: TimerHandle;
@@ -526,6 +531,7 @@ export class Restarter {
     if (this.turnsRefused) return;
     const r = this.takeDeferred(threadId);
     if (r) this.resumeOne(r, { deferred: true, adoptedAt: this.deps.clock.now() });
+    else if (this.deferredUnread) this.arrivedUnread.set(threadId, this.deps.clock.now());
   }
 
   // Taken off the file before it's sent, as restart.json is moved aside
@@ -564,7 +570,8 @@ export class Restarter {
       this.deferredRetry = this.deps.clock.setTimeout(() => this.saveDeferred(Math.min(retryMs * 2, 30_000)), retryMs);
     }
     // Threads among those just read may have come across meanwhile.
-    if (read?.size && this.resuming) this.resumeArrived();
+    if (read?.size && this.resuming) this.resumeArrived(this.arrivedUnread);
+    if (read) this.arrivedUnread.clear();
   }
 
   // The last word on the file before a restart or handover, if a save failed.
@@ -640,6 +647,8 @@ export class Restarter {
     this.resumeSaved(adoptedDuringStartup);
     this.resumeArrived(adoptedDuringStartup);
     this.resuming = true;
+    // Read again until it works, even with nothing of its own to save.
+    if (this.deferredUnread && !this.deferredRetry) this.saveDeferred();
   }
 
   // Kept threads that came across before this start: the runner that had
@@ -721,7 +730,7 @@ export class Restarter {
       const restartAt = saved.shutdownAt ?? r.requestedAt ?? saved.requestedAt;
       const prior = this.deferred.get(r.threadId);
       const at = Date.parse(restartAt ?? '');
-      const replay = again && Number.isFinite(at) ? { replacesSince: at } : {};
+      const replay = again && Number.isFinite(at) ? { replacesSince: at, replayBy: this.startId } : {};
       const rollback = this.deps.rolledBack ? { rolledBack: this.deps.rolledBack, rolledBackOn: this.deps.release } : {};
       // The same request still in the deferred file (a rollback, or a move
       // of restart.json cut short): it keeps waiting there. A rollback's
@@ -765,7 +774,7 @@ export class Restarter {
       // file), or by this one before a failed save of the file.
       // A rollback's replay (replacesSince) only on the start that rolled
       // back: kept in the file, it would otherwise skip this check for good.
-      const replacesSince = !deferred || (this.deps.rolledBack !== undefined && r.rolledBackOn === this.deps.release) ? r.replacesSince : undefined;
+      const replacesSince = !deferred || r.replayBy === this.startId ? r.replacesSince : undefined;
       const checkSent = deferred && replacesSince === undefined;
       const seen = deferred ? this.sinceRequest(r) : undefined;
       if (checkSent && seen?.handled) {
