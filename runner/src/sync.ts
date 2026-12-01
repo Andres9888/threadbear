@@ -176,7 +176,7 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 120;
+export const BACKEND_API_VERSION = 121;
 // Schedule saves, deletes, run requests and claims compare execution
 // authority in the backend transaction.
 export const SCHEDULE_AUTHORITY_API_VERSION = 120;
