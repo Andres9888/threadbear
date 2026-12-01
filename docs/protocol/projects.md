@@ -38,20 +38,9 @@ been told about at the start of its next message, in a line beginning
 `[Threadbear project]`; a session from before projects existed gets the
 whole brief that way. An agent that joined a project itself isn't told.
 
-With the Memory vault experiment on (`runner/src/experiments/memoryVault.md`),
-a fresh session's instructions also carry the vault's brief, and a project
-the session joined since it started (the librarian's, Mike's or its own
-`join_project`) brings that project's vault memory with its next message,
-a message steered into a running turn included, once: its `CREW.md`,
-`MEMORY.md` and `NOTES.md` indexes (and `COORDINATOR.md` for the project a
-coordinator coordinates), in a block beginning `[Threadbear Memory Vault]
-This thread just joined`, naming a read-only snapshot folder of the
-project's files. When what the session holds of the vault is unknown or may
-be lost (Claude's `/clear` or a rewind past a message that carried it, a
-turn carrying it that didn't complete, a snapshot folder since removed), the
-next message gets the whole brief again, after a line beginning `Note from
-Threadbear:`. A coordinator's helper, in no project itself, gets its
-coordinator's project's memory, never `COORDINATOR.md`.
+With the Memory vault experiment on, sessions also carry vault memory, and a
+project joined mid-session sends its vault memory with the next message;
+`runner/src/experiments/memoryVault.md` says what goes and when.
 
 **The librarian** is the runner's own background job that keeps projects
 up to date, on the small model (`models.*`, feature `projects`, inside the
