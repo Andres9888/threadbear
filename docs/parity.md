@@ -90,7 +90,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 |---|---|---|---|---|
 | The runner's own message, as a quiet line | `origin.runner` | Yes | Yes | Yes |
 | Mark on a message sent from the phone | `origin.phone` | Yes | Yes | No: The website sends as the phone, so the mark would be on the user's own messages. |
-| A scheduled message, drawn as a schedule | `origin.schedule` | Yes | No: Android draws it as Mike's own message, its schedule line and all, marked Scheduled. | Yes |
+| A scheduled message, drawn as a schedule | `origin.schedule` | Yes | No: Android draws it as the user's own message, its schedule line and all, marked Scheduled. | Yes |
 
 ## A message's fields (TextFields, reducer/event.rs)
 
