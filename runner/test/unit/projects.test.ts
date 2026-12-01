@@ -19,7 +19,7 @@ import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 // A harness whose runner has projects, with a fake home holding repos.
 // `check` answers the second opinion on a pick or a wake (a `strong` call),
 // kept apart from `asked`; left out, it agrees.
-function setup(opts: { models?: (p: GenerateParams) => Promise<ModelResult<string>> | ModelResult<string>; check?: (p: GenerateParams) => ModelResult<string>; log?: Logger; privateFolder?: (cwd: string) => boolean } = {}) {
+function setup(opts: { models?: (p: GenerateParams) => Promise<ModelResult<string>> | ModelResult<string>; check?: (p: GenerateParams) => ModelResult<string> | Promise<ModelResult<string>>; log?: Logger; privateFolder?: (cwd: string) => boolean } = {}) {
   const root = tmpDir();
   const repo = (rel: string, files: Record<string, string> = {}) => {
     const dir = path.join(root, rel);
@@ -1755,6 +1755,39 @@ test('a wake check to ask again waits while the librarian is paused, and wakes n
   await tick(6);
   assert.equal(checks.length, before, 'not asked about a thread that has gone');
   assert.ok(h.runner.get(waiting).snoozedUntil);
+});
+
+test("a retried wake check still in flight when a newer look refuses that wait wakes nothing", async () => {
+  let release: (r: ModelResult<string>) => void = () => {};
+  const verdicts: (() => ModelResult<string> | Promise<ModelResult<string>>)[] = [
+    () => ({ ok: false, reason: 'timeout', message: 'no answer' }),
+    () => new Promise((res) => (release = res)),
+    () => reply({ shows: false, why: 'Something else' }),
+  ];
+  const s = setup({
+    models: (p) => reply(p.prompt.includes('Router table jig') ? { projects: [], new: null, state: {}, wake: [waiting.slice(0, 8)], why: 'x' } : { projects: [], new: null, state: {}, why: 'x' }),
+    check: () => verdicts.shift()!(),
+  });
+  const { h, create, librarian, checks } = s;
+  const waiting = create('Plan the workbench drawers').thread.id;
+  h.runner.update({ threadId: waiting, snoozedUntil: new Date(h.clock.now() + 30 * 86_400_000).toISOString() });
+  rec(h, waiting).wakeWhen = { said: 'next time I talk about woodworking', topic: 'woodworking' };
+  const jig = create('Router table jig').thread.id;
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(6);
+  const first = checks.length;
+  h.clock.advance(10 * 60_000);
+  await tick(6);
+  assert.equal(checks.length, first + 1, 'the retry is in flight');
+  librarian.run(jig);
+  await tick(8);
+  assert.equal(checks.length, first + 2, 'a newer look checked it and was told no');
+  release(reply({ shows: true, why: 'Router jig' }));
+  await tick(6);
+  assert.ok(h.runner.get(waiting).snoozedUntil, 'the older yes came after the newer no');
+  h.clock.advance(3_600_000);
+  await tick(6);
+  assert.equal(checks.length, first + 2, 'and is not asked again');
 });
 
 test('a thread another is waiting on gets a look soon after any turn, and its met wakes the waiter', async () => {

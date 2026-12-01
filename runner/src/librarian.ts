@@ -194,7 +194,9 @@ export const PICK_CHECKS_PER_LOOK = 3;
 // How many more times a wake check with no answer is asked (retryWake).
 export const WAKE_RETRIES = 3;
 
-type WakeRetry = { from: string; cwd: string; wait: { threadId: string; title: string; topic: string; happened?: true }; thread: string[]; tries: number; at?: number };
+type WakeRetry = { from: string; cwd: string; wait: { threadId: string; title: string; topic: string; happened?: true }; thread: string[]; tries: number; gen: number; at?: number };
+
+const wakeKey = (from: string, wait: string) => `${from}\n${wait}`;
 
 export class Librarian {
   private host: LibrarianHost;
@@ -212,6 +214,13 @@ export class Librarian {
   // Wake checks that got no answer, asked again on their own (retryWakes).
   private wakeRetries: WakeRetry[] = [];
   private wakeRetryTimer?: TimerHandle;
+  private wakeRetrying = false;
+  // The retry each wait from each thread may still act on ("<from>\n<wait>"),
+  // by `gen`: a newer check takes it away, so one asked again that's in
+  // flight then can neither wake nor ask again (Codex's and Gemini's
+  // reviews, 1 Dec 2026).
+  private wakeGen = new Map<string, number>();
+  private wakeGens = 0;
   private models?: Pick<Models, 'generate'> & { unavailable?(opts?: { poolOnly?: boolean }): string | undefined; isPrivateFolder?(cwd: string): boolean };
   private clock: Clock;
   private log: Logger;
@@ -670,12 +679,17 @@ export class Librarian {
       if (!w || asked.has(w.threadId)) continue;
       asked.add(w.threadId);
       if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
-      const shows = await this.confirmWake(rec.cwd, w, thread);
-      // This answer, or this retry, is the newest word on the wait from here.
+      // This check is the newest word on the wait from here.
+      this.wakeGen.delete(wakeKey(rec.id, w.threadId));
       this.wakeRetries = this.wakeRetries.filter((x) => !(x.from === rec.id && x.wait.threadId === w.threadId));
+      const shows = await this.confirmWake(rec.cwd, w, thread);
       if (shows) keep.push(w.threadId);
       else {
-        if (shows === undefined) this.retryWake({ from: rec.id, cwd: rec.cwd, wait: w, thread, tries: 1 });
+        if (shows === undefined) {
+          const gen = ++this.wakeGens;
+          this.wakeGen.set(wakeKey(rec.id, w.threadId), gen);
+          this.retryWake({ from: rec.id, cwd: rec.cwd, wait: w, thread, tries: 1, gen });
+        }
         this.log.info('librarian dropped a wake the check refused', { threadId: rec.id, waiting: w.threadId, topic: w.topic, shows: shows ?? null });
       }
     }
@@ -702,19 +716,21 @@ export class Librarian {
   // its thread may say nothing more, so no look of it comes, and a whole
   // look again would ask Haiku afresh. Kept in memory only: a restart in
   // between loses it, as it does the look in flight.
-  // A newer one for the same wait from the same thread (a later look's)
-  // replaces it, and one asked again gives way to a newer one.
+  // Only the newest check's (wakeGen).
   private retryWake(r: WakeRetry): void {
-    if (this.stopped) return;
-    const same = (x: WakeRetry) => x.from === r.from && x.wait.threadId === r.wait.threadId;
-    if (r.tries > 1 && this.wakeRetries.some(same)) return;
-    this.wakeRetries = this.wakeRetries.filter((x) => !same(x));
+    if (this.stopped || !this.wakeCurrent(r)) return;
+    this.wakeRetries = this.wakeRetries.filter((x) => !(x.from === r.from && x.wait.threadId === r.wait.threadId));
     if (r.tries > WAKE_RETRIES) {
+      this.wakeGen.delete(wakeKey(r.from, r.wait.threadId));
       this.log.info('librarian gave up on a wake check with no answer', { threadId: r.from, waiting: r.wait.threadId, topic: r.wait.topic });
       return;
     }
     this.wakeRetries.push({ ...r, at: this.clock.now() + OFF_RETRY_MS * 2 ** (r.tries - 1) });
     this.armWakeRetry();
+  }
+
+  private wakeCurrent(r: WakeRetry): boolean {
+    return this.wakeGen.get(wakeKey(r.from, r.wait.threadId)) === r.gen;
   }
 
   private armWakeRetry(): void {
@@ -727,32 +743,45 @@ export class Librarian {
 
   private async retryWakes(): Promise<void> {
     this.wakeRetryTimer = undefined;
-    const now = this.clock.now();
-    const due = this.wakeRetries.filter((r) => r.at! <= now);
-    this.wakeRetries = this.wakeRetries.filter((r) => r.at! > now);
-    const live = (r: WakeRetry) => this.host.threadRecords().some((t) => t.id === r.from) && Boolean(this.host.waitingTopics?.().some((w) => w.threadId === r.wait.threadId && w.topic === r.wait.topic));
-    for (const [i, r] of due.entries()) {
-      if (this.stopped || !this.models) return;
-      // Paused meanwhile: the rest keep for when it's resumed.
-      if (this.paused) {
-        this.wakeRetries.push(...due.slice(i));
-        break;
+    // One run at a time: the one going arms the next as it ends.
+    if (this.wakeRetrying) return;
+    this.wakeRetrying = true;
+    try {
+      const now = this.clock.now();
+      const due = this.wakeRetries.filter((r) => r.at! <= now);
+      this.wakeRetries = this.wakeRetries.filter((r) => r.at! > now);
+      // Its thread gone, its wait set again or ended, or a newer check of it.
+      const live = (r: WakeRetry) => this.wakeCurrent(r) && this.host.threadRecords().some((t) => t.id === r.from) && Boolean(this.host.waitingTopics?.().some((w) => w.threadId === r.wait.threadId && w.topic === r.wait.topic));
+      for (const [i, r] of due.entries()) {
+        if (this.stopped || !this.models) return;
+        // Paused meanwhile: the rest keep for when it's resumed.
+        if (this.paused) {
+          this.wakeRetries.push(...due.slice(i));
+          break;
+        }
+        if (!live(r)) continue;
+        const shows = await this.confirmWake(r.cwd, r.wait, r.thread);
+        // As look does after its model calls: anything may have changed.
+        if (this.stopped) return;
+        if (!live(r)) continue;
+        if (shows === undefined) {
+          this.retryWake({ ...r, tries: r.tries + 1 });
+          continue;
+        }
+        if (this.paused && shows) {
+          // Not woken while paused: asked again once resumed.
+          this.wakeRetries.push(r);
+          continue;
+        }
+        this.wakeGen.delete(wakeKey(r.from, r.wait.threadId));
+        if (shows && this.host.wakeForTopic?.(r.wait.threadId, r.from, { topic: r.wait.topic, happened: Boolean(r.wait.happened) })) this.log.info('librarian woke a thread on a retried check', { threadId: r.from, waiting: r.wait.threadId, topic: r.wait.topic });
       }
-      // Its thread gone, or its wait set again or ended, since.
-      if (!live(r)) continue;
-      const shows = await this.confirmWake(r.cwd, r.wait, r.thread);
-      // As look does after its model calls: anything may have changed.
-      if (this.stopped) return;
-      if (this.paused) {
-        this.wakeRetries.push(...due.slice(i));
-        break;
-      }
-      if (!live(r)) continue;
-      if (shows === undefined) this.retryWake({ ...r, tries: r.tries + 1 });
-      else if (shows && this.host.wakeForTopic?.(r.wait.threadId, r.from, { topic: r.wait.topic, happened: Boolean(r.wait.happened) })) this.log.info('librarian woke a thread on a retried check', { threadId: r.from, waiting: r.wait.threadId, topic: r.wait.topic });
+    } finally {
+      this.wakeRetrying = false;
     }
     this.armWakeRetry();
   }
+
 
   // The thread runs in one of these folders or has edited files there.
   // Ran-commands doesn't count: a thread may only be looking at a repo.
