@@ -2357,7 +2357,8 @@ export class Runner {
     const log = this.store.log(id);
     let text: string | undefined;
     let images = 0;
-    for (let from = 1; from <= Math.min(log.lastSeq, 500); from += 50) {
+    const start = log.firstSeq;
+    for (let from = start; from <= Math.min(log.lastSeq, start + 499); from += 50) {
       for (const e of log.read(from, from + 49)) {
         if (rec && cutOut(rec, e.seq)) continue;
         if (text === undefined && e.type === 'user.message') {

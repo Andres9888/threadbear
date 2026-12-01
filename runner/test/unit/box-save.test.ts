@@ -22,6 +22,7 @@ import { SHELL } from '../helpers/platform.ts';
 import { LIVE_POLL_MS, LIVE_SHARE_MS } from '../../src/runner.ts';
 import { toMessageDoc } from '../../src/sync.ts';
 import { BOX_THREAD_LOST_NOTE } from '../../src/runner/new-threads.ts';
+import { reviewPrompt } from '../../src/runner/card-review.ts';
 
 const THREAD = 'b0c0ffee-1111-4222-8333-444455556666';
 const KEY = crypto.randomBytes(32);
@@ -762,4 +763,27 @@ test('boxThreadLost fails closed to ask when permissionMode is unknown, preserve
   b.h.runner.send(THREAD, 'carry on', []);
   const afterSend = b.h.runner.events(THREAD, { afterSeq: 26, limit: 10 }).events;
   assert.ok(afterSend.some((e) => e.type === 'user.message' && e.seq === 27), 'next message starts at seq 27');
+});
+
+test('opening() and Auto card review find the first user message after a log is seeded past seq 500', async () => {
+  const origin = originRepo();
+  const a = await boxOn(origin, null);
+  a.h.runner.boxThreadLost({ id: THREAD, cwd: a.folder.cwd, title: 'High-seq thread', permissionMode: 'auto', afterSeq: 1000 });
+  a.h.runner.send(THREAD, 'Check the deployment config only', []);
+  await until(() => a.h.adapter.sessions.length === 1, 'the CLI to start');
+  a.h.adapter.last.init();
+  a.h.adapter.last.text('m1', 'Inspecting the config now.');
+  a.h.adapter.last.result();
+
+  const log = a.h.runner.store.log(THREAD);
+  assert.equal(log.firstSeq, 1001);
+  assert.ok(log.lastSeq > 1001);
+
+  const open = a.h.runner.opening(THREAD, a.h.runner.threads.get(THREAD)!.rec);
+  assert.equal(open.text, 'Check the deployment config only');
+  assert.equal(open.reply, 'Inspecting the config now.');
+
+  const st = a.h.runner.threads.get(THREAD)!;
+  const prompt = reviewPrompt(a.h.runner, st, { name: 'Bash', title: 'Run ls', input: { command: 'ls' } }, '{"command":"ls"}');
+  assert.ok(prompt && prompt.includes('Check the deployment config only'), 'Auto review prompt includes the seeded opening brief');
 });

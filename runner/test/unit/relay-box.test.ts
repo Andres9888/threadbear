@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { Relay } from '../../src/relay.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
-import type { RemoteThreads } from '../../src/thread-index.ts';
+import { ThreadIndex, type RemoteThreads } from '../../src/thread-index.ts';
+import { makeHarness } from '../helpers/fakes.ts';
 
 const T = 'thread-on-a-box';
 const at = new Date('2026-11-25T05:00:00Z').toISOString();
@@ -141,4 +142,56 @@ test("another Mac's thread still offers that Mac's own logins", async () => {
 test("a box's thread is named after its virtual runner where the relay names it", async () => {
   const { relay } = makeRelay({ box: true });
   await assert.rejects(relay.call(T, 'threads.update', { threadId: T, cwd: '/elsewhere' }), /Do it on Cloud \(Fly\)\./);
+});
+
+test('a healthy secondary-login box (no token warning) keeps its login through ThreadIndex into Relay.logins', async () => {
+  const h = makeHarness();
+  let onRunners: ((v: unknown) => void) | undefined;
+  const index = new ThreadIndex({
+    post: async () => null,
+    subscribe: (fn, _args, onUpdate) => {
+      if (fn === 'sync:otherRunnersList') onRunners = onUpdate;
+      return () => undefined;
+    },
+    key: 'owner',
+    runnerId: MAC,
+    home: h.home,
+    host: h.runner,
+    publish: () => undefined,
+    clock: h.clock,
+    log: nullLogger,
+    takesSince: () => true,
+  });
+  index.start();
+  index.list();
+  // Healthy cloud token: backend emits `login` without `token`.
+  onRunners!([{ runnerId: BOX, name: 'e82d4d91b721d8', lastSeenAt: h.clock.now(), box: { state: 'awake', service: 's1', login: 'other@example.com' } }]);
+  assert.deepEqual(index.list().runners.find((r) => r.id === BOX)?.box, { state: 'awake', service: 's1', login: 'other@example.com' });
+
+  const relay = new Relay({
+    source: () => ({
+      key: 'owner',
+      apiVersion: 119,
+      upload: async () => '',
+      download: async () => new Uint8Array(),
+      post: async (_k, fn, args) => {
+        if (fn === 'relay:remotePools') return null;
+        return accountRows[String(args.runnerId)] ?? [];
+      },
+    }),
+    remote: () => index.list(),
+    publish: () => undefined,
+    subscribed: () => false,
+    ownRunnerId: () => MAC,
+    clock: h.clock,
+    log: nullLogger,
+  });
+  const got = await relay.logins(BOX);
+  const accounts = got.accounts as { id: string; title: string; email: string; models: { id: string }[] }[];
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0]!.id, 'claude-main');
+  assert.equal(accounts[0]!.title, 'Two', 'resolved the secondary Mac login rather than falling back to claude-main');
+  assert.equal(accounts[0]!.email, 'other@example.com');
+  assert.deepEqual(accounts[0]!.models.map((m) => m.id), ['sonnet', 'haiku']);
+  index.stop();
 });

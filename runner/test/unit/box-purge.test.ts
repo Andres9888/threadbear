@@ -7,6 +7,7 @@
 // deleteAfterDays again; then it goes with its thread and runner.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
 
 const boxService = load('boxService');
@@ -334,4 +335,71 @@ test('a deleted thread whose archive hits the 10-minute save timeout still expir
   await w.ctx.db.patch(b.id, { providerBoxId: undefined });
   await deleteAll(w);
   assert.equal(w.rows('boxes').length, 0);
+});
+
+test('a late box sync (setThreadIndex / upsertThreads) while archiving after deleteThread cannot undo the deletion tombstone', async () => {
+  process.env.RUNNER_KEY = 'owner-key';
+  const w = await world();
+  const now = Date.now();
+  const boxKey = `tbb_${'a'.repeat(64)}`;
+  const boxKeyHash = crypto.createHash('sha256').update(boxKey).digest('hex');
+  const b = await w.box(1, { kind: 'awake', since: now - 60_000, leaseUntil: now + 60_000 }, { boxKeyHash, keyAttempt: 1 });
+  await fitIndex(w);
+  w.scheduled.length = 0;
+
+  await call(w.ctx, boxes.deleteThread, { key: 'owner-key', threadId: b.threadId });
+  assert.equal(w.rows('boxes')[0]?.boxState.kind, 'archiving');
+  assert.ok(w.rows('boxes')[0]?.deletedAt !== undefined);
+  assert.equal(w.rows('threadIndex').find((r) => r.threadId === b.threadId)?.deleted, true);
+
+  // While archiving, the box's key is still valid and does a final save-time sync.
+  const indexRow = {
+    threadId: b.threadId,
+    title: 'Resurrected?',
+    cwd: '/work/x',
+    accountId: 'claude-main',
+    provider: 'claude',
+    status: 'idle',
+    needsYou: true,
+    unread: true,
+    preview: 'final sync',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    lastActivityAt: '2026-12-01T00:01:00.000Z',
+  };
+  await call(w.ctx, sync.setThreadIndex, { key: boxKey, runnerId: b.runnerId, rows: [indexRow], removed: [] });
+  const afterIndex = w.rows('threadIndex').find((r) => r.threadId === b.threadId);
+  assert.equal(afterIndex?.deleted, true, 'tombstone stays deleted after late setThreadIndex');
+  const since = await call(w.ctx, sync.threadIndexSince, { key: 'owner-key', runners: [{ runnerId: b.runnerId }] });
+  assert.equal(since.find((r: { threadId: string }) => r.threadId === b.threadId)?.deleted, true);
+
+  // Even if no threadIndex row existed yet, a deleted box must not insert a live one.
+  await w.ctx.db.delete(afterIndex!._id);
+  await call(w.ctx, sync.setThreadIndex, { key: boxKey, runnerId: b.runnerId, rows: [indexRow], removed: [] });
+  assert.equal(w.rows('threadIndex').find((r) => r.threadId === b.threadId), undefined, 'no live index row inserted for deleted box');
+
+  // Late upsertThreads must also skip rather than moving the mirrored thread back to inbox.
+  const upsertRes = await call(w.ctx, sync.upsertThreads, {
+    key: boxKey,
+    threads: [{
+      ...THREAD_BASICS,
+      threadId: b.threadId,
+      runnerId: b.runnerId,
+      title: 'Resurrected?',
+      cwd: '/work/x',
+      accountId: 'claude-main',
+      provider: 'claude',
+      status: 'idle',
+      needsYou: true,
+      unread: true,
+      preview: 'final sync',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      lastActivityAt: '2026-12-01T00:01:00.000Z',
+      lastActivityMs: now,
+      view: 'inbox',
+    }],
+  });
+  assert.deepEqual(upsertRes.skipped, [b.threadId], 'upsertThreads skips the deleted box thread cleanly');
+  const mirrored = w.rows('threads').find((r) => r.threadId === b.threadId);
+  assert.equal(mirrored?.view, 'den', 'mirrored thread stays in den');
+  assert.equal(mirrored?.needsYou, false, 'mirrored thread does not flip needsYou back on');
 });

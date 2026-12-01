@@ -126,7 +126,7 @@ export const handoversPart = {
     // Only the requests still open as it goes, oldest first (openCardEvents
     // over the whole log), not every one the log has had.
     const open = new Map<string, PersistedEvent>();
-    for (let from = 1; from <= last; from += chunk) {
+    for (let from = log.firstSeq; from <= last; from += chunk) {
       if (Date.now() > until) throw new RpcError(ErrorCode.busy, 'Out of time reading the thread\'s open cards.');
       for (const e of log.read(from, Math.min(last, from + chunk - 1))) {
         if (e.type === 'approval.resolved') open.delete(e.approvalId);
