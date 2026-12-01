@@ -1491,6 +1491,9 @@ export class Upstream {
       const target = reissue
         ? (await proven!(tip)) && !(await this.checksSay(checkout, tip)) ? tip : undefined
         : await this.newestGreen(checkout, tip, last, now, SETTLE_MS, { includeTip: true, proven }).catch((e: unknown) => void (failed = String((e as Error).message ?? e).slice(0, 200)));
+      // Its proof read again: an uncaught error while GitHub answered
+      // takes it back (Codex's review).
+      if (target && !(await proven!(target))) return undefined;
       if (!target) {
         const busy = runnerSettled ? "main's newest commit landed within the hour" : 'the runner restarted onto main within the hour';
         const why = failed ? `${busy}, and GitHub's checks couldn't be read (${failed})` : `${busy}, and no commit since the last release is both green on GitHub and one whose runner ran here for an hour`;

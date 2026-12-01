@@ -1421,6 +1421,7 @@ async function main(): Promise<void> {
   };
   if (cfg.releases?.publish && releaseTree) {
     proving = setInterval(() => {
+      if (draining || stopping || leavingAfterError) return;
       if (Date.now() - bootedAt < SETTLE_MS || readState(cfg.home)?.lastGood !== thisRelease?.id) return;
       try {
         noteProven(cfg.home, releaseTree, new Date());
