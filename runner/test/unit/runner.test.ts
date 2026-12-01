@@ -828,6 +828,25 @@ test('a folder on a disk that is not plugged in is not taken for a deleted one',
   assert.equal(onMissingDisk('/mnt/nosuchdisk7f3a/app'), true);
   assert.equal(onMissingDisk('/nosuchtop7f3a/app'), true);
   assert.equal(onMissingDisk(path.join(tmpDir(), 'gone', 'app')), false);
+  // Codex's review, 1 Dec 2026: the mount point an unplugged disk leaves
+  // behind in the folders Linux mounts a user's disks in.
+  const root = fs.realpathSync(tmpDir());
+  for (const at of ['run/media/mike/workdrive', 'media/mike/workdrive']) {
+    fs.mkdirSync(path.join(root, at), { recursive: true });
+    assert.equal(onMissingDisk(path.join(root, at, 'project'), root), true, at);
+  }
+  // A link to a disk that isn't there, whose target has gone with it.
+  const home = path.join(root, 'home', 'mike');
+  fs.mkdirSync(home, { recursive: true });
+  fs.symlinkSync(path.join(root, 'mnt', 'gonedrive'), path.join(home, 'work'));
+  assert.equal(onMissingDisk(path.join(home, 'work', 'project'), root), true);
+  assert.equal(onMissingDisk(path.join(home, 'work'), root), true);
+  // Or to the mount point it left behind.
+  fs.mkdirSync(path.join(root, 'mnt', 'leftdrive'), { recursive: true });
+  fs.symlinkSync(path.join(root, 'mnt', 'leftdrive'), path.join(home, 'left'));
+  assert.equal(onMissingDisk(path.join(home, 'left', 'project'), root), true);
+  // A folder deleted from one that's there is still deleted.
+  assert.equal(onMissingDisk(path.join(home, 'project'), root), false);
 });
 
 // Codex's review, 1 Dec 2026: a session that couldn't be found is started

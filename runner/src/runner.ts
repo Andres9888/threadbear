@@ -6873,17 +6873,42 @@ function instructionsHash(text: string): string {
 
 // Whether a folder that isn't there is on a disk that isn't either (an
 // external drive unplugged, a share not mounted): nothing above it is left
-// but the root or the place disks mount, so it may well come back.
-export function onMissingDisk(folder: string): boolean {
-  let up = path.dirname(folder);
-  while (!isDirectory(up) && path.dirname(up) !== up) up = path.dirname(up);
-  if (!isDirectory(up) || path.dirname(up) === up) return true;
+// but the root or the place disks mount, so it may well come back. `under`
+// is where those places are, for tests.
+export function onMissingDisk(folder: string, under = '/'): boolean {
+  let up = folder;
+  while (!isDirectory(up)) {
+    // A link whose target has gone, as one to a disk that isn't plugged in
+    // is (Codex's review, 1 Dec 2026). One into a folder that was deleted
+    // reads the same, and keeps its error: the safe side.
+    if (isBrokenLink(up)) return true;
+    if (path.dirname(up) === up) return true;
+    up = path.dirname(up);
+  }
+  // Where it really is: a link to a disk's own folder left behind.
+  try {
+    up = fs.realpathSync(up);
+  } catch {
+    return true;
+  }
+  if (path.dirname(up) === up) return true;
   // Or the disk's own folder there, which an unmounted disk can leave
-  // behind empty (/mnt/<disk>), and the folder Linux mounts a user's disks
-  // in (/media/<user>). A folder deleted from right inside a disk that's
-  // there reads the same, and keeps its error: the safe side.
-  const mounts = ['/Volumes', '/mnt', '/media', '/run/media'];
-  return mounts.includes(up) || mounts.includes(path.dirname(up));
+  // behind empty: /mnt/<disk>, /Volumes/<disk>, and in the folders Linux
+  // mounts a user's disks in, /media/<user>/<disk> and
+  // /run/media/<user>/<disk> (or the user's folder itself). A folder deleted
+  // from right inside a disk that's there reads the same, and keeps its
+  // error: the safe side.
+  const mounts = ['Volumes', 'mnt', 'media', 'run/media'].map((m) => path.join(under, m));
+  const userMounts = mounts.slice(2);
+  return mounts.includes(up) || mounts.includes(path.dirname(up)) || userMounts.includes(path.dirname(path.dirname(up)));
+}
+
+function isBrokenLink(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink() && !fs.existsSync(p);
+  } catch {
+    return false;
+  }
 }
 
 // Whether a folder is in a git checkout, by its files alone. Where it
