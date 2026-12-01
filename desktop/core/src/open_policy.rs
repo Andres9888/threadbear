@@ -530,46 +530,165 @@ pub fn local_open(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Open the checked file object for a text edit, without another path lookup.
-/// `read_from` is where `path` led when the text was read (`local_real`): a
-/// path that leads anywhere else now (a link swapped in for the file, or for
-/// a folder on the way, by an agent that can only write in the folder) is
-/// refused rather than written through. A file put back whole at the same
-/// place (an editor's save, `git checkout`) is still the same place.
+/// `read_from` is where `path` led when the text was read (`local_real`), and
+/// `read_id` the file read (`file_id`): a path that leads anywhere else now (a
+/// link swapped in for the file, or for a folder on the way, by an agent that
+/// can only write in the folder) is refused rather than written through, and
+/// so is one never read. A file put back whole at the same place (an
+/// editor's save, `git checkout`) is still the same place, unless it's a
+/// hard link to a file somewhere else too.
 pub fn local_open_for_write(
     path: &Path,
     read_from: Option<&Path>,
+    read_id: Option<(u64, u64)>,
 ) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {
-        let _ = read_from;
+        let _ = (read_from, read_id);
         crate::local_path::LocalPath::for_read(path)?.writable()
     }
     #[cfg(not(windows))]
     {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let moved = || std::io::Error::other("it leads to another file now");
+        use std::os::unix::fs::MetadataExt;
+        let Some(read_from) = read_from else {
+            return Err(std::io::Error::other(
+                "it couldn't be read, so it isn't written",
+            ));
+        };
         let real = std::fs::canonicalize(path)?;
-        if read_from.is_some_and(|was| was != real) {
-            return Err(moved());
+        if read_from != real {
+            return Err(moved_on());
         }
-        // No link at the end, and nothing that waits (a pipe).
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&real)?;
-        // A folder on the way swapped for a link between the look and the
-        // open: the path no longer resolves to the file that was opened.
+        let file = open_real(&real, true)?;
         let opened = file.metadata()?;
-        let there = std::fs::metadata(&real)?;
-        if std::fs::canonicalize(path)? != real
-            || (opened.dev(), opened.ino()) != (there.dev(), there.ino())
-        {
-            return Err(moved());
-        }
         if !opened.is_file() {
             return Err(std::io::Error::other("Not a file"));
         }
+        if read_id.is_some_and(|id| id != (opened.dev(), opened.ino())) && opened.nlink() > 1 {
+            return Err(moved_on());
+        }
         Ok(file)
+    }
+}
+
+#[cfg(not(windows))]
+fn moved_on() -> std::io::Error {
+    std::io::Error::other("it leads to another file now")
+}
+
+/// `real`, a path with no links in it (`local_real`), opened to write, or to
+/// read: each folder from the root down and the file itself opened without
+/// following a link, so one swapped in anywhere since the look refuses the
+/// open rather than leading somewhere else. Nothing that waits (a pipe).
+#[cfg(not(windows))]
+fn open_real(real: &Path, write: bool) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut names = Vec::new();
+    for part in real.components() {
+        match part {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(name) => {
+                names.push(std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?)
+            }
+            _ => return Err(moved_on()),
+        }
+    }
+    let Some((name, folders)) = names.split_last().filter(|_| real.has_root()) else {
+        return Err(moved_on());
+    };
+    // A link where a folder or the file was: ELOOP, or ENOTDIR for a
+    // folder's, said as what it means.
+    let failed = || {
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => moved_on(),
+            _ => error,
+        }
+    };
+    // SAFETY: a NUL-terminated literal, alive for the whole call.
+    let root = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root < 0 {
+        return Err(failed());
+    }
+    // SAFETY: open just returned this fd (checked non-negative above) and
+    // nothing else holds it.
+    let mut dir = unsafe { OwnedFd::from_raw_fd(root) };
+    for folder in folders {
+        // SAFETY: `dir` is an open fd owned here for the whole call, and
+        // `folder` is a NUL-terminated CString that outlives it.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                folder.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(failed());
+        }
+        // SAFETY: openat just returned this fd (checked non-negative above)
+        // and nothing else holds it.
+        dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    }
+    // SAFETY: `dir` is an open fd owned here for the whole call, and `name`
+    // is a NUL-terminated CString that outlives it.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            if write {
+                libc::O_WRONLY
+            } else {
+                libc::O_RDONLY
+            } | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(failed());
+    }
+    // SAFETY: openat just returned this fd (checked non-negative above) and
+    // nothing else holds it, so the File can own it.
+    Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// The file an open handle is, (device, inode), for `local_open_for_write`
+/// to know it again. None where a save isn't checked that way (Windows).
+pub fn file_id(file: &std::fs::File) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        let _ = file;
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().ok().map(|m| (m.dev(), m.ino()))
+    }
+}
+
+/// `local_open`, of the place `local_real` gave for `path` rather than a new
+/// look up: what's read is the file a save is checked against, so a link
+/// flipped in and out while it loads can't show one file and save to another.
+pub fn local_open_at(path: &Path, real: Option<&Path>) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        let _ = real;
+        local_open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        match real {
+            Some(real) => open_real(real, false),
+            None => local_open(path),
+        }
     }
 }
 
