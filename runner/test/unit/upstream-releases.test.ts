@@ -451,6 +451,7 @@ test("a busy main doesn't hold the day's release: the newest green commit whose 
   const history = [ran(tip, 'success'), ran(g2, 'success'), ran(g1, 'success'), ran(c0, 'success')];
   let proven = new Set<string>();
   const asked: string[] = [];
+  let githubAsks = 0;
   const make = (settled = false) =>
     upstreamFor(w.mike, w.home, clock, {
       publish: { publish: true, signingKey: w.mikeKey.priv },
@@ -458,15 +459,23 @@ test("a busy main doesn't hold the day's release: the newest green commit whose 
       runningMainSettled: () => settled,
       runnerProven: async (sha: string) => (asked.push(sha), proven.has(sha)),
       ciRuns: async (_repo: string, sha: string) => history.filter((r) => r.sha === sha),
-      ciHistory: async () => history,
+      ciHistory: async () => (githubAsks++, history),
     });
-  // No commit's runner has run here for an hour: held, saying so.
+  // No commit's runner has run here for an hour: held, saying so, and
+  // GitHub isn't asked at all.
   const held = make();
   assert.equal(await held.publishOnce(), undefined);
   assert.equal(held.status().held?.commit, tip);
   assert.match(held.status().held!.why, /ran here for an hour/);
-  // g1's runner did: g1 goes out, though main and the runner never sat still.
+  assert.equal(githubAsks, 0, 'no proven commit, no GitHub requests');
+  // g1's runner did, but a restart a minute later doesn't look again
+  // within the hour: GitHub's unauthenticated limit.
   proven = new Set([g1]);
+  clock.advance(60_000);
+  assert.equal(await make().publishOnce(), undefined);
+  assert.equal(githubAsks, 0, 'a restart within the hour waits for the next look');
+  clock.advance(SETTLE_MS);
+  // g1 goes out, though main and the runner never sat still.
   const up = make();
   const tag = await up.publishOnce();
   assert.equal(git(w.mike, 'rev-parse', `${tag}^{commit}`), g1);
@@ -894,7 +903,7 @@ test("publishing requests builds from trusted main and retries a failed dispatch
 });
 
 test('proven runner trees: kept once with when, newest first, unreadable files read as none', async () => {
-  const { MAX_PROVEN, noteProven, provenPath, readProven } = await import('../../src/proven-runners.ts');
+  const { MAX_PROVEN, forgetProven, noteProven, provenPath, readProven } = await import('../../src/proven-runners.ts');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-proven-'));
   try {
     assert.deepEqual(readProven(home), {});
@@ -905,6 +914,9 @@ test('proven runner trees: kept once with when, newest first, unreadable files r
     const all = readProven(home);
     assert.equal(Object.keys(all).length, MAX_PROVEN);
     assert.equal(all['tree-a'], undefined, 'the oldest goes first');
+    noteProven(home, 'tree-b', new Date('2026-12-04T00:00:00Z'));
+    forgetProven(home, 'tree-b');
+    assert.equal(readProven(home)['tree-b'], undefined, 'an uncaught error takes it back');
     fs.writeFileSync(provenPath(home), '[1,2]');
     assert.deepEqual(readProven(home), {});
   } finally {

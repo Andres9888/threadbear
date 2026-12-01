@@ -35,3 +35,11 @@ export function noteProven(home: string, tree: string, at: Date): void {
   fs.mkdirSync(path.dirname(provenPath(home)), { recursive: true });
   atomicWriteFileSync(provenPath(home), JSON.stringify(Object.fromEntries(kept), null, 1) + '\n');
 }
+
+// Takes `tree` back: its runner had an uncaught error after all.
+export function forgetProven(home: string, tree: string): void {
+  const all = readProven(home);
+  if (!all[tree]) return;
+  delete all[tree];
+  atomicWriteFileSync(provenPath(home), JSON.stringify(all, null, 1) + '\n');
+}
