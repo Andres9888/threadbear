@@ -309,6 +309,10 @@ test('TodoWrite and Task tools become plan.updated', () => {
     parent_tool_use_id: null,
   });
   assert.deepEqual(events(outs)[1], { type: 'plan.updated', entries: [{ text: 'Read code', status: 'completed' }, { text: 'Fix bug', status: 'in_progress' }] });
+  // The model's input as written, before the CLI checks it (R15): a null
+  // or string entry reads as an empty one, not a throw that ends the CLI.
+  outs = n.handle({ type: 'assistant', message: { id: 'm1b', content: [{ type: 'tool_use', id: 'td2', name: 'TodoWrite', input: { todos: [null, 'x', { content: 'Fix bug', status: 'pending' }] } }] }, parent_tool_use_id: null });
+  assert.deepEqual(events(outs).find((e) => e.type === 'plan.updated')?.entries.at(-1), { text: 'Fix bug', status: 'pending' });
 
   n.handle({ type: 'assistant', message: { id: 'm2', content: [{ type: 'tool_use', id: 'tc', name: 'TaskCreate', input: { subject: 'Write tests', description: 'd' } }] }, parent_tool_use_id: null });
   outs = n.handle({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc', content: 'Task #1 created' }] }, tool_use_result: { task: { id: '1', subject: 'Write tests' } }, parent_tool_use_id: null });
