@@ -671,7 +671,7 @@ export class Relay {
   private overrides = new RelayOverrides();
   // Incremented on forget(threadId) so in-flight remote mutations that finish
   // after local adoption/forget never recreate overrides or publish stale summaries.
-  private generations = new Map<string, number>();
+  private inFlightMutations = new Map<string, Set<symbol>>();
   private sweepTimer?: TimerHandle;
   private reads = 0;
   // What those reads brought back, as JSON bytes (about what Convex bills
@@ -685,6 +685,7 @@ export class Relay {
   stop(): void {
     this.sweepTimer?.cancel();
     this.sweepTimer = undefined;
+    this.inFlightMutations.clear();
     const list = [...this.watches.values()];
     this.watches.clear();
     for (const w of list) {
@@ -696,7 +697,7 @@ export class Relay {
 
   /** Stops watching a thread that moved onto this runner or is no longer relayed. */
   forget(threadId: string): void {
-    this.generations.set(threadId, (this.generations.get(threadId) ?? 0) + 1);
+    this.inFlightMutations.delete(threadId);
     this.made.delete(threadId);
     this.overrides.delete(threadId);
     const w = this.watches.get(threadId);
@@ -707,10 +708,6 @@ export class Relay {
     for (const wake of [...w.pictureWaiters]) wake();
     w.pictureWaiters.clear();
     if (watching) this.deps.log.info('relay stopped watching', { threadId });
-  }
-
-  private generation(threadId: string): number {
-    return this.generations.get(threadId) ?? 0;
   }
 
   private ownedLocally(threadId: string): boolean {
@@ -735,17 +732,34 @@ export class Relay {
   }
 
   /**
-   * True when `forget(threadId)` ran since `gen` was captured, or the thread is
-   * now owned locally. In the second case, also drops any stale watch/overrides
-   * for this runner's own thread.
+   * Tracks an in-flight remote mutation for `threadId` without leaking entries
+   * after it settles or after `forget(threadId)` clears active tokens.
    */
-  private staleMutation(threadId: string, gen: number): boolean {
-    if (this.generation(threadId) !== gen) return true;
-    if (this.ownedLocally(threadId)) {
-      this.forget(threadId);
-      return true;
+  private async withMutation<T>(threadId: string, fn: (stale: () => boolean) => Promise<T>): Promise<T> {
+    const token = Symbol();
+    let set = this.inFlightMutations.get(threadId);
+    if (!set) {
+      set = new Set();
+      this.inFlightMutations.set(threadId, set);
     }
-    return false;
+    set.add(token);
+    const stale = (): boolean => {
+      if (!this.inFlightMutations.get(threadId)?.has(token)) return true;
+      if (this.ownedLocally(threadId)) {
+        this.forget(threadId);
+        return true;
+      }
+      return false;
+    };
+    try {
+      return await fn(stale);
+    } finally {
+      const cur = this.inFlightMutations.get(threadId);
+      if (cur) {
+        cur.delete(token);
+        if (cur.size === 0) this.inFlightMutations.delete(threadId);
+      }
+    }
   }
 
   /** Another runner's thread the sidebar lists, which this answers for. */
@@ -1959,21 +1973,22 @@ export class Relay {
         return {};
       }
       case 'threads.markSeen': {
-        const gen = this.generation(threadId);
-        // A write on the other runner and the backend: only when there's something unread.
-        if (this.find(threadId)?.unread) {
-          const tokens = this.beginOverrides(threadId, { unread: false });
-          await this.command(w.runnerId, threadId, 'update', { markSeen: true }).then(
-            () => {
-              if (!this.staleMutation(threadId, gen)) this.confirmOverrides(threadId, tokens, { unread: false });
-            },
-            () => {
-              if (!this.staleMutation(threadId, gen)) this.cancelOverrides(threadId, tokens);
-            },
-          );
-        }
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        return { thread: this.summary(threadId) };
+        return await this.withMutation(threadId, async (stale) => {
+          // A write on the other runner and the backend: only when there's something unread.
+          if (this.find(threadId)?.unread) {
+            const tokens = this.beginOverrides(threadId, { unread: false });
+            await this.command(w.runnerId, threadId, 'update', { markSeen: true }).then(
+              () => {
+                if (!stale()) this.confirmOverrides(threadId, tokens, { unread: false });
+              },
+              () => {
+                if (!stale()) this.cancelOverrides(threadId, tokens);
+              },
+            );
+          }
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          return { thread: this.summary(threadId) };
+        });
       }
       case 'threads.update': {
         // Each command with what it changes on the row, for the reply.
@@ -2026,69 +2041,71 @@ export class Relay {
           else if (change.model === null) pendingPatch.model = undefined;
           if (typeof change.effort === 'string') pendingPatch.effort = change.effort;
           else if (change.effort === null) pendingPatch.effort = undefined;
-          const gen = this.generation(threadId);
-          const tokens = this.beginOverrides(threadId, pendingPatch, { hadRow, effort: beforeEffort });
-          let done: { result?: unknown };
-          try {
-            done = await this.command(w.runnerId, threadId, 'update', change, { done: true });
-          } catch (e) {
-            if (!this.staleMutation(threadId, gen) && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
-            throw e;
-          }
-          if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-          // What that runner applied (sync.ts apply), not what was asked:
-          // it may put its login's default in place of a model that login
-          // can't run, or drop an effort the model doesn't support, and a
-          // remembered request would hide that for a minute. Without its
-          // answer, the login alone, which it can't change.
-          const applied = (done.result && typeof done.result === 'object' ? done.result : {}) as { accountId?: unknown; model?: unknown; effort?: unknown };
-          const patch: OverridePatch = {};
-          if (typeof applied.accountId === 'string') patch.accountId = applied.accountId;
-          else if (typeof change.accountId === 'string') patch.accountId = change.accountId;
-          if (change.accountId !== undefined) patch.poolId = undefined;
-          if ('model' in applied) patch.model = typeof applied.model === 'string' ? applied.model : undefined;
-          // An older remote runner omits `result.model`; on a same-login model
-          // pick, keep what was asked so the reply doesn't revert the chip.
-          else if (change.model !== undefined && change.accountId === undefined) patch.model = typeof change.model === 'string' ? change.model : undefined;
-          if ('effort' in applied) patch.effort = isEffortLevel(applied.effort) ? applied.effort : undefined;
-          // sync.ts omits `effort` from `result` when undefined while always
-          // sending `model`: treat absence alongside `model` as cleared.
-          else if ('model' in applied) patch.effort = undefined;
-          else if (change.effort !== undefined) patch.effort = typeof change.effort === 'string' ? change.effort : undefined;
-          this.confirmOverrides(threadId, tokens, patch, { hadRow, effort: beforeEffort });
-          const thread = this.publishSummary(threadId);
-          return { thread };
-        }
-        const gen = this.generation(threadId);
-        // Arm all requested fields BEFORE awaiting the first command so later
-        // fields stay shielded while earlier commands are in flight. Confirm
-        // each as it lands, and on failure cancel the failed + remaining fields.
-        const planned = changes.map(([change, patch]) => ({ change, patch, tokens: this.beginOverrides(threadId, patch) }));
-        let anyConfirmed = false;
-        for (let i = 0; i < planned.length; i++) {
-          const step = planned[i]!;
-          if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-          try {
-            await this.command(w.runnerId, threadId, 'update', { ...step.change, ...(p.byAgent === true ? { by: 'agent' } : {}) }, { done: true });
-            if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-            this.confirmOverrides(threadId, step.tokens, step.patch);
-            anyConfirmed = true;
-          } catch (e) {
-            if (!this.staleMutation(threadId, gen)) {
-              let cancelled = false;
-              for (let j = i; j < planned.length; j++) {
-                if (this.cancelOverrides(threadId, planned[j]!.tokens)) cancelled = true;
-              }
-              if (cancelled || anyConfirmed) this.publishSummary(threadId);
+          return await this.withMutation(threadId, async (stale) => {
+            const tokens = this.beginOverrides(threadId, pendingPatch, { hadRow, effort: beforeEffort });
+            let done: { result?: unknown };
+            try {
+              done = await this.command(w.runnerId, threadId, 'update', change, { done: true });
+            } catch (e) {
+              if (!stale() && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
+              throw e;
             }
-            throw e;
-          }
+            if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+            // What that runner applied (sync.ts apply), not what was asked:
+            // it may put its login's default in place of a model that login
+            // can't run, or drop an effort the model doesn't support, and a
+            // remembered request would hide that for a minute. Without its
+            // answer, the login alone, which it can't change.
+            const applied = (done.result && typeof done.result === 'object' ? done.result : {}) as { accountId?: unknown; model?: unknown; effort?: unknown };
+            const patch: OverridePatch = {};
+            if (typeof applied.accountId === 'string') patch.accountId = applied.accountId;
+            else if (typeof change.accountId === 'string') patch.accountId = change.accountId;
+            if (change.accountId !== undefined) patch.poolId = undefined;
+            if ('model' in applied) patch.model = typeof applied.model === 'string' ? applied.model : undefined;
+            // An older remote runner omits `result.model`; on a same-login model
+            // pick, keep what was asked so the reply doesn't revert the chip.
+            else if (change.model !== undefined && change.accountId === undefined) patch.model = typeof change.model === 'string' ? change.model : undefined;
+            if ('effort' in applied) patch.effort = isEffortLevel(applied.effort) ? applied.effort : undefined;
+            // sync.ts omits `effort` from `result` when undefined while always
+            // sending `model`: treat absence alongside `model` as cleared.
+            else if ('model' in applied) patch.effort = undefined;
+            else if (change.effort !== undefined) patch.effort = typeof change.effort === 'string' ? change.effort : undefined;
+            this.confirmOverrides(threadId, tokens, patch, { hadRow, effort: beforeEffort });
+            const thread = this.publishSummary(threadId);
+            return { thread };
+          });
         }
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        // The app takes `{ thread }` back, as from any runner, and decodes
-        // nothing else: `{}` failed every archive of another runner's thread
-        // with a "Key 'thread' not found" banner after it had gone through.
-        return { thread: anyConfirmed ? this.publishSummary(threadId) : this.summary(threadId) };
+        return await this.withMutation(threadId, async (stale) => {
+          // Arm all requested fields BEFORE awaiting the first command so later
+          // fields stay shielded while earlier commands are in flight. Confirm
+          // each as it lands, and on failure cancel the failed + remaining fields.
+          const planned = changes.map(([change, patch]) => ({ change, patch, tokens: this.beginOverrides(threadId, patch) }));
+          let anyConfirmed = false;
+          for (let i = 0; i < planned.length; i++) {
+            const step = planned[i]!;
+            if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+            try {
+              await this.command(w.runnerId, threadId, 'update', { ...step.change, ...(p.byAgent === true ? { by: 'agent' } : {}) }, { done: true });
+              if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+              this.confirmOverrides(threadId, step.tokens, step.patch);
+              anyConfirmed = true;
+            } catch (e) {
+              if (!stale()) {
+                let cancelled = false;
+                for (let j = i; j < planned.length; j++) {
+                  if (this.cancelOverrides(threadId, planned[j]!.tokens)) cancelled = true;
+                }
+                if (cancelled || anyConfirmed) this.publishSummary(threadId);
+              }
+              throw e;
+            }
+          }
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          // The app takes `{ thread }` back, as from any runner, and decodes
+          // nothing else: `{}` failed every archive of another runner's thread
+          // with a "Key 'thread' not found" banner after it had gone through.
+          return { thread: anyConfirmed ? this.publishSummary(threadId) : this.summary(threadId) };
+        });
       }
       case 'threads.hibernateWhen': {
         // An `update` with the words: that runner's hibernateWhen puts the
@@ -2114,49 +2131,51 @@ export class Relay {
           const cur = this.find(threadId)?.snoozedUntil;
           return typeof cur === 'string' && (cur !== before || cur === UNTIL_RESTART);
         };
-        const gen = this.generation(threadId);
-        const tokens = this.beginOverrides(threadId, { snoozedUntil: PUT_AWAY }, { snoozedWas: before });
-        try {
-          await this.command(w.runnerId, threadId, 'update', { snooze: { said, untilRestart: true } }, { done: true, ms: HIBERNATE_MS });
-        } catch (e) {
-          if (!this.staleMutation(threadId, gen) && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
-          throw e;
-        }
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        // Done can come before the row with its wake time (and while the LLM
-        // ran, the remote runner may have flushed an intermediate UNTIL_RESTART):
-        // wait briefly for a real non-UNTIL_RESTART wake time.
-        for (let i = 0; i < SHARE_READS && !hasRealWakeTime(); i++) {
-          await new Promise<void>((r) => this.deps.clock.setTimeout(() => r(), SHARE_READ_MS / 4));
-          if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        }
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        // If Convex already shows it hibernating, drop PUT_AWAY so later wakes
-        // or real wake times come straight through; otherwise shield PUT_AWAY
-        // in settling until a new snoozed row arrives.
-        if (!isAlreadyHibernating()) {
-          this.confirmOverrides(threadId, tokens, { snoozedUntil: PUT_AWAY }, { snoozedWas: before });
-        } else {
-          this.cancelOverrides(threadId, tokens, false);
-        }
-        return { thread: this.publishSummary(threadId) };
+        return await this.withMutation(threadId, async (stale) => {
+          const tokens = this.beginOverrides(threadId, { snoozedUntil: PUT_AWAY }, { snoozedWas: before });
+          try {
+            await this.command(w.runnerId, threadId, 'update', { snooze: { said, untilRestart: true } }, { done: true, ms: HIBERNATE_MS });
+          } catch (e) {
+            if (!stale() && this.cancelOverrides(threadId, tokens)) this.publishSummary(threadId);
+            throw e;
+          }
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          // Done can come before the row with its wake time (and while the LLM
+          // ran, the remote runner may have flushed an intermediate UNTIL_RESTART):
+          // wait briefly for a real non-UNTIL_RESTART wake time.
+          for (let i = 0; i < SHARE_READS && !hasRealWakeTime(); i++) {
+            await new Promise<void>((r) => this.deps.clock.setTimeout(() => r(), SHARE_READ_MS / 4));
+            if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          }
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          // If Convex already shows it hibernating, drop PUT_AWAY so later wakes
+          // or real wake times come straight through; otherwise shield PUT_AWAY
+          // in settling until a new snoozed row arrives.
+          if (!isAlreadyHibernating()) {
+            this.confirmOverrides(threadId, tokens, { snoozedUntil: PUT_AWAY }, { snoozedWas: before });
+          } else {
+            this.cancelOverrides(threadId, tokens, false);
+          }
+          return { thread: this.publishSummary(threadId) };
+        });
       }
       case 'threads.share': {
-        const gen = this.generation(threadId);
-        const access = p.access;
-        if (access !== 'off' && access !== 'link') throw new RpcError(ErrorCode.badParams, 'access must be "off" or "link"');
-        const newLink = p.newLink === true;
-        // A new link is one whose slug isn't the old one.
-        const old = newLink ? (await this.shareOf(threadId))?.slug : undefined;
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        await this.command(w.runnerId, threadId, 'share', { access, ...(newLink ? { newLink: true } : {}) }, { done: true });
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        // The command says nothing back, and the app shows the link from
-        // the reply, so it's read from that runner's row, which it writes
-        // as soon as it has shared (sync.ts, the share command).
-        const share = await this.sharedAs(w, access, old);
-        if (this.staleMutation(threadId, gen)) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
-        return { thread: { ...this.summary(threadId), ...(share ? { share } : {}) } };
+        return await this.withMutation(threadId, async (stale) => {
+          const access = p.access;
+          if (access !== 'off' && access !== 'link') throw new RpcError(ErrorCode.badParams, 'access must be "off" or "link"');
+          const newLink = p.newLink === true;
+          // A new link is one whose slug isn't the old one.
+          const old = newLink ? (await this.shareOf(threadId))?.slug : undefined;
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          await this.command(w.runnerId, threadId, 'share', { access, ...(newLink ? { newLink: true } : {}) }, { done: true });
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          // The command says nothing back, and the app shows the link from
+          // the reply, so it's read from that runner's row, which it writes
+          // as soon as it has shared (sync.ts, the share command).
+          const share = await this.sharedAs(w, access, old);
+          if (stale()) throw new RpcError(ErrorCode.threadNotFound, `Thread ${threadId} is no longer relayed.`);
+          return { thread: { ...this.summary(threadId), ...(share ? { share } : {}) } };
+        });
       }
       case 'buttons.list': {
         // From the rows, as the phone draws them: never the brief or the
