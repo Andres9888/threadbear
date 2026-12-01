@@ -1777,7 +1777,11 @@ impl SidePane {
                 had_edit = previous.edit.is_some();
                 open.edit = previous.edit;
             }
-            open._file_watch = previous._file_watch;
+            // Not for a file that turned out to open in its own app: one a
+            // failed first read watched would be read again at every write.
+            if text || is_picture {
+                open._file_watch = previous._file_watch;
+            }
             // A re-read a newer change booked while this read was out, or
             // one put off as the panel was hidden (reread_file).
             open._reread = previous._reread;
