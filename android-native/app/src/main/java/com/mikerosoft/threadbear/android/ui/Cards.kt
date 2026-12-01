@@ -27,9 +27,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -207,8 +207,11 @@ fun ApprovalCard(card: PendingApproval.Approval, tapped: String?, respond: (Appr
 /** The agent's questions: pick per question, or write something else, then Send. */
 @Composable
 fun QuestionCard(card: PendingApproval.Questions, tapped: String?, send: (Map<Int, Set<String>>, String) -> Unit) {
-    val chosen = remember(card.id) { mutableStateMapOf<Int, Set<String>>() }
-    var typed by remember(card.id) { mutableStateOf("") }
+    // Saveable: the card is a row of the transcript's lazy list, which forgets
+    // plain state once it scrolls out of sight, and the activity is made
+    // again on a rotation or a theme change.
+    var chosen by rememberSaveable(card.id) { mutableStateOf(mapOf<Int, Set<String>>()) }
+    var typed by rememberSaveable(card.id) { mutableStateOf("") }
     val colors = MaterialTheme.colorScheme
     val accent = LocalSignals.current.accent
     CardFrame(LocalSignals.current.needsYou) {
@@ -219,7 +222,7 @@ fun QuestionCard(card: PendingApproval.Questions, tapped: String?, send: (Map<In
                     val on = chosen[index]?.contains(option.label) == true
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = tapped == null) { chosen[index] = toggle(q, chosen[index] ?: emptySet(), option.label) }
+                            .clickable(enabled = tapped == null) { chosen = chosen + (index to toggle(q, chosen[index] ?: emptySet(), option.label)) }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
