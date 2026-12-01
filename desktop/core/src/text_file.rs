@@ -100,6 +100,10 @@ impl TextFileDocument {
 
     fn read(&self) -> io::Result<ReadText> {
         let file = crate::open_policy::local_open_at(&self.path, self.read_from.as_deref())?;
+        // Not a pipe or a folder put there since: those read as nothing.
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("Not a file"));
+        }
         let id = crate::open_policy::file_id(&file);
         let mut data = Vec::new();
         file.take(LIMIT as u64).read_to_end(&mut data)?;
@@ -197,9 +201,22 @@ impl TextFileDocument {
     /// Reads the file after the watch saw it change, and says what that means
     /// for `shown`, what the view holds now (`check`).
     pub fn check(&mut self, shown: &str) -> Change {
+        // A file that couldn't be read when it opened (not there yet) gets
+        // its place the first time it is, as a load would: saves were
+        // refused for good otherwise.
+        let first = self.read_from.is_none();
+        if first {
+            self.read_from = crate::open_policy::local_real(&self.path);
+        }
         let Ok(read) = self.read() else {
+            if first {
+                self.read_from = None;
+            }
             return Change::Gone;
         };
+        if first {
+            self.read_id = read.id;
+        }
         // Whether it can be written changed, even with the same text (a binary
         // file put back as UTF-8).
         let flags_changed = read.truncated != self.truncated || read.lossy != self.lossy;
@@ -735,6 +752,16 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &later).unwrap();
         assert!(doc.save("mine").is_err());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me");
+
+        // One that turns up later is read as a load would, and then saves.
+        let fresh = folder.0.join("fresh.md");
+        let mut doc = TextFileDocument::new(&fresh);
+        assert!(doc.load().is_err());
+        assert_eq!(doc.check(""), Change::Gone);
+        fs::write(&fresh, "new").unwrap();
+        assert_eq!(doc.check(""), Change::Reload("new".to_owned()));
+        doc.save("newer").unwrap();
+        assert_eq!(fs::read_to_string(&fresh).unwrap(), "newer");
     }
 
     /// A file that was a link when read still saves through it, and one an

@@ -567,6 +567,19 @@ pub fn local_open_for_write(
         if read_id.is_some_and(|id| id != (opened.dev(), opened.ino())) && opened.nlink() > 1 {
             return Err(moved_on());
         }
+        // A file now: writes wait again, so a network or FUSE volume can't
+        // say "would block" after the truncate and leave it empty.
+        use std::os::fd::AsRawFd as _;
+        let fd = file.as_raw_fd();
+        // SAFETY: `file` owns `fd`, open for both calls; F_GETFL and F_SETFL
+        // only read and set its status flags.
+        let set = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
+        };
+        if !set {
+            return Err(std::io::Error::last_os_error());
+        }
         Ok(file)
     }
 }
