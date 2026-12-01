@@ -178,6 +178,18 @@ enum NewThreadLink {
         guard url.scheme?.lowercased() == "threadbear", url.host()?.lowercased() == "new",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         let text = items.first { $0.name == "text" }?.value ?? ""
-        return String(text.prefix(maxText))
+        return String(plain(text).prefix(maxText))
+    }
+
+    /// The words as plain lines, as the Mac's `thread_link::plain_words`:
+    /// control and direction-changing characters out, so a link from any
+    /// page can't hide or reorder what's read before Send.
+    static func plain(_ text: String) -> String {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let hidden: [ClosedRange<UInt32>] = [0x200B...0x200F, 0x202A...0x202E, 0x2066...0x2069, 0xFEFF...0xFEFF]
+        let kept = lines.unicodeScalars.filter { s in
+            s == "\n" || s == "\t" || !(s.properties.generalCategory == .control || hidden.contains { $0.contains(s.value) })
+        }
+        return String(String.UnicodeScalarView(kept))
     }
 }

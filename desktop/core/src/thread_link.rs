@@ -89,13 +89,34 @@ pub fn new_thread(url: &str) -> Option<NewThreadLink> {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = crate::open_policy::percent_decode(&value.replace('+', " "));
         match key {
-            "text" => link.text = value.chars().take(NEW_THREAD_TEXT_MAX).collect(),
+            "text" => {
+                link.text = plain_words(&value)
+                    .chars()
+                    .take(NEW_THREAD_TEXT_MAX)
+                    .collect()
+            }
             "project" if is_thread_id(&value) => link.project = Some(value),
             "folder" if !value.is_empty() => link.folder = Some(value),
             _ => {}
         }
     }
     Some(link)
+}
+
+/// A link's words as plain lines: `\r\n` and `\r` made `\n`, and control and
+/// direction-changing characters taken out, so what shows in the box is all
+/// Send carries. Any page can open a link, and a right-to-left override or an
+/// escape could otherwise reorder or hide what Mike reads before sending.
+fn plain_words(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| {
+            matches!(c, '\n' | '\t')
+                || !(c.is_control()
+                    || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+        })
+        .collect()
 }
 
 /// A `threadbear://settings[/<section>]` link: Settings opened on one of its
@@ -185,6 +206,18 @@ mod tests {
             "a".repeat(NEW_THREAD_TEXT_MAX + 5)
         );
         assert_eq!(new_thread(&long).unwrap().text.len(), NEW_THREAD_TEXT_MAX);
+    }
+
+    #[test]
+    fn a_new_thread_link_hides_nothing_in_the_box() {
+        // Control and direction-changing characters could hide or reorder
+        // words that Send would still carry, so they're taken out; line
+        // breaks and tabs stay (David Clark's fork, 25 Nov 2026).
+        let link = new_thread(
+            "threadbear://new?text=ok%E2%80%AEevil%00%1B[31m%E2%80%8B%EF%BB%BF%E2%81%A6x%0D%0Anext%0Done%09tab",
+        )
+        .unwrap();
+        assert_eq!(link.text, "okevil[31mx\nnext\none\ttab");
     }
 
     #[test]
