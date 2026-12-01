@@ -2305,14 +2305,15 @@ async function main(): Promise<void> {
     secretCheck.stop();
     // A superseded box's key is refused: there's no one to say bye to.
     await sync.stop({ bye: signal !== 'restart' && signal !== 'superseded' && !draining });
+    const stillSave = () => save && !runner.drainLost();
     try {
-      await runner.shutdown({ save });
+      await runner.shutdown({ save: stillSave() });
       // A look still under way (a hung folder) would hold the exit for its time limit.
       trustWorker?.close();
       await server.close().catch(() => {});
       await drainServer?.close().catch(() => {});
       await registry.killAll(3000);
-      if (draining && save) {
+      if (draining && stillSave()) {
         // Kept when its unended jobs couldn't be handed on, so the next
         // start sweeps this runner's list as a draining runner's.
         if (registry.removeFile()) removeDrainInfo(cfg.home, process.pid);

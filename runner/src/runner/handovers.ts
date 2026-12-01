@@ -83,16 +83,13 @@ export const handoversPart = {
     // New threads start on the new runner, so a CLI started ahead of one here
     // would never be used.
     this.dropSpare('handing over');
-    // Accounts, live patches, PR watches and waits are the primary's now:
-    // leaving timers running here wastes work and risks stale disk writes
-    // (1 Dec 2026: a zombie draining runner's live patch poll overwrote
-    // archived thread.json files).
+    // Accounts, PR watches, CI timers and waits are the primary's now; live
+    // patch polling stays on for kept threads (via markSummaryDirty, never
+    // writing thread.json) and stops if the drain file disappears.
     this.rescanTimer?.cancel();
     this.accountsTimer?.cancel();
     this.snoozeTimer?.cancel();
     this.snoozeTimer = undefined;
-    this.liveTimer?.cancel();
-    this.liveTimer = undefined;
     this.prWatchTimer?.cancel();
     this.prWatchTimer = undefined;
     this.roomTimer?.cancel();

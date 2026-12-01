@@ -358,13 +358,15 @@ export const patchesPart = {
 
   // Reads live state again for the inbox's threads that have any, every
   // LIVE_POLL_MS while there are some. Hibernating and Den threads wait
-  // until they're back (patchSet reads again on the next summary). A draining
-  // runner leaves live polling to the primary.
+  // until they're back (patchSet reads again on the next summary). Kept
+  // threads on a draining runner keep polling their live state via
+  // markSummaryDirty (never rewriting thread.json) until handed over or
+  // the drain is lost.
   armLivePoll(this: Runner): void {
-    if (this.liveTimer || this.stopping || this.draining) return;
+    if (this.liveTimer || this.stopping || this.drainLost()) return;
     this.liveTimer = this.clock.setTimeout(() => {
       this.liveTimer = undefined;
-      if (this.stopping || this.draining) return;
+      if (this.stopping || this.drainLost()) return;
       let any = false;
       for (const st of this.threads.values()) {
         if (!st.rt.patches?.live || st.rt.deleted || this.bucket(st.rec) !== 'inbox') continue;

@@ -173,11 +173,13 @@ export const ciRunsPart = {
     this.log.info('woke after waiting on workflow runs', { threadId: st.rec.id, runs: res.runs.length, unfinished: res.unfinished.length });
   },
 
-  // Resumes watching workflow runs for one thread (start or handover adopt).
+  // Resumes watching workflow runs for one thread (start or handover adopt),
+  // both explicit waitForRuns hibernations and ordinary open CI watches.
   resumeRunsWait(this: Runner, st: ThreadState): void {
-    if (!st.rec.waitingOnRuns || st.rt.deleted || st.rec.archivedAt || this.stopping || this.draining) return;
+    if (st.rt.deleted || st.rec.archivedAt || this.stopping || this.draining) return;
+    if (!st.rec.waitingOnRuns && !(st.rec.ciRuns && watching(st.rec.ciRuns))) return;
     this.kickCiRuns(st);
-    if (!st.rt.ciTimer && !st.rt.ciChecking) st.rt.ciTimer = this.clock.setTimeout(() => void this.checkCiRuns(st), FIRST_DELAY_MS);
+    if (st.rec.waitingOnRuns && !st.rt.ciTimer && !st.rt.ciChecking) st.rt.ciTimer = this.clock.setTimeout(() => void this.checkCiRuns(st), FIRST_DELAY_MS);
   },
 
   // A start: threads hibernating until runs finish look again, as their

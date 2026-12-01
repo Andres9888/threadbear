@@ -1705,22 +1705,24 @@ test('Peers.takeIn escalates SIGTERM to SIGKILL and never adopts while the drain
     assert.deepEqual(events, ['kill:SIGTERM', 'kill:SIGKILL', 'sweep', 'adopt:t-stuck']);
     assert.equal(fs.existsSync(drainFile(h.home, pid)), false);
   }
-  // Case 2: refuses to die even after SIGKILL -> drain file and threads stay untouched.
+  // Case 2: survives SIGKILL wait, then exits later -> stays untouched while alive, then retry sweeps and adopts once dead.
   {
     const h = makeHarness();
     const pid = 424291;
     writeDrainInfo(h.home, { pid, port: 1, version: 'old', since: new Date().toISOString(), threads: ['t-immortal'] });
     let closed!: () => void;
+    let alive = true;
     const events: string[] = [];
-    const done = Promise.withResolvers<void>();
-    const log = { ...nullLogger, error: (msg: string) => { if (/could not be stopped/.test(msg)) done.resolve(); } };
+    const waited = Promise.withResolvers<void>();
+    const adopted = Promise.withResolvers<void>();
+    const log = { ...nullLogger, error: (msg: string) => { if (/could not be stopped/.test(msg)) waited.resolve(); } };
     const peers = new Peers({
       home: h.home, token: 't', log,
-      goneWaitMs: 15, killWaitMs: 25, sigkillWaitMs: 25,
-      alive: () => true,
+      goneWaitMs: 15, killWaitMs: 25, sigkillWaitMs: 25, retryWaitMs: 20,
+      alive: () => alive,
       kill: (_p, sig) => void events.push(`kill:${sig}`),
       sweep: async () => void events.push('sweep'),
-      runner: { adopt: (id) => (events.push(`adopt:${id}`), undefined), publish: () => {}, waitedOnDeleted: () => {} },
+      runner: { adopt: (id) => (events.push(`adopt:${id}`), adopted.resolve(), undefined), publish: () => {}, waitedOnDeleted: () => {} },
       connect: async () => ({
         call: async (method: string) => (method === 'drain.hello' ? { threads: ['t-immortal'] } : method === 'threads.list' ? { threads: [{ id: 't-immortal', title: 'Immortal', lastActivityAt: '' }] } : {}),
         onNotification: () => () => {},
@@ -1728,13 +1730,24 @@ test('Peers.takeIn escalates SIGTERM to SIGKILL and never adopts while the drain
         close: () => {},
       }) as any,
     });
-    await peers.connectAll();
-    peers.startAdopting();
-    closed();
-    await done.promise;
-    assert.deepEqual(events, ['kill:SIGTERM', 'kill:SIGKILL']);
-    assert.equal(fs.existsSync(drainFile(h.home, pid)), true, 'drain file stays while the old process lives');
-    assert.equal(peers.isArriving('t-immortal'), true);
+    try {
+      await peers.connectAll();
+      peers.startAdopting();
+      closed();
+      await waited.promise;
+      assert.deepEqual(events.slice(0, 2), ['kill:SIGTERM', 'kill:SIGKILL']);
+      assert.equal(fs.existsSync(drainFile(h.home, pid)), true, 'drain file stays while the old process lives');
+      assert.equal(peers.isArriving('t-immortal'), true);
+      // Process finishes exiting after blocked I/O: retry cleans up and adopts.
+      alive = false;
+      await adopted.promise;
+      assert.equal(events.includes('sweep'), true);
+      assert.equal(events.includes('adopt:t-immortal'), true);
+      assert.equal(fs.existsSync(drainFile(h.home, pid)), false);
+      assert.equal(peers.isArriving('t-immortal'), false);
+    } finally {
+      peers.close();
+    }
   }
 });
 
@@ -1778,11 +1791,12 @@ test('a draining runner whose drain file disappears abandons kept threads withou
   assert.equal(onDisk.archivedAt, '2026-11-28T06:45:42.695Z');
 });
 
-test('beginDrain cancels live patch and PR watch timers, and markSummaryDirty notifies without rewriting thread.json', async () => {
+test('beginDrain cancels PR watch timer, keeps live patch polling summary-only until drain is lost', async () => {
   const h = makeHarness();
   const busy = create(h, 'Busy').thread;
   const s = h.adapter.last;
   s.init();
+  let drainPresent = true;
   // Arm both timers before draining.
   h.runner.armLivePoll();
   assert.ok(h.runner.liveTimer, 'liveTimer armed before drain');
@@ -1790,13 +1804,11 @@ test('beginDrain cancels live patch and PR watch timers, and markSummaryDirty no
   h.runner.armPrWatch();
   assert.ok(h.runner.prWatchTimer, 'prWatchTimer armed before drain');
 
-  await h.runner.beginDrain([busy.id], { onHandedOver: () => {}, ready: () => false });
-  assert.equal(h.runner.liveTimer, undefined, 'liveTimer cancelled on drain');
+  await h.runner.beginDrain([busy.id], { onHandedOver: () => {}, ready: () => false, stillDraining: () => drainPresent });
   assert.equal(h.runner.prWatchTimer, undefined, 'prWatchTimer cancelled on drain');
-  // Re-arming while draining is a no-op.
-  h.runner.armLivePoll();
+  assert.ok(h.runner.liveTimer, 'liveTimer stays on for kept threads while draining');
+  // Re-arming prWatch while draining is a no-op.
   h.runner.armPrWatch();
-  assert.equal(h.runner.liveTimer, undefined);
   assert.equal(h.runner.prWatchTimer, undefined);
 
   // Runtime-only summary updates emit thread.updated without touching thread.json.
@@ -1812,6 +1824,13 @@ test('beginDrain cancels live patch and PR watch timers, and markSummaryDirty no
   assert.deepEqual(updated, [busy.id]);
   const after = JSON.parse(fs.readFileSync(threadFile(h, busy.id), 'utf8'));
   assert.equal(after.title, 'External disk sentinel', 'markSummaryDirty did not overwrite thread.json');
+
+  // Once the drain file disappears, liveTimer is cancelled and won't re-arm.
+  drainPresent = false;
+  assert.equal(h.runner.drainLost(), true);
+  assert.equal(h.runner.liveTimer, undefined, 'liveTimer cancelled on drainLost');
+  h.runner.armLivePoll();
+  assert.equal(h.runner.liveTimer, undefined);
 });
 
 test('drainLost blocks writes immediately in flush, emit, and mid-letGo before the next checkHandovers tick', async () => {
@@ -1919,4 +1938,57 @@ test('beginDrain cancels snooze and CI timers, and adopt resumes waitingOnRuns o
   const adoptedSt = b.runner.threads.get(t.id)!;
   assert.ok(adoptedSt.rt.ciTimer, 'primary armed ciTimer on adopt for waitingOnRuns');
   assert.equal(polled, 0);
+});
+
+test('shutdown({ save: true }) checks drainLost() and abandons a mid-turn kept thread cleanly without throwing or writing', async () => {
+  const h = makeHarness();
+  const busy = create(h, 'Mid-turn').thread;
+  const s = h.adapter.last;
+  s.init();
+  let drainPresent = true;
+  await h.runner.beginDrain([busy.id], {
+    onHandedOver: () => {},
+    ready: () => false,
+    stillDraining: () => drainPresent,
+    checkMs: 60_000,
+  });
+
+  // Simulate drain-<pid>.json disappearing during stop()'s await sync.stop(),
+  // after save = true was computed and before shutdown({ save: true }) runs.
+  const newer = JSON.parse(fs.readFileSync(threadFile(h, busy.id), 'utf8'));
+  newer.title = 'Taken over on primary';
+  newer.archivedAt = '2026-11-28T06:45:42.695Z';
+  fs.writeFileSync(threadFile(h, busy.id), JSON.stringify(newer, null, 1) + '\n');
+  const seqBefore = h.events(busy.id).length;
+  drainPresent = false;
+
+  await h.runner.shutdown({ save: true });
+  assert.equal(h.events(busy.id).length, seqBefore, 'no turn-interrupted event appended');
+  const onDisk = JSON.parse(fs.readFileSync(threadFile(h, busy.id), 'utf8'));
+  assert.equal(onDisk.title, 'Taken over on primary');
+  assert.equal(onDisk.archivedAt, '2026-11-28T06:45:42.695Z');
+});
+
+test('adopt resumes ordinary open CI workflow watches (without waitingOnRuns) after a handover', async () => {
+  const h = makeHarness();
+  const t = create(h, 'Push without waitForRuns').thread;
+  const s = h.adapter.last;
+  s.init();
+  const st = h.runner.threads.get(t.id)!;
+  st.rec.ciRuns = { watches: [{ key: 'commit:deadbeef', sha: 'deadbeef', repo: 'o/r', since: new Date(h.clock.now()).toISOString() }], runs: [], quiet: 0 };
+  h.runner.markDirty(st);
+  h.runner.kickCiRuns(st);
+  assert.ok(st.rt.ciTimer, 'ciTimer armed before drain');
+
+  const handed: string[] = [];
+  await h.runner.beginDrain([t.id], { onHandedOver: (id) => handed.push(id), ready: () => true });
+  assert.equal(st.rt.ciTimer, undefined, 'ciTimer cancelled on drain');
+  s.result('completed');
+  await tick();
+  assert.deepEqual(handed, [t.id]);
+
+  const b = primary(h, [t.id]);
+  b.runner.adopt(t.id);
+  const adoptedSt = b.runner.threads.get(t.id)!;
+  assert.ok(adoptedSt.rt.ciTimer, 'primary armed ciTimer on adopt for ordinary open CI watches');
 });

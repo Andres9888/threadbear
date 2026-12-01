@@ -1682,11 +1682,19 @@ export class Runner {
     this.draining?.timer?.cancel();
     this.limitRecheck?.stop();
     for (const off of this.unsubs.splice(0)) off();
-    if (opts?.save === false || this.draining?.abandoned === true) {
+    if (opts?.save === false || this.drainLost()) {
       this.abandonKeptThreads();
       return;
     }
-    for (const st of this.threads.values()) this.prepareThreadForShutdown(st, false);
+    for (const st of [...this.threads.values()]) {
+      if (st.rt.deleted || this.drainLost()) break;
+      try {
+        this.prepareThreadForShutdown(st, false);
+      } catch (e) {
+        if (this.drainLost()) break;
+        throw e;
+      }
+    }
     this.flush();
   }
 
@@ -1697,6 +1705,8 @@ export class Runner {
     this.summaryDirty.clear();
     this.saveRetryTimer?.cancel();
     this.saveRetryTimer = undefined;
+    this.liveTimer?.cancel();
+    this.liveTimer = undefined;
     for (const st of this.threads.values()) {
       const { rt } = st;
       rt.deleted = true;

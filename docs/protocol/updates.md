@@ -642,11 +642,13 @@ restart wait for busy threads. It hands over instead:
   waits for it to exit (`SIGTERM`, then `SIGKILL` if it still lives) before
   removing its drain file, sweeping `run/children-<pid>.json`, and taking its
   threads as after a crash (a turn in flight ends as `stopped`). If the process
-  still can't be stopped, its drain file and threads are left untouched. On its
-  own side, a draining runner stops background timers (live patch polling, PR
-  watches, recipes, clock-jump watch), and if its `drain-<pid>.json` disappears
-  while draining, it abandons its kept threads and exits without saving
-  `thread.json`.
+  still hasn't exited after the `SIGKILL` wait, the primary keeps its drain file
+  untouched and retries until it exits before adopting its threads. On its own
+  side, a draining runner stops primary-only background timers (PR watches, CI
+  timers, snooze timer, recipes, clock-jump watch), keeps live patch polling
+  updating summaries only (never `thread.json`) for threads it still owns, and
+  if its `drain-<pid>.json` disappears while draining, abandons its kept threads
+  and exits without saving `thread.json`.
 - `runner.status` on the primary lists draining runners as `draining: {
   pid, version, release?, since, threads: string[] }[]`.
 - `when: "now"` restarts the primary straight away and tells each draining
