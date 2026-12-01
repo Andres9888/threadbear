@@ -218,7 +218,7 @@ test('an import whose client has gone by the time it is done is removed at once'
 });
 
 // Publishing a page and reading its saved data are the app's alone: an agent,
-// even with full access, is refused both (artifacts.data, API 122).
+// even with full access, is refused both (artifacts.data, API 123).
 test('agents may not publish a hosted page or read its saved data', () => {
   const h = makeHarness();
   const me = thread(h, 'full');

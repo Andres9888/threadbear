@@ -2503,7 +2503,7 @@ export class ConvexSync {
   }
 
   // A hosted page's own tables, for its owner's Data view in the app
-  // (API 122): the page is found by its file, as manageArtifact finds it.
+  // (API 123): the page is found by its file, as manageArtifact finds it.
   async artifactData(source: string, req: Record<string, unknown>, expected?: string): Promise<unknown> {
     const key = this.deps.key;
     if (this.off || !key || !this.ownerKey()) throw new Error('Connect Threadbear to its backend to see a page\'s data.');

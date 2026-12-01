@@ -1714,7 +1714,7 @@ async function main(): Promise<void> {
       fs.closeSync(fd);
     }
   };
-  // The Data view of a page with tables (API 122): its tables with their row
+  // The Data view of a page with tables (API 123): its tables with their row
   // counts, a page of one table's rows, or removing one row. The app only;
   // agents are refused in rpc-gate.ts, as for artifacts.manage.
   methods['artifacts.data'] = (p) => {

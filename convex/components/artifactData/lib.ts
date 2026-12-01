@@ -126,7 +126,7 @@ export const listRows = query({
     table: v.string(),
     limit: v.optional(v.number()),
     order: v.optional(v.union(v.literal('asc'), v.literal('desc'))),
-    // Where the last page ended (API 122): an export reads every row.
+    // Where the last page ended (API 123): an export reads every row.
     cursor: v.optional(v.union(v.string(), v.null())),
   },
   returns: v.union(

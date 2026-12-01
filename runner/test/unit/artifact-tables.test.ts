@@ -282,7 +282,7 @@ test('an upload the runner found ambiguous is checked against the tables stored 
   assert.deepEqual(b.componentRows('tables').map((t) => t.name), ['other']);
 });
 
-test('the owner sees row counts and can read every row a page at a time (API 122)', async () => {
+test('the owner sees row counts and can read every row a page at a time (API 123)', async () => {
   const b = await setup();
   const { slug } = await publish(b, decl({ votes: { access: 'public-read-write' }, empty: {} }), 'public');
   for (let i = 0; i < 5; i++) await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'add', table: 'votes', data: { i } } });

@@ -1,4 +1,4 @@
-//! The Data view of a hosted page with tables of its own (API 122): the
+//! The Data view of a hosted page with tables of its own (API 123): the
 //! side pane's Data button swaps the page preview for its saved rows, a tab
 //! per table, newest first, with Export CSV and deleting a row. Read through
 //! the runner's `artifacts.data`, which only the app may call.
