@@ -103,20 +103,33 @@ pub fn new_thread(url: &str) -> Option<NewThreadLink> {
     Some(link)
 }
 
-/// A link's words as plain lines: `\r\n` and `\r` made `\n`, and control and
-/// direction-changing characters taken out, so what shows in the box is all
-/// Send carries. Any page can open a link, and a right-to-left override or an
-/// escape could otherwise reorder or hide what Mike reads before sending.
+/// A link's words as plain lines: `\r\n`, `\r` and the line and paragraph
+/// separators made `\n`, and control characters and every character Unicode
+/// draws as nothing taken out, so what shows in the box is all Send carries.
+/// Any page can open a link, and a right-to-left override, an escape or a run
+/// of tag characters could otherwise reorder or hide what Mike reads before
+/// sending (Codex's review, 1 Dec 2026). The iPhone's
+/// `NewThreadLink.plain` keeps the same list.
 fn plain_words(text: &str) -> String {
     text.replace("\r\n", "\n")
-        .replace('\r', "\n")
         .chars()
-        .filter(|c| {
-            matches!(c, '\n' | '\t')
-                || !(c.is_control()
-                    || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+        .map(|c| match c {
+            '\r' | '\u{2028}' | '\u{2029}' => '\n',
+            c => c,
         })
+        .filter(|c| matches!(c, '\n' | '\t') || !(c.is_control() || draws_as_nothing(*c)))
         .collect()
+}
+
+/// Unicode's Default_Ignorable_Code_Point (DerivedCoreProperties.txt): soft
+/// hyphens, joiners, direction marks and overrides, variation selectors, tag
+/// characters and the rest that show nothing. Emoji lose their joiners.
+fn draws_as_nothing(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F
+        | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8 | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE0FFF)
 }
 
 /// A `threadbear://settings[/<section>]` link: Settings opened on one of its
@@ -218,6 +231,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(link.text, "okevil[31mx\nnext\none\ttab");
+        // Codex's review: Arabic letter mark, word joiner, soft hyphen,
+        // variation selectors and tag characters show nothing too.
+        let link = new_thread(
+            "threadbear://new?text=Pay%20%D8%9C1-2%20de%E2%81%A0le%C2%ADte%EF%B8%80%F3%A0%84%80Review%F3%A0%81%B2%F3%A0%81%AD%E2%80%A8end",
+        )
+        .unwrap();
+        assert_eq!(link.text, "Pay 1-2 deleteReview\nend");
     }
 
     #[test]
