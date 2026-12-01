@@ -1462,10 +1462,12 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
     fs.mkdirSync(path.join(dir, 'src', 'deep', '.GIT'));
     notKept(dir, home, /repository of its own|ran git/);
     const top = aheadRepo();
-    // Renamed: on a Mac's disk git still finds it as .git; on Linux git
-    // fails there, which fails the look.
+    // Renamed: on a Mac's disk git still finds it as .git, and the look
+    // isn't kept; on Linux's it's a plain folder outside any checkout,
+    // walked as a fresh look walks it.
     fs.renameSync(path.join(top.dir, '.git'), path.join(top.dir, '.Git'));
-    notKept(top.dir, top.home, /spelled unlike|settings, agents or skills/);
+    if (fs.existsSync(path.join(top.dir, '.git'))) notKept(top.dir, top.home, /spelled unlike/);
+    else assert.deepEqual(lookAgain(top.dir, top.home, BOTH, taken(top.dir, top.home)), { reused: true, found: [undefined, undefined] });
   }
   for (const extra of ['[extensions]\n\tobjectFormat = sha256\n']) {
     const { home, dir } = aheadRepo();
