@@ -24,7 +24,7 @@ Feature: Design reviews
 
   # The native fallback's first layout used to consume the requested option
   # before WebKit was ready, so a fresh comparison sometimes opened on A.
-  @review.window @review.cardfocus @swift-pending
+  @review.window @transcript.review @swift-pending
   Scenario: Reopening from another picture starts the new comparison there
     When I press the picture of "C. Account pools" on the review's card
     Then the review window is open on option "C"
