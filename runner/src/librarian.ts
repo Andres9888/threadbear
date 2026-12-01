@@ -1375,7 +1375,9 @@ export class Librarian {
     if (this.stopped || this.keywordTimer) return;
     this.keywordTimer = this.clock.setTimeout(() => {
       this.keywordTimer = undefined;
-      void this.keywordSweep().finally(() => this.keywordsSoon());
+      // Caught here: uncaught, a pass that throws (a file or git call)
+      // restarts the runner.
+      void this.keywordSweep().catch((e: unknown) => this.log.warn('librarian keyword pass failed', { error: String(e) })).finally(() => this.keywordsSoon());
     }, KEYWORD_SWEEP_MS);
   }
 
@@ -1450,7 +1452,7 @@ export class Librarian {
     if (this.stopped || this.dreamTimer) return;
     this.dreamTimer = this.clock.setTimeout(() => {
       this.dreamTimer = undefined;
-      void this.dreamSweep().finally(() => this.dreamSoon());
+      void this.dreamSweep().catch((e: unknown) => this.log.warn('librarian dreamer pass failed', { error: String(e) })).finally(() => this.dreamSoon());
     }, DREAM_SWEEP_MS);
   }
 
