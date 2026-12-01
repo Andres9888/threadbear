@@ -46,12 +46,12 @@ export type ProjectRecord = Omit<Project, 'threadCount' | 'lastActivityAt' | 'ic
 // the writer is in the project as it writes, but a thread raised later, or
 // put in it later, would be told words no card covered (Daybreak finding
 // 219). So the brief keeps a ceiling, as words held for later do
-// (runner/ceiling.ts): the least access of the agents that changed it since
-// Mike last saved the project himself, or the access a card he allowed was
-// shown for. A thread with more access than that is told the brief as it
-// last stood at its own level (`briefKept`), or, with none, only that
-// read_project has it. Mike's own saves (the app, tb) lift it to Full; the
-// librarian's take the access of the thread it read. Absent, it's Full: every project from
+// (runner/ceiling.ts): the least access of the agents that changed it, or
+// the access a card Mike allowed was shown for; the librarian's changes
+// count as the thread it read. A thread with more access than that is told
+// the brief as it stood at its own level (`briefKept`), with what writers
+// at that level (Mike's saves among them) changed since, or, with none,
+// only that read_project has it. Absent, it's Full: every project from
 // before (1 Dec 2026), and every one only Mike and Full threads write.
 export type BriefFields = { title: string; folders: string[]; goals: string; state: string; notes: string; notion?: string };
 type KeptLevel = 'auto' | 'full';
@@ -374,7 +374,7 @@ export class Projects {
   private briefBlock(p: ProjectRecord, max: number, access: PermissionMode): string {
     const { fields: b, held } = this.briefView(p, access);
     if (!b) return `## A project (${p.id})\n${BRIEF_WITHHELD}`;
-    const head = `## ${b.title} (${p.id})` + (b.folders.length ? `\nFolders: ${b.folders.map((f) => this.tilde(f)).join(', ')}` : '');
+    const head = `## ${b.title || 'A project'} (${p.id})` + (b.folders.length ? `\nFolders: ${b.folders.map((f) => this.tilde(f)).join(', ')}` : '');
     const room = Math.max(120, max - head.length - 20 - (held ? BRIEF_HELD.length : 0));
     const hasNotes = Boolean(b.notes.trim());
     const notesBudget = hasNotes ? Math.min(360, Math.floor(room * 0.35)) : 0;
@@ -449,7 +449,7 @@ export class Projects {
   joinedLine(p: ProjectRecord, access: PermissionMode): string {
     const { fields: b, held } = this.briefView(p, access);
     if (!b) return `[Threadbear project] This thread is now part of a project (${p.id}). ${BRIEF_WITHHELD}`;
-    const bits = [`[Threadbear project] This thread is now part of the project "${b.title}" (${p.id}).`];
+    const bits = [b.title ? `[Threadbear project] This thread is now part of the project "${b.title}" (${p.id}).` : `[Threadbear project] This thread is now part of a project (${p.id}).`];
     if (b.goals) bits.push(`Goals: ${clip(b.goals, 300)}`);
     if (b.state) bits.push(`State: ${clip(b.state, 300)}`);
     bits.push(held ? BRIEF_HELD : 'read_project has its notes; update_project keeps it current.');
@@ -530,44 +530,61 @@ export class Projects {
   }
 
   // The brief's ceiling after `rec` is changed to `next` (Brief ceilings,
-  // above). Mike's save lifts it to Full. An agent's change lowers it to its
-  // access, keeping the brief as it stood at each level it leaves, and is
-  // refused if a thread in the project has more access than that now (raised
-  // since its card, or since update_project looked): checked here, in the
-  // same step as the write, on the runner that owns the project.
+  // above). A writer's change lowers it to the writer's access, keeping the
+  // brief as it stood at each level it leaves, and is refused if a thread
+  // in the project has more access than that now (raised since its card,
+  // or since update_project looked): checked here, in the same step as the
+  // write, on the runner that owns the project. At each kept level the
+  // writer reaches, its own part of the change goes into that level's copy
+  // too; a level whose copy is then the brief as it stands needs none.
+  // Mike's save counts as Full, every field he sets whole: what he changed
+  // is told to every thread, and nothing he didn't touch is lifted.
   private briefWritten(rec: ProjectRecord, next: ProjectRecord, by: BriefAuthority, check = true): void {
-    if (by.owner) {
-      delete next.briefCeiling;
-      delete next.briefKept;
+    const writer = by.owner ? 'full' : by.ceiling === undefined ? undefined : ceilingMode(by.ceiling);
+    if (writer === undefined || sameBrief(rec, next)) return;
+    const was = briefCeilingOf(rec);
+    const kept: Partial<Record<KeptLevel, BriefFields>> = structuredClone(rec.briefKept ?? {});
+    const removed = new Set(rec.folders.filter((f) => !next.folders.includes(f)));
+    // Folders taken off and nothing else: no words reach anyone, so it's
+    // free (as lowering is), and comes off every level's copy too.
+    if (removed.size && sameBrief({ ...rec, folders: next.folders }, next)) {
+      for (const level of KEPT_LEVELS) if (kept[level]) kept[level].folders = kept[level].folders.filter((f) => !removed.has(f));
+      if (Object.keys(kept).length) next.briefKept = kept;
       return;
     }
-    if (by.ceiling === undefined || sameBrief(rec, next)) return;
-    const writer = ceilingMode(by.ceiling);
-    for (const t of check && !by.derived ? this.threadsIn(rec.id) : []) {
+    for (const t of check && !by.derived && !by.owner ? this.threadsIn(rec.id) : []) {
       if (t !== by.writer && raises(this.accessFor(t), writer)) {
         throw new RpcError(ErrorCode.notAllowed, `A thread told this project's brief has more access now than this change was allowed for, so nothing changed. Ask again.`);
       }
     }
-    const was = briefCeilingOf(rec);
-    const ceiling = lowerMode(was, writer);
-    const kept: Partial<Record<KeptLevel, BriefFields>> = structuredClone(rec.briefKept ?? {});
+    let ceiling = lowerMode(was, writer);
+    const whole = by.owner === true;
     for (const level of KEPT_LEVELS) {
       if (!raises(level, was) && raises(level, ceiling)) kept[level] = briefOf(rec);
-      // A writer at this level still says what it set outright there.
-      else if (kept[level] && !raises(level, writer)) {
-        const copy = kept[level];
+      // A writer at this level still says what it set outright there; a
+      // project an agent below it made has no copy yet, so it starts empty.
+      else if (raises(level, was) && !raises(level, writer)) {
+        const copy = (kept[level] ??= { title: '', folders: [], goals: '', state: '', notes: '' });
         for (const k of WHOLE_FIELDS) if (next[k] !== rec[k]) copy[k] = next[k] ?? '';
         if (!copy.notion) delete copy.notion;
         const added = next.folders.filter((f) => !rec.folders.includes(f));
-        const removed = new Set(rec.folders.filter((f) => !next.folders.includes(f)));
-        if (added.length || removed.size) copy.folders = [...copy.folders.filter((f) => !removed.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
+        if (whole && (added.length || removed.size)) copy.folders = [...next.folders];
+        else if (added.length || removed.size) copy.folders = [...copy.folders.filter((f) => !removed.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
         if (next.notes !== rec.notes) {
           const base = rec.notes.trimEnd();
           const appended = !base ? next.notes : next.notes.startsWith(`${base}\n\n`) ? next.notes.slice(base.length + 2) : undefined;
-          if (by.notesWhole) copy.notes = next.notes;
+          if (whole || by.notesWhole) copy.notes = next.notes;
           else if (appended !== undefined) copy.notes = copy.notes.trim() ? `${copy.notes.trimEnd()}\n\n${appended}` : appended;
         }
       }
+    }
+    // From the lowest level up: one whose copy says what the brief says now
+    // is told the brief as it stands.
+    for (const level of KEPT_LEVELS) {
+      if (!raises(level, ceiling)) continue;
+      const copy = kept[level];
+      if (!copy || !sameBrief({ ...next, ...copy, notion: copy.notion }, next)) break;
+      ceiling = level;
     }
     for (const level of KEPT_LEVELS) if (!raises(level, ceiling)) delete kept[level];
     if (ceiling === 'full') delete next.briefCeiling;

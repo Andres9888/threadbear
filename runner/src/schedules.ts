@@ -594,12 +594,11 @@ export class Scheduler {
   // A schedule a thread makes is allowed at the mode it had as it asked
   // (CreateScheduleParams.creatorMode). Lowered since, while the call waited
   // on a folder, a card or the backend, it's refused (Daybreak finding 222).
-  // A thread a draining runner has and doesn't say the mode of was checked
-  // there, just before the call came across.
+  // One deleted meanwhile, or that a draining runner has and doesn't say
+  // the mode of, counts as Ask.
   private checkCreator(createdBy: string | undefined, creatorMode: PermissionMode | undefined): void {
     if (!createdBy || creatorMode === undefined) return;
-    const now = this.savedMode(createdBy);
-    if (now !== undefined && raises(ceilingMode(creatorMode), now)) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+    if (raises(ceilingMode(creatorMode), this.savedMode(createdBy) ?? 'ask')) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   }
 
   // What a thread's agent may do now. One that can't be known here (on a

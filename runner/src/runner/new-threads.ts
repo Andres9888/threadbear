@@ -101,13 +101,14 @@ export const newThreadsPart = {
   // asked (create's creatorMode). Lowered since, while the call waited on a
   // folder, a card or the model lists, nothing is made: create runs in one
   // go from here, so no other call lowers it in between. One a draining
-  // runner has goes by the mode that runner says; a deleted one counts as Ask; one not
-  // known here at all (another Mac's) was checked where it asked.
+  // runner has goes by the mode that runner says; one deleted meanwhile, or
+  // not known here at all, counts as Ask (a create relayed from another Mac
+  // carries no creatorMode: it was checked where it asked).
   checkCreator(this: Runner, threadId: string | undefined, creatorMode: PermissionMode | undefined): void {
     if (!threadId || creatorMode === undefined) return;
     const st = this.threads.get(threadId);
-    const now = st ? (st.rt.deleted ? 'ask' : (st.rec.permissionMode ?? 'ask')) : this.modeElsewhere?.(threadId);
-    if (now !== undefined && raises(ceilingMode(creatorMode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+    const now = st && !st.rt.deleted ? (st.rec.permissionMode ?? 'ask') : (this.modeElsewhere?.(threadId) ?? 'ask');
+    if (raises(ceilingMode(creatorMode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   },
 
   // Box mode: the box's thread never reached it. Its last box stopped

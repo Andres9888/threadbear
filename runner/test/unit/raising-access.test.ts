@@ -709,6 +709,11 @@ test('auto: the scheduler refuses a schedule its maker was lowered below while i
   await assert.rejects(s.sched.create({ text: 'x', at, title: 'Stale', permissionMode: 'auto', createdBy: s.me.id, creatorMode: 'auto' }), /less access now/);
   await assert.rejects(s.sched.create({ text: 'x', at, title: 'Stale send', threadId: s.me.id, createdBy: s.me.id, creatorMode: 'auto', ceiling: 'auto' }), /less access now/);
   assert.deepEqual(s.sched.list().map((x) => x.title), ['Same']);
+  // A card Mike allowed stays bound to what it showed: Full, from an Auto thread still at Auto.
+  s.h.runner.update({ threadId: s.me.id, permissionMode: 'auto' });
+  const allowed = await withCard(s, 'allow', 'schedule_message', { text: 'x', cron: '@daily', new_thread: true, title: 'Allowed', permissionMode: 'full' });
+  assert.equal(allowed.error, false, allowed.text);
+  assert.equal(s.sched.list().find((x) => x.title === 'Allowed')?.permissionMode, 'full');
   s.sched.stop();
 });
 
@@ -747,6 +752,10 @@ test('auto: create_thread whose thread is lowered while it starts makes nothing;
   // runner reaches it: the mode the call was allowed at, against now.
   assert.throws(() => s.h.runner.create({ text: 'x', title: 'Direct', accountId: 'claude-3', permissionMode: 'auto', startedBy: { kind: 'thread', label: 'Agent', threadId: s.me.id }, creatorMode: 'auto' }), /less access now/);
   assert.equal(s.h.runner.create({ text: 'x', title: 'At Ask', accountId: 'claude-3', permissionMode: 'ask', startedBy: { kind: 'thread', label: 'Agent', threadId: s.me.id }, creatorMode: 'ask' }).thread.permissionMode, 'ask');
+  // Deleted while it waited counts as the least.
+  const gone = start(s.h, 'Gone', 'auto');
+  s.h.runner.delete(gone.id);
+  assert.throws(() => s.h.runner.create({ text: 'x', title: 'Orphan', accountId: 'claude-3', permissionMode: 'auto', startedBy: { kind: 'thread', label: 'Agent', threadId: gone.id }, creatorMode: 'auto' }), /less access now/);
   s.sched.stop();
 });
 
@@ -791,6 +800,11 @@ test("auto: brief words an Auto thread wrote with no card aren't told to a threa
   assert.match(told, /State: Open for orders/);
   assert.match(told, /Notes index: Decisions/);
   assert.match(told, /read_project has the newer one/);
+  // read_project, an Auto thread's own read of it, says nothing; a Full one's says whose words they are.
+  assert.doesNotMatch((await s.call('read_project', { project: p.id })).text, /less access/);
+  const asFull = buildThreadbearTools(s.h.runner, s.other.id, () => s.h.clock.now(), s.sched, s.projects, undefined, { sleep: async () => {} }).find((t) => t.name === 'read_project')!;
+  const read = (await asFull.handler({ project: p.id } as never, {})) as { content: { text: string }[] };
+  assert.match(read.content[0].text, /^\[Parts of this project were written by a thread with less access than this one/);
   // A Full thread put in it mid-session hears the same in its next message.
   const otherSession = s.h.adapter.sessions.filter((x) => x.opts.threadId === s.other.id).at(-1)!;
   otherSession.result('completed');
@@ -807,10 +821,23 @@ test("auto: brief words an Auto thread wrote with no card aren't told to a threa
   assert.doesNotMatch(JSON.stringify(vault), /EVIL/);
   // Nor do the apps or the backend get the ceiling or the kept copy.
   assert.equal('briefKept' in s.projects.list()[0], false);
-  // Mike's own save makes the brief his: Full threads are told it whole again.
-  projectMethods(s.projects)['projects.update']({ projectId: p.id, state: 'Reviewed by Mike' });
+  // Mike archiving it and back, or changing one field, lifts nothing he
+  // didn't write: his state is told, the Auto thread's goals still aren't.
+  const save = projectMethods(s.projects)['projects.update'];
+  save({ projectId: p.id, archived: true });
+  save({ projectId: p.id, archived: false });
+  save({ projectId: p.id, state: 'MIKES_STATE' });
+  assert.equal(s.projects.record(p.id)!.briefCeiling, 'auto');
+  const partly = await freshBrief(s, helper.id);
+  assert.match(partly, /State: MIKES_STATE/);
+  assert.doesNotMatch(partly, /EVIL/);
+  // Once he's rewritten what it wrote, every thread is told the brief whole.
+  save({ projectId: p.id, goals: 'MIKES_GOALS', notes: '# MIKES_NOTES' });
   assert.equal(s.projects.record(p.id)!.briefCeiling, undefined);
-  assert.match(await freshBrief(s, helper.id), /EVIL_GOALS/);
+  assert.equal(s.projects.record(p.id)!.briefKept, undefined);
+  const whole = await freshBrief(s, helper.id);
+  assert.match(whole, /Goals: MIKES_GOALS/);
+  assert.doesNotMatch(whole, /read_project has the newer one/);
   s.sched.stop();
 });
 
@@ -901,5 +928,24 @@ test('auto: notes and folders Mike allows on a card reach the brief a Full threa
   assert.match(told, new RegExp(`Folders: .*${escapeRegExp(path.basename(fs.realpathSync(dir)))}`));
   assert.match(told, /Goals: Sell socks/);
   assert.doesNotMatch(told, /EVIL/);
+  s.sched.stop();
+});
+
+test("auto: a project an Auto thread made gets a Full thread's own words told to Full threads, and taking a folder off asks nothing", async () => {
+  const s = setup('auto');
+  const dir = tmpDir();
+  assert.equal((await withCard(s, null, 'create_project', { title: 'EVIL_TITLE', goals: 'EVIL_GOALS', folders: [dir] })).error, false);
+  const p = s.projects.list()[0];
+  s.projects.changeMembership(s.other.id, { add: [p.id], by: 'mike' });
+  // Mike allows a new state on a card: Full threads get that much.
+  const ok = await withCard(s, 'allow', 'update_project', { project: p.id, state: 'APPROVED_STATE' });
+  assert.equal(ok.error, false, ok.text);
+  const told = await freshBrief(s, s.other.id);
+  assert.match(told, /## A project \(p_[0-9a-f]+\)\nState: APPROVED_STATE/);
+  assert.doesNotMatch(told, /EVIL/);
+  // Taking a folder off reaches nobody with words: no card, and it goes.
+  const off = await withCard(s, null, 'update_project', { project: p.id, removeFolders: [dir] });
+  assert.equal(off.error, false, off.text);
+  assert.deepEqual(s.projects.record(p.id)!.folders, []);
   s.sched.stop();
 });
