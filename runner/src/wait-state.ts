@@ -130,8 +130,9 @@ export type WaitInputs = {
 // schedule booked read as "Moved to Hibernating ... nothing needs you" while
 // its helper built what it had just promised (Omi, 26 Nov 2026). Its asks
 // still go first: a coordinator can ask Mike something while a helper works.
-// `queued`: a message from the user (not a schedule's or the runner's) waits
-// in the runner's queue to start a turn. The thread is starting, so it's
+// `queued`: a message from the user or another thread (not a schedule's or
+// the runner's) waits in the runner's queue and will start a turn by itself
+// (Runner.queueStarts). The thread is starting, so it's
 // under Running, not back in the Inbox with the last turn's "needs you" while
 // a busy Mac takes its time (Mike, 1 Dec 2026). Out of usage it stays `limit`.
 export function waitStateOf(t: WaitInputs, opts: { now: number; scheduled: boolean; helpers?: number; queued?: boolean }): WaitState {

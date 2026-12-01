@@ -141,7 +141,7 @@ test('a message from Mike waiting in the queue is Running, not the last turn\'s 
   assert.equal(waitStateOf({ status: 'idle', needsYou: false, waitingForRoom: {} }, { now, scheduled: false, queued: true }), 'limit');
 });
 
-test('a summary says working as soon as a message of Mike\'s is queued for an idle thread', async () => {
+test('a summary says working as soon as a message of Mike\'s is queued for an idle thread, unless it won\'t start by itself', async () => {
   const h = makeHarness(tmpDir());
   const { thread } = h.runner.create({ text: 'Fix it', accountId: 'claude-main' });
   const s = h.adapter.sessions.at(-1)!;
@@ -150,14 +150,23 @@ test('a summary says working as soon as a message of Mike\'s is queued for an id
   s.text('m1', 'Which one?');
   s.result('completed');
   await until(() => h.runner.get(thread.id).waitState === 'needsYou', 'needs you');
-  // Something holds turns back for a moment (a save, a setup), so the
-  // message waits in the queue rather than starting a turn.
+  // Something brief holds it back (an edit going in), so the message waits
+  // in the queue rather than starting a turn.
   const st = h.runner.threads.get(thread.id)!;
-  st.rt.holds = new Set(['setup']);
+  st.rt.editing = true;
   h.runner.send(thread.id, 'The king one');
   assert.equal(st.rec.queue.length, 1);
   assert.equal(h.runner.get(thread.id).waitState, 'working');
-  // A box that can't run anything isn't starting: it's back on Mike.
-  st.rt.holds = new Set(['broken']);
+  // Nothing starts it by itself: back on Mike.
+  st.rt.queueFailed = true;
+  assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
+  st.rt.queueFailed = undefined;
+  h.runner.holdTurns(thread.id, 'save');
+  assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
+  h.runner.releaseTurns(thread.id, 'save');
+  assert.equal(h.runner.get(thread.id).waitState, 'working');
+  // A deferred schedule at the front waits for Mike's next message; one
+  // from another thread doesn't move it on.
+  st.rec.queue.unshift({ turnId: 'sched', text: 'look again', images: [], origin: 'schedule', waitForRoom: 'message' });
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
 });
