@@ -357,18 +357,19 @@ function useActiveTurn(count: number): number {
 }
 
 export function CopyButton({ text, label, className = 'btn' }: { text: () => string; label: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+  // In-app browsers can refuse the clipboard: say so, rather than nothing.
+  const [copied, setCopied] = useState<'Copied' | "Couldn't copy">();
   return (
     <button
       className={className}
       onClick={async () => {
-        await navigator.clipboard.writeText(text());
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        const said = await navigator.clipboard.writeText(text()).then(() => 'Copied' as const, () => "Couldn't copy" as const);
+        setCopied(said);
+        setTimeout(() => setCopied(undefined), 1500);
       }}
     >
       <Icon.Link />
-      {copied ? 'Copied' : label}
+      {copied ?? label}
     </button>
   );
 }
