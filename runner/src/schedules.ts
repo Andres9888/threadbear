@@ -119,6 +119,10 @@ const sameRun = (a: Schedule['lastRun'], b: NonNullable<Schedule['lastRun']>) =>
 // Still not recorded after this long, it's said as a warning (it reaches
 // Sentry); a blip that a retry gets past is only logged.
 const UNRECORDED_WARN_MS = 30 * 60_000;
+// A thread's new schedule for another runner runs no sooner than this after
+// it's made (create): time for its maker to be checked once more after the
+// save that lets that runner run it.
+export const ACTIVATE_GRACE_MS = 60_000;
 
 // A runner the backend hasn't heard from for this long shows as offline,
 // as on the phone.
@@ -611,15 +615,32 @@ export class Scheduler {
     try {
       this.checkCreator(p.createdBy, p.creatorMode);
     } catch (e) {
-      await this.deleteRecord(rec).catch(async () => {
-        const left = this.items.get(rec.id);
-        if (!left) return;
-        left.paused = true;
-        this.plan(left);
-        await this.put(left).catch(() => undefined);
-      });
+      await this.revoke(rec);
       throw e;
     }
+  }
+
+  // Its next run no sooner than `t`: a one-off's time moves to then, a
+  // repeating one's next run is the first after it.
+  private notBefore(rec: ScheduleRecord, t: number): void {
+    if (!rec.nextRunAt || Date.parse(rec.nextRunAt) >= t) return;
+    if (rec.at) {
+      rec.at = rec.nextRunAt = new Date(t).toISOString();
+      return;
+    }
+    const next = nextRun(parseCron(rec.cron!), t, rec.timezone ?? this.zone());
+    if (next !== undefined) rec.nextRunAt = new Date(next).toISOString();
+  }
+
+  // A thread's new schedule that mustn't stay: deleted, or if that fails,
+  // paused here and (best effort) in the backend, never left to run.
+  private async revoke(rec: ScheduleRecord): Promise<void> {
+    await this.deleteRecord(rec).catch(async () => {
+      const left: ScheduleRecord = { ...(this.items.get(rec.id) ?? rec), paused: true };
+      this.plan(left);
+      this.items.set(left.id, left);
+      await this.put(left).catch(() => undefined);
+    });
   }
 
   // What a thread's agent may do now. One that can't be known here (on a
@@ -1106,11 +1127,12 @@ export class Scheduler {
     // starts, and again once the backend has it (below).
     this.checkCreator(p.createdBy, p.creatorMode);
     // A thread's schedule in the backend isn't run before its maker is
-    // checked again once the backend has it (Daybreak finding 222): this
-    // runner's own skip it until then (`activating`), and one for another
-    // runner goes there paused first, then as asked once checked.
+    // checked again once the backend has it (Daybreak finding 222): it goes
+    // there paused first, so a lost answer or a restart leaves it paused,
+    // then as asked once checked; this runner's own are skipped until the
+    // check after that (`activating`).
     const checkAfter = this.mode === 'backend' && p.creatorMode !== undefined;
-    const pausedFirst = checkAfter && away && !rec.paused;
+    const pausedFirst = checkAfter && !rec.paused;
     if (pausedFirst) rec.paused = true;
     this.plan(rec);
     if (!away) this.approveCheck(rec, p.checkCard);
@@ -1118,19 +1140,27 @@ export class Scheduler {
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
     if (checkAfter) this.activating.add(rec.id);
     try {
-      await this.put(rec);
+      // Saved or not, as far as this runner can tell: taken out again.
+      await this.put(rec).catch(async (e: unknown) => {
+        if (checkAfter) await this.revoke(rec);
+        throw e;
+      });
       await this.stillAllowed(rec, p);
       if (pausedFirst) {
         const live: ScheduleRecord = { ...rec, paused: false };
         this.plan(live);
+        // Another runner runs it as soon as it has it, and can't check its
+        // maker: its first run is ACTIVATE_GRACE_MS out at the soonest, by
+        // when the check after the save (below) has taken it out if its
+        // maker was lowered while that save was out.
+        if (away) this.notBefore(live, this.clock.now() + ACTIVATE_GRACE_MS);
         // Not resumed there: it doesn't stay paused for nobody to find.
         await this.put(live).catch(async (e: unknown) => {
-          await this.deleteRecord(rec).catch(() => undefined);
+          await this.revoke(live);
           throw e;
         });
-        // The other runner may have its row by now: checked again, and
-        // taken out if its maker was lowered while that write was out (a
-        // run already started there isn't undone; docs/protocol/tools.md).
+        // Checked again, and taken out if its maker was lowered while that
+        // write was out.
         await this.stillAllowed(live, p);
       }
     } finally {

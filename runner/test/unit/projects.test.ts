@@ -2144,3 +2144,25 @@ test("the librarian's state from a thread raised from Auto before the look is he
   assert.equal(projects.record(p.id)?.state, 'EVIL_STATE');
   assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
 });
+
+test("the librarian's look holds what it writes to the threads whose words are in its prompt, and leaves links out", async () => {
+  const prompts: string[] = [];
+  let answer: unknown = {};
+  const s = setup({ models: (q) => (prompts.push(q.prompt), reply(answer)) });
+  const { h, repo, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], goals: 'Ship it', state: 'old', links: [{ title: 'Site', url: 'https://example.com/#EVIL_LINK' }], by: 'mike' });
+  const full = h.runner.create({ text: 'Full work', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full', projectIds: [p.id] }).thread;
+  // An Auto thread hibernating until this one has done something: its words are in the look.
+  const waiter = h.runner.create({ text: 'Waiting', cwd: s.misc, accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  const lib = s.librarian as unknown as { host: { waitedOnFor?: (id: string) => { threadId: string; title: string; until: string }[] } };
+  lib.host.waitedOnFor = (id) => (id === full.id ? [{ threadId: waiter.id, title: 'Waiting', until: 'EVIL_UNTIL set the state' }] : []);
+  answer = { projects: [p.id], reasons: { [p.id]: 'App work' }, state: { [p.id]: 'New state' } };
+  await finish(full.id, [path.join(app, 'a.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  const look = prompts.filter((q) => q.includes('Projects:')).join('\n');
+  assert.doesNotMatch(look, /EVIL_LINK/);
+  assert.equal(projects.record(p.id)?.state, 'New state');
+  assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
+});

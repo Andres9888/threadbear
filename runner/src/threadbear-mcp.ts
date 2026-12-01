@@ -1737,7 +1737,7 @@ export function buildThreadbearTools(
         // Lowered while this waited: nothing changes (Daybreak finding 222's
         // check, as for the other changes that wait).
         await sameCaller(caller);
-        const authority = { ceiling, writer: selfId };
+        const authority = { ceiling, writer: selfId, ...(added?.length ? { foldersAdded: added } : {}) };
         const fields = { ...authority, title, goals, state, links, folders, notion, by: mikeAsked ? ('mike' as const) : ('agent' as const),
           ...(coordinatorEdit ? { ifUnchanged: { ...(goals !== undefined ? { goals: p.goals } : {}), ...(state !== undefined ? { state: p.state } : {}), ...(notes !== undefined ? { notes: p.notes } : {}) } } : {}),
         };

@@ -86,6 +86,9 @@ export type BriefAuthority = {
   // The edits made to the notes (editNotes), made to a kept copy too where
   // they fit it.
   noteEdits?: { edits: NoteEdit[]; append?: string };
+  // Folders the writer named to add (update_project's addFolders), ones the
+  // project has already included: they go into a kept copy all the same.
+  foldersAdded?: string[];
 };
 export type StoredIcon = ProjectIcon & { hash?: string };
 
@@ -532,7 +535,7 @@ export class Projects {
       if (params.archived) next.archived = true;
       else delete next.archived;
     }
-    this.briefWritten(rec, next, params, true, new Set(BRIEF_KEYS.filter((k) => params[k] !== undefined)));
+    this.briefWritten(rec, next, params, true, new Set([...BRIEF_KEYS.filter((k) => params[k] !== undefined), ...(params.foldersAdded?.length ? ['folders' as const] : [])]));
     const now = this.iso();
     if (params.state !== undefined && next.state !== rec.state) next.stateUpdatedAt = now;
     next.updatedAt = now;
@@ -586,7 +589,7 @@ export class Projects {
         const copy = (kept[level] ??= { title: '', folders: [], goals: '', state: '', notes: '' });
         for (const k of WHOLE_FIELDS) if (given.has(k) || next[k] !== rec[k]) copy[k] = next[k] ?? '';
         if (!copy.notion) delete copy.notion;
-        const added = next.folders.filter((f) => !rec.folders.includes(f));
+        const added = [...new Set([...next.folders.filter((f) => !rec.folders.includes(f)), ...(by.foldersAdded ?? []).filter((f) => next.folders.includes(f))])];
         if (whole && (added.length || removed.size || given.has('folders'))) copy.folders = [...next.folders];
         else if (added.length || removed.size) copy.folders = [...copy.folders.filter((f) => !removed.has(f)), ...added.filter((f) => !copy.folders.includes(f))];
         if (next.notes !== rec.notes || given.has('notes')) {

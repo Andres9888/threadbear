@@ -402,10 +402,12 @@ test('older draining handlers cannot forward creations or brief changes without 
   const { port } = await server.listen();
   const old = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token);
   const patched = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token);
-  const calling: [string, Record<string, unknown>][] = [['schedules.create', { text: 'x' }], ['drain.projects', { op: 'update', args: [] }], ['drain.projects', { op: 'appendNote', args: [] }], ['drain.projects', { op: 'create', args: [] }]];
+  const calling: [string, Record<string, unknown>][] = [['schedules.create', { text: 'x' }], ['drain.projects', { op: 'update', args: [] }], ['drain.projects', { op: 'editNotes', args: [] }], ['drain.projects', { op: 'appendNote', args: [] }], ['drain.projects', { op: 'create', args: [] }]];
   try {
     await old.call('hello', { client: 'threadbear-drain', threadMutationGuard: 1, scheduleMutationGuard: 1 });
     for (const [method, p] of calling) await assert.rejects(old.call(method, p), /older runner/);
+    await assert.rejects(old.call('threads.create', { text: 'x', accountId: 'claude-3' }), /older runner/);
+    assert.equal(h.runner.list().length, 0);
     // Reads and links are still fine.
     await old.call('drain.projects', { op: 'find', args: ['x'] });
     assert.equal(calls, 1);

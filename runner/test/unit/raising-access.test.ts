@@ -1012,3 +1012,17 @@ test('auto: a folder an Auto thread added and took off again leaves the brief as
   assert.equal(s.projects.record(p.id)!.briefKept, undefined);
   s.sched.stop();
 });
+
+test('auto: a folder a lower thread added, allowed on a card, is told to Full threads too', async () => {
+  const s = setup('auto');
+  const b = tmpDir();
+  const p = s.projects.create({ title: 'Shop', by: 'mike' });
+  s.projects.changeMembership(s.me.id, { add: [p.id], by: 'mike' });
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, addFolders: [b] })).error, false);
+  s.projects.changeMembership(s.other.id, { add: [p.id], by: 'mike' });
+  assert.doesNotMatch(await freshBrief(s, s.other.id), new RegExp(escapeRegExp(path.basename(b))));
+  assert.equal((await withCard(s, 'allow', 'update_project', { project: p.id, addFolders: [b] })).error, false);
+  assert.equal(s.projects.record(p.id)!.briefCeiling, undefined);
+  assert.match(await freshBrief(s, s.other.id), new RegExp(`Folders: .*${escapeRegExp(path.basename(b))}`));
+  s.sched.stop();
+});

@@ -83,10 +83,11 @@ carry the mode the call was allowed at to the scheduler and the runner,
 which check it once more as they save, and a thread started on another
 runner is checked just before the request goes (Daybreak finding 222). With
 schedules in the backend, a thread's new schedule is checked again once the
-backend has it, and deleted if its maker was lowered meanwhile; until then
-this runner doesn't run it, and one for another runner goes there paused and
-is resumed only after that check (and checked once more after; a run that
-other runner started in that last moment isn't undone). An
+backend has it, and deleted if its maker was lowered meanwhile: it goes
+there paused, is resumed only after that check, and is checked once more
+after the resume (this runner doesn't run it until then; one for another
+runner has its first run a minute out at the soonest, so that check comes
+first). A save that fails takes it out again, or leaves it paused. An
 `update_project` with no card still sets the brief's ceiling to the
 caller's mode, so a thread raised later isn't told it at the start of its
 sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a

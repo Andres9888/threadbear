@@ -593,8 +593,16 @@ export class Librarian {
     // what comes back is from words it wrote then (projects.ts, Brief
     // ceilings). The projects in the prompt are as a thread with that access
     // is told them, so nothing in it is from a thread with less.
-    const readAt: PermissionMode = lowerMode(rec.permissionMode ?? 'ask', rec.lowestMode ?? rec.permissionMode ?? 'ask');
-    const prompt = this.prompt(rec, job, readAt);
+    let readAt: PermissionMode = lowerMode(rec.permissionMode ?? 'ask', rec.lowestMode ?? rec.permissionMode ?? 'ask');
+    let prompt = this.prompt(rec, job, readAt);
+    // Other threads' words in it (titles and conditions of threads waiting on
+    // this one or on a topic): no higher than the least of them. Asked again
+    // at that, so the projects in it are as such a thread is told them.
+    const floor = this.promptFloor(rec, readAt);
+    if (floor !== readAt) {
+      readAt = floor;
+      prompt = this.prompt(rec, job, readAt);
+    }
     const seenThread = this.shownThread.get(rec.id) ?? [];
     this.shownThread.delete(rec.id);
     // rec is the live record: the title as the model saw it, so a rename
@@ -876,6 +884,18 @@ export class Librarian {
     return !since.links && since.chars < CATCH_UP_MIN_CHARS;
   }
 
+  // The least access of the other threads whose words a look's prompt has
+  // (waitingFor's topics, waitedOnFor's conditions), and `at`.
+  private promptFloor(rec: ThreadRecord, at: PermissionMode): PermissionMode {
+    const ids = [...this.waitingFor(rec).map((w) => w.threadId), ...(this.host.waitedOnFor?.(rec.id) ?? []).map((w) => w.threadId)];
+    let floor = at;
+    for (const id of ids) {
+      const t = this.host.threadRecords().find((r) => r.id === id);
+      floor = lowerMode(floor, lowerMode(t?.permissionMode ?? 'ask', t?.lowestMode ?? t?.permissionMode ?? 'ask'));
+    }
+    return floor;
+  }
+
   private prompt(rec: ThreadRecord, job: LibrarianJob, readAt: PermissionMode = 'ask'): string {
     const list = this.projects.list().map((p) => ({ ...p, ...(this.projects.briefAt(p.id, readAt) ?? { title: '(written by a thread with less access)', folders: [], goals: '', state: '' }) }));
     const lines: string[] = [];
@@ -883,7 +903,7 @@ export class Librarian {
     if (!list.length) lines.push('(none yet)');
     for (const p of list) {
       const state = p.state.split('\n')[0]?.slice(0, 160);
-      lines.push(`- ${p.id} "${p.title}"${(p.titleBy ?? p.createdBy) === 'mike' ? ' (named by the user: keep it)' : ''}; folders: ${p.folders.map((f) => this.tilde(f)).join(', ') || 'none'}` + (p.goals ? `; goals: ${p.goals.slice(0, 200).replace(/\s+/g, ' ')}` : '') + (state ? `; state: ${state}` : '') + (p.links.length ? `; links: ${p.links.map((l) => l.url).join(' ')}` : ''));
+      lines.push(`- ${p.id} "${p.title}"${(p.titleBy ?? p.createdBy) === 'mike' ? ' (named by the user: keep it)' : ''}; folders: ${p.folders.map((f) => this.tilde(f)).join(', ') || 'none'}` + (p.goals ? `; goals: ${p.goals.slice(0, 200).replace(/\s+/g, ' ')}` : '') + (state ? `; state: ${state}` : ''));
     }
     lines.push('');
     lines.push(`Thread "${rec.title}", in ${this.tilde(rec.cwd)}${this.isRepo(rec.cwd) ? '' : ' (not a repo: a catch-all folder)'}`);

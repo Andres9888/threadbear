@@ -46,7 +46,9 @@ Auto lowers it to that thread's mode, or, when Mike allowed the change on a
 card, to the access the card was shown for. The librarian's state,
 folders, title and new projects come from the thread it looked at, so they
 lower it to that thread's saved mode as the look began, or the least it was
-ever raised from (Ask or Auto; `lowestMode`), never refused, and
+ever raised from (Ask or Auto; `lowestMode`), and of any other thread whose
+words are in its prompt (threads waiting on it or on a topic), never
+refused; its prompt leaves project links out, and
 the projects in that look's prompt are as a thread with that mode is told
 them; its shortening of notes keeps the ceiling the brief had as it began. Taking folders off, and nothing
 else, never lowers it. A project with none is Full: every
