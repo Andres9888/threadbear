@@ -474,8 +474,27 @@ fn open_other(url: &str, cx: &mut App) {
     };
     let url = url.to_owned();
     ask(link_question(&url, &app), cx, move |cx, _| {
+        // The app it starts now, not only when asked: one that claimed the
+        // scheme while the question was up isn't started on that yes.
+        if !still_opens_in(&url, &app) {
+            refuse(
+                "A different app took over that kind of link while you were deciding, so it wasn't opened. Click it again to see which.".to_owned(),
+                cx,
+            );
+            return;
+        }
         system_open(&url, cx)
     });
+}
+
+#[cfg(target_os = "macos")]
+fn still_opens_in(url: &str, app: &OpeningApp) -> bool {
+    app_for_link(url).is_some_and(|now| now.path == app.path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn still_opens_in(_url: &str, _app: &str) -> bool {
+    true
 }
 
 /// Where the system can say which app, the question says where it is too.
