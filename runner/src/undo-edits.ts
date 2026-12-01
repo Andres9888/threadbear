@@ -9,6 +9,7 @@
 // command did) is left exactly as it is and reported, never half undone.
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteFileSync } from './fsutil.ts';
 import type { Hunk, PersistedEvent, RewoundFiles } from './protocol.ts';
 
 type Change = { itemId: string; path: string; hunks: Hunk[]; seq: number };
@@ -21,10 +22,13 @@ type Change = { itemId: string; path: string; hunks: Hunk[]; seq: number };
 export function appliedChanges(events: PersistedEvent[]): Change[] {
   const ok = new Set<string>();
   for (const e of events) if (e.type === 'tool.result' && e.ok) ok.add(e.itemId);
+  // A diff that came with a moved thread is the other machine's (R15):
+  // stamped since, and, in a thread moved here before that, anything
+  // before the note the move left.
+  const movedAt = events.findLastIndex((e) => e.type === 'system.note' && e.text.startsWith('Moved from '));
   const byKey = new Map<string, Change>();
-  for (const e of events) {
-    // One that came with a moved thread is the other machine's (R15).
-    if (e.type !== 'edit.diff' || !ok.has(e.itemId) || e.moved === true) continue;
+  for (const [i, e] of events.entries()) {
+    if (e.type !== 'edit.diff' || !ok.has(e.itemId) || e.moved === true || i < movedAt) continue;
     const key = `${e.itemId}\u0000${e.path}`;
     const had = byKey.get(key);
     byKey.set(key, { itemId: e.itemId, path: e.path, hunks: e.hunks, seq: had?.seq ?? e.seq });
@@ -45,7 +49,7 @@ export function undoChanges(changes: Change[], cwd: string): Omit<RewoundFiles, 
   }
   for (const [file, list] of byFile) {
     try {
-      const r = undoFile(file, [...list].sort((a, b) => b.seq - a.seq));
+      const r = throughLink(file, path.resolve(cwd)) ? { reason: NOT_A_FILE } : undoFile(file, [...list].sort((a, b) => b.seq - a.seq));
       if ('reason' in r) failed.push({ path: file, reason: r.reason });
       else undone.push(file);
     } catch (e) {
@@ -55,19 +59,23 @@ export function undoChanges(changes: Change[], cwd: string): Omit<RewoundFiles, 
   return { undone, failed };
 }
 
-type FileState = { exists: boolean; lines: string[]; trailingNewline: boolean };
+type FileState = { exists: boolean; lines: string[]; trailingNewline: boolean; mode?: number };
 
 const NOT_A_FILE = "It's a link or not a plain file now, so it isn't the file the agent changed. Left as it is.";
 
-// Whether the way to file goes through a link a person or an agent made
-// (not one of the system's own, which root owns): an agent can swap a file
-// or folder it changed for a link to one outside its folder, and the undo
-// would write there as Mike (R15). Gone from some point on: nothing to
-// follow from there.
-function throughLink(file: string): boolean {
-  const { root } = path.parse(file);
-  let at = root;
-  for (const part of file.slice(root.length).split(path.sep).filter(Boolean)) {
+// Whether the way to file goes through a link: an agent can swap a file or
+// folder it changed for a link to one outside its folder, and the undo
+// would write there as Mike (R15). In the thread's folder any link counts,
+// from the folder down (one above it, ~/dev on another disk, is Mike's).
+// Outside it, a link the system made (root owns /tmp and /var on a Mac)
+// doesn't; on Windows, where every owner reads as 0, any link or junction
+// does. Gone from some point on: nothing to follow from there.
+function throughLink(file: string, cwd: string): boolean {
+  const rel = path.relative(cwd, file);
+  const inFolder = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  const from = inFolder ? cwd : path.parse(file).root;
+  let at = from;
+  for (const part of (inFolder ? rel : file.slice(from.length)).split(path.sep).filter(Boolean)) {
     at = path.join(at, part);
     let st: fs.Stats;
     try {
@@ -75,13 +83,12 @@ function throughLink(file: string): boolean {
     } catch {
       return false;
     }
-    if (st.isSymbolicLink() && st.uid !== 0) return true;
+    if (st.isSymbolicLink() && (inFolder || process.platform === 'win32' || st.uid !== 0)) return true;
   }
   return false;
 }
 
 function undoFile(file: string, newestFirst: Change[]): { ok: true } | { reason: string } {
-  if (throughLink(file)) return { reason: NOT_A_FILE };
   const first = read(file);
   if (!first) return { reason: NOT_A_FILE };
   let state = first;
@@ -91,17 +98,14 @@ function undoFile(file: string, newestFirst: Change[]): { ok: true } | { reason:
     state = next;
   }
   if (!state.exists) {
-    if (fs.existsSync(file)) fs.rmSync(file);
+    // The name goes, never what a link there points at.
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(file);
     return { ok: true };
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Not through a link put at the end since it was read.
-  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0), 0o666);
-  try {
-    fs.writeSync(fd, state.lines.join('\n') + (state.trailingNewline && state.lines.length ? '\n' : ''));
-  } finally {
-    fs.closeSync(fd);
-  }
+  // A new file put in its place, with its mode: never through a link put at
+  // the end since it was read, nor into a file hard-linked elsewhere.
+  atomicWriteFileSync(file, state.lines.join('\n') + (state.trailingNewline && state.lines.length ? '\n' : ''), first.mode);
   return { ok: true };
 }
 
@@ -115,18 +119,22 @@ function read(file: string): FileState | null {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { exists: false, lines: [], trailingNewline: true } : null;
   }
+  let mode: number;
   try {
-    if (!fs.fstatSync(fd).isFile()) return null;
+    // A hard link here is a file elsewhere too (an agent can make one).
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) return null;
+    mode = st.mode & 0o7777;
     text = fs.readFileSync(fd, 'utf8');
   } catch {
     return null;
   } finally {
     fs.closeSync(fd);
   }
-  if (text === '') return { exists: true, lines: [], trailingNewline: true };
+  if (text === '') return { exists: true, lines: [], trailingNewline: true, mode };
   const trailingNewline = text.endsWith('\n');
   const lines = (trailingNewline ? text.slice(0, -1) : text).split('\n');
-  return { exists: true, lines, trailingNewline };
+  return { exists: true, lines, trailingNewline, mode };
 }
 
 // The file before one change, from the file after it. Null when the

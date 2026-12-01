@@ -163,3 +163,40 @@ test("a moved thread's diffs are shown but never undone here", () => {
   assert.deepEqual(appliedChanges(events), []);
   assert.equal(fs.readFileSync(a, 'utf8'), 'after\n');
 });
+
+// Gemini's review of the R15 fix: a link above the thread's folder is
+// Mike's own (~/dev on another disk), and doesn't stop an undo there; a hard
+// link in the folder is a file elsewhere too; an executable keeps its mode;
+// and in a thread moved here before diffs were stamped, nothing from before
+// the move's note is undone.
+test("undo inside a folder reached through a link works; a hard link doesn't; modes stay", () => {
+  const real = tmpDir();
+  const linked = path.join(tmpDir(), 'dev');
+  fs.symlinkSync(real, linked);
+  const a = path.join(linked, 'run.sh');
+  fs.writeFileSync(a, '#!/bin/sh\necho one\n');
+  fs.chmodSync(a, 0o755);
+  const events = edit(a, '#!/bin/sh\necho two\n');
+  assert.deepEqual(undoChanges(appliedChanges(events), linked), { undone: [a], failed: [] });
+  assert.equal(fs.readFileSync(a, 'utf8'), '#!/bin/sh\necho one\n');
+  assert.equal(fs.statSync(a).mode & 0o777, 0o755);
+  const outside = path.join(tmpDir(), 'target.txt');
+  const b = path.join(real, 'b.txt');
+  fs.writeFileSync(b, 'one\npayload\n');
+  const cut = edit(b, 'one\n');
+  fs.writeFileSync(outside, 'one\n');
+  fs.rmSync(b);
+  fs.linkSync(outside, b);
+  assert.deepEqual(undoChanges(appliedChanges(cut), real).failed.map((f) => f.path), [b]);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'one\n', 'the file elsewhere is untouched');
+});
+
+test("in a thread moved here before diffs were stamped, nothing from before the move is undone", () => {
+  const dir = tmpDir();
+  const a = path.join(dir, 'a.txt');
+  fs.writeFileSync(a, 'before\n');
+  const before = edit(a, 'after\n');
+  const note = { ts: '', threadId: 't', seq: ++seq, type: 'system.note' as const, text: 'Moved from mini to this Mac, in /x.' };
+  const later = edit(a, 'later\n');
+  assert.deepEqual(appliedChanges([...before, note, ...later]).map((c) => c.seq), [later[0]!.seq]);
+});
