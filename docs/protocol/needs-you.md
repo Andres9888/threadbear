@@ -47,8 +47,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   page (`http(s)://`), a file or folder on Mike's Mac (`file://`, an
   absolute or `~` path), or `review:<id>`, one of the thread's design
   reviews (the id `show_options` returned, letters, digits and dashes), or
-  `thread:<id>`, another thread by its whole id (a prefix is refused);
-  anything else is dropped. The app shows a
+  `thread:<id>` (a whole id); anything else is dropped. The app shows a
   picture, PDF, text file or page in the pane, opens a review's window as
   its card does, and opens anything else (a
   folder, a `.tandem` project) in its own app. A review link has no
