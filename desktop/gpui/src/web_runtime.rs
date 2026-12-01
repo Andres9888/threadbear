@@ -138,7 +138,7 @@ pub(crate) fn wants_runtime_in_bundle() -> bool {
         && core::this_archive().is_some_and(|archive| {
             Layout::default_root()
                 .map(Layout::new)
-                .is_some_and(|layout| core::is_installed(&layout, &archive.pin()))
+                .is_some_and(|layout| core::can_go_in_app(&layout, &archive.pin()))
         })
 }
 

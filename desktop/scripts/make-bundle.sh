@@ -177,5 +177,5 @@ if [ "${THREADBEAR_PUBLIC_RELEASE:-}" != "1" ] && [ "$(uname -s)" = Darwin ]; th
     done
   fi
 fi
-codesign --force --timestamp=none --sign "$identity" ${requirements[@]+"${requirements[@]}"} "$bundle" >/dev/null 2>&1
+codesign --force --timestamp=none --sign "$identity" ${requirements[@]+"${requirements[@]}"} "$bundle" >/dev/null
 echo "Made $bundle ($short, signed: $identity)"

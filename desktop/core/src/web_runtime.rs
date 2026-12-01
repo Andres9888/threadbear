@@ -773,6 +773,19 @@ impl InApp {
     }
 }
 
+/// The installed runtime is whole enough to put in a bundle: installed, and
+/// with the sandbox library every helper loads, which `InApp` also asks
+/// for. Without the same test on both sides, a runtime missing it would be
+/// put in, not taken for this build's, and put in again at every update.
+pub fn can_go_in_app(layout: &Layout, pin: &Pin) -> bool {
+    is_installed(layout, pin)
+        && layout
+            .framework()
+            .join("Libraries")
+            .join("libcef_sandbox.dylib")
+            .is_file()
+}
+
 /// Puts the installed runtime (`layout`'s, for this build) into the app
 /// bundle `app`, as a Mac app holds CEF: the framework and the five helpers
 /// (copies of `helper`, ids under `bundle_id`) in Contents/Frameworks. Ok(false)
@@ -788,9 +801,9 @@ pub fn put_in_app(
     bundle_id: &str,
 ) -> Result<bool, String> {
     // Only what the install checked against the pin and marked as this
-    // build (is_installed), and the framework a real folder, not a link to
-    // somewhere else: the bundle is signed with what's copied in.
-    if !is_installed(layout, pin) {
+    // build, and the framework a real folder, not a link to somewhere else:
+    // the bundle is signed with what's copied in.
+    if !can_go_in_app(layout, pin) {
         return Ok(false);
     }
     if !std::fs::symlink_metadata(layout.framework()).is_ok_and(|m| m.is_dir()) {
