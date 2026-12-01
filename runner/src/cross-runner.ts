@@ -203,8 +203,8 @@ export class CrossRunner {
       if (target.self) return undefined;
       const by = this.deps.ceilingFor?.(threadId, request.permissionMode, askerMode) ?? 'ask';
       // Lowered while the runners were looked up: nothing starts there.
-      const now = askerMode ? this.deps.savedMode?.(threadId) : undefined;
-      if (askerMode && now !== undefined && raises(ceilingMode(askerMode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+      // One deleted meanwhile counts as Ask.
+      if (askerMode && this.deps.savedMode && raises(ceilingMode(askerMode), ceilingMode(this.deps.savedMode(threadId) ?? 'ask'))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
       const t = await this.deps.createThere(target.id, { ...request, text: startedHeader(threadId, this.deps.self().name) + request.text });
       this.deps.startedThere?.({ threadId: t.id, runnerId: target.id, runnerName: target.name, starter: threadId, by });
       return `Started thread ${t.id} on ${target.name}. Each reply it ends a turn with comes back here as a message, so it needn't send_message you. Use read_thread to see how it goes.`;

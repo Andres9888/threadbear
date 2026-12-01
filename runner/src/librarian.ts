@@ -18,7 +18,8 @@ import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Models, ModelFailure } from './models/index.ts';
 import type { Notification, ThreadActivity } from './runner.ts';
-import type { ImageRef, LibrarianEntry, LibrarianJob, LibrarianOutcome, LibrarianReason, LibrarianStatus } from './protocol.ts';
+import type { ImageRef, LibrarianEntry, LibrarianJob, LibrarianOutcome, LibrarianReason, LibrarianStatus, PermissionMode } from './protocol.ts';
+import { lowerMode } from './access.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import type { ThreadRecord } from './store.ts';
 import type { ProjectRecord, Projects } from './projects.ts';
@@ -589,6 +590,10 @@ export class Librarian {
       return;
     }
     const prompt = this.prompt(rec, job);
+    // Its access as the prompt is read: raised while the model thinks, what
+    // comes back is still from words it wrote before (projects.ts, Brief
+    // ceilings).
+    const readAt: PermissionMode = rec.permissionMode ?? 'ask';
     const seenThread = this.shownThread.get(rec.id) ?? [];
     this.shownThread.delete(rec.id);
     // rec is the live record: the title as the model saw it, so a rename
@@ -635,7 +640,7 @@ export class Librarian {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
       return;
     }
-    this.apply(job, rec, wakes, prompt, title);
+    this.apply(job, rec, wakes, prompt, title, readAt);
     this.markLooked(rec, job, picked.refused);
   }
 
@@ -984,7 +989,7 @@ export class Librarian {
     return { added, solved };
   }
 
-  private apply(job: LibrarianJob, rec: ThreadRecord, a: Answer, seen = '', title = rec.title): void {
+  private apply(job: LibrarianJob, rec: ThreadRecord, a: Answer, seen = '', title = rec.title, readAt: PermissionMode = 'ask'): void {
     const live = new Map(this.projects.list().map((p) => [p.id, p]));
     // A thread its agent or Mike filed is theirs to file: the look only
     // keeps its line and the state of the projects it's in.
@@ -1009,7 +1014,7 @@ export class Librarian {
     // What it writes into a project's brief came from this thread's
     // conversation: as far as that thread reaches (projects.ts, Brief
     // ceilings), as it would writing it itself.
-    const readFrom = { ceiling: this.host.threadRecords().find((t) => t.id === rec.id)?.permissionMode ?? rec.permissionMode ?? 'ask', derived: true } as const;
+    const readFrom = { ceiling: lowerMode(readAt, this.host.threadRecords().find((t) => t.id === rec.id)?.permissionMode ?? 'ask'), derived: true } as const;
     const fresh = readNew(a.new);
     const given = fresh ? fresh.folders.map((f) => this.expand(f)) : [];
     const proposed = given.map((f) => this.canonical(f));

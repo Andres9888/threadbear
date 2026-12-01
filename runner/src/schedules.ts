@@ -1084,18 +1084,29 @@ export class Scheduler {
     // with, or nothing is made: checked with no await before the write
     // starts, and again once the backend has it (below).
     this.checkCreator(p.createdBy, p.creatorMode);
+    // A thread's schedule goes to the backend paused first, so no runner
+    // (another Mac's included) runs it before its maker is checked again
+    // once the backend has it; then as asked.
+    const held = this.mode === 'backend' && p.creatorMode !== undefined && !rec.paused;
+    if (held) rec.paused = true;
     this.plan(rec);
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
     await this.put(rec);
     // Lowered while the backend's write was out: it doesn't stay, as a
-    // schedule packed meanwhile doesn't (Codex's review of finding 222).
+    // schedule packed meanwhile doesn't (Codex's review of finding 222). One
+    // that can't be deleted stays paused.
     try {
       this.checkCreator(p.createdBy, p.creatorMode);
     } catch (e) {
       await this.deleteRecord(rec).catch(() => undefined);
       throw e;
+    }
+    if (held) {
+      const live: ScheduleRecord = { ...rec, paused: false };
+      this.plan(live);
+      await this.put(live);
     }
     // Packed while the save was out: it isn't in the bundle, so it doesn't stay.
     if (rec.threadId && this.mine(rec)) {

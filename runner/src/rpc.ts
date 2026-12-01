@@ -737,9 +737,16 @@ export class RpcServer {
         // An older draining runner sends no creatorMode with a thread or a
         // schedule a kept turn makes, and no ceiling with a change to a
         // project's brief, so neither could be checked here.
-        if (method === 'threads.create' || method === 'schedules.create' || (method === 'drain.projects' && ['create', 'update', 'editNotes', 'appendNote'].includes(String(p.op)))) {
+        if (method === 'threads.create' || method === 'schedules.create' || method === 'drain.projects') {
           const drain = conn.drainLink || conn.ownerPids?.some((pid) => this.opts.isDrainingPid?.(pid));
-          if (drain && !conn.drainCreationGuard) throw new RpcError(ErrorCode.notAllowed, 'This older runner cannot start threads, make schedules or change project briefs safely. Wait for its turn to finish and move to the new runner.');
+          const old = Boolean(drain && !conn.drainCreationGuard);
+          if (old && (method !== 'drain.projects' || ['create', 'update', 'editNotes', 'appendNote'].includes(String(p.op)))) {
+            throw new RpcError(ErrorCode.notAllowed, 'This older runner cannot start threads, make schedules or change project briefs safely. Wait for its turn to finish and move to the new runner.');
+          }
+          // Its own copy of a project (a kept thread joining one) is told
+          // to its threads with no ceilings, so it gets the brief as Full
+          // threads are told it (projects.ts, Brief ceilings).
+          if (method === 'drain.projects') return { ...p, fullView: old };
         }
         return p;
       }

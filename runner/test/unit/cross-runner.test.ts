@@ -592,3 +592,9 @@ test('on the main Mac: a thread lowered since it asked starts nothing there', as
   await assert.rejects(f.cross.start('t1', { runner: 'cloud box', text: 'again', permissionMode: 'auto', askerMode: 'auto' }), /less access now/);
   assert.equal(f.log.filter((l) => l.startsWith('there ')).length, 1);
 });
+
+test('on the main Mac: a thread deleted since it asked starts nothing there', async () => {
+  const f = fake({ owner: true, savedMode: () => undefined });
+  await assert.rejects(f.cross.start('gone', { runner: 'cloud box', text: 'hi', permissionMode: 'auto', askerMode: 'auto' }), /less access now/);
+  assert.equal(f.log.length, 0);
+});

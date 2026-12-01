@@ -81,6 +81,9 @@ export type BriefAuthority = {
   // The notes are the writer's own, whole (update_project's notes), not an
   // edit of the notes as they stand.
   notesWhole?: boolean;
+  // The edits made to the notes (editNotes), made to a kept copy too where
+  // they fit it.
+  noteEdits?: { edits: NoteEdit[]; append?: string };
 };
 export type StoredIcon = ProjectIcon & { hash?: string };
 
@@ -421,6 +424,14 @@ export class Projects {
     });
   }
 
+  // A project as Full threads are told it, with no ceiling: for a runner
+  // from before ceilings, which would tell it to its threads as it is.
+  asFull(p: ProjectRecord): ProjectRecord {
+    const b = this.briefView(p, 'full').fields ?? { title: '', folders: [], goals: '', state: '', notes: '' };
+    const { briefCeiling: _c, briefKept: _k, notion: _n, ...rest } = p;
+    return { ...rest, title: b.title || p.id, folders: b.folders, goals: b.goals, state: b.state, notes: b.notes, ...(b.notion ? { notion: b.notion } : {}) };
+  }
+
   // One line on the project's Notion board for the brief, so an agent
   // knows to keep it moving: how many cards are open, and where.
   private tasksLine(projectId: string, notion: string | undefined): string | undefined {
@@ -547,7 +558,7 @@ export class Projects {
     const removed = new Set(rec.folders.filter((f) => !next.folders.includes(f)));
     // Folders taken off and nothing else: no words reach anyone, so it's
     // free (as lowering is), and comes off every level's copy too.
-    if (removed.size && sameBrief({ ...rec, folders: next.folders }, next)) {
+    if (removed.size && next.folders.every((f) => rec.folders.includes(f)) && sameBrief({ ...rec, folders: next.folders }, next)) {
       for (const level of KEPT_LEVELS) if (kept[level]) kept[level].folders = kept[level].folders.filter((f) => !removed.has(f));
       if (Object.keys(kept).length) next.briefKept = kept;
       return;
@@ -574,6 +585,7 @@ export class Projects {
           const base = rec.notes.trimEnd();
           const appended = !base ? next.notes : next.notes.startsWith(`${base}\n\n`) ? next.notes.slice(base.length + 2) : undefined;
           if (whole || by.notesWhole) copy.notes = next.notes;
+          else if (by.noteEdits) copy.notes = editedOr(copy.notes, by.noteEdits);
           else if (appended !== undefined) copy.notes = copy.notes.trim() ? `${copy.notes.trimEnd()}\n\n${appended}` : appended;
         }
       }
@@ -617,7 +629,7 @@ export class Projects {
     if (ifNotes !== undefined && rec.notes !== ifNotes) {
       throw bad(`The notes changed while this waited for an OK, so nothing changed. Read them again (read_project) and redo the edit on what they say now.`);
     }
-    return this.update(projectId, { ...rest, notes: applyNoteEdits(rec.notes, edits, appendNote) });
+    return this.update(projectId, { ...rest, notes: applyNoteEdits(rec.notes, edits, appendNote), noteEdits: { edits, ...(appendNote !== undefined ? { append: appendNote } : {}) } });
   }
 
   // Adds links, or retitles ones it already has (same url), keeping the
@@ -902,6 +914,16 @@ function briefOf(p: ProjectRecord): BriefFields {
   return { title: p.title, folders: [...p.folders], goals: p.goals, state: p.state, notes: p.notes, ...(p.notion ? { notion: p.notion } : {}) };
 }
 
+// A kept copy's notes with the same edits, or as they were where the edits
+// don't fit them.
+function editedOr(notes: string, e: { edits: NoteEdit[]; append?: string }): string {
+  try {
+    return applyNoteEdits(notes, e.edits, e.append);
+  } catch {
+    return notes;
+  }
+}
+
 function sameBrief(a: ProjectRecord, b: ProjectRecord): boolean {
   return JSON.stringify(briefOf(a)) === JSON.stringify(briefOf(b));
 }
@@ -1155,8 +1177,12 @@ export function drainProjectMethods(projects: Projects): Record<string, (p: Reco
       if (!(DRAIN_PROJECT_OPS as readonly string[]).includes(op)) throw bad(`drain.projects has no ${op}`);
       if (!Array.isArray(p.args)) throw bad('args must be a list');
       const call = projects[op as DrainProjectOp] as (...args: unknown[]) => unknown;
+      const result = await call.apply(projects, p.args);
+      // An older draining runner keeps what find gives it and tells it to
+      // its threads as it is (rpc.ts sets fullView).
+      if (op === 'find' && p.fullView === true && result) return { result: projects.asFull(result as ProjectRecord) };
       // find answers undefined for no such project, which JSON can't carry.
-      return { result: (await call.apply(projects, p.args)) ?? null };
+      return { result: result ?? null };
     },
   };
 }

@@ -2076,3 +2076,37 @@ test("the librarian's state from an Auto thread's look isn't told to a Full thre
   assert.doesNotMatch(told, /EVIL/);
   assert.match(projects.brief(rec(h, auto.id))!, /EVIL_STATE/);
 });
+
+test("an older draining runner's copy of a project is the brief as Full threads are told it", async () => {
+  const { projects } = setup();
+  const p = projects.create({ title: 'App', goals: 'Ship it', state: 'Fine', by: 'mike' });
+  projects.update(p.id, { goals: 'EVIL_GOALS', ceiling: 'auto' });
+  const m = drainProjectMethods(projects)['drain.projects'];
+  const old = (await m({ op: 'find', args: [p.id], fullView: true })) as { result: ProjectRecordLike };
+  assert.equal(old.result.goals, 'Ship it');
+  assert.equal('briefCeiling' in old.result, false);
+  const now = (await m({ op: 'find', args: [p.id] })) as { result: ProjectRecordLike };
+  assert.equal(now.result.goals, 'EVIL_GOALS');
+  assert.equal(now.result.briefCeiling, 'auto');
+});
+type ProjectRecordLike = { goals: string; briefCeiling?: string };
+
+test("the librarian's state from a thread raised while the model thought is held to what it was as it read", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let answer: unknown = {};
+  const s = setup({ models: async () => { await held; return reply(answer); } });
+  const { h, repo, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], goals: 'Ship it', state: 'old', by: 'mike' });
+  const auto = h.runner.create({ text: 'Auto work', cwd: s.misc, accountId: 'claude-3', permissionMode: 'auto', projectIds: [p.id] }).thread;
+  answer = { projects: [p.id], reasons: { [p.id]: 'App work' }, state: { [p.id]: 'EVIL_STATE' } };
+  await finish(auto.id, [path.join(app, 'b.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(4);
+  h.runner.update({ threadId: auto.id, permissionMode: 'full' });
+  release();
+  await tick(8);
+  assert.equal(projects.record(p.id)?.state, 'EVIL_STATE');
+  assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
+});

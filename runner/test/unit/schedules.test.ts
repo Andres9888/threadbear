@@ -2674,14 +2674,19 @@ test('a schedule whose maker is lowered while the backend saves it is taken out 
   const be = b.for('primary', LAPTOP.id);
   let unblock: (() => void) | undefined;
   let hold = false;
-  await sched.attach({ ...be, save: async (s) => { if (hold) { hold = false; await new Promise<void>((r) => { unblock = r; }); } await be.save(s); } });
+  let seen: boolean | undefined;
+  await sched.attach({ ...be, save: async (s) => { await be.save(s); if (hold) { hold = false; seen = b.rows.get(s.id)?.paused; await new Promise<void>((r) => { unblock = r; }); } } });
   await tick();
   const maker = h.runner.create({ text: 'Maker', accountId: 'claude-3', permissionMode: 'auto' }).thread;
   // Unchanged, it stays.
   const kept = await sched.create({ text: 'Fine', cron: '@daily', permissionMode: 'auto', createdBy: maker.id, creatorMode: 'auto' });
   assert.equal(sched.find(kept.id).permissionMode, 'auto');
+  assert.equal(sched.find(kept.id).paused, false);
+  assert.equal(b.rows.get(kept.id)!.paused, false, 'saved again as asked once checked');
+  // The backend has it as the save is held, after it's committed there:
+  // paused, so no runner can run it before its maker is checked again.
   hold = true;
-  const made = sched.create({ text: 'Stale', title: 'Stale', cron: '@daily', permissionMode: 'auto', createdBy: maker.id, creatorMode: 'auto' });
+  const made = sched.create({ text: 'Stale', title: 'Stale', at: new Date(h.clock.now() - 1000).toISOString(), permissionMode: 'auto', createdBy: maker.id, creatorMode: 'auto' });
   const rejected = assert.rejects(made, /less access now/);
   await tick();
   h.runner.update({ threadId: maker.id, permissionMode: 'ask' });
@@ -2689,6 +2694,8 @@ test('a schedule whose maker is lowered while the backend saves it is taken out 
   await rejected;
   await tick();
   assert.equal(sched.list().find((s) => s.title === 'Stale'), undefined);
+  assert.equal(seen, true, 'paused while it was out');
   assert.equal([...b.rows.values()].some((r) => r.title === 'Stale'), false, 'and not in the backend');
+  assert.equal(h.runner.list().some((t) => t.title === 'Stale'), false, 'and never ran');
   sched.stop();
 });

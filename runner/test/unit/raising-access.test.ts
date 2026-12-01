@@ -949,3 +949,23 @@ test("auto: a project an Auto thread made gets a Full thread's own words told to
   assert.deepEqual(s.projects.record(p.id)!.folders, []);
   s.sched.stop();
 });
+
+test('auto: swapping a folder is a change like any other, and edits Mike allows reach the kept notes', async () => {
+  const s = setup('auto');
+  const old = tmpDir();
+  const evil = tmpDir();
+  const p = s.projects.create({ title: 'Shop', goals: 'Sell socks', notes: '# Deploy v1', folders: [old], by: 'mike' });
+  s.projects.changeMembership(s.me.id, { add: [p.id], by: 'mike' });
+  // Taking one off and putting another on lowers it, as adding does.
+  assert.equal((await withCard(s, null, 'update_project', { project: p.id, removeFolders: [old], addFolders: [evil] })).error, false);
+  assert.equal(s.projects.record(p.id)!.briefCeiling, 'auto');
+  s.projects.changeMembership(s.other.id, { add: [p.id], by: 'mike' });
+  let told = await freshBrief(s, s.other.id);
+  assert.doesNotMatch(told, new RegExp(escapeRegExp(path.basename(evil))));
+  // An edit of the notes Mike allows is made to the kept copy too.
+  const ok = await withCard(s, 'allow', 'update_project', { project: p.id, editNotes: [{ old: 'Deploy v1', new: 'Deploy v2' }] });
+  assert.equal(ok.error, false, ok.text);
+  told = await freshBrief(s, s.other.id);
+  assert.match(told, /Notes index: Deploy v2/);
+  s.sched.stop();
+});
