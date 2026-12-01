@@ -152,7 +152,7 @@ async function probe(r: Runner, login: Login): Promise<'done' | 'refused'> {
 // release-stall-told), so a long stall starts one thread, not one a day.
 // (Inside: a const out here isn't set yet when the checks above call this.)
 async function releasesGoingOut(): Promise<void> {
-  const STALL_DAYS = 2;
+  const STALL_DAYS = 1;
   const { upstream } = await read<{ upstream: { checkout?: string; held?: { commit: string; why: string } } }>('upstream.status', {});
   if (!upstream.checkout) return say(false, "releases: this runner doesn't say which checkout it publishes from");
   // Through safe-git.ts, as any git in a checkout (Gemini's eighth review).
