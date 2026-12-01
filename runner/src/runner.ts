@@ -134,7 +134,7 @@ import { networkPart, type NetworkPart } from './runner/network.ts';
 import { poolsPart, type PoolsPart } from './runner/pools.ts';
 import { handoversPart, type HandoversPart } from './runner/handovers.ts';
 import { movesPart, type MovesPart } from './runner/moves.ts';
-import type { ThreadMoving } from './moves.ts';
+import { movingFreezes, type ThreadMoving } from './moves.ts';
 import { stoppedWorkPart, type StoppedWorkPart } from './runner/stopped-work.ts';
 import { projectsHostPart, type ProjectsHostPart } from './runner/projects-host.ts';
 import { approvalsPart, settleDeclined, type ApprovalsPart, type SecretAnswer } from './runner/approvals.ts';
@@ -2765,7 +2765,7 @@ export class Runner {
       return rt.turn.turnId;
     }
     // Moving to another runner (runner/moves.ts): it waits, and goes with the thread.
-    if (rt.turn || rec.queue.length || this.draining || rt.editing || rt.moving || rt.holds?.size || (rec.interruptedMessages?.length && isAutomaticInput(msg))) {
+    if (rt.turn || rec.queue.length || this.draining || rt.editing || movingFreezes(rt.moving) || rt.holds?.size || (rec.interruptedMessages?.length && isAutomaticInput(msg))) {
       // Behind a running turn, or behind messages that couldn't start
       // earlier: they go first. On a draining runner a thread with no turn
       // is usually about to move across, and the message goes with it
@@ -5941,7 +5941,7 @@ export class Runner {
   // Starts the next queued message if nothing is running. Returns true if
   // one started. One that can't be written (disk full) stays at the front.
   kickQueue(st: ThreadState): boolean {
-    if (this.stopping || st.rt.editing || st.rt.moving || st.rt.holds?.size) return false;
+    if (this.stopping || st.rt.editing || movingFreezes(st.rt.moving) || st.rt.holds?.size) return false;
     // A paused, stopping or turned-off coordinator (or its helper) keeps
     // its queue: popping a message only to fail it at dispatch lost helper
     // reports on a pause or handover (Gemini's review, 26 Nov 2026). Resume
