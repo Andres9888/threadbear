@@ -1073,6 +1073,13 @@ impl ReviewSession {
         }
         let advanced = latest.revision > self.review.revision;
         self.review = latest;
+        // Fewer options than the one on the stage (the runner drops one whose
+        // picture is gone): back to all of them rather than a blank stage.
+        if self.focused >= self.review.options.len() {
+            self.focused = 0;
+            self.shot = 0;
+            self.show_all();
+        }
         if !self.dirty {
             // The runner keeps the draft trimmed, so our own save comes back
             // without the space Voice Type leaves after the words. Taking that
@@ -2289,6 +2296,7 @@ mod tests {
         fewer.options.truncate(1);
         fewer.revision = 2;
         s.receive(fewer);
+        assert_eq!(s.visible_indices(), vec![0], "all of them: the one");
         s.browse(1);
         s.enlarge(0, 0);
         s.receive({

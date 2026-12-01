@@ -1137,7 +1137,10 @@ impl Threadbear {
             // click does (it showed nothing until the turn ended).
             Command::Stop => {
                 let pane = self.focused_panel_pane(window, cx).or(self.pane.clone());
-                if let Some(composer) = pane.map(|p| p.read(cx).composer.clone()) {
+                if let Some(composer) = pane
+                    .filter(|p| p.read(cx).summary.busy())
+                    .map(|p| p.read(cx).composer.clone())
+                {
                     composer.update(cx, |c, cx| c.stop(cx));
                 }
             }

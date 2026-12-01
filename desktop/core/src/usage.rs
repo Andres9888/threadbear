@@ -1877,9 +1877,9 @@ impl Meter {
     pub fn week_chart<Tz: TimeZone>(&self, now: i64, zone: &Tz) -> WeekChart {
         let from = now - WEEK;
         let reset = self.resets_at.filter(|r| *r > now);
-        // A week's window resets within the week: a provider's odd date
-        // years out drew a line and a label for every day to it.
-        let to = reset.map_or(now, |r| r.min(now + WEEK));
+        // A week's window resets within about the week: a provider's odd
+        // date years out drew a line and a label for every day to it.
+        let to = reset.map_or(now, |r| r.min(now + 4 * WEEK));
         let runs = runs(&self.samples, self.remaining, reset.map(|r| r - WEEK), now);
         // Each day's name under the middle of its day, where that's on the
         // chart.
@@ -4590,16 +4590,16 @@ mod tests {
     }
 
     /// A reset years out (a provider's odd date) drew a day line and a label
-    /// for every day to it, on every frame: the chart stops a week ahead.
+    /// for every day to it, on every frame: the chart stops four weeks ahead.
     #[test]
-    fn the_week_chart_stops_a_week_ahead() {
+    fn the_week_chart_stops_a_few_weeks_ahead() {
         let z = zone();
         let now = at(12, 0);
         let w = weekly(50., now + 26_000 * DAY);
         let c = Meter::new(&w, &[], false, now, &z).week_chart(now, &z);
-        assert!(c.to <= now + WEEK + DAY);
-        assert!(c.midnights.len() <= 16, "{}", c.midnights.len());
-        assert!(c.noons.len() <= 16, "{}", c.noons.len());
+        assert!(c.to <= now + 4 * WEEK);
+        assert!(c.midnights.len() <= 40, "{}", c.midnights.len());
+        assert!(c.noons.len() <= 40, "{}", c.noons.len());
     }
 
     #[test]
