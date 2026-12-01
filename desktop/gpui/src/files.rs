@@ -1513,6 +1513,10 @@ impl SidePane {
                 OpenFile::new(path.clone(), opened, FileBody::Loading),
             );
             cx.notify();
+        } else if let Some(open) = self.files.open.get_mut(panel_id) {
+            // This read takes in what changed while it was hidden: only a
+            // change from now on (kept through show_read) reads again.
+            open.changed_away = false;
         }
         let client = self.client.clone();
         let panel_id = panel_id.to_owned();
@@ -1656,9 +1660,10 @@ impl SidePane {
             open._reread = previous._reread;
             open.changed_away = previous.changed_away;
         }
+        // Any kind: what it is shows only once its bytes do (an extensionless
+        // README is text by its contents).
         let local = self.file_panels.get(thread_id).is_some_and(|p| !p.remote);
-        let text = core::viewer_for_path(path) == Viewer::Text;
-        if local && text && open._file_watch.is_none() {
+        if local && open._file_watch.is_none() {
             open._file_watch = self.watch_file(thread_id, path, cx);
         }
         self.files.open.insert(thread_id.to_owned(), open);

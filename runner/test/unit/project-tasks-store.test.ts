@@ -392,6 +392,29 @@ test("a task edited before the first upload, with no pending mark, is adopted, s
   store.stop();
 });
 
+test("a change made while the first upload is on its way never overwrites a copy Convex had", async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Shared', by: 'agent' });
+  const file = path.join(home, 'tasks.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...json, pending: [] }));
+  const cx = fakeConvex();
+  cx.rows.set(t.id, { ...t, title: 'Convex copy', rev: 1 });
+  const slow = slowly(cx);
+  slow.hold();
+  const { store } = make({ home, source: () => slow.source });
+  store.start();
+  await settle();
+  store.update(t.id, { title: 'Local edit' });
+  slow.go();
+  await settle();
+  await store.flush();
+  assert.equal(cx.rows.get(t.id)?.title, 'Convex copy', 'adopting never overwrites');
+  assert.equal(store.get(t.id)?.title, 'Convex copy');
+  store.stop();
+});
+
 test('list_tasks nests subtasks under their parent and marks questions', () => {
   const { store } = make();
   const a = store.create({ projectId: 'p1', title: 'Parent', by: 'agent', owner: { kind: 'person', name: 'Wayne' } });

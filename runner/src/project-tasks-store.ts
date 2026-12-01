@@ -296,17 +296,23 @@ export class ProjectTaskStore {
           if (!sent) continue;
           this.uploaded.add(r.id);
           const now = this.items.get(r.id);
-          if (now === sent) {
-            // As Convex has it now: at the rev it took it at, or its own copy
-            // of one it had (adopting never overwrites), so the next change
-            // starts from that rev.
+          if (r.conflict) {
+            // One Convex had: adopting never overwrites it, even with a
+            // change made here while this was on its way (that change's
+            // base, a rev of this copy, could match Convex's and overwrite
+            // it), as a flush's conflict takes Convex's copy too.
             this.pending.delete(r.id);
-            const as = r.conflict ?? (r.rev !== undefined ? { ...sent, rev: r.rev } : undefined);
-            if (as) {
-              this.items.set(r.id, as);
-              projects.add(as.projectId);
+            this.items.set(r.id, r.conflict);
+            projects.add(r.conflict.projectId);
+          } else if (now === sent) {
+            // As Convex has it now, at the rev it took it at, so the next
+            // change starts from that rev.
+            this.pending.delete(r.id);
+            if (r.rev !== undefined) {
+              this.items.set(r.id, { ...sent, rev: r.rev });
+              projects.add(sent.projectId);
             }
-          } else if (now && !r.conflict && r.rev !== undefined && this.pending.has(r.id)) {
+          } else if (now && r.rev !== undefined && this.pending.has(r.id)) {
             // Changed again meanwhile: that goes next, from the rev Convex
             // has now, or it would be refused and lost.
             this.pending.set(r.id, r.rev);
