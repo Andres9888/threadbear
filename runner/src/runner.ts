@@ -68,7 +68,7 @@ import type {
 } from './adapters/types.ts';
 import { MODEL_LIST_TIMEOUT_MS, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
-import type { EventLog, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
+import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
 
 // The presses a thread keeps for its agent to hear of (Runner.notePress).
@@ -339,6 +339,9 @@ export type Turn = {
   // the notice back (saveInterruptedMessages).
   notice?: string;
   noticeCarrier?: string;
+  // The emails its message carried (heldMailFor), told again to a fresh
+  // session as the notice is.
+  mail?: HeldMail[];
   // Opened by the runner for work the CLI started itself (a background
   // shell or async subagent finished, or a background subagent asked for
   // approval). There's no user.message.
@@ -3274,9 +3277,9 @@ export class Runner {
     }
     const { notice, told } = this.noticeFor(st, Boolean(command));
     if (notice !== undefined) text = `${notice}\n\n${text}`;
-    // Emails the email watcher kept for this thread's next turn.
-    const mail = this.takeHeldMail(st);
-    if (mail) text = `${mail}\n\n${text}`;
+    // Emails the email watcher kept for this thread's next message.
+    const held = this.heldMailFor(st, Boolean(command));
+    if (held.mail) text = `${held.mail}\n\n${text}`;
     if (!rt.session) {
       const account = this.accounts.get(rec.accountId);
       if (!account) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
@@ -3329,6 +3332,7 @@ export class Runner {
     const send = () => {
       this.sendWithInstructionsNews(st, { ...input, text, images });
       told(input.id ?? msg.turnId);
+      held.told();
     };
     if (command) rt.session!.send({ ...input, text, images });
     else if (!this.compactFirst(st, msg, send)) send();
@@ -4842,6 +4846,9 @@ export class Runner {
             // too (Codex's review, 1 Dec 2026).
             const { notice, told } = this.noticeFor(st, Boolean(command), turn.notice);
             if (notice !== undefined) text = `${notice}\n\n${text}`;
+            // And the emails it carried, or ones still kept for it.
+            const held = this.heldMailFor(st, Boolean(command), turn.mail);
+            if (held.mail) text = `${held.mail}\n\n${text}`;
             // What it was told of presses went with the session that's gone:
             // a new one hears all it was told, the old one going on only this
             // turn's (Codex's second look).
@@ -4871,6 +4878,7 @@ export class Runner {
             if (command) rt.session!.send({ ...input, text, images });
             else this.sendWithVaultNews(st, { ...input, text, images }, (m) => rt.session!.send(m));
             told(input.id ?? turn.turnId);
+            held.told();
             // Messages sent into the turn before the CLI went go again, in
             // order, matched to their ids when the counts agree.
             if (msgs.length === turn.messages.length) {
