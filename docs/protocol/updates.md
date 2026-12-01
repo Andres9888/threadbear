@@ -626,10 +626,12 @@ restart wait for busy threads. It hands over instead:
   `read_project` go there with `drain.tasks { op, args }`: `op` is
   `list`, `find`, `create` or `update`, with the arguments the tool built,
   the agent as the maker, and the answer is `{ result }` (`null` for no
-  such task). The draining runner's own copy refuses changes. A primary
-  older than this answers `-32601`, and the tool says to make the change
-  next turn; until the draining runner knows the primary's port, it says
-  to try again in a few seconds.
+  such task); the primary reads each argument as the tools would and
+  records the agent as the maker. The draining runner's own copy refuses
+  changes. Until the draining runner knows the primary's port, or when the
+  primary is older and answers `-32601`, reads use the draining runner's
+  last copy; a change says to try again in a few seconds, or to make it
+  next turn. Threads can't call `drain.*` methods, Full access or not.
 - A `resume` for a kept thread is sent when the thread moves across,
   rather than when the new runner starts, and the 15-minute limit counts
   from then. One that moves across while the primary is still starting

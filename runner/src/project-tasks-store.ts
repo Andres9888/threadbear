@@ -414,6 +414,8 @@ export class ProjectTaskStore {
     oneOf(t.type, TASK_TYPES, 'type');
     oneOf(t.state, TASK_STATES, 'state');
     oneOf(t.by, ['you', 'agent', 'librarian'] as const, 'by');
+    if (t.owner) oneOf(t.owner.kind, ['you', 'agent', 'person'] as const, 'owner');
+    if (t.due !== undefined && typeof t.due !== 'string') throw bad('due must be an ISO date or time.');
     if (t.due !== undefined && Number.isNaN(Date.parse(t.due))) throw bad('due must be an ISO date or time.');
     if (t.owner?.kind === 'person' && !t.owner.name.trim()) throw bad("A person owner needs a name.");
   }
@@ -623,11 +625,13 @@ export function drainTaskMethods(store: ProjectTaskStore): Record<string, (p: Re
       switch (op as DrainTaskOp) {
         case 'list': {
           const o = arg(0);
+          if (!store.on()) return { result: [] };
           return { result: store.list({ projectId: str(o.projectId, 'projectId'), all: o.all === true }) };
         }
         case 'find': {
           const ref = str((p.args as unknown[])[0], 'ref');
           if (!ref) throw bad('ref is needed.');
+          if (!store.on()) return { result: null };
           return { result: store.find(ref, str((p.args as unknown[])[1], 'projectId')) ?? null };
         }
         case 'create': {
