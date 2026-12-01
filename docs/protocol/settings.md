@@ -395,8 +395,8 @@ brief, and his words. It answers with a time, a topic, or both:
   waiting on one, every look lists them, and its answer's `wake` names the
   ones Mike's own messages in the looked-at thread are about. Each of those
   goes to a second opinion on the strong model, shown that one wait's words
-  and the looked-at thread's messages, and only a yes wakes it (at most
-  three per look; the rest wait for a later look). The look's model listed
+  and the looked-at thread's messages, and only a yes wakes it (a check
+  with no answer is asked again by a `waited-on` look 10 minutes later). The look's model listed
   every wait it was shown, and on 20 Nov and 1 Dec 2026 a thread about lost
   rings and one about an X post woke a thread waiting until "Dad's Pixel
   has shown up on wireless adb" (`Librarian.checkWakes`). Each wakes,

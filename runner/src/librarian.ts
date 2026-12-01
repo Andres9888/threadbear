@@ -191,9 +191,6 @@ type Answer = {
 // projects for one thread; the rest of such a list wait for a later look.
 export const PICK_CHECKS_PER_LOOK = 3;
 
-// The same for wakes (checkWakes): the rest wait for a later look.
-export const WAKE_CHECKS_PER_LOOK = 3;
-
 export class Librarian {
   private host: LibrarianHost;
   private projects: Projects;
@@ -574,14 +571,18 @@ export class Librarian {
       return;
     }
     const picked = await this.checkPicks(job, rec, answer);
-    const checked = { ...picked, answer: await this.checkWakes(rec, picked.answer) };
+    const wakes = await this.checkWakes(rec, picked.answer);
     // As after the first call: the thread or this librarian may have gone.
     if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
       return;
     }
-    this.apply(job, rec, checked.answer, prompt, title);
-    this.markLooked(rec, job, checked.refused);
+    this.apply(job, rec, wakes.answer, prompt, title);
+    this.markLooked(rec, job, picked.refused);
+    // A wake check that got no answer is asked again by a look of its own,
+    // never skipped as quiet: this thread may say nothing more, and the
+    // sweep counts it as looked at.
+    if (wakes.unanswered) this.enqueue(rec.id, 'waited-on', 'A check on a waiting thread got no answer', this.clock.now() + OFF_RETRY_MS);
   }
 
   // Picks of a project the thread shows no folder evidence for go to a
@@ -638,25 +639,33 @@ export class Librarian {
   // wireless adb", and on 1 Dec one about a Christmas lights video and an
   // X post woke that same one again. Asked about one wait on its own, with
   // no-for-unrelated spelled out, Opus says no to both. Only the waits the
-  // look was shown, by an id that matches one of them alone; a check with
-  // no answer (no room, junk) wakes nothing now, and a later look can ask
-  // again.
-  private async checkWakes(rec: ThreadRecord, a: Answer): Promise<Answer> {
-    if (!Array.isArray(a.wake) || !a.wake.length) return a;
+  // look was shown, by an id that matches one of them alone, each asked
+  // about once. Every one listed is asked about: a cap left a real wake
+  // listed fourth behind three refusals, look after look (Codex's and
+  // Gemini's reviews, 1 Dec 2026), and there are only as many as are
+  // hibernating. A check with no answer (no room, junk) wakes nothing now
+  // and says so (`unanswered`), for look to ask again later.
+  private async checkWakes(rec: ThreadRecord, a: Answer): Promise<{ answer: Answer; unanswered?: true }> {
+    if (!Array.isArray(a.wake) || !a.wake.length) return { answer: a };
     const shown = this.shownTopics.get(rec.id) ?? [];
     const keep: string[] = [];
-    let asked = 0;
+    const asked = new Set<string>();
+    let unanswered = false;
     for (const id of a.wake) {
       const hits = typeof id === 'string' && id.length >= 8 ? shown.filter((x) => x.threadId.startsWith(id)) : [];
       const w = hits.length === 1 ? hits[0] : undefined;
-      if (!w || keep.includes(w.threadId)) continue;
+      if (!w || asked.has(w.threadId)) continue;
+      asked.add(w.threadId);
+      // Gone mid-check: threadGist would throw, and look's guard drops it.
       if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
-      if (asked++ >= WAKE_CHECKS_PER_LOOK) break;
       const shows = await this.confirmWake(rec, w);
       if (shows) keep.push(w.threadId);
-      else this.log.info('librarian dropped a wake the check refused', { threadId: rec.id, waiting: w.threadId, topic: w.topic, shows: shows ?? null });
+      else {
+        if (shows === undefined) unanswered = true;
+        this.log.info('librarian dropped a wake the check refused', { threadId: rec.id, waiting: w.threadId, topic: w.topic, shows: shows ?? null });
+      }
     }
-    return { ...a, wake: keep };
+    return { answer: { ...a, wake: keep }, ...(unanswered ? { unanswered: true as const } : {}) };
   }
 
   // Whether this thread really shows what a hibernating one waits for (or,
@@ -665,10 +674,12 @@ export class Librarian {
   // thread's title or the first answer, so it judges afresh.
   private async confirmWake(rec: ThreadRecord, w: { topic: string; happened?: true }): Promise<boolean | undefined> {
     const gist = this.host.threadGist(rec.id);
+    const worked = [...new Set([...(this.edited.get(rec.id) ?? []), ...(this.workedIn.get(rec.id) ?? [])])].map((r) => this.tilde(r));
     const lines = [
       w.happened ? `Waiting until: ${w.topic}` : `Waiting for the user to talk about: ${w.topic}`,
       '',
-      `Thread "${rec.title}"`,
+      `Thread "${rec.title}", in ${this.tilde(rec.cwd)}`,
+      ...(worked.length ? [`Worked in: ${worked.join(', ')}`] : []),
       ...(gist.first ? ['', `First message${attached(gist.firstImages)}: ${gist.first}`] : []),
       ...(gist.recent.length ? ['', 'Latest messages:', ...gist.recent.map((m) => `${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`)] : []),
     ];
@@ -962,14 +973,14 @@ export class Librarian {
     const shownTopics = this.shownTopics.get(rec.id) ?? [];
     this.shownTopics.delete(rec.id);
     if (Array.isArray(a.wake)) {
-      const woke: string[] = [];
+      const woke: { id: string; title: string }[] = [];
       for (const id of a.wake) {
         const hits = typeof id === 'string' && id.length >= 8 ? shownTopics.filter((x) => x.threadId.startsWith(id)) : [];
         const w = hits.length === 1 ? hits[0] : undefined;
-        if (w && !woke.includes(w.title) && this.host.wakeForTopic?.(w.threadId, rec.id, { topic: w.topic, happened: Boolean(w.happened) })) woke.push(w.title);
+        if (w && !woke.some((x) => x.id === w.threadId) && this.host.wakeForTopic?.(w.threadId, rec.id, { topic: w.topic, happened: Boolean(w.happened) })) woke.push({ id: w.threadId, title: w.title });
       }
       if (woke.length) {
-        said.push(`Woke ${woke.join(' and ')}`);
+        said.push(`Woke ${woke.map((x) => x.title).join(' and ')}`);
         bump('updated');
       }
     }
@@ -1838,9 +1849,9 @@ Reply with JSON only, no prose and no code fence: {"belongs": true or false, "wh
 // for one of Mike's own topics.
 export const WAKE_HAPPENED_SYSTEM = `You check one wake-up decision in Threadbear, an app where the user runs AI agents in threads. ${userLine()}A hibernating thread is waiting until something has happened. Another look suggested this thread's messages show it has; you decide whether they really do.
 
-Say yes only when this thread's messages, the agent's or the user's, say that very thing has happened: done, arrived, replied, shipped or decided, not only planned, under way or hoped for.
+Say yes when this thread's messages, the agent's or the user's, say that very thing has happened: done, arrived, replied, shipped or decided, not only planned, under way or hoped for. A line saying so counts even in a thread that's mostly about something else.
 
-Say no when this thread is about something else, even when it shares a person, a device, an app, a tool or a word with what's waited for, or mentions it only in passing, or when you can't tell. Most threads are about something else, so no is the usual answer.
+Say no when no message says it has happened: the thread is about something else and only shares a person, a device, an app, a tool or a word with what's waited for, or the thing is only planned, under way or hoped for, or you can't tell. Most threads are about something else, so no is the usual answer.
 
 Reply with JSON only, no prose and no code fence: {"shows": true or false, "why": "under 12 words"}`;
 
