@@ -47,7 +47,7 @@ import path from 'node:path';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import type { Logger } from './log.ts';
 import { MAX_MEMORY_FILE } from './memory-sync.ts';
-import { MAX_RULES_BODY, type MemoryVault, type VaultBriefOpts } from './memory-vault.ts';
+import { MAX_RULES_BODY, RULE_TOPIC_SLUG, ruleTopicBlocks, type MemoryVault, type VaultBriefOpts } from './memory-vault.ts';
 
 export const RULES_PATH = 'global/RULES.md';
 export const RULE_TOPICS = 'global/rules';
@@ -56,7 +56,8 @@ export const RULE_TOPICS_FOLDER = 'rule-topics';
 export const VAULT_RULES_FILE = 'vault-rules.json';
 export const VAULT_RULES_KEPT = 'vault-rules-kept';
 export const VAULT_RULES_TICK_MS = 60_000;
-const TOPIC_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
+// A rule topic's file name: its lowercase slug and .md (memory-vault.ts RULE_TOPIC_SLUG).
+const TOPIC_NAME = { test: (name: string) => name.endsWith('.md') && RULE_TOPIC_SLUG.test(name.slice(0, -3)) };
 const PROPOSAL_ID = /^[0-9a-f]{12}-[A-Za-z0-9._-]+\.md$/;
 // A topic's `paths:` frontmatter must stay at the very top for Claude Code.
 // RULES.md has none: a leading `---` there is a rule line.
@@ -152,18 +153,44 @@ export function nativeRulesFile(provider: string, o: NativeRulesOpts): string | 
  * vault not taken over yet) leaves the rules to the brief.
  */
 export function rulesLoadedNatively(provider: string, o: NativeRulesOpts, rules: string | undefined): boolean {
-  const file = nativeRulesFile(provider, o);
-  // A linked ~/.claude isn't written (claudeLinked): what's there is nobody's approval.
-  if (!file || rules === undefined || claudeLinked(o.home)) return false;
-  const seen = look(file);
-  return seen.state === 'text' && seen.text === renderRules(RULES_PATH, rules);
+  return nativeRules(provider, o, rules).core;
 }
 
 /**
- * Whether a thread is given every approved rule topic whole in its brief:
- * not Claude Code or OpenCode, which read one from ~/.claude/rule-topics/
- * when the rules point there, but Codex (which loads the rules natively yet
- * seldom opens a topic) and the providers whose brief carries the rules.
+ * What a thread's CLI loads of the global rules by itself: the core (the file
+ * it reads is what this writes from RULES.md), and the topics too when that
+ * file is the full rules another runner gets from the main Mac through
+ * sharedMemory (renderFullRules: the core, then every approved topic).
+ */
+export function nativeRules(provider: string, o: NativeRulesOpts, rules: string | undefined): { core: boolean; topics: boolean } {
+  const none = { core: false, topics: false };
+  const file = nativeRulesFile(provider, o);
+  // A linked ~/.claude isn't written (claudeLinked): what's there is nobody's approval.
+  if (!file || rules === undefined || claudeLinked(o.home)) return none;
+  const seen = look(file);
+  if (seen.state !== 'text') return none;
+  const core = renderRules(RULES_PATH, rules);
+  if (seen.text === core) return { core: true, topics: false };
+  return seen.text.startsWith(`${core.trimEnd()}\n\n## Rule Topic: `) ? { core: true, topics: true } : none;
+}
+
+/**
+ * The full rules as the main Mac puts them up for other runners (sharedMemory):
+ * the core as written here, then every approved topic whole, as Codex's brief
+ * has them, so a runner with no topic files loads them all natively.
+ */
+export function renderFullRules(rules: string, topics: RuleTopic[]): string {
+  const blocks = ruleTopicBlocks(topics);
+  const core = renderRules(RULES_PATH, rules);
+  return blocks.length ? `${core.trimEnd()}\n\n${blocks.join('\n\n')}\n` : core;
+}
+
+/**
+ * Whether a thread is given every approved rule topic whole in its brief
+ * when its CLI doesn't load them itself: not Claude Code or OpenCode, which
+ * read one from ~/.claude/rule-topics/ when the rules point there, but Codex
+ * (which loads the rules natively yet seldom opens a topic) and the
+ * providers whose brief carries the rules.
  */
 export function inlinesRuleTopics(provider: string): boolean {
   return provider !== 'claude' && provider !== 'opencode';
@@ -171,27 +198,44 @@ export function inlinesRuleTopics(provider: string): boolean {
 
 export type RuleTopic = { title: string; body: string };
 
+/** Every approved rule topic in a vault, verified (healed), by name: where no VaultRules here can say. */
+export function vaultRuleTopics(vault: Pick<MemoryVault, 'dir' | 'heal'>): RuleTopic[] {
+  const out: RuleTopic[] = [];
+  for (const name of topicNames(path.join(vault.dir, ...RULE_TOPICS.split('/'))).sort()) {
+    const body = vault.heal(`${RULE_TOPICS}/${name}`);
+    if (body?.trim()) out.push({ title: `~/.claude/${RULE_TOPICS_FOLDER}/${name}`, body });
+  }
+  return out;
+}
+
 /**
  * How a thread gets the global rules, for runnerVaultHooks' `rules` (main.ts):
- * on the main Mac an edit to a written file is put back first (a pass), then
+ * on the main Mac an edit to a written file is put back first (a pass). Then
  * RULES.md, healed or as last approved, is left out of the brief when the
- * thread's CLI loads it itself, and the approved topics go in whole where
- * inlinesRuleTopics says. Asked for a fresh brief and a whole one re-sent
- * mid-session alike, so either way each comes by exactly one route.
+ * thread's CLI loads it itself, and the approved topics go in whole unless it
+ * loads them itself too (the full rules on another runner) or reads them by
+ * path (Claude Code and OpenCode loading the core here, where VaultRules
+ * writes ~/.claude/rule-topics/). Asked for a fresh brief and a whole one
+ * re-sent mid-session alike, so either way each comes by exactly one route.
+ * A runner not writing (another runner, a box, a dev runner) reads the
+ * topics from its own vault; a main runner handing over still gives them.
  */
 export function rulesForThread(o: {
   vaultRules?: VaultRules;
-  vault: Pick<MemoryVault, 'heal'>;
+  vault: Pick<MemoryVault, 'dir' | 'heal'>;
   home: string;
   provider: string;
   configDir?: string;
   env?: NodeJS.ProcessEnv;
 }): Pick<VaultBriefOpts, 'rulesLoadedNatively' | 'rulesFallback' | 'ruleTopics'> {
   o.vaultRules?.syncSafely();
-  const rules = o.vaultRules?.approvedRules() ?? o.vault.heal(RULES_PATH);
-  const topics = inlinesRuleTopics(o.provider) ? (o.vaultRules?.approvedTopics() ?? []) : [];
+  const writes = o.vaultRules?.writesHere() === true;
+  const rules = (writes ? o.vaultRules!.approvedRules() : undefined) ?? o.vault.heal(RULES_PATH);
+  const native = nativeRules(o.provider, { home: o.home, ...(o.configDir ? { configDir: o.configDir } : {}), ...(o.env ? { env: o.env } : {}) }, rules);
+  const byPath = !inlinesRuleTopics(o.provider) && native.core && writes;
+  const topics = native.topics || byPath ? [] : writes ? o.vaultRules!.approvedTopics() : vaultRuleTopics(o.vault);
   return {
-    rulesLoadedNatively: rulesLoadedNatively(o.provider, { home: o.home, ...(o.configDir ? { configDir: o.configDir } : {}), ...(o.env ? { env: o.env } : {}) }, rules),
+    rulesLoadedNatively: native.core,
     ...(rules !== undefined ? { rulesFallback: rules } : {}),
     ...(topics.length ? { ruleTopics: topics } : {}),
   };
@@ -211,9 +255,14 @@ export type VaultRulesDeps = {
   log: Pick<Logger, 'info' | 'warn'>;
   // A proposal was made: the Memory panel looks again.
   onChange?: () => void;
+  // Each Claude login's config dir (~/.claude's included): a login's rules/
+  // is loaded at startup too, so it's kept a link to ~/.claude/rules.
+  claudeLogins?: () => string[];
 };
 
 export type VaultRulesPass = { wrote: string[]; proposed: string[]; removed: string[]; kept: string[] };
+// How long the full rules other runners get may be: what a memory file holds.
+const MAX_FULL_RULES = MAX_MEMORY_FILE;
 
 // What this wrote last, by vault path: the written text's hash (an edit since
 // is told from a change to the rules), the real file it went to (a link is
@@ -224,6 +273,9 @@ type Written = { hash: string; real: string; body: string };
 type Adopt = { hash: string; id: string; real: string };
 type State = {
   takeover?: true;
+  // The RULES.md text last proposed with ~/.claude/rules/ paths moved to
+  // rule-topics/, so it's offered once.
+  pathFix?: string;
   adopt?: Adopt;
   // The text of an offer dismissed, so it isn't offered again.
   declined?: string;
@@ -442,7 +494,8 @@ export class VaultRules {
    * main Mac's sharedMemory puts up and briefs fall back on (main.ts).
    */
   approvedRules(): string | undefined {
-    if (this.stopped || !this.d.on()) return undefined;
+    // Still read while handing over (stopped): only writing stops.
+    if (!this.d.on()) return undefined;
     const rules = this.d.vault.heal(RULES_PATH);
     if (rules !== undefined) return rules;
     const state = this.readState();
@@ -455,7 +508,7 @@ export class VaultRules {
    * before a takeover.
    */
   approvedTopics(): RuleTopic[] {
-    if (this.stopped || !this.d.on()) return [];
+    if (!this.d.on()) return [];
     const state = this.readState();
     if (!state.takeover && this.d.vault.heal(RULES_PATH) === undefined) return [];
     const names = new Set(topicNames(path.join(this.d.vault.dir, ...RULE_TOPICS.split('/'))));
@@ -472,10 +525,24 @@ export class VaultRules {
     return out;
   }
 
-  /** The global CLAUDE.md the main Mac's sharedMemory puts up: what this writes there, or undefined for the file as it is. */
+  /** Whether this runner writes ~/.claude from the vault (writesGlobalRules), handing over or not. */
+  writesHere(): boolean {
+    return this.d.on();
+  }
+
+  /**
+   * The global CLAUDE.md the main Mac's sharedMemory puts up: the full rules
+   * (renderFullRules), so another runner loads every topic natively with no
+   * topic files; the core alone if they'd pass what a memory file holds.
+   * Undefined before a takeover: the file as it is.
+   */
   globalForSync(): string | undefined {
     const rules = this.approvedRules();
-    return rules === undefined ? undefined : renderRules(RULES_PATH, rules);
+    if (rules === undefined) return undefined;
+    const full = renderFullRules(rules, this.approvedTopics());
+    if (Buffer.byteLength(full, 'utf8') <= MAX_FULL_RULES) return full;
+    this.warnOnce('full', `memory vault: the rules with every topic pass ${MAX_FULL_RULES} bytes, so other runners get the core alone`);
+    return renderRules(RULES_PATH, rules);
   }
 
   // vault-rules.json, if its HMAC holds: anything else is a fresh start.
@@ -506,6 +573,7 @@ export class VaultRules {
       ...(s.takeover === true ? { takeover: true as const } : {}),
       ...(adopt ? { adopt } : {}),
       ...(typeof s.declined === 'string' ? { declined: s.declined } : {}),
+      ...(typeof s.pathFix === 'string' ? { pathFix: s.pathFix } : {}),
       written,
       proposed,
     };
@@ -638,13 +706,11 @@ export class VaultRules {
     if (claudeLinked(this.d.home)) return;
     const rulesDir = path.join(this.d.home, '.claude', 'rules');
     const dir = path.join(this.d.home, '.claude', RULE_TOPICS_FOLDER);
-    // Threadbear's own folders: a link or a file in either's place is moved aside for a real one.
-    for (const d of [rulesDir, dir]) {
-      const st = lstatOr(d);
-      if (!st || (!st.isSymbolicLink() && st.isDirectory())) continue;
-      if (!this.keep(RULE_TOPICS, d, { file: d }, pass, 'was not a folder')) return;
-      fs.mkdirSync(d, { recursive: true });
-    }
+    // Threadbear's own folders, each on its own, so trouble with one never
+    // leaves the other unguarded. rules/ is made even empty, so every Claude
+    // login gets its link to it (claude-home-share.ts).
+    const rulesOk = this.realFolder(rulesDir, pass, true);
+    const topicsOk = this.realFolder(dir, pass, false);
     const names = new Set(topicNames(path.join(this.d.vault.dir, ...RULE_TOPICS.split('/'))));
     for (const rel of Object.keys(this.state.written)) {
       if (rel === RULES_PATH) continue;
@@ -671,55 +737,78 @@ export class VaultRules {
       }
       approved.set(name, body);
     }
-    this.clearRulesFolder(rulesDir, approved, pass);
-    for (const name of emptied) {
-      const rel = `${RULE_TOPICS}/${name}`;
-      this.guard(rel, () => this.retire(rel, path.join(dir, name), pass));
+    // Written (and recorded) in rule-topics/ first: a topic written in rules/
+    // before 1 Dec 2026 is cleared from there only once its new file is.
+    if (topicsOk) {
+      for (const [name, body] of approved) {
+        const rel = `${RULE_TOPICS}/${name}`;
+        this.guard(rel, () => this.reconcile(rel, path.join(dir, name), body, pass));
+      }
     }
-    for (const [name, body] of approved) {
-      const rel = `${RULE_TOPICS}/${name}`;
-      // Written in rules/ before: no record for rule-topics/ yet.
-      const w = this.state.written[rel];
-      if (w && path.dirname(w.real) !== realOr(dir)) this.forget(() => delete this.state.written[rel]);
-      this.guard(rel, () => this.reconcile(rel, path.join(dir, name), body, pass));
+    if (rulesOk) this.guard('rules', () => this.clearRulesFolder(rulesDir, dir, approved, pass));
+    if (topicsOk) {
+      for (const name of emptied) {
+        const rel = `${RULE_TOPICS}/${name}`;
+        this.guard(rel, () => this.retire(rel, path.join(dir, name), pass));
+      }
+      // Anything else there that's a .md file, a folder or a link is no
+      // approved topic: moved aside, a topic's text proposed.
+      this.guard('rule-topics', () => {
+        if (!lstatOr(dir)) return;
+        const ours = [...approved.keys()].map((n) => lstatOr(path.join(dir, n)));
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (approved.has(e.name) || (e.isFile() && !e.name.endsWith('.md'))) continue;
+          // An approved topic under another case of its name (a disk that ignores case): the same file.
+          if (e.isFile() && ours.some((o) => sameFile(o, lstatOr(path.join(dir, e.name))))) continue;
+          this.guard(`${RULE_TOPICS}/${e.name}`, () => this.evict(dir, e.name, pass, true, undefined));
+        }
+      });
     }
-    // Anything else there that's a .md file, a folder or a link is no approved
-    // topic: moved aside, a topic's text proposed.
-    let entries: fs.Dirent[] = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    const ours = [...approved.keys()].map((n) => lstatOr(path.join(dir, n)));
-    for (const e of entries) {
-      if (approved.has(e.name) || (e.isFile() && !e.name.endsWith('.md'))) continue;
-      // An approved topic under another case of its name (a disk that ignores case): the same file.
-      if (e.isFile() && ours.some((o) => sameFile(o, lstatOr(path.join(dir, e.name))))) continue;
-      this.guard(`${RULE_TOPICS}/${e.name}`, () => this.evict(dir, e.name, pass, true));
-    }
+    if (rulesOk) this.guardLogins(rulesDir, approved, pass);
+    this.guard(RULES_PATH, () => this.offerPathFix(pass));
+  }
+
+  // One of Threadbear's own folders as a real folder: a link or a file in its
+  // place is moved aside for one (`make`: made even when missing). False
+  // when it can't be.
+  private realFolder(d: string, pass: VaultRulesPass, make: boolean): boolean {
+    let ok = false;
+    this.guard(d, () => {
+      const st = lstatOr(d);
+      if (st && !st.isSymbolicLink() && st.isDirectory()) {
+        ok = true;
+        return;
+      }
+      if (st && !this.keep(RULE_TOPICS, d, { file: d }, pass, 'was not a folder')) return;
+      if (!st && !make) {
+        ok = true;
+        return;
+      }
+      if (!this.parentsReal(path.join(d, 'x'))) return;
+      fs.mkdirSync(d, { recursive: true });
+      ok = true;
+    });
+    return ok;
   }
 
   // ~/.claude/rules: Claude Code loads every .md file there (in folders too)
   // at startup, so nothing approved goes there. A topic this wrote there
-  // before, still as written, is cleared; anything else it would load is
-  // moved aside, a topic's text proposed. The rules/ link extra Claude logins
-  // get (claude-home-share.ts) keeps them under the same guard.
-  private clearRulesFolder(rulesDir: string, approved: Map<string, string>, pass: VaultRulesPass): void {
-    let entries: fs.Dirent[] = [];
-    try {
-      entries = fs.readdirSync(rulesDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
+  // before, still as written, is cleared once its rule-topics/ file is
+  // written and recorded; anything else it would load is moved aside, a
+  // topic's text proposed unless it's the approved text already.
+  private clearRulesFolder(rulesDir: string, topicsDir: string, approved: Map<string, string>, pass: VaultRulesPass): void {
+    for (const e of fs.readdirSync(rulesDir, { withFileTypes: true })) {
       if (e.isFile() && !e.name.endsWith('.md')) continue;
       const file = path.join(rulesDir, e.name);
       const rel = TOPIC_NAME.test(e.name) ? `${RULE_TOPICS}/${e.name}` : undefined;
       if (rel && e.isFile()) {
         const seen = look(file);
-        const was = [approved.get(e.name), this.state.written[rel]?.body].filter((b): b is string => b !== undefined);
+        const now = approved.get(e.name);
+        const was = [now, this.state.written[rel]?.body].filter((b): b is string => b !== undefined);
         if (seen.state === 'text' && !seen.link && was.some((b) => seen.text === renderRules(rel, b))) {
+          // Still approved: not until its new file is written and recorded.
+          const moved = now === undefined || path.dirname(this.state.written[rel]?.real ?? '') === realOr(topicsDir);
+          if (!moved) continue;
           this.guard(rel, () => {
             if (!this.parentsReal(file) || !same(seen, look(file))) return;
             fs.rmSync(file, { force: true });
@@ -729,19 +818,67 @@ export class VaultRules {
           continue;
         }
       }
-      this.guard(`${RULE_TOPICS}/${e.name}`, () => this.evict(rulesDir, e.name, pass, false));
+      this.guard(`${RULE_TOPICS}/${e.name}`, () => this.evict(rulesDir, e.name, pass, false, rel ? approved.get(e.name) : undefined));
     }
   }
 
+  // Every other Claude login's rules/ is loaded at its startup too: kept a
+  // link to ~/.claude/rules (as claude-home-share.ts makes it). One of the
+  // login's own is guarded like rules/ (what it would load moved aside, a
+  // topic's text proposed), then, once empty, replaced by the link.
+  private guardLogins(rulesDir: string, approved: Map<string, string>, pass: VaultRulesPass): void {
+    const main = realOr(path.join(this.d.home, '.claude'));
+    for (const login of this.d.claudeLogins?.() ?? []) {
+      if (realOr(login) === main) continue;
+      const at = path.join(login, 'rules');
+      this.guard(at, () => {
+        const st = lstatOr(at);
+        // None yet: claude-home-share.ts links it before the login's next session.
+        if (!st || (st.isSymbolicLink() && realOr(at) === realOr(rulesDir))) return;
+        if (st.isDirectory() && !st.isSymbolicLink()) {
+          for (const e of fs.readdirSync(at, { withFileTypes: true })) {
+            if (e.isFile() && !e.name.endsWith('.md')) continue;
+            this.guard(`${at}/${e.name}`, () => this.evict(at, e.name, pass, false, TOPIC_NAME.test(e.name) ? approved.get(e.name) : undefined));
+          }
+          if (fs.readdirSync(at).length) return;
+          fs.rmdirSync(at);
+        } else if (!this.keep(RULE_TOPICS, at, { file: at }, pass, 'was not a link to ~/.claude/rules')) {
+          return;
+        }
+        fs.symlinkSync(rulesDir, at, process.platform === 'win32' ? 'junction' : undefined);
+        this.d.log.info("memory vault: a Claude login's rules/ is a link to ~/.claude/rules again", { login });
+      });
+    }
+  }
+
+  // An approved RULES.md still naming topics at ~/.claude/rules/<name>.md
+  // (where they went until 1 Dec 2026, and where nothing approved goes now)
+  // is offered once with those paths moved to rule-topics/: never rewritten
+  // unasked, as it's approved text.
+  private offerPathFix(pass: VaultRulesPass): void {
+    const body = this.d.vault.heal(RULES_PATH);
+    if (!body) return;
+    const fixed = body.replace(/~\/\.claude\/rules\/([a-z0-9][a-z0-9_-]{0,59}\.md)/g, `~/.claude/${RULE_TOPICS_FOLDER}/$1`);
+    if (fixed === body) return;
+    const hash = sha256(fixed);
+    if (this.state.pathFix === hash) return;
+    const res = this.d.vault.write(RULES_PATH, fixed, { author: 'rule-topics' });
+    if (res.outcome !== 'proposed_tier1') return;
+    this.forget(() => (this.state.pathFix = hash));
+    pass.proposed.push(res.path);
+    this.d.log.info('memory vault: proposed RULES.md with its topic paths moved from ~/.claude/rules/ to ~/.claude/rule-topics/', { proposal: path.basename(res.path) });
+  }
+
   // `forget`: no record of the name is kept (it's no approved topic).
-  private evict(dir: string, name: string, pass: VaultRulesPass, forget: boolean): void {
+  // `approved`: the topic's approved text, which isn't proposed again.
+  private evict(dir: string, name: string, pass: VaultRulesPass, forget: boolean, approved: string | undefined): void {
     const file = path.join(dir, name);
     if (!this.parentsReal(file)) return;
     const rel = TOPIC_NAME.test(name) ? `${RULE_TOPICS}/${name}` : undefined;
     const seen = look(file);
     const text = rel && seen.state === 'text' && !seen.link ? stripGenerated(rel, seen.text).replace(/\r\n/g, '\n') : undefined;
     if (!this.keep(rel ?? RULE_TOPICS, file, { file }, pass, 'is no approved rule topic')) return;
-    if (rel && text !== undefined && Buffer.byteLength(text, 'utf8') <= MAX_RULES_BODY) this.propose(rel, file, text, '', pass);
+    if (rel && text !== undefined && Buffer.byteLength(text, 'utf8') <= MAX_RULES_BODY) this.propose(rel, file, text, approved ?? '', pass);
     if (forget && rel && this.state.written[rel]) this.forget(() => delete this.state.written[rel]);
   }
 

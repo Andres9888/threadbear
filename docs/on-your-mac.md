@@ -521,7 +521,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   an approved topic, or either folder being a link, is moved into
   `vault-rules-kept/` in the data folder (a topic's text saved as a
   proposal). A linked `~/.claude` is left alone, and every brief carries
-  the rules instead. When the
+  the rules instead. `~/.claude/rules` is made (empty) once the rules are
+  approved, and each other Claude login's `rules/` is made a link to it: one
+  of the login's own has any `.md` file, folder or link in it moved aside
+  the same way first. When the
   runner starts, before each new session, after a rule proposal is approved
   or dismissed and once a minute, it reads those files back: an edit there
   is saved as a proposal in `memory-vault-proposals/` (one over the size a

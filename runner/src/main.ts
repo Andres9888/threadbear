@@ -1243,6 +1243,7 @@ async function main(): Promise<void> {
     sign: (text) => crypto.createHmac('sha256', token).update(`vault-rules\n${text}`, 'utf8').digest('hex'),
     log,
     onChange: () => runner.publish({ method: 'memoryVault.updated', params: {} }),
+    claudeLogins: () => runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
   });
   vaultFollower = () => Boolean(box) || sync.secondRunner();
   // A Mac waking from sleep, or a box resumed: a new websocket at once,

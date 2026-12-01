@@ -41,8 +41,12 @@ export const VAULT_EXPERIMENT = 'memoryVault';
 const NAME = '[A-Za-z0-9][A-Za-z0-9._-]*\\.md';
 const PROJ = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}';
 const REPO = '~(?:-[A-Za-z0-9-]*)?';
+// A global rule topic's name: a lowercase slug, so no two differ only in case
+// (a Mac's disk would take them for one file, Neon, 1 Dec 2026).
+const RULE_TOPIC = '[a-z0-9][a-z0-9_-]{0,59}';
+export const RULE_TOPIC_SLUG = new RegExp(`^${RULE_TOPIC}$`);
 
-export const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${NAME}|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
+export const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${RULE_TOPIC}\\.md|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
 export const VAULT_TIER2_TOPIC_PATH = new RegExp(`^(?:global/topics/${NAME}|projects/${PROJ}/topics/${NAME}|repos/${REPO}/topics/${NAME})$`);
 export const VAULT_TIER2_PATH = new RegExp(
   `^(?:global/MEMORY\\.md|global/topics/${NAME}|projects/${PROJ}/(?:GOALS|STATE|NOTES|MEMORY)\\.md|projects/${PROJ}/topics/${NAME}|repos/${REPO}/MEMORY\\.md|repos/${REPO}/topics/${NAME})$`,
@@ -2366,8 +2370,9 @@ export class MemoryVault {
   }
 }
 
-// Rule topics given whole, in name order so the same topics give the same text.
-function ruleTopicBlocks(topics: { title: string; body: string }[] | undefined): string[] {
+// Rule topics given whole, in name order so the same topics give the same text
+// (vault-rules.ts writes the full rules other runners load the same way).
+export function ruleTopicBlocks(topics: { title: string; body: string }[] | undefined): string[] {
   return [...(topics ?? [])]
     .filter((t) => t.body.trim())
     .sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0))
@@ -2661,12 +2666,12 @@ export function memoryToolControl(deps: {
       if (!rule) throw new Error('rule is empty, so nothing was proposed.');
       const project = a.scope === 'project' ? projectOf(t, a.project) : undefined;
       // A global rule topic (global/rules/<topic>.md), read when the rules point there.
-      const wants = a.topic?.trim() ? a.topic : undefined;
-      if (wants && project) throw new Error('topic is for scope global: a project has one CREW.md.');
-      const topic = wants ? topicSlug(wants) : undefined;
-      if (wants && !topic) throw new Error(`"${wants}" can't be a topic name: use a few words or a slug like testing.`);
+      const topic = a.topic?.trim() || undefined;
+      if (topic && project) throw new Error('topic is for scope global: a project has one CREW.md.');
+      if (topic && !RULE_TOPIC_SLUG.test(topic)) throw new Error(`"${topic}" isn't a topic name: give just the name, in lowercase letters, digits and dashes, like testing (no path or .md).`);
+      // Topics are written out only once the vault has the global rules (vault-rules.ts).
+      if (topic && vault.read('global/RULES.md') === undefined) throw new Error('No global rules (RULES.md) are approved yet, so a rule topic would reach no thread. Propose the rule without topic instead.');
       const rel = project ? `projects/${project.id}/CREW.md` : topic ? `global/rules/${topic}.md` : 'global/RULES.md';
-      if (!normalizeVaultPath(rel)) throw new Error(`"${wants}" can't be a topic file name.`);
       const current = vault.read(rel) ?? '';
       const line = /^[-*+]\s/.test(rule) ? rule : `- ${rule}`;
       // Rules are instructions by nature and the user reads each before it
