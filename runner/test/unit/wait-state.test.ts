@@ -158,11 +158,9 @@ test('a summary says working as soon as a message of Mike\'s is queued for an id
   assert.equal(st.rec.queue.length, 1);
   assert.equal(h.runner.get(thread.id).waitState, 'working');
   // Nothing starts it by itself: back on Mike.
-  st.rt.queueFailed = st.rec.queue[0]!.turnId;
+  st.rt.queueFailed = true;
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
-  // Once that one's gone, the flag no longer matches what's at the front.
-  st.rt.queueFailed = 'an-earlier-message';
-  assert.equal(h.runner.get(thread.id).waitState, 'working');
+  st.rt.queueFailed = undefined;
   h.runner.holdTurns(thread.id, 'save');
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
   h.runner.releaseTurns(thread.id, 'save');
@@ -170,5 +168,9 @@ test('a summary says working as soon as a message of Mike\'s is queued for an id
   // A deferred schedule at the front waits for Mike's next message; one
   // from another thread doesn't move it on.
   st.rec.queue.unshift({ turnId: 'sched', text: 'look again', images: [], origin: 'schedule', waitForRoom: 'message' });
+  assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
+  // Nor one set back to 'reset' with no wait running (Carry on at reset
+  // turned off and on): nothing kicks it.
+  st.rec.queue[0]!.waitForRoom = 'reset';
   assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
 });
