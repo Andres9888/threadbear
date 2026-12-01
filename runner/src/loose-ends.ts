@@ -219,15 +219,16 @@ async function unmergedLooseEnds(top: string, pushed: string[], prs: PrLookup, b
     const atTip = (p: Pr) => tip.ok && tip.stdout.trim() === p.headRefOid;
     const owner = repo?.split('/')[0];
     const own = repo && owner && budget.lookups++ < MAX_LOOKUPS ? await prs(repo, branch, owner) : undefined;
-    // In a fork, one closed on the fork itself (opened there by mistake)
-    // doesn't hide a PR upstream (Gemini's review, 1 Dec 2026).
+    // In a fork, only a merged one there drops the line: one closed there
+    // (opened on the fork by mistake) mustn't hide a PR upstream (Gemini's
+    // and Codex's reviews, 1 Dec 2026).
     if (own && own.state !== 'OPEN' && atTip(own) && (own.state === 'MERGED' || !upstream)) continue;
     let pr = own;
     if (own?.state !== 'OPEN' && owner && upstream && budget.lookups++ < MAX_LOOKUPS) {
       const theirs = await prs(upstream, branch, owner);
       if (theirs?.state === 'MERGED' && atTip(theirs)) continue;
+      // None found, or the lookup failed: the line stays, as nothing here says it's merged.
       if (theirs) pr = theirs;
-      else if (own?.state === 'CLOSED' && atTip(own)) continue;
     }
     out.push({
       kind: 'unmerged',

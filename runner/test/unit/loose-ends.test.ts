@@ -438,11 +438,12 @@ test("looseEnds: a fork's branch is done once the upstream repo merged its PR at
   assert.deepEqual(asked, ['fan/app feat/x fan']);
   assert.deepEqual(await ends({ 'fan/app': pr('OPEN'), 'mike/app': pr('MERGED') }), openPr);
   assert.deepEqual(await ends({ 'fan/app': pr('MERGED', 'f'.repeat(40)), 'mike/app': pr('MERGED') }), []);
-  // One closed on the fork itself doesn't hide upstream's; with none upstream it's turned down, as before.
+  // One closed on the fork itself doesn't hide upstream's, and with none found upstream
+  // (or a lookup that failed) the line stays.
   assert.deepEqual(await ends({ 'fan/app': pr('CLOSED'), 'mike/app': pr('OPEN') }), openPr);
   assert.deepEqual(asked, ['fan/app feat/x fan', 'mike/app feat/x fan']);
   assert.deepEqual(await ends({ 'fan/app': pr('CLOSED'), 'mike/app': pr('CLOSED') }), notOnMain);
-  assert.deepEqual(await ends({ 'fan/app': pr('CLOSED') }), []);
+  assert.deepEqual(await ends({ 'fan/app': pr('CLOSED') }), notOnMain);
   // An upstream that's origin itself, or isn't on GitHub, isn't asked.
   for (const url of ['git@github.com:Fan/App.git', 'https://gitlab.com/mike/app.git']) {
     sh(repo, `git remote set-url upstream ${url}`);
