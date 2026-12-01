@@ -233,8 +233,10 @@ async function storeArtifact(
         if (validated.storageId && opts.deps) await opts.deps.freeStorage(validated.storageId);
         return synced;
       }
-      if (!nextHasTables) await revokeDataTokensForSlug(ctx, opts.slug);
     }
+    // Taking every table out ends the page's owner tokens: they carry the
+    // generation they were minted in, and stale ones are pruned as they expire.
+    const dataEpoch = (current.dataEpoch ?? 0) + (current.hasTables && !nextHasTables ? 1 : 0);
     await ctx.db.patch('artifacts', current._id, {
       title,
       html: validated.html,
@@ -243,6 +245,7 @@ async function storeArtifact(
       digest: validated.digest,
       visibility: nextVisibility,
       ...(nextHasTables ? { hasTables: true } : { hasTables: undefined }),
+      ...(dataEpoch > 0 ? { dataEpoch } : {}),
       updatedAt: now,
     });
     if (oldStorageId && oldStorageId !== validated.storageId && opts.deps) {
@@ -450,8 +453,13 @@ async function takeViewTicket(ctx: MutationCtx, ticket: string, slug: string): P
     .first();
   if (!row) return null;
   await ctx.db.delete('artifactViews', row._id);
-  if (row.slug !== slug || row.expiresAt <= Date.now()) return null;
-  return row.tokenId !== undefined ? { tokenId: row.tokenId } : {};
+  const now = Date.now();
+  if (row.slug !== slug || row.expiresAt <= now) return null;
+  if (row.tokenId === undefined) return {};
+  // A sign-in revoked in the ticket's 30 seconds opens nothing.
+  const signIn = await ctx.db.get('tokens', row.tokenId);
+  if (!signIn || signIn.revokedAt || signIn.expiresAt < now) return null;
+  return { tokenId: row.tokenId };
 }
 
 export async function consumeViewTicket(ctx: MutationCtx, ticket: string, slug: string): Promise<boolean> {
@@ -469,6 +477,8 @@ export async function consumeViewTicketAndMintDataToken(
   const taken = await takeViewTicket(ctx, ticket, slug);
   if (!taken) return { allowed: false };
   if (!mintDataToken || taken.tokenId === undefined) return { allowed: true };
+  const page = await bySlug(ctx, slug);
+  if (!page?.hasTables) return { allowed: true };
 
   const now = Date.now();
   for (const stale of await ctx.db
@@ -483,6 +493,7 @@ export async function consumeViewTicketAndMintDataToken(
     tokenHash: await sha256(dataToken),
     slug,
     tokenId: taken.tokenId,
+    epoch: page.dataEpoch ?? 0,
     expiresAt: now + DATA_TOKEN_MS,
   });
   return { allowed: true, dataToken };
@@ -497,6 +508,8 @@ export async function verifyDataToken(ctx: QueryCtx, token: string, slug: string
     .first();
   const now = Date.now();
   if (!row || row.slug !== slug || row.expiresAt <= now) return false;
+  const page = await bySlug(ctx, slug);
+  if (!page?.hasTables || row.epoch !== (page.dataEpoch ?? 0)) return false;
   const signIn = await ctx.db.get('tokens', row.tokenId);
   return Boolean(signIn && !signIn.revokedAt && signIn.expiresAt >= now);
 }
@@ -555,6 +568,9 @@ export async function runArtifactData(ctx: MutationCtx, opts: { slug: string; is
     // A visitor who can add but not list gets the same answer whether or not
     // the id was there already, so adding can't be used to read rows.
     const blind = !canPerformTableOp({ visibility: allowed.visibility, access: allowed.spec!.access, isOwner, op: 'list' });
+    // Ids are for callers who can read the table: a blind add with an id
+    // could still learn whether that id exists (from the room left after it).
+    if (blind && req.id !== undefined) return { ok: false, status: 400, error: 'Only add with an id to a table you can list.' };
     const res = await ctx.runMutation(components.artifactData.lib.addRow, {
       slug,
       table: req.table,

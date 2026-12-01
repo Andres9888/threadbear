@@ -2531,9 +2531,9 @@ export class ConvexSync {
       if (!parsed.ok) throw new Error(parsed.error);
       tables = parsed.tables;
     }
-    // Same bytes, but tables the backend doesn't have (a file published
-    // before API 121): upload again so they're made.
-    const tablesMissing = tables !== undefined && tables.length > 0 && !current.hasTables;
+    // Same bytes, but the backend's tables don't match the file's (a file
+    // published before API 121, or by an older runner): upload again.
+    const tablesMissing = tables !== undefined && (tables.length > 0) !== Boolean(current.hasTables);
 
     const supportsStorage = 'visibility' in current;
     if (!supportsStorage) {

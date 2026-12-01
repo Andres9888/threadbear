@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend } from '../helpers/convex-memory.ts';
 import { applyRowPatch, canPerformTableOp, parseArtifactTables, validateRowData } from '../../src/artifact-tables.ts';
-import { artifactCsp, artifactPage, injectBridge, slugFromUrl } from '../../../convex/artifactPage.ts';
+import { artifactCsp, artifactPage, injectBridge, leadingDoctypeEnd, slugFromUrl } from '../../../convex/artifactPage.ts';
 
 const OWNER = 'owner-key';
 const TOKEN = 'browser-token';
@@ -91,12 +91,11 @@ test('an RSVP page: visitors add on a public page, only the owner reads, and own
   assert.equal((await visitor(b, slug, { op: 'add', table: 'rsvps', data: { name: 'Ann' } })).status, 401);
   await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'setVisibility', visibility: 'public', expected: res.url } });
 
-  const added = await visitor(b, slug, { op: 'add', table: 'rsvps', data: { name: 'Ann' }, id: 'ann' });
+  const added = await visitor(b, slug, { op: 'add', table: 'rsvps', data: { name: 'Ann' } });
   assert.equal(added.ok, true);
-  // The same id again is the same RSVP, not a second one, and a visitor who
-  // can't list learns nothing about what's stored under it (cross-lab review).
-  const probe = await visitor(b, slug, { op: 'add', table: 'rsvps', data: { name: 'probe' }, id: 'ann' });
-  assert.deepEqual([probe.ok, probe.result.deduplicated, probe.result.row.data], [true, false, { name: 'probe' }]);
+  // A visitor who can't list may not choose ids: a blind add with an id
+  // could tell whether that id is taken (cross-lab review, rounds 1 and 2).
+  assert.equal((await visitor(b, slug, { op: 'add', table: 'rsvps', data: { name: 'probe' }, id: 'ann' })).status, 400);
   assert.equal((await visitor(b, slug, { op: 'add', table: 'rsvps', data: { nom: 'Bob' } })).status, 400);
   assert.equal((await visitor(b, slug, { op: 'add', table: 'rsvps', data: { name: 7 } })).status, 400);
   assert.equal((await visitor(b, slug, { op: 'list', table: 'rsvps' })).status, 403);
@@ -166,6 +165,17 @@ test('a full table answers from its count, and removing a row makes room', async
   assert.equal((await visitor(b, slug, { op: 'add', table: 'votes', data: {} })).ok, true);
 });
 
+test('taking every table out ends owner tokens, even if tables come back before cleanup', async () => {
+  const b = await setup();
+  const { slug } = await publish(b, decl({ notes: {} }), 'private');
+  const token = await ownerToken(b, slug);
+  await publish(b, decl({}), 'private');
+  await publish(b, decl({ notes: {} }), 'private');
+  assert.equal((await visitor(b, slug, { op: 'list', table: 'notes' }, token)).status, 401);
+  // A token minted now works.
+  assert.equal((await visitor(b, slug, { op: 'list', table: 'notes' }, await ownerToken(b, slug))).ok, true);
+});
+
 test('revoking the browser sign-in ends the owner token it made', async () => {
   const b = await setup();
   const { slug } = await publish(b, decl({ notes: {} }), 'private');
@@ -197,6 +207,20 @@ test('the parser reads tags as a browser does', () => {
   assert.match(names(real.replace('threadbear-tables', 'threadbear&#45;tables')) as string, /plainly/);
   assert.match(names(real.replace('threadbear-tables', '&#116;hreadbear-tables')) as string, /plainly/);
   assert.deepEqual(names('<SCRIPT ID="threadbear-tables" TYPE="application/json">{"a":{}}</SCRIPT>'), ['a']);
+  assert.match(names(real.replace('threadbear-tables', '&#0000000116;hreadbear-&#0000000116;ables')) as string, /plainly/);
+  // Every way a browser ends a comment (round 2).
+  assert.deepEqual(names(`<!-- banner --!>${real}`), ['rsvps']);
+  assert.deepEqual(names(`<!-->${real}`), ['rsvps']);
+  assert.deepEqual(names(`<!--->${real}`), ['rsvps']);
+  assert.deepEqual(names(`<!x <script id=threadbear-tables>${real}`), ['rsvps']);
+  assert.deepEqual(names(`<? ${real}`), []);
+  assert.deepEqual(names(`</p <script id="threadbear-tables">${real}`), ['rsvps']);
+  // Tag names run to whitespace, / or >, and SVG's <title/> closes itself (Gemini, round 2).
+  assert.deepEqual(names(`<p>Edit <style.css> or <title:main></p>${real}`), ['rsvps']);
+  assert.deepEqual(names(`<svg viewBox="0 0 10 10"><title/><style/></svg>${real}`), ['rsvps']);
+  assert.deepEqual(names(`<script_v2 id="threadbear-tables" type="application/json">{"x":{}}</script_v2>`), []);
+  // Other ids with & in them still publish.
+  assert.deepEqual(names(`<script id="my-tables&v=1"></script>${real}`), ['rsvps']);
 });
 
 test('rows keep to keys Convex stores, and updates can clear a field or outlive a dropped one', () => {
@@ -204,6 +228,9 @@ test('rows keep to keys Convex stores, and updates can clear a field or outlive 
     assert.equal(validateRowData(bad).ok, false, JSON.stringify(bad).slice(0, 40));
   }
   assert.equal(validateRowData({ s: 'x'.repeat(9000) }).ok, false);
+  // Numbers cost far more stored than as JSON.
+  assert.equal(validateRowData({ a: Array.from({ length: 4000 }, () => 0) }).ok, false);
+  assert.equal(validateRowData({ a: Array.from({ length: 1000 }, () => 0) }).ok, true);
   const fields = [{ name: 'name', type: 'string' as const }, { name: 'note', type: 'string' as const }];
   assert.deepEqual(applyRowPatch({ name: 'Ann', note: 'hi' }, { note: null }, fields), { ok: true, data: { name: 'Ann' } });
   assert.deepEqual(applyRowPatch({ name: 'Ann', phone: '555' }, { name: 'Bo' }, fields), { ok: true, data: { name: 'Bo' } });
@@ -211,6 +238,12 @@ test('rows keep to keys Convex stores, and updates can clear a field or outlive 
 });
 
 test('the bridge goes after a leading doctype or first, never inside authored markup', () => {
+  // Linear on many comments with no doctype, and safe to put in a <script>.
+  const started = performance.now();
+  assert.equal(leadingDoctypeEnd('<!--x-->'.repeat(20_000) + '<html>'), 0);
+  assert.ok(performance.now() - started < 500);
+  assert.equal(leadingDoctypeEnd('<!--x--!> <!--> <!DOCTYPE html><p>'), '<!--x--!> <!--> <!DOCTYPE html>'.length);
+  assert.ok(!leadingDoctypeEnd.toString().includes('<'));
   const B = '<script>bridge</script>';
   assert.equal(injectBridge('<!doctype html><!-- <head> --><html><head></head></html>', B), `<!doctype html>${B}<!-- <head> --><html><head></head></html>`);
   assert.equal(injectBridge('<p>x</p><script>const s = "<head></head>";</script>', B), `${B}<p>x</p><script>const s = "<head></head>";</script>`);
@@ -232,7 +265,7 @@ test('a page without tables keeps the offline sandbox; one with them can reach o
 test('the data route takes only well-formed requests', () => {
   assert.deepEqual(parseArtifactDataRequest({ op: 'tables' }), { op: 'tables' });
   assert.deepEqual(parseArtifactDataRequest({ op: 'list', table: 't', limit: 5, order: 'asc' }), { op: 'list', table: 't', limit: 5, order: 'asc' });
-  for (const bad of [{}, { op: 'drop', table: 't' }, { op: 'list' }, { op: 'list', table: 't', order: 'up' }, { op: 'list', table: 't', limit: 1.5 }, { op: 'update', table: 't' }, { op: 'add', table: 't', id: 5 }, { op: 'list', table: 'x'.repeat(200) }]) {
+  for (const bad of [{ op: 'add', table: 't', data: { $a: 1 } }, { op: 'add', table: 't', data: { 'café': 1 } }, { op: 'update', table: 't', id: 'x', patch: { a: { $b: 1 } } }, {}, { op: 'drop', table: 't' }, { op: 'list' }, { op: 'list', table: 't', order: 'up' }, { op: 'list', table: 't', limit: 1.5 }, { op: 'update', table: 't' }, { op: 'add', table: 't', id: 5 }, { op: 'list', table: 'x'.repeat(200) }]) {
     assert.equal(parseArtifactDataRequest(bad), null, JSON.stringify(bad));
   }
 });

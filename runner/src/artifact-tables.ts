@@ -7,11 +7,13 @@ export const MAX_TABLES_PER_ARTIFACT = 16;
 export const MAX_FIELDS_PER_TABLE = 32;
 export const MAX_ROWS_CAP = 1000;
 export const DEFAULT_MAX_ROWS = 500;
-export const MAX_LIST_LIMIT = 500;
-export const DEFAULT_LIST_LIMIT = 200;
-// 8 KiB rows keep a full list (500) under Convex's 8 MiB return limit and a
-// purge batch well under a mutation's 16 MiB of reads.
+export const MAX_LIST_LIMIT = 200;
+export const DEFAULT_LIST_LIMIT = 100;
+// A row is at most 8 KiB as JSON and 16 KiB as Convex stores it (a number
+// takes 9 bytes there, not 2), so a full list (200) stays far under Convex's
+// 8 MiB return limit and a purge batch under a mutation's 16 MiB of reads.
 export const MAX_ROW_JSON_BYTES = 8 * 1024;
+export const MAX_ROW_STORED_BYTES = 16 * 1024;
 export const MAX_KEYS_PER_OBJECT = 256;
 const ROW_KEY_RE = /^[\x20-\x7E]{1,128}$/;
 export const MAX_DECL_BYTES = 64 * 1024;
@@ -118,7 +120,9 @@ export function validateTableSpecs(
 // Elements whose contents a browser reads as text, so a `<script` inside one
 // (or inside a comment) is no tag at all.
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript']);
-const TAG_NAME_RE = /[a-zA-Z][a-zA-Z0-9-]*/y;
+// A tag name runs to whitespace, / or > (so <style.css> is no <style>).
+const TAG_NAME_RE = /[a-zA-Z][^\s/>]*/y;
+const FOREIGN = new Set(['svg', 'math']);
 
 // ASCII-only lowercasing: String#toLowerCase can change a string's length
 // ("İ" becomes two code units), which would shift every index after it.
@@ -163,9 +167,29 @@ function readTag(html: string, from: number): { attrs: Map<string, string>; end:
 function roughlyDecoded(value: string): string {
   const char = (code: number) => (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '');
   return value
-    .replace(/&#x([0-9a-f]{1,6});?/gi, (_, hex: string) => char(parseInt(hex, 16)))
-    .replace(/&#([0-9]{1,7});?/g, (_, dec: string) => char(Number(dec)))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => char(parseInt(hex.replace(/^0+/, '').slice(0, 7) || '0', 16)))
+    .replace(/&#([0-9]+);?/g, (_, dec: string) => char(Number(dec.replace(/^0+/, '').slice(0, 8) || '0')))
     .replace(/&[a-z0-9]+;?/gi, '');
+}
+
+// Where a comment that starts at `lt` ends, as the HTML tokenizer has it, or
+// null when no comment starts there: `<!-->` and `<!--->` are empty comments,
+// a comment also ends at `--!>` (or the end of the file), and `<!x`, `<?x`
+// and `</` not followed by a letter are bogus comments up to the next `>`.
+export function commentEnd(html: string, lt: number): number | null {
+  if (html.startsWith('<!--', lt)) {
+    if (html.startsWith('>', lt + 4)) return lt + 5;
+    if (html.startsWith('->', lt + 4)) return lt + 6;
+    let dash = html.indexOf('--', lt + 4);
+    while (dash !== -1 && !html.startsWith('-->', dash) && !html.startsWith('--!>', dash)) dash = html.indexOf('--', dash + 1);
+    if (dash === -1) return html.length;
+    return dash + (html[dash + 2] === '!' ? 4 : 3);
+  }
+  const next = html[lt + 1];
+  const bogus = next === '!' || next === '?' || (next === '/' && !/[a-zA-Z]/.test(html[lt + 2] ?? ''));
+  if (!bogus) return null;
+  const close = html.indexOf('>', lt + 2);
+  return close === -1 ? html.length : close + 1;
 }
 
 // Where `</name` closes a raw-text element, or -1.
@@ -184,14 +208,24 @@ export function parseArtifactTables(
   html: string,
 ): { ok: true; tables: ArtifactTableSpec[] } | { ok: false; error: string } {
   let foundBody: string | null = null;
+  // Inside <svg> or <math> nothing is raw text (<title/> closes itself
+  // there), and a script is SVG's, not a declaration.
+  let foreign = 0;
   let i = 0;
   while (i < html.length) {
     const lt = html.indexOf('<', i);
     if (lt === -1) break;
-    if (html.startsWith('<!--', lt)) {
-      const close = html.indexOf('-->', lt + 4);
-      if (close === -1) break;
-      i = close + 3;
+    const comment = commentEnd(html, lt);
+    if (comment !== null) {
+      i = comment;
+      continue;
+    }
+    if (html[lt + 1] === '/') {
+      // An end tag; its attributes, if any, mean nothing.
+      TAG_NAME_RE.lastIndex = lt + 2;
+      const closing = TAG_NAME_RE.exec(html);
+      if (closing && FOREIGN.has(asciiLower(closing[0])) && foreign > 0) foreign--;
+      i = readTag(html, lt + 2 + (closing?.[0].length ?? 0)).end + 1;
       continue;
     }
     TAG_NAME_RE.lastIndex = lt + 1;
@@ -203,7 +237,8 @@ export function parseArtifactTables(
     const name = asciiLower(nameMatch[0]);
     const { attrs, end } = readTag(html, lt + 1 + nameMatch[0].length);
     if (end >= html.length) break;
-    if (!RAW_TEXT.has(name)) {
+    if (FOREIGN.has(name) && html[end - 1] !== '/') foreign++;
+    if (foreign > 0 || !RAW_TEXT.has(name)) {
       i = end + 1;
       continue;
     }
@@ -214,7 +249,7 @@ export function parseArtifactTables(
       // Browsers decode character references in attributes; this parser
       // doesn't, so a disguised id is refused rather than missed (missing it
       // would publish the page with no tables and delete their rows).
-      if (rawId.includes('&') && /threadbear|tables/i.test(roughlyDecoded(rawId))) {
+      if (rawId.includes('&') && /threadbear/i.test(roughlyDecoded(rawId))) {
         return { ok: false, error: 'Write the declaration\'s id plainly, as id="threadbear-tables".' };
       }
       if (asciiLower(rawId.trim()) === 'threadbear-tables') {
@@ -290,6 +325,17 @@ export function parseArtifactTables(
   }
 
   return validateTableSpecs(specs);
+}
+
+// Roughly what Convex counts for a value, on the high side.
+function storedSize(value: unknown): number {
+  if (typeof value === 'number') return 9;
+  if (typeof value === 'string') return encoder.encode(value).byteLength + 2;
+  if (Array.isArray(value)) return value.reduce((sum: number, item) => sum + storedSize(item) + 1, 2);
+  if (value && typeof value === 'object') {
+    return Object.entries(value).reduce((sum: number, [key, item]) => sum + key.length + 2 + storedSize(item), 2);
+  }
+  return 1;
 }
 
 function sanitizeJsonValue(value: unknown, depth: number): { ok: true; value: unknown } | { ok: false; error: string } {
@@ -368,7 +414,7 @@ export function validateRowData(
   }
 
   const bytes = encoder.encode(JSON.stringify(obj)).byteLength;
-  if (bytes > MAX_ROW_JSON_BYTES) {
+  if (bytes > MAX_ROW_JSON_BYTES || storedSize(obj) > MAX_ROW_STORED_BYTES) {
     return { ok: false, error: `Row data exceeds ${MAX_ROW_JSON_BYTES / 1024} KiB.` };
   }
   return { ok: true, data: obj };

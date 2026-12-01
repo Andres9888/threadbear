@@ -16,6 +16,7 @@ import { takeUpload } from './uploads';
 import { safeDecode, withCard } from './shareCard';
 import { promoteRoute } from './boxImage';
 import { cappedJson } from './httpJson';
+import { validateRowData } from '../runner/src/artifact-tables';
 import {
   ARTIFACT_AUTH_PATH,
   ARTIFACT_PATH,
@@ -126,6 +127,11 @@ function artifactDataJson(status: number, body: unknown): Response {
   });
 }
 
+// Row data is checked here as well as in the component: Convex refuses some
+// keys ($-prefixed, non-ASCII, too many) at the function boundary, which
+// would otherwise come back as a 500 rather than the page's mistake.
+const rowDataOk = (value: unknown) => validateRowData(value).ok;
+
 export function parseArtifactDataRequest(body: Record<string, unknown>) {
   const str = (v: unknown) => (typeof v === 'string' && v.length <= 128 ? v : null);
   const table = str(body.table);
@@ -141,14 +147,14 @@ export function parseArtifactDataRequest(body: Record<string, unknown>) {
       return { op: 'list' as const, table, ...(limit !== undefined ? { limit } : {}), ...(order !== undefined ? { order: order as 'asc' | 'desc' } : {}) };
     }
     case 'add': {
-      if (!table) return null;
+      if (!table || !rowDataOk(body.data)) return null;
       const id = body.id === undefined ? undefined : str(body.id);
       if (id === null) return null;
       return { op: 'add' as const, table, data: body.data, ...(id !== undefined ? { id } : {}) };
     }
     case 'update': {
       const id = str(body.id);
-      if (!table || !id) return null;
+      if (!table || !id || !rowDataOk(body.patch)) return null;
       return { op: 'update' as const, table, id, patch: body.patch };
     }
     case 'remove': {
@@ -194,7 +200,7 @@ http.route({
         : await ctx.runMutation(internal.sync.artifactDataHttp, args);
       return artifactDataJson(res.status, res.ok ? { ok: true, result: res.result } : { ok: false, error: res.error });
     } catch {
-      return artifactDataJson(500, { ok: false, error: 'Could not save that. Try again.' });
+      return artifactDataJson(500, { ok: false, error: 'Something went wrong. Try again.' });
     }
   }),
 });

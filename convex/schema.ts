@@ -297,6 +297,9 @@ export const appSchema = defineSchema({
     digest: v.optional(v.string()),
     visibility: v.optional(v.union(v.literal('private'), v.literal('public'))),
     hasTables: v.optional(v.boolean()),
+    // Bumped when the page's last table is taken out: owner tokens from an
+    // earlier generation stop working (API 121).
+    dataEpoch: v.optional(v.number()),
     source: v.optional(v.string()),
     updatedAt: v.optional(v.number()),
   })
@@ -321,6 +324,7 @@ export const appSchema = defineSchema({
     tokenHash: v.string(),
     slug: v.string(),
     tokenId: v.id('tokens'),
+    epoch: v.number(),
     expiresAt: v.number(),
   })
     .index('by_tokenHash', ['tokenHash'])

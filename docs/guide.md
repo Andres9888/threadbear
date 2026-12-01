@@ -557,15 +557,17 @@ Declare them once in the page:
 
 and the page's scripts get `window.threadbear.data` on the web copy:
 `list(table, {limit, order})`, `add(table, data, {id})`, `update(table, id,
-patch)` and `remove(table, id)`, each a promise. `window.threadbear` is
-missing in the app's own preview, so a page should check for it.
+patch)` and `remove(table, id)`, each a promise. `list` returns the newest 100 rows unless `limit` (up to 200) and `order: 'asc'` say otherwise. An `id` makes a repeated add
+a no-op, and works on tables the caller can list; `null` in a patch clears
+that field. `window.threadbear` is missing in the app's own preview, so a
+page should check for it.
 
 Each table has an `access`: `owner` (only you), `public-read` (anyone with
 the link can list), `public-write` (anyone can add, only you can list) or
 `public-read-write`. Anyone else only reaches a table while the page is
 **Anyone with link**; you always can. On a public page, **Owner sign-in** in
 its header opens it with your access, for reading the RSVPs, say. A table
-holds at most `maxRows` rows (500 unless set, 1000 at most) of up to 16 KB
+holds at most `maxRows` rows (500 unless set, 1000 at most) of up to 8 KB
 each, and `fields`, when given, fixes each row's fields and their types
 (`string`, `number`, `boolean` or `any`). Taking a table out of the
 declaration deletes its rows; **Remove web copy** deletes them all.

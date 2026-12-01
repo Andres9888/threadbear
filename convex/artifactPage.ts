@@ -116,10 +116,30 @@ export type ArtifactDataConfig = {
 // could land inside a comment, a script's string or an attribute. A script
 // before <html> starts the head itself; the page's own <html> attributes
 // still apply.
-export const LEADING_DOCTYPE = /^\uFEFF?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i;
+//
+// A linear scan, not a regex (a repeated comment group backtracks
+// exponentially on a page of many comments and no doctype). It's also sent
+// to the viewer page as source, so it holds no "<" character.
+export function leadingDoctypeEnd(h: string): number {
+  const lt = String.fromCharCode(60);
+  let i = h.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (;;) {
+    while (i !== h.length && /\s/.test(h[i]!)) i++;
+    if (!h.startsWith(lt + '!--', i)) break;
+    if (h.startsWith(lt + '!-->', i)) { i += 5; continue; }
+    if (h.startsWith(lt + '!--->', i)) { i += 6; continue; }
+    let dash = h.indexOf('--', i + 4);
+    while (dash !== -1 && !h.startsWith('-->', dash) && !h.startsWith('--!>', dash)) dash = h.indexOf('--', dash + 1);
+    if (dash === -1) return 0;
+    i = dash + (h[dash + 2] === '!' ? 4 : 3);
+  }
+  if (h.slice(i, i + 9).toLowerCase() !== lt + '!doctype') return 0;
+  const end = h.indexOf('>', i);
+  return end === -1 ? 0 : end + 1;
+}
+
 export function injectBridge(html: string, bridge: string): string {
-  const m = LEADING_DOCTYPE.exec(html);
-  const at = m ? m[0].length : 0;
+  const at = leadingDoctypeEnd(html);
   return html.slice(0, at) + bridge + html.slice(at);
 }
 
@@ -203,7 +223,8 @@ export function artifactPage(
     for(const part of parts)html+=decoder.decode(Uint8Array.from(atob(part),c=>c.charCodeAt(0)),{stream:true});
     html+=decoder.decode();parts.length=0;
     const bridge=${bridgeLit};
-    const inject=(h,b)=>{const m=${LEADING_DOCTYPE.toString().replace(/</g, "\\u003c")}.exec(h);const at=m?m[0].length:0;return h.slice(0,at)+b+h.slice(at)};
+    const doctypeEnd=${leadingDoctypeEnd.toString()};
+    const inject=(h,b)=>{const at=doctypeEnd(h);return h.slice(0,at)+b+h.slice(at)};
     frame.srcdoc=inject(html,bridge);
   })();</script></body></html>`;
 
