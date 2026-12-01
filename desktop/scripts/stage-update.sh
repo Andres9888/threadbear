@@ -187,7 +187,7 @@ if [[ -n "$HOSTS" ]]; then
   # own. The sleep is waited on so a stop needn't sit out the 5 seconds.
   watch_phase() {
     local started="" ahead line nap="" PHASE_TMP="$PHASE.tmp.watch"
-    trap '[[ -z "$nap" ]] || kill "$nap" 2>/dev/null; exit 0' TERM
+    trap '[[ -z "$nap" ]] || kill "$nap" 2>/dev/null || true; exit 0' TERM
     while :; do
       if [[ -z "$started" ]] && { [[ "$2" == 1 ]] || grep -q '^BUILD_STARTED' "$out" 2>/dev/null; }; then
         started=1
@@ -230,7 +230,9 @@ if [[ -n "$HOSTS" ]]; then
   }
   REMOTE_PID=""
   WATCH_PID=""
-  trap '[[ -z "$WATCH_PID" ]] || { kill "$WATCH_PID" 2>/dev/null; wait "$WATCH_PID" 2>/dev/null; }; [[ -z "$REMOTE_PID" ]] || { kill -TERM "$REMOTE_PID" 2>/dev/null; wait "$REMOTE_PID" 2>/dev/null; }; exit 143' TERM
+  # Every step tolerates failing: under set -e a watcher killed before its own
+  # trap is set waits nonzero, and that mustn't skip stopping the build.
+  trap '[[ -z "$WATCH_PID" ]] || { kill "$WATCH_PID" 2>/dev/null || true; wait "$WATCH_PID" 2>/dev/null || true; }; [[ -z "$REMOTE_PID" ]] || { kill -TERM "$REMOTE_PID" 2>/dev/null || true; wait "$REMOTE_PID" 2>/dev/null || true; }; exit 143' TERM
   while IFS= read -r HOST; do
     # A Mac that answers within a few seconds, with no prompt to wait on.
     [[ "$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" uname -s </dev/null 2>/dev/null || true)" == Darwin ]] || continue
