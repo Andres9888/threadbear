@@ -34,6 +34,14 @@ export type ResumeRequest = { threadId: string; text: string };
 // after that means they've moved on, and the resume isn't sent.
 export type SavedResume = ResumeRequest & { requestedAt: string; release?: string; afterSeq?: number };
 
+// A resume on its way to its thread, as kept in run/deferred-resumes.json
+// while the thread is still on a draining runner. from: the runner that took
+// the request, for the note. restartAt: when its 15 minutes start, unless
+// the thread comes across later. replacesSince: set when this is a crash
+// rollback's replay (takeResume). rolledBack: the rollback notice of the
+// start that handled it, so a later start still says so.
+type Delivery = SavedResume & { from: string; restartAt?: string; replacesSince?: number; rolledBack?: string };
+
 // <home>/restart.json. Several requests merge into one: "now" wins and
 // every thread's resume is kept (a later one for the same thread replaces
 // its earlier one).
@@ -113,6 +121,10 @@ export type RunnerStatus = {
 export const RESUME_MAX_AGE_MS = 15 * 60_000;
 export const RESUMES_PER_HOUR = 3;
 const HOUR_MS = 60 * 60_000;
+// How a resume shows in the thread, so one already there isn't sent again.
+const RESUME_WAKE_REASON = 'The runner restarted';
+const RESUME_NOTE_START = 'Note from the runner: ';
+const RESUME_NOTE_END = ' Check tb logs before going on. Your message for after the restart follows.\n\n';
 
 const BUSY: ThreadStatus[] = ['starting', 'running', 'waiting'];
 const ALL: ('inbox' | 'snoozed' | 'archived')[] = ['inbox', 'snoozed', 'archived'];
@@ -130,6 +142,14 @@ export function donePath(home: string): string {
 
 export function resumesPath(home: string): string {
   return path.join(paths.run(home), 'resumes.json');
+}
+
+// Resumes waiting for their threads to come across from a draining runner.
+// restart.json is retired when the primary starts, and restart.done.json
+// when it's marked good, so another restart before the thread came across
+// would otherwise lose them.
+export function deferredResumesPath(home: string): string {
+  return path.join(paths.run(home), 'deferred-resumes.json');
 }
 
 // This runner's own bin/ (the release's, or the checkout's when run from
@@ -198,7 +218,7 @@ export function threadEnv(threadId: string, home: string, basePath = process.env
 }
 
 export type RestarterDeps = {
-  runner: Pick<Runner, 'list' | 'get' | 'send' | 'note' | 'notice' | 'onNotification' | 'events' | 'backgroundWork' | 'threadsWithHooksRunning' | 'threadsBetweenTurns' | 'refuseNewTurns'> & Partial<Pick<Runner, 'threadsRunningActions'>>;
+  runner: Pick<Runner, 'list' | 'get' | 'send' | 'note' | 'notice' | 'onNotification' | 'events' | 'queuedMessages' | 'replaceQueuedText' | 'startedAt' | 'backgroundWork' | 'threadsWithHooksRunning' | 'threadsBetweenTurns' | 'refuseNewTurns'> & Partial<Pick<Runner, 'threadsRunningActions'>>;
   home: string;
   clock: Clock;
   log: Logger;
@@ -209,8 +229,8 @@ export type RestarterDeps = {
   // until their turns end and has the new release take everything else.
   canHandOver?: () => boolean;
   handOver?: (keeps: string[]) => void;
-  // Threads a draining runner still has (on the primary): a resume for one
-  // waits until it comes across (resumeAdopted).
+  // Threads a draining runner still has, or that are on their way across
+  // (on the primary): a resume for one waits until it comes (resumeAdopted).
   elsewhere?: (threadId: string) => boolean;
   version?: string;
   release?: string;
@@ -236,7 +256,9 @@ export class Restarter {
   private pending?: RestartFile;
   private restarting = false;
   // Resumes for threads still on a draining runner, sent when they arrive.
-  private deferred = new Map<string, { saved: RestartFile; r: SavedResume; from: string; again: boolean }>();
+  // Kept in deferredResumesPath too, tried again while that can't be saved.
+  private deferred = new Map<string, Delivery>();
+  private deferredRetry?: TimerHandle;
   private checkQueued = false;
   // Re-checks when background work stops holding the restart.
   private backgroundTimer?: TimerHandle;
@@ -250,6 +272,7 @@ export class Restarter {
     // (threads.delete, the delete_thread tool) stops whatever it was doing
     // without one.
     deps.runner.onNotification((n) => {
+      if (n.method === 'thread.deleted') this.takeDeferred(n.params.threadId);
       if (n.method === 'thread.updated' || n.method === 'thread.deleted') this.queueCheck();
     });
   }
@@ -463,6 +486,7 @@ export class Restarter {
 
   private beginHandover(keeps: string[]): void {
     if (this.restarting || !this.pending) return;
+    this.settleDeferred();
     this.restarting = true;
     this.backgroundTimer?.cancel();
     this.backgroundTimer = undefined;
@@ -485,14 +509,49 @@ export class Restarter {
   // A thread a draining runner kept has come across: the resume it was
   // waiting for goes now, and its 15 minutes count from now.
   resumeAdopted(threadId: string): void {
-    const d = this.deferred.get(threadId);
-    if (!d) return;
+    const r = this.takeDeferred(threadId);
+    if (r) this.resumeOne(r, { deferred: true, adoptedAt: this.deps.clock.now() });
+  }
+
+  // Taken off the file before it's sent, as restart.json is moved aside
+  // first: a resume that brings the runner down isn't sent on every start.
+  private takeDeferred(threadId: string): Delivery | undefined {
+    const r = this.deferred.get(threadId);
+    if (!r) return undefined;
     this.deferred.delete(threadId);
-    this.resumeOne({ ...d.saved, shutdownAt: this.isoNow() }, { ...d.r, requestedAt: this.isoNow() }, d.from, d.again);
+    this.saveDeferred();
+    return r;
+  }
+
+  private saveDeferred(retryMs = 1_000): void {
+    this.deferredRetry?.cancel();
+    this.deferredRetry = undefined;
+    // Once a restart has begun the file is the next runner's: one draining
+    // alongside it mustn't write back what it last knew.
+    if (this.restarting) return;
+    const file = deferredResumesPath(this.deps.home);
+    try {
+      if (this.deferred.size) atomicWriteFileSync(file, JSON.stringify([...this.deferred.values()], null, 2) + '\n', 0o600);
+      else fs.rmSync(file, { force: true });
+    } catch (e) {
+      // Kept here meanwhile. Gone with a crash before a retry works, which
+      // loses a waiting resume, or brings back one that went: resumeOne
+      // knows that one by its message.
+      this.deps.log.warn('could not save deferred resumes', { error: String(e) });
+      this.deferredRetry = this.deps.clock.setTimeout(() => this.saveDeferred(Math.min(retryMs * 2, 30_000)), retryMs);
+    }
+  }
+
+  // The last word on the file before a restart or handover, if a save failed.
+  private settleDeferred(): void {
+    if (this.deferredRetry && !this.restarting) this.saveDeferred();
+    this.deferredRetry?.cancel();
+    this.deferredRetry = undefined;
   }
 
   private begin(): void {
     if (this.restarting || !this.pending) return;
+    this.settleDeferred();
     this.restarting = true;
     this.backgroundTimer?.cancel();
     this.backgroundTimer = undefined;
@@ -516,6 +575,7 @@ export class Restarter {
   // counts as done from here, so a resume's age starts now rather than when
   // the restart was first asked for.
   stopping(): void {
+    this.settleDeferred();
     // Stopping cleanly isn't crashing: the restart this runner handled is done.
     this.proven();
     if (!this.pending || this.pending.shutdownAt) return;
@@ -544,29 +604,37 @@ export class Restarter {
 
   // ------------------------------------------------------- next start
 
+  // At startup, once listening. adoptedDuringStartup: threads that came
+  // across from a draining runner before then (handoverResumes), and when.
+  resumeAfterRestart(adoptedDuringStartup?: ReadonlyMap<string, number>): void {
+    this.deferred = readDeferred(this.deps.home, this.deps.log);
+    this.resumeSaved(adoptedDuringStartup);
+    // Kept threads that came across before this start: the runner that had
+    // them stopped (they load from disk), or one arrived while it started.
+    for (const id of [...this.deferred.keys()]) {
+      if (this.deps.elsewhere?.(id)) continue;
+      const r = this.takeDeferred(id);
+      if (r) this.resumeOne(r, { deferred: true, adoptedAt: adoptedDuringStartup?.get(id) });
+    }
+  }
+
   // Handles the restart.json the previous runner left (it restarted, or
   // crashed while a restart was pending, which comes to the same thing).
   // The file moves to restart.done.json first, so a resume that crashes
   // this runner isn't sent again by the next start of the same release; but
   // if this release keeps crashing and launch.mjs goes back to the last good
   // one, that runner finds restart.done.json with the rollback and resumes
-  // the same threads once more, saying what happened.
-  resumeAfterRestart(): void {
+  // the same threads once more, saying what happened. A resume for a thread
+  // still on a draining runner goes in the deferred file before that.
+  private resumeSaved(adoptedDuringStartup: ReadonlyMap<string, number> | undefined): void {
     const { log, home } = this.deps;
     const file = restartPath(home);
     const done = donePath(home);
+    const pending = fs.existsSync(file);
     let saved: RestartFile | undefined;
     let again = false;
-    if (fs.existsSync(file)) {
+    if (pending) {
       saved = readJsonSync<RestartFile>(file);
-      try {
-        if (saved && typeof saved === 'object') {
-          atomicWriteFileSync(done, JSON.stringify({ ...saved, handledBy: this.version, handledRelease: this.deps.release }, null, 2) + '\n');
-        }
-        fs.unlinkSync(file);
-      } catch (e) {
-        log.warn('could not move restart.json aside', { error: String(e) });
-      }
     } else if (fs.existsSync(done)) {
       // Left by a runner that didn't stay up. Only worth acting on if that
       // runner was the release launch.mjs has just gone back from.
@@ -583,37 +651,68 @@ export class Restarter {
         log.info('restart.done.json is from this release, which has not been marked good yet; keeping it');
         return;
       }
-      try {
-        fs.unlinkSync(done);
-      } catch (e) {
-        log.warn('could not remove restart.done.json', { error: String(e) });
-      }
-      if (!again) return;
     } else {
       return;
     }
-    if (!saved || typeof saved !== 'object') {
-      log.warn('restart.json could not be read; nothing to resume');
+    const valid = saved && typeof saved === 'object' ? saved : undefined;
+    const from = again && typeof valid?.handledBy === 'string' ? valid.handledBy : typeof valid?.fromVersion === 'string' ? valid.fromVersion : 'an unknown version';
+    const ready = valid ? this.sortResumes(valid, again, from) : [];
+    try {
+      if (pending && valid) atomicWriteFileSync(done, JSON.stringify({ ...valid, handledBy: this.version, handledRelease: this.deps.release }, null, 2) + '\n');
+      fs.unlinkSync(pending ? file : done);
+    } catch (e) {
+      log.warn(pending ? 'could not move restart.json aside' : 'could not remove restart.done.json', { error: String(e) });
+    }
+    if (!valid) {
+      if (pending) log.warn('restart.json could not be read; nothing to resume');
       return;
     }
-    const from = again && typeof saved.handledBy === 'string' ? saved.handledBy : typeof saved.fromVersion === 'string' ? saved.fromVersion : 'an unknown version';
-    log.info('restarted', { from, to: this.version, reason: saved.reason, again });
-    for (const r of Array.isArray(saved.resumes) ? saved.resumes : []) {
-      if (!r || typeof r.threadId !== 'string' || typeof r.text !== 'string') continue;
-      this.resumeOne(saved, r, from, again);
-    }
+    log.info('restarted', { from, to: this.version, reason: valid.reason, again });
+    for (const r of ready) this.resumeOne(r, { adoptedAt: adoptedDuringStartup?.get(r.threadId) });
   }
 
+  // The saved request's resumes that can go now. The rest wait in the
+  // deferred file, saved before the request is retired.
   // again: this is the resume after a crash rollback, standing in for the
   // one the crashed release sent (or never got to send) for the same
   // restart, which shouldn't count against the thread's hourly limit.
-  private resumeOne(saved: RestartFile, r: SavedResume, from: string, again = false): void {
-    const { runner, log, home } = this.deps;
-    if (this.deps.elsewhere?.(r.threadId)) {
-      log.info('the thread to resume is still finishing on the old runner; resuming it when it comes across', { threadId: r.threadId });
-      this.deferred.set(r.threadId, { saved, r, from, again });
-      return;
+  private sortResumes(saved: RestartFile, again: boolean, from: string): Delivery[] {
+    const ready: Delivery[] = [];
+    let changed = false;
+    for (const r of Array.isArray(saved.resumes) ? saved.resumes : []) {
+      if (!r || typeof r.threadId !== 'string' || typeof r.text !== 'string') continue;
+      // From the shutdown if the old runner got that far; else from when this
+      // thread asked (a later request merged in has its own time).
+      const restartAt = saved.shutdownAt ?? r.requestedAt ?? saved.requestedAt;
+      const prior = this.deferred.get(r.threadId);
+      // A rollback meeting the request the crashed release had deferred: it
+      // was never sent, so it still waits, now saying what happened.
+      if (prior && prior.requestedAt === r.requestedAt && prior.afterSeq === r.afterSeq && prior.text === r.text && prior.release === r.release) {
+        if (this.deps.rolledBack) {
+          this.deferred.set(r.threadId, { ...prior, from, rolledBack: this.deps.rolledBack });
+          changed = true;
+        }
+        continue;
+      }
+      const at = Date.parse(restartAt ?? '');
+      const d: Delivery = { ...r, from, restartAt, ...(again && Number.isFinite(at) ? { replacesSince: at } : {}), ...(this.deps.rolledBack ? { rolledBack: this.deps.rolledBack } : {}) };
+      if (this.deps.elsewhere?.(r.threadId)) {
+        this.deps.log.info('the thread to resume is still finishing on the old runner; resuming it when it comes across', { threadId: r.threadId });
+        this.deferred.set(r.threadId, d);
+        changed = true;
+      } else {
+        changed = this.deferred.delete(r.threadId) || changed;
+        ready.push(d);
+      }
     }
+    if (changed) this.saveDeferred();
+    return ready;
+  }
+
+  // deferred: one that waited for its thread to come across, adoptedAt when
+  // it did (undefined if it came before this runner started).
+  private resumeOne(r: Delivery, { deferred = false, adoptedAt }: { deferred?: boolean; adoptedAt?: number }): void {
+    const { runner, log, home } = this.deps;
     let thread: ThreadSummary;
     try {
       thread = runner.get(r.threadId);
@@ -623,37 +722,64 @@ export class Restarter {
     }
     try {
       const now = this.deps.clock.now();
-      // From the shutdown if the old runner got that far; else from when this
-      // thread asked (a later request merged in has its own time).
-      const at = Date.parse(saved.shutdownAt ?? r.requestedAt ?? saved.requestedAt);
+      let at = adoptedAt ?? Date.parse(r.restartAt ?? r.requestedAt);
+      if (deferred && adoptedAt === undefined) {
+        // It came across from disk: its turn on the old runner may have run
+        // well past the restart, so its last activity there counts if later
+        // (not since this start, when recovery may have started its queue).
+        const activity = Date.parse(thread.lastActivityAt);
+        if (activity < runner.startedAt && (!Number.isFinite(at) || activity > at)) at = activity;
+      }
       const fresh = Number.isFinite(at) && now - at < RESUME_MAX_AGE_MS;
       const branch = this.deps.branch && this.deps.branch !== 'main' ? ` (from branch ${this.deps.branch})` : '';
-      let note = `Runner restarted: ${from} to ${this.version}${branch}`;
-      if (this.deps.rolledBack) note += `\n\n${this.deps.rolledBack}`;
+      let note = `Runner restarted: ${r.from} to ${this.version}${branch}`;
+      const rolledBack = this.deps.rolledBack ?? r.rolledBack;
+      if (rolledBack) note += `\n\n${rolledBack}`;
       const warning = this.wrongRelease(r);
-      if (warning && !this.deps.rolledBack) note += `\n\n${warning}`;
-      const why = !fresh
+      if (warning && !rolledBack) note += `\n\n${warning}`;
+      // The note is only for the app; the model hears about a rollback, or a
+      // release that isn't the one it deployed, from the message itself.
+      const heads = [rolledBack, warning].filter(Boolean);
+      const text = heads.length ? `${RESUME_NOTE_START}${heads.join(' ')}${RESUME_NOTE_END}${r.text}` : r.text;
+      // A deferred resume may be in the thread already: sent by an older
+      // release after a rollback (it doesn't know the deferred file), or by
+      // this one before a failed save of the file. A rollback's replay
+      // updates a copy still queued rather than queueing a second.
+      const checkSent = deferred && r.replacesSince === undefined;
+      if (checkSent || r.replacesSince !== undefined) {
+        const queued = runner.queuedMessages(r.threadId).find((m) => isResume(m, r.text));
+        if (queued && r.replacesSince !== undefined) {
+          runner.replaceQueuedText(r.threadId, queued.turnId, text);
+          runner.note(r.threadId, note);
+          return;
+        }
+        if (queued) {
+          log.info('a deferred resume is already queued; not sending it again', { threadId: r.threadId });
+          return;
+        }
+      }
+      let why = !fresh
         ? `the request is more than ${RESUME_MAX_AGE_MS / 60_000} minutes old`
         : thread.archivedAt
           ? 'this thread is archived'
           : thread.snoozedUntil !== undefined && Date.parse(thread.snoozedUntil) > now
             ? 'this thread is snoozed'
-            : this.spokenSince(r)
-              ? 'a message was sent to this thread after the restart was asked for'
-              : !takeResume(home, r.threadId, now, again ? Date.parse(saved.shutdownAt ?? r.requestedAt ?? saved.requestedAt) : undefined)
-                ? `this thread has already been resumed ${RESUMES_PER_HOUR} times in the last hour`
-                : undefined;
+            : undefined;
+      // Checked even when it won't go, so one already sent gets no second note.
+      const since = checkSent || !why ? this.sinceRequest(r, checkSent) : undefined;
+      if (since === 'sent') {
+        log.info('a deferred resume was already sent; not sending it again', { threadId: r.threadId });
+        return;
+      }
+      if (!why && since === 'spoken') why = 'a message was sent to this thread after the restart was asked for';
+      if (!why && !takeResume(home, r.threadId, now, r.replacesSince)) why = `this thread has already been resumed ${RESUMES_PER_HOUR} times in the last hour`;
       if (why) note += `\n\nNot carrying on by itself: ${why}.`;
       runner.note(r.threadId, note);
       if (why) {
         log.info('not resuming a thread after the restart', { threadId: r.threadId, why });
         return;
       }
-      // The note is only for the app; the model hears about a rollback, or a
-      // release that isn't the one it deployed, from the message itself.
-      const heads = [this.deps.rolledBack, warning].filter(Boolean);
-      const text = heads.length ? `Note from the runner: ${heads.join(' ')} Check tb logs before going on. Your message for after the restart follows.\n\n${r.text}` : r.text;
-      runner.send(r.threadId, text, [], { origin: 'runner', wakeReason: 'The runner restarted' });
+      runner.send(r.threadId, text, [], { origin: 'runner', wakeReason: RESUME_WAKE_REASON });
       log.info('resumed a thread after the restart', { threadId: r.threadId });
     } catch (e) {
       log.error('could not resume a thread after the restart', { threadId: r.threadId, error: String(e) });
@@ -666,14 +792,21 @@ export class Restarter {
     return `Release ${r.release} isn't running (this is ${this.deps.release ?? 'a runner run from source'}), so the change it carries isn't live.`;
   }
 
-  // Someone wrote in the thread after it asked to be carried on: the resume
-  // would talk over them.
-  private spokenSince(r: SavedResume): boolean {
-    if (typeof r.afterSeq !== 'number') return false;
+  // What happened in the thread after it asked to be carried on. spoken:
+  // someone wrote, or the runner stopped before their queued words went
+  // (recover's note), and the resume would talk over them. sent: this resume
+  // is there already (checkSent).
+  private sinceRequest(r: SavedResume, checkSent: boolean): 'spoken' | 'sent' | undefined {
+    if (typeof r.afterSeq !== 'number') return undefined;
+    let spoken = false;
     for (let after = r.afterSeq; ; ) {
       const page = this.deps.runner.events(r.threadId, { afterSeq: after, limit: 10_000 }).events;
-      if (page.some((e) => e.type === 'user.message' && e.origin !== 'runner')) return true;
-      if (page.length < 10_000) return false;
+      for (const e of page) {
+        if (e.type === 'user.message' && checkSent && isResume(e, r.text)) return 'sent';
+        if ((e.type === 'user.message' && e.origin !== 'runner') || (e.type === 'system.note' && e.queuedUserInput)) spoken = true;
+      }
+      if (spoken && !checkSent) return 'spoken';
+      if (page.length < 10_000) return spoken ? 'spoken' : undefined;
       after = page[page.length - 1].seq;
     }
   }
@@ -681,6 +814,64 @@ export class Restarter {
   private isoNow(): string {
     return new Date(this.deps.clock.now()).toISOString();
   }
+}
+
+// The deferred file as the last primary left it. Anything unreadable is
+// dropped, as a thread's resume would be with restart.json.
+function readDeferred(home: string, log: Logger): Map<string, Delivery> {
+  const out = new Map<string, Delivery>();
+  const file = deferredResumesPath(home);
+  if (!fs.existsSync(file)) return out;
+  const all = readJsonSync<unknown>(file);
+  if (!Array.isArray(all)) {
+    log.warn('deferred-resumes.json could not be read; dropping it');
+    return out;
+  }
+  for (const r of all as Partial<Delivery>[]) {
+    if (r && typeof r.threadId === 'string' && typeof r.text === 'string' && typeof r.from === 'string') out.set(r.threadId, r as Delivery);
+  }
+  return out;
+}
+
+// The runner's own resume message carrying this text, with or without the
+// note a rollback or another release puts in front.
+function isResume(m: { origin?: string; wakeReason?: string; text: string }, text: string): boolean {
+  if (m.origin !== 'runner' || m.wakeReason !== RESUME_WAKE_REASON) return false;
+  if (m.text === text) return true;
+  const end = m.text.startsWith(RESUME_NOTE_START) ? m.text.indexOf(RESUME_NOTE_END) : -1;
+  return end !== -1 && m.text.slice(end + RESUME_NOTE_END.length) === text;
+}
+
+// A handover's adopt can come before the primary listens, or before its
+// Restarter exists (main.ts connects to draining runners first). Its resume
+// waits until startup's own (ready), and its 15 minutes count from when it
+// came; a crashed one's carry-on is startup's then too, after the resume.
+export function handoverResumes(
+  runner: Pick<Runner, 'holdWaits' | 'adopt' | 'carryOnStopped'>,
+  restarter: () => Pick<Restarter, 'resumeAdopted' | 'resumeAfterRestart'>,
+  clock: Clock,
+) {
+  const adoptedDuringStartup = new Map<string, number>();
+  return {
+    adopt(threadId: string, o?: { crashed?: boolean }) {
+      const t = runner.adopt(threadId, o);
+      if (runner.holdWaits) {
+        if (t && !adoptedDuringStartup.has(threadId)) adoptedDuringStartup.set(threadId, clock.now());
+        return t;
+      }
+      restarter().resumeAdopted(threadId);
+      // Cut off mid-turn if the old runner crashed with it: carried on.
+      if (o?.crashed) runner.carryOnStopped(threadId);
+      return t;
+    },
+    ready() {
+      try {
+        restarter().resumeAfterRestart(adoptedDuringStartup);
+      } finally {
+        adoptedDuringStartup.clear();
+      }
+    },
+  };
 }
 
 // The notice while a restart waits. onYou of the waiting threads are
