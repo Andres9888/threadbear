@@ -393,14 +393,9 @@ brief, and his words. It answers with a time, a topic, or both:
   does.
 - **A topic** ("woodworking") waits for the librarian. While any thread is
   waiting on one, every look lists them, and its answer's `wake` names the
-  ones Mike's own messages in the looked-at thread are about. Each of those
-  goes to a second opinion on the strong model, shown that one wait's words
-  and the looked-at thread as the look saw it, and only a yes wakes it. A
-  check with no answer is asked again by itself up to three times, 10, 20
-  and 40 minutes on, then dropped (in memory only). The look's model listed
-  every wait it was shown, and on 20 Nov and 1 Dec 2026 a thread about lost
-  rings and one about an X post woke a thread waiting until "Dad's Pixel
-  has shown up on wireless adb" (`Librarian.checkWakes`). Each wakes,
+  ones Mike's own messages in the looked-at thread are about. One wakes only
+  if a second opinion on the strong model, shown that wait and the thread
+  as the look saw it, says yes (`Librarian.checkWakes`). Each wakes,
   unread, with a `system.note` saying where ("Woke up: you talked about
   woodworking in "Router table jig"."). A topic with no time has the far-off
   `snoozedUntil`; with one, whichever comes first wakes it.
