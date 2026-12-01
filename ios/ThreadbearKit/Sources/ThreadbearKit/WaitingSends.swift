@@ -58,8 +58,9 @@ public enum WaitingSends {
     static func landed(_ send: WaitingSend, words: String, as text: String) -> Bool {
         let videos = send.videos ?? 0
         guard videos > 0 else { return text == words }
-        let paths = text.matches(of: /`[^`\n]*\.(?:mp4|mov)`/).count
-        return paths == videos && wordsAround(text) == wordsAround(words)
+        // Paths his own words already had (a file named in the message) aren't videos.
+        func paths(_ s: String) -> Int { s.matches(of: /`[^`\n]*\.(?:mp4|mov)`/).count }
+        return paths(text) == paths(words) + videos && wordsAround(text) == wordsAround(words)
     }
 
     private static func wordsAround(_ text: String) -> String {

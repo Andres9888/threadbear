@@ -63,6 +63,10 @@ import Testing
         #expect(WaitingSends.shown(unplaced, messages: other).map(\.id) == ["w"])
         let short = [PhoneMessage(seq: 11, role: .user, text: "this one\n\n`/m/a-1.mp4`", origin: "phone", at: t0)]
         #expect(WaitingSends.shown(unplaced, messages: short).map(\.id) == ["w"])
+        // A video file named in the words is his, not one of the videos.
+        let named = [WaitingSend(commandId: "n", state: .taken, text: "Compare [Video 1] with `/tmp/old.mp4`", videos: 1, createdAt: ms)]
+        let namedLanded = [PhoneMessage(seq: 14, role: .user, text: "Compare `/m/new-4.mp4` with `/tmp/old.mp4`", origin: "phone", at: t0)]
+        #expect(WaitingSends.shown(named, messages: namedLanded).isEmpty)
         let alone = [WaitingSend(commandId: "x", state: .taken, text: "", videos: 1, createdAt: ms)]
         #expect(WaitingSends.shown(alone, messages: [PhoneMessage(seq: 12, role: .user, text: "`/m/c-3.mp4`", origin: "phone", at: t0)]).isEmpty)
         #expect(WaitingSends.shown(alone, messages: [PhoneMessage(seq: 13, role: .user, text: "yes", origin: "phone", at: t0)]).map(\.id) == ["x"])
