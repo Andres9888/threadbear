@@ -1236,7 +1236,10 @@ impl SidePane {
                 .child(open_button)
                 .child(self.artifact_visibility_menu(thread_id, opened, visibility, working, cx));
 
-            let copy_thread = thread_id.to_owned();
+            // `thread_id` here is the file panel's key (`panel_key`), so the
+            // check is the file panel's, as change_publication's is: the
+            // thread's preview map never has it, and the press did nothing.
+            let copy_panel = thread_id.to_owned();
             row = row.child(
                 PushButton::new(
                     "hl-page-copy-link",
@@ -1247,16 +1250,16 @@ impl SidePane {
                     cx,
                     cx.listener(move |this, _, _, cx| {
                         if !this
-                            .previews
-                            .get(&copy_thread)
-                            .is_some_and(|preview| preview.opened == opened)
+                            .file_panels
+                            .get(&copy_panel)
+                            .is_some_and(|meta| meta.opened == opened)
                         {
                             return;
                         }
                         let Some(open) = this
                             .files
                             .open
-                            .get_mut(&copy_thread)
+                            .get_mut(&copy_panel)
                             .filter(|file| file.opened == opened)
                         else {
                             return;
@@ -1640,10 +1643,19 @@ impl SidePane {
         message: String,
         cx: &mut Context<Self>,
     ) {
-        self.files.open.insert(
-            thread_id.to_owned(),
-            OpenFile::new(path.to_owned(), opened, FileBody::Failed { message }),
-        );
+        // A re-read that failed (the file gone for a moment: an agent's
+        // checkout, or rm then write) keeps the folder watch, as show_read
+        // does, so the file coming back reads again. Dropped, the preview
+        // stayed on the error for good.
+        let watch = self
+            .files
+            .open
+            .remove(thread_id)
+            .filter(|f| f.path == path)
+            .and_then(|f| f._file_watch);
+        let mut open = OpenFile::new(path.to_owned(), opened, FileBody::Failed { message });
+        open._file_watch = watch;
+        self.files.open.insert(thread_id.to_owned(), open);
         cx.notify();
     }
 

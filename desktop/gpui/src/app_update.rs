@@ -981,9 +981,19 @@ impl Threadbear {
                 }
             },
             // No Mac answered, or its lease was busy: the next look tries again.
-            Some(4) => self.updater.waiting_for_host = true,
-            // None is trusted to: also tried again, once Mike names one.
-            Some(5) => {}
+            // So does one that couldn't build anywhere (none trusted to), once
+            // Mike names one. Neither built: a Try Again of a failed tree no
+            // longer counts as failed, or every later look would skip it and
+            // the panel wait for good.
+            Some(4) | Some(5) => {
+                if status == Some(4) {
+                    self.updater.waiting_for_host = true;
+                }
+                if self.updater.failed.as_deref() == Some(tree.as_str()) {
+                    self.updater.failed = None;
+                    self.updater.failed_reason = None;
+                }
+            }
             // Another build holds the lock: the next look sees how it went.
             Some(3) => {}
             _ => {
