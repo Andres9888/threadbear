@@ -185,7 +185,9 @@ these strings, written from it. Its one state runners don't see is
   move's 24 tickets bound that), and is named with the move
   (`storageOwners.moveId`): when the move ends, however it ends, every
   upload made for it goes, listed in `movePacked` or not, and S gets its
-  bytes back. The main Mac's own chunks are Convex uploads with no such
+  bytes back. `movePacked` from a runner key lists only uploads made for
+  that move (any other file of S's, a picture or a box's save, would go
+  with them). The main Mac's own chunks are Convex uploads with no such
   record, so when its `movePacked` (or a chunk) fails because the move
   ended meanwhile, its runner names them in `moves:moveDropChunks {
   moveId, chunks }` (owner only, once the move has ended), which deletes
