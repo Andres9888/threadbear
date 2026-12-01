@@ -109,4 +109,30 @@ class ReplyButtonsTest {
             }
         }
     }
+
+    private fun cpuSeconds(run: () -> Unit): Double {
+        val bean = java.lang.management.ManagementFactory.getThreadMXBean()
+        val start = bean.currentThreadCpuTime
+        run()
+        return (bean.currentThreadCpuTime - start) / 1e9
+    }
+
+    @Test fun aParagraphWithNoButtonIsQuick() {
+        // R19 (2 Dec), as the iPhone's R10 fix: the button match tried every
+        // start of a paragraph with none in it, seconds for 20 KB of `[` or
+        // `|`, on the main thread for every paragraph drawn.
+        for (text in listOf("[".repeat(20_000), "| ".repeat(10_000))) {
+            var split = ReplyButtons.Trailing("", emptyList())
+            val seconds = cpuSeconds { split = ReplyButtons.trailing(text) }
+            assertTrue(seconds < 0.2, "${text.take(4)}…: $seconds s")
+            assertTrue(split.links.isEmpty())
+            assertEquals(text.trim { it == ' ' || it == '\t' }, split.text)
+        }
+        // A button at the end, after the same run, is still found.
+        val ending = "| ".repeat(50) + "Ship it [Go](button:abcd1234). "
+        assertEquals(listOf(ReplyButtons.Link("abcd1234", "Go")), ReplyButtons.trailing(ending).links)
+        assertTrue(ReplyButtons.endsInButton("[Go](button:abcd1234) · "))
+        assertTrue(!ReplyButtons.endsInButton("[Go](button:abcd1234) and more"))
+        assertTrue(!ReplyButtons.endsInButton(")"))
+    }
 }

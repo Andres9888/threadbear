@@ -22,12 +22,30 @@ object ReplyButtons {
     fun trailing(text: String): Trailing {
         var rest = text
         val links = mutableListOf<Link>()
-        while (true) {
+        while (endsInButton(rest)) {
             val match = trailingLink.matchEntire(rest) ?: break
             links.add(0, Link(match.groupValues[3], match.groupValues[2]))
             rest = match.groupValues[1]
         }
         return Trailing(rest.trim { it == ' ' || it == '\t' }, links)
+    }
+
+    /**
+     * Whether `text` can end in a button link, looked at from its end: the
+     * match above tries every start, which took seconds on the main thread
+     * for a long paragraph of `[` or `|` with no button in it
+     * (ReplyButtons.swift's endsInButton, R10).
+     */
+    internal fun endsInButton(text: String): Boolean {
+        var end = text.length
+        while (end > 0) {
+            val c = text[end - 1]
+            if (c.isWhitespace() || c in ".,;·|") end-- else break
+        }
+        if (end == 0 || text[end - 1] != ')') return false
+        // "](button:" then 8 id characters then ")": 18 in all.
+        val start = end - 18
+        return start >= 0 && text.startsWith("](button:", start)
     }
 
     private val anyButton = Regex("""\[([^\]\n]+)\]\(button:([^)\s]*)\)""")
