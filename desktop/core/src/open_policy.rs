@@ -1838,6 +1838,24 @@ pub fn link_question(url: &str, app: &str) -> Question {
     }
 }
 
+/// `link_question`, for the app the system would start: one that isn't
+/// installed where apps go (a bundle in a project folder that claimed the
+/// link's scheme, which Launch Services registers on sight) is named with
+/// its folder, and that opening the link runs it, as a file opening in one
+/// is (`open_kind`). It only said the app's name.
+pub fn link_question_for(url: &str, app: &OpeningApp) -> Question {
+    let mut question = link_question(url, &app.name);
+    if !installed_where_apps_are(&app.path) {
+        let folder = app
+            .path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        question.detail = format!("It isn't a web page: it starts {}, an app in {folder}, not one installed where apps go, so opening it would run that app. It's from a thread, so Threadbear asks first.\n\n{url}", app.name);
+    }
+    question
+}
+
 /// Threadbear's own scheme, never handed back to the system.
 pub fn is_own_scheme(url: &str) -> bool {
     scheme(url).is_some_and(|s| s == "threadbear")
@@ -3288,6 +3306,25 @@ mod tests {
             link_kind("mailto:mike@example.com?subject=Hi%20there&body=Line%0Atwo"),
             LinkKind::Ask(_)
         ));
+    }
+
+    /// A scheme claimed by an app sitting in a project folder: the question
+    /// says where that app is and that it would run, as a file's does.
+    #[test]
+    fn a_link_question_names_an_app_outside_where_apps_go() {
+        let app = |path: &str| OpeningApp {
+            path: PathBuf::from(path),
+            bundle_id: None,
+            name: "Preview".to_owned(),
+        };
+        let stray = link_question_for("docview:show", &app("/Users/x/dev/repo/build/Preview.app"));
+        assert!(stray
+            .detail
+            .contains("an app in /Users/x/dev/repo/build, not one installed where apps go"));
+        assert!(stray.detail.ends_with("\n\ndocview:show"));
+        assert_eq!(stray.title, "Open this link in Preview?");
+        let installed = link_question_for("docview:show", &app("/System/Applications/Preview.app"));
+        assert_eq!(installed, link_question("docview:show", "Preview"));
     }
 
     #[test]
