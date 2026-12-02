@@ -41,14 +41,15 @@ export const ceilingPart = {
     return !above(this.authorityNow(st.rec.id), { mode: ceilingMode(ceiling) });
   },
 
-  // A restricted helper update may be with the adapter while it prepares
-  // the prompt. Keep that turn within its ceiling until it settles, since
-  // the runner cannot tell when every provider has read the input.
+  // A restricted helper brief or update may be with the adapter while it
+  // prepares the prompt. Keep that turn within its ceiling until it
+  // settles, since the runner cannot tell when every provider has read the
+  // input.
   checkHelperPermissionChange(this: Runner, st: ThreadState, mode: PermissionMode): void {
     const turn = st.rt.turn;
     const ceiling = turn?.helperRunId ? turn.ceilings?.get(turn.turnId) : undefined;
     if (ceiling && raises(mode, ceiling)) {
-      throw new RpcError(ErrorCode.busy, 'This helper is reading an update from its coordinator. Try raising its permissions after the turn finishes.');
+      throw new RpcError(ErrorCode.busy, 'This helper is working on words from its coordinator, which has less access. Try raising its permissions after the turn finishes.');
     }
   },
 

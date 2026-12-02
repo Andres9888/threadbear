@@ -112,14 +112,20 @@ coordinator can run multiple spawned threads in parallel (no one-at-a-time cap)
 using `create_thread` (defaulting to the project's folder and pinning the new
 thread to the project) or `coordinator` action `startHelper`, and can send
 follow-ups to a task's thread via `resumeHelper` (or `send_message`).
-Model and login changes wait for a later dispatch. An update can only reach
-a task thread or helper that has no more access than the coordinator has saved. The
-runner keeps restricted updates in its own queue so it can check that
+Model and login changes wait for a later dispatch. A start brief, a
+resume of a run that has ended (completed, failed, interrupted or stopped)
+and an update alike can only reach a task thread or helper that has no
+more access than the coordinator has saved, and carry that saved mode as
+their ceiling, bound to the run (Daybreak finding 223, 2 Dec 2026: a resume
+of an ended run skipped this). A refused resume changes nothing about the
+run or the helper. The
+runner keeps restricted words in its own queue so it can check that
 limit again just before sending. The helper report tells the coordinator if
-a change of permissions kept an update from reaching the helper. Wait
-until the turn reading a restricted update finishes before raising the
-helper's permissions above that update's limit. Pausing ends that run and
-a later explicit resume uses its new brief.
+a change of permissions kept a brief or update from reaching the helper. Wait
+until the turn reading a restricted brief or update finishes before raising the
+helper's permissions above its limit. A restart's carry-on of a helper's run
+keeps the brief's ceiling too, and isn't sent to a helper raised above it.
+Pausing ends that run and a later explicit resume uses its new brief.
 
 **Restarts.** A runner update (a handover or a plain restart), a crash or a
 reboot cuts off a helper mid-turn. Coordinator and helper sessions never stay
