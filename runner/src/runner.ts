@@ -3382,8 +3382,12 @@ export class Runner {
       told(input.id ?? msg.turnId);
       held.told(input.id ?? msg.turnId);
     };
-    if (command) rt.session!.send({ ...input, text, images });
-    else if (!this.compactFirst(st, msg, send)) send();
+    if (command) {
+      // A /<skill> is new work too (housekeeping reset freshWork): Codex's
+      // last review.
+      if (rt.turn?.freshWork) rt.turn.clearsCarry = true;
+      rt.session!.send({ ...input, text, images });
+    } else if (!this.compactFirst(st, msg, send)) send();
     if (msg.reviewId && !rec.reviewDeliveries?.includes(msg.reviewId)) {
       (rec.reviewDeliveries ??= []).push(msg.reviewId);
       // A persisted transcript row is not proof of dispatch: both initial

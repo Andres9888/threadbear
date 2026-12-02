@@ -1318,7 +1318,7 @@ test("finding 224, fifth review: a stopped message of Mike's that carried a save
 // Gemini's sixth review: a slash command the CLI runs (/compact) isn't new
 // work on those words, so it doesn't end the carry ceiling; it's ended only
 // once Mike's words reach the agent (deliver's send).
-for (const command of ['/compact', '/deslop the runner'] as const) test(`finding 224, sixth review: ${command === '/compact' ? 'a /compact keeps' : 'a skill ends'} the carry ceiling`, async () => {
+for (const command of ['/compact', '/deslop the runner', 'failed skill'] as const) test(`finding 224, sixth review: ${command === '/compact' ? 'a /compact keeps' : command === 'failed skill' ? 'a skill the model started on, then failed, ends' : 'a skill ends'} the carry ceiling`, async () => {
   const s = setup('ask');
   const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
   assert.equal(r.error, false, r.text);
@@ -1329,9 +1329,12 @@ for (const command of ['/compact', '/deslop the runner'] as const) test(`finding
   session().result('failed', undefined, 'fetch failed', { errorKind: 'network' });
   await tick();
   s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
-  s.h.runner.send(child.id, command);
+  s.h.runner.send(child.id, command === 'failed skill' ? '/deslop the runner' : command);
   for (let i = 0; i < 5; i++) await tick();
-  session().result('completed');
+  if (command === 'failed skill') {
+    session().text('m9', 'Looking');
+    session().result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+  } else session().result('completed');
   for (let i = 0; i < 10; i++) await tick();
   assert.equal(st.rt.turn, undefined);
   // A skill is Mike's own work on the session (Codex's last review).
