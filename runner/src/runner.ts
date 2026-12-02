@@ -394,9 +394,11 @@ export type Turn = {
   // Started by new work from Mike or a Full sender, with nothing below
   // Full joining it since (noteTurnCeiling)...
   freshWork?: boolean;
-  // ...and that work sent to its agent: its end, however it ends, ends
-  // carryCeiling too (runner/ceiling.ts, carryOnCeiling).
+  // ...and that work sent to its agent: its end, once the model has
+  // started on it, ends carryCeiling too (runner/ceiling.ts, carryOnCeiling).
   clearsCarry?: boolean;
+  // A slash command that only tends the session (/compact, /status).
+  housekeeping?: boolean;
   deliveryKnown?: boolean;
   startedMessages?: Set<string>;
   cancelledMessages?: Set<string>;
@@ -3228,6 +3230,12 @@ export class Runner {
     if (command && rt.turn) {
       rt.turn.command = true;
       if (/^\/(compact|review|clear)\b/i.test(msg.text.trim())) rt.turn.noSteer = true;
+      // Housekeeping, not work on what the session holds: it doesn't end
+      // the carry ceiling (a /<skill> does). Codex's last review.
+      if (/^\/(compact|clear|new|status|context|cost|usage)\b/i.test(msg.text.trim())) {
+        rt.turn.housekeeping = true;
+        rt.turn.freshWork = false;
+      }
     }
     // Saved stopped messages are merged in after the last check below, as
     // nothing waits after it (Gemini's fifth review).
@@ -4607,8 +4615,10 @@ export class Runner {
     rt.turn = undefined;
     // Its agent got to the end of a turn: what it was sent, it has read.
     // Not a turn the runner answered or held itself, which ran no agent.
-    // Nor a slash command (/compact, /status), which isn't work on them.
-    if (finished && !finished.local && !finished.command && (outcome === 'completed' || finished.clearsCarry)) delete rec.carryCeiling;
+    // Nor housekeeping (/compact, /status), which isn't work on them. New
+    // work ends it once the model has started on it, however it ends: a
+    // CLI that failed to start never had it (Codex's last review).
+    if (finished && !finished.local && !finished.housekeeping && (outcome === 'completed' || (finished.clearsCarry && finished.modelOutput))) delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself

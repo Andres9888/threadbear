@@ -1318,7 +1318,7 @@ test("finding 224, fifth review: a stopped message of Mike's that carried a save
 // Gemini's sixth review: a slash command the CLI runs (/compact) isn't new
 // work on those words, so it doesn't end the carry ceiling; it's ended only
 // once Mike's words reach the agent (deliver's send).
-test('finding 224, sixth review: a /compact keeps the carry ceiling', async () => {
+for (const command of ['/compact', '/deslop the runner'] as const) test(`finding 224, sixth review: ${command === '/compact' ? 'a /compact keeps' : 'a skill ends'} the carry ceiling`, async () => {
   const s = setup('ask');
   const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
   assert.equal(r.error, false, r.text);
@@ -1329,12 +1329,13 @@ test('finding 224, sixth review: a /compact keeps the carry ceiling', async () =
   session().result('failed', undefined, 'fetch failed', { errorKind: 'network' });
   await tick();
   s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
-  s.h.runner.send(child.id, '/compact');
+  s.h.runner.send(child.id, command);
   for (let i = 0; i < 5; i++) await tick();
   session().result('completed');
   for (let i = 0; i < 10; i++) await tick();
   assert.equal(st.rt.turn, undefined);
-  assert.equal(st.rec.carryCeiling, 'ask');
+  // A skill is Mike's own work on the session (Codex's last review).
+  assert.equal(st.rec.carryCeiling, command === '/compact' ? 'ask' : undefined);
   s.sched.stop();
 });
 
@@ -1387,9 +1388,19 @@ for (const raised of [true, false]) test(`finding 224, third review: the runner'
     s.h.runner.send(child.id, 'Go on');
     for (let i = 0; i < 5; i++) await tick();
     assert.equal(st.rec.carryCeiling, 'ask', 'until his turn ends');
-    s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+    const live = s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+    // Failed before the model started on it (a CLI that never came up):
+    // not new work yet (Codex's last review).
+    live.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
     await tick();
-    assert.equal(st.rec.carryCeiling, undefined, "Mike's own new work starts afresh, even one that failed");
+    assert.equal(st.rec.carryCeiling, 'ask', 'the model never started on his words');
+    s.h.runner.send(child.id, 'Go on, again');
+    for (let i = 0; i < 5; i++) await tick();
+    const again = s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+    again.text('m9', 'On it');
+    again.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+    await tick();
+    assert.equal(st.rec.carryCeiling, undefined, "Mike's own new work starts afresh once the model is on it, even one that failed");
   } else {
     // Its agent finished a turn: the ceiling is done with.
     s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('completed');
