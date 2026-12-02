@@ -341,7 +341,16 @@ test("home's patches load as they are, but a home patch folder changed in a wind
   const v = trust.checkHome(file);
   assert.equal(!v.trusted && v.reason, 'changed');
   const hash = !v.trusted && v.reason === 'changed' ? v.hash : '';
-  assert.ok(trust.trust(file, hash));
+  // Trusted in the same millisecond as that write (a ctime has a fraction,
+  // Date.now doesn't): what was trusted isn't seen as changed after it.
+  const realNow = Date.now;
+  const ms = Math.floor(fs.statSync(file).ctimeMs);
+  Date.now = () => ms;
+  try {
+    assert.ok(trust.trust(file, hash));
+  } finally {
+    Date.now = realNow;
+  }
   assert.equal(trust.checkHome(file).trusted, true);
 });
 
