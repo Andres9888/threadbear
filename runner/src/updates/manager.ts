@@ -167,7 +167,8 @@ export class CliUpdates {
     });
     // Codex's archives read now, while the runner loads its threads, rather
     // than when the first Codex process starts. prepare never fails.
-    if (this.managedCodex() && !this.configOff('codex')) this.preparing = this.copies.prepare();
+    // With updates off the Updates panel still shows the previous copy.
+    if (this.managedCodex()) this.preparing = this.copies.prepare({ current: !this.configOff('codex') });
     // A previous update that was running when the runner stopped didn't
     // finish; say so rather than show it running forever.
     for (const p of PROVIDERS) {

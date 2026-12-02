@@ -249,19 +249,24 @@ test('reading ahead never waits on a FIFO, reads no file the archives do not nam
   const kept = fs.readFileSync(archive);
   fs.rmSync(archive);
   execFileSync('mkfifo', [archive]);
-  await new CodexIntegrity().prepare(folder, pins);
-  assert.equal(new CodexIntegrity().check(folder, pins), false);
-  // Bytes that aren't gzip: the worker's failure comes back at once.
+  await integrity.prepare(folder, pins);
+  assert.equal(integrity.check(folder, pins), false);
+  // Bytes that aren't gzip: the worker's failure comes back at once. Each
+  // archive put back is read again, not answered from the last look.
   fs.rmSync(archive);
   fs.writeFileSync(archive, 'not gzip');
-  assert.equal(new CodexIntegrity().check(folder, pins), false);
+  assert.equal(integrity.check(folder, pins), false);
+  fs.rmSync(archive);
   fs.writeFileSync(archive, kept);
-  assert.equal(new CodexIntegrity().check(folder, pins), true);
+  assert.equal(integrity.check(folder, pins), true);
   assert.ok(Date.now() - started < 20_000, 'nothing waited for the time limit');
 });
 
 test('a planted archive cannot fill memory with names, and a stopped read-ahead still leaves checks working', async () => {
   assert.throws(() => archiveFileDigests(tgz([{ name: 'package/PaxHeader', type: 'x', body: paxRecord('path', 'package/' + 'n'.repeat(5000)) }, { name: 'package/x', body: 'x' }])), /too long a name/);
+  // Nor with many names each under the limit.
+  const many = Array.from({ length: 1200 }, (_, i) => [{ name: 'package/PaxHeader', type: 'x', body: paxRecord('path', `package/${i}-` + 'n'.repeat(3900)) }, { name: `package/${i}`, body: '' }]).flat();
+  assert.throws(() => archiveFileDigests(tgz(many)), /too many files or too long a name/);
   const { folder, pins } = install();
   const integrity = new CodexIntegrity();
   integrity.stop();

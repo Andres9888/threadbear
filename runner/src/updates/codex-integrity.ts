@@ -51,12 +51,18 @@ export type FileDigest = { identity: string; hash: string };
 function digest(file: string): FileDigest {
   const fd = fs.openSync(file, OPEN_FLAGS);
   try {
-    const identity = loneFile(fs.fstatSync(fd, { bigint: true }));
+    const stat = fs.fstatSync(fd, { bigint: true });
+    const identity = loneFile(stat, MAX_FILE_BYTES);
     const hash = crypto.createHash('sha256');
     const buffer = Buffer.allocUnsafe(CHUNK);
+    // No further than its size: a file still growing has changed anyway.
+    let left = Number(stat.size);
     let length: number;
-    while ((length = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, length));
-    if (loneFile(fs.fstatSync(fd, { bigint: true })) !== identity) throw new Error('A file changed while it was read');
+    while (left > 0 && (length = fs.readSync(fd, buffer, 0, Math.min(buffer.length, left), null)) > 0) {
+      hash.update(buffer.subarray(0, length));
+      left -= length;
+    }
+    if (loneFile(fs.fstatSync(fd, { bigint: true }), MAX_FILE_BYTES) !== identity) throw new Error('A file changed while it was read');
     return { identity, hash: hash.digest('hex') };
   } finally { fs.closeSync(fd); }
 }
@@ -66,16 +72,19 @@ function digest(file: string): FileDigest {
 async function digestAsync(file: string, stopped: () => boolean = () => false): Promise<FileDigest> {
   const fh = await fs.promises.open(file, OPEN_FLAGS);
   try {
-    const identity = loneFile(await fh.stat({ bigint: true }));
+    const stat = await fh.stat({ bigint: true });
+    const identity = loneFile(stat, MAX_FILE_BYTES);
     const hash = crypto.createHash('sha256');
     const buffer = Buffer.allocUnsafe(CHUNK);
-    for (;;) {
+    let left = Number(stat.size);
+    while (left > 0) {
       if (stopped()) throw new Error('Stopped');
-      const { bytesRead } = await fh.read(buffer, 0, buffer.length, null);
+      const { bytesRead } = await fh.read(buffer, 0, Math.min(buffer.length, left), null);
       if (!bytesRead) break;
       hash.update(buffer.subarray(0, bytesRead));
+      left -= bytesRead;
     }
-    if (loneFile(await fh.stat({ bigint: true })) !== identity) throw new Error('A file changed while it was read');
+    if (loneFile(await fh.stat({ bigint: true }), MAX_FILE_BYTES) !== identity) throw new Error('A file changed while it was read');
     return { identity, hash: hash.digest('hex') };
   } finally { await fh.close(); }
 }
@@ -104,6 +113,7 @@ export class TarDigests {
   private paxSize?: number;
   private done = false;
   private total = 0;
+  private nameBytes = 0;
 
   push(chunk: Buffer): void {
     this.total += chunk.length;
@@ -174,7 +184,9 @@ export class TarDigests {
         this.name = parts.slice(1).join('/');
         // A real archive has dozens of files with short names; a planted one
         // could otherwise fill memory with names alone, before its pin fails.
-        if (Buffer.byteLength(this.name) > MAX_NAME_BYTES || this.files.size >= MAX_FILES) throw new Error('A Codex archive has too many files or too long a name');
+        const bytes = Buffer.byteLength(this.name);
+        this.nameBytes += bytes;
+        if (bytes > MAX_NAME_BYTES || this.nameBytes > MAX_NAMES_BYTES || this.files.size >= MAX_FILES) throw new Error('A Codex archive has too many files or too long a name');
         this.hash = crypto.createHash('sha256');
       }
     }
@@ -208,6 +220,11 @@ const MAX_TAR_BYTES = 1024 * 1024 * 1024;
 const MAX_META_BYTES = 1024 * 1024;
 const MAX_NAME_BYTES = 4096;
 const MAX_FILES = 100_000;
+// All its names together (Codex's come to a few kilobytes).
+const MAX_NAMES_BYTES = 4 * 1024 * 1024;
+// The biggest installed file hashed (Codex's binary is 300 MB): a file grown
+// past it, or while it's read, isn't read to its end.
+const MAX_FILE_BYTES = BigInt(MAX_TAR_BYTES);
 // The biggest archive read at all (Codex's largest is 160 MB).
 const MAX_ARCHIVE_BYTES = 256n * 1024n * 1024n;
 
@@ -249,6 +266,12 @@ export type CopyLook = { archives: [string, ArchiveDigests][]; files: [string, F
 export async function lookAtCopy(folder: string, pins: Record<string, string>, stopped: () => boolean = () => false): Promise<CopyLook> {
   const look: CopyLook = { archives: [], files: [] };
   const expected: string[] = [];
+  const root = path.join(folder, 'node_modules');
+  try {
+    for (const dir of [folder, root]) if (!fs.lstatSync(dir).isDirectory()) return look;
+  } catch {
+    return look;
+  }
   let pinned = true;
   for (const [target, pin] of Object.entries(pins)) {
     const file = path.join(folder, ARCHIVES, `${target}.tgz`);
@@ -259,12 +282,16 @@ export async function lookAtCopy(folder: string, pins: Record<string, string>, s
       pinned = false;
       continue;
     }
+    if (a.hash !== pin) {
+      // check() refuses it on its hash; its names needn't cross over.
+      look.archives.push([file, { ...a, files: new Map() }]);
+      pinned = false;
+      continue;
+    }
     look.archives.push([file, a]);
-    if (a.hash !== pin) pinned = false;
     const dir = codexPackageDir(target).split(path.sep).join('/');
     for (const rel of a.files.keys()) expected.push(`${dir}/${rel}`);
   }
-  const root = path.join(folder, 'node_modules');
   try {
     if (!pinned || JSON.stringify(inventory(root)) !== JSON.stringify(expected.sort())) return look;
   } catch {
@@ -286,28 +313,42 @@ export async function lookAtCopy(folder: string, pins: Record<string, string>, s
 // must answer at once can wait for it (Atomics.wait) while it reads, rather
 // than read the archives here. The worker lets the waiting thread go however
 // it ends (its error and exit events can't reach a thread that's waiting);
-// a look that hasn't finished in LOOK_TIMEOUT_MS (a hung disk) counts as a
-// failed check, and that copy isn't waited on again in this process.
-const LOOK_TIMEOUT_MS = 60_000;
-type Job = { flag: Int32Array; port: MessagePort; worker: Worker; done: Promise<CopyLook>; result?: CopyLook | Error };
+// a look that hasn't finished in LOOK_TIMEOUT_MS (a hung disk; a real one
+// takes 2-3 s) counts as a failed check. A start waits for its looks, all at
+// once, so this stays well inside launch.mjs's 90 s.
+const LOOK_TIMEOUT_MS = 30_000;
+type Job = { flag: Int32Array; port: MessagePort; worker: Worker; done: Promise<CopyLook>; result?: CopyLook | Error; end: (e: Error) => void };
 function startJob(folder: string, pins: Record<string, string>): Job {
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
-  const worker = new Worker(new URL('./codex-archive-worker.ts', import.meta.url), { workerData: { folder, pins, flag, port: port2 }, transferList: [port2], execArgv: [] });
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./codex-archive-worker.ts', import.meta.url), { workerData: { folder, pins, flag, port: port2 }, transferList: [port2], execArgv: [] });
+  } catch (e) {
+    port1.close();
+    port2.close();
+    throw e;
+  }
   worker.unref();
-  const job: Job = { flag, port: port1, worker, done: undefined as unknown as Promise<CopyLook> };
+  const job: Job = { flag, port: port1, worker, done: undefined as unknown as Promise<CopyLook>, end: () => {} };
   job.done = new Promise<CopyLook>((resolve, reject) => {
-    const settle = (m?: WorkerReply) => {
-      if (job.result === undefined) job.result = m ? fromReply(m) : new Error('the Codex check stopped');
+    let settled = false;
+    const settle = (m?: WorkerReply | Error) => {
+      if (job.result === undefined) job.result = m instanceof Error ? m : m ? fromReply(m) : new Error('the Codex check stopped');
+      if (settled) return;
+      settled = true;
       void worker.terminate();
       port1.close();
       if (job.result instanceof Error) reject(job.result);
       else resolve(job.result);
     };
-    port1.once('message', settle);
+    // Given up on (stopped, or too slow): settled now, whether or not the
+    // worker ever comes back from a hung read.
+    job.end = (e) => settle(e);
+    port1.once('message', (m: WorkerReply) => settle(m));
     worker.once('error', (e: Error) => settle({ ok: false, error: e.message }));
     // Its answer may still be on the port when it's gone.
-    worker.once('exit', () => settle(job.result === undefined ? (receiveMessageOnPort(port1)?.message as WorkerReply | undefined) : undefined));
+    worker.once('exit', () => settle(settled || job.result !== undefined ? undefined : (receiveMessageOnPort(port1)?.message as WorkerReply | undefined)));
   });
   // Nobody may be waiting on it (a sync check took the answer).
   job.done.catch(() => {});
@@ -325,15 +366,15 @@ const TIMED_OUT = 'Looking at a Codex copy took too long';
 function waitForJob(job: Job): CopyLook {
   if (job.result === undefined) {
     if (Atomics.wait(job.flag, 0, 0, LOOK_TIMEOUT_MS) === 'timed-out') {
-      job.result = new Error(TIMED_OUT);
-      void job.worker.terminate();
+      job.end(new Error(TIMED_OUT));
     } else {
       const m = receiveMessageOnPort(job.port);
       if (job.result === undefined) job.result = m ? fromReply(m.message as WorkerReply) : new Error('the Codex check said nothing');
     }
   }
-  if (job.result instanceof Error) throw job.result;
-  return job.result;
+  const result = job.result as CopyLook | Error;
+  if (result instanceof Error) throw result;
+  return result;
 }
 
 // A cached install is trusted only when every file under node_modules is
@@ -346,10 +387,11 @@ export class CodexIntegrity {
   // descriptor's), and used only while the path names a file with that one.
   private measured = new Map<string, FileDigest>();
   private archives = new Map<string, ArchiveDigests>();
-  // Looks under way on a worker, by folder: prepare's and a check's wait
-  // share one.
+  // Looks under way on a worker, by copy (its folder and its archives as
+  // they are now): prepare's and a check's wait share one.
   private jobs = new Map<string, Job>();
-  // Folders whose look hung, not waited on again.
+  // Copies whose look hung and whose worker hasn't ended since: not waited
+  // on again. A copy put in their place (a reinstall) is another key.
   private hung = new Set<string>();
   private stopped = false;
 
@@ -359,16 +401,37 @@ export class CodexIntegrity {
     return loneFile(stat, MAX_ARCHIVE_BYTES);
   }
 
-  private job(folder: string, pins: Record<string, string>): Job {
-    if (this.hung.has(folder)) throw new Error('Looking at this Codex copy hung before');
-    let job = this.jobs.get(folder);
-    if (!job) {
-      const made = startJob(folder, pins);
-      this.jobs.set(folder, made);
-      made.done.then((look) => this.take(look), () => {}).finally(() => { if (this.jobs.get(folder) === made) this.jobs.delete(folder); }).catch(() => {});
-      job = made;
-    }
-    return job;
+  private copyKey(folder: string, pins: Record<string, string>): string {
+    const ids = Object.keys(pins).map((target) => {
+      try {
+        return this.archiveStat(path.join(folder, ARCHIVES, `${target}.tgz`));
+      } catch {
+        return '-';
+      }
+    });
+    return JSON.stringify([folder, ...ids]);
+  }
+
+  private job(key: string, folder: string, pins: Record<string, string>): Job {
+    if (this.hung.has(key)) throw new Error('Looking at this Codex copy hung before');
+    const running = this.jobs.get(key);
+    if (running && running.result === undefined) return running;
+    const made = startJob(folder, pins);
+    this.jobs.set(key, made);
+    const forget = () => {
+      if (this.jobs.get(key) === made) this.jobs.delete(key);
+    };
+    made.done.then((look) => this.take(look), () => {}).finally(forget).catch(() => {});
+    // A worker that comes back from a hung read frees its copy to be looked
+    // at again.
+    made.worker.once('exit', () => this.hung.delete(key));
+    return made;
+  }
+
+  private gaveUp(key: string, job: Job): void {
+    this.hung.add(key);
+    job.end(new Error(TIMED_OUT));
+    if (this.jobs.get(key) === job) this.jobs.delete(key);
   }
 
   private take(look: CopyLook): void {
@@ -382,11 +445,16 @@ export class CodexIntegrity {
     const identity = this.archiveStat(file);
     const known = this.archives.get(file);
     if (known?.identity === identity) return known;
+    const key = this.copyKey(folder, pins);
+    const job = this.job(key, folder, pins);
     try {
-      this.take(waitForJob(this.job(folder, pins)));
+      this.take(waitForJob(job));
     } catch (e) {
-      if ((e as Error).message === TIMED_OUT) this.hung.add(folder);
+      if ((e as Error).message === TIMED_OUT) this.gaveUp(key, job);
       throw e;
+    } finally {
+      // Answered: the next look at this copy reads it again.
+      if (this.jobs.get(key) === job) this.jobs.delete(key);
     }
     const read = this.archives.get(file);
     if (read?.identity !== identity) throw new Error('A Codex archive changed while it was read');
@@ -399,22 +467,17 @@ export class CodexIntegrity {
   async prepare(folder: string, pins: Record<string, string> | undefined): Promise<void> {
     if (this.stopped || !pins || !Object.keys(pins).length) return;
     try {
-      if (this.hung.has(folder)) return;
-      const job = this.job(folder, pins);
+      const key = this.copyKey(folder, pins);
+      if (this.hung.has(key)) return;
+      const job = this.job(key, folder, pins);
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<'late'>((resolve) => {
         timer = setTimeout(() => resolve('late'), LOOK_TIMEOUT_MS);
         timer.unref();
       });
       const look = await Promise.race([job.done, late]).finally(() => clearTimeout(timer));
-      if (look === 'late') {
-        // As a check's wait would: a hung disk isn't waited on again.
-        this.hung.add(folder);
-        job.result ??= new Error(TIMED_OUT);
-        void job.worker.terminate();
-        return;
-      }
-      this.take(look);
+      if (look === 'late') this.gaveUp(key, job);
+      else this.take(look);
     } catch {
       // check() says what's wrong, if anything is.
     }
@@ -424,9 +487,9 @@ export class CodexIntegrity {
   // still work.
   stop(): void {
     this.stopped = true;
-    for (const [folder, job] of this.jobs) {
-      this.jobs.delete(folder);
-      void job.worker.terminate();
+    for (const [key, job] of this.jobs) {
+      this.jobs.delete(key);
+      job.end(new Error('the Codex check stopped'));
     }
   }
 
