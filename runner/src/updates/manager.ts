@@ -163,6 +163,9 @@ export class CliUpdates {
       now: () => d.clock.now(),
       installArtifacts: d.codex.installArtifacts,
     });
+    // Codex's archives read now, while the runner loads its threads, rather
+    // than when the first Codex process starts. prepare never fails.
+    if (this.managedCodex() && !this.configOff('codex')) void this.copies.prepare();
     // A previous update that was running when the runner stopped didn't
     // finish; say so rather than show it running forever.
     for (const p of PROVIDERS) {

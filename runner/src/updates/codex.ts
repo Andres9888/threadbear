@@ -98,16 +98,29 @@ export class CodexCopies {
     atomicWriteFileSync(path.join(this.dir, 'state.json'), JSON.stringify({ ...s, installs: s.installs.slice(-50) }, null, 2) + '\n');
   }
 
-  // The version `current` points at, from the link itself.
-  currentVersion(): string | undefined {
-    let v: string;
+  // The version `current` names, from the link itself, checked or not.
+  private pointedAt(): string | undefined {
     try {
-      v = (this.o.platform ?? process.platform) === 'win32' ? fs.readFileSync(this.pointer, 'utf8').trim() : fs.readlinkSync(this.pointer);
-      if (path.basename(v) !== v) return undefined;
+      const v = (this.o.platform ?? process.platform) === 'win32' ? fs.readFileSync(this.pointer, 'utf8').trim() : fs.readlinkSync(this.pointer);
+      return path.basename(v) === v ? v : undefined;
     } catch {
       return undefined;
     }
-    return this.has(v) ? v : undefined;
+  }
+
+  // The version `current` points at, once its copy checks out.
+  currentVersion(): string | undefined {
+    const v = this.pointedAt();
+    return v && this.has(v) ? v : undefined;
+  }
+
+  // Reads the archives the current copy's check needs, off this thread,
+  // so the first Codex process after a start doesn't wait on them
+  // (codex-integrity.ts prepare).
+  async prepare(): Promise<void> {
+    const v = this.pointedAt();
+    if (this.o.installArtifacts || !v || !VERSION_RE.test(v) || !this.supports(v)) return;
+    await this.integrity.prepare(path.join(this.dir, v), this.artifactPins(v));
   }
 
   supports(version: string): boolean {
