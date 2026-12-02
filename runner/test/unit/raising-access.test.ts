@@ -1052,3 +1052,118 @@ test('auto: a schedule for another runner above Ask asks, since that runner can\
   assert.match(denied.card.title, /^Schedule new threads with Auto/);
   s.sched.stop();
 });
+
+// Daybreak finding 224 (2 Dec 2026): a new thread's first message is held to
+// what its creator had (new-threads.ts, startCeiling), so raising the new
+// thread while it starts (its worktree being made) doesn't hand an Ask or
+// Auto thread's words to a Full agent. Mike's own first message, and a Full
+// creator's, still go.
+
+// New threads' worktree step waits on the gate, as a slow `git worktree add` would.
+function slowWorktrees(h: H) {
+  const gate = hold();
+  const r = h.runner as unknown as { mayWantWorktree: (cwd: string) => boolean; prepareWorktree: (st: { rec: { worktreePending?: true } }, turnId: string) => Promise<void> };
+  r.mayWantWorktree = () => true;
+  r.prepareWorktree = async (st) => {
+    await gate.held;
+    delete st.rec.worktreePending;
+  };
+  return gate;
+}
+
+const toAgent = (h: H, id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).flatMap((x) => x.sent);
+const childOf = (h: H, title: string) => h.runner.list().find((t) => t.title === title)!;
+
+for (const creator of ['ask', 'auto'] as const) {
+  test(`finding 224: a child an ${creator} thread starts, raised to Full while its worktree is made, isn't handed its first message`, async () => {
+    const s = setup(creator);
+    const gate = slowWorktrees(s.h);
+    const r = await withCard(s, null, 'create_thread', { text: 'Push the release tag', title: 'Child' });
+    assert.equal(r.error, false, r.text);
+    const child = childOf(s.h, 'Child');
+    assert.equal(child.permissionMode, creator);
+    assert.equal(s.h.store.load(child.id)!.scheduleStartCeiling, creator);
+    s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+    gate.release();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.ok(!toAgent(s.h, child.id).some((m) => m.text.includes('Push the release tag')), 'not handed to the Full agent');
+    assert.equal(s.h.runner.get(child.id).needsYou, true);
+    assert.ok(s.h.events(child.id).some((e) => e.type === 'system.note' && /wasn't passed to this thread's agent/.test(e.text)));
+    s.sched.stop();
+  });
+}
+
+test("finding 224: a Full creator's child, and a card-allowed Full child, still get their first message after a raise", async () => {
+  const s = setup('full');
+  const gate = slowWorktrees(s.h);
+  const r = await withCard(s, null, 'create_thread', { text: 'Tidy the docs', title: 'Child', permissionMode: 'ask' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  assert.equal(child.permissionMode, 'ask');
+  s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  gate.release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(toAgent(s.h, child.id).some((m) => m.text.includes('Tidy the docs')));
+  s.sched.stop();
+  // Allowed on a card at Full: Mike said yes to that text at Full.
+  const a = setup('auto');
+  const allowed = await withCard(a, 'allow', 'create_thread', { text: 'Approved work', title: 'Approved', permissionMode: 'full' });
+  assert.equal(allowed.error, false, allowed.text);
+  const approved = childOf(a.h, 'Approved');
+  assert.equal(a.h.store.load(approved.id)!.scheduleStartCeiling, 'full');
+  a.h.adapter.sessions.filter((x) => x.opts.threadId === approved.id).at(-1)?.init();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.ok(toAgent(a.h, approved.id).some((m) => m.text.includes('Approved work')));
+  a.sched.stop();
+});
+
+test("finding 224: Mike's own new thread raised while it starts still gets his message", async () => {
+  const s = setup('full');
+  const gate = slowWorktrees(s.h);
+  const { thread } = s.h.runner.create({ text: 'My own words', title: 'Mine', accountId: 'claude-3', permissionMode: 'ask' });
+  assert.equal(s.h.store.load(thread.id)!.scheduleStartCeiling, undefined);
+  s.h.runner.update({ threadId: thread.id, permissionMode: 'full' });
+  gate.release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(toAgent(s.h, thread.id).some((m) => m.text.includes('My own words')));
+  s.sched.stop();
+});
+
+test("finding 224: a new-thread schedule's first message is held if its thread is raised while it starts", async () => {
+  const s = setup('full');
+  const gate = slowWorktrees(s.h);
+  await s.sched.create({ text: 'Nightly sweep', title: 'Sweep', at: new Date(s.h.clock.now() + 60_000).toISOString(), permissionMode: 'auto' });
+  s.h.clock.advance(60_000);
+  for (let i = 0; i < 10 && !s.h.runner.list().some((t) => t.title === 'Sweep'); i++) await tick();
+  const child = childOf(s.h, 'Sweep');
+  assert.equal(s.h.store.load(child.id)!.scheduleStartCeiling, 'auto');
+  s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  gate.release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(!toAgent(s.h, child.id).some((m) => m.text.includes('Nightly sweep')));
+  assert.equal(s.h.runner.get(child.id).needsYou, true);
+  s.sched.stop();
+});
+
+test('finding 224: the first message keeps its ceiling across a restart, and another Mac\'s thread\'s child gets its own mode as one', async () => {
+  const s = setup('ask');
+  const gate = slowWorktrees(s.h);
+  const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  await s.h.runner.shutdown();
+  gate.release();
+  const again = s.h.restart();
+  assert.equal(again.store.load(child.id)!.scheduleStartCeiling, 'ask');
+  again.runner.update({ threadId: child.id, permissionMode: 'full' });
+  again.runner.carryOnStopped();
+  for (let i = 0; i < 10; i++) await tick();
+  const sent = again.adapter.sessions.filter((x) => x.opts.threadId === child.id).flatMap((x) => x.sent);
+  assert.ok(!JSON.stringify(again.adapter.sessions.filter((x) => x.opts.threadId === child.id).map((x) => x.opts)).includes('Rotate the keys'), 'nor in what a fresh session is told');
+  assert.ok(!sent.some((m) => m.text.includes('Rotate the keys')), 'not handed to the Full agent after the restart');
+  s.sched.stop();
+  // Asked for by a thread on another Mac (no creatorMode): its own mode.
+  const h = makeHarness();
+  const { thread } = h.runner.create({ text: 'x', title: 'Far', accountId: 'claude-3', permissionMode: 'auto', startedBy: { kind: 'thread', label: 'Agent', threadId: 'elsewhere' } });
+  assert.equal(h.store.load(thread.id)!.scheduleStartCeiling, 'auto');
+});

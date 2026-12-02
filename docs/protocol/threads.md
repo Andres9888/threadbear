@@ -376,6 +376,18 @@ idea why it exists. `ThreadSummary.startedBy` says who did; his own threads
 A `kind` the runner doesn't know (from a newer caller) starts the thread with
 no `startedBy` rather than refusing it.
 
+A thread another thread or a schedule started holds its first message to a
+ceiling (`runner/src/runner/ceiling.ts`), kept on its record
+(`scheduleStartCeiling`, named for when only a schedule's had one) so a
+queue, a restart or a handover keeps it: a thread's, what that thread had as
+it asked (`threads.create`'s `creatorMode`), or the new thread's own mode if
+Mike allowed more on a card; with no `creatorMode` (another Mac's thread),
+the new thread's own mode; a schedule's, the mode it starts the thread at.
+Raised above it before the message reaches its agent (while its worktree is
+made, say), the thread gets a `system.note` and goes to Needs you instead,
+with no turn (Daybreak finding 224, 2 Dec 2026). Mike's own new threads,
+and the runner's, have none.
+
 The row marks such a thread with the kind's symbol (the tool's `icon`) before
 its project or folder, which every row names, and the symbol's tooltip says
 who started it and `why` ("Started by Sentry (network blip, sorted)"); on the

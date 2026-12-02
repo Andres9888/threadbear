@@ -10,7 +10,7 @@ import { ErrorCode, LIMITS, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
-import { ceilingMode, LOWERED_SINCE, raises } from '../access.ts';
+import { ceilingMode, higherMode, LOWERED_SINCE, raises } from '../access.ts';
 import { standInFor } from '../pools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +26,22 @@ import type { Spare } from './warm-start.ts';
 
 // What a box's thread says when it was made again (boxThreadLost).
 export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: its last cloud machine stopped before it saved them. It carries on here in a fresh copy of the repo.";
+
+// The most access a new thread may have when its first message reaches
+// its agent (runner/ceiling.ts), kept on its record so a queue, a restart
+// or a handover keeps it too (Daybreak finding 224, 2 Dec 2026: an Ask
+// thread's child raised to Full while its worktree was made got the Ask
+// thread's words at Full). Another thread's: what that thread had as it
+// asked (creatorMode), or the child's own mode if Mike allowed more on a
+// card; with no creatorMode (another Mac's thread asked), the child's own
+// mode. A schedule's: the mode it starts the thread at, as its maker was
+// allowed to set it. Mike's own and the runner's: none.
+export function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
+  const own = ceilingMode(mode);
+  if (params.creatorMode !== undefined) return { scheduleStartCeiling: higherMode(ceilingMode(params.creatorMode), own) };
+  if (params.origin === 'schedule' || params.startedBy?.kind === 'thread' || params.startedBy?.kind === 'schedule') return { scheduleStartCeiling: own };
+  return {};
+}
 
 export const newThreadsPart = {
   create(this: Runner, params: {
@@ -206,6 +222,7 @@ export const newThreadsPart = {
     scheduleId?: string;
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
+    creatorMode?: PermissionMode;
     detached?: boolean;
     coordinatorHelperFor?: string;
     id?: string;
@@ -261,6 +278,7 @@ export const newThreadsPart = {
     scheduleId?: string;
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
+    creatorMode?: PermissionMode;
     detached?: boolean;
     coordinatorHelperFor?: string;
     id?: string;
@@ -325,7 +343,7 @@ export const newThreadsPart = {
       accountId,
       ...(poolId ? { poolId } : {}),
       ...(poolId && modelFallback ? { modelFallback: true as const } : {}),
-      ...(poolId && modelFallback ? { scheduleStartCeiling: ceilingMode(permissionMode) } : {}),
+      ...startCeiling(params, permissionMode),
       provider: account.provider,
       // None named: runner.json's default (a new install's is auto), else full.
       permissionMode,

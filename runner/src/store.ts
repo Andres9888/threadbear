@@ -227,7 +227,9 @@ export type ThreadRecord = {
   explicitModel?: 'pickerId' | 'modelId' | 'unresolved';
   // The schedule accepts other models in its pool, including after a switch.
   modelFallback?: true;
-  // Authority the new-thread schedule had when it queued its first prompt.
+  // The most access it may have when its first message reaches its agent:
+  // what the thread or schedule that started it had (new-threads.ts,
+  // startCeiling). The name is from when only a schedule's had one.
   scheduleStartCeiling?: PermissionMode;
   effort?: EffortLevel;
   modelInUse?: string; // full id the CLI ran the last turn on
