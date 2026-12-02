@@ -6,6 +6,7 @@
 // in the page by panel_pins.js, run through DevTools; this side starts it,
 // asks it every so often what's happened, takes the picture and fills the box.
 use crate::composer::{paste_base, stage_private, Composer, RestoreDraft};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncApp, WeakEntity};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -97,11 +98,17 @@ pub(crate) fn press(
         ACTIVE.with(|a| a.borrow_mut().remove(&key));
         cx.update(|cx| {
             if let Err(error) = outcome {
-                eprintln!("panel pins: {error}");
+                if let Some(window) = cx.active_window() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.push_notification(
+                            format!("Couldn't pin notes on the page: {error}"),
+                            cx,
+                        )
+                    });
+                }
             }
             cx.refresh_windows();
-        })
-        .ok();
+        });
     })
     .detach();
 }
@@ -149,7 +156,6 @@ async fn run(
             })
             .map_err(|_| "the thread's message box went".to_owned())
     })
-    .map_err(|_| "the app went".to_owned())?
 }
 
 /// The page as it shows, pins and all, staged as a pasted picture is.
