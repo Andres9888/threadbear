@@ -664,6 +664,9 @@ export class CodexSession implements AgentSession {
   // or with turn/steer in flight), mapped to how many end_turn calls were
   // refused for each (capped at UNREAD_REFUSALS, like ClaudeSession).
   private notDelivered = new Map<UserInput, number>();
+  // The input a turn is starting with, until Codex answers its turn/start:
+  // it may wait for the folder's skills first (Codex's fifth review).
+  private starting?: UserInput;
   private early: [string, unknown][] = []; // thread traffic before the thread id is known
   private unknown = new Map<string, [string, unknown][]>(); // traffic from threads being looked up
   private resumePending = false;
@@ -1260,7 +1263,7 @@ export class CodexSession implements AgentSession {
   // (refused, it's held): each until Codex has taken it.
   unstarted(): string[] {
     const ids = new Set<string>();
-    for (const m of [...this.held, ...(this.turn?.steerQueue ?? []), ...this.notDelivered.keys()]) if (m.id) ids.add(m.id);
+    for (const m of [...this.held, ...(this.starting ? [this.starting] : []), ...(this.turn?.steerQueue ?? []), ...this.notDelivered.keys()]) if (m.id) ids.add(m.id);
     return [...ids];
   }
 
@@ -1355,9 +1358,19 @@ export class CodexSession implements AgentSession {
     turn.cwd = this.sentCwd;
     const attempt = turn.attempt;
     this.normalizer.startingTurn?.(input.id);
+    this.starting = input;
+    const started = () => {
+      if (this.starting === input) this.starting = undefined;
+    };
     this.commandOrTurn(input, params, sentBefore, turn)
-      .then((res) => this.enqueue(() => this.turnStartAnswered(turn, attempt, res)))
-      .catch((e: unknown) => this.enqueue(() => this.turnStartFailed(turn, attempt, e)));
+      .then((res) => this.enqueue(() => {
+        started();
+        this.turnStartAnswered(turn, attempt, res);
+      }))
+      .catch((e: unknown) => this.enqueue(() => {
+        started();
+        this.turnStartFailed(turn, attempt, e);
+      }));
   }
 
   // A slash command Codex's terminal app would run, as the app-server call

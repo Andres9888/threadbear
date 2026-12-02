@@ -388,6 +388,12 @@ export type Turn = {
   // Each input's ceiling (runner/ceiling.ts), so one queued again after an
   // interrupted delivery keeps it.
   ceilings?: Map<string, PermissionMode>;
+  // The lowest ceiling of the saved stopped messages an input brought with
+  // it (withInterruptedMessages), kept apart from the input's own.
+  mergedCeilings?: Map<string, PermissionMode>;
+  // Started by new work from Mike or a Full sender: its end, however it
+  // ends, ends carryCeiling too (runner/ceiling.ts, carryOnCeiling).
+  clearsCarry?: boolean;
   deliveryKnown?: boolean;
   startedMessages?: Set<string>;
   cancelledMessages?: Set<string>;
@@ -3049,8 +3055,9 @@ export class Runner {
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) rt.turn.fromCoordinatorTasks = true;
     if (msg.ceiling !== undefined) rt.turn.ceilings = new Map([[msg.turnId, msg.ceiling]]);
     // New work from Mike or a sender with Full: what follows is his call,
-    // whatever the session holds from before (Gemini's fourth review).
-    if (!isCarryOn(msg) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) delete rec.carryCeiling;
+    // whatever the session holds from before (Gemini's fourth review), once
+    // it has reached the agent (not a command the runner answers itself).
+    if (!isCarryOn(msg) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.clearsCarry = true;
     this.noteTurnCeiling(st, msg.ceiling);
     if (msg.helperRunId) rt.turn.helperRunId = msg.helperRunId;
     this.markOlderInputs(st, msg);
@@ -3219,9 +3226,8 @@ export class Runner {
       rt.turn.command = true;
       if (/^\/(compact|review|clear)\b/i.test(msg.text.trim())) rt.turn.noSteer = true;
     }
-    const input = command ? { id: msg.turnId, text: msg.text, images: msg.images } : this.withInterruptedMessages(st, msg, this.forAgent(msg));
-    let text = input.text;
-    let images = input.images;
+    // Saved stopped messages are merged in after the last check below, as
+    // nothing waits after it (Gemini's fifth review).
     // Claude's CLI starts a new session for /clear, which the runner follows
     // (its next init), but says nothing.
     if (command && rec.provider === 'claude' && /^\/clear\b/i.test(msg.text.trim())) {
@@ -3287,7 +3293,8 @@ export class Runner {
       lent = !this.leavesRemovedWorktree(rec) && this.slotFolderOf(rec) ? await this.lentFolder(rec).catch(() => undefined) : undefined;
       if (gone()) return;
     }
-    if (!rt.session && (lent || this.leavesRemovedWorktree(rec))) {
+    const leaving = !rt.session && Boolean(lent || this.leavesRemovedWorktree(rec));
+    if (leaving) {
       forStart = undefined;
       // Held as a new thread's worktree is, so an archive that comes
       // meanwhile waits for it rather than cleaning up under it.
@@ -3296,12 +3303,13 @@ export class Runner {
       await this.runPreparing(st, () => (lent ? this.leaveLentFolder(st, msg.turnId, lent) : this.leaveRemovedWorktree(st, msg.turnId)));
       if (gone()) return;
       if (this.heldAtDispatch(st, msg)) return;
-    } else if (!rt.session) {
-      const left = this.tellTornDown(st, msg.turnId);
-      if (left) text = `${left}\n\n${text}`;
     }
+    const left = !leaving && !rt.session ? this.tellTornDown(st, msg.turnId) : undefined;
     // Once more after the slot and look waits above, as nothing below waits.
     if (this.heldAtDispatch(st, msg)) return;
+    const input = command ? { id: msg.turnId, text: msg.text, images: msg.images } : this.withInterruptedMessages(st, msg, this.forAgent(msg));
+    let text = left ? `${left}\n\n${input.text}` : input.text;
+    let images = input.images;
     const { notice, told } = this.noticeFor(st, Boolean(command));
     if (notice !== undefined) text = `${notice}\n\n${text}`;
     // Emails the email watcher kept for this thread's next message.
@@ -4594,7 +4602,7 @@ export class Runner {
     rt.turn = undefined;
     // Its agent got to the end of a turn: what it was sent, it has read.
     // Not a turn the runner answered or held itself, which ran no agent.
-    if (outcome === 'completed' && !finished?.local) delete rec.carryCeiling;
+    if (finished && !finished.local && (outcome === 'completed' || finished.clearsCarry)) delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself
@@ -5910,11 +5918,12 @@ export class Runner {
     // The combined message carries the lowest ceiling of what it brings,
     // so a raise before it reaches the agent still holds it (Codex's and
     // Gemini's fourth reviews).
+    // Kept apart from the input's own, so a Stop saves Mike's words as his.
     const brought = saved.map((e) => rec.interruptedCeilings?.[String(e.seq)]).filter((c): c is PermissionMode => c !== undefined);
     if (brought.length) {
-      const ceiling = brought.reduce<PermissionMode>((low, c) => lowerMode(low, ceilingMode(c)), ceilingMode(msg.ceiling ?? 'full'));
-      msg.ceiling = ceiling;
-      if (rt.turn?.messages.includes(msg.turnId)) (rt.turn.ceilings ??= new Map()).set(msg.turnId, ceiling);
+      const before = rt.turn?.mergedCeilings?.get(msg.turnId);
+      const ceiling = brought.reduce<PermissionMode>((low, c) => lowerMode(low, ceilingMode(c)), before ?? 'full');
+      if (rt.turn) (rt.turn.mergedCeilings ??= new Map()).set(msg.turnId, ceiling);
       this.noteTurnCeiling(st, ceiling);
     }
     if (rt.turn) {

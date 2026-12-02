@@ -60,7 +60,9 @@ export const ceilingPart = {
     // till its agent has it, as the runner's own queue is checked
     // (Codex's review of Daybreak finding 224, 2 Dec 2026).
     for (const id of st.rt.session?.unstarted?.() ?? []) {
-      const held = turn?.ceilings?.get(id);
+      const own = turn?.ceilings?.get(id);
+      const merged = turn?.mergedCeilings?.get(id);
+      const held = own !== undefined && merged !== undefined ? lowerMode(ceilingMode(own), merged) : own ?? merged;
       if (held !== undefined && raises(mode, ceilingMode(held))) {
         throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. Try raising its permissions in a moment.");
       }
@@ -83,6 +85,7 @@ export const ceilingPart = {
   // by its seq (interruptedCeilings).
   noteTurnCeiling(this: Runner, st: ThreadState, ceiling: PermissionMode | undefined): void {
     if (ceiling === undefined || ceilingMode(ceiling) === 'full') return;
+    if (st.rt.turn) st.rt.turn.clearsCarry = false;
     const rec = st.rec;
     rec.carryCeiling = rec.carryCeiling !== undefined ? lowerMode(ceilingMode(rec.carryCeiling), ceilingMode(ceiling)) : ceilingMode(ceiling);
     this.markDirty(st);
@@ -123,7 +126,7 @@ export const ceilingPart = {
   // sent, as a command the runner answers itself does. True if so.
   heldAtDispatch(this: Runner, st: ThreadState, msg: Pick<QueuedSend, 'turnId' | 'text' | 'origin' | 'scheduleId' | 'ceiling' | 'helperRunId'>): boolean {
     const turn = st.rt.turn;
-    const ceilings = [msg.ceiling, ...(turn?.ceilings ? [...turn.ceilings.values()] : [])].filter((c) => c !== undefined);
+    const ceilings = [msg.ceiling, ...(turn?.ceilings ? [...turn.ceilings.values()] : []), ...(turn?.mergedCeilings ? [...turn.mergedCeilings.values()] : [])].filter((c) => c !== undefined);
     if (!turn || ceilings.every((c) => this.underCeiling(st, c))) return false;
     // Its row is in the transcript already: kept out of what a fresh
     // session is told the thread said (a handoff's history), and the rest.

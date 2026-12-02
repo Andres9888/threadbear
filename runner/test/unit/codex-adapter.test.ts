@@ -1285,6 +1285,8 @@ test('/<skill> adds the skill to the turn; other commands and paths go as words'
   await started(h);
   h.session.send({ id: 'm1', text: '/deslop the runner', images: [] });
   const sk = await h.conn.request('skills/list');
+  // Waiting on the folder's skills, it hasn't gone yet (Codex's fifth review).
+  assert.deepEqual(h.session.unstarted(), ['m1']);
   h.conn.respond(sk.id, { data: [{ cwd: h.home, skills: [{ name: 'deslop', description: 'd', path: '/s/deslop/SKILL.md', enabled: true }] }] });
   const req = await turnStarts(h, 'u1');
   assert.deepEqual(req.params.input, [
@@ -1881,7 +1883,7 @@ test('unstarted names a message held while starting, a steer in flight or refuse
   assert.deepEqual(h.session.unstarted(), ['m1'], 'held while the CLI starts');
   await started(h);
   await turnStarts(h, 'u1');
-  assert.deepEqual(h.session.unstarted(), [], 'its turn has started');
+  await waitFor(() => h.session.unstarted().length === 0);
   h.session.send({ id: 'm2', text: 'late', images: [] });
   const steer = await h.conn.request('turn/steer');
   assert.deepEqual(h.session.unstarted(), ['m2'], 'steer in flight');
@@ -1890,8 +1892,9 @@ test('unstarted names a message held while starting, a steer in flight or refuse
   for (let i = 0; i < 5; i++) await Promise.resolve();
   const next = await h.conn.request('turn/start');
   assert.equal(next.params.clientUserMessageId, 'm2');
-  assert.deepEqual(h.session.unstarted(), [], 'taken by the next turn/start');
+  assert.deepEqual(h.session.unstarted(), ['m2'], 'until Codex answers its turn/start');
   h.conn.respond(next.id, { turn: { id: 'u2', status: 'inProgress' } });
+  await waitFor(() => h.session.unstarted().length === 0);
   h.session.send({ id: 'm3', text: 'taken', images: [] });
   const steer3 = await h.conn.request('turn/steer');
   h.conn.respond(steer3.id, { turnId: 'u2' });

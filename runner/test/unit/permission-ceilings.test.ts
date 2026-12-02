@@ -777,6 +777,22 @@ test("an agent's snooze in words comes back to it held to the access it had as i
   assert.equal(heard(h, id), false, 'but its Ask-time words never reached the Full agent');
 });
 
+// Gemini's fifth review of the Daybreak 223/224 fixes: an email's wake read
+// the snooze after the wake had cleared it, so its words went with no ceiling.
+test("an email's wake brings an agent's snooze words back held to the access it had as it wrote them", async () => {
+  const h = harness();
+  const id = idle(h, 'Waiting', 'ask');
+  const threads = (h.runner as unknown as { threads: Map<string, { rec: Record<string, unknown> }> }).threads;
+  const rec = threads.get(id)!.rec;
+  rec.wakeWhen = { said: PAYLOAD.slice(0, 200), topic: 'mail', by: 'agent' };
+  rec.wakeCeiling = { said: PAYLOAD.slice(0, 200), ceiling: 'ask' };
+  raise(h, id);
+  rec.snoozedUntil = new Date(h.clock.now() + 86_400_000).toISOString();
+  assert.equal(h.runner.wakeForMail(id, 'From: Peter'), true, 'it woke');
+  await settle();
+  assert.equal(heard(h, id), false, 'but its Ask-time words never reached the Full agent');
+});
+
 test('wait_for_app_restart words come back held to the access the thread had as it asked', async () => {
   const { AppRestarts } = await import('../../src/app-restarts.ts');
   const h = harness();

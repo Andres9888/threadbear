@@ -1247,7 +1247,8 @@ for (const raised of [true, false]) test(`finding 224, third review: a stopped f
     // Merged, the message carries its ceiling (Codex's and Gemini's fourth
     // reviews), and the saved one's stays for an edit to put back.
     const turn = st.rt.turn!;
-    assert.equal(turn.ceilings?.get(turn.turnId), 'ask');
+    assert.equal(turn.mergedCeilings?.get(turn.turnId), 'ask');
+    assert.equal(turn.ceilings?.get(turn.turnId), 'full', "Mike's own words keep his");
     assert.equal(st.rec.carryCeiling, 'ask');
     h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('completed');
     await tick();
@@ -1282,6 +1283,54 @@ test('finding 224, fourth review: a stopped first message merged into Mike\'s is
   for (let i = 0; i < 10; i++) await tick();
   assert.ok(!toAgent(h, child.id).slice(before).some((m) => m.text.includes('Rotate the keys')));
   assert.ok(h.events(child.id).some((e) => e.type === 'system.note' && /less access/.test(e.text)));
+  // Merged only after the last check, so Mike's own words still go
+  // (Gemini's fifth review).
+  assert.ok(toAgent(h, child.id).slice(before).some((m) => m.text.includes("What's going on?")));
+});
+
+// Gemini's fifth review: Mike's message that brought a saved one, stopped
+// in turn, is saved as his own (no ceiling), so it's never withheld later.
+test("finding 224, fifth review: a stopped message of Mike's that carried a saved one stays his", async () => {
+  const h = makeHarness();
+  const { thread: child } = h.runner.create({ text: 'Rotate the keys', title: 'Child', accountId: 'claude-3', permissionMode: 'ask', creatorMode: 'ask', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc' } });
+  for (let i = 0; i < 5; i++) await tick();
+  const st = h.runner.threads.get(child.id)!;
+  const session = () => h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+  h.runner.interrupt(child.id);
+  session().result('interrupted', undefined, undefined, { unreceived: [st.rt.turn!.turnId], queuedTurns: 0 });
+  await tick();
+  h.runner.send(child.id, 'Do Y instead');
+  for (let i = 0; i < 5; i++) await tick();
+  h.runner.interrupt(child.id);
+  session().result('interrupted', undefined, undefined, { unreceived: [st.rt.turn!.turnId], queuedTurns: 0 });
+  await tick();
+  assert.deepEqual(Object.values(st.rec.interruptedCeilings ?? {}), ['ask'], 'only the thread\'s words have a ceiling');
+  h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  const before = toAgent(h, child.id).length;
+  h.runner.send(child.id, 'Go ahead');
+  for (let i = 0; i < 10; i++) await tick();
+  const last = toAgent(h, child.id).slice(before).at(-1)!;
+  assert.match(last.text, /Do Y instead/);
+  assert.match(last.text, /Go ahead/);
+  assert.ok(!last.text.includes('Rotate the keys'));
+});
+
+// Gemini's fifth review: a command the runner answers itself (/status)
+// runs no agent, so it doesn't end the carry ceiling.
+test('finding 224, fifth review: a command the runner answers itself keeps the carry ceiling', async () => {
+  const s = setup('ask');
+  const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  for (let i = 0; i < 5; i++) await tick();
+  const st = s.h.runner.threads.get(child.id)!;
+  s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+  await tick();
+  s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  s.h.runner.send(child.id, '/status');
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(st.rec.carryCeiling, 'ask');
+  s.sched.stop();
 });
 
 // Gemini's third review: a first turn that failed on the network before
@@ -1314,7 +1363,10 @@ for (const raised of [true, false]) test(`finding 224, third review: the runner'
     assert.equal(st.rec.carryCeiling, 'ask');
     s.h.runner.send(child.id, 'Go on');
     for (let i = 0; i < 5; i++) await tick();
-    assert.equal(st.rec.carryCeiling, undefined, "Mike's own new work starts afresh");
+    assert.equal(st.rec.carryCeiling, 'ask', 'until his turn ends');
+    s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+    await tick();
+    assert.equal(st.rec.carryCeiling, undefined, "Mike's own new work starts afresh, even one that failed");
   } else {
     // Its agent finished a turn: the ceiling is done with.
     s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('completed');
