@@ -1401,6 +1401,9 @@ export class CodexSession implements AgentSession {
     }
     if (name === 'review') return this.turnStart(params);
     const skill = (await this.skillPaths()).get(cmd.name);
+    // Stopped while it waited for the skills: it never goes, as the
+    // thread may be raised once its turn has ended (Gemini's sixth review).
+    if (turn.interruptRequested) throw new Error('Stopped before the turn started.');
     if (skill) params.input = [{ type: 'skill', name: cmd.name, path: skill }, ...params.input];
     return this.turnStart(params);
   }

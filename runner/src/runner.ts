@@ -391,8 +391,11 @@ export type Turn = {
   // The lowest ceiling of the saved stopped messages an input brought with
   // it (withInterruptedMessages), kept apart from the input's own.
   mergedCeilings?: Map<string, PermissionMode>;
-  // Started by new work from Mike or a Full sender: its end, however it
-  // ends, ends carryCeiling too (runner/ceiling.ts, carryOnCeiling).
+  // Started by new work from Mike or a Full sender, with nothing below
+  // Full joining it since (noteTurnCeiling)...
+  freshWork?: boolean;
+  // ...and that work sent to its agent: its end, however it ends, ends
+  // carryCeiling too (runner/ceiling.ts, carryOnCeiling).
   clearsCarry?: boolean;
   deliveryKnown?: boolean;
   startedMessages?: Set<string>;
@@ -3057,7 +3060,7 @@ export class Runner {
     // New work from Mike or a sender with Full: what follows is his call,
     // whatever the session holds from before (Gemini's fourth review), once
     // it has reached the agent (not a command the runner answers itself).
-    if (!isCarryOn(msg) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.clearsCarry = true;
+    if (!isCarryOn(msg) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.freshWork = true;
     this.noteTurnCeiling(st, msg.ceiling);
     if (msg.helperRunId) rt.turn.helperRunId = msg.helperRunId;
     this.markOlderInputs(st, msg);
@@ -3304,9 +3307,9 @@ export class Runner {
       if (gone()) return;
       if (this.heldAtDispatch(st, msg)) return;
     }
-    const left = !leaving && !rt.session ? this.tellTornDown(st, msg.turnId) : undefined;
     // Once more after the slot and look waits above, as nothing below waits.
     if (this.heldAtDispatch(st, msg)) return;
+    const left = !leaving && !rt.session ? this.tellTornDown(st, msg.turnId) : undefined;
     const input = command ? { id: msg.turnId, text: msg.text, images: msg.images } : this.withInterruptedMessages(st, msg, this.forAgent(msg));
     let text = left ? `${left}\n\n${input.text}` : input.text;
     let images = input.images;
@@ -3365,6 +3368,8 @@ export class Runner {
     // Kept for the next message when this one is a command, as the news is.
     if (rt.turn) rt.turn.dispatched = true;
     const send = () => {
+      // Mike's words reached the agent (Gemini's sixth review): not before.
+      if (rt.turn?.freshWork) rt.turn.clearsCarry = true;
       this.sendWithInstructionsNews(st, { ...input, text, images });
       told(input.id ?? msg.turnId);
       held.told(input.id ?? msg.turnId);
@@ -4602,7 +4607,8 @@ export class Runner {
     rt.turn = undefined;
     // Its agent got to the end of a turn: what it was sent, it has read.
     // Not a turn the runner answered or held itself, which ran no agent.
-    if (finished && !finished.local && (outcome === 'completed' || finished.clearsCarry)) delete rec.carryCeiling;
+    // Nor a slash command (/compact, /status), which isn't work on them.
+    if (finished && !finished.local && !finished.command && (outcome === 'completed' || finished.clearsCarry)) delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself

@@ -644,6 +644,8 @@ test('a thread moved to the main Mac brings its queue, held reports and waits at
   assert.deepEqual((rec.waitingOn as { by?: { mode: string } }[]).map((q) => q.by?.mode), ['ask', undefined]);
   assert.equal((rec.waitingOn as { done?: unknown }[])[0].done, undefined, "a reply that came with it isn't kept");
   assert.deepEqual(rec.wakeCeiling, { said: 'until CI is green', ceiling: 'ask' });
+  // The runner's own carry-ons of what came with it too (Gemini's sixth review).
+  assert.equal(rec.carryCeiling, 'ask');
   assert.equal(capMovedCeilings(rec), false);
 });
 

@@ -1877,6 +1877,21 @@ test('fileChange approval omitting threadId fails closed as fromChild, and faile
 // Daybreak finding 224 (Codex's review): what Codex hasn't yet started a turn
 // on, or taken as a steer, is unstarted, so the runner won't raise the thread
 // above its ceiling meanwhile (runner/ceiling.ts).
+// Gemini's sixth review: stopped while a /<skill> waited for the folder's
+// skills, it never goes to Codex.
+test('a /<skill> stopped while its skills are fetched never starts', async () => {
+  const h = await open();
+  await started(h);
+  h.session.send({ id: 'm1', text: '/deslop the runner', images: [] });
+  const sk = await h.conn.request('skills/list');
+  await h.session.interrupt();
+  h.conn.respond(sk.id, { data: [{ cwd: h.home, skills: [{ name: 'deslop', description: 'd', path: '/s/deslop/SKILL.md', enabled: true }] }] });
+  await waitFor(() => h.session.unstarted().length === 0);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(h.conn.sent('turn/start').length, 0, 'no turn/start');
+  await h.session.end();
+});
+
 test('unstarted names a message held while starting, a steer in flight or refused, until Codex has it', async () => {
   const h = await open();
   h.session.send({ id: 'm1', text: 'start', images: [] });

@@ -85,7 +85,10 @@ export const ceilingPart = {
   // by its seq (interruptedCeilings).
   noteTurnCeiling(this: Runner, st: ThreadState, ceiling: PermissionMode | undefined): void {
     if (ceiling === undefined || ceilingMode(ceiling) === 'full') return;
-    if (st.rt.turn) st.rt.turn.clearsCarry = false;
+    if (st.rt.turn) {
+      st.rt.turn.freshWork = false;
+      st.rt.turn.clearsCarry = false;
+    }
     const rec = st.rec;
     rec.carryCeiling = rec.carryCeiling !== undefined ? lowerMode(ceilingMode(rec.carryCeiling), ceilingMode(ceiling)) : ceilingMode(ceiling);
     this.markDirty(st);

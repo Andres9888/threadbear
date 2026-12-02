@@ -445,6 +445,13 @@ export function capMovedCeilings(rec: Record<string, unknown>): boolean {
       }
     }
   }
+  // Its runner's carry-ons (a login or the network back, a restart) go on
+  // with what that runner sent it: Ask (Gemini's sixth review of Daybreak
+  // finding 224).
+  if (rec.carryCeiling !== 'ask') {
+    rec.carryCeiling = 'ask';
+    changed = true;
+  }
   // An agent's snooze in words wakes it with them later (runner/ceiling.ts).
   const ww = rec.wakeWhen as { said?: unknown; by?: unknown } | undefined;
   const wc = rec.wakeCeiling as { said?: unknown; ceiling?: unknown } | undefined;

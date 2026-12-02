@@ -1315,6 +1315,29 @@ test("finding 224, fifth review: a stopped message of Mike's that carried a save
   assert.ok(!last.text.includes('Rotate the keys'));
 });
 
+// Gemini's sixth review: a slash command the CLI runs (/compact) isn't new
+// work on those words, so it doesn't end the carry ceiling; it's ended only
+// once Mike's words reach the agent (deliver's send).
+test('finding 224, sixth review: a /compact keeps the carry ceiling', async () => {
+  const s = setup('ask');
+  const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  for (let i = 0; i < 5; i++) await tick();
+  const st = s.h.runner.threads.get(child.id)!;
+  const session = () => s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+  session().result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+  await tick();
+  s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  s.h.runner.send(child.id, '/compact');
+  for (let i = 0; i < 5; i++) await tick();
+  session().result('completed');
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(st.rt.turn, undefined);
+  assert.equal(st.rec.carryCeiling, 'ask');
+  s.sched.stop();
+});
+
 // Gemini's fifth review: a command the runner answers itself (/status)
 // runs no agent, so it doesn't end the carry ceiling.
 test('finding 224, fifth review: a command the runner answers itself keeps the carry ceiling', async () => {
