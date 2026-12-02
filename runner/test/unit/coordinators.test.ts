@@ -1233,7 +1233,7 @@ test('finding 223: a restart carries a helper on under its brief\'s ceiling, and
   }
 });
 
-test('finding 223 review: a helper waiting on the network carries on under its brief\'s ceiling and can\'t be raised meanwhile', async () => {
+for (const how of ['the network', 'a login with room'] as const) test(`finding 223 review: a helper carried on after ${how} keeps its brief's ceiling and can't be raised meanwhile`, async () => {
   const { c, h, project, started, helperSession } = await workingHelper('ask');
   helperSession.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
   await tick();
@@ -1241,7 +1241,11 @@ test('finding 223 review: a helper waiting on the network carries on under its b
   assert.ok(helper.rec.waitingForNetwork);
   assert.equal(c.get(project.id).tasks[0]!.run?.status, 'running');
   assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after its task is done/);
-  h.runner.endNetWait(helper);
+  if (how === 'the network') h.runner.endNetWait(helper);
+  else {
+    delete helper.rec.waitingForNetwork;
+    h.runner.carryOn(helper, 'The login has room again. Carry on.');
+  }
   await tick();
   const turn = helper.rt.turn!;
   assert.equal(turn.ceilings?.get(turn.turnId), 'ask');

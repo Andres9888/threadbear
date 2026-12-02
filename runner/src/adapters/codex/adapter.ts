@@ -1253,9 +1253,13 @@ export class CodexSession implements AgentSession {
     return unread;
   }
 
-  // Held ones start a turn at the mode it has then (turnParams).
+  // Held ones start a turn at the mode it has then (turnParams), and so
+  // may one waiting to steer or whose steer Codex hasn't answered yet
+  // (refused, it's held): each until Codex has taken it.
   unstarted(): string[] {
-    return this.held.flatMap((m) => (m.id ? [m.id] : []));
+    const ids = new Set<string>();
+    for (const m of [...this.held, ...(this.turn?.steerQueue ?? []), ...this.notDelivered.keys()]) if (m.id) ids.add(m.id);
+    return [...ids];
   }
 
   send(input: UserInput): void {
