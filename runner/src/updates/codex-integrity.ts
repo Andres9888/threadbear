@@ -392,7 +392,7 @@ export class CodexIntegrity {
   private jobs = new Map<string, Job>();
   // Copies whose look hung and whose worker hasn't ended since: not waited
   // on again. A copy put in their place (a reinstall) is another key.
-  private hung = new Set<string>();
+  private hung = new Map<string, Job>();
   private stopped = false;
 
   private archiveStat(file: string): string {
@@ -424,12 +424,14 @@ export class CodexIntegrity {
     made.done.then((look) => this.take(look), () => {}).finally(forget).catch(() => {});
     // A worker that comes back from a hung read frees its copy to be looked
     // at again.
-    made.worker.once('exit', () => this.hung.delete(key));
+    made.worker.once('exit', () => {
+      if (this.hung.get(key) === made) this.hung.delete(key);
+    });
     return made;
   }
 
   private gaveUp(key: string, job: Job): void {
-    this.hung.add(key);
+    this.hung.set(key, job);
     job.end(new Error(TIMED_OUT));
     if (this.jobs.get(key) === job) this.jobs.delete(key);
   }
