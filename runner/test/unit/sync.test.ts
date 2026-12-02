@@ -3989,7 +3989,7 @@ test('pushes failing at the backend are said once per run in tb status and the a
 // docs/protocol/runners.md, "Asking another runner" (cross-runner.ts): the card on
 // the asking runner's thread. The phone can't answer it, and an "allow"
 // that the backend's row doesn't back up changes nothing.
-import { START_CARD, type RequestAnswer } from '../../src/cross-runner.ts';
+import { START_CARD, askedHeader, type RequestAnswer } from '../../src/cross-runner.ts';
 
 test('asking another runner: the phone gets a card it can only read, and allow needs the backend to say it started', async () => {
   const f = setupFull({ apiVersion: SECRETS_API_VERSION });
@@ -4168,11 +4168,14 @@ test('commands: a create relayed for another Mac\'s thread holds its first messa
     { commandId: 'a1', kind: 'create', args: { text: '[Sent by the agent in the thread abc123 on the main Mac]\n\nPush the tag', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'ask', from: 'mac' }, createdAt: 1 },
     { commandId: 'a2', kind: 'create', args: { text: '[Started by thread abc123 on Mike\'s Mac. Each reply you end a turn with goes back to that thread, so put your report in your reply.]\n\nRotate keys', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'auto', from: 'mac' }, createdAt: 2 },
     { commandId: 'a3', kind: 'create', args: { text: 'My own words', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'ask', from: 'mac' }, createdAt: 3 },
+    // One a runner on a third Mac asked for, allowed on the main Mac's card
+    // (cross-runner.ts answerNow; Gemini's second review).
+    { commandId: 'a4', kind: 'create', args: { text: askedHeader({ threadId: 'abc123', runnerName: 'cloud' }) + 'Deploy it', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'auto', from: 'mac' }, createdAt: 4 },
   ]);
   await tick(20);
   const records = h.runner.list().map((t) => h.store.load(t.id)!);
-  assert.equal(records.length, 3);
-  assert.deepEqual(records.map((r) => r.scheduleStartCeiling).sort(), ['ask', 'auto', undefined].sort());
+  assert.equal(records.length, 4);
+  assert.deepEqual(records.map((r) => r.scheduleStartCeiling).sort(), ['ask', 'auto', 'auto', undefined].sort());
   assert.ok(records.some((r) => r.permissionMode === 'ask' && r.scheduleStartCeiling === undefined), "Mike's own has none");
 });
 

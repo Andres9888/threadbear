@@ -1097,6 +1097,12 @@ class ClaudeSession implements AgentSession {
     this.notStarted.delete(uuid);
   }
 
+  // Queued in the CLI, not yet the agent's: a mode change reaches the CLI
+  // at once, so it would start on them at the new one (Session.unstarted).
+  unstarted(): string[] {
+    return [...this.notStarted.keys()];
+  }
+
   // Whether a message was sent that the agent can't have read: the call
   // end_turn is handling was written before the CLI handed it over. Not
   // known on a CLI that sends no lifecycle frames (before 2.1.310).

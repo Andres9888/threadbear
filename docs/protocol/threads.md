@@ -384,16 +384,18 @@ it asked (`threads.create`'s `creatorMode`), or the new thread's own mode if
 Mike allowed more on a card; with no `creatorMode` (another Mac's thread),
 the new thread's own mode; a schedule's, the mode it starts the thread at.
 A create the main Mac relays to another runner for one of its threads
-starts with a line naming that thread (`[Sent by the agent in the thread …`
-or `[Started by thread …`), and that runner holds such a first message to
+starts with a line naming that thread (`[Sent by the agent in the thread …`,
+`[Started by thread …` or `[Asked for by thread …`), and that runner holds such a first message to
 the new thread's own mode. Raised above it before the message reaches its
 agent (while its worktree is made, say), the thread gets a `system.note`
 and goes to Needs you instead, with no turn (Daybreak finding 224, 2 Dec
 2026). Mike's own new threads, and the runner's, have none. For any
 message with a ceiling, a raise above it is refused (busy) while the CLI
-still holds the message to start a turn with later (Codex while it starts,
-ACP during a turn: `Session.unstarted`), since that turn would start at the
-raised mode.
+still holds the message to start a turn with later (Codex while it starts
+or steers, ACP during a turn, Claude's CLI while it queues one:
+`Session.unstarted`), since that turn would start at the raised mode, and
+so is approving a plan that would leave plan mode above it (the card stays
+up). Lowering a thread, or setting the mode it has, is never refused.
 
 The row marks such a thread with the kind's symbol (the tool's `icon`) before
 its project or folder, which every row names, and the symbol's tooltip says

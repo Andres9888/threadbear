@@ -1182,6 +1182,13 @@ test("finding 224 review: a thread isn't raised above a message its CLI still ho
   session.unstarted = () => [turn.turnId];
   assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't started on a message/);
   assert.equal(s.h.runner.get(child.id).permissionMode, 'ask');
+  // Setting what it has, or lowering it, gives those words nothing more
+  // (Gemini's second review): never refused, even from above the ceiling.
+  assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'ask' }).thread.permissionMode, 'ask');
+  s.h.runner.threads.get(child.id)!.rec.permissionMode = 'full';
+  assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'auto' }).thread.permissionMode, 'auto');
+  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't started on a message/);
+  s.h.runner.threads.get(child.id)!.rec.permissionMode = 'ask';
   // Once its agent has it, the raise goes through.
   session.unstarted = () => [];
   assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'full' }).thread.permissionMode, 'full');

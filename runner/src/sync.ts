@@ -6285,10 +6285,10 @@ export class ConvexSync {
           ...(isEffortLevel(a.effort) ? { effort: a.effort } : {}),
           ...(mode ? { permissionMode: mode } : {}),
           // Asked for by a thread on the main Mac (its runner puts the line
-          // first: cross-runner.ts startedHeader, rpc.ts): that thread's
+          // first: cross-runner.ts startedHeader and askedHeader, rpc.ts): that thread's
           // words, held to the new thread's own mode (new-threads.ts,
           // startCeiling; Codex's review of Daybreak finding 224).
-          ...(sentByAgent(text) || /^\[Started by thread [A-Za-z0-9_-]+ on /.test(text) ? { fromThread: true as const } : {}),
+          ...(sentByAgent(text) || /^\[(?:Started|Asked for) by thread [A-Za-z0-9_-]+ on /.test(text) ? { fromThread: true as const } : {}),
           ...origin,
         }));
         return { threadId: thread.id };
