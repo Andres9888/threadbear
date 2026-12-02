@@ -22,10 +22,12 @@ const unescape = (s) => s.replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e) => (e[0] === 
 // emulator slowed by other work on the host can put up "System UI isn't
 // responding" over the app, and it covered every picture on 23 Nov: its
 // Wait button is tapped, and the next look reads the app.
+let lastXml = '';
 function screenText() {
   try {
     run(['shell', 'uiautomator', 'dump', '/sdcard/tb-ui.xml'], { stdio: 'ignore' });
     const xml = run(['exec-out', 'cat', '/sdcard/tb-ui.xml'], { encoding: 'utf8' });
+    lastXml = xml;
     if (/isn(?:'|&apos;|&#39;)t responding/.test(xml)) {
       const wait = xml.match(/text="Wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
       if (wait) {
@@ -64,6 +66,8 @@ for (const [i, t] of seed.threads.entries()) {
   const file = `android-${i + 1}.png`;
   fs.writeFileSync(path.join(out, file), run(['exec-out', 'screencap', '-p']));
   fs.writeFileSync(path.join(out, `android-${i + 1}.txt`), text);
+  // The tree itself when words are missing, to tell the app from this reading of it.
+  if (missing.length) fs.writeFileSync(path.join(out, `android-${i + 1}.xml`), lastXml);
   results.push({ name: t.name, file, missing });
 }
 console.log(JSON.stringify(results, null, 2));
