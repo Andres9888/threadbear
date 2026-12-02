@@ -181,7 +181,7 @@ Feature: The review as a canvas
   # Mike, 2 Dec 2026: his Razer's flick coasts on for most of a second after
   # his finger stops. The coasting stays with what the flick began over, and
   # a fresh flick goes to what's under the pointer then, even mid-coast.
-  @review.canvas @review.media @swift-pending @windows-pending @linux-pending @real-screen
+  @review.canvas @review.media @windows-pending @linux-pending @real-screen
   Scenario: A wheel flick that begins on the board keeps zooming it as the pointer coasts onto scrollable live HTML
     Given the agent shows a scrollable HTML option
     When I open that review
@@ -191,7 +191,7 @@ Feature: The review as a canvas
     Then the board zoomed
     And HTML option "B", shot 2 kept its own page where it was
 
-  @review.canvas @review.media @swift-pending @windows-pending @linux-pending @real-screen
+  @review.canvas @review.media @windows-pending @linux-pending @real-screen
   Scenario: A fresh wheel flick over scrollable live HTML scrolls it while the board's flick still coasts
     Given the agent shows a scrollable HTML option
     When I open that review
@@ -201,7 +201,7 @@ Feature: The review as a canvas
     Then the board zoomed
     And HTML option "B", shot 2 scrolled its own page
 
-  @review.canvas @review.media @swift-pending @windows-pending @linux-pending @real-screen
+  @review.canvas @review.media @windows-pending @linux-pending @real-screen
   Scenario: A wheel flick that begins on scrollable live HTML keeps scrolling it as the pointer coasts off
     Given the agent shows a scrollable HTML option
     When I open that review
