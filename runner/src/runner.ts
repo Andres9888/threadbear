@@ -3294,6 +3294,8 @@ export class Runner {
       const left = this.tellTornDown(st, msg.turnId);
       if (left) text = `${left}\n\n${text}`;
     }
+    // Once more after the slot and look waits above, as nothing below waits.
+    if (this.heldAtDispatch(st, msg)) return;
     const { notice, told } = this.noticeFor(st, Boolean(command));
     if (notice !== undefined) text = `${notice}\n\n${text}`;
     // Emails the email watcher kept for this thread's next message.
@@ -5061,7 +5063,7 @@ export class Runner {
     const st = this.mustGet(params.threadId);
     this.checkControlCeiling(params.threadId, params.controlCeiling);
     const { rec, rt } = st;
-    if (params.permissionMode !== undefined) this.checkHelperPermissionChange(st, params.permissionMode);
+    if (params.permissionMode !== undefined) this.checkRaiseOverCeiling(st, params.permissionMode);
     if (this.activeCoordinator(rec.id) && params.archived) {
       throw new RpcError(ErrorCode.badParams, 'Pause this project’s coordinator before archiving its conversation.');
     }

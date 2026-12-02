@@ -412,7 +412,7 @@ export class Coordinators {
     // the last crash.
     if (kind === 'stop' && (run.crashResumes ?? 0) >= 1) return 'the runner went down again during the turn it carried on';
     if (resumes >= RESTART_RESUMES_MAX) return `it was carried on ${RESTART_RESUMES_MAX} times already`;
-    if (run.ceiling && !this.deps.host.underCeiling(helper, run.ceiling)) return 'its access is now higher than its coordinator had when it sent the brief';
+    if (!this.deps.host.underCeiling(helper, this.briefCeiling(row, run))) return 'its access is now higher than its coordinator had when it sent the brief';
     if (run.updates?.some(({ ceiling }) => !this.deps.host.underCeiling(helper, ceiling))) return 'its access is now higher than an update it received';
     const at = Date.parse(run.updatedAt);
     if (!(this.deps.clock.now() - at <= STOPPED_CARRY_ON_MAX_AGE_MS)) return 'it was cut off more than 12 hours ago';
@@ -438,7 +438,7 @@ export class Coordinators {
         ? [CARRY_ON_HELPER_RESTART, "Your coordinator's earlier updates, in order. You may already have read or acted on them. Check what is done before acting, and never repeat a side effect.", ...updates.map((update) => update.text)].join('\n\n')
         : CARRY_ON_HELPER_RESTART;
       // Held to the brief's ceiling too: the session it carries on read it.
-      const ceiling = updates.reduce<PermissionMode>((mode, update) => lowerMode(mode, update.ceiling), run.ceiling ?? 'full');
+      const ceiling = updates.reduce<PermissionMode>((mode, update) => lowerMode(mode, update.ceiling), this.briefCeiling(row, run));
       this.deps.host.send(helperId, brief, [], { origin: 'runner', messageId: dispatchId, ceiling, ...(updates.length || ceiling !== 'full' ? { helperRunId: dispatchId } : {}) });
       this.deps.log.info('carried on a coordinator helper after a restart', { projectId: row.projectId, helperId });
       return undefined;
@@ -1637,14 +1637,35 @@ export class Coordinators {
     this.deps.host.send(helperId, text, [], { origin: 'runner', ceiling, helperRunId: runId, queue: ceiling !== 'full', ...(messageId ? { messageId } : {}) });
   }
 
+  // What a runner carry-on of a helper's active run (the network back,
+  // room on a login again) is held to: the brief's and every update's
+  // ceiling, bound to the run, as a restart's carry-on is (carryOn).
+  helperCarryOn(helperThreadId: string): { ceiling: PermissionMode; helperRunId: string } | undefined {
+    const row = this.helperOwner(helperThreadId);
+    const run = row?.tasks.find((t) => t.run?.helperThreadId === helperThreadId && ['queued', 'running'].includes(t.run.status))?.run;
+    if (!row || !run) return undefined;
+    const ceiling = (run.updates ?? []).reduce<PermissionMode>((mode, update) => lowerMode(mode, update.ceiling), this.briefCeiling(row, run));
+    return ceiling === 'full' ? undefined : { ceiling, helperRunId: run.id };
+  }
+
+  // A run's brief's ceiling. One sent before runs kept it (2 Dec 2026)
+  // goes by what its coordinator has now, as a message queued before
+  // ceilings goes by its sender's (runner/ceiling.ts, legacyCeiling).
+  private briefCeiling(row: Coordinator, run: NonNullable<Coordinator['tasks'][number]['run']>): PermissionMode {
+    return run.ceiling ?? ceilingMode(this.deps.host.authoritySaved(row.threadId).mode);
+  }
+
   helperUpdateWithheld(helperThreadId: string, runId: string): void {
     if (!this.helperRunActive(helperThreadId, runId)) return;
     const run = this.helperOwner(helperThreadId)?.tasks.find((task) => task.run?.id === runId)?.run;
-    if (!run || run.updateWithheld) return;
-    run.updateWithheld = true;
-    this.save();
-    // Held as it left the queue, with no turn to end the run: it ends here,
-    // and the coordinator hears why (onHelperTurn).
+    if (!run) return;
+    if (!run.updateWithheld) {
+      run.updateWithheld = true;
+      this.save();
+    }
+    // Held as it left the queue, with no turn to end the run and none of
+    // its words left to start one: it ends here, and the coordinator hears
+    // why (onHelperTurn).
     const st = this.deps.host.threads.get(helperThreadId);
     if (st && !st.rt.turn && !st.rt.helperPending && !st.rec.queue.some((q) => q.helperRunId === runId)) this.onHelperTurn(helperThreadId, 'completed', '');
   }

@@ -121,10 +121,13 @@ of an ended run skipped this). A refused resume changes nothing about the
 run or the helper. The
 runner keeps restricted words in its own queue so it can check that
 limit again just before sending. The helper report tells the coordinator if
-a change of permissions kept a brief or update from reaching the helper. Wait
-until the turn reading a restricted brief or update finishes before raising the
-helper's permissions above its limit. A restart's carry-on of a helper's run
-keeps the brief's ceiling too, and isn't sent to a helper raised above it.
+a change of permissions kept a brief or update from reaching the helper. A
+helper can't be raised above a restricted brief's or update's limit until its
+run ends (a busy error says so), as the run can go on by itself past its
+turn. The runner's carry-ons of a helper's run (after a restart, the network
+coming back, or a move to a login with room) keep that ceiling too, and a
+restart's isn't sent to a helper raised above it. A run saved before runs
+kept their brief's ceiling goes by its coordinator's saved mode.
 Pausing ends that run and a later explicit resume uses its new brief.
 
 **Restarts.** A runner update (a handover or a plain restart), a crash or a

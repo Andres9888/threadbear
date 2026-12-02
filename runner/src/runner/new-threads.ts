@@ -34,12 +34,13 @@ export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: it
 // thread's words at Full). Another thread's: what that thread had as it
 // asked (creatorMode), or the child's own mode if Mike allowed more on a
 // card; with no creatorMode (another Mac's thread asked), the child's own
-// mode. A schedule's: the mode it starts the thread at, as its maker was
-// allowed to set it. Mike's own and the runner's: none.
-export function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
+// mode, as for one another Mac's thread asked for (fromThread). A
+// schedule's: the mode it starts the thread at, as its maker was allowed
+// to set it. Mike's own and the runner's: none.
+export function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode; fromThread?: true }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
   const own = ceilingMode(mode);
   if (params.creatorMode !== undefined) return { scheduleStartCeiling: higherMode(ceilingMode(params.creatorMode), own) };
-  if (params.origin === 'schedule' || params.startedBy?.kind === 'thread' || params.startedBy?.kind === 'schedule') return { scheduleStartCeiling: own };
+  if (params.fromThread || params.origin === 'schedule' || params.startedBy?.kind === 'thread' || params.startedBy?.kind === 'schedule') return { scheduleStartCeiling: own };
   return {};
 }
 
@@ -83,6 +84,10 @@ export const newThreadsPart = {
     // The CLI the app had started ahead of it (threads.warm,
     // runner/warm-start.ts): the thread is made under its id.
     warmId?: string;
+    // Its first message is another thread's words though no startedBy says
+    // so: a create relayed from the main Mac for one of its threads
+    // (sync.ts). Held to the new thread's own mode (startCeiling).
+    fromThread?: true;
   }): { thread: ThreadSummary; turnId: string } {
     if (!params.text && !params.images?.length && !params.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
     checkImages(params.images ?? []);
@@ -223,6 +228,7 @@ export const newThreadsPart = {
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
     creatorMode?: PermissionMode;
+    fromThread?: true;
     detached?: boolean;
     coordinatorHelperFor?: string;
     id?: string;
@@ -279,6 +285,7 @@ export const newThreadsPart = {
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
     creatorMode?: PermissionMode;
+    fromThread?: true;
     detached?: boolean;
     coordinatorHelperFor?: string;
     id?: string;

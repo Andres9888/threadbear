@@ -4156,6 +4156,26 @@ test('commands: a create keeps Plan first, and one with an unknown mode starts n
   assert.equal(h.adapter.sessions.find((s) => s.opts.threadId === planThread.id)?.opts.permissionMode, 'plan');
 });
 
+// Daybreak finding 224 (Codex's review): a create the main Mac relays for
+// one of its threads names that thread first, and its first message is held
+// to the new thread's own mode, as one a thread here starts; Mike's own
+// relayed create has no ceiling.
+test('commands: a create relayed for another Mac\'s thread holds its first message to its mode', async () => {
+  const { h, sync, push } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  push([
+    { commandId: 'a1', kind: 'create', args: { text: '[Sent by the agent in the thread abc123 on the main Mac]\n\nPush the tag', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'ask', from: 'mac' }, createdAt: 1 },
+    { commandId: 'a2', kind: 'create', args: { text: '[Started by thread abc123 on Mike\'s Mac. Each reply you end a turn with goes back to that thread, so put your report in your reply.]\n\nRotate keys', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'auto', from: 'mac' }, createdAt: 2 },
+    { commandId: 'a3', kind: 'create', args: { text: 'My own words', cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'ask', from: 'mac' }, createdAt: 3 },
+  ]);
+  await tick(20);
+  const records = h.runner.list().map((t) => h.store.load(t.id)!);
+  assert.equal(records.length, 3);
+  assert.deepEqual(records.map((r) => r.scheduleStartCeiling).sort(), ['ask', 'auto', undefined].sort());
+  assert.ok(records.some((r) => r.permissionMode === 'ask' && r.scheduleStartCeiling === undefined), "Mike's own has none");
+});
+
 // Codex review, 7 Nov 2026: a subagent's card with no turn running was dropped
 // from the row as it came, and an older one lost when a newer one closed.
 test("a subagent's cards reach the phone between turns, and an older one comes back when a newer closes", async () => {

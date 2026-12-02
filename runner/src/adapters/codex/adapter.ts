@@ -1253,6 +1253,11 @@ export class CodexSession implements AgentSession {
     return unread;
   }
 
+  // Held ones start a turn at the mode it has then (turnParams).
+  unstarted(): string[] {
+    return this.held.flatMap((m) => (m.id ? [m.id] : []));
+  }
+
   send(input: UserInput): void {
     this.sendOrder.set(input, this.sends++);
     switch (this.state) {

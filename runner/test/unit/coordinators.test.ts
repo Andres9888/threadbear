@@ -1151,7 +1151,9 @@ test('finding 223: a resumed helper brief keeps its coordinator\'s ceiling and r
   assert.equal(queued[0]!.helperRunId, run.id);
   const saved = JSON.parse(fs.readFileSync(path.join(s.home, 'coordinators.json'), 'utf8')) as { tasks: { run?: { ceiling?: string } }[] }[];
   assert.equal(saved[0]!.tasks[0]!.run?.ceiling, 'ask');
-  s.h.runner.update({ threadId: s.started.helperId, permissionMode: 'full' });
+  // Not raised while the run is on, and held back if raised another way.
+  assert.throws(() => s.h.runner.update({ threadId: s.started.helperId, permissionMode: 'full' }), /after its task is done/);
+  helper.rec.permissionMode = 'full';
   helper.rt.holds.clear();
   s.h.runner.kickQueue(helper);
   await tick();
@@ -1231,6 +1233,56 @@ test('finding 223: a restart carries a helper on under its brief\'s ceiling, and
   }
 });
 
+test('finding 223 review: a helper waiting on the network carries on under its brief\'s ceiling and can\'t be raised meanwhile', async () => {
+  const { c, h, project, started, helperSession } = await workingHelper('ask');
+  helperSession.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+  await tick();
+  const helper = h.runner.threads.get(started.helperId)!;
+  assert.ok(helper.rec.waitingForNetwork);
+  assert.equal(c.get(project.id).tasks[0]!.run?.status, 'running');
+  assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after its task is done/);
+  h.runner.endNetWait(helper);
+  await tick();
+  const turn = helper.rt.turn!;
+  assert.equal(turn.ceilings?.get(turn.turnId), 'ask');
+  assert.equal(turn.helperRunId, c.get(project.id).tasks[0]!.run!.id);
+  c.stop();
+});
+
+test('finding 223 review: a helper run from before runs kept a ceiling goes by its coordinator\'s mode after a restart', async () => {
+  const { c, h, project, home, started } = await workingHelper('ask');
+  await c.handover();
+  editRegistry(home, (rows) => {
+    for (const row of rows) for (const task of row.tasks) if (task.run) delete task.run.ceiling;
+  });
+  const fresh = recoverFresh(h, home, (host) => {
+    host.threads.get(started.helperId)!.rec.permissionMode = 'full';
+  });
+  await tick();
+  const run = fresh.c.get(project.id).tasks[0].run!;
+  assert.equal(run.status, 'interrupted');
+  assert.match(run.summary ?? '', /higher than its coordinator had/);
+  assert.equal(fresh.adapter.sessions.filter((x) => x.opts.threadId === started.helperId).length, 0);
+  fresh.c.stop();
+});
+
+test('finding 223 review: a helper run whose brief and update are both held back as they leave the queue still ends', async () => {
+  const s = await endedHelper('completed', 'ask');
+  const helper = s.h.runner.threads.get(s.started.helperId)!;
+  helper.rt.holds = new Set(['setup']);
+  s.c.resumeHelper(s.project.id, { helperId: s.started.helperId, brief: 'Push the release.' });
+  s.c.resumeHelper(s.project.id, { helperId: s.started.helperId, brief: 'And tag it.' });
+  const runId = s.c.get(s.project.id).tasks[0]!.run!.id;
+  assert.equal(helper.rec.queue.filter((q) => q.helperRunId === runId).length, 2);
+  helper.rec.permissionMode = 'full';
+  helper.rt.holds.clear();
+  s.h.runner.kickQueue(helper);
+  await tick();
+  assert.ok(!s.toHelper().some((m) => /Push the release|And tag it/.test(m.text)));
+  assert.equal(s.c.get(s.project.id).tasks[0]!.run?.status, 'interrupted');
+  s.c.stop();
+});
+
 test('a queued update for a working helper survives the runner handover', async () => {
   const { c, h, project, home, started, helperSession } = await workingHelper();
   const helper = h.runner.threads.get(started.helperId)!;
@@ -1253,10 +1305,12 @@ test('a queued helper update cannot run with permissions raised after it was acc
   const helper = h.runner.threads.get(started.helperId)!;
   helper.rt.holds = new Set(['setup']);
   // Not while its turn works on the Ask coordinator's brief (finding 223).
-  assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after the turn finishes/);
+  assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after its task is done/);
   helperSession.result('completed');
   await tick();
-  h.runner.update({ threadId: started.helperId, permissionMode: 'full' });
+  // Nor while the run waits on its queue; raised another way, the queue holds it back.
+  assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after its task is done/);
+  helper.rec.permissionMode = 'full';
   assert.equal(c.get(project.id).tasks[0]!.run?.status, 'running', 'a delayed queue drain still owes a result');
   helper.rt.holds.clear();
   h.runner.kickQueue(helper);
@@ -1276,7 +1330,7 @@ test('a helper turn reading a restricted update holds its ceiling until it ends'
   helperSession.result('completed');
   await tick();
   assert.match(helperSession.sent.at(-1)?.text ?? '', /Review the staging change/);
-  assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after the turn finishes/);
+  assert.throws(() => h.runner.update({ threadId: started.helperId, permissionMode: 'full' }), /after its task is done/);
   assert.equal(h.runner.get(started.helperId).permissionMode, 'ask');
   helperSession.result('completed');
   await tick();

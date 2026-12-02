@@ -42,14 +42,26 @@ export const ceilingPart = {
   },
 
   // A restricted helper brief or update may be with the adapter while it
-  // prepares the prompt. Keep that turn within its ceiling until it
-  // settles, since the runner cannot tell when every provider has read the
-  // input.
-  checkHelperPermissionChange(this: Runner, st: ThreadState, mode: PermissionMode): void {
+  // prepares the prompt, and the run goes on past its turn by itself (a
+  // background job waking the CLI, the network or a login coming back).
+  // Keep the helper within the run's ceiling until the run ends, since the
+  // runner cannot tell when every provider has read the input.
+  checkRaiseOverCeiling(this: Runner, st: ThreadState, mode: PermissionMode): void {
     const turn = st.rt.turn;
     const ceiling = turn?.helperRunId ? turn.ceilings?.get(turn.turnId) : undefined;
-    if (ceiling && raises(mode, ceiling)) {
-      throw new RpcError(ErrorCode.busy, 'This helper is working on words from its coordinator, which has less access. Try raising its permissions after the turn finishes.');
+    const run = st.rec.coordinatorHelperFor ? this.coordinators?.helperCarryOn(st.rec.id)?.ceiling : undefined;
+    if ((ceiling && raises(mode, ceiling)) || (run && raises(mode, run))) {
+      throw new RpcError(ErrorCode.busy, 'This helper is working on words from its coordinator, which has less access. Try raising its permissions after its task is done.');
+    }
+    // A message its CLI holds to start a turn with later, at the mode it
+    // has then (Session.unstarted): not raised above that message's ceiling
+    // till its agent has it, as the runner's own queue is checked
+    // (Codex's review of Daybreak finding 224, 2 Dec 2026).
+    for (const id of st.rt.session?.unstarted?.() ?? []) {
+      const held = turn?.ceilings?.get(id);
+      if (held !== undefined && raises(mode, ceilingMode(held))) {
+        throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. Try raising its permissions in a moment.");
+      }
     }
   },
 

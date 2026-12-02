@@ -1167,3 +1167,46 @@ test('finding 224: the first message keeps its ceiling across a restart, and ano
   const { thread } = h.runner.create({ text: 'x', title: 'Far', accountId: 'claude-3', permissionMode: 'auto', startedBy: { kind: 'thread', label: 'Agent', threadId: 'elsewhere' } });
   assert.equal(h.store.load(thread.id)!.scheduleStartCeiling, 'auto');
 });
+
+// Codex's review of finding 224: Codex holds a message that comes while it
+// starts, and starts its turn at the mode it has by then, so the thread
+// isn't raised above that message's ceiling while its CLI still holds it.
+test("finding 224 review: a thread isn't raised above a message its CLI still holds", async () => {
+  const s = setup('ask');
+  const r = await withCard(s, null, 'create_thread', { text: 'Push the release tag', title: 'Child' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  for (let i = 0; i < 5; i++) await tick();
+  const turn = s.h.runner.threads.get(child.id)!.rt.turn!;
+  const session = s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)! as unknown as { unstarted?: () => string[] };
+  session.unstarted = () => [turn.turnId];
+  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't started on a message/);
+  assert.equal(s.h.runner.get(child.id).permissionMode, 'ask');
+  // Once its agent has it, the raise goes through.
+  session.unstarted = () => [];
+  assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'full' }).thread.permissionMode, 'full');
+  s.sched.stop();
+});
+
+// Gemini's review of finding 224: the slot and look waits after the first
+// dispatch check are followed by another, so a raise during them holds it.
+test('finding 224 review: a raise during the waits after the worktree step still holds the first message', async () => {
+  const s = setup('ask');
+  const gate = hold();
+  const runner = s.h.runner as unknown as { slotFolderOf: (rec: unknown) => string | undefined; lentFolder: (rec: unknown) => Promise<unknown> };
+  runner.slotFolderOf = () => '/tmp/slot-x';
+  runner.lentFolder = async () => {
+    await gate.held;
+    return undefined;
+  };
+  const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  for (let i = 0; i < 5; i++) await tick();
+  s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  gate.release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(!toAgent(s.h, child.id).some((m) => m.text.includes('Rotate the keys')));
+  assert.equal(s.h.runner.get(child.id).needsYou, true);
+  s.sched.stop();
+});
