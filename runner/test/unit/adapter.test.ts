@@ -327,13 +327,22 @@ test('unstarted: names the messages the CLI has queued until it starts on them',
   const { session, state } = start([], {}, { mcpServersFor: () => ({ threadbear: { type: 'sdk', name: 'threadbear' } }) });
   const life = (s: string, uuid: string) => state.frame!({ type: 'command_lifecycle', command_uuid: uuid, state: s });
   session.send({ id: 'u1', text: 'First', images: [] });
+  // A CLI with no lifecycle frames never says, so nothing is held on it
+  // (Gemini's third review).
+  assert.deepEqual(session.unstarted!(), [], 'not known before the CLI has sent a lifecycle frame');
+  await life('queued', 'u1');
   assert.deepEqual(session.unstarted!(), ['u1']);
   await life('started', 'u1');
   assert.deepEqual(session.unstarted!(), []);
   session.send({ id: 'u2', text: 'From a thread with less access', images: [] });
   await life('queued', 'u2');
   assert.deepEqual(session.unstarted!(), ['u2']);
+  // Many sent behind it don't push it out (Codex's third review).
+  for (let i = 0; i < 60; i++) session.send({ id: `m${i}`, text: 'more', images: [] });
+  assert.ok(session.unstarted!().includes('u2'));
   await life('started', 'u2');
+  assert.ok(!session.unstarted!().includes('u2'));
+  for (let i = 0; i < 60; i++) await life('started', `m${i}`);
   assert.deepEqual(session.unstarted!(), []);
   // Folded in without a frame: the result names it.
   session.send({ id: 'u3', text: 'go', images: [] });

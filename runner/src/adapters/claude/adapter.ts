@@ -104,6 +104,8 @@ export function sdkPermissionMode(mode: PermissionMode): 'bypassPermissions' | '
 // for one it kept back anyway (from Codex's review), and the limit is so a
 // frame that never comes can't keep a turn from ending.
 const UNREAD_REFUSALS = 2;
+// Messages sent that the CLI may not have started on, kept at most.
+const PENDING_CAP = 1000;
 
 // Streaming input for query(): the runner pushes one user message per turn
 // and ends it to let the CLI exit.
@@ -1099,8 +1101,10 @@ class ClaudeSession implements AgentSession {
 
   // Queued in the CLI, not yet the agent's: a mode change reaches the CLI
   // at once, so it would start on them at the new one (Session.unstarted).
+  // Not known on a CLI that sends no lifecycle frames, where nothing would
+  // clear them (Gemini's third review).
   unstarted(): string[] {
-    return [...this.notStarted.keys()];
+    return this.lifecycle ? [...this.notStarted.keys()] : [];
   }
 
   // Whether a message was sent that the agent can't have read: the call
@@ -1297,7 +1301,9 @@ class ClaudeSession implements AgentSession {
     // Not the agent's to read until the CLI says it has started on it. A
     // frame that never comes mustn't keep them for ever.
     this.notStarted.set(uuid, 0);
-    while (this.notStarted.size > 50) this.handedOver(this.notStarted.keys().next().value!);
+    // Far more than a turn is sent, so a restricted one still waiting isn't
+    // pushed out of unstarted() by those after it (Codex's third review).
+    while (this.notStarted.size > PENDING_CAP) this.handedOver(this.notStarted.keys().next().value!);
     this.input.push({
       type: 'user',
       message: { role: 'user', content: content.length === 1 && content[0].type === 'text' ? input.text : (content as never) },

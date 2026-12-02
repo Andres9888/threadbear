@@ -2915,6 +2915,7 @@ export class Runner {
     this.markOlderInputs(st, msg, queued?.olderInputs);
     (turn.inputs ??= new Map()).set(msg.turnId, event.seq);
     if (msg.ceiling !== undefined) (turn.ceilings ??= new Map()).set(msg.turnId, msg.ceiling);
+    this.noteTurnCeiling(st, msg.ceiling);
     turn.messages.push(msg.turnId);
     if (!isCarryOn(msg)) turn.newWork = true;
     if (fromMike(msg.text, msg)) turn.byMike = true;
@@ -3047,6 +3048,7 @@ export class Runner {
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) rt.turn.fromCoordinatorTasks = true;
     if (msg.ceiling !== undefined) rt.turn.ceilings = new Map([[msg.turnId, msg.ceiling]]);
+    this.noteTurnCeiling(st, msg.ceiling);
     if (msg.helperRunId) rt.turn.helperRunId = msg.helperRunId;
     this.markOlderInputs(st, msg);
     rt.activeAt = this.clock.now();
@@ -3973,7 +3975,7 @@ export class Runner {
     const what = ended.map((t) => t.description || t.type);
     try {
       rec.stoppedWorkWakes = wakes + 1;
-      this.sendTo(st, unreadShellsMessage(count, what, wakes + 1 >= STOPPED_WORK_WAKES), [], { origin: 'runner', queue: true, wakeReason: UNREAD_SHELLS_WAKE, ...(rec.coordinatorHelperFor ? this.coordinators?.helperCarryOn(rec.id) : {}) });
+      this.sendTo(st, unreadShellsMessage(count, what, wakes + 1 >= STOPPED_WORK_WAKES), [], { origin: 'runner', queue: true, wakeReason: UNREAD_SHELLS_WAKE, ...this.carryOnCeiling(st) });
       this.log.info('nudged a thread whose CLI never woke for its shell', { threadId: rec.id, what });
       return true;
     } catch (e) {
@@ -4586,6 +4588,8 @@ export class Runner {
     const finished = rt.turn;
     rt.turn?.interruptTimer?.cancel();
     rt.turn = undefined;
+    // Its agent got to the end of a turn: what it was sent, it has read.
+    if (outcome === 'completed') delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself
@@ -5824,8 +5828,10 @@ export class Runner {
       if (e?.type !== 'user.message' || this.commandPlan(st, e.text) || cutOut(rec, seq)) continue;
       if (id === turn.noticeCarrier) renotice();
       if (id === turn.mailCarrier) remail();
-      if (fromMike(e.text, e)) ids.add(seq);
-      else if (id !== turn.turnId && !isAutomaticInput(e) && !turn.requeuedMessages?.has(id)) {
+      if (fromMike(e.text, e)) {
+        ids.add(seq);
+        this.noteInterruptedCeiling(st, seq, turn.ceilings?.get(id));
+      } else if (id !== turn.turnId && !isAutomaticInput(e) && !turn.requeuedMessages?.has(id)) {
         // A peer's instruction is just as current as the user's. The CLI
         // explicitly rejected it, so deliver it again before older reminders.
         const ceiling = turn.ceilings?.get(id);
@@ -5847,7 +5853,11 @@ export class Runner {
     const recovered = st.rt.turn?.recoveredMessages;
     if (!recovered?.length) return;
     st.rec.interruptedMessages = st.rec.interruptedMessages?.filter(id => !recovered.includes(id));
-    if (!st.rec.interruptedMessages?.length) delete st.rec.interruptedMessages;
+    for (const seq of recovered) delete st.rec.interruptedCeilings?.[String(seq)];
+    if (!st.rec.interruptedMessages?.length) {
+      delete st.rec.interruptedMessages;
+      delete st.rec.interruptedCeilings;
+    }
     st.rt.turn!.recoveredMessages = undefined;
     st.rt.turn!.recoveryInput = undefined;
     this.markDirty(st);
@@ -5859,7 +5869,19 @@ export class Runner {
       return { id: msg.turnId, text: `${text}\n\n[An earlier turn stopped before a user message was read. That message remains saved for the user's next message. Keep the stopped work paused until the user writes again, even if this message asks to restart it.]`, images: msg.images };
     }
     if (!rec.interruptedMessages?.length || !fromMike(msg.text, msg) || this.commandPlan(st, msg.text) || (rt.turn?.recoveryInput && rt.turn.recoveryInput !== msg.turnId)) return { id: msg.turnId, text, images: msg.images };
-    const saved = [...new Set(rec.interruptedMessages)].filter(seq => Number.isSafeInteger(seq) && seq > 0 && seq <= rec.lastSeq).sort((a, b) => a - b).flatMap(seq => this.store.log(rec.id).read(seq, seq)).filter(e => e.type === 'user.message' && fromMike(e.text, e) && !this.commandPlan(st, e.text) && !cutOut(rec, e.seq));
+    const readable = [...new Set(rec.interruptedMessages)].filter(seq => Number.isSafeInteger(seq) && seq > 0 && seq <= rec.lastSeq).sort((a, b) => a - b).flatMap(seq => this.store.log(rec.id).read(seq, seq)).filter(e => e.type === 'user.message' && fromMike(e.text, e) && !this.commandPlan(st, e.text) && !cutOut(rec, e.seq));
+    // Another thread's words (a new thread's first message, say) saved by a
+    // stop before its agent read them: not merged into Mike's message once
+    // the thread is above what they were written with (Gemini's third
+    // review of Daybreak finding 224).
+    const saved = readable.filter((e) => {
+      const ceiling = rec.interruptedCeilings?.[String(e.seq)];
+      if (ceiling === undefined || this.underCeiling(st, ceiling) || e.type !== 'user.message') return true;
+      rec.interruptedMessages = rec.interruptedMessages?.filter((seq) => seq !== e.seq);
+      delete rec.interruptedCeilings?.[String(e.seq)];
+      this.withholdMessage(st, { text: e.text, ...(e.origin ? { origin: e.origin } : {}), seq: e.seq });
+      return false;
+    });
     const images: ImageRef[] = [];
     const parts: string[] = [];
     const append = (words: string, refs: ImageRef[]) => {
@@ -5880,6 +5902,7 @@ export class Runner {
     for (const e of saved) if (e.type === 'user.message') append(this.forAgent(e), e.images ?? []);
     if (!saved.length) {
       delete rec.interruptedMessages;
+      delete rec.interruptedCeilings;
       return { id: msg.turnId, text, images: msg.images };
     }
     parts.push('[Latest message. Follow any corrections or cancellation here over the earlier requests.]');

@@ -1237,7 +1237,9 @@ export class CodexSession implements AgentSession {
 
   private notePending(input: UserInput): void {
     this.notDelivered.set(input, 0);
-    while (this.notDelivered.size > 50) this.notDelivered.delete(this.notDelivered.keys().next().value!);
+    // Far more than a turn is sent, so a restricted one still waiting isn't
+    // pushed out of unstarted() by those after it (Codex's third review).
+    while (this.notDelivered.size > 1000) this.notDelivered.delete(this.notDelivered.keys().next().value!);
   }
 
   // Whether a steered or queued message has not yet been acknowledged by Codex

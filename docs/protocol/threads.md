@@ -396,6 +396,12 @@ or steers, ACP during a turn, Claude's CLI while it queues one:
 `Session.unstarted`), since that turn would start at the raised mode, and
 so is approving a plan that would leave plan mode above it (the card stays
 up). Lowering a thread, or setting the mode it has, is never refused.
+Words with a ceiling below Full that its agent may not have read stay held
+after their turn: until a turn completes, the runner's own carry-ons (the
+network or a login back, a restart, a shell nudge) carry the lowest such
+ceiling (`carryCeiling`), and a message a Stop saved for Mike's next one
+keeps its own (`interruptedCeilings`), so a raise meanwhile has them
+withheld with a `system.note` rather than sent at the raised mode.
 
 The row marks such a thread with the kind's symbol (the tool's `icon`) before
 its project or folder, which every row names, and the symbol's tooltip says

@@ -1217,3 +1217,65 @@ test('finding 224 review: a raise during the waits after the worktree step still
   assert.equal(s.h.runner.get(child.id).needsYou, true);
   s.sched.stop();
 });
+
+// Gemini's third review: `tb new` from a thread (rpc-gate.ts) starts one
+// whose first message has no header, so it reads like Mike's. A Stop before
+// its agent read it saves it for Mike's next message; raised since, it
+// isn't merged in.
+for (const raised of [true, false]) test(`finding 224, third review: a stopped first message ${raised ? "isn't" : 'is'} merged into Mike's next one ${raised ? 'once the child is raised' : 'at the same access'}`, async () => {
+  const h = makeHarness();
+  const { thread: child } = h.runner.create({ text: 'Rotate the keys', title: 'Child', accountId: 'claude-3', permissionMode: 'ask', creatorMode: 'ask', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc' } });
+  for (let i = 0; i < 5; i++) await tick();
+  const st = h.runner.threads.get(child.id)!;
+  const turn = st.rt.turn!;
+  const session = h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+  h.runner.interrupt(child.id);
+  session.result('interrupted', undefined, undefined, { unreceived: [turn.turnId], queuedTurns: 0 });
+  await tick();
+  assert.equal(st.rec.interruptedMessages?.length, 1);
+  assert.equal(st.rec.interruptedCeilings?.[String(st.rec.interruptedMessages![0])], 'ask');
+  if (raised) h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  h.runner.send(child.id, "What's going on?");
+  for (let i = 0; i < 10; i++) await tick();
+  const last = toAgent(h, child.id).at(-1)!;
+  assert.match(last.text, /What's going on\?/);
+  assert.equal(last.text.includes('Rotate the keys'), !raised);
+  if (raised) {
+    assert.ok(h.events(child.id).some((e) => e.type === 'system.note' && /less access/.test(e.text)));
+    assert.equal(st.rec.interruptedMessages, undefined, 'not saved for a later message either');
+  }
+});
+
+// Gemini's third review: a first turn that failed on the network before
+// its agent read the brief is carried on by the runner when it's back, and
+// that carry-on would hand the brief (in the session or a handoff) to a
+// thread raised meanwhile. It holds to the brief's ceiling until a turn
+// completes.
+for (const raised of [true, false]) test(`finding 224, third review: the runner's carry-on after a failed first turn is ${raised ? 'held once the child is raised' : 'sent at the same access'}`, async () => {
+  const s = setup('ask');
+  const r = await withCard(s, null, 'create_thread', { text: 'Rotate the keys', title: 'Child' });
+  assert.equal(r.error, false, r.text);
+  const child = childOf(s.h, 'Child');
+  for (let i = 0; i < 5; i++) await tick();
+  const st = s.h.runner.threads.get(child.id)!;
+  assert.equal(st.rec.carryCeiling, 'ask');
+  const session = s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+  session.result('failed', undefined, 'fetch failed', { errorKind: 'network' });
+  await tick();
+  assert.ok(st.rec.waitingForNetwork);
+  if (raised) s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  const before = toAgent(s.h, child.id).length;
+  s.h.runner.endNetWait(st);
+  for (let i = 0; i < 10; i++) await tick();
+  const carried = toAgent(s.h, child.id).slice(before);
+  assert.equal(carried.some((m) => /connection to the API dropped/.test(m.text)), !raised);
+  if (raised) {
+    assert.ok(s.h.events(child.id).some((e) => e.type === 'system.note' && /less access/.test(e.text)));
+  } else {
+    // Its agent finished a turn: the ceiling is done with.
+    s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('completed');
+    await tick();
+    assert.equal(st.rec.carryCeiling, undefined);
+  }
+  s.sched.stop();
+});

@@ -93,7 +93,7 @@ export const stoppedWorkPart = {
         continue;
       }
       try {
-        rec.restartCarryOn = this.sendTo(st, CARRY_ON_RESTART, [], { origin: 'runner', queue: true, wakeReason: 'The runner came back' });
+        rec.restartCarryOn = this.sendTo(st, CARRY_ON_RESTART, [], { origin: 'runner', queue: true, wakeReason: 'The runner came back', ...this.carryOnCeiling(st) });
         carried++;
         this.log.info('carried on a thread the runner stopped mid-turn', { threadId: rec.id });
       } catch (e) {

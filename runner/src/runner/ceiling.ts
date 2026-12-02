@@ -67,6 +67,32 @@ export const ceilingPart = {
     }
   },
 
+  // What a carry-on the runner sends by itself (the network or a login
+  // back, a restart, a nudge) holds to: a helper's run ceiling, and the
+  // lowest ceiling of words since its last completed turn, which its agent
+  // may never have read (Gemini's third review of Daybreak finding 224).
+  carryOnCeiling(this: Runner, st: ThreadState): { ceiling?: PermissionMode; helperRunId?: string } {
+    const helper = st.rec.coordinatorHelperFor ? this.coordinators?.helperCarryOn(st.rec.id) : undefined;
+    const own = st.rec.carryCeiling !== undefined ? ceilingMode(st.rec.carryCeiling) : undefined;
+    const ceiling = own && helper ? lowerMode(own, helper.ceiling) : own ?? helper?.ceiling;
+    return { ...(helper ? { helperRunId: helper.helperRunId } : {}), ...(ceiling ? { ceiling } : {}) };
+  },
+
+  // A message with a ceiling below Full is in a turn: kept on the record
+  // until a turn completes (carryCeiling), and for a saved stopped message
+  // by its seq (interruptedCeilings).
+  noteTurnCeiling(this: Runner, st: ThreadState, ceiling: PermissionMode | undefined): void {
+    if (ceiling === undefined || ceilingMode(ceiling) === 'full') return;
+    const rec = st.rec;
+    rec.carryCeiling = rec.carryCeiling !== undefined ? lowerMode(ceilingMode(rec.carryCeiling), ceilingMode(ceiling)) : ceilingMode(ceiling);
+    this.markDirty(st);
+  },
+
+  noteInterruptedCeiling(this: Runner, st: ThreadState, seq: number, ceiling: PermissionMode | undefined): void {
+    if (ceiling === undefined || ceilingMode(ceiling) === 'full') return;
+    (st.rec.interruptedCeilings ??= {})[String(seq)] = ceilingMode(ceiling);
+  },
+
   // The ceiling of another thread's message as it's accepted for `st`: what
   // `st` has now, which the send was allowed for (with no card, the sender
   // had as much; with one, Mike said yes at this). Not the sender's own, as
