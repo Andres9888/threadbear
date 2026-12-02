@@ -1085,6 +1085,14 @@ class ClaudeSession implements AgentSession {
   // answered, for a CLI that folded several into one and reported on one.
   private noteLifecycle(msg: Record<string, unknown>): void {
     if (msg.parent_tool_use_id) return;
+    // A CLI that has sent no lifecycle frame yet: its agent writing (or a
+    // result) is the first sign it has started on what it was sent. One
+    // that never sends them (before 2.1.310) can't say about a message it
+    // queues, so those aren't held for it (Gemini's fourth review).
+    if (!this.lifecycle && (msg.type === 'assistant' || msg.type === 'result')) {
+      this.notStarted.clear();
+      return;
+    }
     if (msg.type === 'result') {
       const answered = [msg.user_message_uuid, ...(Array.isArray(msg.user_message_uuids) ? msg.user_message_uuids : [])];
       for (const id of answered) if (typeof id === 'string') this.handedOver(id);
@@ -1099,12 +1107,11 @@ class ClaudeSession implements AgentSession {
     this.notStarted.delete(uuid);
   }
 
-  // Queued in the CLI, not yet the agent's: a mode change reaches the CLI
-  // at once, so it would start on them at the new one (Session.unstarted).
-  // Not known on a CLI that sends no lifecycle frames, where nothing would
-  // clear them (Gemini's third review).
+  // Sent, and the CLI hasn't started on them: a mode change reaches the
+  // CLI at once, so it would start on them at the new one
+  // (Session.unstarted). From the first message, before any frame says.
   unstarted(): string[] {
-    return this.lifecycle ? [...this.notStarted.keys()] : [];
+    return [...this.notStarted.keys()];
   }
 
   // Whether a message was sent that the agent can't have read: the call

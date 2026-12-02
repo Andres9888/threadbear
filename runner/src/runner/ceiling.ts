@@ -71,11 +71,11 @@ export const ceilingPart = {
   // back, a restart, a nudge) holds to: a helper's run ceiling, and the
   // lowest ceiling of words since its last completed turn, which its agent
   // may never have read (Gemini's third review of Daybreak finding 224).
+  // A helper goes by its run (raising it is refused until the run ends),
+  // so a carry-on it withholds always reaches the run's end.
   carryOnCeiling(this: Runner, st: ThreadState): { ceiling?: PermissionMode; helperRunId?: string } {
-    const helper = st.rec.coordinatorHelperFor ? this.coordinators?.helperCarryOn(st.rec.id) : undefined;
-    const own = st.rec.carryCeiling !== undefined ? ceilingMode(st.rec.carryCeiling) : undefined;
-    const ceiling = own && helper ? lowerMode(own, helper.ceiling) : own ?? helper?.ceiling;
-    return { ...(helper ? { helperRunId: helper.helperRunId } : {}), ...(ceiling ? { ceiling } : {}) };
+    if (st.rec.coordinatorHelperFor) return this.coordinators?.helperCarryOn(st.rec.id) ?? {};
+    return st.rec.carryCeiling !== undefined ? { ceiling: ceilingMode(st.rec.carryCeiling) } : {};
   },
 
   // A message with a ceiling below Full is in a turn: kept on the record

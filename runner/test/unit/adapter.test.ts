@@ -327,9 +327,8 @@ test('unstarted: names the messages the CLI has queued until it starts on them',
   const { session, state } = start([], {}, { mcpServersFor: () => ({ threadbear: { type: 'sdk', name: 'threadbear' } }) });
   const life = (s: string, uuid: string) => state.frame!({ type: 'command_lifecycle', command_uuid: uuid, state: s });
   session.send({ id: 'u1', text: 'First', images: [] });
-  // A CLI with no lifecycle frames never says, so nothing is held on it
-  // (Gemini's third review).
-  assert.deepEqual(session.unstarted!(), [], 'not known before the CLI has sent a lifecycle frame');
+  // From the start, before any frame (Codex's and Gemini's fourth reviews).
+  assert.deepEqual(session.unstarted!(), ['u1']);
   await life('queued', 'u1');
   assert.deepEqual(session.unstarted!(), ['u1']);
   await life('started', 'u1');
@@ -347,6 +346,23 @@ test('unstarted: names the messages the CLI has queued until it starts on them',
   // Folded in without a frame: the result names it.
   session.send({ id: 'u3', text: 'go', images: [] });
   await state.frame!({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: 's', user_message_uuid: 'u2', user_message_uuids: ['u3'] });
+  assert.deepEqual(session.unstarted!(), []);
+  state.close!();
+});
+
+// A CLI that sends no lifecycle frames (before 2.1.310): its agent writing
+// is the sign it started, so nothing is held for good on it (Gemini's third
+// review: a plan approval was refused till Stop).
+test('unstarted: on a CLI with no lifecycle frames, cleared once its agent writes', async () => {
+  const { session, state } = start([], {}, { mcpServersFor: () => ({ threadbear: { type: 'sdk', name: 'threadbear' } }) });
+  session.send({ id: 'u1', text: 'First', images: [] });
+  assert.deepEqual(session.unstarted!(), ['u1']);
+  await state.frame!({ type: 'system', subtype: 'init', session_id: 's' });
+  assert.deepEqual(session.unstarted!(), ['u1'], 'started, not yet writing');
+  await state.frame!({ type: 'assistant', session_id: 's', parent_tool_use_id: null, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'On it' }] } });
+  assert.deepEqual(session.unstarted!(), []);
+  session.send({ id: 'u2', text: 'Next', images: [] });
+  await state.frame!({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: 's' });
   assert.deepEqual(session.unstarted!(), []);
   state.close!();
 });

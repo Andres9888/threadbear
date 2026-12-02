@@ -397,11 +397,14 @@ or steers, ACP during a turn, Claude's CLI while it queues one:
 so is approving a plan that would leave plan mode above it (the card stays
 up). Lowering a thread, or setting the mode it has, is never refused.
 Words with a ceiling below Full that its agent may not have read stay held
-after their turn: until a turn completes, the runner's own carry-ons (the
-network or a login back, a restart, a shell nudge) carry the lowest such
-ceiling (`carryCeiling`), and a message a Stop saved for Mike's next one
-keeps its own (`interruptedCeilings`), so a raise meanwhile has them
-withheld with a `system.note` rather than sent at the raised mode.
+after their turn: until a turn of its agent's completes or new work from
+Mike (or a sender with Full) starts one, the runner's own carry-ons (the
+network or a login back, a restart, stopped work, a lapsed card, a shell
+nudge) carry the lowest such ceiling (`carryCeiling`; a coordinator's
+helper goes by its run's instead), and a message a Stop saved for Mike's
+next one keeps its own (`interruptedCeilings`), which the combined message
+carries when it's merged in, so a raise meanwhile has them withheld with a
+`system.note` rather than sent at the raised mode.
 
 The row marks such a thread with the kind's symbol (the tool's `icon`) before
 its project or folder, which every row names, and the symbol's tooltip says

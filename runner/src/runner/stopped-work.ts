@@ -53,7 +53,7 @@ export const stoppedWorkPart = {
         return;
       }
       rec.stoppedWorkWakes = wakes + 1;
-      this.sendTo(st, stoppedWorkMessage(stopped.what, wakes + 1 >= STOPPED_WORK_WAKES), [], { origin: 'runner', queue: true, wakeReason: 'Its background work was stopped' });
+      this.sendTo(st, stoppedWorkMessage(stopped.what, wakes + 1 >= STOPPED_WORK_WAKES), [], { origin: 'runner', queue: true, wakeReason: 'Its background work was stopped', ...this.carryOnCeiling(st) });
       this.log.info('told a thread its background work was stopped', { threadId: rec.id, what: stopped.what });
     } catch (e) {
       this.log.error('could not tell a thread its background work was stopped', { threadId: rec.id, error: String(e) });

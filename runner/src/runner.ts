@@ -3048,6 +3048,9 @@ export class Runner {
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) rt.turn.fromCoordinatorTasks = true;
     if (msg.ceiling !== undefined) rt.turn.ceilings = new Map([[msg.turnId, msg.ceiling]]);
+    // New work from Mike or a sender with Full: what follows is his call,
+    // whatever the session holds from before (Gemini's fourth review).
+    if (!isCarryOn(msg) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) delete rec.carryCeiling;
     this.noteTurnCeiling(st, msg.ceiling);
     if (msg.helperRunId) rt.turn.helperRunId = msg.helperRunId;
     this.markOlderInputs(st, msg);
@@ -3209,6 +3212,7 @@ export class Runner {
     const command = this.commandPlan(st, msg.text);
     if (command && /^\/clear\b/i.test(msg.text.trim())) {
       delete rec.interruptedMessages;
+      delete rec.interruptedCeilings;
       delete rec.messageRecoveries;
     }
     if (command && rt.turn) {
@@ -4589,7 +4593,8 @@ export class Runner {
     rt.turn?.interruptTimer?.cancel();
     rt.turn = undefined;
     // Its agent got to the end of a turn: what it was sent, it has read.
-    if (outcome === 'completed') delete rec.carryCeiling;
+    // Not a turn the runner answered or held itself, which ran no agent.
+    if (outcome === 'completed' && !finished?.local) delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself
@@ -5853,11 +5858,8 @@ export class Runner {
     const recovered = st.rt.turn?.recoveredMessages;
     if (!recovered?.length) return;
     st.rec.interruptedMessages = st.rec.interruptedMessages?.filter(id => !recovered.includes(id));
-    for (const seq of recovered) delete st.rec.interruptedCeilings?.[String(seq)];
-    if (!st.rec.interruptedMessages?.length) {
-      delete st.rec.interruptedMessages;
-      delete st.rec.interruptedCeilings;
-    }
+    // Their ceilings stay: an edit of the carrying message puts them back.
+    if (!st.rec.interruptedMessages?.length) delete st.rec.interruptedMessages;
     st.rt.turn!.recoveredMessages = undefined;
     st.rt.turn!.recoveryInput = undefined;
     this.markDirty(st);
@@ -5878,7 +5880,6 @@ export class Runner {
       const ceiling = rec.interruptedCeilings?.[String(e.seq)];
       if (ceiling === undefined || this.underCeiling(st, ceiling) || e.type !== 'user.message') return true;
       rec.interruptedMessages = rec.interruptedMessages?.filter((seq) => seq !== e.seq);
-      delete rec.interruptedCeilings?.[String(e.seq)];
       this.withholdMessage(st, { text: e.text, ...(e.origin ? { origin: e.origin } : {}), seq: e.seq });
       return false;
     });
@@ -5902,11 +5903,20 @@ export class Runner {
     for (const e of saved) if (e.type === 'user.message') append(this.forAgent(e), e.images ?? []);
     if (!saved.length) {
       delete rec.interruptedMessages;
-      delete rec.interruptedCeilings;
       return { id: msg.turnId, text, images: msg.images };
     }
     parts.push('[Latest message. Follow any corrections or cancellation here over the earlier requests.]');
     append(text, msg.images);
+    // The combined message carries the lowest ceiling of what it brings,
+    // so a raise before it reaches the agent still holds it (Codex's and
+    // Gemini's fourth reviews).
+    const brought = saved.map((e) => rec.interruptedCeilings?.[String(e.seq)]).filter((c): c is PermissionMode => c !== undefined);
+    if (brought.length) {
+      const ceiling = brought.reduce<PermissionMode>((low, c) => lowerMode(low, ceilingMode(c)), ceilingMode(msg.ceiling ?? 'full'));
+      msg.ceiling = ceiling;
+      if (rt.turn?.messages.includes(msg.turnId)) (rt.turn.ceilings ??= new Map()).set(msg.turnId, ceiling);
+      this.noteTurnCeiling(st, ceiling);
+    }
     if (rt.turn) {
       rt.turn.recoveredMessages = saved.map(e => e.seq);
       rt.turn.recoveryInput = msg.turnId;

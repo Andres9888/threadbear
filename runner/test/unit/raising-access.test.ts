@@ -1243,7 +1243,45 @@ for (const raised of [true, false]) test(`finding 224, third review: a stopped f
   if (raised) {
     assert.ok(h.events(child.id).some((e) => e.type === 'system.note' && /less access/.test(e.text)));
     assert.equal(st.rec.interruptedMessages, undefined, 'not saved for a later message either');
+  } else {
+    // Merged, the message carries its ceiling (Codex's and Gemini's fourth
+    // reviews), and the saved one's stays for an edit to put back.
+    const turn = st.rt.turn!;
+    assert.equal(turn.ceilings?.get(turn.turnId), 'ask');
+    assert.equal(st.rec.carryCeiling, 'ask');
+    h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('completed');
+    await tick();
+    assert.deepEqual(Object.values(st.rec.interruptedCeilings ?? {}), ['ask']);
   }
+});
+
+// Codex's and Gemini's fourth reviews: merged into Mike's message while the
+// thread was within it, then raised before that message reached the agent
+// (a wait for its folder): the combined message is held.
+test('finding 224, fourth review: a stopped first message merged into Mike\'s is held if the thread is raised before it goes', async () => {
+  const h = makeHarness();
+  const { thread: child } = h.runner.create({ text: 'Rotate the keys', title: 'Child', accountId: 'claude-3', permissionMode: 'ask', creatorMode: 'ask', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc' } });
+  for (let i = 0; i < 5; i++) await tick();
+  const st = h.runner.threads.get(child.id)!;
+  const session = h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
+  h.runner.interrupt(child.id);
+  session.result('interrupted', undefined, undefined, { unreceived: [st.rt.turn!.turnId], queuedTurns: 0 });
+  await tick();
+  const gate = hold();
+  const runner = h.runner as unknown as { slotFolderOf: (rec: unknown) => string | undefined; lentFolder: (rec: unknown) => Promise<unknown> };
+  runner.slotFolderOf = () => '/tmp/slot-x';
+  runner.lentFolder = async () => {
+    await gate.held;
+    return undefined;
+  };
+  const before = toAgent(h, child.id).length;
+  h.runner.send(child.id, "What's going on?");
+  for (let i = 0; i < 5; i++) await tick();
+  h.runner.update({ threadId: child.id, permissionMode: 'full' });
+  gate.release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(!toAgent(h, child.id).slice(before).some((m) => m.text.includes('Rotate the keys')));
+  assert.ok(h.events(child.id).some((e) => e.type === 'system.note' && /less access/.test(e.text)));
 });
 
 // Gemini's third review: a first turn that failed on the network before
@@ -1271,6 +1309,12 @@ for (const raised of [true, false]) test(`finding 224, third review: the runner'
   assert.equal(carried.some((m) => /connection to the API dropped/.test(m.text)), !raised);
   if (raised) {
     assert.ok(s.h.events(child.id).some((e) => e.type === 'system.note' && /less access/.test(e.text)));
+    // Held, not run: the ceiling stays for the next carry-on (Gemini's
+    // fourth review), until Mike writes.
+    assert.equal(st.rec.carryCeiling, 'ask');
+    s.h.runner.send(child.id, 'Go on');
+    for (let i = 0; i < 5; i++) await tick();
+    assert.equal(st.rec.carryCeiling, undefined, "Mike's own new work starts afresh");
   } else {
     // Its agent finished a turn: the ceiling is done with.
     s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!.result('completed');
