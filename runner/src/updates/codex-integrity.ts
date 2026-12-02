@@ -5,6 +5,7 @@ import zlib from 'node:zlib';
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads';
+import { spawnGateInstalled } from '../spawn-gate.ts';
 
 // Where an install keeps the official archives it was extracted from, one
 // per pin target (`launcher`, `darwin-arm64`, ...).
@@ -318,7 +319,11 @@ export async function lookAtCopy(folder: string, pins: Record<string, string>, s
 // once, so this stays well inside launch.mjs's 90 s.
 const LOOK_TIMEOUT_MS = 30_000;
 type Job = { flag: Int32Array; port: MessagePort; worker: Worker; done: Promise<CopyLook>; result?: CopyLook | Error; end: (e: Error) => void };
-function startJob(folder: string, pins: Record<string, string>): Job {
+export function startJob(folder: string, pins: Record<string, string>): Job {
+  // Box mode's gate (spawn-gate.ts) holds the main thread's processes only.
+  // A look starts none, but no worker runs there (CodexIntegrity reads in
+  // this thread instead).
+  if (spawnGateInstalled()) throw new Error("No Codex check worker in box mode: a worker's processes would get round its spawn gate.");
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
   let worker: Worker;
@@ -447,6 +452,7 @@ export class CodexIntegrity {
     const identity = this.archiveStat(file);
     const known = this.archives.get(file);
     if (known?.identity === identity) return known;
+    if (spawnGateInstalled()) return this.readHere(file, identity);
     const key = this.copyKey(folder, pins);
     const job = this.job(key, folder, pins);
     try {
@@ -463,6 +469,23 @@ export class CodexIntegrity {
     return read;
   }
 
+  // Box mode, where no worker runs: the archive read whole here, as before
+  // the worker (a few hundred MB for a moment), only when the read-ahead
+  // hasn't read it (a copy just installed).
+  private readHere(file: string, identity: string): ArchiveDigests {
+    const fd = fs.openSync(file, OPEN_FLAGS);
+    let read: ArchiveDigests;
+    try {
+      const at = loneFile(fs.fstatSync(fd, { bigint: true }), MAX_ARCHIVE_BYTES);
+      const gz = fs.readFileSync(fd);
+      if (loneFile(fs.fstatSync(fd, { bigint: true }), MAX_ARCHIVE_BYTES) !== at) throw new Error('A Codex archive changed while it was read');
+      read = { identity: at, hash: crypto.createHash('sha256').update(gz).digest('hex'), files: archiveFileDigests(gz) };
+    } finally { fs.closeSync(fd); }
+    this.archives.set(file, read);
+    if (read.identity !== identity) throw new Error('A Codex archive changed while it was read');
+    return read;
+  }
+
   // Reads what `check` will need without holding this thread up, so the
   // first check after a start (the first Codex process) doesn't wait
   // seconds for it. Never fails, and reads nothing a check wouldn't.
@@ -471,15 +494,17 @@ export class CodexIntegrity {
     try {
       const key = this.copyKey(folder, pins);
       if (this.hung.has(key)) return;
-      const job = this.job(key, folder, pins);
+      // Box mode: the same look, streamed, in this thread.
+      const job = spawnGateInstalled() ? undefined : this.job(key, folder, pins);
+      const done = job ? job.done : lookAtCopy(folder, pins, () => this.stopped);
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<'late'>((resolve) => {
         timer = setTimeout(() => resolve('late'), LOOK_TIMEOUT_MS);
         timer.unref();
       });
-      const look = await Promise.race([job.done, late]).finally(() => clearTimeout(timer));
-      if (look === 'late') this.gaveUp(key, job);
-      else this.take(look);
+      const look = await Promise.race([done, late]).finally(() => clearTimeout(timer));
+      if (look !== 'late') this.take(look);
+      else if (job) this.gaveUp(key, job);
     } catch {
       // check() says what's wrong, if anything is.
     }
