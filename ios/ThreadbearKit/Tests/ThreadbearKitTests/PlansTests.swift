@@ -28,7 +28,7 @@ import Testing
         #expect(Plans.decisionLabel("go") == "Approved")
         #expect(Plans.decisionLabel("revise") == "Sent back")
         #expect(Plans.decisionLabel(nil) == nil)
-        let row = try JSONDecoder().decode(PhoneMessage.self, from: Data(#"{"seq":3.0,"role":"assistant","text":"# P","plan":true,"planDecision":"go","at":"2026-10-26T12:00:00.000Z"}"#.utf8))
+        let row = try JSONDecoder().decode(PhoneMessage.self, from: Data(##"{"seq":3.0,"role":"assistant","text":"# P","plan":true,"planDecision":"go","at":"2026-10-26T12:00:00.000Z"}"##.utf8))
         #expect(row.planDecision == "go")
     }
 
