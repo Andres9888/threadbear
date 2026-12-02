@@ -500,7 +500,8 @@ test('a script in another repo runs only as approved there, where its own patch 
   fs.symlinkSync(away, path.join(app, 'linked'));
   assert.match(trust.outsideProblem('./linked/x.sh', app, true) ?? '', /isn't approved/);
   fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ scripts: { go: 'echo go' } }));
-  assert.match(trust.outsideProblem('npm run go', app, true) ?? '', /package\.json, which isn't approved/);
+  // On Windows npm runs its scripts with cmd.exe, which patch trust refuses outright.
+  assert.match(trust.outsideProblem('npm run go', app, true) ?? '', IS_WINDOWS ? /runs npm, which on Windows runs package scripts/ : /package\.json, which isn't approved/);
   // A script in another repo that runs one in a third, each as approved
   // in its own.
   const third = fs.realpathSync(tmpDir());
