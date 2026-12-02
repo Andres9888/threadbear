@@ -36,7 +36,9 @@ function screenText() {
         return '';
       }
     }
-    return [...xml.matchAll(/\s(?:text|content-desc)="([^"]*)"/g)].map((m) => unescape(m[1])).filter(Boolean).join('\n');
+    // A text holding a " comes in single quotes (text='Add this rule: "- ..."'),
+    // so either quote closes it: the rule card's question was missed on 2 Dec.
+    return [...xml.matchAll(/\s(?:text|content-desc)=(?:"([^"]*)"|'([^']*)')/g)].map((m) => unescape(m[1] ?? m[2])).filter(Boolean).join('\n');
   } catch {
     return '';
   }
