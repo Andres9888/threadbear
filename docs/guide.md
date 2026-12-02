@@ -2423,7 +2423,7 @@ Threadbear's data folder, read at every turn, so an agent can set them
 there too:
 
 ```json
-"experiments": { "mailWatch": true }
+"experiments": { "sharedMemory": true }
 ```
 
 Once an experiment has proved itself it becomes a standard part of
