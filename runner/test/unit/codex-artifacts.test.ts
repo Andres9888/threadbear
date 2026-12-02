@@ -224,3 +224,47 @@ test('a Codex install read ahead (prepare) checks the same, and prepare never th
   await integrity.prepare(path.join(folder, 'nowhere'), pins);
   assert.equal(integrity.check(folder, pins), false);
 });
+
+test('reading ahead never waits on a FIFO, reads no file the archives do not name, and a check fails fast on a broken archive', { skip: process.platform === 'win32' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { folder, pins, binary } = install();
+  const integrity = new CodexIntegrity();
+  // An added file isn't read: prepare stops at the inventory, as check() does.
+  const added = path.join(folder, 'node_modules', 'aaa-added');
+  execFileSync('mkfifo', [added]);
+  const started = Date.now();
+  await integrity.prepare(folder, pins);
+  assert.equal(integrity.check(folder, pins), false);
+  fs.rmSync(added);
+  // A FIFO where the binary should be: no read hangs on it.
+  fs.rmSync(binary);
+  execFileSync('mkfifo', [binary]);
+  await integrity.prepare(folder, pins);
+  assert.equal(integrity.check(folder, pins), false);
+  fs.rmSync(binary);
+  fs.writeFileSync(binary, 'trusted');
+  assert.equal(integrity.check(folder, pins), true);
+  // Nor where an archive should be, nor a check after it.
+  const archive = path.join(folder, ARCHIVES, 'darwin-arm64.tgz');
+  const kept = fs.readFileSync(archive);
+  fs.rmSync(archive);
+  execFileSync('mkfifo', [archive]);
+  await new CodexIntegrity().prepare(folder, pins);
+  assert.equal(new CodexIntegrity().check(folder, pins), false);
+  // Bytes that aren't gzip: the worker's failure comes back at once.
+  fs.rmSync(archive);
+  fs.writeFileSync(archive, 'not gzip');
+  assert.equal(new CodexIntegrity().check(folder, pins), false);
+  fs.writeFileSync(archive, kept);
+  assert.equal(new CodexIntegrity().check(folder, pins), true);
+  assert.ok(Date.now() - started < 20_000, 'nothing waited for the time limit');
+});
+
+test('a planted archive cannot fill memory with names, and a stopped read-ahead still leaves checks working', async () => {
+  assert.throws(() => archiveFileDigests(tgz([{ name: 'package/PaxHeader', type: 'x', body: paxRecord('path', 'package/' + 'n'.repeat(5000)) }, { name: 'package/x', body: 'x' }])), /too long a name/);
+  const { folder, pins } = install();
+  const integrity = new CodexIntegrity();
+  integrity.stop();
+  await integrity.prepare(folder, pins);
+  assert.equal(integrity.check(folder, pins), true);
+});

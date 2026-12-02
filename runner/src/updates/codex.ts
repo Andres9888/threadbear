@@ -114,13 +114,24 @@ export class CodexCopies {
     return v && this.has(v) ? v : undefined;
   }
 
-  // Reads the archives the current copy's check needs, off this thread,
-  // so the first Codex process after a start doesn't wait on them
-  // (codex-integrity.ts prepare).
+  // Reads what the checks of the current copy and the previous one (the
+  // Updates panel offers it back) need, off this thread, so the first Codex
+  // process after a start doesn't wait on them (codex-integrity.ts prepare).
   async prepare(): Promise<void> {
-    const v = this.pointedAt();
-    if (this.o.installArtifacts || !v || !VERSION_RE.test(v) || !this.supports(v)) return;
-    await this.integrity.prepare(path.join(this.dir, v), this.artifactPins(v));
+    if (this.o.installArtifacts) return;
+    let versions: Set<string | undefined>;
+    try {
+      versions = new Set([this.pointedAt(), this.state().previous]);
+    } catch {
+      return;
+    }
+    for (const v of versions) {
+      if (v && VERSION_RE.test(v) && this.supports(v)) await this.integrity.prepare(path.join(this.dir, v), this.artifactPins(v));
+    }
+  }
+
+  stopPreparing(): void {
+    this.integrity.stop();
   }
 
   supports(version: string): boolean {
