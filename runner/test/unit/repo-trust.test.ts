@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { applyLive, loadPatchSet, runCommand, type LiveContext } from '../../src/patches.ts';
-import { SHELL } from '../helpers/platform.ts';
+import { SHELL, shPath } from '../helpers/platform.ts';
 import { PatchTrust, cardHash } from '../../src/patch-trust.ts';
 import { Exposure, setExposure } from '../../src/patch-exposure.ts';
 import { inPatchFolder, PATCH_FOLDER_GLOB, PATCH_FOLDER_REFUSED, patchFolderDenies } from '../../src/code-writes.ts';
@@ -226,8 +226,11 @@ test('below Full access nothing can write a patch folder: the edit check and the
   for (const f of ['/r/.threadbear/patches/x.ts', '/r/.Threadbear/lib.ts', '/r/sub/.threadbear', '/r/.threadbear/patches/../../.threadbear/a.ts']) assert.ok(inPatchFolder(f), f);
   assert.equal(inPatchFolder('/r/src/threadbear.ts'), false);
   assert.deepEqual(patchFolderDenies('darwin', '/r'), [PATCH_FOLDER_GLOB]);
-  assert.ok(patchFolderDenies('linux', '/r/a', '/home/m').includes('/r/a/.threadbear'));
-  assert.ok(patchFolderDenies('linux', '/r/a', '/home/m').includes('/home/m/.threadbear'));
+  // Linux's list is of real paths, so it's only asked for on Linux (or a Mac).
+  if (!IS_WINDOWS) {
+    assert.ok(patchFolderDenies('linux', '/r/a', '/home/m').includes('/r/a/.threadbear'));
+    assert.ok(patchFolderDenies('linux', '/r/a', '/home/m').includes('/home/m/.threadbear'));
+  }
   // The CLI's effective sandbox must carry the deny, or Ask shells are refused.
   const home = tmpDir();
   const p = protectedRunnerPaths(home);
@@ -396,7 +399,7 @@ test('a path an agent names with ~ is home: a link there into a patch folder is 
   const home = fs.realpathSync(tmpDir());
   fs.symlinkSync(file, path.join(home, 's'));
   assert.equal(agentPath('/c', '~/s', home), path.join(home, 's'));
-  assert.equal(agentPath('/c', 'a/~/s', home), '/c/a/~/s');
+  assert.equal(agentPath('/c', 'a/~/s', home), path.resolve('/c', 'a/~/s'));
   assert.ok(inPatchFolder(agentPath('/c', '~/s', home)));
   // Two worktrees' copies of one version each keep to their own folder.
   const two = repo();
@@ -471,7 +474,7 @@ test('a script in another repo runs only as approved there, where its own patch 
   fs.writeFileSync(libPatch, 'export default { panels: [{ title: "S", items: async ({ sh }) => [{ title: await sh("node scripts/status.mjs 1") }] }] };\n');
   const app = fs.realpathSync(tmpDir());
   fs.mkdirSync(path.join(app, '.git'));
-  const command = `node ${script} 1`;
+  const command = `node ${shPath(script)} 1`;
   const trust = new PatchTrust({ file: path.join(tmpDir(), 'patch-trust.json') });
   assert.match(trust.outsideProblem(command, app) ?? '', /isn't as you approved it/, 'its repo not trusted yet');
   assert.ok(trust.trust(libPatch, cardHash(libPatch)));
@@ -596,7 +599,7 @@ test("Threadbear's own patch's live sh runs another repo's script only as approv
   const own = fs.realpathSync(tmpDir());
   fs.mkdirSync(path.join(own, '.git'));
   fs.mkdirSync(path.join(own, '.threadbear', 'patches'), { recursive: true });
-  fs.writeFileSync(path.join(own, '.threadbear', 'patches', 'store.ts'), `export default { actions: [{ title: 'Store', run: 'true', badge: async ({ sh }) => Number((await sh(${JSON.stringify(`node ${script} 1`)})).trim()) }] };\n`);
+  fs.writeFileSync(path.join(own, '.threadbear', 'patches', 'store.ts'), `export default { actions: [{ title: 'Store', run: 'true', badge: async ({ sh }) => Number((await sh(${JSON.stringify(`node ${shPath(script)} 1`)})).trim()) }] };\n`);
   const trust = new PatchTrust({ file: path.join(tmpDir(), 'patch-trust.json'), always: [own] });
   const ran: string[] = [];
   const ctx: LiveContext = {
@@ -642,8 +645,8 @@ test('carried over from per-version trust, a patch whose script changed since ke
   assert.equal(!v.trusted && v.reason, 'changed');
   assert.deepEqual(((!v.trusted && v.reason === 'changed' && v.changes?.files) || []).map((f) => f.path), ['scripts/check.sh']);
   // So another repo's patch may run status.sh, as approved here.
-  assert.equal(trust.outsideProblem(`sh ${other}`, fs.realpathSync(tmpDir())), undefined);
-  assert.match(trust.outsideProblem(`sh ${script}`, fs.realpathSync(tmpDir())) ?? '', /isn't as you approved it/);
+  assert.equal(trust.outsideProblem(`sh ${shPath(other)}`, fs.realpathSync(tmpDir())), undefined);
+  assert.match(trust.outsideProblem(`sh ${shPath(script)}`, fs.realpathSync(tmpDir())) ?? '', /isn't as you approved it/);
 });
 
 test("a trusted repo's hook script that runs another repo's script runs it only as approved there", async () => {
@@ -653,9 +656,9 @@ test("a trusted repo's hook script that runs another repo's script runs it only 
   fs.mkdirSync(path.join(other, '.git'));
   const helper = path.join(other, 'helper.sh');
   fs.writeFileSync(helper, '#!/bin/sh\necho helper\n');
-  fs.writeFileSync(script, `#!/bin/sh\nsh ${helper}\n`);
+  fs.writeFileSync(script, `#!/bin/sh\nsh ${shPath(helper)}\n`);
   const trust = new PatchTrust({ file: path.join(tmpDir(), 'patch-trust.json') });
   // As the runner runs a bound hook (its `exec`), from the patch's folder.
-  const exec = `cd '${dir}' && '${script}'`;
+  const exec = `cd '${shPath(dir)}' && '${shPath(script)}'`;
   assert.match(trust.outsideProblem(exec, dir) ?? '', /helper\.sh, outside its repo, which isn't as you approved it/);
 });
