@@ -115,7 +115,7 @@ When('I choose the inbox button on {string} in the menu', async function (this: 
 });
 
 Then('the runner was asked to wake {string} when the Inbox empties', async function (this: ThreadbearWorld, title: string) {
-  const out = await this.app.do({ cmd: 'mock', method: 'thread', params: { title } });
+  const out = await this.app.do({ cmd: 'mock', method: 'threadByTitle', params: { title } });
   const t = (JSON.parse(okValue(out)) as { thread: { wakeOnEmptyInbox?: boolean } }).thread;
   assert.equal(t.wakeOnEmptyInbox, true, `the mock runner's summary: ${JSON.stringify(t)}`);
 });

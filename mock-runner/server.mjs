@@ -1741,8 +1741,10 @@ async function dispatch(client, method, p) {
       broadcastSummary(t.summary.id);
       return { keyRequests: t.convexKeyRequests };
     }
-    case 'mock.thread': {
-      // A thread's summary as the mock runner has it, found by title.
+    case 'mock.threadByTitle': {
+      // A thread's summary as the mock runner has it, found by title. Not
+      // `mock.thread`, which makes one (further down): a second case of that
+      // name never ran, and this one shadowed it (3 Dec).
       const t = [...threads.values()].find((x) => x.summary.title === p.title);
       if (!t) throw rpcError(-32602, `no thread called ${p.title}`);
       return { thread: t.summary };
