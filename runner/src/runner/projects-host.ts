@@ -5,7 +5,7 @@
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { PersistedEvent, ThreadSummary } from '../protocol.ts';
-import { ErrorCode, RpcError } from '../protocol.ts';
+import { ErrorCode, RpcError, sentByAgent } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { cutOut } from '../store.ts';
 
@@ -15,6 +15,15 @@ function gistOf(e: PersistedEvent): { who: 'user' | 'assistant'; text: string; i
   if (e.type === 'user.message' && (e.origin === undefined || e.origin === 'phone')) return { who: 'user', text: e.text, ...(e.images?.length ? { images: e.images.length } : {}) };
   if (e.type === 'assistant.text' && e.text.trim()) return { who: 'assistant', text: e.text };
   return undefined;
+}
+
+// What a wait on a thread for something in particular goes by (hibernation.ts,
+// waitMet): what gistOf reads, less another thread's message to it, which
+// asks for the work rather than shows it. The librarian's look applies the
+// same rule to the gist.
+function showsWork(e: PersistedEvent): boolean {
+  const said = gistOf(e);
+  return said !== undefined && !(said.who === 'user' && sentByAgent(said.text));
 }
 
 export const projectsHostPart = {
@@ -80,16 +89,17 @@ export const projectsHostPart = {
     return { first: first ? cut(first) : undefined, ...(opening.images ? { firstImages: opening.images } : {}), recent };
   },
 
-  // The seq of the last message threadGist would show, or 0 with none: a
-  // wait for something in particular has nothing to go by until this
-  // passes where it began (hibernation.ts, saidSince).
-  lastSaidSeq(this: Runner, threadId: string): number {
+  // Whether a thread has said something after `seq` that a wait for
+  // something in particular goes by (showsWork): it has nothing to go by
+  // until it has (hibernation.ts, saidSince). Reads back from the end,
+  // never past `seq`.
+  saidAfter(this: Runner, threadId: string, seq: number): boolean {
     const st = this.mustGet(threadId);
     const log = this.store.log(st.rec.id);
-    for (let to = log.lastSeq; to >= 1; to -= 200) {
-      for (const e of log.read(Math.max(1, to - 199), to).reverse()) if (!cutOut(st.rec, e.seq) && gistOf(e)) return e.seq;
+    for (let to = log.lastSeq; to > seq; to -= 200) {
+      for (const e of log.read(Math.max(seq + 1, to - 199), to)) if (!cutOut(st.rec, e.seq) && showsWork(e)) return true;
     }
-    return 0;
+    return false;
   },
 
   // The seq ranges edits cut out of the thread (docs/protocol/threads.md, "Editing

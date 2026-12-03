@@ -1908,6 +1908,50 @@ test('a wait is judged only from what its thread says after the wait began, neve
   assert.doesNotMatch(text, /fc93f9c/, 'not the reply from before the wait');
 });
 
+// Gemini's review of that fix: another thread's message to the one waited on
+// isn't that thread saying anything, so no look is asked about the wait on its
+// account, and it isn't listed under the wait when one is.
+test("another thread's message to a waited-on thread is not what the wait is judged by", async () => {
+  const prompts: string[] = [];
+  let waiter = '';
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+      prompts.push(p.prompt);
+      return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'It committed them as 1a2b3c4' } }, why: 'x' });
+    },
+  });
+  const { h, create, librarian } = s;
+  const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  const target = create('Order screens in Storybook').thread.id;
+  session(target).init();
+  session(target).result();
+  await tick();
+  waiter = create('Order flow').thread.id;
+  const until = 'it commits its review-panel fixes';
+  session(waiter).init();
+  session(waiter).out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  session(waiter).text('m1', 'Waiting on it.');
+  session(waiter).result();
+  await tick();
+  h.runner.send(target, `${AGENT_MESSAGE_PREFIX}"Order flow" (${waiter.slice(0, 8)})]\n\nCommit your review-panel fixes to main.`);
+  await tick();
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  librarian.run(target);
+  await tick(8);
+  assert.equal(prompts.length, 0, 'not asked about it: only asked for the work');
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'still waiting');
+  session(target).text('a1', 'Committed them as 1a2b3c4.');
+  librarian.run(target);
+  await tick(8);
+  assert.equal(prompts.length, 1);
+  const shown = prompts[0].slice(prompts[0].indexOf('Hibernating threads waiting until this thread')).split('\n\n')[0];
+  assert.match(shown, /Agent: Committed them as 1a2b3c4\./);
+  assert.doesNotMatch(shown, /Commit your review-panel fixes to main/, "another thread's message isn't listed under the wait");
+  assert.equal(h.runner.get(waiter).snoozedUntil, undefined, 'woken');
+});
+
 test('a look sees what the thread had attached and messages from the phone', async () => {
   const prompts: string[] = [];
   const s = setup({

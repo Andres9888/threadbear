@@ -740,25 +740,9 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   entry can be `{ thread, until }` instead of an id: `until` (up to 200
   characters, read on after "until": "it reports the I/O saving") is what
   it waits for that thread to have done. Such a wait ignores finishes and
-  is done when a librarian look at that thread says it's `met` (see the
-  librarian's `waited-on` look), or the thread is archived or deleted.
-  Only what that thread says after the wait was asked for counts: the
-  entry keeps `seq`, where that thread was when the runner saw the
-  `end_turn` call whose arguments stand (a refused repeat doesn't move it;
-  read from its record when it's on another runner of this Mac; when the
-  wait began, for a call the runner didn't see), and until it has a
-  message of Mike's or its agent's past that, no look is asked about the
-  wait and `met` is refused (`waitMet`). A verdict counts only for the
-  wait the look was shown, the same `until` and `seq`. On 3 Dec 2026 a
-  look judged a wait met from that thread's reply of 20 minutes before,
-  while it was still mid-turn on the work, gave a commit it made up as
-  the reason, and the waiter woke to be told the thread had finished. The
-  wake-up message quotes `until` and the librarian's reason, gives that
-  thread's latest message since the wait began, says when it's still
-  working rather than calling it finished, and says the verdict is the
-  librarian's reading, to check before relying on it (and to wait again
-  with the same `waitFor` if it hasn't). A wait saved before `seq` was
-  kept counts all of that thread's messages, as before. The
+  is done when a librarian look at that thread says it's `met` from what it
+  has said since the `end_turn` that stands (the entry's `seq`; see the
+  librarian's `waited-on` look), or the thread is archived or deleted. The
   handler refuses its own id, an archived thread, an unknown id and
   `needs: "you"`; one gone by the time the turn ends is left out with a
   note, and if none are left the thread stays in the inbox. Any refused

@@ -313,10 +313,7 @@ export const hibernationPart = {
     // One may have finished already (while this turn was ending, or before
     // it with nothing new since): it wakes now with that reply.
     this.reconcileWaits();
-    // One waited on for something may have said it has since its agent asked
-    // to wait, and had its look before this wait was there to be judged: one
-    // more look. With nothing said since, there's nothing yet to judge.
-    for (const x of list) if (x.until && this.threads.has(x.threadId) && this.saidSince(x.threadId, x.seq)) this.tellActivity({ kind: 'waited-on', threadId: x.threadId });
+    this.askAboutWaits(st);
     return review ? Boolean(rec.pendingReview?.some((wait) => !wait.done)) : (rec.waitingOn?.some((wait) => !wait.done) ?? false);
   },
 
@@ -353,12 +350,24 @@ export const hibernationPart = {
     if (seqs.size) (turn.waitSeqs ??= new WeakMap()).set(input.waitFor, seqs);
   },
 
-  // Whether a thread has said anything the librarian reads (Mike's messages,
-  // its agent's words) since `seq`; a wait from before seqs were kept counts
-  // all of it. A thread that can't be read here has said nothing to go by.
+  // A look at each thread here this one waits on for something in
+  // particular that has said something since that wait began: its looks
+  // so far came before the wait was there to be judged (as it begins, or as
+  // this thread comes across from a draining runner, handovers.ts). With
+  // nothing said since, there's nothing yet to judge.
+  askAboutWaits(this: Runner, st: ThreadState): void {
+    for (const x of st.rec.waitingOn ?? []) {
+      if (x.until && !x.done && this.threads.has(x.threadId) && this.saidSince(x.threadId, x.seq)) this.tellActivity({ kind: 'waited-on', threadId: x.threadId });
+    }
+  },
+
+  // Whether a thread has said anything a wait on it goes by (Mike's
+  // messages, its agent's words: projects-host.ts, showsWork) since `seq`;
+  // a wait from before seqs were kept counts all of it. A thread that can't
+  // be read here has said nothing to go by.
   saidSince(this: Runner, threadId: string, seq: number | undefined): boolean {
     try {
-      return seq === undefined || this.lastSaidSeq(threadId) > seq;
+      return seq === undefined || this.saidAfter(threadId, seq);
     } catch {
       return false;
     }

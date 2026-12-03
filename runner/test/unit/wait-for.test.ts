@@ -6,6 +6,7 @@ import { makeHarness } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { WAIT_FOR_DEFAULT_MS } from '../../src/runner/hibernation.ts';
 import { ALREADY_ENDED } from '../../src/needs.ts';
+import { AGENT_MESSAGE_PREFIX } from '../../src/protocol.ts';
 
 const END_TURN = 'mcp__threadbear__end_turn';
 
@@ -375,6 +376,20 @@ test('waitFor until: a target on another runner of this Mac when the call came i
   s.result();
   assert.ok(h.runner.get(waiter).snoozedUntil, 'waiting');
   assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until), true);
+});
+
+// Gemini's review of that fix: another thread's message to the one waited on
+// (send_message), after the wait began, let a look judge the wait before that
+// thread had said a word. It asks for the work; it doesn't show it.
+test('waitFor until: another thread asking for the work is not that thread saying it has', () => {
+  const { h, waiter, target, session, turn } = setup();
+  const until = 'it commits its review-panel fixes';
+  turn(waiter, { needs: 'nothing', waitFor: [{ thread: target, until }] });
+  h.runner.send(target, `${AGENT_MESSAGE_PREFIX}"Order flow" (${waiter.slice(0, 8)})]\n\nCommit your review-panel fixes to main.`);
+  assert.ok(h.events(target).some((e) => e.type === 'user.message' && e.text.startsWith(AGENT_MESSAGE_PREFIX)), 'it has the message');
+  assert.equal(h.runner.waitMet(waiter, target, 'It was told to commit its review-panel fixes', until), false, 'only asked');
+  session(target).text('t1', 'Committed them as 1a2b3c4.');
+  assert.equal(h.runner.waitMet(waiter, target, 'It committed them as 1a2b3c4', until), true);
 });
 
 // Before place.ts, update cleared a thread's waits (and its "Woke up") before

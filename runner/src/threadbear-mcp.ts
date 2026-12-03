@@ -1932,7 +1932,7 @@ export function buildThreadbearTools(
     .array(z.union([z.string(), z.object({ thread: z.string(), until: z.string().max(MAX_UNTIL) })]))
     .max(MAX_WAIT_FOR)
     .optional()
-    .describe('Threads the rest of this work waits on, as ids or { thread, until: "it reports the I/O saving" }: hibernates until each finishes (or has done its until), then wakes with their replies; snooze is the latest (1 day if left out). Needs "nothing".');
+    .describe('Threads the rest of this work waits on, as ids or { thread, until: "it reports the I/O saving" }: hibernates until each finishes (or, by what it says after this call, has done its until), then wakes with their replies; snooze is the latest (1 day if left out). Needs "nothing".');
 
   const askWhenArg = z
     .enum(['now', 'jobsEnd'])

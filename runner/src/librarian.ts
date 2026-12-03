@@ -20,7 +20,7 @@ import type { Models, ModelFailure } from './models/index.ts';
 import type { Notification, ThreadActivity } from './runner.ts';
 import type { ImageRef, LibrarianEntry, LibrarianJob, LibrarianOutcome, LibrarianReason, LibrarianStatus, PermissionMode } from './protocol.ts';
 import { lowerMode } from './access.ts';
-import { ErrorCode, RpcError } from './protocol.ts';
+import { ErrorCode, RpcError, sentByAgent } from './protocol.ts';
 import type { ThreadRecord } from './store.ts';
 import type { ProjectRecord, Projects } from './projects.ts';
 import { LINKS_MAX, NOTES_LONG, WHY_MAX } from './projects.ts';
@@ -928,11 +928,13 @@ export class Librarian {
     // sent, so its wait only ends at its time. Kept for apply, so an
     // answer counts only for the conditions it was shown.
     // Nor one this thread has said nothing to since its wait began: only
-    // what comes after counts, listed under it. On 3 Dec 2026 a look judged
-    // a wait met from a reply written before it, while the thread was still
-    // mid-turn on the work, and made up a commit as the reason.
+    // what comes after counts, listed under it, and not another thread's
+    // message to it, which asks for the work rather than shows it (as
+    // waitMet goes by). On 3 Dec 2026 a look judged a wait met from a reply
+    // written before it, while the thread was still mid-turn on the work,
+    // and made up a commit as the reason.
     const gist = this.host.threadGist(rec.id);
-    const since = (w: { seq?: number }) => gist.recent.filter((m) => w.seq === undefined || (m.seq ?? 0) > w.seq);
+    const since = (w: { seq?: number }) => gist.recent.filter((m) => (w.seq === undefined || (m.seq ?? 0) > w.seq) && !(m.who === 'user' && sentByAgent(m.text)));
     const waiters = (this.host.waitedOnFor?.(rec.id) ?? []).filter((w) => {
       const cwd = this.host.threadRecords().find((t) => t.id === w.threadId)?.cwd;
       return cwd !== undefined && !this.models?.isPrivateFolder?.(cwd) && since(w).length > 0;

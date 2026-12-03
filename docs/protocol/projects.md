@@ -109,20 +109,36 @@ daily budget, never for private folders). It looks at a thread when:
 - someone asks (`librarian.run`, `asked`);
 - another thread is hibernating until it has done something (end_turn's
   `waitFor` with `until`): after any completed turn, its CLI's own too,
-  10 seconds later (`waited-on`, never skipped as quiet), and once as the
-  wait begins if it has said something since the waiting agent asked. The
-  look lists those threads and their `until`, each with this thread's
-  messages since that wait began (its `seq`, docs/protocol/needs-you.md),
-  and is told to judge from those alone: what came before is what the
-  waiter knew when it chose to wait. One with no message since isn't
-  listed. Its answer's `met` gives each listed one a verdict
+  10 seconds later (`waited-on`, never skipped as quiet), and, if it has
+  said something since that wait began, once as the wait begins and once
+  as the waiting thread comes across from a draining runner (its looks so
+  far came without the wait). Only what it says after the wait was asked
+  for counts: the wait's `seq` is where this thread was when the runner
+  saw the `end_turn` call whose arguments stand (a refused repeat doesn't
+  move it; read from its record when it's on another runner of this Mac;
+  when the wait begins, for a call the runner didn't see), and what counts
+  is Mike's messages and its agent's words, not another thread's message
+  to it, which asks for the work rather than shows it. So something it
+  said before that call never meets the wait, and the tool says so: an
+  agent checks first. The look lists the waiting threads and their
+  `until`, each with this thread's messages since its wait began, and is
+  told to judge from those alone: what came before is what the waiter
+  knew when it chose to wait. One with no message since isn't listed. Its
+  answer's `met` gives each listed one a verdict
   (`{ "<id>": { "met": true|false, "why": "what shows it" } }`); only
   `met: true` with a `why` marks the wait done (`waitMet`, which also
   refuses one with nothing said since, or one set again since the look
-  began), with this thread's latest reply since the wait began; the
-  waiter wakes once all its waits are done. A
-  private folder's thread gets no looks, so a wait on one only ends at
-  its time.
+  began). The waiter wakes once all its waits are done, told the thread
+  "has done what you waited for", with `until`, the `why` and its latest
+  reply since the wait began; that it's still working if its turn hasn't
+  ended, rather than that it finished; and that this is the librarian's
+  reading, to check before relying on it, and to wait again with the same
+  `waitFor` if it hasn't. A wait saved before `seq` was kept counts all
+  the thread's messages. On 3 Dec 2026 a look judged a wait met from the
+  thread's reply of 20 minutes before, while it was mid-turn on the work,
+  gave a commit it made up as the reason, and the waiter woke to be told
+  the thread had finished. A private folder's thread gets no looks, so a
+  wait on one only ends at its time.
 
 Those come from the runner's events, and a turn that ends in an older
 runner draining after a handover is only heard there. So on start and
