@@ -210,6 +210,47 @@ test('an unread answer he archived since does not hold a later turn started by a
   assert.doesNotMatch(h.asked[1].prompt, /earlier reply/);
 });
 
+test('a seen progress turn does not hide a later unread answer from a review turn after it', async () => {
+  const h = setup({ strong: (n) => (n === 1 ? '{"guess":"show","why":"Progress."}' : n === 2 ? '{"guess":"show","why":"The answer."}' : '{"guess":"skip","why":"A receipt."}') });
+  const id = mine(h, 'Why did the nightly build fail?');
+  finish(h, id, { needs: 'nothing' }, 'Waiting for the diagnostic job.');
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.markSeen(id, h.runner.get(id).lastSeq);
+  h.runner.send(id, 'A background shell finished.', [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'It failed on a full disk; I cleared the cache.');
+  await until(() => h.lines().length === 2, 'the answer guessed');
+  h.runner.send(id, REVIEW_WAKE, [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'Fixed the finding.');
+  await until(() => h.lines().length === 3, 'the review turn guessed');
+  assert.deepEqual(h.lines()[2].guesses, [{ by: 'rule', skip: false, why: 'An earlier reply to your message is still unread.' }]);
+  assert.equal(h.runner.get(id).archivedAt, undefined);
+});
+
+test("a background task's note starting 'Archived' is not the thread being archived", async () => {
+  const h = setup({ strong: showThenSkip });
+  const id = mine(h, "What's this orange thing?");
+  finish(h, id, { needs: 'nothing' }, "It's the unread marker.");
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.send(id, REVIEW_WAKE, [], { origin: 'runner' });
+  const s = h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  s.init();
+  s.out({ kind: 'event', event: { type: 'system.note', text: 'Archived old build logs', wake: true } });
+  finish(h, id, { needs: 'nothing' }, 'Fixed the finding.');
+  await until(() => h.lines().length === 2, 'the review turn guessed');
+  assert.deepEqual(h.lines()[1].guesses, [{ by: 'rule', skip: false, why: 'An earlier reply to your message is still unread.' }]);
+});
+
+test("a tool's opening brief is not his message: its automatic follow-ups are judged by the model", async () => {
+  const h = setup({ strong: showThenSkip });
+  const id = h.runner.create({ text: 'Fix this Sentry issue', accountId: 'claude-main', startedBy: { kind: 'tool', label: 'Sentry' } }).thread.id;
+  finish(h, id, { needs: 'nothing' }, 'Fixed and landed.');
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.send(id, REVIEW_WAKE, [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'Fixed the finding.');
+  await until(() => Boolean(h.runner.get(id).quietlyArchived), 'the review turn judged and archived');
+  assert.equal(h.asked.length, 2, 'the model judged it, not the rule');
+});
+
 test('pendingStepWhy tells a wait-then-finish step from optional extras', () => {
   for (const n of ['Check whether Walkies 1.0.2 has been approved and release it to the App Store', 'Load the rest of the photos once he forwards them', 'Switch sign-in back once Google clears the new domain', 'Reprint the sheet once more entries are approved']) {
     assert.ok(pendingStepWhy([n]), n);

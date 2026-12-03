@@ -801,12 +801,14 @@ an image/video or showed visuals in its reply (inline images/pages or
 finishes the job once something happens ("release it once approved", "once he
 forwards them": `pendingStepWhy`), is never a skip, by rule, and no model
 is asked. Nor is a turn after an unread answer (`earlierAnswer`,
-`unseenAnswerWhy`): an earlier turn finished (`outcome: "completed"`) after
-Mike's latest message, this turn was started by something else (another lab's
-review, a schedule, the runner, another thread's agent), his `lastSeenSeq` is
-below that earlier turn's `turn.completed`, and no line has archived the
-thread since it (his own archive, or Quiet inbox's on that card, means it was
-dealt with). On 2 Dec 2026 a Codex review's receipt was archived this way and
+`unseenAnswerWhy`): one or more earlier turns finished (`outcome:
+"completed"`) after Mike's latest message (not a tool's, schedule's or
+thread's opening brief, which `startedBy` marks), so this turn was started by
+something else (another lab's review, a schedule, the runner, another
+thread's agent); his `lastSeenSeq` is below the latest of those turns'
+`turn.completed`; and no runner line has archived the thread since it (his
+own archive, or Quiet inbox's on that card, means it was dealt with; a
+background task's note that happens to start "Archived" doesn't count). On 2 Dec 2026 a Codex review's receipt was archived this way and
 hid the answer to "what's this orange thing supposed to be?". When he has
 seen that earlier reply, the model is shown it too, as already seen. A helper nobody's
 touched that has no follow-ups archives itself (`settleQuietly`) and is not

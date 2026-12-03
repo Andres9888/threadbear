@@ -128,18 +128,31 @@ export function pendingStepWhy(next: readonly string[]): string | undefined {
   return next.some((n) => PENDING_STEP.test(n)) ? 'A follow-up finishes the job once something happens.' : undefined;
 }
 
-// The first turn that finished after Mike's latest message, when that was
-// before the done card at `seq`: the reply that answered him, with the turns
-// since started by something else (another lab's review, a schedule, the
-// runner). On 2 Dec 2026 Quiet inbox archived "Fix Resolve button label
-// contrast" as a receipt for a Codex finding: the turn before had answered
-// "what's this orange thing supposed to be?", and Mike never saw it.
-// `putAway`: the thread was archived since that reply (by him, or Quiet
-// inbox judging that reply), so it's been dealt with.
-export type EarlierAnswer = { seq: number; reply: string; putAway: boolean };
+// The turns that finished after Mike's latest message, before the done card
+// at `seq`: replies to him, with the turns since started by something else
+// (another lab's review, a schedule, the runner, another thread's agent). On
+// 2 Dec 2026 Quiet inbox archived "Fix Resolve button label contrast" as a
+// receipt for a Codex finding: the turn before had answered "what's this
+// orange thing supposed to be?", and Mike never saw it.
+// `seq` and `reply`: the first of them, the one that answered him; `last`:
+// the latest, as any of them may hold the real answer (a first turn that
+// only said it was waiting on a job). `putAway`: the thread was archived
+// after `last` (by him, or Quiet inbox judging that card), so it's been
+// dealt with.
+export type EarlierAnswer = { seq: number; last: number; reply: string; putAway: boolean };
+// Only the runner's own lines for putting a thread in the archive
+// (place-notes.ts, ARCHIVE_NOTES, completeTurn's), made outside any turn,
+// not a background task's summary that happens to start "Archived".
+const ARCHIVE_LINE = /^(?:Archived (?:by |, as the agent was asked)|Back in the archive:)/;
 export function earlierAnswer(runner: Runner, st: ThreadState, seq: number): EarlierAnswer | undefined {
-  const log = runner.store.log(st.rec.id);
+  const { rec } = st;
+  const log = runner.store.log(rec.id);
+  // A thread a tool, schedule or another thread started opens with its
+  // brief, which may look like his (`tb new --from Sentry`), as in
+  // helperNobodyTouched.
+  const opening = rec.startedBy ? log.read(1, Math.min(log.lastSeq, 200)).find((e) => e.type === 'user.message')?.seq : undefined;
   let first: { seq: number; turnId: string } | undefined;
+  let last: number | undefined;
   let reply = '';
   // The latest line that archived it, read first going back.
   let archived: number | undefined;
@@ -147,13 +160,16 @@ export function earlierAnswer(runner: Runner, st: ThreadState, seq: number): Ear
     const page = log.read(Math.max(1, to - 199), to);
     for (let i = page.length - 1; i >= 0; i--) {
       const e = page[i];
-      if (cutOut(st.rec, e.seq)) continue;
-      if (e.type === 'user.message' && fromMike(e.text, { origin: e.origin })) return first && { seq: first.seq, reply, putAway: archived !== undefined && archived > first.seq };
+      if (cutOut(rec, e.seq)) continue;
+      if (e.type === 'user.message' && e.seq !== opening && fromMike(e.text, { origin: e.origin })) {
+        return first && last !== undefined ? { seq: first.seq, last, reply, putAway: archived !== undefined && archived > last } : undefined;
+      }
       if (e.type === 'turn.completed' && e.outcome === 'completed') {
+        last ??= e.seq;
         first = { seq: e.seq, turnId: e.turnId };
         reply = '';
       } else if (e.type === 'assistant.text' && e.turnId === first?.turnId && !reply) reply = e.text;
-      else if (e.type === 'system.note' && archived === undefined && typeof e.text === 'string' && /^(Archived|Back in the archive)/.test(e.text)) archived = e.seq;
+      else if (e.type === 'system.note' && archived === undefined && !e.turnId && !e.wake && typeof e.text === 'string' && ARCHIVE_LINE.test(e.text)) archived = e.seq;
     }
   }
   return undefined;
@@ -163,7 +179,7 @@ export function earlierAnswer(runner: Runner, st: ThreadState, seq: number): Ear
 // with this turn started by something else. However routine this turn is,
 // archiving it would hide that answer (earlierAnswer).
 export function unseenAnswerWhy(st: ThreadState, earlier: EarlierAnswer | undefined): string | undefined {
-  return earlier && !earlier.putAway && st.rec.lastSeenSeq < earlier.seq ? 'An earlier reply to your message is still unread.' : undefined;
+  return earlier && !earlier.putAway && st.rec.lastSeenSeq < earlier.last ? 'An earlier reply to your message is still unread.' : undefined;
 }
 
 // Strips CommonMark inline code spans (`...`) within one paragraph in linear
