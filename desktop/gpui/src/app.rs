@@ -64,6 +64,8 @@ pub struct Threadbear {
     /// thread's place (archive_search.rs).
     pub(crate) archive: crate::archive_search::ArchiveSearch,
     pub(crate) coordinators: crate::coordinators::CoordinatorsState,
+    /// Browser sign-in approval modal opened by `threadbear://sign-in` (sign_in_modal.rs).
+    pub(crate) sign_in_modal: Option<crate::sign_in_modal::SignInModalState>,
     /// Each project's tasks and open questions (project_tasks.rs).
     pub(crate) tasks: crate::project_tasks::TasksState,
 
@@ -568,6 +570,7 @@ impl Threadbear {
             search,
             archive: Default::default(),
             coordinators: Default::default(),
+            sign_in_modal: None,
             tasks: Default::default(),
             folded,
             composers: HashMap::new(),

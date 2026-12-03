@@ -216,7 +216,7 @@ in `window.__reviewSent`).
 
 The browser holds a browser token (`convex/tokens.ts`) in localStorage. The
 Mac app gets one for it through the runner (docs/protocol/moves.md "Devices"):
-Settings › Phone & browser › "Open signed in" opens the site in the default
+Settings › Phone & browser › "Open signed in" (or clicking "Sign in with Threadbear" on a private HTML page or the sign-in screen, which deep-links `threadbear://sign-in` into a dedicated approval modal on your Mac) opens the site in the default
 browser with a one-use sign-in code in the link's `#fragment`, which the
 page trades for the token (`tokens:claim`) and wipes from the address bar,
 and the same tab lists the signed-in browsers with Revoke. Since 28 Oct

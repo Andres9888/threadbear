@@ -537,7 +537,10 @@ update after you install it, and until then the bar says "Can't run yet".
 When your Threadbear deployment is connected, opening a local HTML preview
 uploads it automatically to your deployment's file storage (UTF-8, up
 to 10 MB) as a **Private** link that only you can open when signed in to
-Threadbear in your browser. Choose **Open on web** to open it in your browser,
+Threadbear in your browser (if that browser isn't signed in yet, clicking
+**Sign in with Threadbear** on the page opens an approval modal in Threadbear
+on your Mac and signs you straight back into the page). Choose **Open on web**
+to open it in your browser,
 **Copy link** to copy the address, or switch the visibility menu between
 **Private** and **Anyone with link** when you want to share it. The menu also
 lets you **Update web copy** after local edits or **Remove web copy** to take
@@ -2640,8 +2643,9 @@ while you were at the Mac; a hibernated one that still needs you when it
 wakes sends one then.
 
 Your threads also have a website, on your own Convex deployment. To sign a
-browser in, Settings > Phone & browser > Open signed in opens it in your
-browser (or run `npm run web:sign-in` from your Threadbear folder). Each
+browser in, click **Sign in with Threadbear** on the website (which opens an
+approval modal in Threadbear on your Mac), use Settings > Phone & browser >
+Open signed in, or run `npm run web:sign-in` from your Threadbear folder. Each
 thread has its own link. Open on the web in a thread's ... menu on the Mac
 takes you there, and the Copy link button on the website copies it. It works
 anywhere you're signed in. Its sidebar works

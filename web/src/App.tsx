@@ -86,9 +86,13 @@ function SignIn({ expired }: { expired?: boolean }) {
       <h1>Threadbear</h1>
       {note ? <p>{note}</p> : null}
       <p>{expired ? 'This browser’s sign-in has expired or been revoked.' : 'This browser isn’t signed in yet.'}</p>
-      <p>On the Mac, open Threadbear, then Settings › Phone &amp; browser › Open signed in.</p>
+      <p className="signin-actions">
+        <a className="btn primary" href="threadbear://sign-in">
+          Sign in with Threadbear
+        </a>
+      </p>
       <p className="muted small">
-        It opens this site in your browser, signed in. From a terminal instead, in the repo: <code>npm run web:sign-in</code> (add <code>-- --qr</code> for a code to scan on another device).
+        Or open Threadbear on your Mac › Settings › Phone &amp; browser › Open signed in. From a terminal: <code>npm run web:sign-in</code>.
       </p>
     </main>
   );

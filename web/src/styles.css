@@ -102,6 +102,8 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 /* ---- sign-in and error pages */
 .signin { max-width: 440px; margin: 12vh auto; padding: 0 24px; text-align: center; }
 .signin h1 { margin: 12px 0 8px; font-size: 22px; }
+.signin-actions { margin: 16px 0; }
+.signin-actions .btn { text-decoration: none; }
 .signin code { background: var(--code); border-radius: 5px; padding: 1px 5px; }
 
 /* ---- Markdown, everywhere */
