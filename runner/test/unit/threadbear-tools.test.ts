@@ -248,6 +248,11 @@ test('create and send say where the message came from', async () => {
   await t.call('send_message', { threadId: child.id, text: 'Also add examples' });
   const um = h.events(child.id).filter((e) => e.type === 'user.message').at(-1);
   assert.match(um.text, /^\[Sent by the agent[\s\S]*Also add examples$/);
+  // A subject goes first, bold on a line of its own: the line the apps fold
+  // the message to (Mike, 3 Dec 2026).
+  await t.call('send_message', { threadId: child.id, subject: '  Docs  **done**,\nmostly ', text: 'Two pages left.' });
+  const withSubject = h.events(child.id).filter((e) => e.type === 'user.message').at(-1);
+  assert.match(withSubject.text, /^\[Sent by the agent[^\n]*\]\n\n\*\*Docs done, mostly\*\*\n\nTwo pages left\.$/);
   assert.equal((await t.call('send_message', { threadId: me.id, text: 'x' })).error, true, 'not to itself');
 });
 

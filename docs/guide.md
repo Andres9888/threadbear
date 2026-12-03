@@ -174,7 +174,8 @@ thread opens that thread.
 
 A message from a schedule or from another thread's agent shows as one
 line on the desktop: the schedule's name or the sending thread, then what
-the schedule's check found or the message's first sentence. Click the line
+the schedule's check found or the message's first sentence (an agent can
+give its message a subject, which then comes first). Click the line
 to read the whole message, and click its top line to fold it again. The
 message a thread starts with stays open, since it says what the thread is
 for.

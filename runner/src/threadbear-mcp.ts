@@ -2791,9 +2791,14 @@ export function buildThreadbearTools(
       'Sends a message to another thread, as if typed into it. If that thread is busy the message goes into its running turn, where its agent sees it at its next step (or straight after its reply). A snoozed or archived thread comes back to the inbox.',
       {
         ...other,
+        subject: z.string().optional().describe('A few words on what it is: the user sees only this until they open it.'),
         text: z.string().min(1),
       },
-      handle(async ({ threadId, id: alias, text }, extra) => {
+      handle(async ({ threadId, id: alias, subject, text: body }, extra) => {
+        // The subject leads, bold on a line of its own: the apps fold a
+        // message from another thread to its first line (Mike, 3 Dec 2026).
+        const lead = subject?.replace(/\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        const text = lead ? `**${lead}**\n\n${body}` : body;
         const asked = threadId ?? alias;
         if (!asked) throw new Error('threadId is required. list_threads shows the ids.');
         // A hidden helper is driven by its coordinator's desk, never steered around it.
