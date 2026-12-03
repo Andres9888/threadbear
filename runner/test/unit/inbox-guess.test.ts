@@ -251,6 +251,32 @@ test("a tool's opening brief is not his message: its automatic follow-ups are ju
   assert.equal(h.asked.length, 2, 'the model judged it, not the rule');
 });
 
+test('a turn that only waited on a shell it started is not an answer: the receipt after it is judged', async () => {
+  const h = setup({ strong: '{"guess":"skip","why":"A receipt."}' });
+  const id = mine(h, 'Fix the typo and land it');
+  const s = h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  s.init();
+  s.text('w1', 'Landing in the background.');
+  s.result('completed');
+  h.runner.send(id, 'A background shell finished.', [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'Landed on main.');
+  await until(() => Boolean(h.runner.get(id).quietlyArchived), 'the receipt judged and archived');
+  assert.equal(h.asked.length, 1);
+});
+
+test('an answer the agent archived as asked, or put away before two more automatic turns, holds nothing', async () => {
+  const h = setup({ strong: '{"guess":"skip","why":"A receipt."}' });
+  const id = mine(h, 'Run the migration and archive this once done');
+  finish(h, id, { needs: 'nothing', archive: true }, 'Migrated.');
+  await until(() => Boolean(h.runner.get(id).archivedAt), 'archived as asked');
+  h.runner.send(id, `${AGENT_MESSAGE_PREFIX}"Another thread" (abcd1234)]\n\nCan you check the migration again?`);
+  finish(h, id, { needs: 'nothing' }, 'Checked, still fine.');
+  h.runner.send(id, REVIEW_WAKE, [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'Fixed the finding.');
+  await until(() => h.lines().some((l) => l.kind === 'quiet'), 'a later turn judged and archived');
+  assert.equal(h.lines().some((l) => (l.guesses as Array<{ by: string }> | undefined)?.some((g) => g.by === 'rule')), false);
+});
+
 test('pendingStepWhy tells a wait-then-finish step from optional extras', () => {
   for (const n of ['Check whether Walkies 1.0.2 has been approved and release it to the App Store', 'Load the rest of the photos once he forwards them', 'Switch sign-in back once Google clears the new domain', 'Reprint the sheet once more entries are approved']) {
     assert.ok(pendingStepWhy([n]), n);

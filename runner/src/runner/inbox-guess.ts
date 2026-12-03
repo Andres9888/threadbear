@@ -128,48 +128,45 @@ export function pendingStepWhy(next: readonly string[]): string | undefined {
   return next.some((n) => PENDING_STEP.test(n)) ? 'A follow-up finishes the job once something happens.' : undefined;
 }
 
-// The turns that finished after Mike's latest message, before the done card
-// at `seq`: replies to him, with the turns since started by something else
-// (another lab's review, a schedule, the runner, another thread's agent). On
-// 2 Dec 2026 Quiet inbox archived "Fix Resolve button label contrast" as a
-// receipt for a Codex finding: the turn before had answered "what's this
-// orange thing supposed to be?", and Mike never saw it.
-// `seq` and `reply`: the first of them, the one that answered him; `last`:
-// the latest, as any of them may hold the real answer (a first turn that
-// only said it was waiting on a job). `putAway`: the thread was archived
-// after `last` (by him, or Quiet inbox judging that card), so it's been
+// The turns that ended with a done card after Mike's latest message, before
+// the one at `seq`: replies to him, with the turns since started by something
+// else (another lab's review, a schedule, the runner, another thread's
+// agent). On 2 Dec 2026 Quiet inbox archived "Fix Resolve button label
+// contrast" as a receipt for a Codex finding: the turn before had answered
+// "what's this orange thing supposed to be?", and Mike never saw it.
+// `last` and `reply`: the latest of them and what it said, as any may hold
+// the real answer (a first turn that only said it was waiting on a job). A
+// turn that ended without a card (waiting on a shell it started) isn't one.
+// `putAway`: the thread was archived since his message (by him, by the agent
+// as asked, or by Quiet inbox judging an earlier card), so the answer was
 // dealt with.
-export type EarlierAnswer = { seq: number; last: number; reply: string; putAway: boolean };
+export type EarlierAnswer = { last: number; reply: string; putAway: boolean };
 // Only the runner's own lines for putting a thread in the archive
 // (place-notes.ts, ARCHIVE_NOTES, completeTurn's), made outside any turn,
 // not a background task's summary that happens to start "Archived".
-const ARCHIVE_LINE = /^(?:Archived (?:by |, as the agent was asked)|Back in the archive:)/;
+const ARCHIVE_LINE = /^(?:Archived(?: by |, as the agent was asked)|Back in the archive:)/;
 export function earlierAnswer(runner: Runner, st: ThreadState, seq: number): EarlierAnswer | undefined {
   const { rec } = st;
   const log = runner.store.log(rec.id);
   // A thread a tool, schedule or another thread started opens with its
   // brief, which may look like his (`tb new --from Sentry`), as in
-  // helperNobodyTouched.
-  const opening = rec.startedBy ? log.read(1, Math.min(log.lastSeq, 200)).find((e) => e.type === 'user.message')?.seq : undefined;
-  let first: { seq: number; turnId: string } | undefined;
-  let last: number | undefined;
+  // helperNobodyTouched. Only when the brief is its first line: a notice
+  // thread the runner starts opens with a note, and his first message in it
+  // is his.
+  const head = rec.startedBy ? log.read(log.firstSeq, log.firstSeq)[0] : undefined;
+  const opening = head?.type === 'user.message' ? head.seq : undefined;
+  let last: { seq: number; turnId: string } | undefined;
   let reply = '';
-  // The latest line that archived it, read first going back.
-  let archived: number | undefined;
-  for (let to = seq - 1; to >= 1; to -= 200) {
-    const page = log.read(Math.max(1, to - 199), to);
+  let putAway = false;
+  for (let to = seq - 1; to >= log.firstSeq; to -= 200) {
+    const page = log.read(Math.max(log.firstSeq, to - 199), to);
     for (let i = page.length - 1; i >= 0; i--) {
       const e = page[i];
       if (cutOut(rec, e.seq)) continue;
-      if (e.type === 'user.message' && e.seq !== opening && fromMike(e.text, { origin: e.origin })) {
-        return first && last !== undefined ? { seq: first.seq, last, reply, putAway: archived !== undefined && archived > last } : undefined;
-      }
-      if (e.type === 'turn.completed' && e.outcome === 'completed') {
-        last ??= e.seq;
-        first = { seq: e.seq, turnId: e.turnId };
-        reply = '';
-      } else if (e.type === 'assistant.text' && e.turnId === first?.turnId && !reply) reply = e.text;
-      else if (e.type === 'system.note' && archived === undefined && !e.turnId && !e.wake && typeof e.text === 'string' && ARCHIVE_LINE.test(e.text)) archived = e.seq;
+      if (e.type === 'user.message' && e.seq !== opening && fromMike(e.text, { origin: e.origin })) return last && { last: last.seq, reply, putAway };
+      if (e.type === 'turn.completed' && e.outcome === 'completed' && e.needs && !last) last = { seq: e.seq, turnId: e.turnId };
+      else if (e.type === 'assistant.text' && e.turnId === last?.turnId && !reply) reply = e.text;
+      else if (e.type === 'system.note' && !e.turnId && !e.wake && typeof e.text === 'string' && ARCHIVE_LINE.test(e.text)) putAway = true;
     }
   }
   return undefined;
@@ -471,7 +468,7 @@ const clip = (text: string, most: number): string => (text.length <= most ? text
 
 // What a model is shown: who started the thread, what was last said to
 // it, the reply it finished with, and any suggested follow-ups on its done card.
-// `earlier`: the reply that answered his latest message in an earlier turn,
+// `earlier`: the latest reply to his latest message from an earlier turn,
 // which he has seen (one he hasn't keeps the thread by rule).
 export function guessPrompt(runner: Runner, st: ThreadState, reply: string, next: readonly string[] = [], tag = crypto.randomBytes(9).toString('hex'), earlier?: string): string {
   const { rec } = st;
@@ -556,14 +553,15 @@ export const inboxGuessPart = {
       // (unseenAnswerWhy).
       const visualWhy = turnVisualOrPinWhy(this, st, seq, reply);
       const pendingWhy = pendingStepWhy(next);
-      const earlier = earlierAnswer(this, st, seq);
+      // The log is read back to his message only when no rule above settled it.
+      const earlier = ends.length || visualWhy || pendingWhy ? undefined : earlierAnswer(this, st, seq);
       const unseenWhy = unseenAnswerWhy(st, earlier);
       if (ends.length) guesses = [{ by: 'rule', skip: false, why: 'Something is still open or booked.' }];
       else if (visualWhy) guesses = [{ by: 'rule', skip: false, why: visualWhy }];
       else if (pendingWhy) guesses = [{ by: 'rule', skip: false, why: pendingWhy }];
       else if (unseenWhy) guesses = [{ by: 'rule', skip: false, why: unseenWhy }];
       else if (helper && !next.length) return;
-      else guesses = await this.askInboxGuess(st, reply, next, earlier && !earlier.putAway ? earlier.reply : undefined);
+      else guesses = await this.askInboxGuess(st, reply, next, earlier && !earlier.putAway && earlier.reply ? earlier.reply : undefined);
       // A new turn, or him putting it away, while the model thought: skip it.
       if (!guesses.length || rt.deleted || this.looseEndsCard(st) !== seq) return;
       rec.inboxGuess = { seq, guesses };
