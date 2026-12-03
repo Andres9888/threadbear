@@ -3023,12 +3023,16 @@ export function buildThreadbearTools(
           if (reasons.length) await sameFolder(f, cwd);
         }
         const thenCeiling: PermissionMode = caller ? asCeiling(higherOf(caller.mode, lowerOf(thenBefore, (await accessOf(id)).mode))) : 'full';
+        // Held back by outside content as the `then` was written (below: or since).
+        const markBefore = (await control.get(selfId)).outside?.source;
         const current = await sameCaller(caller);
         const t = (await control.update({ threadId: id, cwd, accountId, byAgent: true, ...(current && id !== selfId ? { controlCeiling: approved ? higherOf(current.mode, shownAccess ?? current.mode) : current.mode } : {}) })).thread;
         const self = id === selfId;
         if (then?.trim()) {
-          // Written by a thread outside content holds back: it holds that one back too (runner/outside.ts).
-          const mark = (await control.get(selfId)).outside?.source;
+          // Written by a thread outside content holds back: it holds that one
+          // back too (runner/outside.ts), whether it was held as it wrote it
+          // or since (Codex's third review).
+          const mark = markBefore ?? (await control.get(selfId)).outside?.source;
           // Lowered while the move was saved: not sent (here, and again by
           // the runner as it's queued).
           await sameCaller(caller);
