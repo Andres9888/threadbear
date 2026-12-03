@@ -607,8 +607,12 @@ impl Threadbear {
         let git = Path::new(&checkout).join(".git");
         if git.is_dir() {
             let mut watch =
-                crate::file_watch::FolderWatch::new(cx, |this: &mut Threadbear, _, _, cx| {
-                    this.check_for_update_soon(cx)
+                crate::file_watch::FolderWatch::new(cx, |this: &mut Threadbear, _, paths, cx| {
+                    // No paths: only its watch starting (file_watch.rs), which
+                    // isn't a merge; the first look waits FIRST_LOOK.
+                    if !paths.is_empty() {
+                        this.check_for_update_soon(cx)
+                    }
                 });
             if let Some(w) = watch.as_mut() {
                 w.set(
