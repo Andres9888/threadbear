@@ -982,7 +982,7 @@ export class RpcServer {
         // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts),
         // as are `notOwner` (it's not Mike's) and `outside` (the sender is
         // held back by outside content, so the receiver is too: runner/outside.ts).
-        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}) });
+        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}), ...optSender(p) });
       case 'threads.edit':
         return r.editMessage(reqString(p, 'threadId'), reqNumber(p, 'seq'), optString(p, 'text') ?? '', optImages(p) ?? [], { stopBackground: p.stopBackground === true });
       case 'threads.interrupt':
@@ -1471,6 +1471,13 @@ function optSendOrigin(p: Record<string, unknown>): { origin?: 'phone' | 'runner
   if (p.origin !== 'runner') throw bad('origin can only be "phone" or "runner"');
   const why = optString(p, 'wakeReason')?.trim();
   return { origin: 'runner', ...(why ? { wakeReason: why } : {}) };
+}
+
+// threads.send's `sender` (runner.ts SendOptions): a sender's mode only
+// ever makes a send more likely to be refused, so any caller may pass one.
+function optSender(p: Record<string, unknown>): { sender?: { threadId: string; mode: PermissionMode } } {
+  const v = p.sender as { threadId?: unknown; mode?: unknown } | undefined;
+  return v && typeof v.threadId === 'string' && v.threadId && isPermissionMode(v.mode) ? { sender: { threadId: v.threadId, mode: v.mode } } : {};
 }
 
 // threads.send's answers (Needs you, Answering): short, and only for the

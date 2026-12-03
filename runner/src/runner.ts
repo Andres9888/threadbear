@@ -2641,6 +2641,7 @@ export class Runner {
     // (AppModel.turnedAwayByRestart), so keep them.
     if (this.draining && !this.draining.keep.has(threadId)) throw new RpcError(ErrorCode.busy, 'The runner is handing over to a new one; send again in a moment.');
     if (!text && images.length === 0 && !opts.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
+    if (opts.sender) this.checkSender(opts.sender);
     // Its turn was made up; a real agent picking it up would only be lost.
     if (st.rec.sample) throw new RpcError(ErrorCode.badParams, "This is one of the tour's sample threads, so nothing can be sent to it. Start a new thread to try it for real.");
     checkImages(images);
@@ -7327,7 +7328,11 @@ for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, c
 // thread back as its turn starts (runner/outside.ts). `notOwner`: not Mike's
 // though nothing else says so (a thread's own key, the runner's release
 // follow-up), so it doesn't lift that.
-export type SendOptions = { outside?: string; notOwner?: true; ceiling?: PermissionMode; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
+// `sender`: the thread an agent's send_message came from and the mode it was
+// allowed at; lowered since, the send is refused here, where it's queued, so
+// no wait after the tool's own check (a handover's reconnect) lets it through
+// (finding 226, checkSender).
+export type SendOptions = { outside?: string; notOwner?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
 
 type ScheduledDelivery = { seq: number; started: boolean; text: string; images: ImageRef[]; superseded?: false } | { superseded: true; started: true };
 

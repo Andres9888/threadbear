@@ -143,6 +143,16 @@ export const newThreadsPart = {
     if (raises(ceilingMode(creatorMode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   },
 
+  // A thread's send_message, allowed at `mode` (runner.ts SendOptions
+  // sender): lowered since, refused here as it's queued (finding 226). A
+  // sender only another runner knows of (a primary's thread sending to one
+  // a draining runner still has) was checked where it sent, just before.
+  checkSender(this: Runner, sender: { threadId: string; mode: PermissionMode }): void {
+    const st = this.threads.get(sender.threadId);
+    const now = st ? (st.rt.deleted ? 'ask' : heldMode(st.rec)) : this.modeElsewhere?.(sender.threadId);
+    if (now !== undefined && raises(ceilingMode(sender.mode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+  },
+
   // Box mode: the box's thread never reached it. Its last box stopped
   // before it saved anything, so this one started with nothing to restore,
   // and the create was that box's. Before, it said there was nothing to

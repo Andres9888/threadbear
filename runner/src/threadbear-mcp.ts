@@ -775,9 +775,11 @@ export function buildThreadbearTools(
   };
   const threadName = (id: string, title: string): string => (id === selfId ? 'this thread' : `"${title}"`);
   // A message to a thread with more access than the caller.
-  const sendReason = async (id: string, caller: Authority | undefined, verb = 'Send a message to'): Promise<string[]> => {
+  // `seen`: the receiver's access as the caller already read it, so the card
+  // shows the same look the message's ceiling is worked out from.
+  const sendReason = async (id: string, caller: Authority | undefined, verb = 'Send a message to', seen?: { mode: PermissionMode; title: string }): Promise<string[]> => {
     if (!caller || id === selfId) return [];
-    const t = await accessOf(id);
+    const t = seen ?? (await accessOf(id));
     return above(t, caller) ? [`${verb} "${t.title}", which has ${accessName(t)}`] : [];
   };
   // What a card for a schedule's check approves, from a thread that asks
@@ -2831,9 +2833,9 @@ export function buildThreadbearTools(
         // after (the less of the two, so a raise while the card waits gives
         // it nothing more, nor a look that changes between the two reads).
         const sender = await restricted();
-        const before = (await accessOf(id)).mode;
-        await confirm('send_message', await sendReason(id, sender), { threadId: id, from: head.trim(), text }, extra?.signal);
-        const ceiling: PermissionMode = sender ? asCeiling(higherOf(sender.mode, lowerOf(before, (await accessOf(id)).mode))) : 'full';
+        const before = await accessOf(id);
+        await confirm('send_message', await sendReason(id, sender, undefined, before), { threadId: id, from: head.trim(), text }, extra?.signal);
+        const ceiling: PermissionMode = sender ? asCeiling(higherOf(sender.mode, lowerOf(before.mode, (await accessOf(id)).mode))) : 'full';
         // From a thread outside content holds back, it holds that one back too (runner/outside.ts).
         const mark = (await control.get(selfId)).outside?.source;
         // Lowered while the card or the lookups waited (finding 226): not
@@ -2847,7 +2849,7 @@ export function buildThreadbearTools(
           if (r?.queued) return `Queued for ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}, which hasn't picked it up yet (it may be busy restarting or asleep). It gets it when it next checks in.`;
           return `Sent to ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}.`;
         }
-        const sent =(await control.send(id, head + text, [], { ceiling, ...(mark ? { outside: mark } : {}) })) as { turnId: string; held?: boolean };
+        const sent = (await control.send(id, head + text, [], { ceiling, sender: { threadId: selfId, mode: sender?.mode ?? 'full' }, ...(mark ? { outside: mark } : {}) })) as { turnId: string; held?: boolean };
         // A report to the thread that started this one, kept until its
         // other threads finish (docs/protocol/threads.md, "Nested threads").
         if (sent.held) return `Held for ${id.slice(0, 8)} "${(await control.get(id)).title}": it gets this with the other reports once the threads it started have finished, so there's no need to send it again.`;
@@ -2891,7 +2893,9 @@ export function buildThreadbearTools(
           }
           // A remote summary can't attest to the live turn's access, so a
           // limited caller always asks. Show every field being sent.
-          if (await restricted()) await confirm('update_thread', [`Change "${t.title}" on ${runner}, whose live access is unknown`], { threadId: hit.id, ...change }, extra?.signal);
+          const caller = await restricted();
+          if (caller) await confirm('update_thread', [`Change "${t.title}" on ${runner}, whose live access is unknown`], { threadId: hit.id, ...change }, extra?.signal);
+          await sameCaller(caller);
           await remote.call(hit.id, 'threads.update', { threadId: hit.id, ...change });
           const did = [archived === true ? 'archived' : archived === false ? 'back in the inbox' : '', snooze !== undefined ? (change.snoozedUntil === null ? 'awake' : `snoozed until ${change.snoozedUntil === 'restart' ? 'its runner restarts' : change.snoozedUntil}`) : ''].filter(Boolean).join(' and ');
           return `"${t.title}" on ${runner} is ${did}.`;
@@ -2988,6 +2992,7 @@ export function buildThreadbearTools(
             // summary says Ask; approval then covers a concurrent mode raise.
             await confirm('move_thread', [`Move ${name} to the runner ${dest.name} (${dest.id}), where it may continue with Full access`], { threadId: id, runner: dest.id, runnerName: dest.name, ...(f ? { folder: f } : {}), ...(acc ? { account: acc } : {}) }, extra?.signal);
           }
+          await sameCaller(caller);
           return mover({ threadId: id, runnerId: dest.id, runnerName: dest.name, ...(f?.trim() ? { cwd: f.trim() } : {}), ...(acc?.trim() ? { accountId: acc.trim() } : {}) });
         }
         if (!f?.trim()) throw new Error('folder is required (or runner, to move it to another machine).');
@@ -2999,11 +3004,13 @@ export function buildThreadbearTools(
         const cwd = await folder(f);
         const accountId = await account(acc);
         // `then`'s ceiling, as send_message's (runner/ceiling.ts).
-        const thenBefore = (await accessOf(id)).mode;
+        // The card shows the same look (finding 226, Gemini's review).
+        const seen = await accessOf(id);
+        const thenBefore = seen.mode;
         let approved = false;
         let shownAccess: PermissionMode | undefined;
         if (caller) {
-          const t = id === selfId ? undefined : await accessOf(id);
+          const t = id === selfId ? undefined : seen;
           shownAccess = t?.mode;
           const checks = schedules ? (await schedules.list(id)).filter((sc) => sc.threadId === id && sc.check?.trim()) : [];
           const name = threadName(id, t?.title ?? '');
@@ -3016,13 +3023,14 @@ export function buildThreadbearTools(
           if (reasons.length) await sameFolder(f, cwd);
         }
         const thenCeiling: PermissionMode = caller ? asCeiling(higherOf(caller.mode, lowerOf(thenBefore, (await accessOf(id)).mode))) : 'full';
+        // Written by a thread outside content holds back: it holds that one back too (runner/outside.ts).
+        const mark = (await control.get(selfId)).outside?.source;
         const current = await sameCaller(caller);
         const t = (await control.update({ threadId: id, cwd, accountId, byAgent: true, ...(current && id !== selfId ? { controlCeiling: approved ? higherOf(current.mode, shownAccess ?? current.mode) : current.mode } : {}) })).thread;
         const self = id === selfId;
         if (then?.trim()) {
-          // Written by a thread outside content holds back: it holds that one back too (runner/outside.ts).
-          const mark = (await control.get(selfId)).outside?.source;
-          await control.send(id, `${MOVE_MESSAGE_PREFIX}${t.cwd}]\n\n${then.trim()}`, [], { ceiling: thenCeiling, ...(mark ? { outside: mark } : {}) });
+          // Lowered while the move was saved: the runner refuses it as it's queued.
+          await control.send(id, `${MOVE_MESSAGE_PREFIX}${t.cwd}]\n\n${then.trim()}`, [], { ceiling: thenCeiling, sender: { threadId: selfId, mode: caller?.mode ?? 'full' }, ...(mark ? { outside: mark } : {}) });
         }
         const when = self ? 'when this turn ends' : 'on its next message';
         const next = then?.trim() ? (self ? ' It carries on by itself straight after.' : ' Your message waits for it.') : self ? ' It waits for the user after that.' : '';
@@ -3040,7 +3048,9 @@ export function buildThreadbearTools(
         const remote = opts.remote?.();
         if (hit.other && remote) {
           // A Stop for that runner, as the Mac app's (relay.ts).
-          if (await restricted()) await confirm('interrupt_thread', [`Interrupt "${hit.other.t.title}" on ${hit.other.runner}, whose live access is unknown`], { threadId: hit.id, byAgent: true }, extra?.signal);
+          const caller = await restricted();
+          if (caller) await confirm('interrupt_thread', [`Interrupt "${hit.other.t.title}" on ${hit.other.runner}, whose live access is unknown`], { threadId: hit.id, byAgent: true }, extra?.signal);
+          await sameCaller(caller);
           await remote.call(hit.id, 'threads.interrupt', { threadId: hit.id, byAgent: true });
           return `Asked ${hit.other.runner} to stop "${hit.other.t.title}".`;
         }

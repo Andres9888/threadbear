@@ -174,6 +174,11 @@ test('finding 227: a small feed reads as before, and a stalled one still times o
     yield new TextEncoder().encode(JSON.stringify(feed));
   });
   assert.deepEqual(await fetchFeed(SITE, 15_000, s.fetchFn), feed);
+  // A leading BOM is dropped, as Response.text() dropped it.
+  const bom = streamed(function* () {
+    yield new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('{"releases":[]}')]);
+  });
+  assert.deepEqual(await fetchFeed(SITE, 15_000, bom.fetchFn), { releases: [] });
   const stalled = (async (_u: unknown, init?: RequestInit) => {
     const signal = init?.signal;
     return new Response(new ReadableStream({
@@ -182,5 +187,11 @@ test('finding 227: a small feed reads as before, and a stalled one still times o
       },
     }));
   }) as typeof fetch;
-  await assert.rejects(fetchFeed(SITE, 50, stalled));
+  // AbortSignal.timeout's timer doesn't keep Node running by itself.
+  const alive = setTimeout(() => undefined, 5_000);
+  try {
+    await assert.rejects(fetchFeed(SITE, 50, stalled), (e: Error) => e.name === 'TimeoutError');
+  } finally {
+    clearTimeout(alive);
+  }
 });

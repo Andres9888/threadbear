@@ -92,7 +92,10 @@ export function readFeed(site: string, feed: unknown, tags: string[]): ReleaseCh
 // it's over, so a feed that never ends isn't held in memory first (finding 227).
 export async function fetchFeed(site: string, timeoutMs = CHANGELOG_TIMEOUT_MS, fetchFn: typeof fetch = fetch): Promise<unknown> {
   const res = await fetchFn(`${site}/changelog.json`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error', headers: { 'User-Agent': 'threadbear-runner' } });
-  if (!res.ok) throw new Error(`the changelog answered ${res.status}`);
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`the changelog answered ${res.status}`);
+  }
   const tooBig = () => new Error('the changelog is too big');
   if (Number(res.headers.get('content-length')) > MAX_FEED_BYTES) {
     await res.body?.cancel().catch(() => undefined);
@@ -113,7 +116,8 @@ export async function fetchFeed(site: string, timeoutMs = CHANGELOG_TIMEOUT_MS, 
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  // TextDecoder drops a leading BOM, as res.text() did.
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(parts)));
 }
 
 // The page's cards for `tags`, when `upstreamKey` (repoKey of the upstream

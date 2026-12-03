@@ -2880,6 +2880,32 @@ test('send_message to another Mac from a thread lowered while its card waits sen
   assert.equal(f.calls.some((c) => c.fn === 'relay:queueCommand'), false, 'nothing queued for the other runner');
 });
 
+// Finding 226, Gemini's review: the other remote changes (interrupt, snooze
+// or archive) are checked again after their card too.
+for (const [name, args, method] of [
+  ['interrupt_thread', {}, 'threads.interrupt'],
+  ['update_thread', { archived: true }, 'threads.update'],
+] as const) test(`${name} on another Mac from a thread lowered while its card waits does nothing`, async () => {
+  const h = makeHarness();
+  const { thread: me } = start(h, 'Report back', { permissionMode: 'auto' });
+  const f = farRelay();
+  const call = toolsWith(h, me.id, f.control);
+  const cards = () => h.events(me.id).filter((e) => e.type === 'approval.requested') as { approvalId: string }[];
+  const p = call(name, { threadId: f.FAR, ...args });
+  let card: { approvalId: string } | undefined;
+  for (let i = 0; i < 50 && !card; i++) {
+    await tick();
+    card = cards()[0];
+  }
+  assert.ok(card);
+  h.runner.update({ threadId: me.id, permissionMode: 'ask' });
+  h.runner.respondApproval({ threadId: me.id, approvalId: card.approvalId, decision: 'allow' });
+  const r = await p;
+  assert.equal(r.error, true, r.text);
+  assert.match(r.text, /less access now/);
+  assert.equal(f.calls.some((c) => c.fn === 'relay:queueCommand' && JSON.stringify(c.args).includes(method)), false);
+});
+
 test('a whole id whose lookup fails for another reason says so, not "No thread"', async () => {
   const h = makeHarness();
   const { thread: me } = start(h, 'Report back');

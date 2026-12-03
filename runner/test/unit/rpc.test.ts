@@ -1002,3 +1002,34 @@ test("threads.create for another runner names the thread that asked first, and M
     assert.equal(made[1]!.text, 'My own');
   } finally { c.close(); await withRelay.server.close(); }
 });
+
+// Finding 226, Codex's review: a send_message forwarded to the primary (a
+// handover) carries its sender's mode, and the primary refuses it if that
+// thread was lowered since, as runner.create does for a creator.
+test('threads.send with a sender lowered since is refused where it is queued', async () => {
+  const { h, server, url } = await serve();
+  const c = await RunnerClient.connect(url, TOKEN);
+  try {
+    const sender = h.runner.create({ text: 'Sender', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+    const receiver = h.runner.create({ text: 'Receiver', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+    const count = () => h.events(receiver.id).filter((e) => e.type === 'user.message').length;
+    const before = count();
+    await c.call('threads.send', { threadId: receiver.id, text: 'still Auto', sender: { threadId: sender.id, mode: 'auto' } });
+    assert.equal(count(), before + 1);
+    h.runner.update({ threadId: sender.id, permissionMode: 'ask' });
+    await assert.rejects(c.call('threads.send', { threadId: receiver.id, text: 'lowered', sender: { threadId: sender.id, mode: 'auto' } }), /less access now/);
+    assert.equal(count(), before + 1, 'not queued');
+    await c.call('threads.send', { threadId: receiver.id, text: 'at Ask', sender: { threadId: sender.id, mode: 'ask' } });
+    assert.equal(count(), before + 2);
+    // A sender only another runner knows (a primary's thread sending to one a
+    // draining runner still has) was checked where it sent (Gemini's review):
+    // not refused for being unknown here.
+    await c.call('threads.send', { threadId: receiver.id, text: 'from the primary', sender: { threadId: crypto.randomUUID(), mode: 'full' } });
+    assert.equal(count(), before + 3);
+    // One another runner knows goes by the mode that runner says.
+    const elsewhere = crypto.randomUUID();
+    h.runner.modeElsewhere = (id) => (id === elsewhere ? 'ask' : undefined);
+    await assert.rejects(c.call('threads.send', { threadId: receiver.id, text: 'lowered there', sender: { threadId: elsewhere, mode: 'auto' } }), /less access now/);
+    assert.equal(count(), before + 3);
+  } finally { c.close(); await server.close(); }
+});
