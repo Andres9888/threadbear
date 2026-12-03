@@ -43,8 +43,7 @@ Given("the Mac's file events service takes {int} seconds to start a watch", asyn
   await this.app.do({ cmd: 'slow-folder-watch', seconds });
 });
 
-Then('the hang watch notes no stall in the next {int} seconds', async function (this: ThreadbearWorld, seconds: number) {
-  await sleep(seconds * 1000);
+Then('the hang watch has noted no stall', async function (this: ThreadbearWorld) {
   const out = await this.app.do({ cmd: 'hangs' });
   const stalls = (JSON.parse(out.slice(out.indexOf('{'))) as { stalls: Stall[] }).stalls;
   assert.deepEqual(stalls, [], `the hang watch noted ${JSON.stringify(stalls)}`);

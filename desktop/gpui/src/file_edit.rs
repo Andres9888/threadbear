@@ -110,7 +110,8 @@ impl FileEdit {
         let id = thread_id.to_owned();
         let watch = folder.and_then(|folder| {
             let mut watch = FolderWatch::new(cx, move |this: &mut SidePane, _, paths, cx| {
-                if paths.iter().any(|p| p.file_name() == file.as_deref()) {
+                // No paths: its watch started late (file_watch.rs).
+                if paths.is_empty() || paths.iter().any(|p| p.file_name() == file.as_deref()) {
                     this.edit_touched(&id, cx);
                 }
             })?;

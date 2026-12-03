@@ -1810,7 +1810,8 @@ impl Threadbear {
             None
         } else {
             crate::file_watch::FolderWatch::new(cx, move |this: &mut Threadbear, _, paths, cx| {
-                if !paths.iter().any(|p| p.file_name() == name.as_deref()) {
+                // No paths: its watch started late (file_watch.rs).
+                if !paths.is_empty() && !paths.iter().any(|p| p.file_name() == name.as_deref()) {
                     return;
                 }
                 let Some(path) = this.shortcuts_path.clone() else {
@@ -1835,6 +1836,13 @@ impl Threadbear {
                 Some(watched) => !watched.await.is_empty(),
                 None => false,
             };
+            if !heard
+                && this
+                    .update(cx, |this, _| this.shortcuts_files = None)
+                    .is_err()
+            {
+                return;
+            }
             loop {
                 if !heard {
                     cx.background_executor()
