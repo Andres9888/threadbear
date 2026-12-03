@@ -958,6 +958,15 @@ the foot of the list, soonest to wake first. Hibernate the thread you have
 open and its page sinks into the moon on that heading as the next thread
 comes in.
 
+To have it back sooner if you clear everything else first, hover a time
+in the menu and click the inbox icon at the end of its line: it comes back
+then or when your Inbox empties, whichever is first. The Inbox has to stay
+empty for 10 seconds, and starred threads don't count. Put away the last
+thread in your Inbox this way and it waits for the Inbox to fill and empty
+again, rather than coming straight back. With several waiting, the one put
+away longest ago comes back first, and the next waits for the Inbox to
+empty again. The icon is there for threads on the Mac you're using.
+
 Or pick Wake when… and say it in your own words: "tomorrow morning",
 "Friday 9am", "at the weekend", "in a few weeks", "next time I talk about
 woodworking". Plain times are worked out locally right away, even with no

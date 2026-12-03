@@ -1275,7 +1275,7 @@ impl Threadbear {
         };
         let until =
             threadbear_core::sidebar::snooze_date(preset, &threadbear_core::sidebar::local_now());
-        self.snooze_row(id, until, window, cx);
+        self.snooze_row(id, until, false, window, cx);
     }
 
     /// A thread named from outside the list: the Inbox view, with its section
