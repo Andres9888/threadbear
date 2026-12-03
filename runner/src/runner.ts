@@ -4128,6 +4128,22 @@ export class Runner {
 
   openCliTurn(st: ThreadState): void {
     const { rec, rt } = st;
+    const turnId = crypto.randomUUID();
+    // What finished and woke the CLI, so the transcript can mark the wait
+    // between this turn and the last one with what ended it (Mike, 3 Nov:
+    // "still waiting" and "it's back" read as one breath).
+    const wokeBy = rt.finished.map((t) => ({ kind: t.kind, description: t.description }));
+    this.flushDeltas(st);
+    // Mark the turn open before cancelling wakeTimer, withdrawing nudges, or
+    // emitting turn.started (which calls markDirty -> queueHandoverCheck): a
+    // draining runner must never see a gap with neither wakeTimer nor rt.turn.
+    rt.turn = { turnId, startedAt: this.clock.now(), interruptRequested: false, auto: true, messages: [], edited: new Set(), access: this.modeOf(rec) };
+    try {
+      this.emit(st, wokeBy.length ? { type: 'turn.started', turnId, wokeBy } : { type: 'turn.started', turnId }, turnId);
+    } catch (e) {
+      rt.turn = undefined;
+      throw e;
+    }
     rt.wakeTimer?.cancel();
     rt.wakeTimer = undefined;
     this.pruneAwaited(st);
@@ -4135,10 +4151,6 @@ export class Runner {
     // a second turn after it, and hold back its end_turn's archive or snooze
     // (Codex's and Gemini's review, 28 Nov 2026).
     this.withdrawNudge(st);
-    // What finished and woke the CLI, so the transcript can mark the wait
-    // between this turn and the last one with what ended it (Mike, 3 Nov:
-    // "still waiting" and "it's back" read as one breath).
-    const wokeBy = rt.finished.map((t) => ({ kind: t.kind, description: t.description }));
     rt.finished = [];
     // Working again, so not finished for threads waiting on it.
     delete rec.finished;
@@ -4150,12 +4162,9 @@ export class Runner {
       delete rec.waitingForRoom;
       this.armRoomTimer();
     }
-    const turnId = crypto.randomUUID();
-    this.emit(st, wokeBy.length ? { type: 'turn.started', turnId, wokeBy } : { type: 'turn.started', turnId }, turnId);
     this.noteHelperStart(st, turnId);
     rt.idleTimer?.cancel();
     rt.idleTimer = undefined;
-    rt.turn = { turnId, startedAt: this.clock.now(), interruptRequested: false, auto: true, messages: [], edited: new Set(), access: this.modeOf(rec) };
     rt.activeAt = this.clock.now();
     rec.turnId = turnId;
     rec.status = rt.approvals.size ? 'waiting' : 'running';
