@@ -5162,8 +5162,17 @@ export class ConvexSync {
     const filled = this.filledThreads();
     const docs: MessageDoc[] = [];
     const threadIds: string[] = [];
-    for (const t of this.deps.runner.list(ALL)) {
-      if (filled.has(t.id) || this.closedHistories.has(t.id) || this.heldForRow.has(t.id)) continue;
+    let targets: ThreadSummary[];
+    if (this.deps.runner.ids) {
+      const ids = this.deps.runner.ids().filter((id) => !filled.has(id) && !this.closedHistories.has(id) && !this.heldForRow.has(id));
+      if (!ids.length) return { docs, threadIds };
+      targets = ids
+        .map((id) => this.getThread(id))
+        .sort((a, b) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0));
+    } else {
+      targets = this.deps.runner.list(ALL).filter((t) => !filled.has(t.id) && !this.closedHistories.has(t.id) && !this.heldForRow.has(t.id));
+    }
+    for (const t of targets) {
       const got = this.messagesAfter(t, 0, true);
       if (!got) continue;
       appendAll(docs, got);

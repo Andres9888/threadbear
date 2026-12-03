@@ -5027,3 +5027,46 @@ for (const apiVersion of [undefined, 119, 120]) test(`schedule authority binding
   }
   await sync.stop();
 });
+
+test('histories skips full runner.list when ids() is provided and all threads are already filled', async () => {
+  let listCalls = 0;
+  const h = makeHarness();
+  const t = h.runner.create({ text: 'Hello' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const wrapped = {
+    onNotification: h.runner.onNotification.bind(h.runner),
+    list: (include: ('inbox' | 'snoozed' | 'archived')[]) => {
+      listCalls++;
+      return h.runner.list(include);
+    },
+    ids: () => h.runner.listedIds(),
+    get: h.runner.get.bind(h.runner),
+    peek: h.runner.peek.bind(h.runner),
+    events: h.runner.events.bind(h.runner),
+    cuts: h.runner.cuts.bind(h.runner),
+  };
+  const sync = new ConvexSync({
+    config: { enabled: true, url: 'https://x.convex.cloud', name: 'TestMac', runnerId: 'r1' },
+    key: 'k',
+    runner: wrapped,
+    version: '0.1.0+test',
+    release: 'rel1',
+    startedAt: '2026-10-01T00:00:00.000Z',
+    clock: h.clock,
+    log: nullLogger,
+    post: async () => null,
+    statePath: path.join(h.home, 'sync-state.json'),
+  });
+  sync.start();
+  await tick();
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick();
+  // First flush fills history for t; now count list() calls on a later flush.
+  listCalls = 0;
+  h.runner.send(t.id, 'Follow up');
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick();
+  assert.equal(listCalls, 0);
+  await sync.stop();
+});

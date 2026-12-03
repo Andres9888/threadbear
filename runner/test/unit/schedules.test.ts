@@ -2820,3 +2820,20 @@ test('on a draining runner, a schedule made or changed by a thread an email hold
   assert.deepEqual(calls.map((c) => [c.method, c.params.outside]), [['schedules.create', 'email'], ['schedules.update', 'email']]);
   sched.stop();
 });
+
+test('list(threadId) index tracks creates, deletes, and avoids duplicates when threadId equals createdBy', async () => {
+  const { h, sched } = setup();
+  const { thread: t1 } = idleThread(h);
+  const { thread: t2 } = idleThread(h);
+  assert.deepEqual(sched.list(t1.id), []);
+  const s1 = await sched.create({ text: 'Self reminder', cron: '@daily', threadId: t1.id, createdBy: t1.id });
+  const s2 = await sched.create({ text: 'Cross reminder', cron: '@daily', threadId: t2.id, createdBy: t1.id });
+  assert.deepEqual(sched.list(t1.id).map((s) => s.id).sort(), [s1.id, s2.id].sort());
+  assert.deepEqual(sched.list(t2.id).map((s) => s.id), [s2.id]);
+  await sched.delete(s1.id);
+  assert.deepEqual(sched.list(t1.id).map((s) => s.id), [s2.id]);
+  await sched.delete(s2.id);
+  assert.deepEqual(sched.list(t1.id), []);
+  assert.deepEqual(sched.list(t2.id), []);
+  sched.stop();
+});
