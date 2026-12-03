@@ -1058,7 +1058,10 @@ test('unsolicited wake with a rejected end_turn whose duplicate ACP result never
     alivePids: alive,
     pollMs: 20,
     withEndTurn: true,
-    settleMs: { endTurn: 30, endTurnWaitText: 40, text: 40, idle: 60, toolStall: 80 },
+    // The suppressed ACP end_turn row arrives before its HTTP MCP call, so the idle
+    // settle runs in between; it must outlast that gap on a loaded machine (bruce
+    // saw 1.3 s event-loop stalls and settled before the call, 4 Dec 2026).
+    settleMs: { endTurn: 30, endTurnWaitText: 40, text: 40, idle: 3000, toolStall: 80 },
   });
   try {
     const { thread } = rig.h.runner.create({
