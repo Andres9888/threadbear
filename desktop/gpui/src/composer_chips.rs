@@ -3135,17 +3135,13 @@ impl Composer {
 /// back to that provider's defaults). Auto puts it in `pool`, the one the
 /// list showed, unless it's already there.
 pub(crate) fn login_pick(login: Option<String>, pool: &str, data: &ChipData) -> Option<PickChange> {
-    let Some(settings) = data.settings() else {
-        return None;
-    };
+    let settings = data.settings()?;
     let accounts = &data.logins.accounts;
     let Some(login) = login else {
         if settings.pool().is_some_and(|p| p.id == pool) {
             return None;
         }
-        let Some(target) = data.logins.pool(pool) else {
-            return None;
-        };
+        let target = data.logins.pool(pool)?;
         // The thread's provider while the pool has it, so a mixed pool
         // keeps a Codex thread on Codex (Codex's review, 12 Nov).
         let providers = threadbear_core::new_thread::pool_providers(target, accounts);
@@ -3382,23 +3378,19 @@ pub(crate) fn model_pick(
     provider: &str,
     data: &ChipData,
 ) -> Option<PickChange> {
-    let Some(settings) = data.settings() else {
-        return None;
-    };
+    let settings = data.settings()?;
     let model = (!row.is_default).then(|| row.id.clone());
     if settings.uses_pools() {
         if column == UNPOOLED_COLUMN {
             if settings.is_pinned_to_unpooled() && provider == settings.provider {
                 return Some(model_change(model));
             }
-            let Some(account_id) = threadbear_core::new_thread::pick_unpooled_login(
+            let account_id = threadbear_core::new_thread::pick_unpooled_login(
                 &data.logins.pools,
                 &data.logins.accounts,
                 provider,
                 None,
-            ) else {
-                return None;
-            };
+            )?;
             // Name the row's model explicitly on a move so the star
             // (runner's default for that provider) isn't cleared onto the
             // login's own default.
