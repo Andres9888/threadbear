@@ -1609,3 +1609,42 @@ test("Daybreak 220: trust's own globSync finds what node:fs's did, braces across
   assert.deepEqual(trustedFs.globSync(path.join(dir, 'packages', '*')).sort(), fs.globSync(path.join(dir, 'packages', '*')).sort());
   for (const p of ['packages/*', 'apps/*', 'tools']) assert.deepEqual(glob(p), fs.globSync(p, { cwd: dir }).sort(), p);
 });
+
+test('scriptChanges cache refreshes immediately when an uncommitted script edit is committed with identical bytes', async () => {
+  const home = tmpDir();
+  const repo = tmpDir();
+  const git = (args: string[]) => execFileSync('git', ['-C', repo, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } });
+  git(['init', '-q']);
+  fs.mkdirSync(path.join(repo, '.threadbear', 'patches'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+  const script = path.join(repo, 'scripts', 'check.sh');
+  const patch = path.join(repo, '.threadbear', 'patches', 'tools.ts');
+  fs.writeFileSync(script, '#!/bin/sh\necho v1\n', { mode: 0o755 });
+  fs.writeFileSync(patch, `export default { worktree: { check: './scripts/check.sh' } };\n`);
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'initial']);
+
+  const trust = new PatchTrust({ file: path.join(home, 'patch-trust.json') });
+  const initial = await trust.check(patch, 0);
+  assert.equal(initial.trusted, false);
+  assert.ok('hash' in initial && initial.hash);
+  assert.equal(trust.trust(patch, initial.hash), true);
+
+  // Edit script without committing: card should show uncommitted.
+  fs.writeFileSync(script, '#!/bin/sh\necho v2\n', { mode: 0o755 });
+  const beforeCommit = await trust.check(patch, 0);
+  assert.equal(beforeCommit.trusted, false);
+  assert.ok('changes' in beforeCommit && beforeCommit.changes?.files?.length);
+  assert.equal(beforeCommit.changes.files[0]?.uncommitted, true);
+  assert.equal(beforeCommit.changes.files[0]?.commits, undefined);
+
+  // Commit the exact same bytes immediately (inside the cache TTL): cache must
+  // invalidate on git state change and show the new commit, not uncommitted.
+  git(['add', 'scripts/check.sh']);
+  git(['commit', '-q', '-m', 'update check script']);
+  const afterCommit = await trust.check(patch, 0);
+  assert.equal(afterCommit.trusted, false);
+  assert.ok('changes' in afterCommit && afterCommit.changes?.files?.length);
+  assert.equal(afterCommit.changes.files[0]?.uncommitted, undefined);
+  assert.ok(afterCommit.changes.files[0]?.commits?.some((c) => c.subject === 'update check script'));
+});

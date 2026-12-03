@@ -253,6 +253,73 @@ export type ClaudeLook = { cwd: string; grants: boolean; found: ClaudeCommands |
 
 const UNVOUCHED_VERSION = 2;
 
+const CHANGE_CACHE_TTL_MS = 30_000;
+const CHANGE_CACHE_MAX = 256;
+
+// Lightweight stamp of a repo's current Git HEAD / ref / index state so
+// scriptChanges() invalidates immediately when an uncommitted edit is staged
+// or committed with identical file bytes (no git subprocess needed).
+function gitStateStamp(folder: string): string {
+  let dir = path.resolve(folder);
+  let gitDir: string | undefined;
+  for (;;) {
+    const dotGit = path.join(dir, '.git');
+    try {
+      const st = fs.statSync(dotGit);
+      if (st.isDirectory()) {
+        gitDir = dotGit;
+        break;
+      }
+      if (st.isFile()) {
+        const line = fs.readFileSync(dotGit, 'utf8').trim();
+        const m = /^gitdir:\s*(.+)$/.exec(line);
+        if (m) gitDir = path.resolve(dir, m[1]!.trim());
+        break;
+      }
+    } catch {
+      // keep walking up
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (!gitDir) return 'nogit';
+  let commonDir = gitDir;
+  try {
+    const common = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+    if (common) commonDir = path.resolve(gitDir, common);
+  } catch {
+    // not a linked worktree
+  }
+  const statStamp = (p: string): string => {
+    try {
+      const st = fs.statSync(p);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '-';
+    }
+  };
+  let head = '';
+  try {
+    head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+  } catch {
+    // missing HEAD
+  }
+  let refVal = '';
+  if (head.startsWith('ref:')) {
+    const ref = head.slice(4).trim();
+    const readRef = (base: string): string | undefined => {
+      try {
+        return fs.readFileSync(path.join(base, ref), 'utf8').trim();
+      } catch {
+        return undefined;
+      }
+    };
+    refVal = readRef(gitDir) ?? (commonDir !== gitDir ? readRef(commonDir) : undefined) ?? '';
+  }
+  return `${gitDir}\0${head}\0${refVal}\0${statStamp(path.join(commonDir, 'packed-refs'))}\0${statStamp(path.join(gitDir, 'index'))}`;
+}
+
 export class PatchTrust implements PatchTrustStore {
   private file?: string;
   private folders = new Map<string, string[]>();
@@ -577,18 +644,33 @@ export class PatchTrust implements PatchTrustStore {
       if (!last) return undefined;
       const was = Object.fromEntries(Object.entries(last.files).filter(([p]) => Object.hasOwn(files, p)));
       if (!Object.keys(files).some((p) => was[p] !== files[p])) return undefined;
-      const cacheKey = `${folder}\0${key}\0${last.at}\0${last.head ?? ''}\0${stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
+      const cacheKey = `${folder}\0${key}\0${last.at}\0${last.head ?? ''}\0${gitStateStamp(folder)}\0${stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
       const now = Date.now();
       const cached = this.changeCache.get(cacheKey);
-      if (cached && now - cached.at < 30_000) return cached.value;
+      if (cached && now - cached.at < CHANGE_CACHE_TTL_MS) {
+        this.changeCache.delete(cacheKey);
+        this.changeCache.set(cacheKey, cached);
+        return cached.value;
+      }
       const pending = this.changeInFlight.get(cacheKey);
       if (pending) return await pending;
       const gen = this.changeCacheGen;
       const run = describeChanges({ ...last, files: fileShas(Object.entries(was)) }, files, folder)
         .then((value) => {
           if (this.changeCacheGen === gen) {
-            if (this.changeCache.size >= 64) this.changeCache.clear();
-            this.changeCache.set(cacheKey, { at: Date.now(), value });
+            const storedAt = Date.now();
+            this.changeCache.delete(cacheKey);
+            if (this.changeCache.size >= CHANGE_CACHE_MAX) {
+              for (const [k, v] of this.changeCache) {
+                if (storedAt - v.at >= CHANGE_CACHE_TTL_MS) this.changeCache.delete(k);
+              }
+            }
+            while (this.changeCache.size >= CHANGE_CACHE_MAX) {
+              const oldest = this.changeCache.keys().next().value;
+              if (oldest === undefined) break;
+              this.changeCache.delete(oldest);
+            }
+            this.changeCache.set(cacheKey, { at: storedAt, value });
           }
           return value;
         })

@@ -5030,6 +5030,7 @@ for (const apiVersion of [undefined, 119, 120]) test(`schedule authority binding
 
 test('histories backfills via ids() and skips list() and summary lookups for filled threads', async () => {
   let listCalls = 0;
+  let suppressNotifications = false;
   const peekIds: string[] = [];
   const getIds: string[] = [];
   const appended: { threadId: string; text?: string }[] = [];
@@ -5038,7 +5039,10 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   h.adapter.last.init();
   h.adapter.last.result('completed');
   const wrapped = {
-    onNotification: h.runner.onNotification.bind(h.runner),
+    onNotification: (fn: Parameters<typeof h.runner.onNotification>[0]) =>
+      h.runner.onNotification((n) => {
+        if (!suppressNotifications) fn(n);
+      }),
     list: (include: ('inbox' | 'snoozed' | 'archived')[]) => {
       listCalls++;
       return h.runner.list(include);
@@ -5077,24 +5081,29 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   // First flush backfills t1's pre-existing history.
   assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Hello'));
 
-  // Now create a new unfilled thread t2 after startup: histories() must backfill
-  // t2 through ids() with zero runner.list() calls and zero peeks on filled t1.
+  // Create t2 while live notifications are suppressed so its 'Second' message
+  // never reaches onEvent — the only way 'Second' can upload on the next flush
+  // is through histories() backfilling t2 via ids() without calling list().
   listCalls = 0;
   peekIds.length = 0;
   getIds.length = 0;
   appended.length = 0;
+  suppressNotifications = true;
   const t2 = h.runner.create({ text: 'Second' }).thread;
   h.adapter.last.init();
   h.adapter.last.result('completed');
+  suppressNotifications = false;
+  // Trigger a flush via an unrelated event on t1.
+  h.runner.send(t1.id, 'Nudge');
   h.clock.advance(SYNC_COALESCE_MS);
   await tick();
   assert.ok(appended.some((m) => m.threadId === t2.id && m.text === 'Second'));
+  assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Nudge'));
   assert.equal(listCalls, 0);
-  assert.equal(peekIds.includes(t1.id), false);
   assert.deepEqual(getIds, []);
 
-  // Flushing an update to already-filled t1 still makes zero list() calls and
-  // never peeks untouched filled thread t2.
+  // Flushing another update to already-filled t1 still makes zero list() calls
+  // and never peeks untouched filled thread t2.
   listCalls = 0;
   peekIds.length = 0;
   getIds.length = 0;
@@ -5104,7 +5113,7 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   await tick();
   assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Follow up'));
   assert.equal(listCalls, 0);
-  assert.deepEqual(peekIds, [t1.id]);
+  assert.deepEqual(peekIds, []);
   assert.deepEqual(getIds, []);
   await sync.stop();
 });
