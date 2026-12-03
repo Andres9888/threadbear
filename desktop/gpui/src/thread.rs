@@ -356,7 +356,7 @@ enum SendStep {
 }
 
 pub struct ThreadPane {
-    client: Arc<Client>,
+    pub(crate) client: Arc<Client>,
     /// Its transcript and box on their way in as it opens (open_motion.rs).
     pub(crate) entering: crate::open_motion::Entering,
     /// The app, from the composer as the pane's made: never read from the
