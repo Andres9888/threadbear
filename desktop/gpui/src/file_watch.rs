@@ -28,6 +28,8 @@ use std::time::Duration;
 
 /// How often a folder that couldn't be watched is tried again.
 const RETRY: Duration = Duration::from_secs(2);
+/// A watch that takes this long to start says so on stderr.
+const SLOW: Duration = Duration::from_secs(1);
 
 /// Each folder watched, by its real path (what the system reports, after
 /// symlinks: /tmp is /private/tmp on the Mac) to the paths it was asked for
@@ -262,8 +264,20 @@ impl Watching {
                     if !new {
                         return Ok(real);
                     }
+                    let started = std::time::Instant::now();
                     slow_start();
-                    if let Err(e) = watcher.watch(&real, RecursiveMode::NonRecursive) {
+                    let result = watcher.watch(&real, RecursiveMode::NonRecursive);
+                    let took = started.elapsed();
+                    if took >= SLOW {
+                        // What the main thread was spared, in the log a spec keeps.
+                        use std::io::Write as _;
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "threadbear: a folder watch took {:.1} s to start",
+                            took.as_secs_f64()
+                        );
+                    }
+                    if let Err(e) = result {
                         publish(published, |shared| {
                             shared.remove(&real);
                         });
