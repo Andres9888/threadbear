@@ -118,8 +118,9 @@ daily budget, never for private folders). It looks at a thread when:
   listed. Its answer's `met` gives each listed one a verdict
   (`{ "<id>": { "met": true|false, "why": "what shows it" } }`); only
   `met: true` with a `why` marks the wait done (`waitMet`, which also
-  refuses one with nothing said since), with this thread's latest reply
-  since the wait began; the waiter wakes once all its waits are done. A
+  refuses one with nothing said since, or one set again since the look
+  began), with this thread's latest reply since the wait began; the
+  waiter wakes once all its waits are done. A
   private folder's thread gets no looks, so a wait on one only ends at
   its time.
 

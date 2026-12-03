@@ -77,7 +77,8 @@ export type LibrarianHost = {
   // (end_turn's waitFor until), and saying one has. `seq`: where this thread
   // was when the wait began; only its messages after that count.
   waitedOnFor?(threadId: string): { threadId: string; title: string; until: string; seq?: number }[];
-  waitMet?(waiterId: string, targetId: string, why: string, until: string): boolean;
+  // `shown`: where the wait the look judged began; one set again since isn't met.
+  waitMet?(waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number }): boolean;
 };
 
 // How long after a turn ends before a look, so a quick follow-up turn
@@ -1235,7 +1236,7 @@ export class Librarian {
         if (!reason.trim() || id.length < 8) continue;
         const hits = shown.filter((x) => x.threadId.startsWith(id));
         const w = hits.length === 1 ? hits[0] : undefined;
-        if (w && !woke.some((x) => x.id === w.threadId) && this.host.waitMet?.(w.threadId, rec.id, reason.trim(), w.until)) woke.push({ id: w.threadId, title: w.title });
+        if (w && !woke.some((x) => x.id === w.threadId) && this.host.waitMet?.(w.threadId, rec.id, reason.trim(), w.until, { seq: w.seq })) woke.push({ id: w.threadId, title: w.title });
       }
       if (woke.length) {
         said.push(`Woke ${woke.map((x) => x.title).join(' and ')}`);
@@ -2049,7 +2050,7 @@ Keep projects' names too, unless one the thread is in has gone out of date: the 
 
 Some hibernating threads are waiting for the user to talk about something again ("woodworking"). Put one in wake when the user's own messages in this thread are about that: they're working on it, planning it or asking about it. A passing mention, or only the agent bringing it up, isn't enough. Others are waiting until something has happened ("the GPUI app has replaced the Swift app"): put one of those in wake only when this thread's messages, the agent's or the user's, show it has: done, shipped or decided, not only planned, under way or talked about. Most looks wake none.
 
-Some hibernating threads are waiting until this thread has done something ("until it reports the I/O saving"). Each is listed with this thread's messages since it began waiting: judge it from those alone. Anything earlier (Latest messages, the state, the thread line) is what it already knew when it chose to wait, never evidence, however close it sounds. Give each a verdict in met: true only when those messages, the agent's or the user's, show it has: done, measured, reported or decided; false when it's only planned, started or still going. The why says which message shows it; never a commit, number or name those messages don't have. Most looks meet none, so most verdicts are false.
+Some hibernating threads are waiting until this thread has done something ("until it reports the I/O saving"). Each is listed with this thread's messages since it began waiting: judge it from those alone. Everything else here (older messages, the state, the thread line) is what it already knew when it chose to wait, never evidence, however close it sounds. Give each a verdict in met: true only when those messages, the agent's or the user's, show it has: done, measured, reported or decided; false when it's only planned, started or still going. The why says which message shows it; never a commit, number or name those messages don't have. Most looks meet none, so most verdicts are false.
 
 The thread bullets are for the user glancing at the thread later: concrete, in their plain words, each under ten words, no full stops. The last one says who's waiting on whom ("Waiting on you to pick a design", "Fixing the last failing test").`;
 

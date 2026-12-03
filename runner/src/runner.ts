@@ -426,9 +426,9 @@ export type Turn = {
   // Daybreak fix, 12 Nov 2026).
   endTurnBy?: { mode: PermissionMode };
   // Where each thread an end_turn's waitFor waits on for something in
-  // particular was as the call came in (hibernation.ts, noteWaitSeqs): only
-  // what it says after that counts towards the wait.
-  waitSeqs?: Map<string, number>;
+  // particular was as the call came in, by that call's waitFor list
+  // (hibernation.ts, noteWaitSeqs): only what it says after counts.
+  waitSeqs?: WeakMap<object, Map<string, number>>;
   // What endTurn was before the latest call, until that call's result says
   // whether it replaced it (a repeat doesn't).
   endTurnBefore?: Record<string, unknown>;
@@ -4456,7 +4456,7 @@ export class Runner {
       this.update({ threadId: rec.id, archived: true, archivedBy: 'agent', noted: true });
     }
     let waitingOnProjectWork = false;
-    if (waitFor && !rt.turn && !rec.archivedAt && !this.stopping) waitingOnProjectWork = this.waitOn(st, waitFor, snooze, turn.endTurnBy, undefined, turn.waitSeqs);
+    if (waitFor && !rt.turn && !rec.archivedAt && !this.stopping) waitingOnProjectWork = this.waitOn(st, waitFor, snooze, turn.endTurnBy, undefined, Array.isArray(turn.endTurn?.waitFor) ? turn.waitSeqs?.get(turn.endTurn.waitFor) : undefined);
     else if (forRuns && !rt.turn && !rec.archivedAt && !this.stopping) waitingOnProjectWork = this.waitRuns(st, forRuns, snooze);
     else if (snooze && !rt.turn && !rec.archivedAt && !this.stopping) this.snoozeAfterTurn(st, snooze, turn.endTurnBy, turn.wakeCheck);
     else if (forApp && !rt.turn && !rec.archivedAt && !this.stopping) {

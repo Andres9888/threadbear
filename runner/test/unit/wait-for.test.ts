@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { makeHarness } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { WAIT_FOR_DEFAULT_MS } from '../../src/runner/hibernation.ts';
+import { ALREADY_ENDED } from '../../src/needs.ts';
 
 const END_TURN = 'mcp__threadbear__end_turn';
 
@@ -324,7 +325,10 @@ test('waitFor until: a reply from before the wait, mid-turn, cannot meet it; one
   assert.equal(h.runner.waitMet(waiter, target, 'Review-panel fixes committed as c9a63e2 on main', until), false, 'nothing said since the wait began');
   assert.ok(h.runner.get(waiter).snoozedUntil, 'still waiting');
   session(target).text('m2', 'Review-panel fixes committed as 1a2b3c4; the checkout is clean.');
-  assert.equal(h.runner.waitMet(waiter, target, 'It committed them as 1a2b3c4', until), true);
+  const seq = h.runner.waitedOnFor(target)[0]?.seq;
+  assert.ok(seq !== undefined && seq > 0, 'where the wait began is kept');
+  assert.equal(h.runner.waitMet(waiter, target, 'It committed them', until, { seq: seq - 1 }), false, 'a look shown another wait in the same words');
+  assert.equal(h.runner.waitMet(waiter, target, 'It committed them as 1a2b3c4', until, { seq }), true);
   assert.equal(h.runner.get(waiter).snoozedUntil, undefined);
   const text = h.events(waiter).filter((e) => e.type === 'user.message').at(-1).text as string;
   assert.doesNotMatch(text, /finished/, 'its turn is still going');
@@ -332,6 +336,45 @@ test('waitFor until: a reply from before the wait, mid-turn, cannot meet it; one
   assert.match(text, /1a2b3c4; the checkout is clean\./);
   assert.doesNotMatch(text, /fc93f9c/, 'not the reply from before the wait');
   assert.ok(h.events(waiter).some((e) => e.type === 'system.note' && /^Woke up/.test(e.text) && !/finished/.test(e.text)));
+});
+
+// Codex's review of that fix: a refused repeat end_turn left its own later
+// start under the arguments of the call before it, which stand, so a report
+// that came between the two didn't count and the waiter slept on.
+test('waitFor until: a refused repeat end_turn leaves the wait starting where the call that stands began it', () => {
+  const { h, waiter, target, session } = setup();
+  const until = 'it reports the I/O saving';
+  h.runner.send(target, 'measure it');
+  h.runner.send(waiter, 'go on');
+  const s = session(waiter);
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: END_TURN, kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: true, text: 'Noted: this thread will hibernate.', truncated: false, images: [] } });
+  session(target).text('t1', 'Saved 4.1 MB.');
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e2', name: END_TURN, kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e2', ok: false, text: ALREADY_ENDED, truncated: false, images: [] } });
+  s.result();
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'waiting');
+  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until), true, 'the report after the call that stands counts');
+});
+
+// And one still on the runner a handover is draining when the call came in
+// started its wait then too, read from its record, not when it came across.
+test('waitFor until: a target on another runner of this Mac when the call came in counts from that call', () => {
+  const { h, waiter, target, session } = setup();
+  const until = 'it reports the I/O saving';
+  h.runner.send(target, 'measure it');
+  const there = h.runner.threads.get(target)!;
+  h.runner.threads.delete(target);
+  h.runner.send(waiter, 'go on');
+  const s = session(waiter);
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: END_TURN, kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  // It comes across and reports before the waiting turn ends.
+  h.runner.threads.set(target, there);
+  session(target).text('t1', 'Saved 4.1 MB.');
+  s.text('m1', 'Waiting on it.');
+  s.result();
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'waiting');
+  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until), true);
 });
 
 // Before place.ts, update cleared a thread's waits (and its "Woke up") before

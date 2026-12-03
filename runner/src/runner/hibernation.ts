@@ -276,17 +276,9 @@ export const hibernationPart = {
     const skipped: string[] = [];
     const ids = waits.map((w) => w.id);
     for (const { id, until } of waits) {
-      const hits = [...this.threads.values()].filter((t) => !t.rt.deleted && (t.rec.id === id || t.rec.id.startsWith(id)));
-      let found: { id: string; title: string; archived: boolean; lastSeq: number } | undefined;
-      if (hits.length === 1) found = { id: hits[0].rec.id, title: hits[0].rec.title, archived: Boolean(hits[0].rec.archivedAt), lastSeq: hits[0].rec.lastSeq };
-      else if (!hits.length) {
-        // On another runner of this Mac's (one that's draining, or the new
-        // one it moved to while this turn ended): waited on all the same,
-        // and checked when either comes across.
-        const there = this.store.ids().filter((n) => n === id || n.startsWith(id));
-        const rec = there.length === 1 && !this.threads.has(there[0]) ? this.store.load(there[0]) : undefined;
-        if (rec) found = { id: rec.id, title: rec.title, archived: Boolean(rec.archivedAt), lastSeq: rec.lastSeq };
-      }
+      // One on another runner of this Mac's is waited on all the same, and
+      // checked when either comes across.
+      const found = this.waitTarget(id);
       if (!found || found.id === rec.id || found.archived) skipped.push(id);
       else if (!list.some((x) => x.threadId === found.id)) list.push({ threadId: found.id, title: found.title, ...(until ? { until, seq: seqs?.get(found.id) ?? found.lastSeq } : {}) });
     }
@@ -328,19 +320,37 @@ export const hibernationPart = {
     return review ? Boolean(rec.pendingReview?.some((wait) => !wait.done)) : (rec.waitingOn?.some((wait) => !wait.done) ?? false);
   },
 
+  // The thread a waitFor entry names, by id or unique prefix: here, or on
+  // another runner of this Mac's (one that's draining, or the new one it
+  // moved to while a turn ended), from its record in the threads folder,
+  // never its event log, which that runner may be writing.
+  waitTarget(this: Runner, id: string): { id: string; title: string; archived: boolean; lastSeq: number } | undefined {
+    const hits = [...this.threads.values()].filter((t) => !t.rt.deleted && (t.rec.id === id || t.rec.id.startsWith(id)));
+    if (hits.length === 1) return { id: hits[0].rec.id, title: hits[0].rec.title, archived: Boolean(hits[0].rec.archivedAt), lastSeq: hits[0].rec.lastSeq };
+    if (hits.length) return undefined;
+    const there = this.store.ids().filter((n) => n === id || n.startsWith(id));
+    const rec = there.length === 1 && !this.threads.has(there[0]) ? this.store.load(there[0]) : undefined;
+    return rec ? { id: rec.id, title: rec.title, archived: Boolean(rec.archivedAt), lastSeq: rec.lastSeq ?? 0 } : undefined;
+  },
+
   // end_turn's call as it comes in: where each thread its waitFor waits on
-  // for something in particular (`until`) is, kept on the turn for waitOn.
-  // Only what that thread says after this counts towards the wait: what it
-  // said before is what the agent saw when it chose to wait. On 3 Dec 2026 a
-  // look judged a wait met from a reply written before it began, while that
-  // thread was still mid-turn on the work. The latest call wins.
-  noteWaitSeqs(this: Runner, st: ThreadState, input: unknown): void {
+  // for something in particular (`until`) is, for waitOn. Only what that
+  // thread says after this counts towards the wait: what it said before is
+  // what the agent saw when it chose to wait. On 3 Dec 2026 a look judged a
+  // wait met from a reply written before it began, while that thread was
+  // still mid-turn on the work. Kept by the call's own waitFor list, so it
+  // goes with whichever call's arguments stand: a refused repeat puts the
+  // earlier call's back, and one that only adds archive or snooze keeps its
+  // list (reply-phase.ts).
+  noteWaitSeqs(this: Runner, st: ThreadState, input: Record<string, unknown>): void {
     const turn = st.rt.turn;
-    if (!turn) return;
+    if (!turn || !Array.isArray(input.waitFor)) return;
+    const seqs = new Map<string, number>();
     for (const w of waitForFromTool(input) ?? []) {
-      const hits = w.until ? [...this.threads.values()].filter((t) => !t.rt.deleted && (t.rec.id === w.id || t.rec.id.startsWith(w.id))) : [];
-      if (hits.length === 1) (turn.waitSeqs ??= new Map()).set(hits[0].rec.id, hits[0].rec.lastSeq);
+      const t = w.until ? this.waitTarget(w.id) : undefined;
+      if (t) seqs.set(t.id, t.lastSeq);
     }
+    if (seqs.size) (turn.waitSeqs ??= new WeakMap()).set(input.waitFor, seqs);
   },
 
   // Whether a thread has said anything the librarian reads (Mike's messages,
@@ -813,10 +823,12 @@ export const hibernationPart = {
   // reply since it began, and the waiter wakes once all of its waits are.
   // Never with nothing said there since the wait began: what came before
   // isn't evidence (noteWaitSeqs), whatever a look makes of it.
-  waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string): boolean {
+  // `shown`: where the wait the look was shown began, so a wait set again
+  // with the same words while the look ran isn't met by what it read.
+  waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number }): boolean {
     const st = this.threads.get(waiterId);
     // The same condition the look was shown, not one set since.
-    const w = st?.rec.waitingOn?.find((x) => x.threadId === targetId && x.until === until && !x.done);
+    const w = st?.rec.waitingOn?.find((x) => x.threadId === targetId && x.until === until && !x.done && (!shown || x.seq === shown.seq));
     if (!st || !w || st.rt.deleted || this.bucket(st.rec) !== 'snoozed') return false;
     if (!this.saidSince(targetId, w.seq)) {
       this.log.info('a wait was judged met with nothing said since it began; still waiting', { waiterId, targetId });

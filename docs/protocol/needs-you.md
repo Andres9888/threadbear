@@ -744,9 +744,12 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   librarian's `waited-on` look), or the thread is archived or deleted.
   Only what that thread says after the wait was asked for counts: the
   entry keeps `seq`, where that thread was when the runner saw the
-  `end_turn` call (or when the wait began, for a call it didn't see), and
-  until it has a message of Mike's or its agent's past that, no look is
-  asked about the wait and `met` is refused (`waitMet`). On 3 Dec 2026 a
+  `end_turn` call whose arguments stand (a refused repeat doesn't move it;
+  read from its record when it's on another runner of this Mac; when the
+  wait began, for a call the runner didn't see), and until it has a
+  message of Mike's or its agent's past that, no look is asked about the
+  wait and `met` is refused (`waitMet`). A verdict counts only for the
+  wait the look was shown, the same `until` and `seq`. On 3 Dec 2026 a
   look judged a wait met from that thread's reply of 20 minutes before,
   while it was still mid-turn on the work, gave a commit it made up as
   the reason, and the waiter woke to be told the thread had finished. The
