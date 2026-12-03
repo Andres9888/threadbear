@@ -1810,7 +1810,7 @@ impl Threadbear {
             None
         } else {
             crate::file_watch::FolderWatch::new(cx, move |this: &mut Threadbear, _, paths, cx| {
-                // No paths: its watch started late (file_watch.rs).
+                // No paths: its watch has just started (file_watch.rs).
                 if !paths.is_empty() && !paths.iter().any(|p| p.file_name() == name.as_deref()) {
                     return;
                 }

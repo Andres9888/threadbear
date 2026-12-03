@@ -110,8 +110,15 @@ impl FileEdit {
         let id = thread_id.to_owned();
         let watch = folder.and_then(|folder| {
             let mut watch = FolderWatch::new(cx, move |this: &mut SidePane, _, paths, cx| {
-                // No paths: its watch started late (file_watch.rs).
-                if paths.is_empty() || paths.iter().any(|p| p.file_name() == file.as_deref()) {
+                // No paths: its watch has just started (file_watch.rs), for a
+                // change made meanwhile. Not for a file that couldn't be read,
+                // which a look would only call gone.
+                let started = paths.is_empty()
+                    && this.edit_mut(&id).is_some_and(|e| {
+                        e.session.note.as_deref()
+                            != Some(threadbear_core::text_file::words::UNREADABLE)
+                    });
+                if started || paths.iter().any(|p| p.file_name() == file.as_deref()) {
                     this.edit_touched(&id, cx);
                 }
             })?;

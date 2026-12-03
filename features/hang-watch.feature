@@ -19,8 +19,8 @@ Feature: The hang watch
   # (FSEventStreamStart), which a big delete elsewhere can keep busy for
   # seconds: on 2 Dec two fuzz rounds caught the app stuck 4 to 18 s at its
   # start in the watch on shortcuts.json's folder. The watch starts on a
-  # thread of its own (file_watch.rs), and one that starts late reads the
-  # file again for a change made while it was starting.
+  # thread of its own (file_watch.rs), and once it has started the file is
+  # read again, for a change made while it was starting.
   @system.hangwatch @foundation.filewatch
   Scenario: A busy file events service doesn't freeze the app while a file's watch starts
     Given the Mac's file events service takes 8 seconds to start a watch
