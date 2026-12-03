@@ -88,12 +88,32 @@ export function readFeed(site: string, feed: unknown, tags: string[]): ReleaseCh
 }
 
 // GETs the feed, bounded in time and size. Throws on anything but a JSON 200.
-export async function fetchFeed(site: string, timeoutMs = CHANGELOG_TIMEOUT_MS): Promise<unknown> {
-  const res = await fetch(`${site}/changelog.json`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error', headers: { 'User-Agent': 'threadbear-runner' } });
+// The size is counted in bytes as they arrive and the download stopped once
+// it's over, so a feed that never ends isn't held in memory first (finding 227).
+export async function fetchFeed(site: string, timeoutMs = CHANGELOG_TIMEOUT_MS, fetchFn: typeof fetch = fetch): Promise<unknown> {
+  const res = await fetchFn(`${site}/changelog.json`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error', headers: { 'User-Agent': 'threadbear-runner' } });
   if (!res.ok) throw new Error(`the changelog answered ${res.status}`);
-  const body = await res.text();
-  if (body.length > MAX_FEED_BYTES) throw new Error('the changelog is too big');
-  return JSON.parse(body);
+  const tooBig = () => new Error('the changelog is too big');
+  if (Number(res.headers.get('content-length')) > MAX_FEED_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooBig();
+  }
+  if (!res.body) throw new Error('the changelog had no body');
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_FEED_BYTES) throw tooBig();
+      parts.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return JSON.parse(Buffer.concat(parts).toString('utf8'));
 }
 
 // The page's cards for `tags`, when `upstreamKey` (repoKey of the upstream
