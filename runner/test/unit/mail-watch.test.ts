@@ -28,7 +28,8 @@ function fakeClock(start = Date.parse('2026-11-20T01:30:00Z')) {
 function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; decisions?: string; home?: string; run?: () => Promise<string>; clock?: Clock; bell?: MailWatchDeps['bell']; looks?: () => boolean } = {}) {
   const home = opts.home ?? tmpDir();
   const userHome = tmpDir();
-  const clock = opts.clock ?? fakeClock();
+  // Tests that pass their own clock (the doorbell's) never call set.
+  const clock = (opts.clock ?? fakeClock()) as ReturnType<typeof fakeClock>;
   const calls: Call[] = [];
   const woke: { id: string; text: string }[] = [];
   const held: { id: string; text: string }[] = [];
