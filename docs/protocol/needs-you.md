@@ -179,14 +179,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   `Not ended: read this card as the user will` (`plainCardNudge`), asking the
   agent to reread its question, labels and `does` lines (or its `next` rows,
   hours later with the thread forgotten: no jargon, coined names, unexplained
-  follow-ups, or filler) and reword them plainly. Called again, it's taken as
-  it is. A card linking `review:` is left alone (lettered mockups are fine).
-  Nothing reaches the app. It's a note, not a description line: in replays of
-  cards Mike couldn't follow, the line changed nothing and the note rewrote them.
-  A card that asks for a pick and offers the picture afterwards ("so I can
-  mock it up", "I'll sketch your pick": `defersPicture`) gets the same note in
-  other words, asking for rough versions in `show_options` first, and with no
-  answers to pick from too. It's the turn's one card note either way.
+  follow-ups, or filler) and reword them plainly. A card offering the picture
+  after the pick (`defersPicture`) is asked for rough versions in `show_options`
+  first. Called again, it's taken as it is. A card linking `review:` is left
+  alone. Nothing reaches the app. In replays a description line changed nothing.
 - **Done in a project still going.** A Done card (`needs: "nothing"`) in a
   thread Mike started (no `startedBy`) that's in a project not archived is
   refused once a turn, with an error result that starts `Not ended: this
