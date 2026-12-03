@@ -49,8 +49,8 @@ impl ThreadPane {
                 (
                     "clock",
                     div()
-                        .min_w_0()
-                        .max_w(relative(0.5))
+                        .flex_none()
+                        .max_w(relative(0.4))
                         .truncate()
                         .text_color(quiet)
                         .child(name)
@@ -60,8 +60,8 @@ impl ThreadPane {
             (None, Some(h)) => (
                 "arrow.turn.down.right",
                 div()
-                    .min_w_0()
-                    .max_w(relative(0.5))
+                    .flex_none()
+                    .max_w(relative(0.4))
                     .flex()
                     .child(self.sender_chip(&format!("agent-{ix}"), &h, 16., cx))
                     .into_any_element(),
@@ -92,7 +92,11 @@ impl ThreadPane {
                     .h_full()
                     .flex()
                     .items_center()
-                    .child(icon(symbol, 13., faint_icon)),
+                    .child(
+                        crate::icons::symbol(symbol)
+                            .size(px(13.))
+                            .text_color(faint_icon),
+                    ),
             )
             .child(sender)
             .when(!gist.is_empty(), |l| {

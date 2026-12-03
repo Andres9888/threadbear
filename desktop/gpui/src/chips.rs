@@ -1240,6 +1240,7 @@ impl ThreadPane {
             .map(|card| under(height, card));
         let hover_key = key.clone();
         let pill = chip_pill(key, name.clone(), height, cx)
+            .flex_shrink(1.)
             .min_w_0()
             .truncate()
             .on_hover(move |on, window, cx| hover(&hover_key, *on, QUICK, window, cx))
