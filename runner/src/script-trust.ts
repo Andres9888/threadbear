@@ -2931,8 +2931,10 @@ class Reach {
       }
       // Followed all the way, a program by its path (not a script outside
       // the repo, followed as one) only from a folder programs are installed in.
-      const program = targets.find((t) => !(this.o.outside && isFile(t) && !isCompiledExecutable(t)) && !this.programDir(path.dirname(t)));
-      if (this.o.strict && program) return this.fail(ctx, line, `runs ${name}, a program in ${path.dirname(program)}, which isn't a folder programs are installed in (the system's, Homebrew's, ~/.local/bin and the like), so patch trust can't tell what it is.`);
+      if (this.o.strict) {
+        const program = targets.find((t) => !(this.o.outside && isFile(t) && !isCompiledExecutable(t)) && !this.programDir(path.dirname(t)));
+        if (program) return this.fail(ctx, line, `runs ${name}, a program in ${path.dirname(program)}, which isn't a folder programs are installed in (the system's, Homebrew's, ~/.local/bin and the like), so patch trust can't tell what it is.`);
+      }
       return this.program(path.basename(name), args, ctx, line, extra);
     }
     // In a package script, node_modules/.bin comes first on PATH.
