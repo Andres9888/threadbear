@@ -108,8 +108,10 @@ daily budget, never for private folders). It looks at a thread when:
   what they said still counts towards the next one;
 - someone asks (`librarian.run`, `asked`);
 - another thread is hibernating until it has done something (end_turn's
-  `waitFor` with `until`): after any completed turn, its CLI's own too, 10
-  seconds later (`waited-on`, never skipped as quiet), and, if it has said
+  `waitFor` with `until`): after each of its turns, its CLI's own too, 10
+  seconds later (`waited-on`, never skipped as quiet), a stopped or failed
+  one as well as a completed one (a look that read it while the turn ran
+  has marked it looked at past what it said next); and, if it has said
   something since that wait began, as the wait begins, as either thread
   comes across from a draining runner (whose librarian has stopped), as
   the waiting thread comes back out of the archive (looks pass over an

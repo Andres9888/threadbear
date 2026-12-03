@@ -4424,7 +4424,11 @@ export class Runner {
     if (!wasAwaitedReview && !turn.local && !rt.turn && !rec.queue.length && !this.stopping && outcome !== 'interrupted' && !limitHit && !netLost && !movedOff && this.reviewUntouched(st) && !this.awaitedReview(rec)) {
       this.update({ threadId: rec.id, archived: true, archivedBy: 'threadbear', why: 'the thread it was reviewing moved on' });
     }
-    if (outcome === 'completed' && this.waitedOnFor(rec.id).length) this.tellActivity({ kind: 'waited-on', threadId: rec.id });
+    // However the turn ended: a look that read the thread while it ran, and
+    // came back after what it said next, marked it looked at past that, and
+    // the sweep passes over it, so a stopped or failed turn needs a look as
+    // much as a completed one (Codex's fifth review, 3 Dec 2026).
+    if (this.waitedOnFor(rec.id).length) this.tellActivity({ kind: 'waited-on', threadId: rec.id });
     // A schedule's message brought this thread out of the archive (sendTo).
     // A run that finishes with nothing for Mike puts it back, so a watcher he
     // archived doesn't land in his inbox each time it looks and finds

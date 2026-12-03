@@ -2098,6 +2098,68 @@ test('a met verdict is checked on the messages since the wait began, nothing old
   assert.ok(h.runner.get(waiter).snoozedUntil, 'the check said no, so it sleeps on');
 });
 
+// Codex's fifth review: a look that read the thread waited on before its
+// report, and came back after it, marked it looked at past the report. The
+// turn was then stopped (or failed), only a completed turn asked for another
+// look, and the sweep passes over a thread looked at since its last turn
+// ended, so the waiter slept to its time.
+for (const [outcome, how] of [
+  ['interrupted', 'is stopped'],
+  ['failed', 'fails'],
+] as const) {
+  test(`a report made while a look was reading the thread wakes the waiter when that turn ${how}`, async () => {
+    const prompts: string[] = [];
+    let held: (() => void) | undefined;
+    let waiter = '';
+    const s = setup({
+      models: (p) => {
+        if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+        prompts.push(p.prompt);
+        const saw = /Saved 4\.1 MB/.test(p.prompt);
+        const answer = reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: saw ? { met: true, why: 'It posted the saving' } : { met: false, why: 'Still measuring' } }, why: 'x' });
+        // The first look's answer comes back once the report is in.
+        return prompts.length > 1 ? answer : new Promise<ModelResult<string>>((r) => (held = () => r(answer)));
+      },
+      check: (p) => ({ ok: true, value: p.system === WAIT_MET_SYSTEM ? '{"shows":true,"why":"Saved 4.1 MB"}' : '{"belongs":true,"shows":true}', model: 'opus' }),
+    });
+    const { h, create, librarian } = s;
+    const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+    const target = create('Measure the I/O saving').thread.id;
+    session(target).init();
+    session(target).text('a1', 'Set up the measuring script.');
+    session(target).result();
+    await tick();
+    h.clock.advance(SETTLE_MS);
+    await tick(6);
+    h.runner.send(target, 'Measure it on the big table');
+    await tick();
+    waiter = create('Write the plan').thread.id;
+    session(waiter).init();
+    session(waiter).out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until: 'it reports the I/O saving' }] } } });
+    session(waiter).text('m1', 'Waiting on it.');
+    session(waiter).result();
+    await tick();
+    h.clock.advance(SETTLE_MS);
+    await tick(6);
+    session(target).text('a2', 'Measuring on the big table now.');
+    librarian.run(target);
+    await tick(8);
+    assert.ok(held, 'a look is reading the thread');
+    session(target).text('a3', 'Saved 4.1 MB.');
+    session(target).result(outcome);
+    await tick();
+    held!();
+    await tick(8);
+    assert.equal(prompts.length, 1);
+    assert.ok(h.runner.get(waiter).snoozedUntil, 'that look read the thread before the report');
+    h.clock.advance(SETTLE_MS);
+    await tick(8);
+    assert.equal(prompts.length, 2, 'the turn ending asked for another look');
+    assert.equal(h.runner.get(waiter).snoozedUntil, undefined, 'woken');
+    assert.match(h.events(waiter).filter((e) => e.type === 'user.message').at(-1).text as string, /Saved 4\.1 MB\./);
+  });
+}
+
 test('a look sees what the thread had attached and messages from the phone', async () => {
   const prompts: string[] = [];
   const s = setup({
