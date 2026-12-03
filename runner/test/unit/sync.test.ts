@@ -5028,10 +5028,16 @@ for (const apiVersion of [undefined, 119, 120]) test(`schedule authority binding
   await sync.stop();
 });
 
-test('histories skips full runner.list when ids() is provided and all threads are already filled', async () => {
+test('histories backfills via ids() and skips list() and summary lookups for filled threads', async () => {
   let listCalls = 0;
+  const peekIds: string[] = [];
+  const getIds: string[] = [];
+  const appended: { threadId: string; text?: string }[] = [];
   const h = makeHarness();
-  const t = h.runner.create({ text: 'Hello' }).thread;
+  const t1 = h.runner.create({ text: 'Hello' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const t2 = h.runner.create({ text: 'Older' }).thread;
   h.adapter.last.init();
   h.adapter.last.result('completed');
   const wrapped = {
@@ -5041,8 +5047,14 @@ test('histories skips full runner.list when ids() is provided and all threads ar
       return h.runner.list(include);
     },
     ids: () => h.runner.listedIds(),
-    get: h.runner.get.bind(h.runner),
-    peek: h.runner.peek.bind(h.runner),
+    get: (id: string) => {
+      getIds.push(id);
+      return h.runner.get(id);
+    },
+    peek: (id: string) => {
+      peekIds.push(id);
+      return h.runner.peek(id);
+    },
     events: h.runner.events.bind(h.runner),
     cuts: h.runner.cuts.bind(h.runner),
   };
@@ -5055,18 +5067,31 @@ test('histories skips full runner.list when ids() is provided and all threads ar
     startedAt: '2026-10-01T00:00:00.000Z',
     clock: h.clock,
     log: nullLogger,
-    post: async () => null,
+    post: async (_kind, fn, args) => {
+      if (fn === 'sync:appendMessages') appended.push(...(args.messages as { threadId: string; text?: string }[]));
+      return null;
+    },
     statePath: path.join(h.home, 'sync-state.json'),
   });
   sync.start();
   await tick();
   h.clock.advance(SYNC_COALESCE_MS);
   await tick();
-  // First flush fills history for t; now count list() calls on a later flush.
+  // First flush must actually backfill pre-existing histories for both threads.
+  assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Hello'));
+  assert.ok(appended.some((m) => m.threadId === t2.id && m.text === 'Older'));
+  // Now reset counters and flush a new message on t1: no full list() and no summary lookups for filled threads.
   listCalls = 0;
-  h.runner.send(t.id, 'Follow up');
+  peekIds.length = 0;
+  getIds.length = 0;
+  appended.length = 0;
+  h.runner.send(t1.id, 'Follow up');
   h.clock.advance(SYNC_COALESCE_MS);
   await tick();
+  assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Follow up'));
   assert.equal(listCalls, 0);
+  // Only the dirty thread t1 is peeked on flush; untouched filled threads (t2) are never summarized.
+  assert.deepEqual(peekIds, [t1.id]);
+  assert.deepEqual(getIds, []);
   await sync.stop();
 });
