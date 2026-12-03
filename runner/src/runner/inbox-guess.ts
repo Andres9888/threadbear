@@ -165,7 +165,8 @@ export function earlierAnswer(runner: Runner, st: ThreadState, seq: number): Ear
       if (cutOut(rec, e.seq)) continue;
       if (e.type === 'user.message' && e.seq !== opening && fromMike(e.text, { origin: e.origin })) return last && { last: last.seq, reply, putAway };
       if (e.type === 'turn.completed' && e.outcome === 'completed' && e.needs && !last) last = { seq: e.seq, turnId: e.turnId };
-      else if (e.type === 'assistant.text' && e.turnId === last?.turnId && !reply) reply = e.text;
+      // Its own last words, not a Codex sub-agent's (`<child>/<id>`) or a blank block.
+      else if (e.type === 'assistant.text' && e.turnId === last?.turnId && !reply && !e.itemId?.includes('/') && e.text.trim()) reply = e.text;
       else if (e.type === 'system.note' && !e.turnId && !e.wake && typeof e.text === 'string' && ARCHIVE_LINE.test(e.text)) putAway = true;
     }
   }
@@ -554,7 +555,7 @@ export const inboxGuessPart = {
       const visualWhy = turnVisualOrPinWhy(this, st, seq, reply);
       const pendingWhy = pendingStepWhy(next);
       // The log is read back to his message only when no rule above settled it.
-      const earlier = ends.length || visualWhy || pendingWhy ? undefined : earlierAnswer(this, st, seq);
+      const earlier = ends.length || visualWhy || pendingWhy || (helper && !next.length) ? undefined : earlierAnswer(this, st, seq);
       const unseenWhy = unseenAnswerWhy(st, earlier);
       if (ends.length) guesses = [{ by: 'rule', skip: false, why: 'Something is still open or booked.' }];
       else if (visualWhy) guesses = [{ by: 'rule', skip: false, why: visualWhy }];
