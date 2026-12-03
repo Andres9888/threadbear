@@ -28,10 +28,15 @@ export function wranglerBin(dir = root) {
   const installed = existsSync(recorded) ? (readJson(recorded).packages ?? {}) : {};
   const have = installed["node_modules/wrangler"]?.version;
   const same = (a, b) => a?.version === b?.version && a?.integrity === b?.integrity;
+  // An optional package built for this machine (workerd's and esbuild's
+  // engines) is needed too: without it their install scripts fetch one
+  // outside the lock (Codex's second review). One for a particular libc is
+  // left to npm, which alone knows which this machine has.
+  const forHere = (v) => v.os?.includes(process.platform) && v.cpu?.includes(process.arch) && !v.libc;
   const stale =
     have !== want ||
     Object.entries(installed).some(([k, v]) => !same(v, lock[k])) ||
-    Object.entries(lock).some(([k, v]) => k && !v.optional && !installed[k]);
+    Object.entries(lock).some(([k, v]) => k && (!v.optional || forHere(v)) && !installed[k]);
   if (stale) throw new Error(`The site needs Wrangler ${want} as site/package-lock.json pins it${have ? ` (what's installed doesn't match the lock)` : ""}: run \`npm ci\` in site/ first.`);
   const bin = join(dir, "node_modules", "wrangler", "bin", "wrangler.js");
   if (!existsSync(bin)) throw new Error(`Wrangler ${want} is recorded as installed but its program is missing: run \`npm ci\` in site/ first.`);

@@ -42,14 +42,16 @@ function fixture() {
   const packages = {
     'node_modules/wrangler': { version: '4.170.0', integrity: 'sha512-w' },
     'node_modules/esbuild': { version: '0.25.0', integrity: 'sha512-e' },
-    'node_modules/@cloudflare/workerd-linux-64': { version: '1.0.0', integrity: 'sha512-l', optional: true },
+    'node_modules/@cloudflare/workerd-elsewhere': { version: '1.0.0', integrity: 'sha512-o', optional: true, os: ['plan9'], cpu: ['mips'] },
+    // The engine built for the machine running this test.
+    'node_modules/@cloudflare/workerd-here': { version: '1.0.0', integrity: 'sha512-h', optional: true, os: [process.platform], cpu: [process.arch] },
   };
   const write = (f: string, v: unknown) => fs.writeFileSync(path.join(dir, f), JSON.stringify(v));
   write('package.json', { type: 'module', devDependencies: { wrangler: '4.170.0' } });
   write('package-lock.json', { packages: { '': { devDependencies: { wrangler: '4.170.0' } }, ...packages } });
   // What `npm ci` leaves: the lock as installed (optional packages for other
   // systems left out), and a Wrangler that says which one ran.
-  const install = (recorded: Record<string, unknown> = { 'node_modules/wrangler': packages['node_modules/wrangler'], 'node_modules/esbuild': packages['node_modules/esbuild'] }) => {
+  const install = (recorded: Record<string, unknown> = { 'node_modules/wrangler': packages['node_modules/wrangler'], 'node_modules/esbuild': packages['node_modules/esbuild'], 'node_modules/@cloudflare/workerd-here': packages['node_modules/@cloudflare/workerd-here'] }) => {
     fs.mkdirSync(path.join(dir, 'node_modules', 'wrangler', 'bin'), { recursive: true });
     write('node_modules/.package-lock.json', { packages: recorded });
     fs.writeFileSync(path.join(dir, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'console.log("locked wrangler", process.argv.slice(2).join(" "));\n');
@@ -111,7 +113,11 @@ test('finding 225: a stale or different install is refused', () => {
   f.install({ 'node_modules/wrangler': f.packages['node_modules/wrangler'], 'node_modules/esbuild': { version: '0.26.0', integrity: 'sha512-new' } });
   assert.throws(() => wranglerBin(f.dir), /npm ci/);
   // A package the lock needs, missing.
-  f.install({ 'node_modules/wrangler': f.packages['node_modules/wrangler'] });
+  f.install({ 'node_modules/wrangler': f.packages['node_modules/wrangler'], 'node_modules/@cloudflare/workerd-here': f.packages['node_modules/@cloudflare/workerd-here'] });
+  assert.throws(() => wranglerBin(f.dir), /npm ci/);
+  // This machine's engine left out (npm ci --omit=optional): its install
+  // script would fetch one outside the lock.
+  f.install({ 'node_modules/wrangler': f.packages['node_modules/wrangler'], 'node_modules/esbuild': f.packages['node_modules/esbuild'] });
   assert.throws(() => wranglerBin(f.dir), /npm ci/);
   // package.json pinning another Wrangler than the lock has.
   f.install();
