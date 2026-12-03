@@ -732,6 +732,10 @@ function execGit(dir: string, args: readonly string[], env: NodeJS.ProcessEnv, t
       const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout));
       resolve({ ok: !err, code, stdout: out.toString('utf8'), stderr: String(stderr), ...(bytes ? { bytes: out } : {}) });
     });
+    // A git that exits before reading its input (a refused repo, a failing
+    // batch) closes the pipe; the exit code and stderr say why, so the
+    // write's EPIPE mustn't become an uncaught error.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
 }
