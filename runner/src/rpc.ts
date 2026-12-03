@@ -994,6 +994,7 @@ export class RpcServer {
         if (p.cwd !== undefined) upd.cwd = reqString(p, 'cwd');
         if (p.accountId !== undefined) upd.accountId = reqString(p, 'accountId');
         if (p.poolId !== undefined) upd.poolId = p.poolId === null ? null : reqString(p, 'poolId');
+        if (p.wakeOnEmptyInbox === true) upd.wakeOnEmptyInbox = true;
         // Passed on from a thread's key (rpc-gate) or a draining runner. An
         // older one says an agent's move as `unconfine: false` (the sandbox
         // experiment's, taken out 16 Nov 2026), which still counts.

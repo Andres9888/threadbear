@@ -287,6 +287,7 @@ export type ThreadSummary = {
   snoozedUntil?: string;
   snoozedUntilRestart?: boolean; // hibernating until the runner next starts
   snoozedUntilRelease?: true; // with snoozedUntilRestart: until it starts on a new release
+  wakeOnEmptyInbox?: true; // with snoozedUntil: or until the Inbox empties, if that comes first
   // Hibernated in Mike's words ("Hibernate in words"): what he said, the
   // topic it waits for, and pending while the time is worked out.
   wakeWhen?: { said: string; topic?: string; pending?: true; agent?: true };

@@ -125,6 +125,7 @@ import { moveBoards } from './coordinator-board-move.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
+import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
 import { ceilingMode, higherMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type EffortLevel, type PermissionMode } from './protocol.ts';
@@ -1247,6 +1248,8 @@ async function main(): Promise<void> {
       // Another runner's followProblem comes in with these rows.
       if (n.method === 'remoteThreads.updated') {
         publishUpdates();
+        // Another Mac's Inbox may have emptied (inbox-empty.ts).
+        runner.checkInboxEmpty();
       }
     },
     home: cfg.home,
@@ -1266,6 +1269,16 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
   });
+  // The other runners' threads in the Inbox, for "or if inbox empties"
+  // (inbox-empty.ts): only online runners', as an asleep Mac's can't be
+  // cleared; undefined until their rows are in.
+  runner.inboxElsewhere = () => {
+    const r = sync.remoteThreads();
+    if (!r.ready) return undefined;
+    const online = new Set(r.runners.filter((x) => x.online).map((x) => x.id));
+    const now = Date.now();
+    return r.threads.filter((t) => online.has(t.runnerId) && elsewhereInInbox(t, now)).length;
+  };
   // The vault's RULES.md as ~/.claude/CLAUDE.md, on the main Mac's own runner
   // only (vault-rules.ts, the memoryVault experiment).
   vaultRules = new VaultRules({

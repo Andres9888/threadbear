@@ -14,6 +14,8 @@ import { parseWhen } from '../when.ts';
 import { parkRecord, placeOf, wakesOnStart, type PlaceEvent } from '../place.ts';
 import { waitForFromTool, type WaitFor } from '../needs.ts';
 import { cutOut } from '../store.ts';
+import { NEW_WATCH, inboxStep, type Sleeper } from '../inbox-empty.ts';
+import { sectionOf } from '../wait-state.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { providerName } from '../providers.ts';
@@ -921,6 +923,60 @@ export const hibernationPart = {
     if (next === Infinity) return;
     // Re-check at least hourly so long snoozes survive clock changes.
     this.snoozeTimer = this.clock.setTimeout(() => this.armSnoozeTimer(), Math.min(next - now, 3_600_000));
+  },
+
+  // "Or if inbox empties" (inbox-empty.ts): a look at the Inbox after every
+  // save of summaries and every change to the other runners' rows, waking
+  // the thread that's waited longest once it has stayed empty a while.
+  checkInboxEmpty(this: Runner): void {
+    if (this.stopping || this.draining) return;
+    const now = this.clock.now();
+    const sleepers: Sleeper[] = [];
+    for (const { rec } of this.threads.values()) {
+      if (!rec.wakeOnEmptyInbox || !rec.snoozedUntil || rec.archivedAt || Date.parse(rec.snoozedUntil) <= now) continue;
+      sleepers.push({ id: rec.id, ...(rec.snoozedAt ? { snoozedAt: rec.snoozedAt } : {}) });
+    }
+    this.inboxTimer?.cancel();
+    this.inboxTimer = undefined;
+    // Nothing waiting for it: no counting.
+    if (!sleepers.length) {
+      this.inboxWatch = NEW_WATCH;
+      return;
+    }
+    const step = inboxStep(this.inboxWatch, { now, count: this.inboxCount(), sleepers });
+    this.inboxWatch = step.watch;
+    if (step.wake) {
+      const st = this.threads.get(step.wake);
+      if (!st) return;
+      this.log.info('woke a thread as the inbox emptied', { threadId: st.rec.id });
+      this.wake(st, { why: 'your Inbox emptied' });
+    } else if (step.recheckAt !== undefined) {
+      this.inboxTimer = this.clock.setTimeout(() => this.checkInboxEmpty(), Math.max(0, step.recheckAt - now));
+    }
+  },
+
+  // Whether threads.update hibernates it till a time or the Inbox emptying:
+  // Mike's own, with a time.
+  orInboxEmpty(this: Runner, p: { snoozedUntil?: string | null; wakeOnEmptyInbox?: boolean; byAgent?: boolean }): boolean {
+    return p.wakeOnEmptyInbox === true && !p.byAgent && typeof p.snoozedUntil === 'string' && p.snoozedUntil !== 'restart' && p.snoozedUntil !== 'release' && !Number.isNaN(Date.parse(p.snoozedUntil));
+  },
+
+  // How many threads the Inbox has, every runner's, or undefined when that
+  // can't be told yet: before the schedules are in (a thread a schedule will
+  // message reads as done until then, summary's waitState), or before the
+  // other runners' rows are.
+  inboxCount(this: Runner): number | undefined {
+    if (!this.schedulesFor) return undefined;
+    const elsewhere = this.inboxElsewhere ? this.inboxElsewhere() : 0;
+    if (elsewhere === undefined) return undefined;
+    let n = elsewhere;
+    for (const st of this.threads.values()) {
+      const { rec } = st;
+      if (rec.coordinatorHelperFor || rec.archivedAt || rec.starredAt) continue;
+      const state = st.rt.waitState ?? this.summary(st).waitState;
+      if (state && sectionOf(state, false) === 'inbox') n++;
+    }
+    return n;
   },
 
   // A sleeping thread's wait in words with a time as well (wake-when.ts,

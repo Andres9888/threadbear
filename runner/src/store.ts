@@ -343,6 +343,7 @@ export type ThreadRecord = {
   // `seq`: where that turn's events end, which its diff is read back from.
   labReviewOwed?: { turnId: string; seq?: number; reply?: string };
   snoozedByAgent?: true; // its snooze until a time was its agent's, not Mike's (place.ts)
+  wakeOnEmptyInbox?: true; // Mike's "or if inbox empties": the Inbox emptying wakes it before its time (inbox-empty.ts)
   snoozedAt?: string; // when it was last put away, for how long it slept; may be stale once awake
   woke?: { at: string; since?: string }; // woke by itself and not looked at yet (since = snoozedAt)
   archivedAt?: string;

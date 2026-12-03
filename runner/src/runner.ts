@@ -157,6 +157,7 @@ import { commandsPart, type CommandsPart } from './runner/commands.ts';
 import { contextUsagePart, type ContextUsageAnswer, type ContextUsagePart } from './runner/context-usage.ts';
 import type { SlashCommand } from './slash-commands.ts';
 import { hibernationPart, leastAuthority, type HibernationPart } from './runner/hibernation.ts';
+import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { LAB_REVIEW_ROUNDS, applyAnswers, fixedSinceLastRound, labReviewPart, ledgerCard, openFindings, parseVerdict, type LabReviewPart } from './runner/lab-review.ts';
@@ -1023,6 +1024,13 @@ export class Runner {
   flushScheduled = false;
   saveRetryTimer?: TimerHandle;
   snoozeTimer?: TimerHandle;
+  // "Or if inbox empties" (inbox-empty.ts): the watch, its settle timer, and
+  // how many of the other runners' threads are in the Inbox (main.ts, from
+  // the backend's rows; undefined while they aren't in yet). Left unset, as
+  // with no backend, only this runner's threads count.
+  inboxWatch: InboxWatch = NEW_WATCH;
+  inboxTimer?: TimerHandle;
+  inboxElsewhere?: () => number | undefined;
   stopping = false;
   // Set while this runner drains after a handover (docs/protocol/updates.md,
   // "Handovers"): the threads it still keeps, and who hears when one goes.
@@ -1794,6 +1802,7 @@ export class Runner {
     this.dropSpare('runner stopping');
     this.tokenMaker?.stopAll();
     this.snoozeTimer?.cancel();
+    this.inboxTimer?.cancel();
     this.prWatchTimer?.cancel();
     this.roomTimer?.cancel();
     this.netTimer?.cancel();
@@ -5103,6 +5112,9 @@ export class Runner {
     effort?: EffortLevel | null;
     permissionMode?: PermissionMode;
     snoozedUntil?: string | null; // an ISO time, 'restart' for until the runner next starts, or 'release' for until it starts on a new release
+    // With an ISO snoozedUntil from Mike: or until his Inbox empties, if that
+    // comes first (inbox-empty.ts). Ignored from an agent or with anything else.
+    wakeOnEmptyInbox?: boolean;
     archived?: boolean;
     // Who's archiving it: Mike (the default: the app, the phone, tb), an
     // agent (update_thread, end_turn's archive) or Threadbear itself. With
@@ -5389,7 +5401,7 @@ export class Runner {
       if (params.snoozedUntil === null) {
         if (rec.snoozedUntil && !rec.archivedAt) this.emit(st, { type: 'system.note', text: wokenNote({ who, now: this.clock.now(), timeZone: noteZone }) });
       } else if (params.snoozedUntil === 'restart' || params.snoozedUntil === 'release' || !Number.isNaN(Date.parse(params.snoozedUntil))) {
-        this.emit(st, { type: 'system.note', text: hibernatedNote({ who, until: params.snoozedUntil, now: this.clock.now(), timeZone: noteZone }) });
+        this.emit(st, { type: 'system.note', text: hibernatedNote({ who, until: params.snoozedUntil, now: this.clock.now(), timeZone: noteZone, ...(this.orInboxEmpty(params) ? { orInboxEmpty: true } : {}) }) });
       }
     }
     if (params.archived !== undefined && !params.noted) {
@@ -5417,7 +5429,7 @@ export class Runner {
       } else {
         const t = Date.parse(params.snoozedUntil);
         if (Number.isNaN(t)) throw new RpcError(ErrorCode.badParams, 'snoozedUntil must be an ISO time, "restart" or "release"');
-        this.park(st, { kind: 'snooze', until: { kind: 'time', at: new Date(t).toISOString(), ...(params.byAgent ? { by: 'agent' as const } : {}) } });
+        this.park(st, { kind: 'snooze', until: { kind: 'time', at: new Date(t).toISOString(), ...(params.byAgent ? { by: 'agent' as const } : this.orInboxEmpty(params) ? { orInboxEmpty: true as const } : {}) } });
         stop = true;
       }
       if (internal?.thenPark) {
@@ -6515,6 +6527,8 @@ export class Runner {
       if (!st.rec.coordinatorHelperFor) this.notify({ method: 'thread.updated', params: { thread } });
     }
     if (failed && !this.stopping) this.saveRetryTimer = this.clock.setTimeout(() => this.flush(), SAVE_RETRY_MS);
+    // Summaries just changed, so the Inbox may have emptied (inbox-empty.ts).
+    this.checkInboxEmpty();
   }
 
   summary(st: ThreadState, opts?: { loadPatches?: boolean }): ThreadSummary {
@@ -6582,6 +6596,7 @@ export class Runner {
     if (rec.snoozedUntil) s.snoozedUntil = rec.snoozedUntil;
     if (rec.snoozedUntilRestart) s.snoozedUntilRestart = true;
     if (rec.snoozedUntilRestart && rec.untilRelease) s.snoozedUntilRelease = true;
+    if (rec.wakeOnEmptyInbox && rec.snoozedUntil) s.wakeOnEmptyInbox = true;
     if (rec.wakeWhen && rec.snoozedUntil) {
       // `agent`: the thread's own agent set it (WakeWhen.by), not Mike.
       const { by, ...wakeWhen } = rec.wakeWhen;

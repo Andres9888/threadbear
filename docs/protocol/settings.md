@@ -489,6 +489,44 @@ asked about with his words alone. Any other snooze, a wake or a message
 clears `wakeWhen`, and a runner that restarts while one is pending wakes
 the thread, as the answer is lost.
 
+## Or if inbox empties
+
+Mike asked on 3 Dec 2026 to put a thread off till a time, but have it back
+as soon as he's cleared everything else. `threads.update` with an ISO
+`snoozedUntil` and `wakeOnEmptyInbox: true` hibernates it until that time
+or until the Inbox empties, whichever comes first. The record keeps
+`wakeOnEmptyInbox: true` beside `snoozedUntil` (place.ts, a time sleep's
+`orInboxEmpty`) and the summary carries it. It's Mike's alone: from an
+agent (`byAgent`), with `"restart"` or `"release"`, or in words it's
+ignored. Any other snooze, a wait, a wake or a message clears it, as with
+every sleep. The line in the thread ends "… or your Inbox empties.", and
+waking says "Woke up after …: your Inbox emptied."
+
+The runner looks at the Inbox after every save of summaries and every
+change to the other runners' rows (`runner/src/inbox-empty.ts`,
+`checkInboxEmpty`):
+
+- **The Inbox** is every thread whose wait state is drawn there (`card`,
+  `review`, `needsYou`, `limit`, `done`, or one it doesn't know), on this
+  runner and on other online runners (their `threadIndex` rows; a row from
+  a runner before API 99 counts when it's unread or wants Mike and isn't
+  hibernating). Starred, archived and hidden helper threads don't count.
+  Until the schedules are in, or the other runners' rows have been heard,
+  it can't tell, and nothing wakes.
+- **Armed:** a waiting thread wakes only after the Inbox has been seen with
+  something in it while it slept, so hibernating the last Inbox thread, or
+  one put away while the Inbox was empty, waits for the Inbox to fill and
+  empty again. This is kept in memory: after a restart that starts over,
+  which can only make it later.
+- **Settled:** the Inbox has to stay empty for 10 seconds (`SETTLE_MS`),
+  past an archive undone with ⌘Z or a thread between turns.
+- **One at a time:** the one put away longest ago (`snoozedAt`) wakes, and
+  as it's in the Inbox the rest wait for the Inbox to empty again.
+
+Through another runner (relay.ts) it's refused as unsupported: the
+backend's snooze command has no field for it yet, so the app offers it
+only for its own runner's threads.
+
 ## Usage history
 
 The Usage panel shows more than what's left: how many tokens each login
