@@ -173,7 +173,7 @@ it and the work opens there, with that step lit up. A link to another
 thread opens that thread.
 
 A message from a schedule or from another thread's agent shows as one
-line on the desktop: the schedule's name or the sending thread, then what
+line on the desktop and the Android app: the schedule's name or the sending thread, then what
 the schedule's check found or the message's first sentence (an agent can
 give its message a subject, which then comes first). Click the line
 to read the whole message, and click its top line to fold it again. The

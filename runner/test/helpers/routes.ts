@@ -74,6 +74,8 @@ export type Play = {
   sendFromPhone(text: string): void;
   /** A reminder left in a busy thread's queue by an older runner. */
   queuedReminder(text: string, scheduleId: string): void;
+  /** A schedule runs and sends this (its `[Scheduled: "<title>", <when>]` line and words) to the idle thread. */
+  fromSchedule(text: string, scheduleId: string): void;
   /** Alex presses Go ahead on the last plan (plans.approve). */
   approvePlan(): void;
   /** The agent puts a Plan first plan to Alex (plan.proposed). */
@@ -300,6 +302,10 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       },
       queuedReminder: (text, scheduleId) => {
         h.runner.send(thread.id, text, [], { origin: 'schedule', scheduleId, queue: true });
+      },
+      fromSchedule: (text, scheduleId) => {
+        h.runner.send(thread.id, text, [], { origin: 'schedule', scheduleId });
+        h.adapter.last.init();
       },
       reviewed: (ledger) => {
         h.runner.threads.get(thread.id)!.rec.labReview = { ...ledger, delivered: ledger.rounds };
