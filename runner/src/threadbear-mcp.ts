@@ -2834,6 +2834,12 @@ export function buildThreadbearTools(
         const before = (await accessOf(id)).mode;
         await confirm('send_message', await sendReason(id, sender), { threadId: id, from: head.trim(), text }, extra?.signal);
         const ceiling: PermissionMode = sender ? asCeiling(higherOf(sender.mode, lowerOf(before, (await accessOf(id)).mode))) : 'full';
+        // From a thread outside content holds back, it holds that one back too (runner/outside.ts).
+        const mark = (await control.get(selfId)).outside?.source;
+        // Lowered while the card or the lookups waited (finding 226): not
+        // sent, as the message would go at the access it had. A raise keeps
+        // the ceiling worked out above.
+        await sameCaller(sender);
         const remote = opts.remote?.();
         if (hit.other && remote) {
           // A send command for that runner, as the Mac app's (relay.ts).
@@ -2841,9 +2847,7 @@ export function buildThreadbearTools(
           if (r?.queued) return `Queued for ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}, which hasn't picked it up yet (it may be busy restarting or asleep). It gets it when it next checks in.`;
           return `Sent to ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}.`;
         }
-        // From a thread outside content holds back, it holds that one back too (runner/outside.ts).
-        const mark = (await control.get(selfId)).outside?.source;
-        const sent = (await control.send(id, head + text, [], { ceiling, ...(mark ? { outside: mark } : {}) })) as { turnId: string; held?: boolean };
+        const sent =(await control.send(id, head + text, [], { ceiling, ...(mark ? { outside: mark } : {}) })) as { turnId: string; held?: boolean };
         // A report to the thread that started this one, kept until its
         // other threads finish (docs/protocol/threads.md, "Nested threads").
         if (sent.held) return `Held for ${id.slice(0, 8)} "${(await control.get(id)).title}": it gets this with the other reports once the threads it started have finished, so there's no need to send it again.`;
