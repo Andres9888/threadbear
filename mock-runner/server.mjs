@@ -1442,7 +1442,7 @@ async function dispatch(client, method, p) {
         const untilRestart = p.snoozedUntil === 'restart';
         s.snoozedUntil = untilRestart ? '9999-12-31T00:00:00.000Z' : p.snoozedUntil ?? undefined;
         s.snoozedUntilRestart = untilRestart || undefined;
-        // Or until the Inbox empties, with a time (docs/protocol/settings.md, "Or if inbox empties").
+        // Or until the Inbox empties, with a time (docs/protocol/hibernation.md, "Or if inbox empties").
         s.wakeOnEmptyInbox = (p.wakeOnEmptyInbox === true && !untilRestart && Boolean(s.snoozedUntil)) || undefined;
         delete s.wakeWhen;
         delete s.waitingOn;

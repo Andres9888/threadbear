@@ -212,7 +212,7 @@ type ThreadSummary = {
   snoozedUntilRestart?: true // hibernating until the runner next starts;
                         // snoozedUntil is then 9999-12-31T00:00:00.000Z
   wakeOnEmptyInbox?: true // with snoozedUntil: or until the Inbox empties,
-                        // if that comes first (settings.md, "Or if inbox empties")
+                        // if that comes first (hibernation.md, "Or if inbox empties")
   snoozedUntilRelease?: true // with snoozedUntilRestart: only a start on
                         // another release than the one it went to sleep on
   wakeWhen?: { said: string, topic?: string, pending?: true, agent?: true }

@@ -1007,7 +1007,7 @@ impl SnoozePreset {
 /// `Snooze.untilRestartTitle`, shown only while a runner restart is waiting.
 pub const SNOOZE_UNTIL_RESTART: &str = "Until the runner restarts";
 /// The tip on a Hibernate preset's trailing button: that time, or the Inbox
-/// emptying if that comes first (docs/protocol/settings.md, "Or if inbox empties").
+/// emptying if that comes first (docs/protocol/hibernation.md, "Or if inbox empties").
 pub const OR_EMPTY_INBOX_TIP: &str = "Or if inbox empties";
 pub const SNOOZE_PICK_TITLE: &str = "Pick a time…";
 

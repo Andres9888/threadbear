@@ -427,7 +427,7 @@ pub(crate) enum MenuAction {
     Wake,
     Hibernate(&'static str),
     /// A preset, or the Inbox emptying if that comes first (the preset's
-    /// trailing button; docs/protocol/settings.md, "Or if inbox empties").
+    /// trailing button; docs/protocol/hibernation.md, "Or if inbox empties").
     HibernateOrEmptyInbox(&'static str),
     HibernateUntilRestart,
     PickTime,
@@ -1766,7 +1766,7 @@ impl Threadbear {
 
     /// `SnoozeMenuItems`/`SnoozeNSMenu`: the presets, then Pick a time and Wake when.
     /// `local`: a thread on this Mac's runner, which can also wake when the
-    /// Inbox empties (another runner's can't yet: settings.md, "Or if inbox empties").
+    /// Inbox empties (another runner's can't yet: hibernation.md, "Or if inbox empties").
     fn snooze_menu_rows(&self, local: bool) -> Vec<MenuRow> {
         let now = rows::local_now();
         let mut items: Vec<MenuRow> = rows::snooze_presets(&now)

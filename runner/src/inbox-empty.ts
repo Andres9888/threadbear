@@ -1,4 +1,4 @@
-// "Or if inbox empties" (docs/protocol/settings.md, "Or if inbox empties"): Mike hibernates a thread until a time, or until his Inbox empties
+// "Or if inbox empties" (docs/protocol/hibernation.md, "Or if inbox empties"): Mike hibernates a thread until a time, or until his Inbox empties
 // if that comes first. Mike asked for it on 3 Dec 2026, so a thread he's put
 // off till tomorrow comes back as soon as he's cleared everything else.
 //
