@@ -2113,6 +2113,10 @@ A Claude login with a limit of its own on Fable shows that week too,
 other models, so it never makes a login look full. If you don't use Fable,
 turn off "Show Weekly Fable" in Settings › General › Usage.
 
+The panel's two settings, "Show Weekly Fable" and "Tell me when a week's
+about to go unused", are also in a menu on the button at the right of its
+header, each ticked while it's on.
+
 When a login's week will go partly unused (the green line), its open row
 has **Find work for it**. It starts a thread on that login that looks through
 your projects and threads, suggests 2 to 4 jobs worth spending the rest of

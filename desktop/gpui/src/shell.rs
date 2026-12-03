@@ -287,6 +287,10 @@ impl DockContent for Panels {
         if threadbear_core::highlights::folder_panel_path(panel).is_some() {
             return app.update(cx, |t, cx| t.folder_panel_buttons(panel, cx));
         }
+        // The Usage panel: its settings in a menu (usage.rs).
+        if panel == USAGE {
+            return app.update(cx, |t, cx| t.usage_panel_buttons(cx));
+        }
         if panel != MAIN {
             // A web panel's Back, Reload and Open in browser (web_panels.rs).
             return app.update(cx, |t, cx| crate::web_panels::bar_buttons(t, panel, cx));

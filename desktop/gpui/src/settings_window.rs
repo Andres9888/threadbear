@@ -1021,7 +1021,7 @@ impl SettingsWindow {
         let mut usage_rows = Vec::new();
         if let Some(on) = settings.spare_week {
             let switch = self.switch("settings-spare-week", on, "Start a thread with ideas a day before a login's week resets with lots of it unused", cx, |this, on, cx| this.update(json!({ "spareWeek": on }), cx));
-            usage_rows.push(row("Tell me when a week's about to go unused", switch, cx));
+            usage_rows.push(row(threadbear_core::usage::SPARE_WEEK_SWITCH, switch, cx));
         }
         if let Some(app) = self.app.upgrade() {
             let titles = threadbear_core::usage::model_week_titles(&app.read(cx).logins.accounts);
