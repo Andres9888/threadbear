@@ -352,7 +352,7 @@ Feature: Web pages in a thread's panels
     And I show the "mock.page" section of the pane
     Then the panel asks to install the web runtime
     When I say Not now to the web runtime
-    Then the panel says "This page shows here once the web runtime is installed (Settings > General)."
+    Then the panel says "This page shows here once the web runtime is installed (Settings > Advanced)."
     When I press the control "Open in browser"
     Then the page server's page opened in the browser
 

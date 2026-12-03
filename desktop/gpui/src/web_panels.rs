@@ -1251,7 +1251,7 @@ fn running(
         State::Unavailable => {
             "There's no web runtime for this system yet, so this page opens in your browser."
         }
-        _ => "This page shows here once the web runtime is installed (Settings > General).",
+        _ => "This page shows here once the web runtime is installed (Settings > Advanced).",
     };
     Err(away(why, open, cx))
 }
@@ -2300,7 +2300,7 @@ pub(crate) fn fill_pane_dump(
         )),
         _ => Some((
             "note",
-            "This page shows here once the web runtime is installed (Settings > General).".into(),
+            "This page shows here once the web runtime is installed (Settings > Advanced).".into(),
         )),
     };
     let mut web = serde_json::Map::new();

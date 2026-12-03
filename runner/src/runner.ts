@@ -7381,7 +7381,7 @@ function moreAccess(a: PermissionMode | undefined, b: PermissionMode): Permissio
 
 // Mike's standing instructions as an agent is given them.
 function standingText(text: string): string {
-  return `The user's standing instructions (set in Threadbear, Settings > General, the only place they can change: writing the file does nothing). Keep them in mind in everything you do for them:\n\n${text}`;
+  return `The user's standing instructions (set in Threadbear, Settings > Instructions, the only place they can change: writing the file does nothing). Keep them in mind in everything you do for them:\n\n${text}`;
 }
 
 function instructionsHash(text: string): string {

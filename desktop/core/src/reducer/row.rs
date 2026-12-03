@@ -836,13 +836,13 @@ impl RowContent {
     }
 }
 
-/// What Quiet inbox is (Settings > General > Quiet inbox, `quietInbox` in
+/// What Quiet inbox is (Settings > Notifications > Quiet inbox, `quietInbox` in
 /// runner.json), for hovering the line it leaves in a thread it archived or
 /// that came back. Broken into lines by hand: the tooltip doesn't wrap, and
 /// one line ran off the window (Gemini's review, 25 Nov 2026).
 pub const QUIET_INBOX_TIP: &str = "When one of your own threads finishes with nothing for you,\n\
 Quiet inbox asks a model whether you needed to read the reply,\n\
-and if not, archives the thread straight away (Settings > General > Quiet inbox).\n\
+and if not, archives the thread straight away (Settings > Notifications > Quiet inbox).\n\
 If it hid one you wanted, right-click the thread and pick\n\
 Should Have Shown Me.";
 

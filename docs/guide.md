@@ -210,7 +210,7 @@ pictures appear. Your phone draws up to four rich blocks per message; further bl
 them with Chromium, which it downloads the first time one needs it: the box
 asks "Show this diagram? It needs the web runtime, a 135 MB download, once."
 with Install web runtime and Not now, and shows the code until then (or
-after Not now, until the app restarts). Settings > General > Web runtime
+after Not now, until the app restarts). Settings > Advanced > Web runtime
 says where it's got to and installs it too. If Chromium doesn't start, a
 web panel and that row say why, with Try again, or Restart Threadbear when
 only a new run of the app can try again (Chromium starts once per run);
@@ -1050,7 +1050,7 @@ out of the archive, and so does one that failed or was stopped. So does one
 you asked for as its own thread, rather than as part of the work that
 started it: the reply is often what you wanted to read. Threads you
 started, and ones a tool or a schedule started, don't archive this way,
-unless you turn on Settings > General > Quiet inbox (`"quietInbox": true`
+unless you turn on Settings > Notifications > Quiet inbox (`"quietInbox": true`
 in `runner.json`, off by default).
 
 With Quiet inbox on, one of your own threads that finishes with nothing for
@@ -1149,7 +1149,7 @@ one.
 
 To move a panel, press and hold on it for a moment, then drag. That works
 on its title, one of its tabs or the empty part of its bar, and on its
-background too if you turn on Settings > General > Move panels by their
+background too if you turn on Settings > Appearance > Move panels by their
 background (a panel with its title hidden always moves from its
 background). On a title or tab a plain drag works too. A quick drag on the empty part of a
 bar moves the whole window instead, as there's no title bar, and a
@@ -1392,7 +1392,7 @@ Highlights and follows the thread you opened it from: it closes when you
 switch to another thread and comes back when you return. Drag a PR panel
 into another split or a window of its own and it stays open across threads
 until you close it. To open pull request links like any other web link
-instead, turn off Settings > General > Panels > Open pull requests in the
+instead, turn off Settings > Appearance > Panels > Open pull requests in the
 pane.
 
 ### Pins
@@ -2165,7 +2165,7 @@ starts the jobs without asking.
 When a thread changes code (five lines or more, not counting docs) and
 finishes with nothing for you to do, Threadbear has another lab try to
 break the change: Codex reviews a Claude thread's change, and Claude a
-Codex one's, to begin with. Settings › General › Code review has two
+Codex one's, to begin with. Settings › Code review has two
 lists. Every change lists who reviews, in order: drag them into the order you want, add any other
 provider you have a login for (Grok, say), and pick each one's model and
 effort in the same model picker as the message box. The first that isn't the thread's own provider and has a login
@@ -2214,7 +2214,7 @@ With no login of another provider, a fresh session of the same one
 reviews, and the note says it isn't another lab. A folder a pool is kept
 for is only ever reviewed on that pool's logins. Reviews cost tokens on the
 reviewing login, so if you'd rather not have them, turn off Settings >
-General > Code review (`"labReview": false` in `runner.json`).
+Code review (`"labReview": false` in `runner.json`).
 
 Claude threads run through Claude Code's Agent SDK, and Anthropic's 5-hour
 meter seems to count that traffic as more per token than the same work typed
@@ -2227,7 +2227,7 @@ as it is for now.
 ## Standing instructions
 <!-- slug: instructions -->
 
-Settings > General > Instructions is for what every agent should always
+Settings > Instructions is for what every agent should always
 keep in mind: who you are, how you like things written, what you build
 with. Every new session gets it, on every login, Claude and Codex alike,
 and a chat that's already going hears a change before your next message,
@@ -2465,7 +2465,7 @@ sections.
 <!-- picture: /img/bear-dizzy.webp alt: Experiments are off until you turn them on -->
 
 Some new features start as experiments: off unless you turn them on, while
-they're tried out. Turn one on or off in Settings > General > Experiments
+they're tried out. Turn one on or off in Settings > Advanced > Experiments
 (the ⓘ beside each says what it does), with nothing to restart. The switches are kept under `experiments` in `runner.json` in
 Threadbear's data folder, read at every turn, so an agent can set them
 there too:
@@ -2518,7 +2518,7 @@ the thread runs on.
 
 Agent plugins let you load portable [agent-plugins.org](https://agent-plugins.org/) v1.0.0 folders into Threadbear once and use their skills and MCP servers across Claude Code, Codex and OpenCode threads.
 
-This feature is currently an experiment, so it starts off. Turn on **Agent plugins** in **Settings > General > Experiments** to add **Settings > Plugins** (⌘,).
+This feature is currently an experiment, so it starts off. Turn on **Agent plugins** in **Settings > Advanced > Experiments** to add **Settings > Plugins** (⌘,).
 
 ### What a plugin folder looks like
 
@@ -3047,9 +3047,10 @@ first. If you edit it by hand and leave it broken (a trailing comma, say),
 the runner won't start until it's fixed, and never writes over it: `tb logs`
 names the file and what's wrong.
 
-Settings has its sections down a sidebar on the left, like System Settings,
-and each one scrolls when it's taller than the window. Drag the window wider
-or taller for more room.
+Settings has its sections grouped down a sidebar on the left, like System
+Settings, with a Search box at the top (⌘F) that filters settings across every
+section, and each pane scrolls when it's taller than the window. Drag the
+window wider or taller for more room.
 
 When something goes wrong, the app says so in an orange bar at the top of
 the thread, and the runner's own warnings show there too (a message it
@@ -3262,7 +3263,7 @@ to see.
 
 ### Light and dark, accent, spacing and font
 
-Settings (⌘,) > General > Appearance is how Threadbear looks, for Threadbear
+Settings (⌘,) > Appearance is how Threadbear looks, for Threadbear
 alone. Each change shows straight away and stays picked the next time the
 app opens.
 
@@ -3288,7 +3289,7 @@ to Threadbear.
 ### A ding when a thread is done
 
 To hear when a thread finishes, turn on Play a sound when a thread
-finishes in Settings (⌘,) > General > Notifications. It's off until you
+finishes in Settings (⌘,) > Notifications. It's off until you
 do. A soft ding then plays whenever a thread on this Mac stops working:
 its reply is done, it's waiting for your answer, or it hit an error. It
 plays wherever you are, in Threadbear or another app, and stays quiet for
@@ -3298,7 +3299,7 @@ volume, and press Play to hear it again.
 
 ### The activity log
 
-Turn on Keep an activity log in Settings (⌘,) > General and the app notes
+Turn on Keep an activity log in Settings (⌘,) > Advanced and the app notes
 down what you do in it, so the agents working on Threadbear can see how you
 really use it: what you click, which threads and pages you open, the menu
 items and shortcuts you use, the tooltips you stop to read, and when you
@@ -3338,7 +3339,7 @@ your phone, the website and your other machines can show each tool's output and
 diffs too, even when your Mac's asleep: its output, its input and diffs go up, after
 the same scrubbing, and are kept 30 days; output from files and commands that
 usually hold secrets stays on your Mac, and so do tool screenshots. Send tool output to Convex in Settings
-(⌘,) > General > Full sync, or `tb settings full on|off`, sets it any time, from the
+(⌘,) > Phone & browser > Full sync, or `tb settings full on|off`, sets it any time, from the
 runner's next start. `tb status` estimates how much of Convex's Free plan you're using and
 warns before you get near its limits. Pictures you paste into
 a message go up as they are, so your website can show them, and nothing can
