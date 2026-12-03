@@ -328,7 +328,7 @@ export const hibernationPart = {
     if (hits.length) return undefined;
     const there = this.store.ids().filter((n) => n === id || n.startsWith(id));
     const rec = there.length === 1 && !this.threads.has(there[0]) ? this.store.load(there[0]) : undefined;
-    return rec ? { id: rec.id, title: rec.title, archived: Boolean(rec.archivedAt), lastSeq: rec.lastSeq ?? 0 } : undefined;
+    return rec ? { id: rec.id, title: rec.title, archived: Boolean(rec.archivedAt), lastSeq: Number.isInteger(rec.lastSeq) && rec.lastSeq > 0 ? rec.lastSeq : 0 } : undefined;
   },
 
   // end_turn's call as it comes in: where each thread its waitFor waits on
@@ -366,7 +366,9 @@ export const hibernationPart = {
       asked.add(targetId);
       this.tellActivity({ kind: 'waited-on', threadId: targetId });
     };
+    // Hibernating ones only, as waitedOnFor lists for the look.
     for (const t of st ? [st] : this.threads.values()) {
+      if (t.rt.deleted || t.rec.archivedAt || this.bucket(t.rec) !== 'snoozed') continue;
       for (const x of t.rec.waitingOn ?? []) if (x.until && !x.done) ask(x.threadId, x.seq);
     }
     if (st) for (const x of this.waitedOnFor(st.rec.id)) ask(st.rec.id, x.seq);
@@ -846,8 +848,9 @@ export const hibernationPart = {
   // `shown`: where the wait the look was shown began, so a wait set again
   // with the same words while the look ran isn't met by what it read, and
   // the seqs of the messages it read under that wait (`said`): once Mike
-  // has cut them all out, going back to an earlier message, they're no
-  // longer what the thread says, whatever came since (Codex's review).
+  // has cut any of them out, going back to an earlier message, what it read
+  // is no longer what the thread says, and the turn his edit starts gets a
+  // look of its own (Codex's and Gemini's reviews).
   waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number; said?: number[] }): boolean {
     const st = this.threads.get(waiterId);
     // The same condition the look was shown, not one set since.
@@ -858,7 +861,7 @@ export const hibernationPart = {
       return false;
     }
     const target = this.threads.get(targetId);
-    if (shown?.said && target && !shown.said.some((n) => !cutOut(target.rec, n))) {
+    if (shown?.said && target && shown.said.some((n) => cutOut(target.rec, n))) {
       this.log.info('a wait was judged met on messages since cut out by an edit; still waiting', { waiterId, targetId });
       return false;
     }

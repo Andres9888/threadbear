@@ -6,7 +6,7 @@ import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { Projects, drainProjectMethods, projectMethods, applyNoteEdits, BRIEF_MAX, NOTES_LONG, type ProjectHost } from '../../src/projects.ts';
 import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
-import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, type LibrarianTasks } from '../../src/librarian.ts';
+import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, WAIT_MET_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, type LibrarianTasks } from '../../src/librarian.ts';
 import { ProjectTaskStore } from '../../src/project-tasks-store.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { PROJECT_STEP_NUDGE } from '../../src/needs.ts';
@@ -1861,9 +1861,12 @@ test('a wait is judged only from what its thread says after the wait began, neve
     models: (p) => {
       if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
       prompts.push(p.prompt);
-      // A look that calls whatever it's shown met.
+      // A look that calls whatever it's shown met, with a commit it made up.
       return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'Review-panel fixes committed as c9a63e2 on main' } }, why: 'x' });
     },
+    // The check, from the messages since alone, gives its own why (Codex's
+    // third review).
+    check: (p) => ({ ok: true, value: p.system === WAIT_MET_SYSTEM ? '{"shows":true,"why":"Fixes committed as 1a2b3c4, checkout clean"}' : '{"belongs":true,"shows":true}', model: 'opus' }),
   });
   const { h, create, librarian } = s;
   const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
@@ -1906,6 +1909,8 @@ test('a wait is judged only from what its thread says after the wait began, neve
   assert.match(text, /still working/);
   assert.match(text, /1a2b3c4 on main; the checkout is clean/);
   assert.doesNotMatch(text, /fc93f9c/, 'not the reply from before the wait');
+  assert.match(text, /has done what you waited for \(it commits[^)]*\): Fixes committed as 1a2b3c4, checkout clean\./);
+  assert.doesNotMatch(text, /c9a63e2/, "not the look's made-up commit");
 });
 
 // Gemini's review of that fix: another thread's message to the one waited on
@@ -2043,8 +2048,10 @@ test('a librarian starting asks about waits on threads that have said something 
 });
 
 // Gemini's second review: a look is shown older messages too, for its other
-// answers, so its met verdict goes to a second opinion shown the wait's words
-// and the messages since it began, nothing older; one it refuses isn't met.
+// answers, so its met verdict goes to a second opinion shown the wait's words,
+// the thread's title and the messages since it began, nothing older; one it
+// refuses isn't met. A waiter the answer names twice is checked once
+// (Gemini's third review).
 test('a met verdict is checked on the messages since the wait began, nothing older', async () => {
   const prompts: string[] = [];
   const checked: string[] = [];
@@ -2053,10 +2060,11 @@ test('a met verdict is checked on the messages since the wait began, nothing old
     models: (p) => {
       if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
       prompts.push(p.prompt);
-      return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'Review-panel fixes committed as c9a63e2 on main' } }, why: 'x' });
+      const verdict = { met: true, why: 'Review-panel fixes committed as c9a63e2 on main' };
+      return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: verdict, [waiter]: verdict }, why: 'x' });
     },
     check: (p) => {
-      if (!p.prompt.startsWith('Waiting until:')) return { ok: true, value: '{"belongs":true,"shows":true}', model: 'opus' };
+      if (p.system !== WAIT_MET_SYSTEM) return { ok: true, value: '{"belongs":true,"shows":true}', model: 'opus' };
       checked.push(p.prompt);
       return { ok: true, value: '{"shows":false,"why":"only started on them"}', model: 'opus' };
     },
@@ -2083,10 +2091,10 @@ test('a met verdict is checked on the messages since the wait began, nothing old
   librarian.run(target);
   await tick(8);
   assert.equal(prompts.length, 1, 'the look was asked');
-  assert.equal(checked.length, 1, 'its met went to the check');
-  assert.match(checked[0], /^Waiting until: it commits its review-panel fixes/);
+  assert.equal(checked.length, 1, 'its met went to the check, once');
+  assert.match(checked[0], /^Waiting until: it commits its review-panel fixes\nThread: "Order screens in Storybook"/);
   assert.match(checked[0], /Agent: Looking at the review comments now\./);
-  assert.doesNotMatch(checked[0], /fc93f9c|Order screens/, 'nothing from before the wait');
+  assert.doesNotMatch(checked[0], /fc93f9c|Fix what the review panel found/, 'nothing from before the wait');
   assert.ok(h.runner.get(waiter).snoozedUntil, 'the check said no, so it sleeps on');
 });
 

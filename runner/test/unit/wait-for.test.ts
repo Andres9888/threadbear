@@ -392,11 +392,12 @@ test('waitFor until: another thread asking for the work is not that thread sayin
   assert.equal(h.runner.waitMet(waiter, target, 'It committed them as 1a2b3c4', until), true);
 });
 
-// Codex's second review: Mike went back and edited his message in the thread
-// waited on while a look at its report was out, cutting the report; the
-// edit's own message came after the wait began, so the look's verdict on
-// what was cut still stood. And another thread's messages after a report
-// don't hide it from the reply the waiter wakes with.
+// Codex's second and third reviews, and Gemini's third: Mike went back and
+// edited his message in the thread waited on while a look at its report was
+// out, cutting the report but not what it said before it; the edit's own
+// message came after the wait began, so the look's verdict on what was cut
+// still stood. And another thread's messages after a report don't hide it
+// from the reply the waiter wakes with.
 test('waitFor until: a verdict on messages since cut out by an edit does not count', async () => {
   const { h, waiter, target, session, turn } = setup();
   h.adapter.rewind = async (req) => {
@@ -406,13 +407,18 @@ test('waitFor until: a verdict on messages since cut out by an edit does not cou
   const until = 'it reports the I/O saving';
   turn(waiter, { needs: 'nothing', waitFor: [{ thread: target, until }] });
   const seq = h.runner.waitedOnFor(target)[0]!.seq!;
+  h.runner.send(target, 'look into it');
+  session(target).text('t0', 'Looking at it now.');
+  session(target).result();
   const { turnId } = h.runner.send(target, 'measure it');
   session(target).text('t1', 'Saved 4.1 MB.');
   session(target).result();
   const asked = h.events(target).find((e) => e.type === 'user.message' && e.turnId === turnId).seq as number;
-  const report = h.events(target).find((e) => e.type === 'assistant.text' && e.text === 'Saved 4.1 MB.').seq as number;
+  // What the look read under the wait: both turns.
+  const read = h.events(target).filter((e) => e.seq > seq && (e.type === 'user.message' || e.type === 'assistant.text')).map((e) => e.seq as number);
+  assert.equal(read.length, 4);
   await h.runner.editMessage(target, asked, 'measure it on the big table');
-  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until, { seq, said: [report] }), false, 'what the look read is gone');
+  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until, { seq, said: read }), false, 'what the look read is partly gone');
   assert.ok(h.runner.get(waiter).snoozedUntil, 'still waiting');
   session(target).text('t2', 'On the big table: saved 9.3 MB.');
   session(target).result();
@@ -425,6 +431,27 @@ test('waitFor until: a verdict on messages since cut out by an edit does not cou
   assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until, { seq, said: [again] }), true);
   const text = h.events(waiter).filter((e) => e.type === 'user.message').at(-1).text as string;
   assert.match(text, /On the big table: saved 9\.3 MB\./, 'its report, behind the messages since');
+});
+
+// Gemini's third review: a waiter archived and brought back out waits on,
+// but the looks at the thread it waits on passed it over while archived.
+test('waitFor until: a waiter brought back out of the archive asks for a look at the thread it waits on', async () => {
+  const { h, waiter, target, turn } = setup();
+  const until = 'it reports the I/O saving';
+  turn(waiter, { needs: 'nothing', waitFor: [{ thread: target, until }] });
+  h.runner.update({ threadId: waiter, archived: true });
+  const looks: string[] = [];
+  h.runner.onThreadActivity((a) => {
+    if (a.kind === 'waited-on') looks.push(a.threadId);
+  });
+  turn(target, { needs: 'nothing' }, 'Saved 4.1 MB.');
+  assert.deepEqual(looks, [], 'passed over while archived');
+  h.runner.update({ threadId: waiter, archived: false });
+  await Promise.resolve();
+  assert.equal(h.runner.get(waiter).waitingOn?.[0]?.until, until, 'still waiting');
+  assert.ok(h.runner.get(waiter).snoozedUntil);
+  assert.deepEqual(looks, [target]);
+  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until), true);
 });
 
 // Before place.ts, update cleared a thread's waits (and its "Woke up") before

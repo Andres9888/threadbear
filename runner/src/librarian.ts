@@ -49,7 +49,7 @@ export type LibrarianVault = {
   onChange?(): void;
 };
 
-export type ThreadGist = { first?: string; firstImages?: number; recent: { who: 'user' | 'assistant'; text: string; images?: number; seq?: number }[] };
+export type ThreadGist = { first?: string; firstImages?: number; recent: { who: 'user' | 'assistant'; text: string; images?: number }[] };
 
 // What the librarian needs from the runner.
 export type LibrarianHost = {
@@ -752,30 +752,55 @@ export class Librarian {
     return { ...a, wake: keep };
   }
 
-  // Each met verdict goes to the same second opinion as a wake
-  // (confirmWake), shown the wait's words and this thread's messages since
-  // the wait began, nothing older: the look sees older messages too, for
-  // its other answers, and a small model can judge a wait from them however
-  // it's told (Gemini's review, 3 Dec 2026, after a look that day judged
-  // one met from a reply written before the wait). One the check refuses
-  // isn't met. One with no answer keeps the look's verdict, as before there
-  // were checks: with no look to come if the thread says nothing more, it
-  // would otherwise sleep to its time.
+  // Each met verdict goes to a second opinion on the strong model, as a
+  // wake does (WAIT_MET_SYSTEM), shown what's waited for, this thread's
+  // title and its messages since the wait began, nothing older: the look
+  // sees older messages too, for its other answers, and a small model can
+  // judge a wait from them however it's told (Gemini's review, 3 Dec 2026,
+  // after a look that day judged one met from a reply written before the
+  // wait, and gave a commit it made up as its why). One the check refuses
+  // isn't met; one it confirms goes with the check's why, from those
+  // messages alone (Codex's review). One with no answer keeps the look's
+  // verdict, as before there were checks: with no look to come if the
+  // thread says nothing more, it would otherwise sleep to its time. A
+  // waiter named twice is checked once.
   private async checkMets(rec: ThreadRecord, a: Answer): Promise<Answer> {
     if (!a.met || typeof a.met !== 'object' || Array.isArray(a.met)) return a;
     const shown = this.shownWaiters.get(rec.id) ?? [];
     const met: Record<string, unknown> = { ...(a.met as Record<string, unknown>) };
+    const checked = new Map<string, { shows: boolean; why: string } | undefined>();
     for (const [id, verdict] of Object.entries(met)) {
       const v = verdict && typeof verdict === 'object' && !Array.isArray(verdict) ? (verdict as { met?: unknown; why?: unknown }) : undefined;
       const w = v?.met === true && typeof v.why === 'string' && v.why.trim() ? shownWaiter(shown, id) : undefined;
       if (!w) continue;
-      if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
-      const shows = await this.confirmWake(rec.cwd, { topic: w.until, happened: true }, w.said.map(saidLine));
-      if (shows !== false) continue;
-      met[id] = { met: false, why: v?.why };
+      if (!checked.has(w.threadId)) {
+        if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
+        checked.set(w.threadId, await this.confirmMet(rec, w));
+      }
+      const check = checked.get(w.threadId);
+      if (!check) continue;
+      if (check.shows) {
+        if (check.why) met[id] = { met: true, why: check.why };
+        continue;
+      }
+      met[id] = { met: false, why: check.why || v?.why };
       this.log.info('librarian dropped a met verdict the check refused', { threadId: rec.id, waiting: w.threadId, until: w.until });
     }
     return { ...a, met };
+  }
+
+  // Whether this thread's messages since a wait on it began show it has
+  // done what's waited for, and why, or undefined when that couldn't be
+  // found out.
+  private async confirmMet(rec: ThreadRecord, w: { until: string; said: { who: 'user' | 'assistant'; text: string; images?: number }[] }): Promise<{ shows: boolean; why: string } | undefined> {
+    const lines = [`Waiting until: ${w.until}`, `Thread: "${rec.title}"`, '', 'Its messages since the wait began:', ...w.said.map(saidLine)];
+    const res = await this.models!.generate({ feature: 'projects', cwd: rec.cwd, system: WAIT_MET_SYSTEM, prompt: lines.join('\n'), maxTokens: 300, strong: true });
+    if (!res.ok) return undefined;
+    this.rollDay();
+    this.used(res);
+    const answer = parseAnswer(res.value);
+    if (typeof answer?.shows !== 'boolean') return undefined;
+    return { shows: answer.shows, why: typeof answer.why === 'string' ? answer.why.trim().slice(0, 200) : '' };
   }
 
   // Whether the thread (`thread`, as its look saw it) really shows what a
@@ -2139,6 +2164,14 @@ Say yes when this thread's messages, the agent's or the user's, say that very th
 Say no when no message says it has happened: the thread is about something else and only shares a person, a device, an app, a tool or a word with what's waited for, or the thing is only planned, under way or hoped for, or you can't tell. Most threads are about something else, so no is the usual answer.
 
 Reply with JSON only, no prose and no code fence: {"shows": true or false, "why": "under 12 words"}`;
+
+export const WAIT_MET_SYSTEM = `You check one wake-up decision in Threadbear, an app where the user runs AI agents in threads. ${userLine()}A hibernating thread is waiting until the thread below has done something. A first look suggested it has; you decide whether it really has. You're shown only that thread's messages since the wait began, on purpose: what it said before is what the waiting thread already knew when it chose to wait.
+
+Say yes when those messages, the agent's or the user's, show it has happened: done, measured, reported, committed or decided, even in other words than the wait's (a result that answers it counts).
+
+Say no when they show it's only planned, started or still going, when what was done is something else, or when they don't say it has happened.
+
+Reply with JSON only, no prose and no code fence: {"shows": true or false, "why": "what shows it, under 12 words, from those messages only"}`;
 
 export const WAKE_TALK_SYSTEM = `You check one wake-up decision in Threadbear, an app where the user runs AI agents in threads. ${userLine()}A hibernating thread is waiting for the user to talk about something again. Another look suggested the user is talking about it in this thread; you decide whether they really are.
 

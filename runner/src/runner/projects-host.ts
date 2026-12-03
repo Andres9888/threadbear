@@ -65,16 +65,14 @@ export const projectsHostPart = {
   // text, for the librarian.
   // `images` counts what a message had attached: the librarian only gets the
   // words, so it has to know when they're pointing at a picture.
-  // `seq`: where it is in the thread, so a wait judges only what came after
-  // it began (hibernation.ts, waitMet).
-  threadGist(this: Runner, threadId: string, opts: { recent?: number; chars?: number } = {}): { first?: string; firstImages?: number; recent: { who: 'user' | 'assistant'; text: string; images?: number; seq: number }[] } {
+  threadGist(this: Runner, threadId: string, opts: { recent?: number; chars?: number } = {}): { first?: string; firstImages?: number; recent: { who: 'user' | 'assistant'; text: string; images?: number }[] } {
     const st = this.mustGet(threadId);
     const chars = opts.chars ?? 600;
     const cut = (t: string) => (t.length > chars ? t.slice(0, chars) + '…' : t);
     const opening = this.opening(st.rec.id, st.rec);
     const first = opening.text;
     const log = this.store.log(st.rec.id);
-    const recent: { who: 'user' | 'assistant'; text: string; images?: number; seq: number }[] = [];
+    const recent: { who: 'user' | 'assistant'; text: string; images?: number }[] = [];
     const want = opts.recent ?? 6;
     // Back from the end a page at a time until there are enough.
     for (let to = log.lastSeq; to >= 1 && recent.length < want; to -= 200) {
@@ -82,7 +80,7 @@ export const projectsHostPart = {
       for (const e of page.reverse()) {
         if (recent.length >= want) break;
         const said = cutOut(st.rec, e.seq) ? undefined : gistOf(e);
-        if (said) recent.unshift({ ...said, text: cut(said.text), seq: e.seq });
+        if (said) recent.unshift({ ...said, text: cut(said.text) });
       }
     }
     return { first: first ? cut(first) : undefined, ...(opening.images ? { firstImages: opening.images } : {}), recent };

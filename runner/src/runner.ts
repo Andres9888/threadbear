@@ -5451,6 +5451,14 @@ export class Runner {
         this.park(st, { kind: 'unarchive' });
         // A wait on workflow runs goes on, and its looks stopped while archived.
         if (rec.waitingOnRuns) queueMicrotask(() => this.kickCiRuns(st));
+        // So does one on other threads: one may have finished, or said what
+        // it was waited for, while the looks at it passed this one over.
+        if (rec.waitingOn?.some((w) => !w.done)) {
+          queueMicrotask(() => {
+            this.reconcileWaits();
+            this.askAboutWaits(st);
+          });
+        }
       }
     }
     if (archiving) {
