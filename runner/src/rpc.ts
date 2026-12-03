@@ -936,6 +936,9 @@ export class RpcServer {
           ...optProjectIds(p),
           // A CLI this connection had started ahead of it (threads.warm).
           ...(typeof p.warmId === 'string' ? { warmId: p.warmId } : {}),
+          // Started by a thread outside content holds back, on a draining
+          // runner: it starts held back too (runner/outside.ts). Only ever lowers.
+          ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}),
         });
       }
       // A CLI started ahead of the new thread the app is writing
@@ -976,8 +979,10 @@ export class RpcServer {
       case 'buttons.press':
         return r.pressButton(reqString(p, 'threadId'), reqString(p, 'buttonId'));
       case 'threads.send':
-        // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts).
-        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}) });
+        // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts),
+        // as are `notOwner` (it's not Mike's) and `outside` (the sender is
+        // held back by outside content, so the receiver is too: runner/outside.ts).
+        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}) });
       case 'threads.edit':
         return r.editMessage(reqString(p, 'threadId'), reqNumber(p, 'seq'), optString(p, 'text') ?? '', optImages(p) ?? [], { stopBackground: p.stopBackground === true });
       case 'threads.interrupt':

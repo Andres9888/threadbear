@@ -23,6 +23,7 @@ import { LAB_REVIEW_REPLY_CHARS, addVerdict, addVerdicts, answerEach, findingLin
 import { cutSafely, safeEnd } from '../safe-cut.ts';
 import { above, LEAST, raises, type Authority } from '../threadbear-mcp.ts';
 import { ceilingMode } from './ceiling.ts';
+import { heldMode, outsideOf } from './outside.ts';
 
 
 const withCeiling = (ceiling: PermissionMode | undefined): { ceiling?: PermissionMode } => (ceiling ? { ceiling } : {});
@@ -196,6 +197,8 @@ export const hibernationPart = {
       news,
       unsent: `${news} ${LATE_CHECK_LOST}`,
       ceiling: this.snoozeCeiling(st, wakeWhen) ?? 'ask',
+      // It's sent to read a thread outside content holds back: held back too (runner/outside.ts).
+      ...outsideOf(this.threads.get(inThreadId)?.rec ?? {}),
     });
     this.armSnoozeTimer();
     this.log.info('woke to check what it waited for', { threadId, inThreadId, topic, how });
@@ -220,7 +223,7 @@ export const hibernationPart = {
   // slept. 'unsent': the send threw. Either of those leaves it unread, as
   // any wake is, so a check that never runs isn't left unnoticed. Throws,
   // with the thread still asleep, if it can't be woken.
-  wakeToCheck(this: Runner, st: ThreadState, c: { id: string; why: string; prompt: string; news: string; unsent: string; wakeReason?: string; ceiling?: PermissionMode }): 'started' | 'waiting' | 'unsent' {
+  wakeToCheck(this: Runner, st: ThreadState, c: { id: string; why: string; prompt: string; news: string; unsent: string; wakeReason?: string; ceiling?: PermissionMode; outside?: string }): 'started' | 'waiting' | 'unsent' {
     const { rec } = st;
     const had = rec.wakeNews;
     const unread = rec.forceUnread;
@@ -241,7 +244,7 @@ export const hibernationPart = {
     }
     let how: 'started' | 'waiting' | 'unsent' = 'waiting';
     try {
-      this.sendTo(st, c.prompt, [], { origin: 'runner', queue: true, messageId: c.id, ...(c.wakeReason ? { wakeReason: c.wakeReason } : {}), ...withCeiling(c.ceiling) });
+      this.sendTo(st, c.prompt, [], { origin: 'runner', queue: true, messageId: c.id, ...(c.wakeReason ? { wakeReason: c.wakeReason } : {}), ...withCeiling(c.ceiling), ...(c.outside ? { outside: c.outside } : {}) });
       // (Read afresh: sendTo may have started the turn.)
       const { rt } = st;
       if (rt.turn?.inputs?.has(c.id)) how = 'started';
@@ -542,7 +545,7 @@ export const hibernationPart = {
       const fin = t.rec.finished;
       // One waiting for something in particular hears from the librarian
       // (waitMet), not from any finish.
-      if (fin && !w.until) w.done = { at: fin.at, how: 'finished', ...(fin.reply ? { reply: fin.reply } : {}) };
+      if (fin && !w.until) w.done = { at: fin.at, how: 'finished', ...(fin.reply ? { reply: fin.reply } : {}), ...outsideOf(t.rec) };
       else if (t.rec.archivedAt) w.done = { at: t.rec.archivedAt, how: 'archived' };
       else continue;
       w.title = t.rec.title;
@@ -585,7 +588,7 @@ export const hibernationPart = {
       // keeps its findings.
       if (fin) {
         const edited = [...reviewEdits(this, t)];
-        w.done = { at: fin.at, how: 'finished', ...(fin.reply ? { reply: fin.reply } : {}), ...(t.rec.reviewVerdict ? { verdict: structuredClone(t.rec.reviewVerdict) } : {}), ...(edited.length ? { edited } : {}) };
+        w.done = { at: fin.at, how: 'finished', ...(fin.reply ? { reply: fin.reply } : {}), ...(t.rec.reviewVerdict ? { verdict: structuredClone(t.rec.reviewVerdict) } : {}), ...(edited.length ? { edited } : {}), ...outsideOf(t.rec) };
       } else if (t.rec.archivedAt) {
         w.done = { at: t.rec.archivedAt, how: 'archived' };
       } else {
@@ -676,7 +679,7 @@ export const hibernationPart = {
   authoritySaved(this: Runner, threadId: string): Authority {
     const st = this.threads.get(threadId);
     if (!st || st.rec.confined) return LEAST;
-    return { mode: st.rec.permissionMode ?? 'ask' };
+    return { mode: heldMode(st.rec) };
   },
 
   // Whether what a waited-on thread said may go to the waiting thread's
@@ -737,7 +740,9 @@ export const hibernationPart = {
     this.armSnoozeTimer();
     // Checked against its access now: raised again while this waits in the
     // queue, it's held back as it leaves (runner/ceiling.ts).
-    this.sendTo(st, reports ? `${text}\n\n${reports}` : text, [], { origin: 'runner', queue: true, ceiling: ceilingMode(me.mode) });
+    // Words from a thread reading an email hold this one back too (runner/outside.ts).
+    const outside = this.waitsOutside(waits) ?? reports?.outside;
+    this.sendTo(st, reports ? `${text}\n\n${reports.text}` : text, [], { origin: 'runner', queue: true, ceiling: ceilingMode(me.mode), ...(outside ? { outside } : {}) });
     this.log.info('woke after waiting on threads', { threadId: st.rec.id, on: waits.map((x) => x.threadId) });
   },
 
@@ -777,7 +782,8 @@ export const hibernationPart = {
     }
     // Checked against its access now (deliverWaits): raised again while it
     // waits in the queue, it's held back as it leaves (runner/ceiling.ts).
-    this.sendTo(st, text, [], { origin: 'runner', queue: true, ceiling: ceilingMode(this.authorityNow(st.rec.id).mode) });
+    const outside = this.waitsOutside([w]);
+    this.sendTo(st, text, [], { origin: 'runner', queue: true, ceiling: ceilingMode(this.authorityNow(st.rec.id).mode), ...(outside ? { outside } : {}) });
     this.log.info('woke after a lab review', { threadId: st.rec.id, reviewer: w.threadId });
     if (reviewer && !reviewer.rt.turn && this.reviewUntouched(reviewer)) {
       this.update({ threadId: w.threadId, archived: true, archivedBy: 'threadbear', why: 'its review went back to the thread that asked for it' });
@@ -822,7 +828,8 @@ export const hibernationPart = {
     }
     // Checked against its access now (deliverWaits): raised again while it
     // waits in the queue, it's held back as it leaves (runner/ceiling.ts).
-    this.sendTo(st, text, [], { origin: 'runner', queue: true, ceiling: ceilingMode(this.authorityNow(st.rec.id).mode) });
+    const outside = this.waitsOutside(waits);
+    this.sendTo(st, text, [], { origin: 'runner', queue: true, ceiling: ceilingMode(this.authorityNow(st.rec.id).mode), ...(outside ? { outside } : {}) });
     this.log.info('woke after a review panel', { threadId: st.rec.id, reviewers: waits.map((w) => w.threadId) });
     for (const { w, reviewer } of parts) {
       if (reviewer && !reviewer.rt.turn && this.reviewUntouched(reviewer)) {
@@ -874,7 +881,7 @@ export const hibernationPart = {
     } catch {
       reply = '';
     }
-    w.done = { at: this.isoNow(), how: 'met', ...(reply ? { reply } : {}), ...(why ? { why: cutSafely(why, 200) } : {}) };
+    w.done ={ at: this.isoNow(), how: 'met', ...(reply ? { reply } : {}), ...(why ? { why: cutSafely(why, 200) } : {}), ...(target ? outsideOf(target.rec) : {}) };
     this.markDirty(st);
     this.log.info('a wait was met', { waiterId, targetId, why });
     this.reconcileWaits();

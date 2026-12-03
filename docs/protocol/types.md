@@ -239,6 +239,12 @@ type ThreadSummary = {
                         // ready or building app has the commit.
   startedBy?: { kind, label, icon?, threadId?, threadTitle?, why? } // who
                         // started it when Mike didn't (Who started a thread)
+  outside?: { source: string, since: string } // outside content (an email)
+                        // started its agent's work without Mike since he last
+                        // wrote: until he does, it runs on no more than Auto
+                        // and asks before sending (outside.md, Outside content)
+  outsideAt?: string    // the last time outside content reached its agent
+                        // without Mike; what it saves to memory is an offer
   detached?: true       // a thread another thread started that doesn't
                         // nest under it in the sidebar (Nested threads)
   asked?: string        // Mike's last message to it, one line, <= 140 chars

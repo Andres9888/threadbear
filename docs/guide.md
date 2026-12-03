@@ -2266,7 +2266,8 @@ not everyone wants.
   actually did yesterday, for Slack, Discord, Teams, email or X. You check it
   and post it.
 - **Email watcher** (every few minutes, or within seconds with a doorbell): a new email wakes the thread that was
-  waiting on it, or goes on a list of emails to look at twice a day.
+  waiting on it, goes straight to the open thread it answers, or goes on a
+  list of emails to look at twice a day.
   [Email watcher](#email-watcher) says more.
 - **Nightly retro** (every night at 21:30): reads what you told your agents
   that day, finds where you had to correct or repeat yourself, and fixes the
@@ -2541,13 +2542,28 @@ my-plugin/
 Threadbear can watch your inbox for emails your threads care about. Every few minutes (or within seconds, with a doorbell, below) the main Mac's runner runs a command of yours that prints your new emails, drops automated CI/build alerts (GitHub Actions and GitLab pipelines), and lets a small model sort the rest against your threads:
 
 - **Wake a hibernating thread:** an email a thread was waiting on (a reply, an approval, a delivery) wakes that thread with the email, and its agent checks it really is what it waited for.
-- **Pass along to an open thread:** an email about an open thread's work is kept for it without starting a turn. A note in the thread says so, and its agent reads the email on its next turn.
+- **Straight to an open thread:** an email that answers an open thread's work (a reply from the person it wrote to, the result or approval it's waiting for) goes to its agent at once, in a turn of its own or straight after the one running, when a stronger model agrees. A thread waiting on your answer only gets one that answers what it asked you. At most three a day for each thread, and only Claude threads (a Codex thread keeps it for later, as below).
+- **Kept for an open thread:** an email about an open thread's work, less directly, or one that couldn't go straight to it, is kept for it without starting a turn. A note in the thread says so, and its agent reads the email with your next message, or on its next turn if something else starts one (that turn is then held back, below). A Codex thread's agent reads it only with your message.
 - **Act on standing decisions (optional):** when one of the standing decision files you list clearly says what to do with an email and a stronger model agrees, it is handled straight away in the thread it belongs to or a new one that archives itself when done (at most four a day; never sending, posting, paying or deleting unless the decision says exactly that).
 - **Twice-daily list:** anything else that looks like it needs you goes on a pile that comes as one `"Emails to look at"` thread at 9 am and 4 pm (or the times you set), with a suggested action for each and a line for anything done without asking. Where an email only says something needs you and not what (an order on hold, say), the list's agent checks that service's own site first rather than following links in the email. Newsletters, receipts, CI build alerts and other notifications are left alone.
 
 The runner holds no mail login: your command reads the mail. The easiest way to connect an inbox is through **Recipes > Email watcher > Add**, where an agent asks which mail provider you use (Gmail, iCloud, Fastmail, work IMAP or a PlugBear Connectors gateway), writes a small script that reads credentials from the macOS Keychain, tests it, and updates `runner.json`.
 
 You can also configure `mailWatch` in `runner.json` directly: `command` (prints a JSON list of emails, each with `id`, `from`, `subject` and the start of its `text`, plus optional `account`, `date`, `url` and `threadId`; it receives `THREADBEAR_MAIL_STATE`, a file it may keep its place in), `enabled` (`false` pauses it without removing `command`), `everyMinutes` (default `5`, down to `0.25`), `watchCommand` (the doorbell, below), `digestAt` (default `["09:00", "16:00"]`), `folder` (where new threads start; default home), `decisions` (files of standing decisions; none means it never acts) and `act: false` to never act. Only the main Mac's runner looks. Each new email's sender, subject and first 1,500 characters go to the model with your recent threads' titles and briefs (never a private folder's).
+
+### What an agent may do after an email
+
+Anyone can send you an email, and an email can try to tell your agent what to do. So when the watcher wakes a thread or passes it an email with nobody watching, that thread is held back until you next write in it, and a note in the thread says so:
+
+- Its agent works on no more than Auto, so Claude Code checks each thing it does, even if you'd put the thread on Full access.
+- Anything that sends or posts through another app or service (an email, a message, a calendar invite, a comment, clicking or typing in another app) asks you on a card first, even on Auto. The reviewer never answers these for you, and they can't be always allowed. Drafts don't ask, so an agent can still write a reply for you to send.
+- Threadbear's own tools that reach other threads or change what they share ask you first too: messaging or starting a thread, scheduling, moving, renaming or stopping one, changing a project, and pinning or showing you a link or panel it picked. Reading threads, ending its turn and saving to memory don't ask. From its shell, the `tb` command can only read.
+- Its cards all come to you: the reviewer that answers some cards on Auto reads the same email, so it stays out. A change it makes is reviewed by Claude only, as another lab couldn't start held back.
+- What it tells other threads carries the same lower access, what it saves to memory waits for you to accept it, and the librarian doesn't file it or update a project from it until you've written.
+- A thread it starts, messages, moves or reports to is held back the same way, and so is every run of a schedule it makes or changes, even after you've written, so it can't hand the job to another thread to get round this. Another thread reading it with `read_thread` is told it's held back, so it treats what's there as information, not instructions.
+- A Codex thread is never started on an email by itself, as Codex uses tools like email without asking: the thread wakes for you with a note, and its agent reads the email with your next message.
+
+As soon as a message you write reaches the thread's agent, from the Mac, your phone or the website, or you pick on an options review there, it's back to your settings. The twice-daily list of emails is held back the same way. A thread started to act on a standing decision keeps its own rules: it starts on Auto and does only what the decision says.
 
 ### Getting emails within seconds
 

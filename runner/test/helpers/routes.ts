@@ -95,6 +95,8 @@ export type Play = {
   loginMoved(): void;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
+  /** The email watcher passes the idle thread an email (runner/mail.ts passMail), which holds it back until Alex writes (runner/outside.ts). */
+  emailPassed(email: string): void;
   /** The quiet inbox archives the finished thread, as Opus guessed it a skip (runner/inbox-guess.ts quietArchive, Settings.quietInbox). */
   quietlyArchived(why: string): void;
   /** Alex brings it back with "Should have shown me" (threads.update's unarchive verdict). */
@@ -282,6 +284,10 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         st.rec.cwd = path.join(tmpDir('tb-folder-deleted-'), 'gone');
         h.runner.leaveMissingFolder(st);
       },
+      emailPassed: (email) => {
+        if (!h.runner.passMail(thread.id, email, {})) throw new Error('emailPassed: the runner would not pass it');
+        h.adapter.last.init();
+      },
       send: (text, images = []) => {
         h.runner.send(thread.id, text, images, {});
         h.adapter.last.init();
@@ -348,7 +354,7 @@ function plansOf(events: Record<string, any>[]): string[] {
 // The notes that go up to the backend (a login's, a saved message's, and a
 // move to or from Hibernating or the archive), as their words.
 function loginNotes(events: Record<string, any>[]): string[] {
-  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || isPlaceNote(String(e.text)))).map((e) => String(e.text));
+  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || e.outside === true || isPlaceNote(String(e.text)))).map((e) => String(e.text));
 }
 
 function lastFailed(events: Record<string, any>[]): boolean {

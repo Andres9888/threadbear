@@ -596,6 +596,41 @@ test('the librarian looks after the first turn: makes a project and files the th
   assert.ok(h.notes.some((n) => n.method === 'librarian.updated'));
 });
 
+test('the librarian leaves a thread an email holds back until Alex writes there', async () => {
+  const s = setup({ models: () => reply({ projects: [], new: { title: 'Pantry', folders: ['~/dev/pantry'], goals: 'A podcast player', state: 'Just started' }, state: {}, why: 'New app work' }) });
+  const { h, repo, create, finish, librarian, projects } = s;
+  const pantry = repo('dev/pantry');
+  const { thread } = create('Build the podcast player');
+  (h.runner as unknown as { threads: Map<string, { rec: { outside?: unknown } }> }).threads.get(thread.id)!.rec.outside = { source: 'email', since: '2026-12-03T04:00:00Z' };
+  await finish(thread.id, [path.join(pantry, 'src/app.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(6);
+  assert.equal(s.asked.length, 0, 'never asked the model');
+  assert.equal(projects.list().length, 0);
+  assert.equal(librarian.status().looksToday, 0);
+});
+
+test('the librarian drops a look when an email holds the thread back while the model thinks', async () => {
+  let mark = () => {};
+  const s = setup({
+    models: () => {
+      mark();
+      return reply({ projects: [], new: { title: 'Pantry', folders: ['~/dev/pantry'], goals: 'A podcast player', state: 'Just started' }, state: {}, why: 'New app work' });
+    },
+  });
+  const { h, repo, create, finish, projects } = s;
+  const pantry = repo('dev/pantry');
+  const { thread } = create('Build the podcast player');
+  mark = () => {
+    (h.runner as unknown as { threads: Map<string, { rec: { outside?: unknown } }> }).threads.get(thread.id)!.rec.outside = { source: 'email', since: '2026-12-03T04:00:00Z' };
+  };
+  await finish(thread.id, [path.join(pantry, 'src/app.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(6);
+  assert.equal(s.asked.length, 1, 'it was asked');
+  assert.equal(projects.list().length, 0, 'but nothing was applied');
+});
+
 test('commandFolders: where cd, pushd and git -C point, a later relative cd following an earlier one', () => {
   const home = '/Users/me';
   const cwd = '/Users/me/dev/misc';

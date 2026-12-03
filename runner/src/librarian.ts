@@ -32,6 +32,7 @@ import { DREAM_INDEX_SHOWN, DREAM_SYSTEM, dreamPrompt } from './dream-prompt.ts'
 import { trimEndOf, trimStartOf } from './linear-text.ts';
 import { instructionLikeMemory, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mergeIndexLines, normalizeVaultPath, threadTaint, withDreamerSource, type VaultDreamerStatus } from './memory-vault.ts';
 import { TASK_TITLE_MAX, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
+import { heldMode } from './runner/outside.ts';
 
 export type LibrarianVault = {
   on(): boolean;
@@ -598,11 +599,22 @@ export class Librarian {
       this.log.info('librarian skipped a quiet catch-up', { threadId: rec.id });
       return;
     }
+    // One an email holds back (runner/outside.ts) is left until the user
+    // writes there: what it would copy into a project's state, links and
+    // questions came from someone else's words, and other threads read
+    // those (Gemini's fifth review, 3 Dec 2026). Its seq stays, so these
+    // turns count towards the next look.
+    if (rec.outside) {
+      this.log.info('librarian left a thread an email holds back', { threadId: rec.id });
+      return;
+    }
     // Its access as the prompt is read, or the least it was raised from:
     // what comes back is from words it wrote then (projects.ts, Brief
     // ceilings). The projects in the prompt are as a thread with that access
     // is told them, so nothing in it is from a thread with less.
-    let readAt: PermissionMode = lowerMode(rec.permissionMode ?? 'ask', rec.lowestMode ?? rec.permissionMode ?? 'ask');
+    // One an email holds back reads at what its agent has now (runner/outside.ts).
+    const now = rec.permissionMode ? heldMode(rec) : 'ask';
+    let readAt: PermissionMode = lowerMode(now, rec.lowestMode ?? now);
     let prompt = this.prompt(rec, job, readAt);
     // Other threads' words in it (titles and conditions of threads waiting on
     // this one or on a topic): no higher than the least of them. Asked again
@@ -625,6 +637,12 @@ export class Librarian {
     // flight), and a deleted thread needs nothing (THREADBEAR-4).
     if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
+      return;
+    }
+    // An email held it back meanwhile (rec is the live record): left, as
+    // above, its seq unmoved (Codex's sixth review).
+    if (rec.outside) {
+      this.log.info('librarian left a thread an email holds back', { threadId: rec.id });
       return;
     }
     if (!res.ok) {
@@ -654,9 +672,14 @@ export class Librarian {
     const picked = await this.checkPicks(job, rec, answer);
     const wakes = await this.checkWakes(rec, picked.answer, seenThread);
     const mets = await this.checkMets(rec, wakes);
-    // As after the first call: the thread or this librarian may have gone.
+    // As after the first call: the thread or this librarian may have gone,
+    // or an email held it back.
     if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
+      return;
+    }
+    if (rec.outside) {
+      this.log.info('librarian left a thread an email holds back', { threadId: rec.id });
       return;
     }
     this.apply(job, rec, mets, prompt, title, readAt);
@@ -954,7 +977,8 @@ export class Librarian {
     let floor = at;
     for (const id of ids) {
       const t = this.host.threadRecords().find((r) => r.id === id);
-      floor = lowerMode(floor, lowerMode(t?.permissionMode ?? 'ask', t?.lowestMode ?? t?.permissionMode ?? 'ask'));
+      const its = t?.permissionMode ? heldMode(t) : 'ask';
+      floor = lowerMode(floor, lowerMode(its, t?.lowestMode ?? its));
     }
     return floor;
   }
@@ -1594,7 +1618,7 @@ export class Librarian {
       const passed: ThreadRecord[] = [];
       for (const t of candidates) {
         if (due.length >= DREAM_BATCH) break;
-        if (await threadTaint(t.startedBy, (id) => byId.get(id))) passed.push(t);
+        if (await threadTaint(t.startedBy, (id) => byId.get(id), t)) passed.push(t);
         else due.push(t);
       }
       if (this.stopped) return;

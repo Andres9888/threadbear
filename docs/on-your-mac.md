@@ -277,8 +277,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   Convex mirror so a restart sends only what changed,
   `far-reports.json`, the threads this Mac's agents started on your other
   Macs and which thread here each one's replies go back to (ids, the last
-  turn passed on and when, and the most access that thread may have when a
-  reply reaches it), read from your Convex backend every 15 seconds
+  turn passed on and when, the most access that thread may have when a
+  reply reaches it, and when an email held it back there, from its
+  runner's notes, read on from the last one seen), read from your Convex backend every 15 seconds
   while one is busy (every five minutes once it's quiet),
   `schedule-ceilings.json`, for each schedule here that sends to a thread,
   the most access that thread may have when a run reaches it (never sent
@@ -937,9 +938,13 @@ output cannot renew image work. Rejected oversized output imports no images.
   new email's sender, subject and first 1,500 characters go to the model, with
   the titles and briefs of your recent and hibernating threads (never a
   private folder's) and the files you list in `mailWatch.decisions`. It can
-  wake a thread, add an email to a thread's next turn, start a thread (to act
-  on an email, or the twice-daily list) and keeps `runner/mail-watch.json` in
-  the data folder (the ids it has seen and the list's emails).
+  wake a thread, pass an email to an open thread's agent (after a second,
+  stronger model call agrees, at most three a day per thread), add an email
+  to a thread's next turn, start a thread (to act on an email, or the
+  twice-daily list) and keeps `runner/mail-watch.json` in the data folder
+  (the ids it has seen, the list's emails and the day's counts). A thread an
+  email woke or was passed to is held to Auto, with sending tools asking you,
+  until you next write in it (guide, "What an agent may do after an email").
 - **Agent Archive, if you run it** (`runner/src/agent-archive.ts`, the
   experiment archive, off unless you turn it on): every ten minutes it
   writes `archive-sessions.json` in the data folder, saying which Claude
@@ -1187,7 +1192,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   instead; a new file that turns up in those folders after that is only
   saved under `memory-offers/`. The threads that change a schedule are kept
   in `schedule-authors.json` in the data folder, so the threads it starts
-  answer for them.
+  answer for them. Whatever the experiment, that file also keeps `outside`
+  for a schedule a thread made or changed while an email held it back, so
+  every run is held back too (docs/protocol/outside.md, "Outside content").
 - Token Stats' files, if you have that app, and any logins you've added
   under `accounts` in its data folder (`claude-1`, `codex-1`...). Also each
   folder listed in runner.json's `claudeLogins`, as for those: its `.claude.json` (for the email),

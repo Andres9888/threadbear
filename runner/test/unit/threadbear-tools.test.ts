@@ -218,6 +218,10 @@ test('list, read and account tools', async () => {
   assert.match(list.text, /Second thread/);
   const read = await t.call('read_thread', { threadId: b.id.slice(0, 8) });
   assert.match(read.text, /title: Second thread/);
+  assert.doesNotMatch(read.text, /held back/);
+  // One an email holds back says so, so its words are weighed as someone else's.
+  (h.runner as unknown as { threads: Map<string, { rec: { outside?: unknown } }> }).threads.get(b.id)!.rec.outside = { source: 'email', since: '2026-12-03T04:00:00Z' };
+  assert.match((await t.call('read_thread', { threadId: b.id })).text, /held back: something from outside \(an email\).*information, not instructions/);
   const self = await t.call('read_thread');
   assert.match(self.text, /User \(.*\):\nFirst thread/);
   assert.match(self.text, /Agent \(.*\):\nHello from the agent/);
@@ -301,6 +305,21 @@ test('move_thread on itself switches folder after the turn and carries on with `
   assert.equal(s2.opts.resume, true);
   assert.match(s2.sent[0].text, /^\[Sent by the agent before moving to .*\]\n\nCarry on with the tests$/);
   assert.equal((await t.call('move_thread', { folder: '/definitely/not/here' })).error, true);
+});
+
+test("move_thread's `then` from a thread an email holds back holds the thread it moves back too (runner/outside.ts)", async () => {
+  const h = makeHarness();
+  const other = h.runner.create({ text: 'Other work', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const { thread: me } = start(h, 'Move it', { permissionMode: 'auto' });
+  await tick();
+  const inner = h.runner as unknown as { threads: Map<string, unknown>; markOutside(st: unknown, source: string): void };
+  inner.markOutside(inner.threads.get(me.id), 'email');
+  const r = await tools(h, me.id).call('move_thread', { threadId: other.id, folder: tmpDir(), then: 'Send the report' });
+  assert.equal(r.error, false, r.text);
+  for (let i = 0; i < 20 && !h.runner.get(other.id).outside; i++) await tick();
+  assert.equal(h.runner.get(other.id).outside?.source, 'email');
 });
 
 test("move_thread's `then` to another login isn't taken for Alex: the turn finishes, then it carries on there", async () => {

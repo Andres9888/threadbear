@@ -23,8 +23,11 @@ export function scheduledMessageId(threadId: string, scheduleId: string, run: st
 // Typed by Mike, at the Mac or on his phone: not the runner's, a
 // schedule's or an agent's (another thread's, or this one's own `then`
 // from move_thread, which once stopped the turn that sent it on a move to
-// another login).
-export function fromMike(text: string, opts: SendOptions): boolean {
+// another login). Never one carrying outside content (runner/outside.ts),
+// which a thread's own key can send with no origin (Gemini's review, 3 Dec
+// 2026: it could steer into a compacting turn as his would).
+export function fromMike(text: string, opts: Pick<SendOptions, 'origin' | 'outside'>): boolean {
+  if (opts.outside) return false;
   if (opts.origin && opts.origin !== 'phone') return false;
   return !sentByAgent(text);
 }
