@@ -5037,9 +5037,6 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   const t1 = h.runner.create({ text: 'Hello' }).thread;
   h.adapter.last.init();
   h.adapter.last.result('completed');
-  const t2 = h.runner.create({ text: 'Older' }).thread;
-  h.adapter.last.init();
-  h.adapter.last.result('completed');
   const wrapped = {
     onNotification: h.runner.onNotification.bind(h.runner),
     list: (include: ('inbox' | 'snoozed' | 'archived')[]) => {
@@ -5077,10 +5074,27 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   await tick();
   h.clock.advance(SYNC_COALESCE_MS);
   await tick();
-  // First flush must actually backfill pre-existing histories for both threads.
+  // First flush backfills t1's pre-existing history.
   assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Hello'));
-  assert.ok(appended.some((m) => m.threadId === t2.id && m.text === 'Older'));
-  // Now reset counters and flush a new message on t1: no full list() and no summary lookups for filled threads.
+
+  // Now create a new unfilled thread t2 after startup: histories() must backfill
+  // t2 through ids() with zero runner.list() calls and zero peeks on filled t1.
+  listCalls = 0;
+  peekIds.length = 0;
+  getIds.length = 0;
+  appended.length = 0;
+  const t2 = h.runner.create({ text: 'Second' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick();
+  assert.ok(appended.some((m) => m.threadId === t2.id && m.text === 'Second'));
+  assert.equal(listCalls, 0);
+  assert.equal(peekIds.includes(t1.id), false);
+  assert.deepEqual(getIds, []);
+
+  // Flushing an update to already-filled t1 still makes zero list() calls and
+  // never peeks untouched filled thread t2.
   listCalls = 0;
   peekIds.length = 0;
   getIds.length = 0;
@@ -5090,7 +5104,6 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   await tick();
   assert.ok(appended.some((m) => m.threadId === t1.id && m.text === 'Follow up'));
   assert.equal(listCalls, 0);
-  // Only the dirty thread t1 is peeked on flush; untouched filled threads (t2) are never summarized.
   assert.deepEqual(peekIds, [t1.id]);
   assert.deepEqual(getIds, []);
   await sync.stop();

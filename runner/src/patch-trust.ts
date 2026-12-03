@@ -261,6 +261,13 @@ export class PatchTrust implements PatchTrustStore {
   private claudeHome?: string;
   // Each patch file's hash, cached while nothing it was made from changes.
   private hashes = new Map<string, HashEntry>();
+  // Cached card-diff descriptions from describeChanges() and in-flight dedup:
+  // loadPatchSet polls every 15 s across open threads, so an unapproved script
+  // change would otherwise spawn dozens of git calls per poll. Purely UI card
+  // text (the trust verdict is already false before scriptChanges runs).
+  private changeCache = new Map<string, { at: number; value: PatchChanges | undefined }>();
+  private changeInFlight = new Map<string, Promise<PatchChanges | undefined>>();
+  private changeCacheGen = 0;
   // Bytes, by real path and SHA-256, that a Full access agent's verified
   // edit wrote, or that were part of a folder's Claude settings trusted
   // while this runner has run. A script a trusted patch runs is approved
@@ -570,7 +577,27 @@ export class PatchTrust implements PatchTrustStore {
       if (!last) return undefined;
       const was = Object.fromEntries(Object.entries(last.files).filter(([p]) => Object.hasOwn(files, p)));
       if (!Object.keys(files).some((p) => was[p] !== files[p])) return undefined;
-      return await describeChanges({ ...last, files: fileShas(Object.entries(was)) }, files, folder);
+      const cacheKey = `${folder}\0${key}\0${last.at}\0${last.head ?? ''}\0${stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
+      const now = Date.now();
+      const cached = this.changeCache.get(cacheKey);
+      if (cached && now - cached.at < 30_000) return cached.value;
+      const pending = this.changeInFlight.get(cacheKey);
+      if (pending) return await pending;
+      const gen = this.changeCacheGen;
+      const run = describeChanges({ ...last, files: fileShas(Object.entries(was)) }, files, folder)
+        .then((value) => {
+          if (this.changeCacheGen === gen) {
+            if (this.changeCache.size >= 64) this.changeCache.clear();
+            this.changeCache.set(cacheKey, { at: Date.now(), value });
+          }
+          return value;
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.changeInFlight.get(cacheKey) === run) this.changeInFlight.delete(cacheKey);
+        });
+      this.changeInFlight.set(cacheKey, run);
+      return await run;
     } catch {
       return undefined;
     }
@@ -865,6 +892,8 @@ export class PatchTrust implements PatchTrustStore {
     }
     approve();
     this.repos.save();
+    this.changeCacheGen++;
+    this.changeCache.clear();
     return true;
   }
 
@@ -875,6 +904,8 @@ export class PatchTrust implements PatchTrustStore {
     const had = this.repos.remove(key);
     if (had) this.repos.save();
     this.hashes.clear();
+    this.changeCacheGen++;
+    this.changeCache.clear();
     return had;
   }
 
