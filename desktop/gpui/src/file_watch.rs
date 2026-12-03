@@ -14,7 +14,7 @@
 // (FSEventStreamStart, and the stream's thread joined on stop), which a big
 // delete elsewhere can keep busy for seconds. On 2 Dec two fuzz rounds caught
 // the app's main thread stuck 4 to 18 s at its start in the watch on
-// shortcuts.json's folder (hang-watch.feature). A watch that starts late
+// shortcuts.json's folder (hang-watch.feature). Each watch, once started,
 // nudges its owner once, for whatever changed while it was starting.
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
@@ -22,11 +22,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
-
-/// A watch that starts this long after it was asked for nudges its owner
-/// once it has: a change in between was heard by nobody.
-const LATE: Duration = Duration::from_millis(200);
 
 /// A watch on some folders, telling its owner which of them changed.
 pub(crate) struct FolderWatch {
@@ -34,14 +29,17 @@ pub(crate) struct FolderWatch {
     asks: mpsc::Sender<Ask>,
     /// The folders last asked for: the watcher's thread may still be on them.
     asked: HashSet<String>,
+    /// Set by the watcher's thread when one of them couldn't be watched, so
+    /// the same set asked again tries it again (a folder made since).
+    missed: Arc<AtomicBool>,
     /// Set when this goes, so the watcher's thread starts nothing more for it.
     gone: Arc<AtomicBool>,
     _task: Task<()>,
 }
 
 enum Ask {
-    /// Watch exactly these, asked at this time.
-    Set(HashSet<String>, Instant),
+    /// Watch exactly these.
+    Set(HashSet<String>),
     /// Say what's watched once everything asked before has been done.
     Watched(futures::channel::oneshot::Sender<HashSet<String>>),
 }
@@ -50,7 +48,7 @@ enum Ask {
 enum Heard {
     /// The paths the system named.
     Paths(Vec<PathBuf>),
-    /// This folder's watch started late (`LATE`).
+    /// This folder's watch has started.
     Started(String),
 }
 
@@ -64,8 +62,8 @@ impl FolderWatch {
     /// A watch that calls `changed` on its owner with the folders (as they
     /// were asked for) something happened in, or to, and the paths the system
     /// named (real ones), for a watch on one file in its folder to pick out.
-    /// No paths means the folder's watch started late: anything in it may
-    /// have changed unheard.
+    /// No paths means the folder's watch has just started: anything in it
+    /// may have changed unheard while it did.
     pub(crate) fn new<T: 'static>(
         cx: &mut Context<T>,
         changed: impl Fn(&mut T, Vec<String>, Vec<PathBuf>, &mut Context<T>) + 'static,
@@ -88,12 +86,14 @@ impl FolderWatch {
         .ok()?;
         let (asks, asked) = mpsc::channel::<Ask>();
         let gone = Arc::new(AtomicBool::new(false));
+        let missed = Arc::new(AtomicBool::new(false));
         let thread = Watching {
             watcher,
             folders: HashMap::new(),
             published: folders.clone(),
             started,
             gone: gone.clone(),
+            missed: missed.clone(),
         };
         std::thread::Builder::new()
             .name("folder watch".into())
@@ -136,6 +136,7 @@ impl FolderWatch {
         Some(FolderWatch {
             asks,
             asked: HashSet::new(),
+            missed,
             gone,
             _task: task,
         })
@@ -143,14 +144,14 @@ impl FolderWatch {
 
     /// Watches exactly `wanted`: new ones start, ones no longer wanted stop,
     /// on the watcher's thread, so this never waits. The same set again asks
-    /// for nothing (folders.rs asks at each draw), so one that couldn't be
-    /// watched is tried again only when the set changes.
+    /// for nothing (folders.rs asks at each draw) unless one of it couldn't
+    /// be watched, which is then tried again.
     pub(crate) fn set(&mut self, wanted: &HashSet<String>) {
-        if *wanted == self.asked {
+        if *wanted == self.asked && !self.missed.swap(false, Ordering::Relaxed) {
             return;
         }
         self.asked = wanted.clone();
-        let _ = self.asks.send(Ask::Set(wanted.clone(), Instant::now()));
+        let _ = self.asks.send(Ask::Set(wanted.clone()));
     }
 
     /// The folders watched, as they were asked for, once every `set` before
@@ -170,6 +171,7 @@ struct Watching {
     published: Arc<Mutex<HashMap<PathBuf, String>>>,
     started: tokio::sync::mpsc::UnboundedSender<Heard>,
     gone: Arc<AtomicBool>,
+    missed: Arc<AtomicBool>,
 }
 
 fn publish(
@@ -191,15 +193,15 @@ impl Watching {
             let mut replies = Vec::new();
             for ask in std::iter::once(ask).chain(asked.try_iter()) {
                 match ask {
-                    Ask::Set(set, at) => wanted = Some((set, at)),
+                    Ask::Set(set) => wanted = Some(set),
                     Ask::Watched(reply) => replies.push(reply),
                 }
             }
+            if let Some(wanted) = wanted {
+                self.apply(&wanted);
+            }
             if self.gone.load(Ordering::Relaxed) {
                 return;
-            }
-            if let Some((wanted, at)) = wanted {
-                self.apply(&wanted, at);
             }
             for reply in replies {
                 let _ = reply.send(self.folders.values().cloned().collect());
@@ -210,7 +212,7 @@ impl Watching {
     /// Watches exactly `wanted`. A folder goes into `published` before its
     /// watch starts, so nothing heard as it starts is dropped, and comes out
     /// if it couldn't be watched.
-    fn apply(&mut self, wanted: &HashSet<String>, at: Instant) {
+    fn apply(&mut self, wanted: &HashSet<String>) {
         let gone: Vec<PathBuf> = self
             .folders
             .iter()
@@ -218,6 +220,9 @@ impl Watching {
             .map(|(real, _)| real.clone())
             .collect();
         for real in gone {
+            if self.gone.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = self.watcher.unwatch(&real);
             self.folders.remove(&real);
             publish(&self.published, |shared| {
@@ -256,11 +261,12 @@ impl Watching {
                     }
                     Ok(real)
                 });
-            if let Ok(real) = watched {
-                self.folders.insert(real, asked.clone());
-                if at.elapsed() >= LATE {
+            match watched {
+                Ok(real) => {
+                    self.folders.insert(real, asked.clone());
                     let _ = self.started.send(Heard::Started(asked.clone()));
                 }
+                Err(_) => self.missed.store(true, Ordering::Relaxed),
             }
         }
     }
