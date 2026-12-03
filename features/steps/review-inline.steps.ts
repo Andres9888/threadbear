@@ -4,6 +4,7 @@
 // (`composer.reviewPicks`).
 import assert from 'node:assert/strict';
 import { Then, When } from '@cucumber/cucumber';
+import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { clickInTranscript } from './cards.steps.ts';
 
@@ -35,4 +36,28 @@ Then('{string} can\'t be ticked on the review in the thread', async function (th
 Then('the review in the thread has no ticks', async function (this: ThreadbearWorld) {
   await this.until('the review\'s card', (d) => d.transcript.rows.some((r) => r.kind === 'review'));
   await assert.rejects(this.app.do({ cmd: 'click', tip: 'Pick A' }), 'the small card has a tick to press');
+});
+
+// The last review's row and how tall it's drawn: a picture made bigger has
+// its row to itself, so the card grows.
+const heights = new WeakMap<ThreadbearWorld, number>();
+const lastReviewHeight = (d: Dump): number => d.transcript.rows.filter((r) => r.kind === 'review').at(-1)?.height ?? 0;
+
+When('I click a picture on the review in the thread', async function (this: ThreadbearWorld) {
+  heights.set(this, lastReviewHeight(await this.app.dump()));
+  await clickInTranscript(this, { tip: 'Make it bigger' });
+});
+
+Then('the review in the thread is taller', async function (this: ThreadbearWorld) {
+  const before = heights.get(this) ?? 0;
+  await this.until(`the review taller than ${before}`, (d) => lastReviewHeight(d) > before);
+});
+
+When('I click the bigger picture on the review in the thread', async function (this: ThreadbearWorld) {
+  await clickInTranscript(this, { tip: 'Make it smaller' });
+});
+
+Then('the review in the thread is back to its height', async function (this: ThreadbearWorld) {
+  const before = heights.get(this) ?? 0;
+  await this.until(`the review back to ${before}`, (d) => lastReviewHeight(d) === before);
 });

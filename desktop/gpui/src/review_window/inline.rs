@@ -573,6 +573,11 @@ impl ThreadPane {
             head = head
                 .role(Role::CheckBox)
                 .aria_label(SharedString::from(tip.clone()))
+                .aria_toggled(if picked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .child(tick)
                 .child(name)
                 .when(
@@ -666,7 +671,7 @@ impl ThreadPane {
                 if !pair.is_empty() {
                     grid = grid.child(pair_row(&mut pair));
                 }
-                grid = grid.child(tile);
+                grid = grid.child(h_flex().w_full().child(tile));
             } else {
                 pair.push(tile);
                 if pair.len() == 2 {
@@ -800,9 +805,10 @@ fn shot_tile(tile: ShotTile, cx: &mut Context<ThreadPane>) -> AnyElement {
     let opened = review.clone();
     let picture = div()
         .id(("inline-shot", n))
+        .role(Role::Button)
+        .aria_label(tip)
         .relative()
         .w_full()
-        .max_w(px(SHOT_MAX_HEIGHT * aspect))
         .aspect_ratio(aspect)
         .rounded(px(8.))
         .overflow_hidden()
@@ -860,11 +866,19 @@ fn shot_tile(tile: ShotTile, cx: &mut Context<ThreadPane>) -> AnyElement {
             .text_color(style::quiet_text(cx))
             .child(title)
     });
-    v_flex()
+    // In the middle of its place, so a row of them breaks out evenly either
+    // side of the words, as a wide table does.
+    h_flex()
         .flex_1()
         .min_w_0()
-        .child(picture)
-        .children(caption)
+        .justify_center()
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(SHOT_MAX_HEIGHT * aspect))
+                .child(picture)
+                .children(caption),
+        )
         .into_any_element()
 }
 

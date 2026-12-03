@@ -42,6 +42,14 @@ Feature: Design reviews in the thread
     And I press "Open in a window"
     Then the review has "B" ticked and the reply ""
 
+  @review.inline
+  Scenario: A picture clicked gets bigger, and clicked again goes back
+    Given the agent shows options with several shots each
+    When I click a picture on the review in the thread
+    Then the review in the thread is taller
+    When I click the bigger picture on the review in the thread
+    Then the review in the thread is back to its height
+
   # Without the experiment the card is the small one, and its button opens the window.
   @transcript.review
   Scenario: With the experiment off, the card opens the window
