@@ -45,7 +45,10 @@ pub(crate) struct Columns {
 pub(crate) fn columns(ticks: bool, icons: bool) -> Columns {
     match (ticks, icons) {
         (false, false) => Columns { check: None, icon: None, title: 12. },
-        (true, false) => Columns { check: Some(5.), icon: None, title: 19. },
+        // 22, not 19: the tick's ink ends near 15, and 4 points to the title
+        // read as touching it (Mike, 3 Dec 2026, on the Usage panel's menu).
+        // An icon after a tick already stands 7 clear of it.
+        (true, false) => Columns { check: Some(5.), icon: None, title: 22. },
         (false, true) => Columns { check: None, icon: Some(13.), title: 36. },
         (true, true) => Columns { check: Some(5.), icon: Some(22.), title: 45. },
     }
