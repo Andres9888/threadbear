@@ -802,7 +802,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   # never runs, and a new `mock.thread` lookup shadowed the one that makes
   # threads, failing a dozen specs on CI only (3 Dec). eslint.config.mjs
   # ignores mock-runner/, so this rule alone, without the config.
-  step "mock runner cases" "$ROOT" node_modules/.bin/eslint --no-config-lookup --rule '{"no-duplicate-case":"error","no-dupe-keys":"error"}' mock-runner/*.mjs
+  step "mock runner cases" "$ROOT" npm run lint:mock-runner
   # ESLint with mikecann-lint's rules (eslint.config.mjs; old problems are
   # recorded in eslint-suppressions.json). The whole thing takes about 40 s
   # and 3 GB, so a landing lints only the code files it changed, and all of
