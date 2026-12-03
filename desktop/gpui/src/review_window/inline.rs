@@ -25,7 +25,9 @@ use gpui_kit::*;
 use serde_json::json;
 use std::collections::hash_map::Entry;
 use std::time::Duration;
-use threadbear_core::reducer::{DesignReview, ImageRef, ReviewShot, Row, RowContent};
+use threadbear_core::reducer::{
+    DesignReview, ImageRef, ReviewDraft, ReviewOption, ReviewShot, Row, RowContent,
+};
 use threadbear_core::review::{self as rules, ReviewSession};
 
 pub(crate) const EXPERIMENT: &str = "inlineReviews";
@@ -471,13 +473,7 @@ impl ThreadPane {
             held.session.submitting(),
             held.session.error.clone(),
         );
-        let (label, secondary, quiet, green) = (
-            style::label_text(cx),
-            style::secondary_label(cx),
-            style::quiet_text(cx),
-            style::tick_green(cx),
-        );
-        let cwd = self.summary.cwd.clone();
+        let label = style::label_text(cx);
         let title = div()
             .text_size(px(size::BODY))
             .line_height(px(size::BODY_LINE))
@@ -493,7 +489,7 @@ impl ThreadPane {
                     ("inline-lead", ix),
                     &note,
                     label,
-                    &cwd,
+                    &self.summary.cwd,
                     cx,
                 ))
         });
@@ -502,137 +498,197 @@ impl ThreadPane {
             .pt(px(ROW_TOP))
             .pb(px(10.))
             .child(column(v_flex().child(title).children(lead)));
+        let card = Card {
+            ix,
+            row_id: &row.id,
+            review,
+            draft: &draft,
+            submitting,
+        };
         for (index, option) in review.options.iter().enumerate() {
-            let n = ix * 16 + index;
-            let picked = draft.picked_ids.contains(&option.id);
-            let name = div()
-                .min_w_0()
-                .text_size(px(size::BODY))
-                .line_height(px(size::BODY_LINE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(label)
-                .child(option.label());
-            let mut head = h_flex().id(("inline-pick", n)).items_center().gap(px(8.));
-            if option.reference {
-                head = head.child(name);
-            } else {
-                let tick = div()
-                    .size(px(18.))
-                    .flex_none()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(picked, |d| {
-                        d.bg(green).child(
-                            gpui_kit::component::Icon::from(gpui_kit::assets::IconName::Check)
-                                .with_size(px(11.))
-                                .text_color(gpui_kit::white()),
-                        )
-                    })
-                    .when(!picked, |d| d.border_1().border_color(secondary));
-                let tip = format!("Pick {}", option.id);
-                head = head
-                    .role(Role::CheckBox)
-                    .aria_label(SharedString::from(tip.clone()))
-                    .child(tick)
-                    .child(name)
-                    .when(
-                        review.recommended.as_deref() == Some(option.id.as_str()),
-                        |d| {
-                            d.child(
-                                crate::icons::symbol("star.fill")
-                                    .with_size(px(11.))
-                                    .text_color(style::recommended_star(cx)),
-                            )
-                        },
-                    );
-                if !submitting {
-                    let (review_id, option_id) = (review.id.clone(), option.id.clone());
-                    head = head.cursor_pointer().tip(tip).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.inline_pick(&review_id, &option_id, cx)
-                        },
-                    ));
-                }
-            }
-            let head = if option.reference || submitting {
-                head.into_any_element()
-            } else {
-                head.test_support().into_any_element()
-            };
-            let note = option.note.clone().filter(|n| !n.is_empty()).map(|note| {
-                div()
-                    .mt(px(2.))
-                    .when(!option.reference, |d| d.pl(px(26.)))
-                    .text_size(px(size::WORK))
-                    .line_height(px(size::WORK_LINE))
-                    .child(super::inline_note(
-                        ("inline-note", n),
-                        &note,
-                        secondary,
-                        &cwd,
-                        cx,
-                    ))
-            });
-            // Its shots two to a row; one clicked bigger, or an only one,
-            // has the row to itself.
-            let shots = option.all_shots();
-            let mut grid = v_flex().w_full().mt(px(10.)).gap(px(12.));
-            let mut pair: Vec<AnyElement> = Vec::new();
-            let pair_row = |pair: &mut Vec<AnyElement>| {
-                let alone = pair.len() == 1;
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(12.))
-                    .children(pair.drain(..))
-                    .when(alone, |d| d.child(div().flex_1().min_w_0()))
-            };
-            for (s, shot) in shots.iter().enumerate() {
-                let key = format!("inline-big|{}|{}|{s}", review.id, option.id);
-                let alone = shots.len() == 1;
-                let big = alone || self.open_rows.contains(&key);
-                let tile = shot_tile(
-                    ShotTile {
-                        n: n * 8 + s,
-                        review,
-                        at: (index, s),
-                        shot,
-                        picked,
-                        big,
-                        alone,
-                        key,
-                        row_id: row.id.clone(),
-                    },
-                    cx,
-                );
-                if big {
-                    if !pair.is_empty() {
-                        grid = grid.child(pair_row(&mut pair));
-                    }
-                    grid = grid.child(tile);
-                } else {
-                    pair.push(tile);
-                    if pair.len() == 2 {
-                        grid = grid.child(pair_row(&mut pair));
-                    }
-                }
-            }
-            if !pair.is_empty() {
-                grid = grid.child(pair_row(&mut pair));
-            }
-            body = body.child(
-                v_flex()
-                    .w_full()
-                    .mt(px(14.))
-                    .pt(px(14.))
-                    .border_t_1()
-                    .border_color(style::hairline(cx))
-                    .child(column(v_flex().child(head).children(note)))
-                    .child(grid),
-            );
+            body = body.child(self.inline_option(&card, index, option, cx));
         }
+        let foot = self.inline_foot(&card, cx);
+        let error = error.map(|message| {
+            div()
+                .mt(px(8.))
+                .text_size(px(size::DETAIL))
+                .line_height(px(style::natural_line(size::DETAIL)))
+                .text_color(style::needs_you_text(cx))
+                .child(message)
+        });
+        body = body.child(column(v_flex().child(foot).children(error)));
+        if row.in_group {
+            crate::rows::row_wrap(row, body)
+        } else {
+            crate::rows::wide_row_wrap(body)
+        }
+    }
+
+    /// One option: its name to tick, the agent's note, and its shots.
+    fn inline_option(
+        &self,
+        card: &Card,
+        index: usize,
+        option: &ReviewOption,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Card {
+            ix,
+            review,
+            draft,
+            submitting,
+            ..
+        } = *card;
+        let n = ix * 16 + index;
+        let picked = draft.picked_ids.contains(&option.id);
+        let secondary = style::secondary_label(cx);
+        let name = div()
+            .min_w_0()
+            .text_size(px(size::BODY))
+            .line_height(px(size::BODY_LINE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::label_text(cx))
+            .child(option.label());
+        let mut head = h_flex().id(("inline-pick", n)).items_center().gap(px(8.));
+        if option.reference {
+            head = head.child(name);
+        } else {
+            let tick = div()
+                .size(px(18.))
+                .flex_none()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(picked, |d| {
+                    d.bg(style::tick_green(cx)).child(
+                        gpui_kit::component::Icon::from(gpui_kit::assets::IconName::Check)
+                            .with_size(px(11.))
+                            .text_color(gpui_kit::white()),
+                    )
+                })
+                .when(!picked, |d| d.border_1().border_color(secondary));
+            let tip = format!("Pick {}", option.id);
+            head = head
+                .role(Role::CheckBox)
+                .aria_label(SharedString::from(tip.clone()))
+                .child(tick)
+                .child(name)
+                .when(
+                    review.recommended.as_deref() == Some(option.id.as_str()),
+                    |d| {
+                        d.child(
+                            crate::icons::symbol("star.fill")
+                                .with_size(px(11.))
+                                .text_color(style::recommended_star(cx)),
+                        )
+                    },
+                );
+            if !submitting {
+                let (review_id, option_id) = (review.id.clone(), option.id.clone());
+                head = head.cursor_pointer().tip(tip).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| this.inline_pick(&review_id, &option_id, cx),
+                ));
+            }
+        }
+        let head = if option.reference || submitting {
+            head.into_any_element()
+        } else {
+            head.test_support().into_any_element()
+        };
+        let note = option.note.clone().filter(|n| !n.is_empty()).map(|note| {
+            div()
+                .mt(px(2.))
+                .when(!option.reference, |d| d.pl(px(26.)))
+                .text_size(px(size::WORK))
+                .line_height(px(size::WORK_LINE))
+                .child(super::inline_note(
+                    ("inline-note", n),
+                    &note,
+                    secondary,
+                    &self.summary.cwd,
+                    cx,
+                ))
+        });
+        v_flex()
+            .w_full()
+            .mt(px(14.))
+            .pt(px(14.))
+            .border_t_1()
+            .border_color(style::hairline(cx))
+            .child(column(v_flex().child(head).children(note)))
+            .child(self.inline_shots(card, index, option, cx))
+    }
+
+    /// An option's shots two to a row; one clicked bigger, or an only one,
+    /// has the row to itself.
+    fn inline_shots(
+        &self,
+        card: &Card,
+        index: usize,
+        option: &ReviewOption,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let n = card.ix * 16 + index;
+        let picked = card.draft.picked_ids.contains(&option.id);
+        let shots = option.all_shots();
+        let mut grid = v_flex().w_full().mt(px(10.)).gap(px(12.));
+        let mut pair: Vec<AnyElement> = Vec::new();
+        let pair_row = |pair: &mut Vec<AnyElement>| {
+            let alone = pair.len() == 1;
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(12.))
+                .children(pair.drain(..))
+                .when(alone, |d| d.child(div().flex_1().min_w_0()))
+        };
+        for (s, shot) in shots.iter().enumerate() {
+            let key = format!("inline-big|{}|{}|{s}", card.review.id, option.id);
+            let alone = shots.len() == 1;
+            let big = alone || self.open_rows.contains(&key);
+            let tile = shot_tile(
+                ShotTile {
+                    n: n * 8 + s,
+                    review: card.review,
+                    at: (index, s),
+                    shot,
+                    picked,
+                    big,
+                    alone,
+                    key,
+                    row_id: card.row_id.to_owned(),
+                },
+                cx,
+            );
+            if big {
+                if !pair.is_empty() {
+                    grid = grid.child(pair_row(&mut pair));
+                }
+                grid = grid.child(tile);
+            } else {
+                pair.push(tile);
+                if pair.len() == 2 {
+                    grid = grid.child(pair_row(&mut pair));
+                }
+            }
+        }
+        if !pair.is_empty() {
+            grid = grid.child(pair_row(&mut pair));
+        }
+        grid
+    }
+
+    /// Under the options: None of them, and the way to the window.
+    fn inline_foot(&self, card: &Card, cx: &mut Context<Self>) -> Div {
+        let Card {
+            ix,
+            review,
+            draft,
+            submitting,
+            ..
+        } = *card;
         let (plural, opened) = (rules::options_noun(review).1, review.clone());
         let mut none = pill(
             ("inline-none", ix),
@@ -654,7 +710,7 @@ impl ThreadPane {
         } else {
             none.test_support().into_any_element()
         };
-        let foot = h_flex()
+        h_flex()
             .mt(px(16.))
             .gap(px(10.))
             .items_center()
@@ -680,25 +736,21 @@ impl ThreadPane {
                 d.child(
                     div()
                         .text_size(px(size::DETAIL))
-                        .text_color(quiet)
+                        .text_color(style::quiet_text(cx))
                         .child("Sending…"),
                 )
-            });
-        let error = error.map(|message| {
-            div()
-                .mt(px(8.))
-                .text_size(px(size::DETAIL))
-                .line_height(px(style::natural_line(size::DETAIL)))
-                .text_color(style::needs_you_text(cx))
-                .child(message)
-        });
-        body = body.child(column(v_flex().child(foot).children(error)));
-        if row.in_group {
-            crate::rows::row_wrap(row, body)
-        } else {
-            crate::rows::wide_row_wrap(body)
-        }
+            })
     }
+}
+
+/// What every part of one review's card is drawn from.
+#[derive(Clone, Copy)]
+struct Card<'a> {
+    ix: usize,
+    row_id: &'a str,
+    review: &'a DesignReview,
+    draft: &'a ReviewDraft,
+    submitting: bool,
 }
 
 struct ShotTile<'a> {
