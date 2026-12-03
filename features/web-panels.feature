@@ -109,6 +109,19 @@ Feature: Web pages in a thread's panels
     When I press the control "Don't tell the agent about this story"
     Then the box shows no story chip
 
+  # Mike, 3 Dec: a link in a reply to a Storybook story beside the thread
+  # opened Chrome. A link to a web panel's own site opens in that panel, and
+  # ⌘-click still takes it to the browser.
+  @panel.web @web-runtime
+  Scenario: A link in a reply to the panel's own site opens in the panel, and ⌘-click in the browser
+    Given the web runtime is installed
+    When I open the thread "Add dark mode to the dashboard"
+    And the thread's url panel shows the page server
+    And I click a link in the agent's reply to the panel's page "/second"
+    Then the panel shows the page "Second page"
+    When I ⌘-click a link in the agent's reply to the panel's page "/second"
+    Then the panel's page "/second" opened in the browser
+
   @panel.web @web-runtime
   Scenario: A new window on the panel's own site opens in the panel, and one to another site outside it
     Given the web runtime is installed

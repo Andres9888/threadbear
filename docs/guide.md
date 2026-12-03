@@ -2846,7 +2846,9 @@ buttons show on the iPhone too, over the message box, and open there. A panel ca
 running on localhost, or a list. A link in a panel's page to another site
 opens in your browser, so the patch's page stays put; if the page moves on to
 another of its own pages, a Back shows in the panel's bar, and Reload goes
-back to where it started. Closing a panel, or picking another thread,
+back to where it started. A link in a reply to a panel's own site (a Storybook
+story, say) opens in that panel; ⌘-click it, or use its right-click menu,
+to open it in your browser instead. Closing a panel, or picking another thread,
 pauses anything it's playing. A panel's address can carry the thread
 it's beside, as `{threadId}` (docs/protocol/patches.md, "Patches"), and an agent
 that has changed a panel's page can have it load afresh as it shows you
