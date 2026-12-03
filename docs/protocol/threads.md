@@ -800,14 +800,22 @@ an image/video or showed visuals in its reply (inline images/pages or
 `mermaid`/`html` blocks outside code), or has a suggested follow-up that
 finishes the job once something happens ("release it once approved", "once he
 forwards them": `pendingStepWhy`), is never a skip, by rule, and no model
-is asked. A helper nobody's
+is asked. Nor is a turn after an unread answer (`earlierAnswer`,
+`unseenAnswerWhy`): an earlier turn finished (`outcome: "completed"`) after
+Mike's latest message, this turn was started by something else (another lab's
+review, a schedule, the runner, another thread's agent), his `lastSeenSeq` is
+below that earlier turn's `turn.completed`, and no line has archived the
+thread since it (his own archive, or Quiet inbox's on that card, means it was
+dealt with). On 2 Dec 2026 a Codex review's receipt was archived this way and
+hid the answer to "what's this orange thing supposed to be?". When he has
+seen that earlier reply, the model is shown it too, as already seen. A helper nobody's
 touched that has no follow-ups archives itself (`settleQuietly`) and is not
 guessed, and nor is another lab's review. Otherwise `models.generate` is asked
 (`strong`) Opus (or Codex when the pool's Claude logins are out of room) with
 `GUESS_SYSTEM` (prompt 5: protects scheduled briefings/scorecards and short
 factual question answers, judges suggested follow-ups in context rather
 than auto-showing them, and shows one that's the job's last step waiting on
-something outside) and the thread's title, who started it, Mike's latest
+something outside; prompt 6 adds the seen earlier reply above) and the thread's title, who started it, Mike's latest
 message, any newer message that isn't his, the reply, and any suggested `next`
 follow-ups (each clipped, as data between tagged lines). A model that can't run (no pool, a private folder, no room) or
 gives no clear answer has no guess. The guesses are kept on the thread's

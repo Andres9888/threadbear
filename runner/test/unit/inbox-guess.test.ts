@@ -34,7 +34,7 @@ const settle = () => new Promise((r) => setTimeout(r, 150));
 
 type Answer = string | ModelResult<string>;
 
-function setup(o: { quiet?: boolean; strong?: Answer; hold?: Promise<void> } = {}) {
+function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); hold?: Promise<void> } = {}) {
   const home = tmpDir();
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ quietInbox: o.quiet !== false }));
   const asked: GenerateParams[] = [];
@@ -43,7 +43,7 @@ function setup(o: { quiet?: boolean; strong?: Answer; hold?: Promise<void> } = {
       if (p.feature !== 'inboxGuess') return { ok: false, reason: 'off', message: 'not the guess' };
       asked.push(p);
       if (o.hold) await o.hold;
-      const a = o.strong ?? '{"guess":"skip","why":"It only did what he picked."}';
+      const a = (typeof o.strong === 'function' ? o.strong(asked.length) : o.strong) ?? '{"guess":"skip","why":"It only did what he picked."}';
       return typeof a === 'string' ? { ok: true, value: a, model: 'claude-opus-5-5' } : a;
     },
   };
@@ -131,7 +131,7 @@ test('suggested follow-ups are shown to the model rather than auto-forced to sho
   assert.equal(h.asked.length, 1);
   assert.match(h.asked[0].prompt, /Suggested follow-ups the agent offered on the done card:/);
   assert.match(h.asked[0].prompt, /- Stop the Threadbear transcript jumping when a long reply arrives/);
-  assert.equal(h.lines()[0].prompt, 5);
+  assert.equal(h.lines()[0].prompt, 6);
 });
 
 test('a follow-up that finishes the job once something happens keeps it in the inbox by rule', async () => {
@@ -143,6 +143,71 @@ test('a follow-up that finishes the job once something happens keeps it in the i
   assert.deepEqual(h.lines()[0].guesses, [{ by: 'rule', skip: false, why: 'A follow-up finishes the job once something happens.' }]);
   assert.equal(h.asked.length, 0);
   assert.equal(h.runner.get(id).archivedAt, undefined);
+});
+
+// Thread e6fbec58, 2 Dec 2026: Mike asked a question, the agent answered and
+// fixed it, another lab's review woke it, and its receipt for the finding was
+// quietly archived with the answer he never saw.
+const REVIEW_WAKE = 'Codex reviewed the change you just made (thread baaa4af4). Its finding: the Done label is too faint.';
+const showThenSkip = (n: number) => (n === 1 ? '{"guess":"show","why":"It answers his question."}' : '{"guess":"skip","why":"A routine receipt for a review finding."}');
+
+test('a review wake after an unread answer to his question stays in the inbox by rule', async () => {
+  const h = setup({ strong: showThenSkip });
+  const id = mine(h, "Hey, on the highlights panel, what's this orange thing supposed to be?");
+  finish(h, id, { needs: 'nothing' }, "It's the unread marker; it was meant to be blue, so I fixed it.");
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.send(id, REVIEW_WAKE, [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'Fixed the contrast finding and landed it.');
+  await until(() => h.lines().length === 2, 'the second guess');
+  await settle();
+  assert.equal(h.asked.length, 1, 'no model is asked for the review turn');
+  assert.deepEqual(h.lines()[1].guesses, [{ by: 'rule', skip: false, why: 'An earlier reply to your message is still unread.' }]);
+  assert.equal(h.runner.get(id).archivedAt, undefined);
+  assert.deepEqual(quietLines(h), []);
+});
+
+test('a schedule or other agent waking it after an unread answer is kept too, but not a turn he started', async () => {
+  const h = setup({ strong: showThenSkip });
+  const id = mine(h, 'How many users signed up this week?');
+  finish(h, id, { needs: 'nothing' }, '42.');
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.send(id, 'Run scheduled check', [], { origin: 'schedule' });
+  finish(h, id, { needs: 'nothing' }, 'All checks passed.');
+  await until(() => h.lines().length === 2, 'the scheduled turn guessed');
+  assert.deepEqual(h.lines()[1].guesses, [{ by: 'rule', skip: false, why: 'An earlier reply to your message is still unread.' }]);
+  // His own next message is what the next turn answers: judged as usual.
+  h.runner.send(id, 'Thanks, now land it');
+  finish(h, id, { needs: 'nothing' }, 'Landed.');
+  await until(() => Boolean(h.runner.get(id).quietlyArchived), 'his own turn judged and archived');
+  assert.equal(h.asked.length, 2);
+  assert.doesNotMatch(h.asked[1].prompt, /earlier reply/);
+});
+
+test('once he has seen the earlier answer, the review turn is judged with it and can be archived', async () => {
+  const h = setup({ strong: showThenSkip });
+  const id = mine(h, "What's this orange thing supposed to be?");
+  finish(h, id, { needs: 'nothing' }, "It's the unread marker.");
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.markSeen(id, h.runner.get(id).lastSeq);
+  h.runner.send(id, REVIEW_WAKE, [], { origin: 'runner' });
+  finish(h, id, { needs: 'nothing' }, 'Fixed the contrast finding and landed it.');
+  await until(() => Boolean(h.runner.get(id).quietlyArchived), 'the review turn archived');
+  assert.equal(h.asked.length, 2);
+  assert.match(h.asked[1].prompt, /The agent's earlier reply to that message, which the user has already seen:\nBEGIN \w+\nIt's the unread marker\./);
+  assert.match(h.asked[1].prompt, /The agent's reply in this later turn:/);
+});
+
+test('an unread answer he archived since does not hold a later turn started by another agent', async () => {
+  const h = setup({ strong: showThenSkip });
+  const id = mine(h, 'Turn the nightly check on');
+  finish(h, id, { needs: 'nothing' }, 'Done, it runs at 2am.');
+  await until(() => h.lines().length === 1, 'the first guess');
+  h.runner.update({ threadId: id, archived: true });
+  h.runner.send(id, `${AGENT_MESSAGE_PREFIX}"Another thread" (abcd1234)]\n\nThe nightly check failed once, can you look?`);
+  finish(h, id, { needs: 'nothing' }, 'Looked: a flaky network call, retried fine.');
+  await until(() => h.lines().filter((l) => l.kind === 'guess').length === 2, 'the agent-started turn guessed');
+  assert.equal(h.asked.length, 2, 'the model judged it, not the rule');
+  assert.doesNotMatch(h.asked[1].prompt, /earlier reply/);
 });
 
 test('pendingStepWhy tells a wait-then-finish step from optional extras', () => {
