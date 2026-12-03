@@ -35,7 +35,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen, relativeFuture, relativeTime };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -482,9 +482,10 @@ export function buildThreadbearTools(
   const checkPlainCard = (needs: string, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): void => {
     if (opts.plainCardNote === false || alreadyNoted('plainCard', events, plainCardNudged(events))) return;
     if (needs === 'you') {
-      if (!wantsPlainCard(asks) || opts.coordinators?.()?.carriedAsks(selfId, asks)) return;
+      const sketch = defersPicture(asks);
+      if (!(sketch || wantsPlainCard(asks)) || opts.coordinators?.()?.carriedAsks(selfId, asks)) return;
       markNoted('plainCard', events);
-      throw new Error(plainCardNudge('asks'));
+      throw new Error(plainCardNudge(sketch ? 'sketch' : 'asks'));
     }
     if (wantsPlainCard([], next)) {
       markNoted('plainCard', events);
@@ -3103,13 +3104,19 @@ export function oversizeShotsNote(review: { options: { id: string; image: ImageR
 // agent sees only their names until it loads one, and an agent that made
 // three mockups pinned them and asked in chat instead of calling
 // show_options, never knowing the review window was there.
+// It said "When you have design options, mockups or wireframes" until 3 Dec
+// 2026: an agent with four menu layouts in mind had none of those yet, so it
+// described them in five paragraphs and asked which one to mock up
+// (7e9f3438). The same card ended four threads in two weeks, and each time
+// Mike asked to be shown them all. So it's when the user is choosing, and
+// before the ask (needs.ts, defersPicture, catches the card that slips by).
 // What to do after changing Threadbear's own Mac app (don't ask for a
 // restart, call wait_for_app_restart) used to be here too. It only matters
 // to threads working on Threadbear itself, so it lives in the repo's
 // AGENTS.md, which those threads read, and other people's threads don't
 // get it (30 Oct).
 export const SHOWING_THE_USER =
-  'When you have design options, mockups or wireframes for the user to choose between, put them in front of them with show_options (a review window where they compare them, pick any or none, mark them up and reply), not as pins or a list in your reply; their answer comes back as a message. It is for things seen or heard (images, videos, sounds, page designs): options in words (names, plans, approaches) go in your reply. ' +
+  "When the user is choosing between things they'd see, hear or watch happen (layouts, menus, screens, looks, sounds, how a feature would behave for them), make a rough version of each, or a worked example of what they'd see, and put them in front of them with show_options (a review window where they compare them, pick any or none, mark them up and reply), not as pins, before you ask: never describe them in words and offer to mock up their pick. Their answer comes back as a message. Options that are only words (names, wording, plans, architecture) go in your reply. " +
   "For a single file or link they should look at (a doc, a screenshot, a preview URL, a PR), use pin, with show: true to open it in Threadbear's side pane rather than running `open`. " +
   "To put one of Threadbear's own panels in front of them (this thread's Highlights, a patch panel such as the Convex dashboard, Usage), use show_panel.";
 
@@ -3117,9 +3124,14 @@ export const SHOWING_THE_USER =
 // with a switch to the source (Ayush's bearfooding notes, 6 Nov). Agents
 // don't reach for a diagram unless they know it'll be drawn. An experiment
 // until 10 Nov; made standard after the one diagram an agent drew was one
-// Mike wanted bigger.
+// Mike wanted bigger. "Use one when a picture explains better than words"
+// until 3 Dec 2026: no agent judged that it did, and Mike typed "show me some
+// examples" in four threads in three days. Now it names when (explaining
+// something he'd look at) and asks for it from the real code: the agent that
+// described the Hibernate menu in words had it down as the Mac's own menu,
+// and found it wasn't on starting the mockup.
 export const RICH_BLOCKS_LINE =
-  'Threadbear draws a ```mermaid block in your reply as a diagram, and a ```html block as a small static page (no scripts or network: inline CSS, SVG and data: images only), each with a switch to its source. Use one when a picture explains better than words.';
+  'Threadbear draws a ```mermaid block in your reply as a diagram, and a ```html block as a small static page (no scripts or network: inline CSS, SVG and data: images only), each with a switch to its source. When you explain something the user would look at (a menu, a screen, a layout, a flow, a before and after), sketch it in one, from the real code, rather than describing it in paragraphs.';
 
 // Live pages (docs/live-pages-design). Built 19 Nov, but in its first five
 // days the one page an agent showed was one the build thread asked for:

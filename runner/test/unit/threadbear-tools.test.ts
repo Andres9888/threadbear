@@ -1884,6 +1884,30 @@ test('end_turn asks once for a card with answers to be read as the user will, in
   }
 });
 
+// The sketch-first note (needs.ts, defersPicture): the same once-a-turn card
+// note, in other words, for a card that offers the picture after the pick.
+test('end_turn asks once for the picture before the pick, and that is the turn\'s one card note', async () => {
+  const h = makeHarness();
+  const { thread, s } = start(h);
+  s.text('m1', 'Four ways the menu could work.');
+  const t = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, { oneReply: () => true, sleep: async () => undefined }).find((x) => x.name === 'end_turn')!;
+  const endTurn = async (args: Record<string, unknown>) => {
+    const r = (await t.handler(args as never, {})) as { content: { text: string }[]; isError?: boolean };
+    return { text: r.content.map((c) => c.text).join('\n'), error: Boolean(r.isError) };
+  };
+  const card = { asks: [{ question: 'Hibernate menu: how should "or wake when my inbox empties" fit in, so I can mock it up?', options: [{ label: 'Tick box at bottom' }, { label: 'Hold Option key' }] }] };
+  toolCall(s, 'e1', END_TURN, card);
+  const refused = await endTurn(card);
+  assert.equal(refused.error, true);
+  assert.ok(refused.text.startsWith(PLAIN_CARD_NUDGE), refused.text);
+  assert.match(refused.text, /Show first/);
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: false, text: refused.text, truncated: false, images: [] } });
+  // Called again as it was, it stands: no plain-card note on top.
+  toolCall(s, 'e2', END_TURN, card);
+  const taken = await endTurn(card);
+  assert.equal(taken.error, false, taken.text);
+});
+
 test('end_turn asks once for done-card next rows to be read as the user will, in both forms', async () => {
   const forms = [
     {
