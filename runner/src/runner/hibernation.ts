@@ -848,9 +848,10 @@ export const hibernationPart = {
   // `shown`: where the wait the look was shown began, so a wait set again
   // with the same words while the look ran isn't met by what it read, and
   // the seqs of the messages it read under that wait (`said`): once Mike
-  // has cut any of them out, going back to an earlier message, what it read
-  // is no longer what the thread says, and the turn his edit starts gets a
-  // look of its own (Codex's and Gemini's reviews).
+  // has cut any of them out, going back to an earlier message, or while
+  // he's going back, what it read may no longer be what the thread says.
+  // The edit asks for a fresh look as it ends (editing.ts), whether its
+  // turn ever completes or not (Codex's and Gemini's reviews).
   waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number; said?: number[] }): boolean {
     const st = this.threads.get(waiterId);
     // The same condition the look was shown, not one set since.
@@ -861,8 +862,8 @@ export const hibernationPart = {
       return false;
     }
     const target = this.threads.get(targetId);
-    if (shown?.said && target && shown.said.some((n) => cutOut(target.rec, n))) {
-      this.log.info('a wait was judged met on messages since cut out by an edit; still waiting', { waiterId, targetId });
+    if (target?.rt.editing || (shown?.said && target && shown.said.some((n) => cutOut(target.rec, n)))) {
+      this.log.info('a wait was judged met on messages an edit is cutting or has cut; still waiting', { waiterId, targetId });
       return false;
     }
     let reply = '';
