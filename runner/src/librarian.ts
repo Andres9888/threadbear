@@ -49,7 +49,7 @@ export type LibrarianVault = {
   onChange?(): void;
 };
 
-export type ThreadGist = { first?: string; firstImages?: number; recent: { who: 'user' | 'assistant'; text: string; images?: number }[] };
+export type ThreadGist = { first?: string; firstImages?: number; recent: { who: 'user' | 'assistant'; text: string; images?: number; seq?: number }[] };
 
 // What the librarian needs from the runner.
 export type LibrarianHost = {
@@ -74,8 +74,9 @@ export type LibrarianHost = {
   // `shown`: the wait the look judged; one changed since isn't woken.
   wakeForTopic?(threadId: string, inThreadId: string, shown?: { topic: string; happened: boolean }): boolean;
   // Threads hibernating until this one has done something in particular
-  // (end_turn's waitFor until), and saying one has.
-  waitedOnFor?(threadId: string): { threadId: string; title: string; until: string }[];
+  // (end_turn's waitFor until), and saying one has. `seq`: where this thread
+  // was when the wait began; only its messages after that count.
+  waitedOnFor?(threadId: string): { threadId: string; title: string; until: string; seq?: number }[];
   waitMet?(waiterId: string, targetId: string, why: string, until: string): boolean;
 };
 
@@ -223,7 +224,7 @@ export class Librarian {
   private host: LibrarianHost;
   private projects: Projects;
   // The conditions each look was shown (prompt), for its met (apply).
-  private shownWaiters = new Map<string, { threadId: string; title: string; until: string }[]>();
+  private shownWaiters = new Map<string, { threadId: string; title: string; until: string; seq?: number }[]>();
   // The open questions a look was shown, by thread: only those can be solved.
   private shownQuestions = new Map<string, ProjectTask[]>();
   private taskStore?: LibrarianTasks;
@@ -925,14 +926,23 @@ export class Librarian {
     // Not a waiter in a private folder: its title and condition aren't
     // sent, so its wait only ends at its time. Kept for apply, so an
     // answer counts only for the conditions it was shown.
+    // Nor one this thread has said nothing to since its wait began: only
+    // what comes after counts, listed under it. On 3 Dec 2026 a look judged
+    // a wait met from a reply written before it, while the thread was still
+    // mid-turn on the work, and made up a commit as the reason.
+    const gist = this.host.threadGist(rec.id);
+    const since = (w: { seq?: number }) => gist.recent.filter((m) => w.seq === undefined || (m.seq ?? 0) > w.seq);
     const waiters = (this.host.waitedOnFor?.(rec.id) ?? []).filter((w) => {
       const cwd = this.host.threadRecords().find((t) => t.id === w.threadId)?.cwd;
-      return cwd !== undefined && !this.models?.isPrivateFolder?.(cwd);
+      return cwd !== undefined && !this.models?.isPrivateFolder?.(cwd) && since(w).length > 0;
     });
     this.shownWaiters.set(rec.id, waiters);
     if (waiters.length) {
-      lines.push('', 'Hibernating threads waiting until this thread has done something:');
-      for (const w of waiters) lines.push(`- ${w.threadId.slice(0, 8)} "${w.title}": until ${w.until}`);
+      lines.push('', 'Hibernating threads waiting until this thread has done something, each with the messages since it began waiting:');
+      for (const w of waiters) {
+        lines.push(`- ${w.threadId.slice(0, 8)} "${w.title}": until ${w.until}`);
+        for (const m of since(w)) lines.push(`  ${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`);
+      }
     }
     const asked = this.taskStore?.on() && job.reason !== 'first-message' ? this.taskStore.list().filter((t) => t.type === 'question' && t.state !== 'done' && t.state !== 'dropped' && (rec.projects ?? []).some((m) => m.id === t.projectId)).slice(0, QUESTIONS_SHOWN) : [];
     this.shownQuestions.set(rec.id, asked);
@@ -940,7 +950,6 @@ export class Librarian {
       lines.push('', "Open questions in this thread's projects:");
       for (const q of asked) lines.push(`- ${q.id} (${q.projectId}): ${q.title}`);
     }
-    const gist = this.host.threadGist(rec.id);
     if (waiting.length) {
       const where = [...new Set([...(this.edited.get(rec.id) ?? []), ...(this.workedIn.get(rec.id) ?? [])])].map((r) => this.tilde(r));
       this.shownThread.set(rec.id, [
@@ -2040,7 +2049,7 @@ Keep projects' names too, unless one the thread is in has gone out of date: the 
 
 Some hibernating threads are waiting for the user to talk about something again ("woodworking"). Put one in wake when the user's own messages in this thread are about that: they're working on it, planning it or asking about it. A passing mention, or only the agent bringing it up, isn't enough. Others are waiting until something has happened ("the GPUI app has replaced the Swift app"): put one of those in wake only when this thread's messages, the agent's or the user's, show it has: done, shipped or decided, not only planned, under way or talked about. Most looks wake none.
 
-Some hibernating threads are waiting until this thread has done something ("until it reports the I/O saving"). Give each of them a verdict in met: true only when this thread's messages, the agent's or the user's, show it has: done, measured, reported or decided; false when it's only planned, started or still going. Most looks meet none, so most verdicts are false.
+Some hibernating threads are waiting until this thread has done something ("until it reports the I/O saving"). Each is listed with this thread's messages since it began waiting: judge it from those alone. Anything earlier (Latest messages, the state, the thread line) is what it already knew when it chose to wait, never evidence, however close it sounds. Give each a verdict in met: true only when those messages, the agent's or the user's, show it has: done, measured, reported or decided; false when it's only planned, started or still going. The why says which message shows it; never a commit, number or name those messages don't have. Most looks meet none, so most verdicts are false.
 
 The thread bullets are for the user glancing at the thread later: concrete, in their plain words, each under ten words, no full stops. The last one says who's waiting on whom ("Waiting on you to pick a design", "Fixing the last failing test").`;
 

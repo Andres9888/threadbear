@@ -145,6 +145,7 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
     // One saved by a thread in the old sandbox (`confined: true`) counts as the least too.
     for (const w of waits) {
       if (w.by !== undefined && !(isObject(w.by) && ['ask', 'plan', 'auto', 'full'].includes(w.by.mode) && (w.by as { confined?: unknown }).confined !== true)) delete w.by;
+      if (w.seq !== undefined && !(Number.isInteger(w.seq) && w.seq >= 0)) delete w.seq;
       if (field === 'pendingReview') w.review = true;
     }
     if (field === 'pendingReview' && !waits.length) delete rec.pendingReview;
@@ -292,10 +293,13 @@ export type ThreadRecord = {
   // work since), been archived or been deleted.
   // `until`: waits for something in particular, which the librarian
   // judges from its looks at that thread (met), not for any finish.
+  // `seq`: with `until`, that thread's last seq when the wait was asked for:
+  // only what it says after that counts (hibernation.ts, waitMet). None on
+  // a wait from before 3 Dec 2026, where all of it counts, as it did then.
   // `review`: the thread is a review of this one's change (runner/lab-review.ts).
   // `by`: the waiting thread's access when it said to wait (hibernation.ts,
   // mayHear): what it asked to hear isn't passed on once it has more.
-  waitingOn?: { threadId: string; title: string; until?: string; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict; edited?: string[] } }[];
+  waitingOn?: { threadId: string; title: string; until?: string; seq?: number; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict; edited?: string[] } }[];
   // Hibernating until Mike's app restarts onto what its turn landed
   // (wait_for_app_restart), not for him: sent as awaitingAppRestart, so the
   // app keeps it under Running. Cleared with the rest of a wait.

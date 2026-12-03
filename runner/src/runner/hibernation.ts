@@ -12,7 +12,7 @@ import type { ThreadState } from '../runner.ts';
 import { NO_WAKE_TIME } from './timings.ts';
 import { parseWhen } from '../when.ts';
 import { parkRecord, placeOf, wakesOnStart, type PlaceEvent } from '../place.ts';
-import type { WaitFor } from '../needs.ts';
+import { waitForFromTool, type WaitFor } from '../needs.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { providerName } from '../providers.ts';
@@ -268,25 +268,27 @@ export const hibernationPart = {
   // waiting on another's report could only end as done, in the inbox.
   // `askedBy`: its access when its agent asked to wait (end_turn), if it
   // has more now, as `by` is the less of the two.
-  waitOn(this: Runner, st: ThreadState, waits: WaitFor[], when: string | undefined, askedBy?: Authority, review?: true): boolean {
+  // `seqs`: where each thread waited on for something in particular was
+  // when its agent asked (noteWaitSeqs); one not there begins now.
+  waitOn(this: Runner, st: ThreadState, waits: WaitFor[], when: string | undefined, askedBy?: Authority, review?: true, seqs?: Map<string, number>): boolean {
     const { rec } = st;
-    const list: { threadId: string; title: string; until?: string }[] = [];
+    const list: { threadId: string; title: string; until?: string; seq?: number }[] = [];
     const skipped: string[] = [];
     const ids = waits.map((w) => w.id);
     for (const { id, until } of waits) {
       const hits = [...this.threads.values()].filter((t) => !t.rt.deleted && (t.rec.id === id || t.rec.id.startsWith(id)));
-      let found: { id: string; title: string; archived: boolean } | undefined;
-      if (hits.length === 1) found = { id: hits[0].rec.id, title: hits[0].rec.title, archived: Boolean(hits[0].rec.archivedAt) };
+      let found: { id: string; title: string; archived: boolean; lastSeq: number } | undefined;
+      if (hits.length === 1) found = { id: hits[0].rec.id, title: hits[0].rec.title, archived: Boolean(hits[0].rec.archivedAt), lastSeq: hits[0].rec.lastSeq };
       else if (!hits.length) {
         // On another runner of this Mac's (one that's draining, or the new
         // one it moved to while this turn ended): waited on all the same,
         // and checked when either comes across.
         const there = this.store.ids().filter((n) => n === id || n.startsWith(id));
         const rec = there.length === 1 && !this.threads.has(there[0]) ? this.store.load(there[0]) : undefined;
-        if (rec) found = { id: rec.id, title: rec.title, archived: Boolean(rec.archivedAt) };
+        if (rec) found = { id: rec.id, title: rec.title, archived: Boolean(rec.archivedAt), lastSeq: rec.lastSeq };
       }
       if (!found || found.id === rec.id || found.archived) skipped.push(id);
-      else if (!list.some((x) => x.threadId === found.id)) list.push({ threadId: found.id, title: found.title, ...(until ? { until } : {}) });
+      else if (!list.some((x) => x.threadId === found.id)) list.push({ threadId: found.id, title: found.title, ...(until ? { until, seq: seqs?.get(found.id) ?? found.lastSeq } : {}) });
     }
     if (!list.length) {
       this.emit(st, { type: 'system.note', text: `Not hibernated: none of the threads it was to wait on (${ids.join(', ')}) are here and still going.` });
@@ -319,10 +321,37 @@ export const hibernationPart = {
     // One may have finished already (while this turn was ending, or before
     // it with nothing new since): it wakes now with that reply.
     this.reconcileWaits();
-    // One waited on for something may have done it already, and had its
-    // look before this wait was there to be judged: one more look.
-    for (const x of list) if (x.until && this.threads.has(x.threadId)) this.tellActivity({ kind: 'waited-on', threadId: x.threadId });
+    // One waited on for something may have said it has since its agent asked
+    // to wait, and had its look before this wait was there to be judged: one
+    // more look. With nothing said since, there's nothing yet to judge.
+    for (const x of list) if (x.until && this.threads.has(x.threadId) && this.saidSince(x.threadId, x.seq)) this.tellActivity({ kind: 'waited-on', threadId: x.threadId });
     return review ? Boolean(rec.pendingReview?.some((wait) => !wait.done)) : (rec.waitingOn?.some((wait) => !wait.done) ?? false);
+  },
+
+  // end_turn's call as it comes in: where each thread its waitFor waits on
+  // for something in particular (`until`) is, kept on the turn for waitOn.
+  // Only what that thread says after this counts towards the wait: what it
+  // said before is what the agent saw when it chose to wait. On 3 Dec 2026 a
+  // look judged a wait met from a reply written before it began, while that
+  // thread was still mid-turn on the work. The latest call wins.
+  noteWaitSeqs(this: Runner, st: ThreadState, input: unknown): void {
+    const turn = st.rt.turn;
+    if (!turn) return;
+    for (const w of waitForFromTool(input) ?? []) {
+      const hits = w.until ? [...this.threads.values()].filter((t) => !t.rt.deleted && (t.rec.id === w.id || t.rec.id.startsWith(w.id))) : [];
+      if (hits.length === 1) (turn.waitSeqs ??= new Map()).set(hits[0].rec.id, hits[0].rec.lastSeq);
+    }
+  },
+
+  // Whether a thread has said anything the librarian reads (Mike's messages,
+  // its agent's words) since `seq`; a wait from before seqs were kept counts
+  // all of it. A thread that can't be read here has said nothing to go by.
+  saidSince(this: Runner, threadId: string, seq: number | undefined): boolean {
+    try {
+      return seq === undefined || this.lastSaidSeq(threadId) > seq;
+    } catch {
+      return false;
+    }
   },
 
   // A review of this thread's change has started (runner/lab-review.ts):
@@ -640,7 +669,7 @@ export const hibernationPart = {
       // Woken for Mike instead, with no turn: he reads them and says what next.
       const names = held.map((x) => `"${x.title}"`).join(', ');
       const one = held.length === 1;
-      this.wake(st, { why: one ? `${names} finished` : 'the threads it was waiting on finished' });
+      this.wake(st, { why: wokeFor(held) });
       this.armSnoozeTimer();
       this.emit(st, { type: 'system.note', text: `${names} ${one ? 'has' : 'have'} less access than this thread, so what ${one ? 'it' : 'they'} said wasn't passed to this thread's agent without you. Read ${one ? 'it' : 'them'}, and send a message here to carry on.` });
       this.log.info('woke without passing on a reply from a thread with less access', { threadId: st.rec.id, held: held.map((x) => x.threadId) });
@@ -648,13 +677,25 @@ export const hibernationPart = {
     }
     const parts = waits.map((x) => {
       const head = `"${x.title}" (thread ${x.threadId.slice(0, 8)})`;
-      const said = x.done?.how === 'deleted' ? 'was deleted' : x.done?.how === 'archived' ? 'was archived'
-        : x.done?.how === 'met' ? `has done what you waited for (${x.until}): ${x.done.why || 'the librarian read it so'}` : 'finished';
-      return x.done?.reply ? `${head} ${said}. Its last reply:\n\n${x.done.reply}` : `${head} ${said}.`;
+      if (x.done?.how !== 'met') {
+        const said = x.done?.how === 'deleted' ? 'was deleted' : x.done?.how === 'archived' ? 'was archived' : 'finished';
+        return x.done?.reply ? `${head} ${said}. Its last reply:\n\n${x.done.reply}` : `${head} ${said}.`;
+      }
+      // The librarian's reading of what it said, maybe mid-turn: never
+      // "finished" for a thread still at work (3 Dec 2026).
+      const going = this.threads.get(x.threadId)?.rt.turn ? " It's still working: its turn hasn't ended." : '';
+      const said = `${head} has done what you waited for (${x.until}): ${x.done.why || 'the librarian read it so'}.${going}`;
+      return x.done.reply ? `${said} Its latest message${x.seq === undefined ? '' : ' since you began waiting'}:\n\n${x.done.reply}` : said;
     });
     const one = waits.length === 1;
-    const why = one ? `"${waits[0].title}" finished` : 'the threads it was waiting on finished';
-    const text = `The thread${one ? '' : 's'} you hibernated to wait on ${one ? 'has' : 'have'} finished.\n\n${parts.join('\n\n')}\n\nCarry on from here. read_thread has the rest of ${one ? 'it' : 'them'}.`;
+    const why = wokeFor(waits);
+    const head = waits.every((x) => x.done?.how === 'finished')
+      ? `The thread${one ? '' : 's'} you hibernated to wait on ${one ? 'has' : 'have'} finished.`
+      : `You hibernated to wait on ${one ? 'another thread' : 'other threads'}, and the wait is over.`;
+    const check = waits.some((x) => x.done?.how === 'met')
+      ? '\n\n"Has done what you waited for" is the librarian\'s reading of the thread\'s messages, not a check: look for yourself (read_thread, and the work itself) before you rely on it, and if it hasn\'t, end_turn with the same waitFor to wait again.'
+      : '';
+    const text = `${head}\n\n${parts.join('\n\n')}${check}\n\nCarry on from here. read_thread has the rest of ${one ? 'it' : 'them'}.`;
     // Reports held for it while they worked come with this wake rather than
     // as a second one (runner/nested.ts).
     const reports = this.takeHeld(st);
@@ -757,27 +798,33 @@ export const hibernationPart = {
   },
 
   // The waits on this thread for something in particular, for the
-  // librarian's look at it.
-  waitedOnFor(this: Runner, threadId: string): { threadId: string; title: string; until: string }[] {
-    const out: { threadId: string; title: string; until: string }[] = [];
+  // librarian's look at it, each with where it began (`seq`, if kept).
+  waitedOnFor(this: Runner, threadId: string): { threadId: string; title: string; until: string; seq?: number }[] {
+    const out: { threadId: string; title: string; until: string; seq?: number }[] = [];
     for (const { rec, rt } of this.threads.values()) {
       if (rt.deleted || rec.archivedAt || this.bucket(rec) !== 'snoozed') continue;
-      for (const w of rec.waitingOn ?? []) if (w.threadId === threadId && w.until && !w.done) out.push({ threadId: rec.id, title: rec.title, until: w.until });
+      for (const w of rec.waitingOn ?? []) if (w.threadId === threadId && w.until && !w.done) out.push({ threadId: rec.id, title: rec.title, until: w.until, ...(w.seq !== undefined ? { seq: w.seq } : {}) });
     }
     return out;
   },
 
   // The librarian read in a look at `targetId` that what `waiterId` waits
   // for there has happened: that wait is done, with the thread's latest
-  // reply, and the waiter wakes once all of its waits are.
+  // reply since it began, and the waiter wakes once all of its waits are.
+  // Never with nothing said there since the wait began: what came before
+  // isn't evidence (noteWaitSeqs), whatever a look makes of it.
   waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string): boolean {
     const st = this.threads.get(waiterId);
     // The same condition the look was shown, not one set since.
     const w = st?.rec.waitingOn?.find((x) => x.threadId === targetId && x.until === until && !x.done);
     if (!st || !w || st.rt.deleted || this.bucket(st.rec) !== 'snoozed') return false;
+    if (!this.saidSince(targetId, w.seq)) {
+      this.log.info('a wait was judged met with nothing said since it began; still waiting', { waiterId, targetId });
+      return false;
+    }
     let reply = '';
     try {
-      reply = this.threadGist(targetId, { recent: 2, chars: WAIT_FOR_REPLY_CHARS }).recent.filter((x) => x.who === 'assistant').at(-1)?.text ?? '';
+      reply = this.threadGist(targetId, { recent: 2, chars: WAIT_FOR_REPLY_CHARS }).recent.filter((x) => x.who === 'assistant' && (w.seq === undefined || x.seq > w.seq)).at(-1)?.text ?? '';
     } catch {
       reply = '';
     }
@@ -1018,6 +1065,13 @@ export type HibernationPart = RunnerPart<typeof hibernationPart>;
 
 // The moves that put a thread away or take it out of the archive.
 const PUT_AWAY_MOVES = new Set<PlaceEvent['kind']>(['snooze', 'unsnooze', 'wordsAsked', 'wordsAnswered', 'wordsFailed', 'waitOn', 'forApp', 'archive', 'unarchive', 'scheduleRunEnded']);
+
+// What the "Woke up" note says woke a thread whose waits are all done.
+function wokeFor(waits: NonNullable<ThreadState['rec']['waitingOn']>): string {
+  if (waits.length > 1) return waits.every((x) => x.done?.how === 'finished') ? 'the threads it was waiting on finished' : 'its wait on other threads is over';
+  const how = waits[0]?.done?.how;
+  return `"${waits[0]?.title}" ${how === 'met' ? 'did what it was waited for' : how === 'archived' ? 'was archived' : how === 'deleted' ? 'was deleted' : 'finished'}`;
+}
 
 // "\"Convex I/O\" finishes", "\"Convex I/O\" reports the saving", joined.
 function waitsLine(list: { title: string; until?: string }[]): string {

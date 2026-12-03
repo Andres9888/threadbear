@@ -1849,6 +1849,65 @@ test('a met that is false, a bare reason, no reason, or a waiter in a private fo
   assert.ok(h.runner.get(hidden).snoozedUntil, 'never shown, so never met');
 });
 
+// 3 Dec 2026: a thread hibernated until another "commits its review-panel
+// fixes to main", while that one was mid-turn on them. The look at it judged
+// the wait met from its reply of 20 minutes before ("committed on main"),
+// gave a commit it made up as the reason, and the waiter woke to be told the
+// thread "has finished". Only what it says after the wait began counts.
+test('a wait is judged only from what its thread says after the wait began, never an older reply', async () => {
+  const prompts: string[] = [];
+  let waiter = '';
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+      prompts.push(p.prompt);
+      // A look that calls whatever it's shown met.
+      return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'Review-panel fixes committed as c9a63e2 on main' } }, why: 'x' });
+    },
+  });
+  const { h, create, librarian } = s;
+  const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  const target = create('Order screens in Storybook').thread.id;
+  session(target).init();
+  session(target).text('a1', 'All of that is built, verified, and committed on main (fc93f9c).');
+  session(target).result();
+  await tick();
+  h.clock.advance(SETTLE_MS);
+  await tick(6);
+  // Working on the review's findings when the wait begins.
+  h.runner.send(target, 'Fix what the review panel found');
+  await tick();
+  waiter = create('Order flow').thread.id;
+  const until = 'it commits its review-panel fixes to main and the main checkout has no uncommitted changes';
+  session(waiter).init();
+  session(waiter).out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  session(waiter).text('m1', 'Waiting on it.');
+  session(waiter).result();
+  await tick();
+  assert.equal(h.runner.get(waiter).waitingOn?.[0]?.until, until);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  librarian.run(target);
+  await tick(8);
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'not woken by a reply from before the wait');
+  assert.equal(prompts.length, 0, 'not asked about it: nothing said since the wait began');
+  // Mid-turn, it says it has: the look judges that, and only that.
+  session(target).text('a2', 'Review-panel fixes committed as 1a2b3c4 on main; the checkout is clean.');
+  librarian.run(target);
+  await tick(8);
+  assert.equal(prompts.length, 1);
+  const shown = prompts[0].slice(prompts[0].indexOf('Hibernating threads waiting until this thread')).split('\n\n')[0];
+  assert.match(shown, new RegExp(`- ${waiter.slice(0, 8)} "Order flow": until it commits`));
+  assert.match(shown, /1a2b3c4 on main; the checkout is clean/);
+  assert.doesNotMatch(shown, /fc93f9c/, 'the older reply is not listed as since the wait');
+  assert.equal(h.runner.get(waiter).snoozedUntil, undefined, 'woken');
+  const text = h.events(waiter).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.doesNotMatch(text, /finished/, 'its turn is still going');
+  assert.match(text, /still working/);
+  assert.match(text, /1a2b3c4 on main; the checkout is clean/);
+  assert.doesNotMatch(text, /fc93f9c/, 'not the reply from before the wait');
+});
+
 test('a look sees what the thread had attached and messages from the phone', async () => {
   const prompts: string[] = [];
   const s = setup({

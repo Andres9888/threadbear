@@ -311,6 +311,29 @@ test('waitFor until: an ordinary finish is not enough; the librarian saying it h
   assert.equal(h.runner.waitMet(waiter, target, 'again', 'it reports the I/O saving'), false, 'only once');
 });
 
+// 3 Dec 2026: a thread waited until another "commits its review-panel fixes",
+// while that one was mid-turn on them, and was woken from its reply of 20
+// minutes before, told it "has finished". Only what it says after the wait
+// began can meet it, and one still in its turn isn't called finished.
+test('waitFor until: a reply from before the wait, mid-turn, cannot meet it; one after can, and a thread still working is not called finished', () => {
+  const { h, waiter, target, session, turn } = setup();
+  const until = 'it commits its review-panel fixes';
+  turn(target, { needs: 'nothing' }, 'All of that is committed on main (fc93f9c).');
+  h.runner.send(target, 'Fix what the review panel found');
+  turn(waiter, { needs: 'nothing', waitFor: [{ thread: target, until }] });
+  assert.equal(h.runner.waitMet(waiter, target, 'Review-panel fixes committed as c9a63e2 on main', until), false, 'nothing said since the wait began');
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'still waiting');
+  session(target).text('m2', 'Review-panel fixes committed as 1a2b3c4; the checkout is clean.');
+  assert.equal(h.runner.waitMet(waiter, target, 'It committed them as 1a2b3c4', until), true);
+  assert.equal(h.runner.get(waiter).snoozedUntil, undefined);
+  const text = h.events(waiter).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.doesNotMatch(text, /finished/, 'its turn is still going');
+  assert.match(text, /still working/);
+  assert.match(text, /1a2b3c4; the checkout is clean\./);
+  assert.doesNotMatch(text, /fc93f9c/, 'not the reply from before the wait');
+  assert.ok(h.events(waiter).some((e) => e.type === 'system.note' && /^Woke up/.test(e.text) && !/finished/.test(e.text)));
+});
+
 // Before place.ts, update cleared a thread's waits (and its "Woke up") before
 // it read the time, and then refused it: the thread slept on to its latest
 // time with nothing it was waiting for (20 Nov 2026).

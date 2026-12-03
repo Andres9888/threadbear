@@ -1094,7 +1094,8 @@ Waiting on and which. If it was given more access while it slept, and
 one of them has less, it wakes for you instead, with a note, and what
 they said isn't passed on until you send a message. It can also say what it's waiting for a thread to
 do ("until it reports the I/O saving"), and then the librarian reads
-that thread after each of its turns and wakes it once it has. On the
+what that thread says from then on (not what it said before) after each
+of its turns, and wakes it once it has. On the
 iPhone and the website a hibernating row starts "Until …" when it waits
 for more than a time. A thread can also hibernate until the runner
 updates to a new release (a restart on the same one leaves it asleep).
