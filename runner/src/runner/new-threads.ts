@@ -144,12 +144,13 @@ export const newThreadsPart = {
   },
 
   // A thread's send_message, allowed at `mode` (runner.ts SendOptions
-  // sender): lowered since, refused here as it's queued (finding 226). A
-  // sender only another runner knows of (a primary's thread sending to one
-  // a draining runner still has) was checked where it sent, just before.
+  // sender): lowered since, refused here as it's queued (finding 226). On a
+  // draining runner a sender it doesn't know is the primary's, sending to a
+  // thread it still has, and was checked there just before; on the primary
+  // one it doesn't know (deleted meanwhile) counts as Ask, as for a creator.
   checkSender(this: Runner, sender: { threadId: string; mode: PermissionMode }): void {
     const st = this.threads.get(sender.threadId);
-    const now = st ? (st.rt.deleted ? 'ask' : heldMode(st.rec)) : this.modeElsewhere?.(sender.threadId);
+    const now = st && !st.rt.deleted ? heldMode(st.rec) : (this.modeElsewhere?.(sender.threadId) ?? (this.draining ? undefined : 'ask'));
     if (now !== undefined && raises(ceilingMode(sender.mode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   },
 

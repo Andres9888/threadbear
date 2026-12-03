@@ -2845,7 +2845,7 @@ export function buildThreadbearTools(
         const remote = opts.remote?.();
         if (hit.other && remote) {
           // A send command for that runner, as the Mac app's (relay.ts).
-          const r = (await remote.call(id, 'threads.send', { threadId: id, text: head + text })) as { queued?: boolean } | undefined;
+          const r = (await remote.call(id, 'threads.send', { threadId: id, text: head + text, sender: { threadId: selfId, mode: sender?.mode ?? 'full' } })) as { queued?: boolean } | undefined;
           if (r?.queued) return `Queued for ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}, which hasn't picked it up yet (it may be busy restarting or asleep). It gets it when it next checks in.`;
           return `Sent to ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}.`;
         }
@@ -3023,13 +3023,15 @@ export function buildThreadbearTools(
           if (reasons.length) await sameFolder(f, cwd);
         }
         const thenCeiling: PermissionMode = caller ? asCeiling(higherOf(caller.mode, lowerOf(thenBefore, (await accessOf(id)).mode))) : 'full';
-        // Written by a thread outside content holds back: it holds that one back too (runner/outside.ts).
-        const mark = (await control.get(selfId)).outside?.source;
         const current = await sameCaller(caller);
         const t = (await control.update({ threadId: id, cwd, accountId, byAgent: true, ...(current && id !== selfId ? { controlCeiling: approved ? higherOf(current.mode, shownAccess ?? current.mode) : current.mode } : {}) })).thread;
         const self = id === selfId;
         if (then?.trim()) {
-          // Lowered while the move was saved: the runner refuses it as it's queued.
+          // Written by a thread outside content holds back: it holds that one back too (runner/outside.ts).
+          const mark = (await control.get(selfId)).outside?.source;
+          // Lowered while the move was saved: not sent (here, and again by
+          // the runner as it's queued).
+          await sameCaller(caller);
           await control.send(id, `${MOVE_MESSAGE_PREFIX}${t.cwd}]\n\n${then.trim()}`, [], { ceiling: thenCeiling, sender: { threadId: selfId, mode: caller?.mode ?? 'full' }, ...(mark ? { outside: mark } : {}) });
         }
         const when = self ? 'when this turn ends' : 'on its next message';

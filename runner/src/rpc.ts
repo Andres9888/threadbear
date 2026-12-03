@@ -817,6 +817,13 @@ export class RpcServer {
     // -32030 for one it let go, which the primary acts on.
     if (tid !== undefined && SHOWN_ON_METHODS.has(method) && !this.opts.onlyOwn) this.mustReachShown(tid, p.runnerId);
     if (tid !== undefined && THREAD_METHODS.has(method) && !r.has(tid)) {
+      // A send passed on from here (to a draining runner or another Mac) is
+      // checked against its sender first: neither of those knows this
+      // runner's threads or its draining peers' (finding 226).
+      if (method === 'threads.send') {
+        const { sender } = optSender(p);
+        if (sender) r.checkSender(sender);
+      }
       if (this.opts.remote?.owns(tid)) return this.forward(conn, method, p, tid);
       if (this.opts.onlyOwn) throw new RpcError(ErrorCode.moved, 'This runner has handed that thread over to the new one.');
       if (this.opts.relay?.owns(tid)) {
