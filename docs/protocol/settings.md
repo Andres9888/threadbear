@@ -522,6 +522,13 @@ change to the other runners' rows (`runner/src/inbox-empty.ts`,
   past an archive undone with ⌘Z or a thread between turns.
 - **One at a time:** the one put away longest ago (`snoozedAt`) wakes, and
   as it's in the Inbox the rest wait for the Inbox to empty again.
+  Each runner picks from its own threads, so with armed threads on two
+  Macs both can wake as the Inbox empties: there's no shared claim, and
+  for a rare case that only brings one back a little early, none is kept.
+- A look while summaries wait to be saved is skipped (their wait states
+  are stale); the save looks again. Deleting a thread looks too. A wake
+  that fails (its log can't be written) keeps it armed and tries again in
+  a minute.
 
 Through another runner (relay.ts) it's refused as unsupported: the
 backend's snooze command has no field for it yet, so the app offers it

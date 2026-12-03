@@ -5574,6 +5574,8 @@ export class Runner {
     this.settleHeldSoon(rec.startedBy?.threadId);
     this.dirty.delete(threadId);
     this.summaryDirty.delete(threadId);
+    // It may have been the last in the Inbox (inbox-empty.ts), with no save to say so.
+    this.defer(() => this.checkInboxEmpty());
     rt.idleTimer?.cancel();
     rt.deltaTimer?.cancel();
     rt.ciTimer?.cancel();

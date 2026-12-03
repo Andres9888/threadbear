@@ -155,3 +155,14 @@ test("another Mac's thread in the Inbox keeps it asleep, and nothing wakes befor
   await tick();
   assert.ok(!asleep(h, later));
 });
+
+test('deleting the last other thread wakes it too', async () => {
+  const { h, later, other } = await setup();
+  h.runner.update({ threadId: later, snoozedUntil: tomorrow(h), wakeOnEmptyInbox: true });
+  await tick();
+  h.runner.delete(other);
+  await tick();
+  h.clock.advance(SETTLE_MS);
+  await tick();
+  assert.ok(!asleep(h, later));
+});

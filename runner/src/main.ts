@@ -1272,12 +1272,15 @@ async function main(): Promise<void> {
   // The other runners' threads in the Inbox, for "or if inbox empties"
   // (inbox-empty.ts): only online runners', as an asleep Mac's can't be
   // cleared; undefined until their rows are in.
+  // A runner still draining after an update keeps some threads in the
+  // Inbox too (handover.ts peers), as the app shows them.
   runner.inboxElsewhere = () => {
     const r = sync.remoteThreads();
     if (!r.ready) return undefined;
     const online = new Set(r.runners.filter((x) => x.online).map((x) => x.id));
     const now = Date.now();
-    return r.threads.filter((t) => online.has(t.runnerId) && elsewhereInInbox(t, now)).length;
+    const draining = peers.summaries(['inbox']).filter((t) => elsewhereInInbox({ ...t, unread: false }, now)).length;
+    return draining + r.threads.filter((t) => online.has(t.runnerId) && elsewhereInInbox(t, now)).length;
   };
   // The vault's RULES.md as ~/.claude/CLAUDE.md, on the main Mac's own runner
   // only (vault-rules.ts, the memoryVault experiment).

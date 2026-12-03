@@ -943,13 +943,24 @@ export const hibernationPart = {
       this.inboxWatch = NEW_WATCH;
       return;
     }
-    const step = inboxStep(this.inboxWatch, { now, count: this.inboxCount(), sleepers });
+    // Summaries waiting to be made (a wake, an archive): their wait states
+    // are stale, and the flush that makes them looks again.
+    if (this.dirty.size || this.summaryDirty.size) return;
+    const before = this.inboxWatch;
+    const step = inboxStep(before, { now, count: this.inboxCount(), sleepers });
     this.inboxWatch = step.watch;
     if (step.wake) {
       const st = this.threads.get(step.wake);
       if (!st) return;
-      this.log.info('woke a thread as the inbox emptied', { threadId: st.rec.id });
-      this.wake(st, { why: 'your Inbox emptied' });
+      try {
+        this.log.info('woke a thread as the inbox emptied', { threadId: st.rec.id });
+        this.wake(st, { why: 'your Inbox emptied' });
+      } catch (e) {
+        // Its log couldn't be written, say: still armed, tried again in a minute.
+        this.log.error("couldn't wake a thread as the inbox emptied", { threadId: st.rec.id, error: String(e) });
+        this.inboxWatch = before;
+        this.inboxTimer = this.clock.setTimeout(() => this.checkInboxEmpty(), 60_000);
+      }
     } else if (step.recheckAt !== undefined) {
       this.inboxTimer = this.clock.setTimeout(() => this.checkInboxEmpty(), Math.max(0, step.recheckAt - now));
     }
