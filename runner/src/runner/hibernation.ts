@@ -13,6 +13,7 @@ import { NO_WAKE_TIME } from './timings.ts';
 import { parseWhen } from '../when.ts';
 import { parkRecord, placeOf, wakesOnStart, type PlaceEvent } from '../place.ts';
 import { waitForFromTool, type WaitFor } from '../needs.ts';
+import { cutOut } from '../store.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { providerName } from '../providers.ts';
@@ -350,24 +351,34 @@ export const hibernationPart = {
     if (seqs.size) (turn.waitSeqs ??= new WeakMap()).set(input.waitFor, seqs);
   },
 
-  // A look at each thread here this one waits on for something in
-  // particular that has said something since that wait began: its looks
-  // so far came before the wait was there to be judged (as it begins, or as
-  // this thread comes across from a draining runner, handovers.ts). With
+  // A look at each thread here waited on for something in particular that
+  // has said something since that wait began, as its looks so far may have
+  // come before the wait was there to be judged: this thread's waits and
+  // the ones on it as it begins waiting (waitOn) or comes across from a
+  // draining runner (handovers.ts), and every thread's as the librarian
+  // starts listening, since what a runner tells it before then goes
+  // nowhere and its sweep passes over a thread it has looked at. With
   // nothing said since, there's nothing yet to judge.
-  askAboutWaits(this: Runner, st: ThreadState): void {
-    for (const x of st.rec.waitingOn ?? []) {
-      if (x.until && !x.done && this.threads.has(x.threadId) && this.saidSince(x.threadId, x.seq)) this.tellActivity({ kind: 'waited-on', threadId: x.threadId });
+  askAboutWaits(this: Runner, st?: ThreadState): void {
+    const asked = new Set<string>();
+    const ask = (targetId: string, seq: number | undefined) => {
+      if (asked.has(targetId) || !this.threads.has(targetId) || !this.saidSince(targetId, seq)) return;
+      asked.add(targetId);
+      this.tellActivity({ kind: 'waited-on', threadId: targetId });
+    };
+    for (const t of st ? [st] : this.threads.values()) {
+      for (const x of t.rec.waitingOn ?? []) if (x.until && !x.done) ask(x.threadId, x.seq);
     }
+    if (st) for (const x of this.waitedOnFor(st.rec.id)) ask(st.rec.id, x.seq);
   },
 
   // Whether a thread has said anything a wait on it goes by (Mike's
-  // messages, its agent's words: projects-host.ts, showsWork) since `seq`;
+  // messages, its agent's words: projects-host.ts, saidAfter) since `seq`;
   // a wait from before seqs were kept counts all of it. A thread that can't
   // be read here has said nothing to go by.
   saidSince(this: Runner, threadId: string, seq: number | undefined): boolean {
     try {
-      return seq === undefined || this.saidAfter(threadId, seq);
+      return seq === undefined || this.saidAfter(threadId, seq, { n: 1 }).length > 0;
     } catch {
       return false;
     }
@@ -833,8 +844,11 @@ export const hibernationPart = {
   // Never with nothing said there since the wait began: what came before
   // isn't evidence (noteWaitSeqs), whatever a look makes of it.
   // `shown`: where the wait the look was shown began, so a wait set again
-  // with the same words while the look ran isn't met by what it read.
-  waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number }): boolean {
+  // with the same words while the look ran isn't met by what it read, and
+  // the seqs of the messages it read under that wait (`said`): once Mike
+  // has cut them all out, going back to an earlier message, they're no
+  // longer what the thread says, whatever came since (Codex's review).
+  waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number; said?: number[] }): boolean {
     const st = this.threads.get(waiterId);
     // The same condition the look was shown, not one set since.
     const w = st?.rec.waitingOn?.find((x) => x.threadId === targetId && x.until === until && !x.done && (!shown || x.seq === shown.seq));
@@ -843,9 +857,14 @@ export const hibernationPart = {
       this.log.info('a wait was judged met with nothing said since it began; still waiting', { waiterId, targetId });
       return false;
     }
+    const target = this.threads.get(targetId);
+    if (shown?.said && target && !shown.said.some((n) => !cutOut(target.rec, n))) {
+      this.log.info('a wait was judged met on messages since cut out by an edit; still waiting', { waiterId, targetId });
+      return false;
+    }
     let reply = '';
     try {
-      reply = this.threadGist(targetId, { recent: 2, chars: WAIT_FOR_REPLY_CHARS }).recent.filter((x) => x.who === 'assistant' && (w.seq === undefined || x.seq > w.seq)).at(-1)?.text ?? '';
+      reply = this.saidAfter(targetId, w.seq ?? 0, { n: 1, chars: WAIT_FOR_REPLY_CHARS, agent: true })[0]?.text ?? '';
     } catch {
       reply = '';
     }

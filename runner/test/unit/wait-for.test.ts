@@ -392,6 +392,41 @@ test('waitFor until: another thread asking for the work is not that thread sayin
   assert.equal(h.runner.waitMet(waiter, target, 'It committed them as 1a2b3c4', until), true);
 });
 
+// Codex's second review: Mike went back and edited his message in the thread
+// waited on while a look at its report was out, cutting the report; the
+// edit's own message came after the wait began, so the look's verdict on
+// what was cut still stood. And another thread's messages after a report
+// don't hide it from the reply the waiter wakes with.
+test('waitFor until: a verdict on messages since cut out by an edit does not count', async () => {
+  const { h, waiter, target, session, turn } = setup();
+  h.adapter.rewind = async (req) => {
+    h.adapter.rewound.push(req);
+    return { resumeAt: 'entry-1' };
+  };
+  const until = 'it reports the I/O saving';
+  turn(waiter, { needs: 'nothing', waitFor: [{ thread: target, until }] });
+  const seq = h.runner.waitedOnFor(target)[0]!.seq!;
+  const { turnId } = h.runner.send(target, 'measure it');
+  session(target).text('t1', 'Saved 4.1 MB.');
+  session(target).result();
+  const asked = h.events(target).find((e) => e.type === 'user.message' && e.turnId === turnId).seq as number;
+  const report = h.events(target).find((e) => e.type === 'assistant.text' && e.text === 'Saved 4.1 MB.').seq as number;
+  await h.runner.editMessage(target, asked, 'measure it on the big table');
+  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until, { seq, said: [report] }), false, 'what the look read is gone');
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'still waiting');
+  session(target).text('t2', 'On the big table: saved 9.3 MB.');
+  session(target).result();
+  const again = h.events(target).find((e) => e.type === 'assistant.text' && e.text.startsWith('On the big table')).seq as number;
+  for (const n of [1, 2]) {
+    h.runner.send(target, `${AGENT_MESSAGE_PREFIX}"Other ${n}" (0000000${n})]\n\nPing ${n}`);
+    session(target).result();
+  }
+  assert.equal(h.events(target).filter((e) => e.type === 'user.message' && e.text.startsWith(AGENT_MESSAGE_PREFIX)).length, 2);
+  assert.equal(h.runner.waitMet(waiter, target, 'It posted the saving', until, { seq, said: [again] }), true);
+  const text = h.events(waiter).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.match(text, /On the big table: saved 9\.3 MB\./, 'its report, behind the messages since');
+});
+
 // Before place.ts, update cleared a thread's waits (and its "Woke up") before
 // it read the time, and then refused it: the thread slept on to its latest
 // time with nothing it was waiting for (20 Nov 2026).

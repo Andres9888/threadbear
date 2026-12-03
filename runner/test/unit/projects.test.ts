@@ -1952,6 +1952,144 @@ test("another thread's message to a waited-on thread is not what the wait is jud
   assert.equal(h.runner.get(waiter).snoozedUntil, undefined, 'woken');
 });
 
+// Codex's and Gemini's second reviews: the look took a wait's messages from
+// the gist's last six and then left out other threads' messages, so six of
+// those after a report hid it, and the wait went unjudged.
+test("other threads' messages after a report don't hide it from the waited-on look", async () => {
+  const prompts: string[] = [];
+  let waiter = '';
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+      prompts.push(p.prompt);
+      return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'It posted the saving' } }, why: 'x' });
+    },
+  });
+  const { h, create, librarian } = s;
+  const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  const target = create('Measure the Convex I/O saving').thread.id;
+  session(target).init();
+  session(target).result();
+  await tick();
+  waiter = create('Write the plan once the I/O numbers are in').thread.id;
+  const until = 'it reports the I/O saving';
+  session(waiter).init();
+  session(waiter).out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  session(waiter).text('m1', 'Waiting on it.');
+  session(waiter).result();
+  await tick();
+  h.runner.send(target, 'measure it');
+  session(target).text('t1', 'Saved 4.1 MB.');
+  session(target).result();
+  for (let n = 1; n <= 7; n++) {
+    h.runner.send(target, `${AGENT_MESSAGE_PREFIX}"Other ${n}" (0000000${n})]\n\nPing ${n}`);
+    session(target).result();
+  }
+  await tick();
+  librarian.run(target);
+  await tick(8);
+  assert.equal(prompts.length, 1, 'asked about the wait');
+  const shown = prompts[0].slice(prompts[0].indexOf('Hibernating threads waiting until this thread')).split('\n\n')[0];
+  assert.match(shown, /Agent: Saved 4\.1 MB\./);
+  assert.equal(h.runner.get(waiter).snoozedUntil, undefined, 'woken');
+});
+
+// And a waiter that came across from a draining runner as this one started,
+// before its librarian was listening, after the thread it waits on had its
+// look: what the runner told of it went nowhere, and the sweep passed that
+// thread over as looked at. A librarian starting asks about such waits.
+test('a librarian starting asks about waits on threads that have said something since', async () => {
+  const prompts: string[] = [];
+  let waiter = '';
+  const answer = (p: GenerateParams): ModelResult<string> => {
+    if (p.system === KEYWORDS_SYSTEM) return { ok: true, value: '{}', model: 'haiku' };
+    if (p.strong) return { ok: true, value: '{"belongs":true,"shows":true}', model: 'opus' };
+    if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+    prompts.push(p.prompt);
+    return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'It posted the saving' } }, why: 'x' });
+  };
+  const s = setup({ models: answer });
+  const { h, create, librarian, projects, root } = s;
+  const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  const target = create('Measure the Convex I/O saving').thread.id;
+  session(target).init();
+  session(target).result();
+  await tick();
+  waiter = create('Write the plan once the I/O numbers are in').thread.id;
+  const until = 'it reports the I/O saving';
+  session(waiter).init();
+  session(waiter).out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  // It reports, and has its look, before the wait is there to be judged.
+  h.runner.send(target, 'measure it');
+  session(target).text('t1', 'Saved 4.1 MB.');
+  session(target).result();
+  await tick();
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.equal(prompts.length, 0, 'its look came before the wait');
+  // The waiting turn ends with no librarian listening.
+  librarian.stop();
+  session(waiter).text('m1', 'Waiting on it.');
+  session(waiter).result();
+  await tick();
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'waiting');
+  const again = new Librarian({ host: h.runner, projects, models: { generate: async (p: GenerateParams) => answer(p) }, clock: h.clock, log: nullLogger, home: h.home, userHome: root });
+  again.start();
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  again.stop();
+  assert.equal(prompts.length, 1, 'asked about the wait as it started');
+  assert.equal(h.runner.get(waiter).snoozedUntil, undefined, 'woken');
+});
+
+// Gemini's second review: a look is shown older messages too, for its other
+// answers, so its met verdict goes to a second opinion shown the wait's words
+// and the messages since it began, nothing older; one it refuses isn't met.
+test('a met verdict is checked on the messages since the wait began, nothing older', async () => {
+  const prompts: string[] = [];
+  const checked: string[] = [];
+  let waiter = '';
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('Hibernating threads waiting until this thread has done something')) return reply({ projects: [], new: null, state: {}, why: 'x' });
+      prompts.push(p.prompt);
+      return reply({ projects: [], new: null, state: {}, met: { [waiter.slice(0, 8)]: { met: true, why: 'Review-panel fixes committed as c9a63e2 on main' } }, why: 'x' });
+    },
+    check: (p) => {
+      if (!p.prompt.startsWith('Waiting until:')) return { ok: true, value: '{"belongs":true,"shows":true}', model: 'opus' };
+      checked.push(p.prompt);
+      return { ok: true, value: '{"shows":false,"why":"only started on them"}', model: 'opus' };
+    },
+  });
+  const { h, create, librarian } = s;
+  const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  const target = create('Order screens in Storybook').thread.id;
+  session(target).init();
+  session(target).text('a1', 'All of that is built, verified, and committed on main (fc93f9c).');
+  session(target).result();
+  await tick();
+  h.clock.advance(SETTLE_MS);
+  await tick(6);
+  h.runner.send(target, 'Fix what the review panel found');
+  await tick();
+  waiter = create('Order flow').thread.id;
+  const until = 'it commits its review-panel fixes';
+  session(waiter).init();
+  session(waiter).out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target, until }] } } });
+  session(waiter).text('m1', 'Waiting on it.');
+  session(waiter).result();
+  await tick();
+  session(target).text('a2', 'Looking at the review comments now.');
+  librarian.run(target);
+  await tick(8);
+  assert.equal(prompts.length, 1, 'the look was asked');
+  assert.equal(checked.length, 1, 'its met went to the check');
+  assert.match(checked[0], /^Waiting until: it commits its review-panel fixes/);
+  assert.match(checked[0], /Agent: Looking at the review comments now\./);
+  assert.doesNotMatch(checked[0], /fc93f9c|Order screens/, 'nothing from before the wait');
+  assert.ok(h.runner.get(waiter).snoozedUntil, 'the check said no, so it sleeps on');
+});
+
 test('a look sees what the thread had attached and messages from the phone', async () => {
   const prompts: string[] = [];
   const s = setup({

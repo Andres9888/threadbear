@@ -160,6 +160,38 @@ test('a waiter that comes across after the thread it waits on said it has asks f
   assert.equal(b.runner.waitMet(waiter.id, target.id, 'It posted the saving', until), true);
 });
 
+// And the other way round: the thread waited on reports on the draining
+// runner, whose librarian has stopped, and comes across to the waiter.
+test('a thread that comes across after saying what one here waits for asks for a look at itself', async () => {
+  const h = makeHarness();
+  const target = create(h, 'Measure the Convex I/O saving').thread;
+  const t = h.adapter.last;
+  t.init();
+  const handed: string[] = [];
+  await h.runner.beginDrain([target.id], { onHandedOver: (id) => handed.push(id), backgroundMs: 30 * MIN });
+  const b = primary(h, [target.id]);
+  const looks: ThreadActivity[] = [];
+  b.runner.onThreadActivity((a) => {
+    if (a.kind === 'waited-on') looks.push(a);
+  });
+  const waiter = b.runner.create({ text: 'Write the plan once the I/O numbers are in', accountId: 'claude-3' }).thread;
+  const w = b.adapter.last;
+  w.init();
+  const until = 'it reports the I/O saving';
+  w.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', waitFor: [{ thread: target.id, until }] } } });
+  w.text('m1', 'Waiting on it.');
+  w.result('completed');
+  await tick();
+  assert.equal(b.runner.get(waiter.id).waitingOn?.[0]?.until, until, 'waiting on it over there');
+  t.text('t1', 'Saved 4.1 MB.');
+  t.result('completed');
+  await tick();
+  assert.deepEqual(handed, [target.id]);
+  looks.length = 0;
+  b.runner.adopt(target.id);
+  assert.deepEqual(looks, [{ kind: 'waited-on', threadId: target.id }]);
+});
+
 // Resumes for threads a draining runner still has (restart.ts, "deferred").
 // The primary keeps them in run/deferred-resumes.json, as restart.json is
 // retired when the primary starts and a later restart would lose them.

@@ -18,12 +18,11 @@ function gistOf(e: PersistedEvent): { who: 'user' | 'assistant'; text: string; i
 }
 
 // What a wait on a thread for something in particular goes by (hibernation.ts,
-// waitMet): what gistOf reads, less another thread's message to it, which
-// asks for the work rather than shows it. The librarian's look applies the
-// same rule to the gist.
-function showsWork(e: PersistedEvent): boolean {
+// waitMet; the librarian's waited-on look): what gistOf reads, less another
+// thread's message to it, which asks for the work rather than shows it.
+function workSaid(e: PersistedEvent): ReturnType<typeof gistOf> {
   const said = gistOf(e);
-  return said !== undefined && !(said.who === 'user' && sentByAgent(said.text));
+  return said && !(said.who === 'user' && sentByAgent(said.text)) ? said : undefined;
 }
 
 export const projectsHostPart = {
@@ -89,17 +88,28 @@ export const projectsHostPart = {
     return { first: first ? cut(first) : undefined, ...(opening.images ? { firstImages: opening.images } : {}), recent };
   },
 
-  // Whether a thread has said something after `seq` that a wait for
-  // something in particular goes by (showsWork): it has nothing to go by
-  // until it has (hibernation.ts, saidSince). Reads back from the end,
-  // never past `seq`.
-  saidAfter(this: Runner, threadId: string, seq: number): boolean {
+  // What a thread has said after `seq` that a wait on it for something in
+  // particular goes by (workSaid): the last `n` of it, oldest first, each
+  // cut to `chars`; with `agent`, only its agent's words. A wait has nothing
+  // to go by until there's some (hibernation.ts, saidSince). Read back from
+  // the end, never past `seq`, and picked before it's counted: taking the
+  // gist's last six and then leaving out other threads' messages let six of
+  // them hide a report (Codex's and Gemini's reviews, 3 Dec 2026).
+  saidAfter(this: Runner, threadId: string, seq: number, opts: { n?: number; chars?: number; agent?: true } = {}): { who: 'user' | 'assistant'; text: string; images?: number; seq: number }[] {
     const st = this.mustGet(threadId);
     const log = this.store.log(st.rec.id);
-    for (let to = log.lastSeq; to > seq; to -= 200) {
-      for (const e of log.read(Math.max(seq + 1, to - 199), to)) if (!cutOut(st.rec, e.seq) && showsWork(e)) return true;
+    const n = opts.n ?? 6;
+    const chars = opts.chars ?? 600;
+    const out: { who: 'user' | 'assistant'; text: string; images?: number; seq: number }[] = [];
+    for (let to = log.lastSeq; to > seq && out.length < n; to -= 200) {
+      for (const e of log.read(Math.max(seq + 1, to - 199), to).reverse()) {
+        const said = cutOut(st.rec, e.seq) ? undefined : workSaid(e);
+        if (!said || (opts.agent && said.who !== 'assistant')) continue;
+        out.unshift({ ...said, text: said.text.length > chars ? said.text.slice(0, chars) + '…' : said.text, seq: e.seq });
+        if (out.length >= n) break;
+      }
     }
-    return false;
+    return out;
   },
 
   // The seq ranges edits cut out of the thread (docs/protocol/threads.md, "Editing

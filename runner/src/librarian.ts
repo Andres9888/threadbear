@@ -20,7 +20,7 @@ import type { Models, ModelFailure } from './models/index.ts';
 import type { Notification, ThreadActivity } from './runner.ts';
 import type { ImageRef, LibrarianEntry, LibrarianJob, LibrarianOutcome, LibrarianReason, LibrarianStatus, PermissionMode } from './protocol.ts';
 import { lowerMode } from './access.ts';
-import { ErrorCode, RpcError, sentByAgent } from './protocol.ts';
+import { ErrorCode, RpcError } from './protocol.ts';
 import type { ThreadRecord } from './store.ts';
 import type { ProjectRecord, Projects } from './projects.ts';
 import { LINKS_MAX, NOTES_LONG, WHY_MAX } from './projects.ts';
@@ -77,8 +77,16 @@ export type LibrarianHost = {
   // (end_turn's waitFor until), and saying one has. `seq`: where this thread
   // was when the wait began; only its messages after that count.
   waitedOnFor?(threadId: string): { threadId: string; title: string; until: string; seq?: number }[];
-  // `shown`: where the wait the look judged began; one set again since isn't met.
-  waitMet?(waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number }): boolean;
+  // What this thread has said since `seq` that such a wait goes by, the
+  // last `n` of it (6), oldest first: Mike's messages and its agent's words.
+  saidAfter?(threadId: string, seq: number, opts?: { n?: number; chars?: number }): { who: 'user' | 'assistant'; text: string; images?: number; seq: number }[];
+  // `shown`: where the wait the look judged began, one set again since
+  // isn't met, and the messages it read, none of which may have been cut
+  // out since.
+  waitMet?(waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number; said?: number[] }): boolean;
+  // A look at each thread waited on so that has said something since its
+  // wait began (Runner.askAboutWaits), as the librarian starts listening.
+  askAboutWaits?(): void;
 };
 
 // How long after a turn ends before a look, so a quick follow-up turn
@@ -225,7 +233,8 @@ export class Librarian {
   private host: LibrarianHost;
   private projects: Projects;
   // The conditions each look was shown (prompt), for its met (apply).
-  private shownWaiters = new Map<string, { threadId: string; title: string; until: string; seq?: number }[]>();
+  // `said`: the thread's messages since each wait began, listed under it.
+  private shownWaiters = new Map<string, { threadId: string; title: string; until: string; seq?: number; said: { who: 'user' | 'assistant'; text: string; images?: number; seq: number }[] }[]>();
   // The open questions a look was shown, by thread: only those can be solved.
   private shownQuestions = new Map<string, ProjectTask[]>();
   private taskStore?: LibrarianTasks;
@@ -315,6 +324,12 @@ export class Librarian {
     if (saved?.dream) this.dream = saved.dream;
     if (!this.models) this.off = 'Model calls are off in this runner.';
     this.unsubs.push(this.host.onThreadActivity((a) => this.onActivity(a)));
+    // Waits on threads that have said something since they began: what the
+    // runner told of them before this was listening went nowhere (a waiter
+    // that came across from a draining runner as this one started), and the
+    // sweep passes over a thread it has looked at (Codex's and Gemini's
+    // reviews, 3 Dec 2026).
+    this.host.askAboutWaits?.();
     this.unsubs.push(
       this.host.onNotification((n) => {
         if (n.method === 'projects.updated') {
@@ -638,12 +653,13 @@ export class Librarian {
     }
     const picked = await this.checkPicks(job, rec, answer);
     const wakes = await this.checkWakes(rec, picked.answer, seenThread);
+    const mets = await this.checkMets(rec, wakes);
     // As after the first call: the thread or this librarian may have gone.
     if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
       return;
     }
-    this.apply(job, rec, wakes, prompt, title, readAt);
+    this.apply(job, rec, mets, prompt, title, readAt);
     this.markLooked(rec, job, picked.refused);
   }
 
@@ -734,6 +750,32 @@ export class Librarian {
       }
     }
     return { ...a, wake: keep };
+  }
+
+  // Each met verdict goes to the same second opinion as a wake
+  // (confirmWake), shown the wait's words and this thread's messages since
+  // the wait began, nothing older: the look sees older messages too, for
+  // its other answers, and a small model can judge a wait from them however
+  // it's told (Gemini's review, 3 Dec 2026, after a look that day judged
+  // one met from a reply written before the wait). One the check refuses
+  // isn't met. One with no answer keeps the look's verdict, as before there
+  // were checks: with no look to come if the thread says nothing more, it
+  // would otherwise sleep to its time.
+  private async checkMets(rec: ThreadRecord, a: Answer): Promise<Answer> {
+    if (!a.met || typeof a.met !== 'object' || Array.isArray(a.met)) return a;
+    const shown = this.shownWaiters.get(rec.id) ?? [];
+    const met: Record<string, unknown> = { ...(a.met as Record<string, unknown>) };
+    for (const [id, verdict] of Object.entries(met)) {
+      const v = verdict && typeof verdict === 'object' && !Array.isArray(verdict) ? (verdict as { met?: unknown; why?: unknown }) : undefined;
+      const w = v?.met === true && typeof v.why === 'string' && v.why.trim() ? shownWaiter(shown, id) : undefined;
+      if (!w) continue;
+      if (this.stopped || !this.host.threadRecords().some((t) => t.id === rec.id)) break;
+      const shows = await this.confirmWake(rec.cwd, { topic: w.until, happened: true }, w.said.map(saidLine));
+      if (shows !== false) continue;
+      met[id] = { met: false, why: v?.why };
+      this.log.info('librarian dropped a met verdict the check refused', { threadId: rec.id, waiting: w.threadId, until: w.until });
+    }
+    return { ...a, met };
   }
 
   // Whether the thread (`thread`, as its look saw it) really shows what a
@@ -928,23 +970,24 @@ export class Librarian {
     // sent, so its wait only ends at its time. Kept for apply, so an
     // answer counts only for the conditions it was shown.
     // Nor one this thread has said nothing to since its wait began: only
-    // what comes after counts, listed under it, and not another thread's
-    // message to it, which asks for the work rather than shows it (as
-    // waitMet goes by). On 3 Dec 2026 a look judged a wait met from a reply
-    // written before it, while the thread was still mid-turn on the work,
-    // and made up a commit as the reason.
+    // what comes after counts, listed under it (Runner.saidAfter: Mike's
+    // messages and its agent's words, not another thread's message to it,
+    // which asks for the work rather than shows it). On 3 Dec 2026 a look
+    // judged a wait met from a reply written before it, while the thread was
+    // still mid-turn on the work, and made up a commit as the reason.
     const gist = this.host.threadGist(rec.id);
-    const since = (w: { seq?: number }) => gist.recent.filter((m) => (w.seq === undefined || (m.seq ?? 0) > w.seq) && !(m.who === 'user' && sentByAgent(m.text)));
-    const waiters = (this.host.waitedOnFor?.(rec.id) ?? []).filter((w) => {
+    const waiters = (this.host.waitedOnFor?.(rec.id) ?? []).flatMap((w) => {
       const cwd = this.host.threadRecords().find((t) => t.id === w.threadId)?.cwd;
-      return cwd !== undefined && !this.models?.isPrivateFolder?.(cwd) && since(w).length > 0;
+      if (cwd === undefined || this.models?.isPrivateFolder?.(cwd)) return [];
+      const said = this.host.saidAfter?.(rec.id, w.seq ?? 0) ?? [];
+      return said.length ? [{ ...w, said }] : [];
     });
     this.shownWaiters.set(rec.id, waiters);
     if (waiters.length) {
       lines.push('', 'Hibernating threads waiting until this thread has done something, each with the messages since it began waiting:');
       for (const w of waiters) {
         lines.push(`- ${w.threadId.slice(0, 8)} "${w.title}": until ${w.until}`);
-        for (const m of since(w)) lines.push(`  ${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`);
+        for (const m of w.said) lines.push(`  ${saidLine(m)}`);
       }
     }
     const asked = this.taskStore?.on() && job.reason !== 'first-message' ? this.taskStore.list().filter((t) => t.type === 'question' && t.state !== 'done' && t.state !== 'dropped' && (rec.projects ?? []).some((m) => m.id === t.projectId)).slice(0, QUESTIONS_SHOWN) : [];
@@ -1235,10 +1278,8 @@ export class Librarian {
       for (const [id, verdict] of Object.entries(a.met as Record<string, unknown>)) {
         const v = verdict && typeof verdict === 'object' && !Array.isArray(verdict) ? (verdict as { met?: unknown; why?: unknown }) : undefined;
         const reason = v?.met === true && typeof v.why === 'string' ? v.why : '';
-        if (!reason.trim() || id.length < 8) continue;
-        const hits = shown.filter((x) => x.threadId.startsWith(id));
-        const w = hits.length === 1 ? hits[0] : undefined;
-        if (w && !woke.some((x) => x.id === w.threadId) && this.host.waitMet?.(w.threadId, rec.id, reason.trim(), w.until, { seq: w.seq })) woke.push({ id: w.threadId, title: w.title });
+        const w = reason.trim() ? shownWaiter(shown, id) : undefined;
+        if (w && !woke.some((x) => x.id === w.threadId) && this.host.waitMet?.(w.threadId, rec.id, reason.trim(), w.until, { seq: w.seq, said: w.said.map((m) => m.seq) })) woke.push({ id: w.threadId, title: w.title });
       }
       if (woke.length) {
         said.push(`Woke ${woke.map((x) => x.title).join(' and ')}`);
@@ -2125,6 +2166,18 @@ export function tidiedNotes(text: string): string {
 
 function attached(images?: number): string {
   return images ? ` (with ${images === 1 ? 'an image' : `${images} images`} you can't see)` : '';
+}
+
+// A message as a look reads it: who said it, then what.
+function saidLine(m: { who: 'user' | 'assistant'; text: string; images?: number }): string {
+  return `${m.who === 'user' ? 'User' : 'Agent'}${attached(m.images)}: ${m.text}`;
+}
+
+// The waiter a look's met answer names, by its id or a prefix of at least 8
+// characters, when just one it was shown has it.
+function shownWaiter<T extends { threadId: string }>(shown: T[], id: string): T | undefined {
+  const hits = id.length >= 8 ? shown.filter((x) => x.threadId.startsWith(id)) : [];
+  return hits.length === 1 ? hits[0] : undefined;
 }
 
 const SYMBOL_SYSTEM = `You pick an icon for a project in Threadbear, an app for running AI coding agents. Given the project and a list of SF Symbol names, reply with the one name from the list that best shows what the project is about, and nothing else.`;
