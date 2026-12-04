@@ -883,7 +883,11 @@ impl MacWindowState {
     /// keep a scroll or an animation smooth when one frame is late, where
     /// replacing shows one picture twice and then skips one. And never in
     /// full screen, native or simple, where the layer can go to the display
-    /// directly and unqueued frames could tear.
+    /// directly and unqueued frames could tear. A scroll ends that second
+    /// early (`handle_view_event`): scrolling straight after a key (opening
+    /// a thread from the palette, then scrolling up it) otherwise showed
+    /// pictures twice and skipped others, 2 to 3 gaps over 33 ms in each of
+    /// ADEMark's A11 scrolls on a Mac mini M4 against none before.
     fn frames_queue(&self) -> bool {
         self.is_fullscreen()
             || self.simple_fullscreen_state.is_some()
@@ -2937,6 +2941,11 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 | PlatformInput::Pinch(_)
         ) {
             lock.cursor_visible.store(true, Ordering::Relaxed);
+        }
+        // Threadbear: scrolling isn't typing, so frames queue again
+        // (`frames_queue`), which keeps the scroll smooth.
+        if matches!(event, PlatformInput::Scroll(_)) {
+            lock.typed_at = None;
         }
 
         match &mut event {

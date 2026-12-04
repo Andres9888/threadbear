@@ -165,6 +165,23 @@ and didn't work yet: it saw the strip change only 11 times in 32 flings, so
 it isn't in the repo; scrolling with no key pressed presents exactly as
 before.
 
+## A scroll after a key (5 Dec)
+
+ADEMark's run of 4 Dec on a rented M4 (tb-A-6) had typing at p50 25 ms,
+p95 44 (1st of 12), but its long-thread scroll (A11: 20 wheel events at 60
+Hz, up a 2,000-message thread, a fifth of a second after opening it from
+Open Anything) went from no frame gaps over 33 ms to 2 or 3 in each of 5
+scrolls, the longest 39 to 61 ms. The scroll started inside the second after
+the palette's keys, so its frames didn't queue, and on the glass they came 5,
+39, 21, 7 ms apart for about a second. Reverting the change above gave 0 gaps
+in 5 again (longest 18 to 27 ms) and typing back to p95 66.
+
+So a scroll (wheel or trackpad, in `handle_view_event`) now ends the second
+after a key at once, and its frames queue. Same Mac, 5 scrolls: gaps 2, 4, 0,
+1, 1 (longest 31 to 61 ms), typing p50 27 / p95 40. What's left is one late
+frame where the layer goes back to waiting for the refresh, at the scroll's
+start, and only for a scroll begun within a second of a key.
+
 ## What's left
 
 - The main thread is about 40% busy with five streams, and a key that
