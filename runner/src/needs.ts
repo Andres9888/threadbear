@@ -501,14 +501,17 @@ export function needsFromText(text: string): Needs | undefined {
     }
   }
   const para = prose.join(' ').trim();
-  if (!items.length) {
+  // An item with no words ("1. " as the list was being written) is no ask:
+  // it drew an empty card (needs-property.test.ts, 4 Dec).
+  const said = items.filter((i) => i.trim());
+  if (!said.length) {
     if (!para || NOTHING.test(para)) return { needs: 'nothing' };
     return { needs: 'you', asks: [askFrom(para)] };
   }
   // "Nothing right now. Worth doing next:" then a list: follow-ups, not asks.
-  if (NOTHING.test(para)) return done(items.map(nextFrom));
-  if (items.length === 1 && NOTHING.test(items[0])) return { needs: 'nothing' };
-  return { needs: 'you', asks: items.slice(0, MAX_ASKS).map(askFrom) };
+  if (NOTHING.test(para)) return done(said.map(nextFrom));
+  if (said.length === 1 && NOTHING.test(said[0])) return { needs: 'nothing' };
+  return { needs: 'you', asks: said.slice(0, MAX_ASKS).map(askFrom) };
 }
 
 // Mike's instructions ask for any follow-up after "Nothing needed from you
