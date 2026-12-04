@@ -176,11 +176,24 @@ the palette's keys, so its frames didn't queue, and on the glass they came 5,
 39, 21, 7 ms apart for about a second. Reverting the change above gave 0 gaps
 in 5 again (longest 18 to 27 ms) and typing back to p95 66.
 
-So a scroll (wheel or trackpad, in `handle_view_event`) now ends the second
-after a key at once, and its frames queue. Same Mac, 5 scrolls: gaps 2, 4, 0,
-1, 1 (longest 31 to 61 ms), typing p50 27 / p95 40. What's left is one late
-frame where the layer goes back to waiting for the refresh, at the scroll's
-start, and only for a scroll begun within a second of a key.
+So a new scroll (wheel or trackpad, in `handle_view_event`) or a mouse press
+(a scrollbar's drag starts with one) now ends the second after a key at
+once, and its frames queue. Not the rest of a scroll already going when the
+key came: a fling's momentum, or a smooth-scrolling wheel's coast (phase-less
+wheel packets, so a smooth wheel counts only when it starts again after 100
+ms without one or turns the other way; a notched wheel always counts), and not a trackpad packet that moves nothing (fingers
+resting). Page Up and Page Down end the second too. Codex and Gemini Neon
+each found some of these. Left as they are: a wheel at the end of a thread,
+which moves nothing but still ends the second, and a coast whose packets
+come more than 100 ms apart (a busy main thread, a coast's last slow
+packets), which can end it while typing, and a click in the same refresh as a key,
+before the key's frame is drawn. Same Mac, 5 scrolls: gaps 2, 4, 0, 1, 1 (longest 31
+to 61 ms), typing p50 27 / p95 40. Most scrolls still have one late frame
+near their start, about where the layer goes back to waiting for the
+refresh, but the rounds with 2 and 4 gaps had a few uneven frames after it
+too, so that's a guess, not measured. Turning sync on as the scroll event
+arrives rather than at the next draw made no difference (2, 1, 1, 0, 2).
+It's only for a scroll begun within a second of a key.
 
 ## What's left
 
