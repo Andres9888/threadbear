@@ -2284,7 +2284,7 @@ test("model back to Default with no account default: the agent's first model, ne
   const r = rig({ mode: 'full', opts: { model: 'fake/two' } });
   const s = r.start();
   await turn(r, s, 'hello');
-  const sets = () => r.log().flatMap((l) => (l.set && 'model' in l.set ? [l.set] : []));
+  const sets = () => r.log().flatMap((l) => (typeof l.set === 'object' && l.set !== null && 'model' in l.set ? [l.set] : []));
   assert.deepEqual(sets(), [{ model: 'fake/two' }]);
   await s.setModel(undefined);
   await turn(r, s, 'hello');
@@ -2315,7 +2315,7 @@ test('model back to Default on a session resumed with no model: what it came bac
   await turn(r, s, 'hello');
   await s.setModel(undefined);
   await turn(r, s, 'hello');
-  const sets = r.log().flatMap((l) => (l.set && 'model' in l.set ? [l.set] : []));
+  const sets = r.log().flatMap((l) => (typeof l.set === 'object' && l.set !== null && 'model' in l.set ? [l.set] : []));
   assert.deepEqual(sets, [{ model: 'fake/one' }]);
   const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
   assert.equal(notes.length, 1);
