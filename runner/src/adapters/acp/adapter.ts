@@ -679,9 +679,9 @@ export class AcpSession implements AgentSession {
   private mode: PermissionMode;
   private model?: string;
   private modelChanged = false;
-  // The model the agent opened the session on before we picked one: what
+  // The model the agent opened a new session on, before we picked one: what
   // Default goes back to when the account doesn't name one. Unknown for a
-  // resumed session that already had a model, which may come back on it.
+  // resumed session, which may come back on a model picked long ago.
   private agentDefaultModel?: string;
   private effort?: EffortLevel;
   private effortChanged = false;
@@ -931,7 +931,7 @@ export class AcpSession implements AgentSession {
       this.preamble = [!isHelper && defs.length ? toolGuidance(defs) : '', !isHelper && defs.length ? (deps.extraGuidance?.() ?? '') : '', deps.agent.folderNote?.(opts.cwd) ?? '', opts.instructions ?? ''].filter(Boolean).join('\n\n') || undefined;
     }
     await this.applyMode();
-    if (!opts.resume || !this.model) this.agentDefaultModel = this.modelNow();
+    if (!opts.resume) this.agentDefaultModel = this.modelNow();
     if (this.model) await this.applyModel(this.model);
     if (this.effort !== undefined || opts.resume) await this.applyEffort(this.effort);
     const model = this.modelNow();
