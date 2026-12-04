@@ -24,6 +24,7 @@ import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
 import { createWeaveLogBuffer, type MergeDriverOption, stripWeaveLog, type WeaveLogBuffer, weaveMergeArgs } from './weave-merge.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
 import { folderScan } from './patch-repos.ts';
+import { EXPOSURE_SLACK_MS } from './patch-exposure.ts';
 import { LAND_TIMES_FILE, isCarried, joinQueue, leaveQueue, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 
 // What a thread's record keeps about its worktree.
@@ -214,31 +215,59 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
 let making: Promise<void> = Promise.resolve();
 
 // The moment from which `folder`, a worktree's `.threadbear` that git just
-// checked out, holds what git has at HEAD and nothing else (no edit, no
-// untracked or ignored file, no submodule, whose files status doesn't
-// look in), and what it held then (folderScan's fingerprint, for Windows,
-// where trust goes by what a folder holds). Both are taken before git
-// looks: a write after that has a later ctime, and leaves the folder
-// unlike the fingerprint (patch-trust.ts madeFresh). Undefined when it
-// isn't so, or git can't say.
+// checked out, holds exactly what `commit` has there: the same files, each
+// with the bytes of its blob (hashed afresh, not taken from git's index),
+// and nothing else (no link, no submodule, no file the commit hasn't). The
+// moment is taken before the look, less EXPOSURE_SLACK_MS for a disk that
+// keeps ctimes coarsely, so anything written there since has a later ctime
+// (patch-trust.ts madeFresh). With it, what the folder held then
+// (folderScan). Undefined when it isn't so, or git can't say.
 export type AsGit = { at: number; fp: string };
-// With `head`, only while the worktree is still on that commit.
-export async function asGitFrom(where: string, folder: string, head?: string): Promise<AsGit | undefined> {
+const AS_GIT_MAX_FILES = 2000;
+export async function asGitFrom(where: string, folder: string, commit: string): Promise<AsGit | undefined> {
   const rel = path.relative(where, folder);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
-  if (head !== undefined && (await gitOut(where, ['rev-parse', '--verify', 'HEAD'])) !== head) return undefined;
-  const at = Date.now();
+  const relPosix = rel.split(path.sep).join('/');
+  const at = Date.now() - EXPOSURE_SLACK_MS;
   let fp: string;
   try {
+    if (!fs.lstatSync(folder).isDirectory()) return undefined;
     fp = folderScan(realpath(folder)).fp;
   } catch {
     return undefined;
   }
-  const spec = `:(literal)${rel}`;
-  const staged = await git(where, ['ls-files', '--stage', '-z', '--', spec]);
-  if (!staged.ok || staged.stdout.split('\0').some((l) => l.startsWith('160000 '))) return undefined;
-  const r = await git(where, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored', '--', spec]);
-  return r.ok && r.stdout === '' ? { at, fp } : undefined;
+  const tree = await git(where, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', `:(literal)${relPosix}`]);
+  if (!tree.ok) return undefined;
+  const want = new Map<string, string>();
+  for (const line of tree.stdout.split('\0')) {
+    if (!line) continue;
+    const m = /^(\d{6}) (\w+) ([0-9a-f]+)\t([^]+)$/.exec(line);
+    if (!m || m[2] !== 'blob' || (m[1] !== '100644' && m[1] !== '100755')) return undefined;
+    want.set(m[4], m[3]);
+  }
+  const have: string[] = [];
+  const walk = (dir: string, relDir: string): boolean => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const r = `${relDir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (!walk(path.join(dir, e.name), r)) return false;
+      } else if (e.isFile() && have.length < AS_GIT_MAX_FILES) {
+        have.push(r);
+      } else return false;
+    }
+    return true;
+  };
+  try {
+    if (!walk(folder, relPosix)) return undefined;
+  } catch {
+    return undefined;
+  }
+  if (have.length !== want.size || have.some((f) => !want.has(f))) return undefined;
+  if (!have.length) return { at, fp };
+  const hashed = await git(where, ['hash-object', '--no-filters', '--', ...have]);
+  if (!hashed.ok) return undefined;
+  const shas = hashed.stdout.trim().split('\n');
+  return shas.length === have.length && have.every((f, i) => shas[i] === want.get(f)) ? { at, fp } : undefined;
 }
 
 async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree> {

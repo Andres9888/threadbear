@@ -8,7 +8,7 @@ import { findWorktreePatch } from '../../src/patches.ts';
 import { asGitFrom, cleanUpWorktree, clearBuildCaches, land, makeWorktree, MAX_SPARES } from '../../src/worktrees.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { recordLandedMain } from '../../src/main-vouch.ts';
-import { Exposure, setExposure } from '../../src/patch-exposure.ts';
+import { EXPOSURE_SLACK_MS, Exposure, setExposure } from '../../src/patch-exposure.ts';
 import { HOOK_PATCH, KEEP, PATCH, addBorrowScript, archiveAfterEdit, wrapGit, capture, commit, harness, hookRuns, isLocked, makeBranch, makeRepo, notes, sh, slowWorktreeRemoval, threadWithWorktree, toldAgent, until, write } from '../helpers/worktrees-harness.ts';
 
 test('with keep, an archived landed worktree is kept as a spare, and the next thread takes it, build cache and all', async () => {
@@ -804,17 +804,24 @@ test("a new worktree's patch folder counts as git's only when nothing in it diff
   const made = await makeWorktree({ cwd: main, threadId: 'dddddddd-1', patch });
   assert.ok(made.ok);
   const folder = path.join(made.worktree.path, '.threadbear');
+  const base = made.worktree.base;
   const before = Date.now();
-  const seen = await asGitFrom(made.worktree.path, folder);
-  assert.ok(seen && seen.at >= before && seen.fp);
+  const seen = await asGitFrom(made.worktree.path, folder, base);
+  assert.ok(seen && seen.at >= before - EXPOSURE_SLACK_MS && seen.at < before && seen.fp, 'from a little before the look, for a coarse disk');
   assert.ok(made.asGit, 'makeWorktree says so itself');
   fs.writeFileSync(path.join(folder, 'patches', 'extra.ts'), 'export default {};\n');
-  assert.equal(await asGitFrom(made.worktree.path, folder), undefined, 'an untracked file');
+  assert.equal(await asGitFrom(made.worktree.path, folder, base), undefined, 'a file the commit hasn\'t');
   fs.rmSync(path.join(folder, 'patches', 'extra.ts'));
   fs.appendFileSync(path.join(folder, 'patches', 'checks.ts'), '\n');
-  assert.equal(await asGitFrom(made.worktree.path, folder), undefined, 'an edit');
-  assert.equal(await asGitFrom(made.worktree.path, root), undefined, 'a folder outside the worktree');
+  assert.equal(await asGitFrom(made.worktree.path, folder, base), undefined, 'an edit');
+  // Back to the same bytes, but stats git's index doesn't know: hashed afresh, so still the commit's.
   fs.writeFileSync(path.join(folder, 'patches', 'checks.ts'), KEEP);
-  assert.ok(await asGitFrom(made.worktree.path, folder, made.worktree.base));
-  assert.equal(await asGitFrom(made.worktree.path, folder, '0'.repeat(40)), undefined, 'no longer on the commit it was made at');
+  assert.ok(await asGitFrom(made.worktree.path, folder, base));
+  assert.equal(await asGitFrom(made.worktree.path, root, base), undefined, 'a folder outside the worktree');
+  // Another commit's patch: not what was vouched for, whatever HEAD says.
+  commit(made.worktree.path, { '.threadbear/patches/checks.ts': PATCH(`{ setup: "touch .other", keep: ["app/.build"] }`) }, 'other patch');
+  assert.equal(await asGitFrom(made.worktree.path, folder, base), undefined, 'bytes from another commit');
+  assert.ok(await asGitFrom(made.worktree.path, folder, sh(made.worktree.path, 'git rev-parse HEAD')));
+  fs.symlinkSync(path.join(root, 'proj', 'README.md'), path.join(folder, 'patches', 'link.ts'));
+  assert.equal(await asGitFrom(made.worktree.path, folder, sh(made.worktree.path, 'git rev-parse HEAD')), undefined, 'a link');
 });

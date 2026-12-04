@@ -151,9 +151,10 @@ Everything a patch can load is in it (below).
   read whole. The wait holds until you
   trust the repo again, or until Threadbear makes a worktree there afresh
   from a main it landed or fetched itself (a new slot, or a spare reset to
-  main) and git says its `.threadbear` holds only what that commit has, no
-  submodule in it: the look then starts from that moment, as Threadbear
-  wrote it (THREADBEAR-3P). Not on Windows, where it goes by what the
+  main) and its `.threadbear` holds exactly that commit's files, each
+  hashed afresh against its blob, nothing more (no link, no submodule):
+  the look then starts from that moment, less two seconds for a coarse
+  disk (THREADBEAR-3P). Not on Windows, where it goes by what the
   folder holds. A held folder's record is never dropped to make room.
 - A worktree moved in from another Mac (below, "Moving a thread") waits
   with "This worktree came from another Mac with changes to what
