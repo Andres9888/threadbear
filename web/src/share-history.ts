@@ -98,11 +98,17 @@ function capOlder<R extends Row, P extends Picture>(h: History<R, P>): History<R
   }
   if (keepFrom === 0 && kept === pics.length) return { ...h, olderImages };
   const keep = new Set(pics.slice(0, kept).map((p) => p.url));
+  // Anything let go can be read again: a row, or a picture before every row
+  // (shown as the start before, so that picture was gone for good). And
+  // `stuck` (a chunk that brought nothing) no longer holds once there's
+  // something to bring (transcript-merge-property.test.ts, 4 Dec).
+  const letGo = keepFrom > 0 || kept < pics.length;
   return {
     ...h,
     older: older.slice(keepFrom),
     olderImages: olderImages.filter((p) => keep.has(p.url)),
-    olderHasMore: keepFrom > 0 ? true : h.olderHasMore,
+    olderHasMore: letGo ? true : h.olderHasMore,
+    ...(letGo ? { stuck: false } : {}),
   };
 }
 

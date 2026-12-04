@@ -78,6 +78,9 @@ function canonicalLinkPath(value: string, base: string | undefined, p: typeof pa
   const win = p === path.win32;
   const clean = win ? stripWinPrefix(value) : value;
   const resolved = base === undefined ? p.resolve(clean) : p.resolve(base, clean);
+  // A UNC path with no share ("\\?\UNC\C:\") resolves onto the current
+  // drive ("D:\C:"): kept apart from every drive path, so it's inside none.
+  if (win && clean.startsWith('\\\\') && !resolved.startsWith('\\\\')) return `\\\\?\\unc\\${clean.toLowerCase()}`;
   return win ? resolved.toLowerCase() : resolved;
 }
 
@@ -87,8 +90,12 @@ export function sameLinkTarget(linkPath: string, got: string, want: string, p: t
   return canonicalLinkPath(got, p.dirname(linkPath), p) === canonicalLinkPath(want, undefined, p);
 }
 
+// Strictly under `dir`. A root ("/", "C:\\") already ends in a separator, so
+// adding one more matched nothing (path-inside-property.test.ts).
 export function linkTargetInside(linkPath: string, got: string, dir: string, p: typeof path = path): boolean {
-  return canonicalLinkPath(got, p.dirname(linkPath), p).startsWith(canonicalLinkPath(dir, undefined, p) + p.sep);
+  const target = canonicalLinkPath(got, p.dirname(linkPath), p);
+  const top = canonicalLinkPath(dir, undefined, p);
+  return target !== top && target.startsWith(top.endsWith(p.sep) ? top : top + p.sep);
 }
 
 // Points `link` at `target`, never over a real file someone made. A link
