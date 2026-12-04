@@ -762,6 +762,7 @@ test("a spare whose patch folder git rewrote while another thread's edit window 
   const was = setExposure(exposure);
   t.after(() => setExposure(was));
   const { root, main } = makeRepo(KEEP);
+  const madeAt = Date.now();
   const trust = new PatchTrust({ always: [main], byContent: false });
   const h = makeHarness(undefined, {}, { actionShell: ['/bin/sh', '-c'], actionTimeoutMs: 10_000, patchTrust: trust });
   const a = await threadWithWorktree(h, main);
@@ -771,6 +772,9 @@ test("a spare whose patch folder git rewrote while another thread's edit window 
   await until(() => notes(h, a.id).some((n) => n.includes('for the next thread')), 'the cleanup');
 
   const copy = path.join(slot, '.threadbear/patches/checks.ts');
+  // The window below mustn't reach back over the main checkout's own patch
+  // folder, just made: only the slot's rewrite is in it.
+  await until(() => Date.now() > madeAt + EXPOSURE_SLACK_MS + 100, 'the main checkout to be older than the slack');
   const close = exposure.begin();
   fs.rmSync(copy);
   fs.writeFileSync(copy, KEEP);
