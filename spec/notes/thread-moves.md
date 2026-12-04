@@ -101,7 +101,7 @@ ignored (523-531), and the key is done.
 
 | Name | Says | Why it should hold |
 |---|---|---|
-| inv_NoSplitBrainTurns | never a turn on S and T at once | docs/protocol/moves.md: "Exactly one runner has it at a time" |
+| inv_NoSplitBrainTurns | never a turn on S and T at once | the moves protocol doc says exactly one runner has it at a time |
 | inv_NoTurnOffHolder | a turn runs only on the rightful holder, never on S once packed | work done after the pack can't reach T |
 | inv_NoTwoActiveCopies | never two live, unfrozen copies | either could start a turn |
 | inv_NoLostMessage | no accepted message is put away with S's copy | the phone shows it delivered |

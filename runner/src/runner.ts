@@ -3861,7 +3861,7 @@ export class Runner {
         // rejection naming none doesn't cut it to those 30 minutes.
         const named = o.blocked && noRecheck ? this.usage?.blockedUntil?.(id) : undefined;
         const end = ownEnd ?? (o.blocked && noRecheck ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
-        if (dry) {
+        if (dry && was !== undefined) {
           const deciding = decidingWindows(o);
           const least = o.blocked ? 0 : deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : was;
           this.dryRoom.set(id, Math.min(was, least));
