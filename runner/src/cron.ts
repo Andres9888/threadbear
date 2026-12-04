@@ -188,7 +188,14 @@ function dayMatches(spec: CronSpec, w: Wall): boolean {
 // The first run strictly after `afterMs`, or undefined if there's none in
 // the next five years (a cron for 30 February).
 export function nextRun(spec: CronSpec, afterMs: number, zone: string): number | undefined {
-  const start = wallAt(afterMs + 60_000, zone);
+  // The wall minute after afterMs's, counted on the wall clock: a minute
+  // later in real time is already past a jump that starts within that minute,
+  // and the wall times it skipped (which run at the first minute after it)
+  // were never looked at (a property test's counterexample, 4 Dec: from 1:59
+  // on Sydney's jump day, "30 2 * * *" went to the next day).
+  const now = wallAt(afterMs, zone);
+  const s = new Date(Date.UTC(now.y, now.mo - 1, now.d, now.h, now.mi + 1));
+  const start: Wall = { y: s.getUTCFullYear(), mo: s.getUTCMonth() + 1, d: s.getUTCDate(), h: s.getUTCHours(), mi: s.getUTCMinutes() };
   let w: Wall = { ...start };
   const limit = start.y + 5;
   // Walk the calendar, skipping a whole month, day or hour at a time when
