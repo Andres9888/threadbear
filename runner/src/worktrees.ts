@@ -227,6 +227,8 @@ let making: Promise<void> = Promise.resolve();
 // so, or git can't say.
 export type AsGit = { at: number; fp: string };
 const AS_GIT_MAX_FILES = 2000;
+const AS_GIT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const AS_GIT_MAX_BYTES = 32 * 1024 * 1024;
 export async function asGitFrom(where: string, folder: string, commit: string): Promise<AsGit | undefined> {
   const rel = path.relative(where, folder);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
@@ -256,8 +258,20 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
   };
   try {
     if (!walk(folder, '') || have.length !== want.size || have.some((f) => !want.has(f))) return undefined;
+    let total = 0;
     for (const f of have) {
-      const data = fs.readFileSync(path.join(folder, ...f.split('/')));
+      // Opened without following a link, and only so much read: a big file
+      // there isn't worth holding the worktree queue for.
+      const fd = fs.openSync(path.join(folder, ...f.split('/')), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      let data: Buffer;
+      try {
+        const st = fs.fstatSync(fd);
+        total += st.size;
+        if (!st.isFile() || st.size > AS_GIT_MAX_FILE_BYTES || total > AS_GIT_MAX_BYTES) return undefined;
+        data = fs.readFileSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
       const id = want.get(f)!;
       if (digestOf(id.length === 40 ? 'sha1' : 'sha256', `blob ${data.length}\0`, data) !== id) return undefined;
     }
