@@ -183,4 +183,6 @@ test('the text fallback: an item with no words is no ask, and sets nothing', () 
   assert.deepEqual(needsFromText(`${h}- ** **\n1. Do A\n2. Do B`), { needs: 'you', asks: [{ action: 'Do A' }, { action: 'Do B' }] });
   assert.deepEqual(needsFromText(`${h}- ** **\n\nPlease approve the deploy.`), { needs: 'you', asks: [{ action: 'Please approve the deploy.' }] });
   assert.deepEqual(needsFromText(`${h}1. Approve it\n2. ** **`), { needs: 'you', asks: [{ action: 'Approve it' }] });
+  // Round 4: marks, then the item's words on the next line.
+  assert.deepEqual(needsFromText(`${h}1. ** **\n   Open Settings.\n2. Enter the code.`), { needs: 'you', asks: [{ action: 'Open Settings.' }, { action: 'Enter the code.' }] });
 });

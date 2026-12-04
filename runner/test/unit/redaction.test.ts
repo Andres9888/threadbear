@@ -584,18 +584,17 @@ test("ordinary text near a URL or a comparison isn't taken for a secret", async 
     "if (packet?.token===expectedToken) run()",
     "if (token===expectedToken) run()",
     'title="a normal sentence here"',
-    // Third round: "[", "]", "<", ">" end a URL's userinfo too, and so does
-    // "?" before the colon; the end-of-text rule isn't run on a quoted value.
+    // Third round: "?" ends a URL's user before the colon too; the
+    // end-of-text rule isn't run on a quoted value.
     "https://example.org?next=foo:ordinarytext@example.net",
-    "[http://localhost:3000](mailto:x@y)",
-    "<http://localhost:8080>;cc:alice@example.com",
     'note="uses npm_package1" and more',
     'msg="header: Bearer placeholder" in docs',
   ];
   for (const text of same) for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), text);
   const cases: [string, string][] = [
     ["postgres://alice:SecretPass12@db.example.com?owner=bob@example.com", "postgres://alice:[REDACTED]@db.example.com?owner=bob@example.com"],
-    ["[postgres://alice:SecretPass12@db.example.com](mailto:bob@example.com)", "[postgres://alice:[REDACTED]@db.example.com](mailto:bob@example.com)"],
+    // Over-masked, never under (see below).
+    ["[postgres://alice:SecretPass12@db.example.com](mailto:bob@example.com)", "[postgres://alice:[REDACTED]@example.com)"],
     // A quoted value under a harmless name is still read for one of its own.
     ['_options="user=alice password=AbCd0123!xyZ"', '_options="user=alice password=[REDACTED]"'],
     ['options="user=alice password=AbCd0123!xyZ"', 'options="user=alice password=[REDACTED]"'],
@@ -606,6 +605,10 @@ test("ordinary text near a URL or a comparison isn't taken for a secret", async 
     // a list of @names follows is read as one with a password, as a URL
     // parser reads it: the price of not sending half of one.
     ["http://localhost:3000,@alice,@bob", "http://localhost:[REDACTED]@bob"],
+    ["[http://localhost:3000](mailto:x@y)", "[http://localhost:[REDACTED]@y)"],
+    // Brackets in a password or a user (round 4).
+    ["https://alice:generated[pass]word9@example.com/", "https://alice:[REDACTED]@example.com/"],
+    ["https://alice[prod]:s3cur3Value9@example.com/", "https://alice[prod]:[REDACTED]@example.com/"],
     ["postgres://alice:Password@W0rd,2@db", "postgres://alice:[REDACTED]@db"],
     ["${DB_PASSWORD:=SuperSecret12345}", "${DB_PASSWORD:=[REDACTED]}"],
     ["client_secret:=SuperSecret12345", "client_secret:=[REDACTED]"],

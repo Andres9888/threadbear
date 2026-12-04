@@ -433,6 +433,24 @@ test('a chunk that leaves the first row where it was, saying there is more, is a
   assert.equal(nextBefore(h), 20);
 });
 
+// Was a bug (fourth round, 4 Dec): the last chunk, one picture, let go by a
+// full picture allowance, said there was more again, and was asked for on
+// every click.
+test('a last chunk the caps let go is asked for once', () => {
+  // Rows over half the byte cap, so the first lets go of the row before it.
+  const big = (seq: number) => ({ seq, text: 'x'.repeat(OLDER_MAX_BYTES / 2 + 100_000) });
+  let h = takeLive(empty<SRow, Pic>(), { messages: [big(99), { seq: 200 }], images: [], hasMore: true });
+  h = takeLive(h, { messages: [big(100), { seq: 200 }], images: [], hasMore: true });
+  h = takeLive(h, { messages: [big(101), { seq: 200 }], images: [], hasMore: true });
+  h = takeLive(h, { messages: [{ seq: 200 }], images: [], hasMore: true });
+  assert.equal(firstSeq(h), 101, 'the cap let rows 99 and 100 go');
+  // A picture at 99 was seen before, so it earns no room, and too big to
+  // fit beside row 101 it goes again.
+  const pic = { seq: 99, url: `https://x/${'p'.repeat(OLDER_MAX_BYTES / 2)}.png` };
+  for (let i = 0; i < 3 && nextBefore(h) !== undefined; i++) h = takeOlder(h, { messages: [], images: [pic], hasMore: false }, nextBefore(h)!)!;
+  assert.equal(nextBefore(h), undefined, 'asked for the same last chunk again');
+});
+
 // ---- turns.ts: folding never loses or repeats a row ----
 
 const at = (s: number) => new Date(Date.UTC(2026, 10, 3, 9, 0, s)).toISOString();

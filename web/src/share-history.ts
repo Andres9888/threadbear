@@ -188,14 +188,14 @@ export function takeOlder<R extends Row, P extends Picture>(h: History<R, P>, ch
   };
   const lowest = messages[0] ? Math.min(floor, messages[0].seq) : h.lowest;
   const next = capOlder({ ...h, loaded, lowest, older: [...messages, ...h.older], olderImages: [...images, ...h.olderImages], olderHasMore: chunk.hasMore });
-  // The shown rows didn't start any earlier: stop, rather than ask before
-  // the same row again, when the page says there's more (pictures only, or
-  // rows the full caps let go) or it brought rows that didn't stay. Stuck
-  // lasts while letting more go makes no room for older rows (cross-lab
-  // review, 4 Dec: clearing it then asked for the same chunk on every live
-  // answer). An empty chunk at the start isn't stuck: olderHasMore says it
-  // has reached it, and rows the cap lets go later can be read again
-  // (transcript-merge-property.test.ts).
+  // The shown rows didn't start any earlier while there's still said to be
+  // more (by the page, or as the full caps let a row or picture go): stop,
+  // rather than ask before the same row again. Stuck lasts while letting
+  // more go makes no room for older rows (cross-lab review, 4 Dec: clearing
+  // it then asked for the same chunk on every live answer, and a last chunk
+  // of one picture the caps let go went on every click). An empty chunk at
+  // the start isn't stuck: olderHasMore says it has reached it, and rows the
+  // cap lets go later can be read again (transcript-merge-property.test.ts).
   const moved = (firstSeq(next) ?? before) < before;
-  return !moved && (chunk.hasMore || messages.length > 0) ? { ...next, stuck: true } : next;
+  return !moved && next.olderHasMore ? { ...next, stuck: true } : next;
 }

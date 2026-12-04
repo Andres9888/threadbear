@@ -219,12 +219,14 @@ const secretRules: SecretRule[] = [
     // may be empty (redis://:pw@host). An "@" is part of the password when
     // another follows it before the userinfo ends, so one holding an "@"
     // goes whole (cross-lab review, 4 Dec: "alice:Password@W0rd2@db" sent
-    // "W0rd2"). The userinfo ends where a URL says it can't go on: "?", "#",
-    // "[", "]", "<" and ">" (RFC 3986), so "host:8080?mail=a@b", a markdown
-    // link's "](mailto:x@y)" or "<url>;cc:a@b" after it isn't taken for one.
-    // It can't run past a "/", and every "://" has one: still linear.
+    // "W0rd2"). The userinfo ends where a URL parser ends it, at "?" or "#",
+    // so "host:8080?mail=a@b" isn't taken for one. Brackets and commas are a
+    // password's, as a parser takes them, so a markdown link's
+    // "](mailto:x@y)" right after a URL with a port is masked too: the price
+    // of not sending half of one. It can't run past a "/", and every "://"
+    // has one: still linear.
     pattern:
-      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/?#[\]<>"']*:)((?:[^\s@/?#[\]<>"']|@(?=[^\s@/?#[\]<>"']*@)){8,})(@)/gi,
+      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/?#"']*:)((?:[^\s@/?#"']|@(?=[^\s@/?#"']*@)){8,})(@)/gi,
     replace: (_match, before, _password, at) => `${before}${REDACTED}${at}`,
   },
   // macOS Keychain passwords on the command line: security

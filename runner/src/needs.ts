@@ -482,16 +482,17 @@ export function needsFromText(text: string): Needs | undefined {
     if (/^\s*```/.test(line)) inFence = !inFence;
     const m = inFence ? null : itemOf(line);
     // An item with no words ("1." or "- " as the list was being written) is
-    // no ask, and doesn't set the list's kind: an empty "- " before a numbered
-    // list merged its asks into one (cross-lab review, 4 Dec).
-    if (!inFence && (m ? !askFrom(m[3]).action : EMPTY_ITEM.test(line))) {
+    // no ask. Nor does one of only marks ("- ** **") set the list's kind,
+    // though its next lines may give it words: an empty bullet before a
+    // numbered list merged its asks into one (cross-lab review, 4 Dec).
+    if (!inFence && (m ? !m[3].trim() : EMPTY_ITEM.test(line))) {
       inItem = false;
       continue;
     }
     if (m) {
       const kind = { indent: m[1].length, numbered: /\d/.test(m[2]) };
-      top ??= kind;
-      if (items.length && (kind.indent > top.indent || kind.numbered !== top.numbered)) items[items.length - 1] += ` ${m[3]}`;
+      if (askFrom(m[3]).action) top ??= kind;
+      if (items.length && top && (kind.indent > top.indent || kind.numbered !== top.numbered)) items[items.length - 1] += ` ${m[3]}`;
       else items.push(m[3]);
       inItem = true;
     } else if (!line.trim()) {
@@ -501,7 +502,8 @@ export function needsFromText(text: string): Needs | undefined {
     } else if (inItem || inFence || (items.length && /^\s{2,}\S/.test(line))) {
       items[items.length - 1] += ` ${line.trim()}`;
       inItem = true;
-    } else if (!items.length) {
+    } else if (!items.some((i) => askFrom(i).action)) {
+      // No ask in the list yet (only marks): still the section's words.
       prose.push(line.trim());
     } else {
       // Prose after the list (what the agent will do meanwhile) isn't an ask.
