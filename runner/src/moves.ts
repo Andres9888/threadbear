@@ -338,6 +338,10 @@ export type ThreadMoving = { moveId: string; to: string; toName: string; state: 
 // A move that failed or was cancelled shows its note a while (FAILED_SHOWN_MS)
 // but no longer holds the thread: S unfreezes it at once (docs/protocol/moves.md).
 export const movingFreezes = (m: ThreadMoving | undefined): boolean => Boolean(m && m.state !== 'failed' && m.state !== 'cancelled');
+// From packing on, S has read the thread for its bundle (or is about to): a
+// message queued now would stay behind, so runner.send refuses it, as the
+// scheduler does a new schedule (schedules.ts, refusePacked).
+export const movingPacked = (m: ThreadMoving | undefined): boolean => Boolean(m && (m.state === 'packing' || m.state === 'unpacking' || m.state === 'claimed' || m.state === 'done'));
 
 export type MovesBackend = {
   // Every update of the moves this runner is in (moves:moves).

@@ -165,8 +165,14 @@ these strings, written from it. Its one state runners don't see is
   folder or login changed since the look asks again and shows that
   first.
 - **Freezing.** From S's first step (`asking`) until the move ends S starts
-  no new turn on the thread: messages (the app's, the phone's, agents',
-  schedules') go in its queue, which moves with it. A running turn goes on;
+  no new turn on the thread. Until it packs, messages (the app's, the
+  phone's, agents', schedules') go in its queue, which moves with it. From
+  `packing` on, S reads the thread for the bundle, so `threads.send`
+  refuses a message with `busy` ("…has been packed already…"; a phone's
+  command finishes failed with that note) rather than queue it where the
+  bundle has gone without it, and the scheduler refuses a new schedule the
+  same way. Its sender sends it again once the move is over, to whichever
+  runner then has the thread. A running turn goes on;
   holding the queue is what lets it end, so `ready` can freeze. `ready`
   waits for that with no timeout (a long turn can take hours); Mike can
   Cancel. At `moveFrozen` the CLI is released, so background shells stop.
