@@ -3844,8 +3844,11 @@ export class Runner {
         // minutes: markRanDry may never come (a pinned thread doesn't mark,
         // a restart or a turn that completes skips it), and nothing else
         // would end it. A window at its limit still wins (UsageStore.record).
+        // An end an earlier reading named (days off, say) stands: a later
+        // rejection naming none doesn't cut it to those 30 minutes.
         const noRecheck = !this.adapters[rt.sessionProvider ?? rec.provider]?.readLimits;
-        const end = ownEnd ?? (o.blocked && noRecheck ? now + UNKNOWN_WAIT_MS : undefined);
+        const named = o.blocked && noRecheck ? this.usage?.blockedUntil?.(id) : undefined;
+        const end = ownEnd ?? (o.blocked && noRecheck ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
         if (dry) {
           const deciding = decidingWindows(o);
           const least = o.blocked ? 0 : deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : was;

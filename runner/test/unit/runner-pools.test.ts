@@ -1398,6 +1398,19 @@ test('a Claude block no window explains still ends: at the reset its CLI named, 
   assert.equal(store.blockedUntil(first), h.clock.now() + 30 * MIN);
 });
 
+// A pinned thread's login isn't marked dry, so each reading sets its end: a
+// later rejection naming no reset cut an end days off to 30 minutes.
+test('a later rejection that names no reset keeps the end an earlier one named', () => {
+  const { h, store } = storeHarness();
+  h.runner.create({ text: 'x', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  const days = START + 6 * 24 * 60 * MIN;
+  s.out({ kind: 'limits', windows: [], blocked: true, blockedUntil: days });
+  s.out({ kind: 'limits', windows: [], blocked: true });
+  assert.equal(store.blockedUntil('claude-3'), days);
+});
+
 // A pinned thread never marks its login (markRanDry is the pool's), so a
 // refusal that named no reset left it blocked with no end: each wait found
 // it still out and waited again, for good.
