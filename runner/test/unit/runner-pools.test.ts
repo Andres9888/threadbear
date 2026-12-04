@@ -1368,6 +1368,11 @@ test('a Claude block no window explains still ends: at the reset its CLI named, 
   limit(s);
   await tick();
   assert.equal(store.blockedUntil(first), START + 60 * MIN);
+  // The turn running dry doesn't cut that to its own 30 minutes, here or
+  // through a later reading while it's held out.
+  assert.equal(h.runner.dryUntil(first), START + 60 * MIN);
+  s.out({ kind: 'limits', windows: [], blocked: true });
+  assert.equal(store.blockedUntil(first), START + 60 * MIN);
   // Moved, and the carry-on finds the other login out with no reset named:
   // the documented 30 minutes.
   const s2 = h.adapter.last;

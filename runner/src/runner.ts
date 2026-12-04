@@ -135,7 +135,7 @@ import { networkPart, type NetworkPart } from './runner/network.ts';
 import { poolsPart, type PoolsPart } from './runner/pools.ts';
 import { handoversPart, type HandoversPart } from './runner/handovers.ts';
 import { movesPart, type MovesPart } from './runner/moves.ts';
-import { movingFreezes, movingPacked, type ThreadMoving } from './moves.ts';
+import { movingFreezes, movingPacked, PACKED_REFUSAL, type ThreadMoving } from './moves.ts';
 import { stoppedWorkPart, type StoppedWorkPart } from './runner/stopped-work.ts';
 import { projectsHostPart, type ProjectsHostPart } from './runner/projects-host.ts';
 import { approvalsPart, settleDeclined, type ApprovalsPart, type SecretAnswer } from './runner/approvals.ts';
@@ -2650,7 +2650,7 @@ export class Runner {
     // queued here now would be put away with this copy while its sender was
     // told it went. Refused instead (a phone's command fails with this);
     // before the pack it waits in the queue and moves with the thread.
-    if (movingPacked(st.rt.moving)) throw new RpcError(ErrorCode.busy, "That thread is moving to another runner and has been packed already, so a message sent now wouldn't go with it. Send it again once the move is done.");
+    if (movingPacked(st.rt.moving)) throw new RpcError(ErrorCode.busy, PACKED_REFUSAL);
     if (!text && images.length === 0 && !opts.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
     if (opts.sender) this.checkSender(opts.sender);
     // Its turn was made up; a real agent picking it up would only be lost.

@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
+import { makePng } from '../helpers/png.ts';
 import { projectDirName } from '../../src/transcripts.ts';
 import { realpath } from '../../src/worktrees.ts';
 import { moveInfoFrom, type MoveRow } from '../../src/moves.ts';
@@ -137,6 +138,9 @@ test('a message for a thread packed to move is refused, not queued where the bun
   cli.text('m1:0', 'On it.');
   cli.result('completed');
   await tick();
+  const png = path.join(tmpDir(), 'a.png');
+  fs.writeFileSync(png, makePng(20, 20));
+  const { review } = s.runner.createReview(id, { title: 'Pick one', options: [{ id: 'A', title: 'First', path: png }, { id: 'B', title: 'Second', path: png }] });
   const moving = (state: 'ready' | 'packing' | 'unpacking' | 'claimed' | 'done') => s.runner.setMoving(id, { moveId: 'ab12cd34ef56', to: 'T1', toName: 'cloud', state });
   const queued = () => s.runner.threads.get(id)!.rec.queue.map((q) => q.text);
 
@@ -157,6 +161,10 @@ test('a message for a thread packed to move is refused, not queued where the bun
     for (const opts of [{ origin: 'phone' as const }, {}]) {
       assert.throws(() => s.runner.send(id, `after the pack, ${state}`, [], opts), (e: { code?: unknown; message?: string }) => e.code === ErrorCode.busy && /packed already/.test(e.message ?? ''), state);
     }
+    // An answer to one of its reviews, or an edit of an earlier message, the same.
+    const packedAlready = (e: { code?: unknown; message?: string }) => e.code === ErrorCode.busy && /packed already/.test(e.message ?? '');
+    assert.throws(() => s.runner.respondReview(id, review.id, review.revision, { pickedId: 'A', notes: {} }), packedAlready, state);
+    await assert.rejects(s.runner.editMessage(id, 1, `edited after the pack, ${state}`), packedAlready, state);
   }
   await tick();
   assert.deepEqual(queued(), ['before the pack']);

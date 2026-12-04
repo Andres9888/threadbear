@@ -229,6 +229,8 @@ async function gitWritesPastSlack(folder: string): Promise<void> {
   let newest = -Infinity;
   let oldest = Infinity;
   try {
+    // Not a folder of its own (a link): asGitFrom turns it down anyway.
+    if (!fs.lstatSync(folder).isDirectory()) return;
     const recent = Date.now() - EXPOSURE_SLACK_MS;
     for (const { st } of folderEntries(realpath(folder)).entries) {
       if (st.ctimeMs <= recent) continue;
@@ -239,9 +241,12 @@ async function gitWritesPastSlack(folder: string): Promise<void> {
     return;
   }
   if (newest === -Infinity || !exposure().since(oldest)) return;
-  // One in the future (the clock moved back) isn't waited out for long.
-  const until = Math.min(Math.ceil(newest) + EXPOSURE_SLACK_MS + 1, Date.now() + EXPOSURE_SLACK_MS + 1);
-  while (Date.now() < until) await new Promise((r) => setTimeout(r, until - Date.now()));
+  // One timer, never longer than the slack: a ctime in the future, or the
+  // wall clock stepped back mid-wait (NTP, a VM resuming), mustn't hold
+  // every worktree being made (`making`). A look then dated before git's
+  // writes holds the folder, as it would have before.
+  const ms = Math.min(Math.ceil(newest) + EXPOSURE_SLACK_MS + 2 - Date.now(), EXPOSURE_SLACK_MS + 2);
+  if (ms > 0) await new Promise((r) => setTimeout(r, ms));
 }
 
 // The moment from which `folder`, a worktree's `.threadbear` that git just

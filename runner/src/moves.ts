@@ -342,6 +342,10 @@ export const movingFreezes = (m: ThreadMoving | undefined): boolean => Boolean(m
 // message queued now would stay behind, so runner.send refuses it, as the
 // scheduler does a new schedule (schedules.ts, refusePacked).
 export const movingPacked = (m: ThreadMoving | undefined): boolean => Boolean(m && (m.state === 'packing' || m.state === 'unpacking' || m.state === 'claimed' || m.state === 'done'));
+// Why a packed thread takes nothing more: a message, a review's answer or an
+// edit (Runner.send, respondReview, editMessage). Sent again once the move is
+// done, it reaches the thread wherever it went.
+export const PACKED_REFUSAL = "That thread is moving to another runner and has been packed already, so a message sent now wouldn't go with it. Send it again once the move is done.";
 
 export type MovesBackend = {
   // Every update of the moves this runner is in (moves:moves).

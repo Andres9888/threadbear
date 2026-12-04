@@ -101,6 +101,15 @@ export type MemorySyncDeps = {
 // turns into a receiver drops it like any entry its cache doesn't hold.
 const SENT = 'sent';
 
+// Turned down by the backend (convex/memorySync.ts badMemoryFile, a runner
+// key's caps): the mutation threw, so nothing of it was written, unlike an
+// outage or a lost answer (sync.ts refusedForGood).
+function turnedDown(e: unknown): boolean {
+  const kind = (e as { data?: { kind?: unknown } } | null)?.data?.kind;
+  if (kind === 'badArgs' || kind === 'tooMany' || kind === 'forbidden') return true;
+  return /"kind"\s*:\s*"(badArgs|tooMany|forbidden)"/.test(String((e as Error | null)?.message ?? ''));
+}
+
 // What this runner last synced, so it can tell its own writes from edits.
 type Manifest = {
   // Receivers: the newest seq taken into memory-cache/.
@@ -480,9 +489,24 @@ export class MemorySync {
       // (this one, or the next runner's), even if the file has gone back to
       // the hash last recorded meanwhile, so the backend never keeps a
       // version the main Mac no longer has (spec/memory-sync.qnt put_fixed).
+      const before = new Map(batch.map((f) => [f.path, this.manifest.files[f.path]]));
       for (const f of batch) this.manifest.files[f.path] = SENT;
       this.save();
-      await this.backend!.put(batch);
+      try {
+        await this.backend!.put(batch);
+      } catch (e) {
+        // Turned down, so none of it was written: back as it was. Left
+        // SENT, a path the deployed backend won't take yet would go as
+        // gone once deleted, and be turned down the same way for good.
+        if (turnedDown(e)) {
+          for (const [p, was] of before) {
+            if (was === undefined) delete this.manifest.files[p];
+            else this.manifest.files[p] = was;
+          }
+          this.save();
+        }
+        throw e;
+      }
       this.live();
       for (const f of batch) {
         if (f.gone) delete this.manifest.files[f.path];
@@ -778,10 +802,11 @@ export class MemorySync {
     }
     for (const d of deletes) {
       const now = look(d.file);
-      // Changed here since this pass looked: not deleted, and still sync's,
-      // so it keeps its record and is offered next pass like any other.
-      if (now.state === 'text' && now.hash !== d.expect) continue;
-      if (now.state === 'text' && now.hash === d.expect && real(d.file) === d.file && inside(d.file, roots)) {
+      // Changed here since this pass looked, or unreadable now (mid-write,
+      // or grown past MAX_MEMORY_FILE): not deleted, and still sync's, so it
+      // keeps its record and is offered next pass like any other.
+      if (now.state === 'odd' || (now.state === 'text' && now.hash !== d.expect)) continue;
+      if (now.state === 'text' && real(d.file) === d.file && inside(d.file, roots)) {
         if (d.path.startsWith('vault/') && vaultSync) vaultSync.apply(d.path, undefined);
         else fs.rmSync(d.file, { force: true });
       }

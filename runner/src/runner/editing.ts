@@ -8,6 +8,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { ImageRef, RewoundFiles } from '../protocol.ts';
 import { ErrorCode, RpcError, sentByAgent } from '../protocol.ts';
+import { movingPacked, PACKED_REFUSAL } from '../moves.ts';
 import type { RewindResult } from '../adapters/types.ts';
 import type { ThreadRecord } from '../store.ts';
 import { cutOut } from '../store.ts';
@@ -30,6 +31,7 @@ export const editingPart = {
     // real folder's files (real-copy.ts).
     if (rec.copied) throw new RpcError(ErrorCode.badParams, COPIED_REFUSAL);
     if (this.draining) throw new RpcError(ErrorCode.busy, 'The runner is handing over to a new one; edit again in a moment.');
+    if (movingPacked(rt.moving)) throw new RpcError(ErrorCode.busy, PACKED_REFUSAL);
     if (rt.editing) throw new RpcError(ErrorCode.busy, 'This thread is already going back to an earlier message.');
     if (!text && images.length === 0) throw new RpcError(ErrorCode.badParams, 'text or images required');
     checkImages(images);

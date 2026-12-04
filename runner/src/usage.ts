@@ -215,7 +215,13 @@ export class UsageStore {
     const saved = readJsonSync<UsageFile>(this.usageFile);
     if (saved?.version === 1 && saved.accounts && typeof saved.accounts === 'object') {
       for (const [id, a] of Object.entries(saved.accounts)) {
-        if (a && typeof a.at === 'number' && Array.isArray(a.windows)) this.live.set(id, a);
+        if (!a || typeof a.at !== 'number' || !Array.isArray(a.windows)) continue;
+        // A block saved with no end: a runner before 4 Dec 2026 could save
+        // one for a Claude login, which nothing then ended. It ends
+        // SHARED_BLOCK_MS from now unless a reading says otherwise first;
+        // a login a recheck reads is read again well before that.
+        if (a.blocked && a.blockedUntil === undefined) a.blockedUntil = this.clock.now() + SHARED_BLOCK_MS;
+        this.live.set(id, a);
       }
     }
     this.loadBaseline();

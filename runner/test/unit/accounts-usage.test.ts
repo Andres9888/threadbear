@@ -416,6 +416,21 @@ test('a rejection with no window it can read still ends at the reset the event n
   assert.deepEqual(rateLimitReading({ status: 'rejected', rateLimitType: 'overage' }), { windows: [], blocked: true });
 });
 
+// An older runner saved such a block with no end: after the update it still
+// ends, rather than holding the login out for good.
+test('a block saved with no end by an older runner ends 30 minutes after this one starts', () => {
+  const s = setup({ now: GENERATED + 1000 });
+  const old = s.make();
+  old.record('claude-3', { windows: [], blocked: true });
+  assert.equal(old.blockedUntil('claude-3'), undefined);
+  const store = s.make();
+  assert.equal(store.usageFor(s.accounts.three)!.blocked, true);
+  s.clock.advance(29 * 60_000);
+  assert.equal(store.usageFor(s.accounts.three)!.blocked, true);
+  s.clock.advance(2 * 60_000);
+  assert.equal(store.usageFor(s.accounts.three)?.blocked, undefined);
+});
+
 test("past the plan's limit on extra usage, the login isn't blocked and an unrelated failure isn't a usage limit", () => {
   const n = normalizer();
   const reset = Math.floor(GENERATED / 1000) + 600;
