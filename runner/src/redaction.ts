@@ -11,7 +11,7 @@
 
 // Changing a rule changes what's stored, so bump this. Nothing re-sends for
 // it: `runner/scripts/scrub-stored.mjs` rewrites what's already stored.
-export const SCRUB_RULES_VERSION = 2;
+export const SCRUB_RULES_VERSION = 3;
 
 const REDACTED = "[REDACTED]";
 
@@ -213,8 +213,11 @@ const secretRules: SecretRule[] = [
   {
     // The lookbehind and bounded scheme length keep this linear on long
     // runs like "ab-ab-ab-...", which a plain \b start rescans quadratically.
+    // The run may open with digits, dots, pluses or dashes before the scheme
+    // ("1.postgres://", "...redis://"): starting only at a letter, none of
+    // those matched at all (a property test's counterexample, 4 Dec).
     pattern:
-      /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']+:)([^\s@/"']{8,})(@)/gi,
+      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']+:)([^\s@/"']{8,})(@)/gi,
     replace: (_match, before, _password, at) => `${before}${REDACTED}${at}`,
   },
   // macOS Keychain passwords on the command line: security

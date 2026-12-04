@@ -600,3 +600,19 @@ test("a long cut-short key with no digit in it", () => {
   assert.ok(scrubText(text).endsWith("[REDACTED]"));
   assert.equal(scrubText("see secret_santaparty"), "see secret_santaparty");
 });
+
+test("a connection URL with digits, dots, pluses or dashes right before its scheme", async () => {
+  // Found by cut-safety-property.test.ts (4 Dec): the rule started only at a
+  // letter with none of [a-z0-9+.-] before it, so "1.postgres://" or a "..."
+  // cut mark before "s://" left nowhere to start and the password stayed.
+  const backend = (await import("../../../convex/redaction.ts")) as { scrubText: typeof scrubText };
+  for (const lead of ["1.", "...", "-", "+", "9", "x ", "(", "2.3-"]) {
+    const text = `${lead}postgres://alice:Sup3rSecretPw@db/app`;
+    for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), `${lead}postgres://alice:[REDACTED]@db/app`, lead);
+  }
+  for (const unit of ["1.", "-a", "9-", "a1+"]) {
+    const started = performance.now();
+    scrubText(unit.repeat(200_000));
+    assert.ok(performance.now() - started < 30_000, unit);
+  }
+});
