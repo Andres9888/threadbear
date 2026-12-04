@@ -75,24 +75,30 @@ export function symlinkTypeFor(target: string, platform: NodeJS.Platform = proce
 // \\?\unc\ left a relative path that resolved under the link's own folder,
 // and a UNC path with no share ("\\?\UNC\C:\", "//C:/", "\\/foo",
 // "\\host\") resolves onto the drive or share it's read from, so they'd
-// all have been inside it (cross-lab review, 4 Dec).
+// all have been inside it (cross-lab review, 4 Dec). A verbatim path isn't
+// tidied by Windows ("..", "." and "/" are names there), so one holding them
+// is refused rather than resolved as if it were; and "\\host\\share" has
+// an empty share, though Node reads it as "\\host\share".
 function plainWinPath(s: string): string | undefined {
   const verbatim = /^(?:\\\\\?|\\\?\?)\\/.exec(s);
   if (verbatim) {
     const rest = s.slice(verbatim[0].length);
+    if (/\/|\\\\|(?:^|\\)\.{1,2}(?:\\|$)/.test(rest)) return undefined;
     if (/^unc\\/i.test(rest)) s = `\\\\${rest.slice(4)}`;
     else if (/^[a-z]:\\/i.test(rest)) return rest;
     else return undefined;
   }
-  if (/^[\\/]{2}/.test(s) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(s)) return undefined;
+  if (/^[\\/]{2}/.test(s) && !/^[\\/]{2}[^\\/]+[\\/][^\\/]/.test(s)) return undefined;
   return s;
 }
 
 function canonicalLinkPath(value: string, base: string | undefined, p: typeof path): string | undefined {
   if (p !== path.win32) return base === undefined ? p.resolve(value) : p.resolve(base, value);
   const clean = plainWinPath(value);
-  if (clean === undefined) return undefined;
-  return (base === undefined ? p.resolve(clean) : p.resolve(base, clean)).toLowerCase();
+  // The link's own folder can be verbatim too (cross-lab review, 4 Dec).
+  const from = base === undefined ? undefined : plainWinPath(base);
+  if (clean === undefined || (base !== undefined && from === undefined)) return undefined;
+  return (from === undefined ? p.resolve(clean) : p.resolve(from, clean)).toLowerCase();
 }
 
 // Normalizes link targets before comparing: on Windows, fs.readlinkSync on a

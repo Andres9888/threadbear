@@ -155,6 +155,8 @@ function takeLiveRows<R extends Row, P extends Picture>(h: History<R, P>, page: 
   const after = older[older.length - 1]?.seq ?? -Infinity;
   return capOlder({
     ...h,
+    // Rows back on the live page leave room in older: worth asking again.
+    ...(older.length < h.older.length ? { stuck: false } : {}),
     live: page,
     older: [...older, ...old.messages.filter((m) => m.seq < first && m.seq > after)],
     olderImages: [...olderImages, ...old.images.filter((p) => p.seq < first && p.seq > after)],
@@ -186,14 +188,14 @@ export function takeOlder<R extends Row, P extends Picture>(h: History<R, P>, ch
   };
   const lowest = messages[0] ? Math.min(floor, messages[0].seq) : h.lowest;
   const next = capOlder({ ...h, loaded, lowest, older: [...messages, ...h.older], olderImages: [...images, ...h.olderImages], olderHasMore: chunk.hasMore });
-  // It brought something and none of it stayed (the caps are full): stop,
-  // rather than read it again. Stuck lasts, as letting more go later makes
-  // no room for older rows (cross-lab review, 4 Dec: clearing it then asked
-  // for the same chunk on every live answer). A chunk that brought nothing
-  // has reached the start, which olderHasMore says, and isn't stuck: rows
-  // the cap lets go later can be read again (transcript-merge-property.test.ts).
-  const had = new Set(h.olderImages.map((p) => p.url));
-  const newPics = new Set(images.filter((p) => !had.has(p.url)).map((p) => p.url));
-  const stayed = (firstSeq(next) ?? before) < before || next.olderImages.some((p) => newPics.has(p.url));
-  return !stayed && (messages.length > 0 || newPics.size > 0) ? { ...next, stuck: true } : next;
+  // The shown rows didn't start any earlier: stop, rather than ask before
+  // the same row again, when the page says there's more (pictures only, or
+  // rows the full caps let go) or it brought rows that didn't stay. Stuck
+  // lasts while letting more go makes no room for older rows (cross-lab
+  // review, 4 Dec: clearing it then asked for the same chunk on every live
+  // answer). An empty chunk at the start isn't stuck: olderHasMore says it
+  // has reached it, and rows the cap lets go later can be read again
+  // (transcript-merge-property.test.ts).
+  const moved = (firstSeq(next) ?? before) < before;
+  return !moved && (chunk.hasMore || messages.length > 0) ? { ...next, stuck: true } : next;
 }

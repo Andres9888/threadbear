@@ -484,7 +484,7 @@ export function needsFromText(text: string): Needs | undefined {
     // An item with no words ("1." or "- " as the list was being written) is
     // no ask, and doesn't set the list's kind: an empty "- " before a numbered
     // list merged its asks into one (cross-lab review, 4 Dec).
-    if (!inFence && (m ? !m[3].trim() : EMPTY_ITEM.test(line))) {
+    if (!inFence && (m ? !askFrom(m[3]).action : EMPTY_ITEM.test(line))) {
       inItem = false;
       continue;
     }

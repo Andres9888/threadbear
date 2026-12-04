@@ -119,6 +119,7 @@ function formatter(zone: string): Intl.DateTimeFormat {
     f = new Intl.DateTimeFormat('en-US', {
       timeZone: zone,
       hourCycle: 'h23',
+      era: 'short',
       year: 'numeric',
       month: 'numeric',
       day: 'numeric',
@@ -132,10 +133,13 @@ function formatter(zone: string): Intl.DateTimeFormat {
 
 export function wallAt(ms: number, zone: string): Wall {
   const parts: Record<string, number> = {};
+  let bc = false;
   for (const p of formatter(zone).formatToParts(new Date(ms))) {
-    if (p.type !== 'literal') parts[p.type] = Number(p.value);
+    if (p.type === 'era') bc = p.value === 'BC';
+    else if (p.type !== 'literal') parts[p.type] = Number(p.value);
   }
-  return { y: parts.year, mo: parts.month, d: parts.day, h: parts.hour, mi: parts.minute };
+  // Intl gives the year of its era: 1 BC is the year 0 (cross-lab review, 4 Dec).
+  return { y: bc ? 1 - parts.year : parts.year, mo: parts.month, d: parts.day, h: parts.hour, mi: parts.minute };
 }
 
 // Date.UTC, but a year below 100 is that year, not 19xx (cross-lab review,

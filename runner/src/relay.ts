@@ -1804,8 +1804,9 @@ export class Relay {
     if (seq === undefined || !Number.isSafeInteger(seq)) throw new RpcError(ErrorCode.other, 'seq is required');
     // An old runner's card on the output's seqs: the stub stands, as
     // relayEvents shows it, rather than saying it was read (cross-lab review,
-    // 4 Dec).
-    if ([...w.cards.values()].some((c) => [5, 6].some((k) => c.slot === seq * SCALE + k || c.slot + 1 === seq * SCALE + k))) return { state: null };
+    // 4 Dec). Asked again after the fetch, as a card can come meanwhile.
+    const underCard = () => onCard([...w.cards.values()], seq * SCALE + 5) || onCard([...w.cards.values()], seq * SCALE + 6);
+    if (underCard()) return { state: null };
     const held = w.bodies.get(seq);
     if (held) return { state: held.state };
     let body: HeldBody = null;
@@ -1824,7 +1825,7 @@ export class Relay {
       w.bodies.set(seq, body);
       this.emit(w);
     }
-    return { state: body?.state ?? null };
+    return { state: underCard() ? null : (body?.state ?? null) };
   }
 
   private mustBeOnline(runnerId: string): void {

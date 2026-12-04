@@ -217,13 +217,14 @@ const secretRules: SecretRule[] = [
     // ("1.postgres://", "...redis://"): starting only at a letter, none of
     // those matched at all (a property test's counterexample, 4 Dec). The user
     // may be empty (redis://:pw@host). An "@" is part of the password when
-    // another follows it before anything that ends a URL's userinfo, so one
-    // holding an "@" goes whole (cross-lab review, 4 Dec: "alice:Password@W0rd2@db"
-    // sent "W0rd2"), while "host:8080?mail=a@b" or a markdown link's
-    // "](mailto:x@y)" after it isn't taken for one. "?" and "#" end it too.
+    // another follows it before the userinfo ends, so one holding an "@"
+    // goes whole (cross-lab review, 4 Dec: "alice:Password@W0rd2@db" sent
+    // "W0rd2"). The userinfo ends where a URL says it can't go on: "?", "#",
+    // "[", "]", "<" and ">" (RFC 3986), so "host:8080?mail=a@b", a markdown
+    // link's "](mailto:x@y)" or "<url>;cc:a@b" after it isn't taken for one.
     // It can't run past a "/", and every "://" has one: still linear.
     pattern:
-      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']*:)((?:[^\s@/?#"']|@(?=[^\s@/?#"'<>()[\],;]*@)){8,})(@)/gi,
+      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/?#[\]<>"']*:)((?:[^\s@/?#[\]<>"']|@(?=[^\s@/?#[\]<>"']*@)){8,})(@)/gi,
     replace: (_match, before, _password, at) => `${before}${REDACTED}${at}`,
   },
   // macOS Keychain passwords on the command line: security
@@ -259,10 +260,10 @@ const secretRules: SecretRule[] = [
   // (obj?.accessToken = "...", .password=..., items[0].password, _api_key:
   // cross-lab review, 4 Dec; "1Password" stays a word). Those and the name's
   // first letter can't overlap, so a run is tried once: still linear. "=="
-  // is a comparison, not an assignment (token===expected).
+  // is a comparison, not an assignment (token===expected); ":=" is one.
   {
     pattern:
-      /(?:(["'])([A-Za-z][A-Za-z0-9_.-]{0,80})\1|((?<![A-Za-z0-9_.])(?:[0-9_.]*[_.])?)([A-Za-z][A-Za-z0-9_.-]{0,80}))(\s*[:=](?!=)\s*)(?:"((?:[^"\\\n]|\\.){12,})"|'([^'\n]{12,})'|\\"([^"\\\n]{12,})\\"|([^\s"'`,;(){}[\]<>\\]{12,}))/g,
+      /(?:(["'])([A-Za-z][A-Za-z0-9_.-]{0,80})\1|((?<![A-Za-z0-9_.])(?:[0-9_.]*[_.])?)([A-Za-z][A-Za-z0-9_.-]{0,80}))(\s*(?::=?|=(?!=))\s*)(?:"((?:[^"\\\n]|\\.){12,})"|'([^'\n]{12,})'|\\"([^"\\\n]{12,})\\"|([^\s"'`,;(){}[\]<>\\]{12,}))/g,
     replace: (match, quote, quotedName, lead, bareName, separator, ...values) => {
       const name = quotedName ?? bareName ?? "";
       const [doubleQuoted, singleQuoted, escapedQuoted, bare] = values;
@@ -273,7 +274,7 @@ const secretRules: SecretRule[] = [
         // it unread. Each level down needs a different kind of quote, so it
         // goes a few levels at most and stays linear.
         if (bare !== undefined) return match;
-        const inner = redactSecrets(value).text;
+        const inner = redactSecrets(value, true).text;
         if (inner === value) return match;
         const close = escapedQuoted !== undefined ? 2 : 1;
         return match.slice(0, match.length - close - value.length) + inner + match.slice(match.length - close);
@@ -328,19 +329,27 @@ const CUT_SHORT = new RegExp(
     // What a cut leaves after it: an ellipsis, or the mark on a long message.
     String.raw`)((?:…|\.\.\.|\n\n\[cut: [^\]\n]*\](?:\n\n\[\d+ pictures?\])?)?\s*)$`,
 );
-secretRules.push((text) => {
+// Only at the end of the whole text: not a quoted value's end
+// (redactSecrets' `inside`), or every closing quote was one (cross-lab
+// review, 4 Dec).
+const cutShort = (text: string): string => {
   const from = Math.max(0, text.length - 600);
   const tail = text.slice(from);
   const out = tail.replace(CUT_SHORT, (_m, after: string) => `${REDACTED}${after}`);
   return out === tail ? text : text.slice(0, from) + out;
-});
+};
+secretRules.push(cutShort);
 
-export function redactSecrets(value: string): {
+export function redactSecrets(
+  value: string,
+  inside = false,
+): {
   text: string;
   redacted: boolean;
 } {
   let text = value;
   for (const rule of secretRules) {
+    if (inside && rule === cutShort) continue;
     text =
       typeof rule === "function"
         ? rule(text)

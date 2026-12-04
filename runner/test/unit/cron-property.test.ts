@@ -207,4 +207,6 @@ test('nextRun in a year below 100 stays in that year', () => {
   assert.equal(next('0 0 * * *', '0050-01-01T00:00:00Z'), '0050-01-02T00:00:00.000Z');
   assert.equal(next('1 0 * * *', '0050-01-01T00:00:00Z'), '0050-01-01T00:01:00.000Z');
   assert.equal(next('0 0 1 3 *', '0099-02-28T12:00:00Z'), '0099-03-01T00:00:00.000Z');
+  // Intl says 1 BC for the year 0.
+  assert.equal(next('* * * * *', '0000-01-01T00:00:00Z'), '0000-01-01T00:01:00.000Z');
 });

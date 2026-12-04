@@ -414,6 +414,25 @@ test('once a chunk brings nothing that stays, live answers that let rows go neve
   }
 });
 
+// Were bugs (third cross-lab round, 4 Dec): a chunk of pictures only, or
+// nothing, that says there's more asked before the same row for ever; and
+// rows moving back onto the live page made room that stuck never saw.
+test('a chunk that leaves the first row where it was, saying there is more, is asked for once', () => {
+  const pic = { seq: 10, url: 'https://x/10.png' };
+  for (const images of [[pic], []]) {
+    let h = takeLive(empty<SRow, Pic>(), { messages: [{ seq: 20 }, { seq: 21 }], images: [], hasMore: true });
+    h = takeOlder(h, { messages: [], images, hasMore: true }, 20)!;
+    assert.equal(nextBefore(h), undefined, `asked before 20 again with ${images.length} pictures`);
+  }
+  // Rows back on the live page: room again.
+  let h = takeLive(empty<SRow, Pic>(), { messages: [{ seq: 20 }, { seq: 21 }], images: [], hasMore: true });
+  h = takeLive(h, { messages: [{ seq: 21 }, { seq: 22 }], images: [], hasMore: true });
+  h = takeOlder(h, { messages: [], images: [], hasMore: true }, 20)!;
+  assert.equal(nextBefore(h), undefined);
+  h = takeLive(h, { messages: [{ seq: 20 }, { seq: 21 }, { seq: 22 }], images: [], hasMore: true });
+  assert.equal(nextBefore(h), 20);
+});
+
 // ---- turns.ts: folding never loses or repeats a row ----
 
 const at = (s: number) => new Date(Date.UTC(2026, 10, 3, 9, 0, s)).toISOString();
