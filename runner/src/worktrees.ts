@@ -201,7 +201,7 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   const made = making.then(async (): Promise<MadeWorktree> => {
     const m = await makeWorktreeNow(opts);
     if (!m.ok) return m;
-    const asGit = await asGitFrom(m.worktree.path, path.dirname(path.dirname(m.patchFile)));
+    const asGit = await asGitFrom(m.worktree.path, path.dirname(path.dirname(m.patchFile)), m.worktree.base);
     return asGit ? { ...m, asGit } : m;
   });
   making = made.then(
@@ -222,9 +222,11 @@ let making: Promise<void> = Promise.resolve();
 // unlike the fingerprint (patch-trust.ts madeFresh). Undefined when it
 // isn't so, or git can't say.
 export type AsGit = { at: number; fp: string };
-export async function asGitFrom(where: string, folder: string): Promise<AsGit | undefined> {
+// With `head`, only while the worktree is still on that commit.
+export async function asGitFrom(where: string, folder: string, head?: string): Promise<AsGit | undefined> {
   const rel = path.relative(where, folder);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
+  if (head !== undefined && (await gitOut(where, ['rev-parse', '--verify', 'HEAD'])) !== head) return undefined;
   const at = Date.now();
   let fp: string;
   try {

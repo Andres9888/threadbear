@@ -7,6 +7,7 @@ import { makeHarness } from '../helpers/fakes.ts';
 import { findWorktreePatch } from '../../src/patches.ts';
 import { asGitFrom, cleanUpWorktree, clearBuildCaches, land, makeWorktree, MAX_SPARES } from '../../src/worktrees.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
+import { recordLandedMain } from '../../src/main-vouch.ts';
 import { Exposure, setExposure } from '../../src/patch-exposure.ts';
 import { HOOK_PATCH, KEEP, PATCH, addBorrowScript, archiveAfterEdit, wrapGit, capture, commit, harness, hookRuns, isLocked, makeBranch, makeRepo, notes, sh, slowWorktreeRemoval, threadWithWorktree, toldAgent, until, write } from '../helpers/worktrees-harness.ts';
 
@@ -761,7 +762,7 @@ test("a spare whose patch folder git rewrote while another thread's edit window 
   const was = setExposure(exposure);
   t.after(() => setExposure(was));
   const { root, main } = makeRepo(KEEP);
-  const trust = new PatchTrust({ always: [main] });
+  const trust = new PatchTrust({ always: [main], byContent: false });
   const h = makeHarness(undefined, {}, { actionShell: ['/bin/sh', '-c'], actionTimeoutMs: 10_000, patchTrust: trust });
   const a = await threadWithWorktree(h, main);
   const slot = path.join(root, 'proj-threads', 'slot-1');
@@ -776,6 +777,15 @@ test("a spare whose patch folder git rewrote while another thread's edit window 
   close();
   assert.equal((await trust.check(copy, 0)).trusted, false, 'held, as before the fix');
 
+  // A main Threadbear didn't land or fetch itself (a thread below Full
+  // access could have moved it there): the hold stays.
+  const held = await threadWithWorktree(h, main);
+  assert.equal(held.w.path, slot);
+  assert.ok(notes(h, held.id).some((n) => n.startsWith("Didn't run the worktree's setup")));
+  h.runner.update({ threadId: held.id, archived: true });
+  await until(() => notes(h, held.id).some((n) => n.includes('for the next thread')), 'the cleanup');
+
+  recordLandedMain(h.home, main, sh(main, 'git rev-parse main'));
   const b = await threadWithWorktree(h, main);
   assert.equal(b.w.path, slot, 'took the spare');
   await until(() => h.events(b.id).some((e) => e.type === 'action.run'), 'the setup');
@@ -804,4 +814,7 @@ test("a new worktree's patch folder counts as git's only when nothing in it diff
   fs.appendFileSync(path.join(folder, 'patches', 'checks.ts'), '\n');
   assert.equal(await asGitFrom(made.worktree.path, folder), undefined, 'an edit');
   assert.equal(await asGitFrom(made.worktree.path, root), undefined, 'a folder outside the worktree');
+  fs.writeFileSync(path.join(folder, 'patches', 'checks.ts'), KEEP);
+  assert.ok(await asGitFrom(made.worktree.path, folder, made.worktree.base));
+  assert.equal(await asGitFrom(made.worktree.path, folder, '0'.repeat(40)), undefined, 'no longer on the commit it was made at');
 });

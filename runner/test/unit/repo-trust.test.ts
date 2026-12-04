@@ -674,7 +674,7 @@ test("a trusted repo's hook script that runs another repo's script runs it only 
   assert.match(trust.outsideProblem(exec, dir) ?? '', /helper\.sh, outside its repo, which isn't as you approved it/);
 });
 
-test("past the kept folders a repo's oldest records go, but a held one last: new worktrees don't end a hold", () => {
+test("past the kept folders a repo's oldest records go, but never a held one: new worktrees don't end a hold", () => {
   const store = new RepoStore();
   const rec = store.ensure('/repo', 0);
   store.setDir(rec, '/held/.threadbear', { at: 1, held: 'Changed while a thread without Full access could have written it' });
@@ -683,4 +683,10 @@ test("past the kept folders a repo's oldest records go, but a held one last: new
   assert.ok(rec.dirs['/held/.threadbear']?.held, 'the hold stays');
   assert.equal(rec.dirs['/slot-0/.threadbear'], undefined, 'the oldest unheld one went instead');
   assert.ok(rec.dirs['/slot-199/.threadbear'], 'and the newest is kept');
+  // Only holds left to drop: none goes, the list runs over instead.
+  const full = store.ensure('/full', 0);
+  for (let i = 0; i < 200; i++) store.setDir(full, `/h-${i}/.threadbear`, { at: i, held: 'held' });
+  store.setDir(full, '/new/.threadbear', { at: 999 });
+  assert.equal(Object.keys(full.dirs).length, 201);
+  assert.ok(full.dirs['/h-0/.threadbear']?.held);
 });

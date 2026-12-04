@@ -513,8 +513,12 @@ export class PatchTrust implements PatchTrustStore {
   // it with that: its look for writes it didn't make (heldWhy) starts again
   // from `at`, so a window some other thread had open while git rewrote it
   // doesn't keep the next thread's setup from running (THREADBEAR-3P, 4 Dec
-  // 2026). Only for a repo already trusted; a link isn't the folder.
+  // 2026). Only for a repo already trusted; a link isn't the folder. Not
+  // where trust goes by what a folder holds (Windows): a fingerprint read
+  // apart from git's look can't say it was git's, and a setup doesn't run
+  // there by itself anyway. The record changes only once it's saved.
   madeFresh(folder: string, { at, fp }: { at: number; fp: string }): void {
+    if (this.byContent) return;
     let real: string;
     try {
       const st = fs.lstatSync(folder);
@@ -527,8 +531,15 @@ export class PatchTrust implements PatchTrustStore {
     const key = folderKeyOfDir(path.dirname(path.resolve(folder)));
     const rec = this.repos.get(key) ?? (this.alwaysFor(key, real) ? this.repos.ensure(key, 0) : undefined);
     if (!rec) return;
+    const before = rec.dirs;
+    rec.dirs = { ...before };
     this.repos.setDir(rec, real, { at, fp, seen: at });
-    this.repos.save();
+    try {
+      this.repos.save();
+    } catch (e) {
+      rec.dirs = before;
+      throw e;
+    }
   }
 
   unvouchedKnown(): boolean {

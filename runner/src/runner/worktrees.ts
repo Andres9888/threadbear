@@ -10,6 +10,7 @@ import type { ThreadRecord } from '../store.ts';
 import { threadBinDir, threadEnv } from '../restart.ts';
 import { cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, type MadeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
 import { untrustedGit } from '../safe-git.ts';
+import { isMainVouched } from '../main-vouch.ts';
 import { landRefusal } from '../follow-origin.ts';
 import { atomicWriteFileSync, isDirectory } from '../fsutil.ts';
 import { CLICKS_ONLY_NOTE } from '../platform.ts';
@@ -162,11 +163,13 @@ export const worktreesPart = {
   },
 
   // A worktree just made from main: its patch folder's look for writes
-  // Threadbear didn't make starts from then (patch-trust.ts madeFresh). Not
-  // saved (a full disk, say) is only the old look, and the worktree still
-  // has to be recorded, so it's logged, not thrown.
+  // Threadbear didn't make starts from then (patch-trust.ts madeFresh), when
+  // that main is one Threadbear landed or fetched itself (main-vouch.ts), not
+  // one a thread below Full access moved there. Not saved (a full disk,
+  // say) is only the old look, and the worktree still has to be recorded,
+  // so it's logged, not thrown.
   madeFresh(this: Runner, made: Extract<MadeWorktree, { ok: true }>): void {
-    if (!made.asGit) return;
+    if (!made.asGit || !isMainVouched(this.cfg.home, made.worktree.mainCheckout, made.worktree.base)) return;
     try {
       this.patchTrust.madeFresh?.(path.dirname(path.dirname(made.patchFile)), made.asGit);
     } catch (e) {
