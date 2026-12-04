@@ -145,6 +145,7 @@ export const worktreesPart = {
     // Made afresh from main (or a spare reset to it): what a move left
     // there is gone, so the checkout's own trust reaches it again.
     this.patchTrust.vouch?.(made.worktree.path);
+    if (made.asGitFrom !== undefined) this.patchTrust.madeFresh?.(path.dirname(path.dirname(made.patchFile)), made.asGitFrom);
     // Archived while it was being made: the archive didn't know of it, so
     // its cleanup is owed (archiveWhenGone runs it once this is done).
     this.slot(st, { kind: 'made', worktree: made.worktree, owed: Boolean(rec.archivedAt) });
@@ -631,6 +632,7 @@ export const worktreesPart = {
       return undefined;
     }
     this.patchTrust.vouch?.(made.worktree.path);
+    if (made.asGitFrom !== undefined) this.patchTrust.madeFresh?.(path.dirname(path.dirname(made.patchFile)), made.asGitFrom);
     return { made, patch };
   },
 

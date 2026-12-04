@@ -149,7 +149,10 @@ Everything a patch can load is in it (below).
   any window since, so a change there while a lower access agent ran
   always asks again, as does any window at all for a folder too big to
   read whole. The wait holds until you
-  trust the repo again.
+  trust the repo again, or until Threadbear makes a worktree there afresh
+  from main (a new slot, or a spare reset to main) and git says its
+  `.threadbear` holds only what main has: the look then starts from that
+  moment, as Threadbear wrote it (THREADBEAR-3P).
 - A worktree moved in from another Mac (below, "Moving a thread") waits
   with "This worktree came from another Mac with changes to what
   Threadbear trusts" until you trust it as it is.

@@ -175,7 +175,8 @@ export function sameSubfolder(cwd: string, from: string, to: string): string {
 // --------------------------------------------------------------- making
 
 // `patchFile`: the worktree's own copy of the patch that asked for it.
-export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; patchFile: string } | { ok: false; reason: string };
+// `asGitFrom`: when its `.threadbear` was seen as git checked it out (asGitFrom).
+export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; patchFile: string; asGitFrom?: number } | { ok: false; reason: string };
 
 // Makes the thread's worktree from main in the main checkout. A leftover
 // branch of the thread's name is a reason, never overwritten.
@@ -195,7 +196,12 @@ export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; pa
 export type MakeWorktreeOptions = { cwd: string; threadId: string; patch: WorktreePatch; inUse?: (dir: string) => boolean };
 export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   // One at a time, so two new threads never take the same spare or slot.
-  const made = making.then(() => makeWorktreeNow(opts));
+  const made = making.then(async (): Promise<MadeWorktree> => {
+    const m = await makeWorktreeNow(opts);
+    if (!m.ok) return m;
+    const from = await asGitFrom(m.worktree.path, path.dirname(path.dirname(m.patchFile)));
+    return from === undefined ? m : { ...m, asGitFrom: from };
+  });
   making = made.then(
     () => undefined,
     () => undefined,
@@ -204,6 +210,19 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
 }
 
 let making: Promise<void> = Promise.resolve();
+
+// The moment from which `folder`, a worktree's `.threadbear` that git just
+// checked out, holds what git has at HEAD and nothing else (no edit, no
+// untracked or ignored file): taken before git looks, so anything written
+// there since has a later ctime (patch-trust.ts madeFresh). Undefined when
+// it doesn't, or git can't say.
+export async function asGitFrom(where: string, folder: string): Promise<number | undefined> {
+  const at = Date.now();
+  const rel = path.relative(where, folder);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
+  const r = await git(where, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored', '--', `:(literal)${rel}`]);
+  return r.ok && r.stdout === '' ? at : undefined;
+}
 
 async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   const top = await gitOut(opts.patch.folder, ['rev-parse', '--show-toplevel']);
