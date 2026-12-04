@@ -255,42 +255,64 @@ const UNVOUCHED_VERSION = 2;
 
 const CHANGE_CACHE_TTL_MS = 30_000;
 const CHANGE_CACHE_MAX = 256;
+const SAFE_GIT_REF = /^refs\/[A-Za-z0-9._/@+-]+$/;
 
-// Lightweight stamp of a repo's current Git HEAD / ref / index state so
-// scriptChanges() invalidates immediately when an uncommitted edit is staged
-// or committed with identical file bytes (no git subprocess needed).
-function gitStateStamp(folder: string): string {
+// Lightweight, non-blocking stamp of a repo's current Git HEAD / ref / reftable
+// / index state so scriptChanges() invalidates immediately when an uncommitted
+// edit is staged, committed, or moved by a ref update with identical file bytes.
+// Every file read uses readHead() (O_NONBLOCK + fstat.isFile() + 8 KB cap) so a
+// planted FIFO or device path can never block the runner's event loop.
+function gitStateStamp(folder: string): string | undefined {
   let dir = path.resolve(folder);
   let gitDir: string | undefined;
   for (;;) {
     const dotGit = path.join(dir, '.git');
+    let st: Stats | undefined;
     try {
-      const st = fs.statSync(dotGit);
+      st = fs.lstatSync(dotGit);
+    } catch {
+      // keep walking up
+    }
+    if (st) {
       if (st.isDirectory()) {
         gitDir = dotGit;
         break;
       }
-      if (st.isFile()) {
-        const line = fs.readFileSync(dotGit, 'utf8').trim();
-        const m = /^gitdir:\s*(.+)$/.exec(line);
-        if (m) gitDir = path.resolve(dir, m[1]!.trim());
+      if (st.isFile() || st.isSymbolicLink()) {
+        try {
+          const target = fs.statSync(dotGit);
+          if (target.isDirectory()) {
+            gitDir = dotGit;
+            break;
+          }
+          if (target.isFile()) {
+            const p = gitdirLine(readHead(dotGit));
+            if (p) gitDir = path.resolve(dir, p);
+          }
+        } catch {
+          return undefined;
+        }
         break;
       }
-    } catch {
-      // keep walking up
+      return undefined;
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   if (!gitDir) return 'nogit';
+  const readOptional = (p: string): { ok: true; text?: string } | { ok: false } => {
+    try {
+      return { ok: true, text: readHead(p).trim() };
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? { ok: true } : { ok: false };
+    }
+  };
   let commonDir = gitDir;
-  try {
-    const common = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
-    if (common) commonDir = path.resolve(gitDir, common);
-  } catch {
-    // not a linked worktree
-  }
+  const commonRead = readOptional(path.join(gitDir, 'commondir'));
+  if (!commonRead.ok) return undefined;
+  if (commonRead.text) commonDir = path.resolve(gitDir, commonRead.text);
   const statStamp = (p: string): string => {
     try {
       const st = fs.statSync(p);
@@ -299,25 +321,41 @@ function gitStateStamp(folder: string): string {
       return '-';
     }
   };
-  let head = '';
-  try {
-    head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
-  } catch {
-    // missing HEAD
-  }
+  const headRead = readOptional(path.join(gitDir, 'HEAD'));
+  if (!headRead.ok) return undefined;
+  const head = headRead.text ?? '';
   let refVal = '';
   if (head.startsWith('ref:')) {
     const ref = head.slice(4).trim();
-    const readRef = (base: string): string | undefined => {
+    if (!SAFE_GIT_REF.test(ref) || ref.includes('..') || ref.includes('//')) return undefined;
+    const readRefIn = (base: string): { ok: true; text?: string } | { ok: false } => {
+      const realBase = realpath(base);
+      const candidate = path.resolve(realBase, ref);
+      if (!isInside(candidate, realBase)) return { ok: false };
+      let realCandidate: string;
       try {
-        return fs.readFileSync(path.join(base, ref), 'utf8').trim();
+        realCandidate = realpath(candidate);
       } catch {
-        return undefined;
+        return { ok: true };
       }
+      if (!isInside(realCandidate, realBase)) return { ok: false };
+      return readOptional(realCandidate);
     };
-    refVal = readRef(gitDir) ?? (commonDir !== gitDir ? readRef(commonDir) : undefined) ?? '';
+    const r1 = readRefIn(gitDir);
+    if (!r1.ok) return undefined;
+    if (r1.text !== undefined) refVal = r1.text;
+    else if (commonDir !== gitDir) {
+      const r2 = readRefIn(commonDir);
+      if (!r2.ok) return undefined;
+      refVal = r2.text ?? '';
+    }
   }
-  return `${gitDir}\0${head}\0${refVal}\0${statStamp(path.join(commonDir, 'packed-refs'))}\0${statStamp(path.join(gitDir, 'index'))}`;
+  // Git's reftable backend updates reftable/tables.list atomically on every ref change.
+  const rt1 = readOptional(path.join(gitDir, 'reftable', 'tables.list'));
+  if (!rt1.ok) return undefined;
+  const rt2 = commonDir !== gitDir ? readOptional(path.join(commonDir, 'reftable', 'tables.list')) : { ok: true as const, text: '' };
+  if (!rt2.ok) return undefined;
+  return `${gitDir}\0${head}\0${refVal}\0${rt1.text ?? ''}\0${rt2.text ?? ''}\0${statStamp(path.join(commonDir, 'packed-refs'))}\0${statStamp(path.join(gitDir, 'index'))}`;
 }
 
 export class PatchTrust implements PatchTrustStore {
@@ -644,14 +682,12 @@ export class PatchTrust implements PatchTrustStore {
       if (!last) return undefined;
       const was = Object.fromEntries(Object.entries(last.files).filter(([p]) => Object.hasOwn(files, p)));
       if (!Object.keys(files).some((p) => was[p] !== files[p])) return undefined;
-      const cacheKey = `${folder}\0${key}\0${last.at}\0${last.head ?? ''}\0${gitStateStamp(folder)}\0${stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
+      const stamp = gitStateStamp(folder);
+      if (stamp === undefined) return await describeChanges({ ...last, files: fileShas(Object.entries(was)) }, files, folder);
+      const cacheKey = `${folder}\0${key}\0${last.at}\0${last.head ?? ''}\0${stamp}\0${stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
       const now = Date.now();
       const cached = this.changeCache.get(cacheKey);
-      if (cached && now - cached.at < CHANGE_CACHE_TTL_MS) {
-        this.changeCache.delete(cacheKey);
-        this.changeCache.set(cacheKey, cached);
-        return cached.value;
-      }
+      if (cached && now - cached.at < CHANGE_CACHE_TTL_MS) return cached.value;
       const pending = this.changeInFlight.get(cacheKey);
       if (pending) return await pending;
       const gen = this.changeCacheGen;
@@ -659,18 +695,16 @@ export class PatchTrust implements PatchTrustStore {
         .then((value) => {
           if (this.changeCacheGen === gen) {
             const storedAt = Date.now();
-            this.changeCache.delete(cacheKey);
             if (this.changeCache.size >= CHANGE_CACHE_MAX) {
               for (const [k, v] of this.changeCache) {
                 if (storedAt - v.at >= CHANGE_CACHE_TTL_MS) this.changeCache.delete(k);
               }
             }
-            while (this.changeCache.size >= CHANGE_CACHE_MAX) {
-              const oldest = this.changeCache.keys().next().value;
-              if (oldest === undefined) break;
-              this.changeCache.delete(oldest);
+            // Keep existing live entries when at capacity so an ordered scan
+            // above CHANGE_CACHE_MAX retains hits instead of thrashing every key.
+            if (this.changeCache.has(cacheKey) || this.changeCache.size < CHANGE_CACHE_MAX) {
+              this.changeCache.set(cacheKey, { at: storedAt, value });
             }
-            this.changeCache.set(cacheKey, { at: storedAt, value });
           }
           return value;
         })
