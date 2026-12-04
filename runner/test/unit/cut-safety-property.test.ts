@@ -89,17 +89,11 @@ test('cutSafely never leaks part of a secret, never splits an emoji, and stays w
   });
 });
 
-// A tail's mark goes before it, so it joins onto what follows. Callers use
-// '…' (schedule-check.ts, mail-watch.ts): an ASCII '...' there hides a secret
-// from rules whose lookbehind refuses a '.' (the key=value rule's name, and
-// the connection URL rule until 4 Dec), so it's not one a tail may take.
-const tailCase = chain(pieces, (ps) => {
-  const len = ps.reduce((n, p) => n + p.text.length, 0);
-  return record({ ps: constant(ps), max: int(0, len + 2), mark: elementOf('', '…') });
-});
-
+// A tail's mark goes before it, so it joins onto what follows: an ASCII
+// '...' there hid a secret from rules whose lookbehind refused a '.' (the
+// connection URL rule and the key=value rule's name, until 4 Dec).
 test('tailSafely never leaks part of a secret and never starts in half an emoji', async () => {
-  await check('tailSafely', tailCase, ({ ps, max, mark }) => {
+  await check('tailSafely', cutCase, ({ ps, max, mark }) => {
     const text = ps.map((p) => p.text).join('');
     const out = tailSafely(text, max, mark);
     assert.equal(leaked(out, scrubbedSecrets(ps)), undefined, `leaked from ${JSON.stringify(out)}`);

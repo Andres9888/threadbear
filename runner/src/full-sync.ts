@@ -91,7 +91,7 @@ export function bytes(s: string): number {
 export function cutUtf8(s: string, max: number): string {
   const buf = Buffer.from(s, 'utf8');
   if (buf.length <= max) return s;
-  let end = max;
+  let end = Math.max(0, Math.floor(max));
   while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
   return buf.subarray(0, end).toString('utf8');
 }

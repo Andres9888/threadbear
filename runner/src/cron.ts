@@ -194,7 +194,10 @@ export function nextRun(spec: CronSpec, afterMs: number, zone: string): number |
   // were never looked at (a property test's counterexample, 4 Dec: from 1:59
   // on Sydney's jump day, "30 2 * * *" went to the next day).
   const now = wallAt(afterMs, zone);
-  const s = new Date(Date.UTC(now.y, now.mo - 1, now.d, now.h, now.mi + 1));
+  // setUTCFullYear, as Date.UTC takes a year below 100 as 19xx.
+  const s = new Date(0);
+  s.setUTCFullYear(now.y, now.mo - 1, now.d);
+  s.setUTCHours(now.h, now.mi + 1, 0, 0);
   const start: Wall = { y: s.getUTCFullYear(), mo: s.getUTCMonth() + 1, d: s.getUTCDate(), h: s.getUTCHours(), mi: s.getUTCMinutes() };
   let w: Wall = { ...start };
   const limit = start.y + 5;

@@ -616,3 +616,37 @@ test("a connection URL with digits, dots, pluses or dashes right before its sche
     assert.ok(performance.now() - started < 30_000, unit);
   }
 });
+
+test("a connection URL's password goes whole: an @ in it, or no user before it", async () => {
+  // Cross-lab review of the fix above (4 Dec): the password stopped at its
+  // first "@", so the rest went up, and "redis://:pw@host" wasn't matched.
+  const backend = (await import("../../../convex/redaction.ts")) as { scrubText: typeof scrubText };
+  const cases: [string, string][] = [
+    ["postgres://alice:Sup3rSecret@Pw@db/app", "postgres://alice:[REDACTED]@db/app"],
+    ["postgres://alice:p@ssword123@db/app", "postgres://alice:[REDACTED]@db/app"],
+    ["redis://:Sup3rSecretPw@localhost:6379", "redis://:[REDACTED]@localhost:6379"],
+  ];
+  for (const [text, want] of cases) for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), want);
+  assert.ok(!scrubText("DATABASE_DSN=...postgres://alice:Password@W0rd2@db/app").includes("W0rd2"));
+  assert.equal(scrubText("see me@example.com and https://example.com/a@b"), "see me@example.com and https://example.com/a@b");
+});
+
+test("a credential's name after a dot, a bracket or an underscore still marks it", async () => {
+  // Cross-lab review, 4 Dec: the name had to start a run, so a field of an
+  // expression (obj?.accessToken) or a name after "..." kept its value.
+  const backend = (await import("../../../convex/redaction.ts")) as { scrubText: typeof scrubText };
+  for (const [lead, sep] of [["...", "="], ["items[0].", " = "], ["getConfig().", " = "], ["obj?.", " = "], [".", " = "], ["_", " = "], ["1", "="]]) {
+    for (const name of ["password", "apiKey", "accessToken"]) {
+      const text = `${lead}${name}${sep}"Sup3rSecretValue1"`;
+      for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), `${lead}${name}${sep}"[REDACTED]"`, text);
+    }
+  }
+  assert.equal(scrubText('..."password":"Sup3rSecretValue1"'), '..."password":"[REDACTED]"');
+  // Still a name with "public" in it, and still not part way into a name.
+  assert.equal(scrubText("PUBLIC_API.secret=Sup3rSecretValue1"), "PUBLIC_API.secret=Sup3rSecretValue1");
+  for (const unit of ["._", "a._", '"a', "_a=", "1"]) {
+    const started = performance.now();
+    scrubText(unit.repeat(300_000));
+    assert.ok(performance.now() - started < 30_000, unit);
+  }
+});

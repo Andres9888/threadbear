@@ -351,10 +351,10 @@ export async function runDev(client: RunnerClient, cmd: string, args: string[], 
 }
 
 // For commands printed to paste into a shell; the default data dir has a space.
-// Not bare with a leading "=": zsh reads "=ls" as ls's path, and "=x" with no
-// command x as an error (shell-quote-property.test.ts).
+// Never bare with an "=": zsh reads "=ls" as ls's path (shell-quote-property
+// .test.ts), and a first word "a=b" is an assignment, not a command.
 export function shQuote(s: string): string {
-  return /^[\w@%+:,./-][\w@%+=:,./-]*$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+  return /^[\w@%+:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
 // Why tb restart won't restart this runner, if it won't. onIt: the runner

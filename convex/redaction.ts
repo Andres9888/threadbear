@@ -215,9 +215,13 @@ const secretRules: SecretRule[] = [
     // runs like "ab-ab-ab-...", which a plain \b start rescans quadratically.
     // The run may open with digits, dots, pluses or dashes before the scheme
     // ("1.postgres://", "...redis://"): starting only at a letter, none of
-    // those matched at all (a property test's counterexample, 4 Dec).
+    // those matched at all (a property test's counterexample, 4 Dec). The user
+    // may be empty (redis://:pw@host), and the password runs to the last "@"
+    // before the host, so one holding an "@" goes whole (cross-lab review,
+    // 4 Dec: "alice:Password@W0rd2@db" sent "W0rd2"). It can't run past a "/",
+    // and every "://" has one, so tries never overlap: still linear.
     pattern:
-      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']+:)([^\s@/"']{8,})(@)/gi,
+      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']*:)([^\s/"']{8,})(@)/gi,
     replace: (_match, before, _password, at) => `${before}${REDACTED}${at}`,
   },
   // macOS Keychain passwords on the command line: security
@@ -247,11 +251,16 @@ const secretRules: SecretRule[] = [
   },
   // Assignments and fields whose name marks a credential, for example
   // AGENT_ARCHIVE_ENROLLMENT_SECRET=..., AUTH_PRIVATE_KEY="..." or JSON
-  // "password": "...". Only the value is replaced.
+  // "password": "...". Only the value is replaced. A quoted name needs nothing
+  // before it; a bare one starts a run, which may open with digits, dots or
+  // underscores kept as they are (obj?.accessToken = "...", .password=...,
+  // items[0].password, _api_key: cross-lab review, 4 Dec). Those and the
+  // name's first letter can't overlap, so a run is tried once: still linear.
   {
     pattern:
-      /(?<![A-Za-z0-9_.])(["']?)([A-Za-z][A-Za-z0-9_.-]{0,80})\1(\s*[:=]\s*)(?:"((?:[^"\\\n]|\\.){12,})"|'([^'\n]{12,})'|\\"([^"\\\n]{12,})\\"|([^\s"'`,;(){}[\]<>\\]{12,}))/g,
-    replace: (match, quote, name, separator, ...values) => {
+      /(?:(["'])([A-Za-z][A-Za-z0-9_.-]{0,80})\1|((?<![A-Za-z0-9_.])[0-9_.]*)([A-Za-z][A-Za-z0-9_.-]{0,80}))(\s*[:=]\s*)(?:"((?:[^"\\\n]|\\.){12,})"|'([^'\n]{12,})'|\\"([^"\\\n]{12,})\\"|([^\s"'`,;(){}[\]<>\\]{12,}))/g,
+    replace: (match, quote, quotedName, lead, bareName, separator, ...values) => {
+      const name = quotedName ?? bareName ?? "";
       const [doubleQuoted, singleQuoted, escapedQuoted, bare] = values;
       const value = doubleQuoted ?? singleQuoted ?? escapedQuoted ?? bare ?? "";
       if (!nameHoldsSecret(name) || refersToSecret(value, bare === undefined)) {
@@ -265,7 +274,8 @@ const secretRules: SecretRule[] = [
             : escapedQuoted !== undefined
               ? `\\"${REDACTED}\\"`
               : REDACTED;
-      return `${quote}${name}${quote}${separator}${redactedValue}`;
+      const named = quote === undefined ? `${lead ?? ""}${name}` : `${quote}${name}${quote}`;
+      return `${named}${separator}${redactedValue}`;
     },
   },
 ];
