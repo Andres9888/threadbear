@@ -313,6 +313,8 @@ async function prompt(id, p) {
   const last = text.split('\n').at(-1).trim();
   const [word, ...rest] = last.split(' ');
   if (word === 'hang') return; // answers only session/cancel
+  // Cursor's words when its API can't be reached after its own retries (3 Dec).
+  if (word === 'netdrop') return send({ id, error: { code: -32603, message: 'RetriableError: [unavailable] getaddrinfo ENOTFOUND agentn.global.api5.cursor.sh' } });
   if (GROK) return grokPrompt(id, p, s, word, rest);
   if (AGY) return agyPrompt(id, p, s, word, rest);
   if (word === 'write') await runTool(p.sessionId, s.cwd, 'edit', { filePath: rest[0], content: rest.slice(1).join(' ') }, [{ path: rest[0] }], () => fs.writeFileSync(rest[0], rest.slice(1).join(' ')));

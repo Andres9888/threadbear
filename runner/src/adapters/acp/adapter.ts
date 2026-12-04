@@ -281,6 +281,12 @@ export const TURN_LIMITS_MS = 5_000;
 // one that ran out of usage always does.
 export const LIMITS_EVERY_MS = 5 * 60_000;
 
+// What an ACP agent says when its API couldn't be reached: a DNS miss, no
+// route, a dropped or refused connection. Codes only, so an agent's own
+// words about a tool that hit one (a failed fetch it ran) don't count:
+// failureFor sees only the turn's own failure.
+export const ACP_NETWORK_TEXT = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL)\b|getaddrinfo|\[unavailable\]/;
+
 export class AcpAdapter implements AgentAdapter {
   readonly provider;
   readonly settingsApplyNextTurn = true;
@@ -3152,6 +3158,10 @@ export class AcpSession implements AgentSession {
     const quotaNote = (!e || (rpc && rpc.httpStatus === undefined && genericRpcMessage(rpc.message))) ? turn.quota?.message : undefined;
     const detail = fromRpc ?? noted ?? quotaNote ?? thrown ?? turn.failure?.message ?? 'The agent stopped with an error.';
     const httpStatus = rpc?.httpStatus ?? turn.failure?.httpStatus;
+    // The agent couldn't reach its API at all, after its own retries (Cursor's
+    // "RetriableError: [unavailable] getaddrinfo ENOTFOUND ...", 3 Dec): the
+    // runner waits and carries on, as for Claude and Codex (onNetworkLost).
+    if (httpStatus === undefined && ACP_NETWORK_TEXT.test(detail)) return { error: detail, errorKind: 'network' };
     if (!outOfUsage({ message: detail, httpStatus })) return { error: detail };
     const name = providerName(this.deps.agent.provider);
     return { error: `${this.opts.account.id} is out of ${name} usage, so ${name} stopped before doing anything (${detail.replace(/[.\s]+$/, '')}).`, errorKind: 'usageLimit' };
