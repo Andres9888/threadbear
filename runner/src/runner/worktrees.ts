@@ -8,7 +8,7 @@ import type { Action, EventBody } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { threadBinDir, threadEnv } from '../restart.ts';
-import { cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
+import { cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, type MadeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
 import { untrustedGit } from '../safe-git.ts';
 import { landRefusal } from '../follow-origin.ts';
 import { atomicWriteFileSync, isDirectory } from '../fsutil.ts';
@@ -145,7 +145,7 @@ export const worktreesPart = {
     // Made afresh from main (or a spare reset to it): what a move left
     // there is gone, so the checkout's own trust reaches it again.
     this.patchTrust.vouch?.(made.worktree.path);
-    if (made.asGitFrom !== undefined) this.patchTrust.madeFresh?.(path.dirname(path.dirname(made.patchFile)), made.asGitFrom);
+    this.madeFresh(made);
     // Archived while it was being made: the archive didn't know of it, so
     // its cleanup is owed (archiveWhenGone runs it once this is done).
     this.slot(st, { kind: 'made', worktree: made.worktree, owed: Boolean(rec.archivedAt) });
@@ -159,6 +159,19 @@ export const worktreesPart = {
     // point setting it up.
     if (rec.archivedAt) return;
     await this.setUpWorktree(st, made, patch, turnId);
+  },
+
+  // A worktree just made from main: its patch folder's look for writes
+  // Threadbear didn't make starts from then (patch-trust.ts madeFresh). Not
+  // saved (a full disk, say) is only the old look, and the worktree still
+  // has to be recorded, so it's logged, not thrown.
+  madeFresh(this: Runner, made: Extract<MadeWorktree, { ok: true }>): void {
+    if (!made.asGit) return;
+    try {
+      this.patchTrust.madeFresh?.(path.dirname(path.dirname(made.patchFile)), made.asGit);
+    } catch (e) {
+      this.log.warn("couldn't record a new worktree's patch folder as made", { path: made.worktree.path, error: String(e) });
+    }
   },
 
   // A new worktree's setup (the patch's `setup`), run from the worktree's
@@ -632,7 +645,7 @@ export const worktreesPart = {
       return undefined;
     }
     this.patchTrust.vouch?.(made.worktree.path);
-    if (made.asGitFrom !== undefined) this.patchTrust.madeFresh?.(path.dirname(path.dirname(made.patchFile)), made.asGitFrom);
+    this.madeFresh(made);
     return { made, patch };
   },
 

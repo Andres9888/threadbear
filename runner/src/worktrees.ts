@@ -23,6 +23,7 @@ import { untrustedGit, verifyGitObjects } from './safe-git.ts';
 import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
 import { createWeaveLogBuffer, type MergeDriverOption, stripWeaveLog, type WeaveLogBuffer, weaveMergeArgs } from './weave-merge.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
+import { folderScan } from './patch-repos.ts';
 import { LAND_TIMES_FILE, isCarried, joinQueue, leaveQueue, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 
 // What a thread's record keeps about its worktree.
@@ -175,8 +176,9 @@ export function sameSubfolder(cwd: string, from: string, to: string): string {
 // --------------------------------------------------------------- making
 
 // `patchFile`: the worktree's own copy of the patch that asked for it.
-// `asGitFrom`: when its `.threadbear` was seen as git checked it out (asGitFrom).
-export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; patchFile: string; asGitFrom?: number } | { ok: false; reason: string };
+// `asGit`: when its `.threadbear` was seen as git checked it out, and what
+// it held then (asGitFrom).
+export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; patchFile: string; asGit?: AsGit } | { ok: false; reason: string };
 
 // Makes the thread's worktree from main in the main checkout. A leftover
 // branch of the thread's name is a reason, never overwritten.
@@ -199,8 +201,8 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   const made = making.then(async (): Promise<MadeWorktree> => {
     const m = await makeWorktreeNow(opts);
     if (!m.ok) return m;
-    const from = await asGitFrom(m.worktree.path, path.dirname(path.dirname(m.patchFile)));
-    return from === undefined ? m : { ...m, asGitFrom: from };
+    const asGit = await asGitFrom(m.worktree.path, path.dirname(path.dirname(m.patchFile)));
+    return asGit ? { ...m, asGit } : m;
   });
   making = made.then(
     () => undefined,
@@ -213,15 +215,28 @@ let making: Promise<void> = Promise.resolve();
 
 // The moment from which `folder`, a worktree's `.threadbear` that git just
 // checked out, holds what git has at HEAD and nothing else (no edit, no
-// untracked or ignored file): taken before git looks, so anything written
-// there since has a later ctime (patch-trust.ts madeFresh). Undefined when
-// it doesn't, or git can't say.
-export async function asGitFrom(where: string, folder: string): Promise<number | undefined> {
-  const at = Date.now();
+// untracked or ignored file, no submodule, whose files status doesn't
+// look in), and what it held then (folderScan's fingerprint, for Windows,
+// where trust goes by what a folder holds). Both are taken before git
+// looks: a write after that has a later ctime, and leaves the folder
+// unlike the fingerprint (patch-trust.ts madeFresh). Undefined when it
+// isn't so, or git can't say.
+export type AsGit = { at: number; fp: string };
+export async function asGitFrom(where: string, folder: string): Promise<AsGit | undefined> {
   const rel = path.relative(where, folder);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
-  const r = await git(where, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored', '--', `:(literal)${rel}`]);
-  return r.ok && r.stdout === '' ? at : undefined;
+  const at = Date.now();
+  let fp: string;
+  try {
+    fp = folderScan(realpath(folder)).fp;
+  } catch {
+    return undefined;
+  }
+  const spec = `:(literal)${rel}`;
+  const staged = await git(where, ['ls-files', '--stage', '-z', '--', spec]);
+  if (!staged.ok || staged.stdout.split('\0').some((l) => l.startsWith('160000 '))) return undefined;
+  const r = await git(where, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored', '--', spec]);
+  return r.ok && r.stdout === '' ? { at, fp } : undefined;
 }
 
 async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree> {

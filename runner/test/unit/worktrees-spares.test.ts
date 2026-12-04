@@ -795,9 +795,9 @@ test("a new worktree's patch folder counts as git's only when nothing in it diff
   assert.ok(made.ok);
   const folder = path.join(made.worktree.path, '.threadbear');
   const before = Date.now();
-  const at = await asGitFrom(made.worktree.path, folder);
-  assert.ok(at !== undefined && at >= before);
-  assert.ok(made.asGitFrom !== undefined, 'makeWorktree says so itself');
+  const seen = await asGitFrom(made.worktree.path, folder);
+  assert.ok(seen && seen.at >= before && seen.fp);
+  assert.ok(made.asGit, 'makeWorktree says so itself');
   fs.writeFileSync(path.join(folder, 'patches', 'extra.ts'), 'export default {};\n');
   assert.equal(await asGitFrom(made.worktree.path, folder), undefined, 'an untracked file');
   fs.rmSync(path.join(folder, 'patches', 'extra.ts'));
