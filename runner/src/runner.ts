@@ -86,7 +86,7 @@ import { decidingWindows, MIN_ROOM_PERCENT, pickAccount as pickByRoom, type Usag
 import { FUNDED_DETAIL } from './adapters/acp/grok-billing.ts';
 import { outOfUsage } from './adapters/acp/connection.ts';
 import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from './config.ts';
-import { limitWhy, loginOk, nextLogin, pickInPool, poolAccounts } from './pools.ts';
+import { UNKNOWN_WAIT_MS, limitWhy, loginOk, nextLogin, pickInPool, poolAccounts } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
 import { isDirectory } from './fsutil.ts';
@@ -3836,22 +3836,34 @@ export class Runner {
         // A login that just ran dry: the reading its CLI took after the turn
         // is what it ran dry at, if less than the reading before it.
         const was = this.dryRoom.get(id);
-        const dry = was !== undefined && (this.ranDry.get(id) ?? 0) > this.clock.now();
+        const now = this.clock.now();
+        const dry = was !== undefined && (this.ranDry.get(id) ?? 0) > now;
+        // When a block no window explains ends, if the CLI said and it's ahead.
+        const ownEnd = o.blocked && o.blockedUntil !== undefined && o.blockedUntil > now ? o.blockedUntil : undefined;
+        // Else, on a login no limit recheck reads (Claude), the documented 30
+        // minutes: markRanDry may never come (a pinned thread doesn't mark,
+        // a restart or a turn that completes skips it), and nothing else
+        // would end it. A window at its limit still wins (UsageStore.record).
+        const noRecheck = !this.adapters[rt.sessionProvider ?? rec.provider]?.readLimits;
+        const end = ownEnd ?? (o.blocked && noRecheck ? now + UNKNOWN_WAIT_MS : undefined);
         if (dry) {
           const deciding = decidingWindows(o);
           const least = o.blocked ? 0 : deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : was;
           this.dryRoom.set(id, Math.min(was, least));
           // And it holds until the window at its limit resets, if it says.
           const ends = deciding.filter((w) => w.remainingPercent < MIN_ROOM_PERCENT && w.resetsAt).map((w) => Date.parse(w.resetsAt!)).filter(Number.isFinite);
+          if (ownEnd !== undefined) ends.push(ownEnd);
           if (o.blocked && ends.length) this.ranDry.set(id, Math.max(this.ranDry.get(id) ?? 0, ...ends));
         }
         try {
           this.usage?.record(id, {
             windows: o.windows,
-            // While it's dry the store keeps it blocked, whatever this
-            // session's reading says (a 402 while Grok still reads room, or
-            // another session's), so limit-recheck goes on reading it.
-            ...(dry && o.blocked !== true ? { blocked: true, blockedUntil: this.ranDry.get(id) } : o.blocked !== undefined ? { blocked: o.blocked } : {}),
+            // While it's dry the store keeps it blocked until the runner's
+            // end for it, whatever this session's reading says (a 402 while
+            // Grok still reads room, or another session's), so limit-recheck
+            // goes on reading it; a blocked reading with no end of its own
+            // mustn't leave a block nothing ends either.
+            ...(dry ? { blocked: true, blockedUntil: this.ranDry.get(id) } : o.blocked !== undefined ? { blocked: o.blocked, ...(end !== undefined ? { blockedUntil: end } : {}) } : {}),
             ...(o.email ? { email: o.email } : {}),
             ...(o.plan ? { plan: o.plan } : {}),
             ...(o.resets ? { resets: o.resets } : {}),

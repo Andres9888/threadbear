@@ -450,7 +450,10 @@ export const poolsPart = {
       if (account.email) this.dryEmail?.set(account.id, account.email.toLowerCase());
       else this.dryEmail?.delete(account.id);
     }
-    if (account.usage?.blocked) return;
+    // The reading may already say so, with when it ends: that end stands. A
+    // block with none (a rejection that named no reset) gets this one, or
+    // nothing would end it on a login no recheck reads (Claude).
+    if (account.usage?.blocked && this.usage?.blockedUntil?.(account.id) !== undefined) return;
     try {
       // Only write a 0% five-hour window when we have its real future reset
       // time; a synthetic 0% window without resetsAt never expires in

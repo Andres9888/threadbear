@@ -494,7 +494,9 @@ thread to another login when the one it's on runs out of room.
   window, and `usage.source` is `"shared"` when another runner's was the
   newest. A shared reading Token Stats called stale is left out, and one
   that says `blocked`, taken after this runner last read the login,
-  blocks it here too until a window at its limit resets. Only readings
+  blocks it here too until a window at its limit resets, or, with none
+  at its limit to say, for 30 minutes after it was read (that runner's
+  row can say blocked for good once it's away). Only readings
   marked `byOwnerKey` (backend API 53) count, the ones the main Mac's key
   wrote; a runner key's go to nobody, and a runner takes no unmarked one
   (all of them, from an older backend). Which logins a runner key's
