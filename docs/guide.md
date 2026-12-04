@@ -378,7 +378,8 @@ desktop app on a Mac opens a review in the pane beside the thread instead,
 which goes wide enough for it and back when you close it. You see one option
 at a time: its pictures, pages, clips and sounds one under the other, with the
 agent's notes under each. A page is live, a clip plays where it is, and a
-sound has a play bar. A note with a small coloured ring points at part of the
+sound has a play bar; once you've clicked in the pane, Space plays or pauses
+the clip or sound you're on. A note with a small coloured ring points at part of the
 picture, circled there in the same colour; the pen on the pane's bar hides
 those marks, and then one shows only while you point at its note. Along the
 bottom is a small picture of every option: click one to see it, and tick the

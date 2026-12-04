@@ -71,11 +71,27 @@ function Note({ text }: { text: string }) {
 }
 
 /** One thing playing at a time: starting a clip or sound stops the last, and
- *  the host stops it as the page goes out of sight (`pause`). */
-const player: { stop?: () => void } = {};
+ *  the host stops it as the page goes out of sight (`pause`). `playing` is
+ *  the shot that's playing now and `last` the one last started, for Space. */
+const player: { stop?: () => void; playing?: number; last?: number } = {};
 function stopPlaying(): void {
   player.stop?.();
   delete player.stop;
+  delete player.last;
+}
+
+/** Each clip's and sound's play-or-pause, by its shot's place, for Space. */
+const toggles = new Map<number, () => void>();
+
+/** What Space plays or pauses: what's playing, or else the shot being looked
+ *  at, the one last played, or the option's first clip or sound. */
+function spaceToggle(looking: number): (() => void) | undefined {
+  const first = [...toggles.keys()].sort((a, b) => a - b)[0];
+  for (const shot of [player.playing, looking, player.last, first]) {
+    const toggle = shot === undefined ? undefined : toggles.get(shot);
+    if (toggle) return toggle;
+  }
+  return undefined;
 }
 
 function Shot(props: {
@@ -89,8 +105,10 @@ function Shot(props: {
   /** The option's own note, under its first shot's. */
   lead?: string;
   onTime: (shot: number, time: number | undefined) => void;
+  /** A clip or sound was started: it's the one being looked at. */
+  onStart: (shot: number) => void;
 }) {
-  const { option, index, shot, pictures, marksOn, liveHtml, lead, onTime } = props;
+  const { option, index, shot, pictures, marksOn, liveHtml, lead, onTime, onStart } = props;
   const pic = pictures.get(shot.src);
   const mediaUrl = shot.media ? pictures.get(shot.media)?.url : undefined;
   const [hot, setHot] = useState<number | null>(null);
@@ -131,14 +149,28 @@ function Shot(props: {
   const start = () => {
     stopPlaying();
     player.stop = () => media.current?.pause();
+    player.last = index;
     setStarted(true);
+    onStart(index);
+    // A clip's player isn't there until it's started, and then plays by itself.
     void media.current?.play().catch(() => undefined);
   };
-  const toggleSound = () => {
+  const toggle = () => {
     const el = media.current;
-    if (!el) return;
-    if (el.paused) start();
+    if (!el || el.paused) start();
     else el.pause();
+  };
+  const playable = (isVideo || isAudio) && !!mediaUrl;
+  useEffect(() => {
+    if (!playable) return undefined;
+    toggles.set(index, toggle);
+    return () => {
+      if (toggles.get(index) === toggle) toggles.delete(index);
+    };
+  });
+  const nowPlaying = (on: boolean) => {
+    if (on) player.playing = index;
+    else if (player.playing === index) delete player.playing;
   };
   const told = useRef(-1);
   const tell = (el: HTMLMediaElement) => {
@@ -155,7 +187,7 @@ function Shot(props: {
     <section className="rp-shot" data-shot={index}>
       {shot.title ? <div className="rp-title">{shot.title}</div> : null}
       <div ref={box} className={`rp-media${isAudio ? ' rp-sound' : ''}`} style={{ aspectRatio: String(aspect) }} role="img" aria-label={label}>
-        {pic?.url && shot.preview !== false && !(live && frameLoaded) ? (
+        {pic?.url && !isAudio && shot.preview !== false && !(live && frameLoaded) ? (
           <img
             className={isPage ? 'rp-top' : undefined}
             src={pic.url}
@@ -186,13 +218,17 @@ function Shot(props: {
             autoPlay
             loop
             playsInline
-            onPause={(e) => onTime(index, e.currentTarget.currentTime)}
+            onPlay={() => nowPlaying(true)}
+            onPause={(e) => {
+              nowPlaying(false);
+              onTime(index, e.currentTarget.currentTime);
+            }}
             onSeeked={(e) => onTime(index, e.currentTarget.currentTime)}
             onTimeUpdate={(e) => tell(e.currentTarget)}
           />
         ) : null}
         {isVideo && mediaUrl && !started ? (
-          <button className="rp-play" onClick={start} aria-label={`Play ${label}`} title="Play">
+          <button className="rp-play" onClick={start} aria-label={`Play ${label}`} title="Play (Space)">
             <PlayIcon />
           </button>
         ) : null}
@@ -202,8 +238,12 @@ function Shot(props: {
               ref={take}
               src={mediaUrl}
               preload="metadata"
-              onPlay={() => setSound((s) => ({ ...s, playing: true }))}
+              onPlay={() => {
+                nowPlaying(true);
+                setSound((s) => ({ ...s, playing: true }));
+              }}
               onPause={(e) => {
+                nowPlaying(false);
                 setSound((s) => ({ ...s, playing: false }));
                 onTime(index, e.currentTarget.currentTime);
               }}
@@ -218,7 +258,7 @@ function Shot(props: {
               }}
             />
             <div className="rp-sound-bar">
-              <button className="rp-sound-play" onClick={toggleSound} aria-label={sound.playing ? `Pause ${label}` : `Play ${label}`} title={sound.playing ? 'Pause' : 'Play'}>
+              <button className="rp-sound-play" onClick={toggle} aria-label={sound.playing ? `Pause ${label}` : `Play ${label}`} title={sound.playing ? 'Pause (Space)' : 'Play (Space)'}>
                 {sound.playing ? <PauseIcon /> : <PlayIcon />}
               </button>
               <div
@@ -230,7 +270,8 @@ function Shot(props: {
                   el.currentTime = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width))) * sound.duration;
                 }}
               >
-                <div className="rp-sound-fill" style={{ width: `${sound.duration ? (sound.time / sound.duration) * 100 : 0}%` }} />
+                {pic?.url ? <img src={pic.url} alt="" draggable={false} /> : null}
+                {sound.playing || sound.time > 0 ? <div className="rp-sound-fill" style={{ width: `${sound.duration ? (sound.time / sound.duration) * 100 : 0}%` }} /> : null}
               </div>
               <span className="rp-sound-time">{formatTime(sound.playing || sound.time ? sound.time : sound.duration)}</span>
             </div>
@@ -321,34 +362,68 @@ function Pane({ state }: { state: PaneSync }) {
   // Another option: back to its top, nothing playing, nothing said yet.
   useLayoutEffect(() => {
     stopPlaying();
+    delete player.playing;
     at.current = { shot: 0, times: new Map() };
     scroller.current?.scrollTo({ top: 0 });
     say();
   }, [state.option, say]);
 
-  // The shot whose middle is nearest the upper part of the pane is the one being looked at.
+  // The shot most in view is the one being looked at: the share of it that
+  // shows, or of the pane for one taller than the pane. The earlier one wins
+  // a tie, as when a whole option fits.
   const look = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
-    const line = el.getBoundingClientRect().top + el.clientHeight * 0.4;
+    const view = el.getBoundingClientRect();
     let best = 0;
-    let gap = Infinity;
+    let most = -1;
     el.querySelectorAll<HTMLElement>('.rp-shot').forEach((node) => {
       const r = node.getBoundingClientRect();
-      const d = line < r.top ? r.top - line : line > r.bottom ? line - r.bottom : 0;
-      if (d < gap) {
-        gap = d;
+      const seen = Math.max(0, Math.min(r.bottom, view.bottom) - Math.max(r.top, view.top));
+      const share = seen / Math.max(1, Math.min(r.height, view.height));
+      if (share > most + 0.02) {
+        most = share;
         best = Number(node.dataset.shot ?? 0);
       }
     });
-    // A short last one can't get up to that line: at the very end it's the one.
-    const shots = el.querySelectorAll('.rp-shot').length;
-    if (shots > 0 && el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2) best = shots - 1;
     if (best !== at.current.shot) {
       at.current.shot = best;
       say();
     }
   }, [say]);
+
+  // A clip or sound that's started is the one being looked at, wherever the
+  // pane is scrolled to (a short sound under a tall picture, say).
+  const onStart = useCallback(
+    (shot: number) => {
+      if (shot === at.current.shot) return;
+      at.current.shot = shot;
+      say();
+    },
+    [say],
+  );
+
+  // Space plays or pauses, as it does in any player. A clip's own controls
+  // take it themselves when they have the keys.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const on = e.target;
+      if (on instanceof HTMLMediaElement || on instanceof HTMLInputElement || on instanceof HTMLTextAreaElement) return;
+      const toggle = spaceToggle(at.current.shot);
+      // Nothing to play: Space scrolls the page, as usual.
+      if (!toggle) return;
+      // A button with the keys would press itself on the key coming up.
+      e.preventDefault();
+      if (e.type === 'keydown' && !e.repeat) toggle();
+    };
+    window.addEventListener('keydown', key);
+    window.addEventListener('keyup', key);
+    return () => {
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('keyup', key);
+    };
+  }, []);
 
   const onTime = useCallback(
     (shot: number, time: number | undefined) => {
@@ -372,6 +447,7 @@ function Pane({ state }: { state: PaneSync }) {
       liveHtml={state.liveHtml}
       lead={i === 0 ? option.note : undefined}
       onTime={onTime}
+      onStart={onStart}
     />
   ));
   return (

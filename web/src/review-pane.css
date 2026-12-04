@@ -5,6 +5,8 @@
   --rp-quiet: #a4a4aa;
   --rp-hairline: #38383c;
   --rp-fill: #26262a;
+  /* What's drawn on something filled with the text's colour (a play button). */
+  --rp-on-text: #1c1c1e;
   color-scheme: dark;
 }
 :root[data-theme='light'] {
@@ -12,6 +14,7 @@
   --rp-quiet: #6a6a70;
   --rp-hairline: #d9d9de;
   --rp-fill: #f1f1f3;
+  --rp-on-text: #ffffff;
   color-scheme: light;
 }
 html,
@@ -76,8 +79,7 @@ body {
   transition: transform 0.14s ease, background 0.14s ease;
 }
 .rp-play:hover { transform: scale(1.07); background: rgba(18, 18, 22, 0.88); }
-.rp-play svg { width: 42%; height: 42%; margin-left: 6%; }
-.rp-sound > img { object-fit: cover; opacity: 0.55; }
+.rp-play svg { width: 23px; height: 23px; margin-left: 3px; }
 .rp-sound-bar { position: absolute; inset: 0; display: flex; align-items: center; gap: 12px; padding: 0 14px; }
 .rp-sound-play {
   width: 36px;
@@ -86,14 +88,18 @@ body {
   border-radius: 50%;
   border: 0;
   background: var(--rp-text);
-  color: var(--rp-fill);
+  /* Not --rp-fill: the app's is see-through, and the icon went with it. */
+  color: var(--rp-on-text);
   display: grid;
   place-items: center;
   cursor: pointer;
 }
-.rp-sound-play svg { width: 46%; height: 46%; }
-.rp-sound-track { flex: 1; height: 100%; position: relative; cursor: pointer; }
-.rp-sound-fill { position: absolute; left: 0; top: 18%; bottom: 18%; border-right: 2px solid var(--rp-text); background: rgba(255, 255, 255, 0.08); }
+.rp-sound-play svg { width: 16px; height: 16px; }
+.rp-sound-play:hover { transform: scale(1.06); }
+/* The waveform fills the track, so the playhead is over the part it's at. */
+.rp-sound-track { flex: 1; min-width: 0; height: 100%; position: relative; cursor: pointer; }
+.rp-sound-track > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; opacity: 0.6; display: block; }
+.rp-sound-fill { position: absolute; left: 0; top: 10%; bottom: 10%; border-right: 2px solid var(--rp-text); background: color-mix(in srgb, var(--rp-text) 12%, transparent); pointer-events: none; }
 .rp-sound-time { color: var(--rp-quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
 .rp-ink { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; fill: none; }
 .rp-line { stroke-width: 3px; stroke-linecap: round; stroke-linejoin: round; transition: opacity 0.12s ease; }
