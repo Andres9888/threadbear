@@ -984,6 +984,7 @@ const handlers = {
     if (env.FAKE_ACP_NO_SET_MODE && p.configId === 'mode') throw new Error('no such mode');
     if (p.configId === 'mode' && !env.FAKE_ACP_IGNORE_MODE) mode = p.value;
     if (p.configId === 'model') {
+      log({ asked: { model: p.value } });
       // OpenCode refuses a model it doesn't know, the empty one included.
       if (!p.value) throw new Error('Invalid params: model not found: ');
       model = p.value;

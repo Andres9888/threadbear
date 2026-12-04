@@ -2299,7 +2299,8 @@ test('model back to Default on a resumed session whose default is unknown: nothi
   await turn(r, s, 'hello');
   await s.setModel(undefined);
   await turn(r, s, 'hello');
-  assert.ok(!r.log().some((l) => l.set && 'model' in l.set && !l.set.model), 'no empty model sent');
+  const asked = r.log().flatMap((l) => (l.asked ? [l.asked] : []));
+  assert.deepEqual(asked, [{ model: 'fake/two' }], 'only the thread\'s own model was asked for, never an empty one');
   const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
   assert.equal(notes.length, 1);
   assert.match(notes[0], /fake\/two/);
