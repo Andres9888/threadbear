@@ -240,9 +240,9 @@ pub struct Threadbear {
     /// update, opened once the list has loaded, in the list that was showing
     /// and without bringing the window in front (app_update.rs).
     pub(crate) pending_restore: Option<String>,
-    /// A `threadbear://` link's thread waiting for the lists it could be in,
-    /// and since when (deep_links.rs).
-    pub(crate) waiting_link: Option<(String, std::time::Instant)>,
+    /// A link's thread not in the lists yet (deep_links.rs): its id, when
+    /// it came, and where the window was then, once the sidebar had loaded.
+    pub(crate) waiting_link: Option<(String, std::time::Instant, Option<crate::shell::NavPlace>)>,
     /// What the Dock badge says now (notify.rs), so it's only set when that changes.
     pub(crate) dock_badge: Option<String>,
     /// The sub-agent whose transcript is in the main panel, by its thread and
@@ -1182,6 +1182,14 @@ impl Threadbear {
                         // longer holds it under Running (`Outbox::sending`).
                         crate::thread::summary_arrived(&t.id, cx);
                         let before = self.threads.insert(t.id.clone(), Arc::new(t.clone()));
+                        // A link to it that came first (`wait_for_link`).
+                        if self
+                            .waiting_link
+                            .as_ref()
+                            .is_some_and(|(id, _, _)| *id == t.id)
+                        {
+                            self.try_waiting_link(cx);
+                        }
                         self.note_failed_account(before.as_deref(), &t);
                         self.note_failed_move(before.as_deref(), &t, cx);
                         self.thread_changed_outside(before.as_deref(), &t, cx);
