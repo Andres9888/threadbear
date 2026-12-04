@@ -970,22 +970,35 @@ test('codex: once a first install has failed, a retry under way still reads as a
   t.u.stop();
 });
 
-test('defaultExec resolves non-zero when execFile throws synchronously (ENOEXEC)', { skip: process.platform === 'win32' }, async () => {
-  const root = tmpDir();
-  const bad = path.join(root, 'claude');
-  // Without a shebang, POSIX execFile throws ENOEXEC synchronously in Node.
-  fs.writeFileSync(bad, 'echo broken\n', { mode: 0o755 });
-  const r = await defaultExec(bad, ['--version'], { timeoutMs: 5000 });
-  assert.notEqual(r.code, 0);
-  assert.ok(r.error && r.error.length > 0);
+test('defaultExec resolves non-zero when execFile throws synchronously', async () => {
+  // NUL in the path makes Node's execFile throw synchronously on every OS.
+  const badArg = await defaultExec('bad\0claude', ['--version'], { timeoutMs: 5000 });
+  assert.notEqual(badArg.code, 0);
+  assert.ok(badArg.error && badArg.error.length > 0);
+  if (process.platform === 'darwin') {
+    // On macOS, a script without a shebang throws ENOEXEC synchronously.
+    const root = tmpDir();
+    const bad = path.join(root, 'claude');
+    fs.writeFileSync(bad, 'echo broken\n', { mode: 0o755 });
+    const r = await defaultExec(bad, ['--version'], { timeoutMs: 5000 });
+    assert.notEqual(r.code, 0);
+    assert.ok(r.error && r.error.length > 0);
+  }
 });
 
-test('codex: a broken claude stub does not block bootstrapping managed Codex', { skip: process.platform === 'win32' }, async () => {
+test('codex: a broken claude lookup does not block bootstrapping managed Codex', async () => {
   const root = tmpDir();
   const badClaude = path.join(root, 'bin', 'claude');
   fs.mkdirSync(path.dirname(badClaude), { recursive: true });
   fs.writeFileSync(badClaude, 'echo broken\n', { mode: 0o755 });
-  const t = setup({ cfg: { claudePath: badClaude } });
+  const t = setup({
+    cfg: { claudePath: badClaude },
+    exec: (cmd, args, opts) => {
+      if (cmd === badClaude) return Promise.reject(new Error('spawn ENOEXEC'));
+      if (cmd === '/bin/ps') return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+      return defaultExec(cmd, args, opts);
+    },
+  });
   t.u.start();
   await t.u.settled();
   t.u.stop();
