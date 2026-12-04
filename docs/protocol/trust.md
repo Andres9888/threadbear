@@ -152,7 +152,8 @@ Everything a patch can load is in it (below).
   trust the repo again, or until Threadbear makes a worktree there afresh
   from a main it landed or fetched itself (a new slot, or a spare reset to
   main) and its `.threadbear` holds exactly that commit's files, each
-  hashed afresh against its blob, nothing more (no link, no submodule):
+  hashed afresh against its blob, and the commit and trees on the way
+  against their ids, nothing more (no link, no submodule):
   the look then starts from that moment, less two seconds for a coarse
   disk (THREADBEAR-3P). Not on Windows, where it goes by what the
   folder holds. A held folder's record is never dropped to make room.

@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 // The checks a teardown runs on (worktreeFolderNow) read through patch
 // trust's own node:fs, which a patch can't change (trusted-fs.ts).
-import tfs from './trusted-fs.ts';
+import tfs, { digestOf } from './trusted-fs.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { realPath } from './platform.ts';
@@ -216,18 +216,22 @@ let making: Promise<void> = Promise.resolve();
 
 // The moment from which `folder`, a worktree's `.threadbear` that git just
 // checked out, holds exactly what `commit` has there: the same files, each
-// with the bytes of its blob (hashed afresh, not taken from git's index),
-// and nothing else (no link, no submodule, no file the commit hasn't). The
-// moment is taken before the look, less EXPOSURE_SLACK_MS for a disk that
-// keeps ctimes coarsely, so anything written there since has a later ctime
-// (patch-trust.ts madeFresh). With it, what the folder held then
-// (folderScan). Undefined when it isn't so, or git can't say.
+// with the bytes of its blob, and nothing else (no link, no submodule, no
+// file the commit hasn't). The commit and every tree down to those blobs are
+// read here and hashed against their ids, as a thread below Full access can
+// write the object store, and git doesn't check what it reads there
+// (safe-git.ts verifiedGitBlob does the same). The moment is taken before
+// the look, less EXPOSURE_SLACK_MS for a disk that keeps ctimes coarsely, so
+// anything written there since has a later ctime (patch-trust.ts madeFresh).
+// With it, what the folder held then (folderScan). Undefined when it isn't
+// so, or git can't say.
 export type AsGit = { at: number; fp: string };
 const AS_GIT_MAX_FILES = 2000;
 export async function asGitFrom(where: string, folder: string, commit: string): Promise<AsGit | undefined> {
   const rel = path.relative(where, folder);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
-  const relPosix = rel.split(path.sep).join('/');
+  const parts = rel.split(path.sep);
+  if (parts.some((p) => !p || p === '.' || p === '..')) return undefined;
   const at = Date.now() - EXPOSURE_SLACK_MS;
   let fp: string;
   try {
@@ -236,19 +240,12 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
   } catch {
     return undefined;
   }
-  const tree = await git(where, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', `:(literal)${relPosix}`]);
-  if (!tree.ok) return undefined;
-  const want = new Map<string, string>();
-  for (const line of tree.stdout.split('\0')) {
-    if (!line) continue;
-    const m = /^(\d{6}) (\w+) ([0-9a-f]+)\t([^]+)$/.exec(line);
-    if (!m || m[2] !== 'blob' || (m[1] !== '100644' && m[1] !== '100755')) return undefined;
-    want.set(m[4], m[3]);
-  }
+  const want = await verifiedFiles(where, commit, parts);
+  if (!want) return undefined;
   const have: string[] = [];
   const walk = (dir: string, relDir: string): boolean => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const r = `${relDir}/${e.name}`;
+      const r = relDir ? `${relDir}/${e.name}` : e.name;
       if (e.isDirectory()) {
         if (!walk(path.join(dir, e.name), r)) return false;
       } else if (e.isFile() && have.length < AS_GIT_MAX_FILES) {
@@ -258,16 +255,67 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
     return true;
   };
   try {
-    if (!walk(folder, relPosix)) return undefined;
+    if (!walk(folder, '') || have.length !== want.size || have.some((f) => !want.has(f))) return undefined;
+    for (const f of have) {
+      const data = fs.readFileSync(path.join(folder, ...f.split('/')));
+      const id = want.get(f)!;
+      if (digestOf(id.length === 40 ? 'sha1' : 'sha256', `blob ${data.length}\0`, data) !== id) return undefined;
+    }
   } catch {
     return undefined;
   }
-  if (have.length !== want.size || have.some((f) => !want.has(f))) return undefined;
-  if (!have.length) return { at, fp };
-  const hashed = await git(where, ['hash-object', '--no-filters', '--', ...have]);
-  if (!hashed.ok) return undefined;
-  const shas = hashed.stdout.trim().split('\n');
-  return shas.length === have.length && have.every((f, i) => shas[i] === want.get(f)) ? { at, fp } : undefined;
+  return { at, fp };
+}
+
+// The blob ids of the regular files under `parts` in `commit`, by their
+// path from there, each object on the way hashed against its id. Undefined
+// for anything else in there (a link, a submodule) or an object that isn't
+// what its id says.
+async function verifiedFiles(where: string, commit: string, parts: string[]): Promise<Map<string, string> | undefined> {
+  const read = async (type: 'commit' | 'tree', oid: string): Promise<Buffer | undefined> => {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) return undefined;
+    const r = await untrustedGit(where, ['cat-file', type, oid], { bytes: true });
+    if (!r.ok || !r.bytes) return undefined;
+    return digestOf(oid.length === 40 ? 'sha1' : 'sha256', `${type} ${r.bytes.length}\0`, r.bytes) === oid ? r.bytes : undefined;
+  };
+  const entries = (tree: Buffer, idLen: number): { mode: string; name: string; id: string }[] | undefined => {
+    const out = [];
+    let at = 0;
+    while (at < tree.length) {
+      const space = tree.indexOf(32, at), nul = tree.indexOf(0, space + 1), end = nul + 1 + idLen;
+      if (space < at || nul < space || end > tree.length) return undefined;
+      out.push({ mode: tree.subarray(at, space).toString('ascii'), name: tree.subarray(space + 1, nul).toString('utf8'), id: tree.subarray(nul + 1, end).toString('hex') });
+      at = end;
+    }
+    return out;
+  };
+  const top = await read('commit', commit);
+  const treeId = top && /^tree ([0-9a-f]+)\n/.exec(top.toString('utf8'))?.[1];
+  if (!treeId) return undefined;
+  const idLen = commit.length / 2;
+  let tree = await read('tree', treeId);
+  for (const part of parts) {
+    const found = tree && entries(tree, idLen)?.find((e) => e.name === part);
+    if (!found || found.mode !== '40000') return undefined;
+    tree = await read('tree', found.id);
+  }
+  const files = new Map<string, string>();
+  const collect = async (t: Buffer | undefined, prefix: string): Promise<boolean> => {
+    const list = t && entries(t, idLen);
+    if (!list) return false;
+    for (const e of list) {
+      const p = prefix ? `${prefix}/${e.name}` : e.name;
+      if (!e.name || e.name === '.' || e.name === '..' || e.name.includes('/')) return false;
+      if (e.mode === '40000') {
+        if (!(await collect(await read('tree', e.id), p))) return false;
+      } else if (e.mode === '100644' || e.mode === '100755') {
+        if (files.size >= AS_GIT_MAX_FILES) return false;
+        files.set(p, e.id);
+      } else return false;
+    }
+    return true;
+  };
+  return (await collect(tree, '')) ? files : undefined;
 }
 
 async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree> {

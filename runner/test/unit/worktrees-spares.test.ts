@@ -775,6 +775,7 @@ test("a spare whose patch folder git rewrote while another thread's edit window 
   fs.rmSync(copy);
   fs.writeFileSync(copy, KEEP);
   close();
+  const writtenAt = Date.now();
   assert.equal((await trust.check(copy, 0)).trusted, false, 'held, as before the fix');
 
   // A main Threadbear didn't land or fetch itself (a thread below Full
@@ -786,6 +787,9 @@ test("a spare whose patch folder git rewrote while another thread's edit window 
   await until(() => notes(h, held.id).some((n) => n.includes('for the next thread')), 'the cleanup');
 
   recordLandedMain(h.home, main, sh(main, 'git rev-parse main'));
+  // A fresh look starts EXPOSURE_SLACK_MS before it's taken (a coarse
+  // disk), so a write in a window just before it still holds: past that.
+  await until(() => Date.now() > writtenAt + EXPOSURE_SLACK_MS + 100, 'the slack to pass');
   const b = await threadWithWorktree(h, main);
   assert.equal(b.w.path, slot, 'took the spare');
   await until(() => h.events(b.id).some((e) => e.type === 'action.run'), 'the setup');
