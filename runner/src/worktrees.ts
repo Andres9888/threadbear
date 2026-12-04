@@ -241,12 +241,17 @@ async function gitWritesPastSlack(folder: string): Promise<void> {
     return;
   }
   if (newest === -Infinity || !exposure().since(oldest)) return;
-  // One timer, never longer than the slack: a ctime in the future, or the
-  // wall clock stepped back mid-wait (NTP, a VM resuming), mustn't hold
-  // every worktree being made (`making`). A look then dated before git's
-  // writes holds the folder, as it would have before.
-  const ms = Math.min(Math.ceil(newest) + EXPOSURE_SLACK_MS + 2 - Date.now(), EXPOSURE_SLACK_MS + 2);
-  if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+  // Until the wall clock is past them by the slack (a timer can fire a few
+  // ms early), but never longer than the slack by the monotonic clock: a
+  // ctime in the future, or the wall clock stepped back mid-wait (NTP, a VM
+  // resuming), mustn't hold every worktree being made (`making`). A look
+  // then dated before git's writes holds the folder, as it would have before.
+  const until = Math.ceil(newest) + EXPOSURE_SLACK_MS + 1;
+  const stop = performance.now() + EXPOSURE_SLACK_MS + 50;
+  while (Date.now() < until && performance.now() < stop) {
+    const ms = Math.max(1, Math.min(until - Date.now(), stop - performance.now()));
+    await new Promise((r) => setTimeout(r, ms));
+  }
 }
 
 // The moment from which `folder`, a worktree's `.threadbear` that git just

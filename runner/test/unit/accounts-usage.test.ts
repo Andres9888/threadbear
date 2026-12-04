@@ -429,6 +429,8 @@ test('a block saved with no end by an older runner ends 30 minutes after this on
   assert.equal(store.usageFor(s.accounts.three)!.blocked, true);
   s.clock.advance(2 * 60_000);
   assert.equal(store.usageFor(s.accounts.three)?.blocked, undefined);
+  // That end was saved: a restart after it doesn't start another 30 minutes.
+  assert.equal(s.make().usageFor(s.accounts.three)?.blocked, undefined);
 });
 
 test("past the plan's limit on extra usage, the login isn't blocked and an unrelated failure isn't a usage limit", () => {

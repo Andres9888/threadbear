@@ -164,8 +164,12 @@ test('a message for a thread packed to move is refused, not queued where the bun
     // An answer to one of its reviews, or an edit of an earlier message, the same.
     const packedAlready = (e: { code?: unknown; message?: string }) => e.code === ErrorCode.busy && /packed already/.test(e.message ?? '');
     assert.throws(() => s.runner.respondReview(id, review.id, review.revision, { pickedId: 'A', notes: {} }), packedAlready, state);
-    await assert.rejects(s.runner.editMessage(id, 1, `edited after the pack, ${state}`), packedAlready, state);
+    await assert.rejects(s.runner.editMessage(id, 1, `edited after the pack, ${state}`), (e: { code?: unknown; message?: string }) => e.code === ErrorCode.busy && /moving to another runner/.test(e.message ?? ''), state);
   }
+  // An edit rewinds the thread, so it waits for the whole move: from before
+  // the pack too, as the move's idle check has passed by then.
+  moving('ready');
+  await assert.rejects(s.runner.editMessage(id, 1, 'edited while ready'), (e: { code?: unknown; message?: string }) => e.code === ErrorCode.busy && /moving to another runner/.test(e.message ?? ''));
   await tick();
   assert.deepEqual(queued(), ['before the pack']);
   assert.ok(!s.adapter.last.sent.some((m) => m.text.includes('after the pack')), 'no turn took it either');

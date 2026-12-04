@@ -3837,7 +3837,20 @@ export class Runner {
         // is what it ran dry at, if less than the reading before it.
         const was = this.dryRoom.get(id);
         const now = this.clock.now();
-        const dry = was !== undefined && (this.ranDry.get(id) ?? 0) > now;
+        const provider = rt.sessionProvider ?? rec.provider;
+        const noRecheck = !this.adapters[provider]?.readLimits;
+        let dry = was !== undefined && (this.ranDry.get(id) ?? 0) > now;
+        // A Claude login told by its own CLI that it's allowed again (extra
+        // usage switched on, a limit lifted early): back. Nothing rechecks
+        // it, so nothing else would lift an end markRanDry took, which can be
+        // a reset days off. Not Grok's: its CLI can read room while billing
+        // refuses (a 402), so its block holds until its own end.
+        if (dry && provider === 'claude' && o.blocked === false) {
+          this.ranDry.delete(id);
+          this.dryRoom.delete(id);
+          this.dryEmail?.delete(id);
+          dry = false;
+        }
         // When a block no window explains ends, if the CLI said and it's ahead.
         const ownEnd = o.blocked && o.blockedUntil !== undefined && o.blockedUntil > now ? o.blockedUntil : undefined;
         // Else, on a login no limit recheck reads (Claude), the documented 30
@@ -3846,7 +3859,6 @@ export class Runner {
         // would end it. A window at its limit still wins (UsageStore.record).
         // An end an earlier reading named (days off, say) stands: a later
         // rejection naming none doesn't cut it to those 30 minutes.
-        const noRecheck = !this.adapters[rt.sessionProvider ?? rec.provider]?.readLimits;
         const named = o.blocked && noRecheck ? this.usage?.blockedUntil?.(id) : undefined;
         const end = ownEnd ?? (o.blocked && noRecheck ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
         if (dry) {

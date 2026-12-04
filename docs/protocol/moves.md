@@ -170,9 +170,10 @@ these strings, written from it. Its one state runners don't see is
   `packing` on, S reads the thread for the bundle, so `threads.send`
   refuses a message with `busy` ("…has been packed already…"; a phone's
   command finishes failed with that note) rather than queue it where the
-  bundle has gone without it; `threads.respondReview` and
-  `threads.editMessage` refuse the same way, and the scheduler refuses a
-  new schedule. Messages the runner makes itself (an email, a child
+  bundle has gone without it; `threads.respondReview` refuses the same
+  way, `threads.editMessage` refuses from the move's start (an edit
+  rewinds the thread, which mustn't happen as it's packed), and the
+  scheduler refuses a new schedule. Messages the runner makes itself (an email, a child
   thread's report, a wake) still join the queue and stay with S's copy. Its sender sends it again once the move is over, to whichever
   runner then has the thread. A running turn goes on;
   holding the queue is what lets it end, so `ready` can freeze. `ready`

@@ -1398,6 +1398,25 @@ test('a Claude block no window explains still ends: at the reset its CLI named, 
   assert.equal(store.blockedUntil(first), h.clock.now() + 30 * MIN);
 });
 
+// The end markRanDry takes can be a reset days off, and Claude's login is
+// never rechecked: its own CLI saying it's allowed again brings it back.
+test('a Claude login held out until a named reset days off is back once its CLI says it is allowed', async () => {
+  const { h, store, fake, blocked } = storeHarness();
+  const first = 'claude-3';
+  h.runner.create({ text: 'Fix the tests', accountId: first });
+  const s = h.adapter.last;
+  s.init();
+  const days = START + 6 * 24 * 60 * MIN;
+  s.out({ kind: 'limits', windows: [], blocked: true, blockedUntil: days });
+  h.runner.markRanDry(fake.get(first)!);
+  await tick();
+  assert.equal(h.runner.dryUntil(first), days);
+  s.out({ kind: 'limits', windows: [], blocked: false });
+  assert.equal(h.runner.dryUntil(first), undefined);
+  assert.equal(store.blockedUntil(first), undefined);
+  assert.equal(blocked(first), undefined);
+});
+
 // A pinned thread's login isn't marked dry, so each reading sets its end: a
 // later rejection naming no reset cut an end days off to 30 minutes.
 test('a later rejection that names no reset keeps the end an earlier one named', () => {
