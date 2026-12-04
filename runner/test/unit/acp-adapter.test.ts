@@ -2280,6 +2280,32 @@ test('OpenCode: models probe per-model thought_level options and turns apply and
 });
 
 
+test("model back to Default with no account default: the agent's first model, never an empty model", async () => {
+  const r = rig({ mode: 'full', opts: { model: 'fake/two' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  const sets = () => r.log().flatMap((l) => (l.set && 'model' in l.set ? [l.set] : []));
+  assert.deepEqual(sets(), [{ model: 'fake/two' }]);
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { model: 'fake/one' });
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.deepEqual(notes, []);
+});
+
+test('model back to Default on a resumed session whose default is unknown: nothing empty is sent, and the note names the model', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_RESUME_MODEL: 'fake/two' }, opts: { resume: true, sessionId: 'ses-old', model: 'fake/two' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  assert.ok(!r.log().some((l) => l.set && 'model' in l.set && !l.set.model), 'no empty model sent');
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /fake\/two/);
+  assert.doesNotMatch(notes[0], /^ /);
+});
+
 test('card reviewer inputs: Antigravity shell and MCP cards pass full context and stay reviewable; opaque ACP edits and commands set noReview', async () => {
   const r = agy({ deny: true });
   const s = r.start();
