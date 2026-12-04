@@ -400,11 +400,9 @@ impl Threadbear {
                             .small()
                             .ghost()
                             .tooltip("Refresh usage and quotas")
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.refresh_usage(true, cx)
-                                }),
-                            ),
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.refresh_usage(true, cx)
+                            })),
                     )
                     .into_any_element()
             };
