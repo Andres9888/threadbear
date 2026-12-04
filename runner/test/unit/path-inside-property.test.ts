@@ -119,31 +119,57 @@ const winGot: Gen<WinGot> = oneOf<WinGot>(
 );
 const winLink = record({ link: absWin, got: winGot, dir: absWin });
 
-// Device (\\.\) and verbatim UNC forms too, for soundness only: the code
-// doesn't read a device path as its drive path, which refuses (fail-safe).
-const winGotAny: Gen<WinGot> = oneOf<WinGot>(winGot, map(tuple(absWin, elementOf('\\\\.\\', '\\\\?\\UNC\\', '\\??\\UNC\\')), ([body, prefix]) => ({ body, prefix })));
+// Device (\\.\), verbatim UNC, volume and device-namespace forms, a share
+// that isn't one, and slashes either way, for soundness only: the code reads
+// none of them as a drive path, which refuses (fail-safe). Each of these said
+// inside once (cross-lab review, 4 Dec).
+const ODD_PREFIXES = ['\\\\.\\', '\\\\?\\UNC\\', '\\??\\UNC\\', '\\\\?\\unc\\', '\\??\\Unc\\', '\\\\?\\Volume{01234567-89ab}\\', '\\??\\Volume{01234567-89ab}\\', '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume2\\', '//', '\\/', '/\\', '\\\\'];
+const winGotAny: Gen<WinGot> = oneOf<WinGot>(
+  winGot,
+  map(tuple(absWin, elementOf(...ODD_PREFIXES)), ([body, prefix]) => ({ body, prefix })),
+  map(tuple(relWin, elementOf(...ODD_PREFIXES, '\\\\?\\C:', '\\\\?\\', '\\??\\')), ([body, prefix]) => ({ body, prefix })),
+);
+// A link folder on a share as well as a drive.
+const anyWinDir: Gen<string> = frequency<string>([3, absWin], [1, map(relWin, (r) => `\\\\main\\skills\\${r}`)]);
+const PLAIN = new Set(['', '\\\\?\\', '\\??\\']);
 
 test('linkTargetInside (win32) never says inside for a target outside the folder or the folder itself', async () => {
-  await check('linkTargetInside win32 sound', record({ link: absWin, got: winGotAny, dir: absWin }), ({ link, got, dir }) => {
+  await check('linkTargetInside win32 sound', record({ link: anyWinDir, got: winGotAny, dir: anyWinDir }), ({ link, got, dir }) => {
     const target = path.win32.resolve(path.win32.dirname(link), got.body);
-    // A UNC prefix on a drive path names a server, not that drive: inside no
-    // drive folder (with roots allowed, Node's "D:\\C:" for it said inside D:\).
-    const unc = got.prefix.includes('UNC');
-    if (linkTargetInside(link, got.prefix + got.body, dir, path.win32)) assert.ok(!unc && winUnder(target, dir, true), `${got.prefix}${target} said inside ${dir}`);
-  }, { runs: 500, examples: [{ link: 'D:\\', got: { body: 'C:\\', prefix: '\\\\?\\UNC\\' }, dir: 'D:\\' }] });
+    // Only a plain path, or a verbatim drive path, names something the
+    // oracle can resolve; the rest are inside nothing.
+    const plain = PLAIN.has(got.prefix) && (got.prefix === '' || /^[a-z]:\\/i.test(got.body));
+    if (linkTargetInside(link, got.prefix + got.body, dir, path.win32)) assert.ok(plain && winUnder(target, dir, true), `${got.prefix}${got.body} from ${link} said inside ${dir}`);
+  }, {
+    runs: 500,
+    examples: [
+      { link: 'D:\\', got: { body: 'C:\\', prefix: '\\\\?\\UNC\\' }, dir: 'D:\\' },
+      { link: 'C:\\a\\b\\link', got: { body: 'evil\\share\\x', prefix: '\\\\?\\unc\\' }, dir: 'C:\\a' },
+      { link: 'C:\\a\\b\\link', got: { body: 'x', prefix: '\\\\?\\Volume{01234567-89ab}\\' }, dir: 'C:\\a' },
+      { link: 'C:\\a\\b\\link', got: { body: 'x', prefix: '\\\\?\\C:' }, dir: 'C:\\a' },
+      { link: 'C:\\a\\link', got: { body: 'C:/', prefix: '//' }, dir: 'C:\\' },
+      { link: 'C:\\a\\link', got: { body: 'foo', prefix: '\\/' }, dir: 'C:\\' },
+      { link: 'C:\\x\\l', got: { body: 'a\\', prefix: '\\\\?\\UNC\\' }, dir: '\\\\?\\UNC\\a' },
+      { link: '\\\\main\\skills\\login', got: { body: 'orphan', prefix: '\\\\?\\UNC\\' }, dir: '\\\\main\\skills' },
+    ],
+  });
 });
+
+// Two slashes with no share after them ("\\\\a", "//") name a server, not a
+// folder, though path.win32.resolve puts them on the drive: inside nothing.
+const shareless = (p: string) => /^[\\/]{2}/.test(p) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(p);
 
 test('linkTargetInside (win32) says inside for every target strictly under the folder, a drive root too', async () => {
   await check('linkTargetInside win32 complete', winLink, ({ link, got, dir }) => {
     const target = path.win32.resolve(path.win32.dirname(link), got.body);
-    assert.equal(linkTargetInside(link, got.prefix + got.body, dir, path.win32), winUnder(target, dir, true));
+    assert.equal(linkTargetInside(link, got.prefix + got.body, dir, path.win32), !shareless(got.body) && winUnder(target, dir, true));
   }, { runs: 500 });
 });
 
 test('sameLinkTarget (win32) is true exactly when the target resolves to the wanted path, any case, verbatim or not', async () => {
   await check('sameLinkTarget win32', record({ link: absWin, got: winGot, want: absWin, wantPrefix: elementOf('', '\\\\?\\') }), ({ link, got, want, wantPrefix }) => {
     const target = path.win32.resolve(path.win32.dirname(link), got.body);
-    const same = path.win32.relative(target, path.win32.resolve(want)) === '';
+    const same = !shareless(got.body) && path.win32.relative(target, path.win32.resolve(want)) === '';
     assert.equal(sameLinkTarget(link, got.prefix + got.body, wantPrefix + want, path.win32), same);
   }, { runs: 500 });
 });

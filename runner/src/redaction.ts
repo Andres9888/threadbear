@@ -216,12 +216,14 @@ const secretRules: SecretRule[] = [
     // The run may open with digits, dots, pluses or dashes before the scheme
     // ("1.postgres://", "...redis://"): starting only at a letter, none of
     // those matched at all (a property test's counterexample, 4 Dec). The user
-    // may be empty (redis://:pw@host), and the password runs to the last "@"
-    // before the host, so one holding an "@" goes whole (cross-lab review,
-    // 4 Dec: "alice:Password@W0rd2@db" sent "W0rd2"). It can't run past a "/",
-    // and every "://" has one, so tries never overlap: still linear.
+    // may be empty (redis://:pw@host). An "@" is part of the password when
+    // another follows it before anything that ends a URL's userinfo, so one
+    // holding an "@" goes whole (cross-lab review, 4 Dec: "alice:Password@W0rd2@db"
+    // sent "W0rd2"), while "host:8080?mail=a@b" or a markdown link's
+    // "](mailto:x@y)" after it isn't taken for one. "?" and "#" end it too.
+    // It can't run past a "/", and every "://" has one: still linear.
     pattern:
-      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']*:)([^\s/"']{8,})(@)/gi,
+      /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/"']*:)((?:[^\s@/?#"']|@(?=[^\s@/?#"'<>()[\],;]*@)){8,})(@)/gi,
     replace: (_match, before, _password, at) => `${before}${REDACTED}${at}`,
   },
   // macOS Keychain passwords on the command line: security
@@ -253,18 +255,28 @@ const secretRules: SecretRule[] = [
   // AGENT_ARCHIVE_ENROLLMENT_SECRET=..., AUTH_PRIVATE_KEY="..." or JSON
   // "password": "...". Only the value is replaced. A quoted name needs nothing
   // before it; a bare one starts a run, which may open with digits, dots or
-  // underscores kept as they are (obj?.accessToken = "...", .password=...,
-  // items[0].password, _api_key: cross-lab review, 4 Dec). Those and the
-  // name's first letter can't overlap, so a run is tried once: still linear.
+  // underscores ending in a dot or underscore, kept as they are
+  // (obj?.accessToken = "...", .password=..., items[0].password, _api_key:
+  // cross-lab review, 4 Dec; "1Password" stays a word). Those and the name's
+  // first letter can't overlap, so a run is tried once: still linear. "=="
+  // is a comparison, not an assignment (token===expected).
   {
     pattern:
-      /(?:(["'])([A-Za-z][A-Za-z0-9_.-]{0,80})\1|((?<![A-Za-z0-9_.])[0-9_.]*)([A-Za-z][A-Za-z0-9_.-]{0,80}))(\s*[:=]\s*)(?:"((?:[^"\\\n]|\\.){12,})"|'([^'\n]{12,})'|\\"([^"\\\n]{12,})\\"|([^\s"'`,;(){}[\]<>\\]{12,}))/g,
+      /(?:(["'])([A-Za-z][A-Za-z0-9_.-]{0,80})\1|((?<![A-Za-z0-9_.])(?:[0-9_.]*[_.])?)([A-Za-z][A-Za-z0-9_.-]{0,80}))(\s*[:=](?!=)\s*)(?:"((?:[^"\\\n]|\\.){12,})"|'([^'\n]{12,})'|\\"([^"\\\n]{12,})\\"|([^\s"'`,;(){}[\]<>\\]{12,}))/g,
     replace: (match, quote, quotedName, lead, bareName, separator, ...values) => {
       const name = quotedName ?? bareName ?? "";
       const [doubleQuoted, singleQuoted, escapedQuoted, bare] = values;
       const value = doubleQuoted ?? singleQuoted ?? escapedQuoted ?? bare ?? "";
       if (!nameHoldsSecret(name) || refersToSecret(value, bare === undefined)) {
-        return match;
+        // Not a secret's name, but a quoted value may hold one of its own
+        // (options="user=alice password=..."): taking the whole match left
+        // it unread. Each level down needs a different kind of quote, so it
+        // goes a few levels at most and stays linear.
+        if (bare !== undefined) return match;
+        const inner = redactSecrets(value).text;
+        if (inner === value) return match;
+        const close = escapedQuoted !== undefined ? 2 : 1;
+        return match.slice(0, match.length - close - value.length) + inner + match.slice(match.length - close);
       }
       const redactedValue =
         doubleQuoted !== undefined

@@ -440,6 +440,7 @@ const HEADING = /^\s*(#{1,6}\s+)?(?:(\*\*)\s*)?What I need from you\s*:?\s*(\*\*
 // Without a heading, a closing "Nothing needed from you right now" says it.
 const NOTHING_LINE = /(?:^\**\s*|[.!]\s+(?:\*+\s*)?|\band\s+(?:\*+\s*)?)nothing (?:else )?(?:is )?needed from you\b/i;
 const ITEM = /^(\s*)(\d{1,2}[.)]|[-*•])\s+([\s\S]*)/;
+const EMPTY_ITEM = /^\s*(?:\d{1,2}[.)]|[-*•])\s*$/;
 const headingOf = (line: string) => noBreakInRest(HEADING.exec(line), 4);
 const itemOf = (line: string) => noBreakInRest(ITEM.exec(line), 3);
 function noBreakInRest(m: RegExpExecArray | null, rest: number): RegExpExecArray | null {
@@ -480,6 +481,13 @@ export function needsFromText(text: string): Needs | undefined {
   for (const line of body) {
     if (/^\s*```/.test(line)) inFence = !inFence;
     const m = inFence ? null : itemOf(line);
+    // An item with no words ("1." or "- " as the list was being written) is
+    // no ask, and doesn't set the list's kind: an empty "- " before a numbered
+    // list merged its asks into one (cross-lab review, 4 Dec).
+    if (!inFence && (m ? !m[3].trim() : EMPTY_ITEM.test(line))) {
+      inItem = false;
+      continue;
+    }
     if (m) {
       const kind = { indent: m[1].length, numbered: /\d/.test(m[2]) };
       top ??= kind;
@@ -501,12 +509,13 @@ export function needsFromText(text: string): Needs | undefined {
     }
   }
   const para = prose.join(' ').trim();
-  // An item with no words ("1. " as the list was being written) is no ask:
-  // it drew an empty card (needs-property.test.ts, 4 Dec).
-  const said = items.filter((i) => i.trim());
+  // Nor is one whose words are only marks ("1. ** **"): it drew an empty
+  // card (needs-property.test.ts, 4 Dec).
+  const said = items.filter((i) => askFrom(i).action);
   if (!said.length) {
-    if (!para || NOTHING.test(para)) return { needs: 'nothing' };
-    return { needs: 'you', asks: [askFrom(para)] };
+    const ask = askFrom(para);
+    if (!ask.action || NOTHING.test(para)) return { needs: 'nothing' };
+    return { needs: 'you', asks: [ask] };
   }
   // "Nothing right now. Worth doing next:" then a list: follow-ups, not asks.
   if (NOTHING.test(para)) return done(said.map(nextFrom));

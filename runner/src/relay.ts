@@ -1802,6 +1802,10 @@ export class Relay {
   // runner, or a tool from before it): the row goes on saying it's kept there.
   private async heldBody(w: Watch, seq: number | undefined): Promise<{ state: string | null }> {
     if (seq === undefined || !Number.isSafeInteger(seq)) throw new RpcError(ErrorCode.other, 'seq is required');
+    // An old runner's card on the output's seqs: the stub stands, as
+    // relayEvents shows it, rather than saying it was read (cross-lab review,
+    // 4 Dec).
+    if ([...w.cards.values()].some((c) => [5, 6].some((k) => c.slot === seq * SCALE + k || c.slot + 1 === seq * SCALE + k))) return { state: null };
     const held = w.bodies.get(seq);
     if (held) return { state: held.state };
     let body: HeldBody = null;

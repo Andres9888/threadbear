@@ -198,3 +198,13 @@ test('a cron reads the same however each field is spelled', async () => {
     assert.equal(spec.weekdaysRestricted, !c.wd.star);
   });
 });
+
+// Was a bug (cross-lab review, 4 Dec): Date.UTC takes a year below 100 as
+// 19xx, so a run asked for from the year 99 came in 1999, or not at all.
+test('nextRun in a year below 100 stays in that year', () => {
+  const next = (expr: string, at: string) => new Date(nextRun(parseCron(expr)!, Date.parse(at), 'UTC')!).toISOString();
+  assert.equal(next('* * * * *', '0099-02-28T12:00:00Z'), '0099-02-28T12:01:00.000Z');
+  assert.equal(next('0 0 * * *', '0050-01-01T00:00:00Z'), '0050-01-02T00:00:00.000Z');
+  assert.equal(next('1 0 * * *', '0050-01-01T00:00:00Z'), '0050-01-01T00:01:00.000Z');
+  assert.equal(next('0 0 1 3 *', '0099-02-28T12:00:00Z'), '0099-03-01T00:00:00.000Z');
+});

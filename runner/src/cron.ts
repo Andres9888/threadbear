@@ -138,8 +138,17 @@ export function wallAt(ms: number, zone: string): Wall {
   return { y: parts.year, mo: parts.month, d: parts.day, h: parts.hour, mi: parts.minute };
 }
 
+// Date.UTC, but a year below 100 is that year, not 19xx (cross-lab review,
+// 4 Dec: from 0099, "* * * * *" went to 1999).
+function utc(y: number, mo: number, d: number, h = 0, mi = 0): Date {
+  const t = new Date(0);
+  t.setUTCFullYear(y, mo, d);
+  t.setUTCHours(h, mi, 0, 0);
+  return t;
+}
+
 // The wall time as if it were UTC: a plain calendar number to do sums on.
-const wallMs = (w: Wall): number => Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi);
+const wallMs = (w: Wall): number => utc(w.y, w.mo - 1, w.d, w.h, w.mi).getTime();
 
 // The zone's offset from UTC at an instant, in ms.
 function offsetAt(ms: number, zone: string): number {
@@ -173,12 +182,12 @@ export function instantOf(w: Wall, zone: string): number {
 // ------------------------------------------------------------- next runs
 
 function daysInMonth(y: number, mo: number): number {
-  return new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return utc(y, mo, 0).getUTCDate();
 }
 
 function dayMatches(spec: CronSpec, w: Wall): boolean {
   const dom = spec.days.has(w.d);
-  const dow = spec.weekdays.has(new Date(Date.UTC(w.y, w.mo - 1, w.d)).getUTCDay());
+  const dow = spec.weekdays.has(utc(w.y, w.mo - 1, w.d).getUTCDay());
   if (spec.daysRestricted && spec.weekdaysRestricted) return dom || dow;
   if (spec.daysRestricted) return dom;
   if (spec.weekdaysRestricted) return dow;
@@ -194,10 +203,7 @@ export function nextRun(spec: CronSpec, afterMs: number, zone: string): number |
   // were never looked at (a property test's counterexample, 4 Dec: from 1:59
   // on Sydney's jump day, "30 2 * * *" went to the next day).
   const now = wallAt(afterMs, zone);
-  // setUTCFullYear, as Date.UTC takes a year below 100 as 19xx.
-  const s = new Date(0);
-  s.setUTCFullYear(now.y, now.mo - 1, now.d);
-  s.setUTCHours(now.h, now.mi + 1, 0, 0);
+  const s = utc(now.y, now.mo - 1, now.d, now.h, now.mi + 1);
   const start: Wall = { y: s.getUTCFullYear(), mo: s.getUTCMonth() + 1, d: s.getUTCDate(), h: s.getUTCHours(), mi: s.getUTCMinutes() };
   let w: Wall = { ...start };
   const limit = start.y + 5;
@@ -209,13 +215,13 @@ export function nextRun(spec: CronSpec, afterMs: number, zone: string): number |
       continue;
     }
     if (w.d > daysInMonth(w.y, w.mo) || !dayMatches(spec, w)) {
-      const next = new Date(Date.UTC(w.y, w.mo - 1, w.d + 1));
+      const next = utc(w.y, w.mo - 1, w.d + 1);
       w = { y: next.getUTCFullYear(), mo: next.getUTCMonth() + 1, d: next.getUTCDate(), h: 0, mi: 0 };
       continue;
     }
     if (!spec.hours.has(w.h)) {
       if (w.h === 23) {
-        const next = new Date(Date.UTC(w.y, w.mo - 1, w.d + 1));
+        const next = utc(w.y, w.mo - 1, w.d + 1);
         w = { y: next.getUTCFullYear(), mo: next.getUTCMonth() + 1, d: next.getUTCDate(), h: 0, mi: 0 };
       } else w = { ...w, h: w.h + 1, mi: 0 };
       continue;
@@ -224,7 +230,7 @@ export function nextRun(spec: CronSpec, afterMs: number, zone: string): number |
       if (w.mi === 59) {
         w = { ...w, mi: 0 };
         if (w.h === 23) {
-          const next = new Date(Date.UTC(w.y, w.mo - 1, w.d + 1));
+          const next = utc(w.y, w.mo - 1, w.d + 1);
           w = { y: next.getUTCFullYear(), mo: next.getUTCMonth() + 1, d: next.getUTCDate(), h: 0, mi: 0 };
         } else w.h += 1;
       } else w = { ...w, mi: w.mi + 1 };
@@ -237,7 +243,7 @@ export function nextRun(spec: CronSpec, afterMs: number, zone: string): number |
     if (at > afterMs) return at;
     w = w.mi === 59 ? { ...w, mi: 0, h: w.h + 1 } : { ...w, mi: w.mi + 1 };
     if (w.h === 24) {
-      const next = new Date(Date.UTC(w.y, w.mo - 1, w.d + 1));
+      const next = utc(w.y, w.mo - 1, w.d + 1);
       w = { y: next.getUTCFullYear(), mo: next.getUTCMonth() + 1, d: next.getUTCDate(), h: 0, mi: 0 };
     }
   }
@@ -331,7 +337,7 @@ export function describeCron(spec: CronSpec, zone?: string): string {
 // isn't this year's.
 export function describeAt(ms: number, zone: string, nowMs = Date.now()): string {
   const w = wallAt(ms, zone);
-  const dow = DAY_NAMES[new Date(Date.UTC(w.y, w.mo - 1, w.d)).getUTCDay()].slice(0, 3);
+  const dow = DAY_NAMES[utc(w.y, w.mo - 1, w.d).getUTCDay()].slice(0, 3);
   const year = w.y === wallAt(nowMs, zone).y ? '' : ` ${w.y}`;
   return `Once, ${dow} ${w.d} ${MONTH_NAMES[w.mo - 1].slice(0, 3)}${year} at ${w.h}:${pad(w.mi)}`;
 }

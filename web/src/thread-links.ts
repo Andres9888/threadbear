@@ -50,7 +50,8 @@ function escapeLine(line: string): string {
 // written back bare ended the link early, and it throws on half a surrogate
 // pair (draft-property.test.ts, 4 Dec).
 function escaped(text: string): string {
-  return encodeURIComponent(text.toWellFormed()).replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29'));
+  const whole = text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+  return encodeURIComponent(whole).replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29'));
 }
 
 function decoded(text: string): string {

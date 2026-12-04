@@ -394,6 +394,26 @@ test('rows the cap lets go after loading reached the start can be loaded again',
   assert.equal(hasMore(h), true, 'and they can be loaded again');
 });
 
+// Was a bug (cross-lab review of the fix above, 4 Dec): clearing `stuck`
+// whenever the cap let something go meant that once the caps were full every
+// live answer let a row go, offered Load earlier again, and the chunk it
+// asked for was let go at once: a load that brought nothing on every update.
+test('once a chunk brings nothing that stays, live answers that let rows go never offer it again', () => {
+  const big = (seq: number) => ({ seq, text: 'x'.repeat(OLDER_MAX_BYTES / 4) });
+  const page = (a: number) => ({ messages: [big(a), big(a + 1)], images: [], hasMore: true });
+  let h = takeLive(empty<SRow, Pic>(), page(1));
+  for (let a = 2; a <= 10; a++) h = takeLive(h, page(a));
+  const before = nextBefore(h);
+  assert.ok(before !== undefined && before > 2, 'the cap let the oldest go, and they can be asked for');
+  h = takeOlder(h, { messages: [big(before - 2), big(before - 1)], images: [], hasMore: true }, before)!;
+  assert.equal(firstSeq(h), before, 'nothing it brought stayed');
+  assert.equal(hasMore(h), false);
+  for (let a = 11; a <= 20; a++) {
+    h = takeLive(h, page(a));
+    assert.equal(hasMore(h), false, `live answer ${a} offered the same doomed load`);
+  }
+});
+
 // ---- turns.ts: folding never loses or repeats a row ----
 
 const at = (s: number) => new Date(Date.UTC(2026, 10, 3, 9, 0, s)).toISOString();

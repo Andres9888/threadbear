@@ -571,6 +571,40 @@ test("a block with many unclosed labels in front of it still goes", () => {
   assert.equal(out.includes(line), false);
 });
 
+test("ordinary text near a URL or a comparison isn't taken for a secret", async () => {
+  // Cross-lab review, 4 Dec, of the two fixes above: the password ran past
+  // "?", "," and "]" to a later "@", a digit glued to a name started one
+  // ("1Password"), and "===" read as an assignment.
+  const backend = (await import("../../../convex/redaction.ts")) as { scrubText: typeof scrubText };
+  const same = [
+    "https://example.org:443?u=a@x.co&cc=b@y.co",
+    "https://host:8080?email=foo@bar.com",
+    "https://host:8080#frag@x.co@y.co",
+    "http://localhost:3000,@alice,@bob",
+    "1Password: https://1password.com/downloads",
+    "if (packet?.token===expectedToken) run()",
+    "if (token===expectedToken) run()",
+    'title="a normal sentence here"',
+  ];
+  for (const text of same) for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), text);
+  const cases: [string, string][] = [
+    ["postgres://alice:SecretPass12@db.example.com?owner=bob@example.com", "postgres://alice:[REDACTED]@db.example.com?owner=bob@example.com"],
+    ["[postgres://alice:SecretPass12@db.example.com](mailto:bob@example.com)", "[postgres://alice:[REDACTED]@db.example.com](mailto:bob@example.com)"],
+    // A quoted value under a harmless name is still read for one of its own.
+    ['_options="user=alice password=AbCd0123!xyZ"', '_options="user=alice password=[REDACTED]"'],
+    ['options="user=alice password=AbCd0123!xyZ"', 'options="user=alice password=[REDACTED]"'],
+    ["opts='password=AbCd0123!xyZ'", "opts='password=[REDACTED]'"],
+    ['cfg=\\"password=AbCd0123!xyZ\\"', 'cfg=\\"password=[REDACTED]\\"'],
+    ['k="a=\'password=AbCd0123!xyZ\'"', 'k="a=\'password=[REDACTED]\'"'],
+  ];
+  for (const [text, want] of cases) for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), want, text);
+  for (const unit of ['a="', "a='b=\"", "x://a:b@c", "a====", 'k="b=\'']) {
+    const started = performance.now();
+    scrubText(unit.repeat(200_000));
+    assert.ok(performance.now() - started < 30_000, unit);
+  }
+});
+
 test("no rule is slow on a long run of what it's looking for", () => {
   for (const unit of ["prod:a:", "eyJabcdefgh-", "-----BEGIN PRIVATE KEY-----\n", "security add-generic-password ", "eyJabcdefgh.eyJ"]) {
     // Seconds at worst on a loaded Mac, against many minutes when quadratic.
@@ -635,7 +669,7 @@ test("a credential's name after a dot, a bracket or an underscore still marks it
   // Cross-lab review, 4 Dec: the name had to start a run, so a field of an
   // expression (obj?.accessToken) or a name after "..." kept its value.
   const backend = (await import("../../../convex/redaction.ts")) as { scrubText: typeof scrubText };
-  for (const [lead, sep] of [["...", "="], ["items[0].", " = "], ["getConfig().", " = "], ["obj?.", " = "], [".", " = "], ["_", " = "], ["1", "="]]) {
+  for (const [lead, sep] of [["...", "="], ["items[0].", " = "], ["getConfig().", " = "], ["obj?.", " = "], [".", " = "], ["_", " = "], ["1.", "="], ["2_", ": "]]) {
     for (const name of ["password", "apiKey", "accessToken"]) {
       const text = `${lead}${name}${sep}"Sup3rSecretValue1"`;
       for (const scrub of [scrubText, backend.scrubText]) assert.equal(scrub(text), `${lead}${name}${sep}"[REDACTED]"`, text);

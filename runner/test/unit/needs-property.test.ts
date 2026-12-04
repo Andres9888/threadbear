@@ -125,7 +125,7 @@ test('reading any end_turn call never throws, and the card stays within its limi
 });
 
 test('the text fallback never throws and stays within the same limits', async () => {
-  const reply = map(array(frequency<string>([3, nastyString(20)], [2, elementOf('\n', '\n\n', '**What I need from you**\n', '1. ', '- ', 'Nothing needed from you.', '## What I need from you:\n')]), { max: 30 }), (p) => p.join(''));
+  const reply = map(array(frequency<string>([3, nastyString(20)], [2, elementOf('\n', '\n\n', '**What I need from you**\n', '1. ', '- ', '1.', '** **', 'Nothing needed from you.', '## What I need from you:\n')]), { max: 30 }), (p) => p.join(''));
   await check('needs from text', reply, (t) => within(needsFromText(t), t));
 });
 
@@ -169,4 +169,16 @@ test('a call that says nothing is needed never carries asks, whatever else it ha
     assert.equal(n?.needs, 'nothing');
     assert.equal(n?.asks, undefined);
   });
+});
+
+// Were bugs (cross-lab review, 4 Dec): an item with only a marker or only
+// marks drew an empty or "1." card, and an empty "- " set the list's kind,
+// so the numbered asks after it became one.
+test('the text fallback: an item with no words is no ask, and sets nothing', () => {
+  const h = '## What I need from you\n';
+  assert.deepEqual(needsFromText(`${h}1.`), { needs: 'nothing' });
+  assert.deepEqual(needsFromText(`${h}1. ** **`), { needs: 'nothing' });
+  assert.deepEqual(needsFromText(`${h}** **`), { needs: 'nothing' });
+  assert.deepEqual(needsFromText(`${h}- \n1. Do A\n2. Do B`), { needs: 'you', asks: [{ action: 'Do A' }, { action: 'Do B' }] });
+  assert.deepEqual(needsFromText(`${h}1. Approve it\n2. ** **`), { needs: 'you', asks: [{ action: 'Approve it' }] });
 });

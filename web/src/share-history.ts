@@ -99,16 +99,13 @@ function capOlder<R extends Row, P extends Picture>(h: History<R, P>): History<R
   if (keepFrom === 0 && kept === pics.length) return { ...h, olderImages };
   const keep = new Set(pics.slice(0, kept).map((p) => p.url));
   // Anything let go can be read again: a row, or a picture before every row
-  // (shown as the start before, so that picture was gone for good). And
-  // `stuck` (a chunk that brought nothing) no longer holds once there's
-  // something to bring (transcript-merge-property.test.ts, 4 Dec).
-  const letGo = keepFrom > 0 || kept < pics.length;
+  // (shown as the start before, so that picture was gone for good:
+  // transcript-merge-property.test.ts, 4 Dec).
   return {
     ...h,
     older: older.slice(keepFrom),
     olderImages: olderImages.filter((p) => keep.has(p.url)),
-    olderHasMore: letGo ? true : h.olderHasMore,
-    ...(letGo ? { stuck: false } : {}),
+    olderHasMore: keepFrom > 0 || kept < pics.length ? true : h.olderHasMore,
   };
 }
 
@@ -189,6 +186,14 @@ export function takeOlder<R extends Row, P extends Picture>(h: History<R, P>, ch
   };
   const lowest = messages[0] ? Math.min(floor, messages[0].seq) : h.lowest;
   const next = capOlder({ ...h, loaded, lowest, older: [...messages, ...h.older], olderImages: [...images, ...h.olderImages], olderHasMore: chunk.hasMore });
-  // Nothing it brought stayed: stop, rather than read it again.
-  return (firstSeq(next) ?? before) >= before ? { ...next, stuck: true } : next;
+  // It brought something and none of it stayed (the caps are full): stop,
+  // rather than read it again. Stuck lasts, as letting more go later makes
+  // no room for older rows (cross-lab review, 4 Dec: clearing it then asked
+  // for the same chunk on every live answer). A chunk that brought nothing
+  // has reached the start, which olderHasMore says, and isn't stuck: rows
+  // the cap lets go later can be read again (transcript-merge-property.test.ts).
+  const had = new Set(h.olderImages.map((p) => p.url));
+  const newPics = new Set(images.filter((p) => !had.has(p.url)).map((p) => p.url));
+  const stayed = (firstSeq(next) ?? before) < before || next.olderImages.some((p) => newPics.has(p.url));
+  return !stayed && (messages.length > 0 || newPics.size > 0) ? { ...next, stuck: true } : next;
 }
