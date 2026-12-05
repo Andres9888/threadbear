@@ -17,6 +17,7 @@ import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.
 import { toolTitle } from '../../src/tools.ts';
 import { ThreadRouter } from '../../src/handover.ts';
 import { startedHeader } from '../../src/cross-runner.ts';
+import { FAR_REPORT, farReportText } from '../../src/far-reports.ts';
 
 function start(h: ReturnType<typeof makeHarness>, text = 'Fix the tests', extra: Record<string, unknown> = {}) {
   const { thread } = h.runner.create({ text, accountId: 'claude-3', ...extra });
@@ -1977,26 +1978,36 @@ test('a thread told by another that its work is done is asked once to archive it
   const unread = await setup(false);
   assert.equal((await unread.end({ ...done, archive: true })).text, KEEPS_ANSWER);
   assert.equal((await unread.end(done)).error, false, 'no note when it may not archive');
+  // Nor while it waits on something.
+  const waiting = await setup(true);
+  assert.equal((await waiting.end({ ...done, waitForRuns: true })).error, false);
+  // A refused call that stands anyway puts it away by no other means.
   const kept = await setup(false);
-  toolCall(kept.s, 'x1', END_TURN, { ...done, archive: true });
+  toolCall(kept.s, 'x1', END_TURN, { ...done, archive: true, snooze: '2h' });
   toolResult(kept.s, 'x1');
   kept.s.result();
   await tick();
   assert.equal(kept.h.runner.get(kept.sentry.thread.id).archivedAt, undefined);
+  assert.equal(kept.h.runner.get(kept.sentry.thread.id).snoozedUntil, undefined);
   const notes = (await kept.h.runner.events(kept.sentry.thread.id, {})).events.filter((e) => e.type === 'system.note').map((e) => (e as { text: string }).text);
   assert.ok(notes.some((x) => x.startsWith('Kept in the inbox, not archived')), notes.join('\n'));
 
-  // A report from a thread it started isn't news of its own work.
+  // A report from a thread it started isn't news of its own work, nor is
+  // the brief a thread was started with, or a report from another Mac.
+  assert.match(farReportText({ title: 'T', threadId: 'abcdef12-0000-0000-0000-000000000000', runnerName: 'bruce', reply: 'Done.' }), FAR_REPORT);
+  assert.doesNotMatch('[Sent by the agent in the thread "T" (abcdef12)]\n\nFrom bruce, it landed.', FAR_REPORT);
   const h = makeHarness();
   const parent = start(h, 'Sweep the logs');
   parent.s.text('m1', 'Started a helper.');
-  const child = start(h, 'Look at one log', { startedBy: { kind: 'thread', label: 'Sweep the logs', threadId: parent.thread.id } });
+  const child = start(h, `[Sent by the agent in the thread "Sweep the logs" (${parent.thread.id.slice(0, 8)})]\n\nLook at one log`, { startedBy: { kind: 'thread', label: 'Sweep the logs', threadId: parent.thread.id } });
   toolCall(parent.s, 'p1', END_TURN, done);
   toolResult(parent.s, 'p1');
   parent.s.result();
   await tick();
   h.runner.markSeen(parent.thread.id, h.runner.get(parent.thread.id).lastSeq);
   child.s.text('m1', 'Looked.');
+  toolCall(child.s, 'c1', END_TURN, done);
+  assert.equal((await tools(h, child.thread.id).call('end_turn', done)).error, false, 'its brief is no news');
   assert.equal((await tools(h, child.thread.id).call('send_message', { threadId: parent.thread.id, text: 'Nothing in it.' })).error, false);
   child.s.result();
   await tick();

@@ -178,7 +178,8 @@ waiting on them` (`settledElsewhereNudge`): if its work settles that one, it
 tells it so. Otherwise a turn ending with needs `"nothing"`, not put
 away, with a message from another thread in it (send_message's
 `[Sent by the agent in the thread ...]` line; not a report from a thread it
-started) is refused with `Not ended: another thread messaged you this turn`
+started, here or on another Mac, nor the brief it was started with; with
+nothing else putting it away) is refused with `Not ended: another thread messaged you this turn`
 (`settledHereNudge`): if that message says its work is done or handled there,
 it ends with `archive: true` (end_turn's `archive` says so too). Only one of the
 three comes a turn. In such a turn without a message from Mike, `archive: true`

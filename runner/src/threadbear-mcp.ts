@@ -560,7 +560,7 @@ export function buildThreadbearTools(
     // Passed on, and still here: only in a thread the user didn't start
     // (one they did is theirs to read), and not to its own starter, which
     // its report goes to anyway.
-    const putAway = input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length > 0);
+    const putAway = input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length > 0) || (input.waitForRuns !== undefined && input.waitForRuns !== false);
     if (me.startedBy && !putAway) {
       const starter = me.startedBy.kind === 'thread' ? me.startedBy.threadId : undefined;
       const open: string[] = [];

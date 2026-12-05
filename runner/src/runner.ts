@@ -165,6 +165,7 @@ import { looseEndsPart, WAITING_TO_LAND_RECHECK_MS, type LooseEndsPart } from '.
 import { quietInboxPart, type QuietInboxPart } from './runner/quiet-inbox.ts';
 import { earlierAnswer, GUESS_CATCH_UP_MS, inboxGuessPart, turnVisualOrPinWhy, unseenAnswerWhy, type InboxGuessPart } from './runner/inbox-guess.ts';
 import { nestedPart, senderPrefix, type NestedPart } from './runner/nested.ts';
+import { FAR_REPORT } from './far-reports.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
 import { HELD_MAIL_MAX, mailPart, type MailPart } from './runner/mail.ts';
 import { heldMode, outsidePart, type OutsidePart } from './runner/outside.ts';
@@ -2357,11 +2358,13 @@ export class Runner {
   // For end_turn's handler: whether a message sent into the running turn is
   // one the agent can't have read when it wrote the call (needs.ts,
   // UNREAD_MESSAGE). It counts as a refusal for each (adapters/types.ts).
-  // A message from another thread (send_message's line), by its short id,
-  // unless that thread is one this thread started.
-  private noteFromThread(st: ThreadState, turn: Turn, text: string): void {
+  // A message from another thread (send_message's line), by its short id.
+  // Not the brief a thread started with (create_thread's has the same line),
+  // nor a report from a thread this one started, here or on another Mac
+  // (far-reports.ts).
+  private noteFromThread(st: ThreadState, turn: Turn, text: string, seq: number): void {
     const id8 = senderPrefix(text);
-    if (!id8) return;
+    if (!id8 || seq === this.store.log(st.rec.id).firstSeq || FAR_REPORT.test(text)) return;
     for (const o of this.threads.values()) if (o.rec.id.startsWith(id8) && o.rec.startedBy?.kind === 'thread' && o.rec.startedBy.threadId === st.rec.id) return;
     (turn.fromThreads ??= new Set()).add(id8);
   }
@@ -3083,7 +3086,7 @@ export class Runner {
     turn.messages.push(msg.turnId);
     if (!isCarryOn(msg)) turn.newWork = true;
     if (fromMike(msg.text, msg)) turn.byMike = true;
-    this.noteFromThread(st, turn, msg.text);
+    this.noteFromThread(st, turn, msg.text, event.seq);
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) turn.fromCoordinatorTasks = true;
     // He wrote again, so the turn owes him another reply; any earlier
     // end_turn, card, headline or archive is cleared so his message can't
@@ -3221,7 +3224,7 @@ export class Runner {
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
     if (!isCarryOn(msg)) rt.turn.newWork = true;
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
-    this.noteFromThread(st, rt.turn, msg.text);
+    this.noteFromThread(st, rt.turn, msg.text, messageSeq);
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) rt.turn.fromCoordinatorTasks = true;
     if (msg.ceiling !== undefined) rt.turn.ceilings = new Map([[msg.turnId, msg.ceiling]]);
     // New work from Mike or a sender with Full: what follows is his call,
@@ -4506,19 +4509,20 @@ export class Runner {
     const keptForMike = !activeCoordinator && away && archiveFromTool(turn.endTurn) && this.hidesUnseenAnswer(st, turn, ev.seq);
     const archive = !activeCoordinator && away && archiveFromTool(turn.endTurn) && !keptForMike;
     // Hibernating likewise (end_turn's snooze). Archive wins if it asked for both.
-    const snooze = away && !archive ? snoozeFromTool(turn.endTurn) : undefined;
+    // Kept for Mike, nothing it asked for alongside puts it away either.
+    const snooze = away && !archive && !keptForMike ? snoozeFromTool(turn.endTurn) : undefined;
     // Waiting on other threads (end_turn's waitFor), with snooze as the
     // latest it wakes.
-    const waitFor = away && !archive ? waitForFromTool(turn.endTurn) : undefined;
+    const waitFor = away && !archive && !keptForMike ? waitForFromTool(turn.endTurn) : undefined;
     // Waiting on GitHub workflow runs (end_turn's waitForRuns), likewise.
-    const forRuns = away && !archive && !waitFor ? runsFromTool(turn.endTurn) : undefined;
+    const forRuns = away && !archive && !keptForMike && !waitFor ? runsFromTool(turn.endTurn) : undefined;
     // Done for now but waiting to hear the app restarted onto its change
     // (wait_for_app_restart): it hibernates until that message wakes it,
     // a day at most as the request lapses then, rather than sitting in
     // Mike's inbox as done when it isn't (18 Nov 2026, 41324bd6).
     // Not while work of its own still runs: hibernating would stop it, and
     // the turn that work wakes ends here again (threadbear-mcp.ts, checkAway).
-    const forApp = away && !archive && !snooze && !waitFor && !forRuns && !!this.awaitingAppRestart?.(rec.id) && !this.ownWorkRunning(rec.id);
+    const forApp = away && !archive && !keptForMike && !snooze && !waitFor && !forRuns && !!this.awaitingAppRestart?.(rec.id) && !this.ownWorkRunning(rec.id);
     // Done, with nothing left running: any thread waiting on this one hears.
     // Not if it put itself away to wait too, as it hasn't finished. An auto
     // turn counts (the one after a sub-agent or background job ends is
