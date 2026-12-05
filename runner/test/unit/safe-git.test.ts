@@ -699,7 +699,7 @@ test("a branch's reflog lands in the repository even when it had no logs folder"
 // Codex's fifth review: with the runner's own secret check (main.ts), its
 // copies are in the secrets' company, and still read back.
 test("with the runner's secret check in place, git's change to the config is still saved", { skip: process.platform === 'win32' }, async () => {
-  const home = process.env.THREADBEAR_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear');
+  const home = tmpDir();
   guardRunnerPaths(protectedRunnerPaths(home));
   useGitSnapshotHome(home, isRunnerSecret);
   try {
@@ -732,4 +732,34 @@ test('a checkout reached through a linked folder, and ls-remote of a relative pa
   execFileSync('git', ['init', '-q', '--bare', path.join(plain, 'bare.git')], { stdio: 'pipe' });
   const listed = await untrustedGit(plain, ['ls-remote', './bare.git'], { network: 'remote' });
   assert.ok(listed.ok, listed.stderr);
+});
+
+// Codex's and Gemini's seventh reviews.
+test('a fetch that unshallows a clone takes its shallow file out of the repository too', { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second'], { stdio: 'pipe' });
+  const clone = path.join(root, 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${repo}`, clone], { stdio: 'pipe' });
+  assert.ok(fs.existsSync(path.join(clone, '.git', 'shallow')));
+  const r = await untrustedGit(clone, ['fetch', '-q', '--unshallow'], { network: 'remote' });
+  assert.ok(r.ok, r.stderr);
+  assert.ok(!fs.existsSync(path.join(clone, '.git', 'shallow')));
+  assert.equal(execFileSync('git', ['-C', clone, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).trim(), 'false');
+});
+
+test("a repo with its own core.worktree, reached through a linked folder, still works", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  execFileSync('git', ['-C', repo, 'config', 'core.worktree', repo], { stdio: 'pipe' });
+  fs.mkdirSync(path.join(repo, 'pkg'));
+  const linked = path.join(root, 'linked');
+  fs.symlinkSync(path.join(repo, 'pkg'), linked);
+  const r = await untrustedGit(linked, ['status', '--porcelain']);
+  assert.ok(r.ok, r.stderr);
+});
+
+test('ls-remote outside a repository finds the path after an option that takes a value', { skip: process.platform === 'win32' }, async () => {
+  const root = tmpDir();
+  execFileSync('git', ['init', '-q', '--bare', path.join(root, 'bare.git')], { stdio: 'pipe' });
+  const r = await untrustedGit(root, ['ls-remote', '--sort', 'refname', 'bare.git'], { network: 'remote' });
+  assert.ok(r.ok, r.stderr);
 });

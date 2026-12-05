@@ -374,7 +374,8 @@ function sameCheckout(dir: string, top: string): boolean {
 }
 function* checkWorktree(dir: string, entries: readonly ConfigEntry[], env: NodeJS.ProcessEnv): Generator<GitStep, void, UntrustedGitResult> {
   if (!entries.some((e) => !TRUSTED_SCOPES.has(e.scope) && e.key === 'core.worktree')) return;
-  let root = path.resolve(dir);
+  // From dir as git sees it once it's there, as sameCheckout.
+  let root = fs.realpathSync(dir);
   while (!fs.existsSync(path.join(root, '.git'))) {
     const parent = path.dirname(root);
     if (parent === root) throw new Error('Cannot validate this repository core.worktree setting.');
@@ -835,6 +836,8 @@ type Snapshot = {
   merged: boolean;
   // The repository's worktrees before the command, when it's a worktree one.
   worktrees: Set<string> | undefined;
+  // Files git may remove (unlinking the link in the copy).
+  removable: string[];
 };
 const SNAPSHOT_LEFT_OUT = new Set(['config', 'config.lock', 'info', 'hooks', 'remotes', 'branches']);
 const SNAPSHOT_CAP = 16 * 1024 * 1024;
@@ -957,7 +960,7 @@ export function snapshotGit(common: string, worktrees = false): Snapshot {
     }
     // Ones git may make: linked even before they're there.
     for (const name of ['packed-refs', 'shallow']) if (!seen.has(name)) fs.symlinkSync(path.join(common, name), path.join(dir, name));
-    return { dir, common, original, file, realCommon, written, merged: false, worktrees: before };
+    return { dir, common, original, file, realCommon, written, merged: false, worktrees: before, removable: ['shallow', 'packed-refs'] };
   } catch (e) {
     removeSnapshot(dir);
     throw e;
@@ -1005,8 +1008,23 @@ function relinkWorktrees(s: Snapshot): void {
     fs.renameSync(next, named);
   }
 }
+// A file git removed goes from the repository too: git unlinks the link in
+// the copy, not what it names (a fetch --unshallow's shallow, an emptied
+// packed-refs: Codex's seventh review).
+function removeRemoved(s: Snapshot): void {
+  for (const name of s.removable) {
+    if (fs.lstatSync(path.join(s.dir, name), { throwIfNoEntry: false })) continue;
+    const real = path.join(s.common, name);
+    if (fs.lstatSync(real, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(real);
+  }
+}
 function finishSnapshot(s: Snapshot): string | undefined {
   try {
+    try {
+      removeRemoved(s);
+    } catch (e) {
+      return `Threadbear couldn't finish git's change to this repository: ${e instanceof Error ? e.message : String(e)}`;
+    }
     if (s.worktrees) {
       try {
         relinkWorktrees(s);
@@ -1106,9 +1124,11 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // A relative address that's there (the first word not an option)
         // is the caller's folder's.
         const from = dir;
-        const at = rest.findIndex((a) => !a.startsWith('-'));
-        const repo = rest[at];
-        if (repo !== undefined && !path.isAbsolute(repo) && !/^[a-z][a-z0-9+.-]*:/i.test(repo) && fs.existsSync(path.resolve(from, repo))) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
+        // Outside a repository there are no remote names: a word with no
+        // scheme or host: is a path (Codex's and Gemini's seventh reviews).
+        const repo = readTransfer(sub, rest).positionals[0];
+        const at = repo === undefined ? -1 : rest.lastIndexOf(repo);
+        if (repo !== undefined && at >= 0 && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo)) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
         scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
         dir = scratch;
         for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);
@@ -1223,12 +1243,6 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // the repo's http.* settings, which then reach nothing, don't stop it (a
       // big repo's http.postBuffer).
       if (transport === 'local') env.GIT_ALLOW_PROTOCOL = 'file';
-      // One checked to go across the network goes only there: an address
-      // that changed since can't turn it into a local one (Gemini's third
-      // review).
-      // Not a clone, whose address is classified before the owner's own
-      // url.insteadOf (a local mirror) applies (Codex's fifth review).
-      if (transport === 'network' && opts.network === 'remote' && sub !== 'clone') env.GIT_ALLOW_PROTOCOL = 'https:ssh';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };

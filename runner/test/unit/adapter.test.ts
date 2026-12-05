@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -953,6 +953,26 @@ test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () 
   assert.equal(planOtherMatcher(['*']), '.*');
   assert.equal(planOtherMatcher(['Team*']), '.*');
   assert.match('TeamCreate', new RegExp(`^(?:${planOtherMatcher(['TeamCreate'])})$`));
+  // A subagent can run in a mode of its own (Codex's seventh review).
+  assert.ok(planRuleCovers('Agent', 'Agent', { subagent_type: 'x' }));
+  assert.ok(planRuleCovers('Task', 'Task', {}));
+  assert.match('Agent', new RegExp(`^(?:${planOtherMatcher([])})$`));
+});
+
+test('Plan first lets the plan file itself be written, and nothing else an edit rule covers (Gemini\'s seventh review)', () => {
+  const dir = tmpDir();
+  fs.mkdirSync(path.join(dir, 'plans'));
+  assert.ok(planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'a-plan.md') }));
+  assert.ok(planFileWrite(dir, 'Edit', { file_path: path.join(dir, 'plans', 'a-plan.md') }));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'x', 'a.md') }));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', '..', 'settings.md') }));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'a.sh') }));
+  assert.ok(!planFileWrite(dir, 'NotebookEdit', { file_path: path.join(dir, 'plans', 'a.md') }));
+  fs.symlinkSync(path.join(dir, 'elsewhere.md'), path.join(dir, 'plans', 'link.md'));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'link.md') }));
+  const other = tmpDir();
+  fs.symlinkSync(dir, path.join(other, 'plans'));
+  assert.ok(!planFileWrite(other, 'Write', { file_path: path.join(other, 'plans', 'a.md') }));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {

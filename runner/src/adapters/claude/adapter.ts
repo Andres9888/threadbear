@@ -396,8 +396,25 @@ export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks befor
 const PLAN_EDIT_TOOLS = new Set([...EDIT_TOOLS, 'NotebookEdit']);
 const PLAN_SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 // ExitPlanMode isn't one: a rule that covers it would leave Plan first
-// without the plan's card (Gemini's sixth review).
-const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task', 'Agent', 'AskUserQuestion', 'BashOutput', 'TaskOutput']);
+// without the plan's card (Gemini's sixth review). Nor Agent or Task: a
+// subagent can run in a mode of its own (Codex's seventh review).
+const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'AskUserQuestion', 'BashOutput', 'TaskOutput']);
+// Writing its plan, a file straight in the account's plans folder that isn't
+// a link, is what Plan first is for: the CLI lets it through in plan mode
+// (Gemini's seventh review).
+export function planFileWrite(configDir: string, name: string, input: Record<string, unknown>): boolean {
+  if (!EDIT_TOOLS.has(name) || typeof input.file_path !== 'string') return false;
+  const plans = path.resolve(configDir, 'plans');
+  const file = path.resolve(input.file_path);
+  if (path.dirname(file) !== plans || !file.endsWith('.md')) return false;
+  try {
+    if (fs.lstatSync(plans, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    return !st || st.isFile();
+  } catch {
+    return false;
+  }
+}
 const shellWords = (text: string) => text.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '').replace(/\s+/g, ' ').trim();
 export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>): boolean {
   const m = /^([^(]+?)(?:\(([\s\S]*)\))?$/.exec(rule.trim());
@@ -486,7 +503,7 @@ const SECRETS_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'Power
 const MAIN_HOOK = new RegExp(`^(?:${[QUEUE_HOOK_MATCHER, ...SECRETS_ONLY_TOOLS].join('|')})$`);
 // Claude's built-in tools outside it that change or start something, for
 // Plan first's second hook, with those the thread's saved rules name.
-const PLAN_OTHER_TOOLS = ['ExitPlanMode', 'CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Skill', 'SlashCommand', 'KillShell', 'KillBash', 'TaskStop', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow', 'PushNotification', 'NotebookEdit'];
+const PLAN_OTHER_TOOLS = ['ExitPlanMode', 'Agent', 'Task', 'CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Skill', 'SlashCommand', 'KillShell', 'KillBash', 'TaskStop', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow', 'PushNotification', 'NotebookEdit'];
 export function planOtherMatcher(rules: readonly string[]): string {
   // A rule whose tool name has a * in it could name any tool.
   if (rules.some((r) => /^[^(]*\*/.test(r.trim()) && !r.trim().startsWith('mcp__'))) return '.*';
@@ -894,6 +911,7 @@ class ClaudeSession implements AgentSession {
     const call = input as { tool_name?: string; tool_input?: unknown };
     if (typeof call.tool_name !== 'string') return undefined;
     const args = call.tool_input && typeof call.tool_input === 'object' ? call.tool_input as Record<string, unknown> : {};
+    if (planFileWrite(this.opts.account.configDir, call.tool_name, args)) return undefined;
     for (const rule of this.savedRules) if (planRuleCovers(rule, call.tool_name, args)) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: PLAN_RULES_REASON } };
     return undefined;
   }
