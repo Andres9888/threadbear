@@ -632,9 +632,15 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (`labReview` in thread.json, cleared with `labReviews`), numbered on
   from earlier rounds' (`ReviewFinding.id`, stable), and its wake
   message lists them by number and asks for an answer to each in its
-  own `end_turn`: `{ id, outcome: "fixed" | "disputed" | "left", note? }`.
+  own `end_turn`: `{ id, outcome: "fixed" | "disputed" | "left" | "parked", note? }`.
+  `parked` (5 Dec 2026) is for a finding that's true but was there
+  before the change, in code it didn't touch: it isn't fixed, and its
+  note tells Mike what it is. The reviewer says which each finding is in
+  its verdict's `cause` (`"change"` or `"before"`, kept in the runner's
+  ledger only), and one it marked `"change"` can't be parked, only fixed,
+  disputed or left.
   Until it gives one for every finding of the round, with a note on each
-  disputed one and `needs: "you"` with an ask for any left (with no
+  disputed or parked one and `needs: "you"` with an ask for any left (with no
   ask, no card would show it), its `end_turn` is
   refused (`Not ended: the review`, at most twice a turn, then taken as
   it is, as a session holding the older form of the tool can't send
@@ -643,13 +649,13 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
 
   ```ts
   type ReviewFinding = { id: number, round: number, severity: "high" | "medium" | "low",
-    claim: string, where?: string, case?: string, outcome?: "fixed" | "disputed" | "left", note?: string,
+    claim: string, where?: string, case?: string, outcome?: "fixed" | "disputed" | "left" | "parked", note?: string,
     by?: string /* which of a panel found it */ }
   type LabReviewLedger = { reviewer: string /* "Codex (codex-1)"; a panel's names joined with ", " */, independent: boolean,
     rounds: number, threadId: string /* the latest round's review thread (a panel's first) */, passed: boolean,
     panel?: { reviewer: string, threadId: string, independent: boolean }[] /* the latest round's, when several reviewed at once */,
     unstructured?: true /* a round gave no verdict: its reply is all there is */,
-    unchecked?: true /* fixes in the last round, which no review looked at */,
+    unchecked?: true /* fixes no review looked at: the last round's, or ones that outgrew the change */,
     findings: ReviewFinding[] }
   ```
 
@@ -660,7 +666,15 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   apply), with the earlier
   findings and answers in the brief, so the reviewer checks the fixes
   and the disputes; a round that finds nothing passes and the agent
-  finishes. Disputed or left alone start no round. The ledger is drawn
+  finishes. Disputed, left or parked alone start no round. A fix round
+  keeps the kind of review round 1 had: one reviewer stays one, however
+  big the fix. The fixes of all rounds together may come to as many
+  lines as the change round 1 reviewed (50 at least; the wake message
+  says how many are left): a turn past that has its `end_turn` refused
+  the same way until it asks Mike (`needs: "you"` with an ask), and one
+  taken anyway gets no further round, a `Not reviewed again` note and
+  `unchecked`. A client that doesn't know `parked` draws it as no
+  answer, and counts it as answered. The ledger is drawn
   as a quiet row in the transcript, over the turn's reply (under its
   folded work), on this runner's own threads; it was on the done card
   until Mike moved it, 12 Nov 2026, as it happens in the background.

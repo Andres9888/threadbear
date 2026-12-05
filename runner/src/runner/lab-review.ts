@@ -7,6 +7,15 @@
 // runner/hibernation.ts), wakes with its findings, and fixes what holds
 // up. At most LAB_REVIEW_ROUNDS reviews between two of Mike's messages.
 //
+// Park and limit (Mike, 5 Dec 2026, thread fe040225): of 83 changes with
+// fix rounds, 16 more than tripled and 6 grew over tenfold, the worst a
+// 9-line change that grew by 1,656 lines fixing findings about code it
+// never touched. So a reviewer says of each finding whether the change
+// caused it, the agent can park one that was there before (true, not this
+// job, listed for Mike), fixes that outgrow the change stop for Mike
+// (fixLimit), and a fix round never brings in a panel the change didn't
+// start with.
+//
 // The review is a gate, not advice (Mike, 11 Nov 2026, thread d42a3d91):
 // the reviewer gives its verdict in end_turn's `findings` (none: it
 // passes), each finding gets an id, and the reviewed agent can't end its
@@ -31,7 +40,7 @@ import path from 'node:path';
 import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { Account, Hunk, LabReviewLedger, PanelReviewer, PermissionMode, Provider, ReviewFinding, ReviewOutcome, ReviewSeverity } from '../protocol.ts';
-import type { LabLedger, ReviewVerdict, ThreadRecord } from '../store.ts';
+import type { LabLedger, LedgerFinding, ReviewVerdict, ThreadRecord } from '../store.ts';
 import { loginOk, pickInPool, poolAccounts, poolForFolder } from '../pools.ts';
 import { providerName } from '../providers.ts';
 import { cutSafely, safeEnd } from '../safe-cut.ts';
@@ -43,6 +52,10 @@ export const LAB_REVIEW_ROUNDS = 3;
 // isn't worth a review. A fix for a finding is, whatever its size: it's
 // what the next round checks.
 export const LAB_REVIEW_MIN_LINES = 5;
+// Fixes for a review may come to as many lines as the change itself, and
+// never fewer than this: a small change can still need a real fix and its
+// test.
+export const FIX_LIMIT_FLOOR = 50;
 // How many times a turn's end_turn is refused for findings it hasn't
 // answered (or a reviewer's for a verdict it hasn't given) before it's
 // taken anyway: a session holding end_turn's older form can't send them.
@@ -91,8 +104,18 @@ export const labReviewPart = {
     const change = this.turnChange(st, turnId, upTo);
     const fixing = Boolean(rec.labReview && fixedSinceLastRound(rec.labReview));
     // A fix counts whatever it touched: a finding can be about a doc.
-    const lines = fixing ? change?.files.reduce((n, f) => n + f.added + f.removed, 0) ?? 0 : change?.codeLines ?? 0;
+    const lines = fixing ? changeLines(change) : change?.codeLines ?? 0;
     if (!change || lines < (fixing ? 1 : LAB_REVIEW_MIN_LINES)) return undefined;
+    // Fixes that outgrew the change get no further round: the agent was
+    // told to ask Mike first (findingsProblem), and its card says nobody
+    // looked at them (completeTurn).
+    const over = fixing && rec.labReview ? overLimit(rec.labReview, 0) : undefined;
+    if (over) {
+      this.emit(st, { type: 'system.note', text: `Not reviewed again: the fixes came to ${over.fix} lines, more than the ${over.limit} the change allows.` });
+      rec.labReviews = LAB_REVIEW_ROUNDS;
+      this.markDirty(st);
+      return undefined;
+    }
     // A runner handing over to a new release, restarting or stopping
     // makes no threads (new-threads.ts), and the turn that just ended is
     // often the one that landed the release (THREADBEAR-14, 6 Nov 2026).
@@ -111,7 +134,9 @@ export const labReviewPart = {
     // review would run its tests on this machine (Grok's review of the
     // sandbox's removal, 16 Nov 2026).
     if (rec.confined) return undefined;
-    const logins = this.reviewLogins(rec, panelChange(change, this.cfg.labPanelLines));
+    // A fix round keeps the kind of review the change began with: a big
+    // fix to a small change doesn't bring in the panel.
+    const logins = this.reviewLogins(rec, fixing ? Boolean(rec.labReview?.panel) : panelChange(change, this.cfg.labPanelLines));
     if (!logins.length) {
       this.emit(st, { type: 'system.note', text: rec.outside ? 'Not reviewed: while an email holds this thread back only a Claude login reviews it, and none has room.' : 'Not reviewed: there is no other login on this runner to review the change with.' });
       // Said once, until the next message from Mike.
@@ -149,6 +174,7 @@ export const labReviewPart = {
       threadId: started[0].threadId,
       ...(started.length > 1 ? { panel: started.map((x) => ({ reviewer: x.who, threadId: x.threadId, independent: x.independent })) } : {}),
     });
+    if (round === 1) rec.labReview.baseLines = changeLines(change);
     this.markDirty(st);
     const ids = started.map((x) => x.threadId);
     const threads = ids.map((x) => x.slice(0, 8)).join(', ');
@@ -271,14 +297,19 @@ export const labReviewPart = {
   // What this thread's end_turn owes the review (findingsProblem): a
   // review thread its verdict, a reviewed one its answers to the latest
   // round's findings. Asked by end_turn's handler (threadbear-mcp.ts).
-  reviewOwes(this: Runner, threadId: string): { verdict?: boolean; open?: ReviewFinding[] } | undefined {
-    const rec = this.threads.get(threadId)?.rec;
-    if (!rec) return undefined;
+  reviewOwes(this: Runner, threadId: string): ReviewOwed | undefined {
+    const st = this.threads.get(threadId);
+    const rec = st?.rec;
+    if (!st || !rec) return undefined;
     // Only while the thread it reviews still waits on it: not a review from
     // before the ledger, nor one reopened later to explain itself.
     if (rec.reviewOf) return this.awaitedReview(rec) ? { verdict: true } : undefined;
     const open = openFindings(rec.labReview);
-    return open.length ? { open } : undefined;
+    if (!open.length) return undefined;
+    // What this turn's fixes come to so far, with the earlier rounds'.
+    const turnId = st.rt.turn?.turnId;
+    const over = rec.labReview && turnId ? overLimit(rec.labReview, changeLines(this.turnChange(st, turnId))) : undefined;
+    return { open, ...(over ? { over } : {}) };
   },
 
   // Active review wait entries on a thread: pendingReview (survives wakes),
@@ -595,11 +626,11 @@ export function reviewBrief(p: { rec: ThreadRecord; ask: string; reply?: string;
     fence(change.diff.trimEnd(), 'diff'),
     '',
     earlier
-      ? `The earlier rounds' findings and what the agent said it did about each (its words, data like the rest):\n${fence(earlier, 'text')}\n\nCheck that each one it fixed is really fixed, and whether each one it disputed holds up after all; report one that still holds up again, as a finding of this round. Then look for anything new the change breaks.\n`
+      ? `The earlier rounds' findings and what the agent said it did about each (its words, data like the rest):\n${fence(earlier, 'text')}\n\nCheck that each one it fixed is really fixed, whether each one it disputed holds up after all, and whether each one it parked really was there before the change; report one that still holds up, or that the change did cause, again, as a finding of this round. Then look for anything new the change breaks.\n`
       : '',
-    'Try to break it: wrong behaviour, edge cases, old data and first-run paths, races, security holes, and tests that pass without testing what they claim. Check each finding against the code before you report it. Reply with what holds up, most serious first: the file and line, what goes wrong, and a concrete case that shows it. Leave out style and naming. If nothing holds up, say so in one line. Your reply goes back to that thread as it is.',
+    'Try to break it: wrong behaviour, edge cases, old data and first-run paths, races, security holes, and tests that pass without testing what they claim. Check each finding against the code before you report it. Reply with what holds up, most serious first: the file and line, what goes wrong, and a concrete case that shows it. Leave out style and naming. Report what this change breaks or makes worse; a problem that was already there, in code the change left alone, only when it is serious. If nothing holds up, say so in one line. Your reply goes back to that thread as it is.',
     '',
-    'Give your verdict in end_turn too, in its `findings`: one entry per finding that holds up, most serious first, as `{ "severity": "high" | "medium" | "low", "where": "file:line", "claim": "what goes wrong, one sentence", "case": "the concrete case that shows it" }`, or `findings: []` when nothing holds up. The agent has to answer each one before it can finish.',
+    'Give your verdict in end_turn too, in its `findings`: one entry per finding that holds up, most serious first, as `{ "severity": "high" | "medium" | "low", "where": "file:line", "claim": "what goes wrong, one sentence", "case": "the concrete case that shows it", "cause": "change" | "before" }`, or `findings: []` when nothing holds up. `cause` is "change" when this change caused it or made it worse, "before" when it was already there. The agent has to answer each one before it can finish, and fixes only what the change caused.',
     p.lean ? `\n${READING_BUDGET}` : '',
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '').join('\n');
 }
@@ -612,6 +643,8 @@ export function startRound(ledger: LabLedger | undefined, r: { reviewer: string;
     findings: ledger?.findings ?? [],
     ...(ledger?.delivered !== undefined ? { delivered: ledger.delivered } : {}),
     ...(ledger?.answered !== undefined ? { answered: ledger.answered } : {}),
+    ...(ledger?.baseLines !== undefined ? { baseLines: ledger.baseLines } : {}),
+    ...(ledger?.fixLines !== undefined ? { fixLines: ledger.fixLines } : {}),
     ...r,
     passed: false,
   };
@@ -624,7 +657,29 @@ export function fixedSinceLastRound(ledger: LabLedger): boolean {
 }
 
 const SEVERITIES: ReviewSeverity[] = ['high', 'medium', 'low'];
-const OUTCOMES: ReviewOutcome[] = ['fixed', 'disputed', 'left'];
+const OUTCOMES: ReviewOutcome[] = ['fixed', 'disputed', 'left', 'parked'];
+
+// What a thread's end_turn owes the review (Runner.reviewOwes).
+// over: its fixes have outgrown the change (overLimit).
+export type ReviewOwed = { verdict?: boolean; open?: LedgerFinding[]; over?: { fix: number; limit: number } };
+
+export function changeLines(change: TurnChange | undefined): number {
+  return change?.files.reduce((n, f) => n + f.added + f.removed, 0) ?? 0;
+}
+
+// How many lines the fixes for a review may come to, over all its rounds:
+// as many as the change round 1 reviewed, and FIX_LIMIT_FLOOR at least.
+// None for a ledger from before the limit.
+export function fixLimit(ledger: LabLedger): number | undefined {
+  return ledger.baseLines === undefined ? undefined : Math.max(ledger.baseLines, FIX_LIMIT_FLOOR);
+}
+
+// The fixes so far and `more` lines, when that's past the limit.
+export function overLimit(ledger: LabLedger, more: number): { fix: number; limit: number } | undefined {
+  const limit = fixLimit(ledger);
+  const fix = (ledger.fixLines ?? 0) + more;
+  return limit !== undefined && fix > limit ? { fix, limit } : undefined;
+}
 
 function str(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
@@ -647,7 +702,8 @@ export function parseVerdict(input: Record<string, unknown> | undefined): Review
     const severity = SEVERITIES.includes(o.severity as ReviewSeverity) ? (o.severity as ReviewSeverity) : 'medium';
     const where = str(o.where, 200);
     const kase = str(o.case, 600);
-    findings.push({ severity, claim, ...(where ? { where } : {}), ...(kase ? { case: kase } : {}) });
+    const cause = o.cause === 'change' || o.cause === 'before' ? o.cause : undefined;
+    findings.push({ severity, claim, ...(where ? { where } : {}), ...(kase ? { case: kase } : {}), ...(cause ? { cause } : {}) });
   }
   if (raw.length && !findings.length) return undefined;
   return { findings };
@@ -672,7 +728,7 @@ export function parseAnswers(input: Record<string, unknown> | undefined): Map<nu
 
 // The findings of the latest round still waiting for the agent's answer,
 // once they've gone to it and until a turn answers them.
-export function openFindings(ledger: LabLedger | undefined): ReviewFinding[] {
+export function openFindings(ledger: LabLedger | undefined): LedgerFinding[] {
   if (!ledger || ledger.delivered !== ledger.rounds || ledger.answered === ledger.rounds) return [];
   return ledger.findings.filter((f) => f.round === ledger.rounds && !f.outcome);
 }
@@ -680,7 +736,7 @@ export function openFindings(ledger: LabLedger | undefined): ReviewFinding[] {
 // What's wrong with an end_turn, as far as the review goes: undefined if
 // nothing. `review` says what this thread owes: a verdict (it is a review
 // thread that hasn't given one) or answers to open findings.
-export function findingsProblem(review: { verdict?: boolean; open?: ReviewFinding[] } | undefined, input: Record<string, unknown>, needs: string): string | undefined {
+export function findingsProblem(review: ReviewOwed | undefined, input: Record<string, unknown>, needs: string): string | undefined {
   if (!review) return undefined;
   if (review.verdict) {
     if (parseVerdict(input)) return undefined;
@@ -691,15 +747,23 @@ export function findingsProblem(review: { verdict?: boolean; open?: ReviewFindin
   const answers = parseAnswers(input);
   const missing = open.filter((f) => !answers.has(f.id));
   if (missing.length) {
-    return `${FINDINGS_REFUSED}'s findings ${missing.map((f) => `#${f.id}`).join(', ')} have no answer. Call end_turn again with findings: [{ "id": ${missing[0].id}, "outcome": "fixed" }, …], one per finding: "fixed", "disputed" with a note saying why it doesn't hold up, or "left" with a note saying what the user has to decide (that goes with needs "you").`;
+    return `${FINDINGS_REFUSED}'s findings ${missing.map((f) => `#${f.id}`).join(', ')} have no answer. Call end_turn again with findings: [{ "id": ${missing[0].id}, "outcome": "fixed" }, …], one per finding: "fixed", "disputed" with a note saying why it doesn't hold up, "parked" with a note when it was already there before your change, or "left" with a note saying what the user has to decide (that goes with needs "you").`;
   }
   const bare = open.filter((f) => answers.get(f.id)?.outcome === 'disputed' && !answers.get(f.id)?.note);
   if (bare.length) return `${FINDINGS_REFUSED}'s findings ${bare.map((f) => `#${f.id}`).join(', ')} are disputed with no note. Say in each one's note why it doesn't hold up, and call end_turn again.`;
+  const parked = open.filter((f) => answers.get(f.id)?.outcome === 'parked');
+  const noNote = parked.filter((f) => !answers.get(f.id)?.note);
+  if (noNote.length) return `${FINDINGS_REFUSED}'s findings ${noNote.map((f) => `#${f.id}`).join(', ')} are parked with no note. Say in each one's note what was already wrong before your change, for the user, and call end_turn again.`;
+  const caused = parked.filter((f) => f.cause === 'change');
+  if (caused.length) return `${FINDINGS_REFUSED} says findings ${caused.map((f) => `#${f.id}`).join(', ')} are ones this change caused, so they can't be parked. Fix them, or dispute them with a note saying why the change didn't cause them, and call end_turn again.`;
   // With an ask, or no card would show it (a needs "you" with no asks
   // draws none).
   const asks = Array.isArray(input.asks) ? input.asks.length : 0;
   if ((needs !== 'you' || !asks) && open.some((f) => answers.get(f.id)?.outcome === 'left')) {
     return `${FINDINGS_REFUSED}'s findings you left are for the user to decide, so end_turn needs needs "you" and an ask for each. Call it again with them, or fix them.`;
+  }
+  if (review.over && (needs !== 'you' || !asks)) {
+    return `${FINDINGS_REFUSED}'s fixes have come to ${review.over.fix} lines, more than the ${review.over.limit} the change it reviewed allows, and a review shouldn't grow the job. Cut them back to what the change itself caused and park the rest, or call end_turn again with needs "you" and an ask: say what the bigger fix is for and ask whether to keep it.`;
   }
   return undefined;
 }
@@ -755,10 +819,12 @@ export function applyAnswers(ledger: LabLedger, input: Record<string, unknown> |
 
 // What the card shows: the ledger without the runner's own bookkeeping.
 export function ledgerCard(ledger: LabLedger): LabReviewLedger {
-  const { delivered: _d, answered: _a, ...card } = ledger;
+  const { delivered: _d, answered: _a, baseLines: _b, fixLines: _f, ...card } = ledger;
   void _d;
   void _a;
-  return { ...card, findings: card.findings.map((f) => ({ ...f })) };
+  void _b;
+  void _f;
+  return { ...card, findings: card.findings.map(({ cause: _c, ...f }) => f) };
 }
 
 // One line per finding, for the agent's wake message and the next round's
@@ -766,13 +832,20 @@ export function ledgerCard(ledger: LabLedger): LabReviewLedger {
 // The Mac app reads these lines, and the wake messages around them
 // (hibernation.ts deliverReview, panelWake), back into a checklist:
 // desktop/core/src/reducer/review_note.rs. Change the wording there too.
-export function findingLine(f: ReviewFinding): string {
-  return `#${f.id} [${f.severity}]${f.by ? ` (${f.by})` : ''}${f.where ? ` ${f.where}:` : ''} ${f.claim}${f.case ? ` Case: ${f.case}` : ''}`;
+export function findingLine(f: LedgerFinding): string {
+  return `#${f.id} [${f.severity}]${f.by ? ` (${f.by})` : ''}${f.where ? ` ${f.where}:` : ''} ${f.claim}${f.case ? ` Case: ${f.case}` : ''}${f.cause === 'before' ? ' Already there before this change.' : ''}`;
 }
 
 // What the reviewed agent is told to do with numbered findings.
-export function answerEach(firstId: number): string {
-  return 'Check each finding against the code: fix what holds up and run the tests again. When you call end_turn, answer every one in its `findings`, by number: `[{ "id": ' + firstId + ', "outcome": "fixed" }]`, one per finding, each "fixed", "disputed" with a note saying why it doesn\'t hold up, or "left" with a note saying what the user has to decide (that goes with needs "you" and an ask). Fixes get another review. In your reply, say briefly what it found and what you did about each.';
+export function answerEach(firstId: number, ledger?: LabLedger): string {
+  const limit = ledger ? fixLimit(ledger) : undefined;
+  const left = limit === undefined ? undefined : Math.max(0, limit - (ledger?.fixLines ?? 0));
+  return (
+    'Check each finding against the code: fix what holds up and this change caused, with the smallest fix that does it, and run the tests again. One that was already there before your change, in code it didn\'t touch, isn\'t this job: park it and leave the code alone. ' +
+    'When you call end_turn, answer every one in its `findings`, by number: `[{ "id": ' + firstId + ', "outcome": "fixed" }]`, one per finding, each "fixed", "disputed" with a note saying why it doesn\'t hold up, "parked" with a note saying what was already wrong (the user sees it), or "left" with a note saying what the user has to decide (that goes with needs "you" and an ask). Fixes get another review. ' +
+    (left === undefined ? '' : `If the fixes would come to more than about ${left} lines, that's more than the change itself: stop and ask the user first (needs "you"). `) +
+    'In your reply, say briefly what it found and what you did about each, and list what you parked.'
+  );
 }
 
 // One reviewer of a panel's round as it came back, for panelWake.
@@ -796,7 +869,7 @@ export function panelWake(parts: PanelPart[], added: ReviewFinding[], ledger: La
   const cut = leftOut.length
     ? `\n\nThere were more than ${MAX_FINDINGS}, so these less serious ones have no number and need no answer in end_turn, but check them too:\n${leftOut.map((f) => `- [${f.severity}]${f.by ? ` (${f.by})` : ''}${f.where ? ` ${f.where}:` : ''} ${f.claim}`).join('\n')}`
     : '';
-  if (added.length) return `${head} Their findings, numbered together (one may repeat another's: answer it the same way):\n\n${added.map(findingLine).join('\n')}${cut}\n\n${replies}${edits}${missing}\n\n${answerEach(added[0].id)}`;
+  if (added.length) return `${head} Their findings, numbered together (one may repeat another's: answer it the same way):\n\n${added.map(findingLine).join('\n')}${cut}\n\n${replies}${edits}${missing}\n\n${answerEach(added[0].id, ledger)}`;
   if (ledger && !ledger.unstructured) return `${head} None of them found anything that holds up.${edits}${missing}\n\n${replies}\n\nSay so in a line in your reply and finish as you were.`;
   return `${head}\n\n${replies}${edits}${missing}\n\nCheck each finding against the code: fix what holds up and run the tests again. In your reply, say briefly what they found, what you fixed, and anything you left and why. If none found anything, say so in a line and finish as you were.`;
 }

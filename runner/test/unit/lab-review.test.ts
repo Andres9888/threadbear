@@ -1129,6 +1129,87 @@ const PANEL = {
   labPanel: [{ provider: 'codex', model: 'gpt-6.1-sol' }, { provider: 'codex', model: 'gpt-6-luna' }],
 } as const;
 
+// Park and limit (5 Dec 2026): of 83 changes with fix rounds, 16 more than
+// tripled, the worst a 9-line change that grew by 1,656 lines fixing
+// findings about code it never touched.
+test('labReview: a finding about code the change did not touch is parked, not fixed, and starts no round', () => {
+  const h = setup();
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff()] });
+  const brief = h.events(h.runner.get(id).waitingOn![0].threadId).find((e) => e.type === 'user.message').text as string;
+  assert.match(brief, /"cause": "change" \| "before"/);
+  finishReview(h, id, { needs: 'nothing', findings: [{ ...FINDINGS[0], cause: 'before' }] });
+  const msg = h.events(id).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.match(msg, /#1 \[high\] src\/app\.ts:3: Drops the session on refresh\. Case: Reload after login\. Already there before this change\./);
+  assert.match(msg, /\n\nCheck each finding against the code:/, 'the desktop reads the wake message by this line');
+  assert.match(msg, /"parked"/);
+  turn(h, id, { input: { needs: 'nothing', findings: [{ id: 1, outcome: 'parked', note: 'The site lost sessions on refresh before this change.' }] } });
+  const card = lastCard(h, id).review;
+  assert.deepEqual([card.findings[0].outcome, card.findings[0].note], ['parked', 'The site lost sessions on refresh before this change.']);
+  assert.ok(!h.runner.threads.get(id)!.rec.waitingOn?.some((w) => !w.done), 'nothing was fixed, so no round');
+});
+
+test('labReview: parked needs a note, and is refused for a finding the reviewer says the change caused', () => {
+  const open = [
+    { id: 1, round: 1, severity: 'high' as const, claim: 'a', cause: 'change' as const },
+    { id: 2, round: 1, severity: 'low' as const, claim: 'b', cause: 'before' as const },
+    { id: 3, round: 1, severity: 'low' as const, claim: 'c' },
+  ];
+  const answer = (one: object, two: object) => ({ findings: [{ id: 1, ...one }, { id: 2, ...two }, { id: 3, outcome: 'parked', note: 'Old.' }] });
+  assert.match(findingsProblem({ open }, answer({ outcome: 'fixed' }, { outcome: 'parked' }), 'nothing')!, /#2 are parked with no note/);
+  assert.match(findingsProblem({ open }, answer({ outcome: 'parked', note: 'Old.' }, { outcome: 'fixed' }), 'nothing')!, /#1 .*this change caused.*dispute/);
+  assert.equal(findingsProblem({ open }, answer({ outcome: 'fixed' }, { outcome: 'parked', note: 'Old.' }), 'nothing'), undefined);
+  assert.equal(parseVerdict({ findings: [{ claim: 'x', cause: 'before' }, { claim: 'y', cause: 'nonsense' }] })!.findings.map((f) => f.cause).join(), 'before,');
+});
+
+test('labReview: the next round is told what was parked, to check it really was there before', () => {
+  const h = setup();
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff()] });
+  finishReview(h, id, { needs: 'nothing', findings: FINDINGS });
+  turn(h, id, { diffs: [codeDiff('src/app.ts', 2)], input: { needs: 'nothing', findings: [{ id: 1, outcome: 'fixed' }, { id: 2, outcome: 'parked', note: 'Logged before too.' }] } });
+  const brief = h.events(h.runner.get(id).waitingOn![0].threadId).find((e) => e.type === 'user.message').text as string;
+  assert.match(brief, /#2 \[low\].*\n   Agent: parked: Logged before too\./);
+  assert.match(brief, /parked/);
+});
+
+test('labReview: fixes bigger than the change are refused at end_turn until the agent asks, and get no further round', async () => {
+  const h = setup();
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff()] });
+  finishReview(h, id, { needs: 'nothing', findings: FINDINGS.slice(0, 1) });
+  const msg = h.events(id).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.match(msg, /more than about 50 lines/, 'a small change still has room for a real fix');
+  const s = h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  s.out({ kind: 'event', event: codeDiff('src/store.ts', 60) as never });
+  const owes = h.runner.reviewOwes(id)!;
+  assert.deepEqual(owes.over, { fix: 60, limit: 50 });
+  const fixed = { findings: [{ id: 1, outcome: 'fixed' }] };
+  assert.match(findingsProblem(owes, { needs: 'nothing', ...fixed }, 'nothing')!, /60 lines.*needs "you"/);
+  assert.ok(findingsProblem(owes, { needs: 'nothing', ...fixed }, 'nothing')!.startsWith(FINDINGS_REFUSED));
+  assert.equal(findingsProblem(owes, { asks: [{ question: 'Carry on with the bigger fix?' }], ...fixed }, 'you'), undefined);
+  // Taken anyway after the refusals: the card says nobody looked, and no round starts.
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e-over', name: END_TURN, kind: 'mcp', title: 'end_turn', input: { needs: 'nothing', ...fixed } } });
+  s.text('m-over', 'Fixed it.');
+  s.result();
+  assert.equal(lastCard(h, id).review.unchecked, true);
+  assert.ok(!h.runner.threads.get(id)!.rec.waitingOn?.some((w) => !w.done), 'no review of a fix that outgrew the change');
+  assert.match(h.events(id).filter((e) => e.type === 'system.note').at(-1).text, /Not reviewed again: the fixes came to 60 lines/);
+});
+
+test('labReview: the limit is the size of the change when that is over the floor, counted across fix rounds', () => {
+  const h = setup();
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff('src/app.ts', 80)] });
+  finishReview(h, id, { needs: 'nothing', findings: FINDINGS.slice(0, 1) });
+  turn(h, id, { diffs: [codeDiff('src/app.ts', 60)], input: { needs: 'nothing', findings: [{ id: 1, outcome: 'fixed' }] } });
+  assert.ok(h.runner.threads.get(id)!.rec.waitingOn?.some((w) => !w.done), '60 of 80: reviewed again');
+  finishReview(h, id, { needs: 'nothing', findings: [{ claim: 'Still wrong.' }] });
+  const s = h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  s.out({ kind: 'event', event: codeDiff('src/more.ts', 30) as never });
+  assert.deepEqual(h.runner.reviewOwes(id)!.over, { fix: 90, limit: 80 });
+});
+
 function reviewsOf(h: ReturnType<typeof setup>, id: string) {
   return (h.runner.threads.get(id)!.rec.waitingOn ?? []).filter((w) => w.review);
 }
@@ -1659,4 +1740,15 @@ test("labReview: a reviewer held back for Alex by an authority mismatch is not a
   h.runner.send(reviewId, '[Message from thread c9c0eb84]: FYI extra context.', [], { origin: 'agent' as never });
   turn(h, reviewId, { session: rs, reply: 'Noted.', input: { needs: 'nothing' } });
   assert.equal(h.runner.get(reviewId).archivedAt, undefined, 'orphan safety net does not archive a reviewer held for Alex');
+});
+
+test('labReview panel: a fix round stays with one reviewer when the change began with one', () => {
+  const h = setup({ cfg: { ...PANEL, labPanelLines: 40 } });
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff('src/app.ts', 30)] });
+  assert.equal(reviewsOf(h, id).length, 1);
+  finishReview(h, id, { needs: 'nothing', findings: FINDINGS.slice(0, 1) });
+  turn(h, id, { diffs: [codeDiff('src/app.ts', 44)], input: { needs: 'nothing', findings: [{ id: 1, outcome: 'fixed' }] } });
+  assert.equal(reviewsOf(h, id).filter((w) => !w.done).length, 1, 'a 44-line fix is over labPanelLines, and still one reviewer');
+  assert.equal(h.runner.threads.get(id)!.rec.labReview?.panel, undefined);
 });

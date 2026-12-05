@@ -13,9 +13,14 @@ import type { RuleAsk } from './rule-cards.ts';
 // card (LabReviewLedger), plus where it is. delivered: the latest round's
 // findings went to the agent; answered: the round whose answers the
 // agent's turn gave (and the card showed).
-export type LabLedger = LabReviewLedger & { delivered?: number; answered?: number };
+// baseLines: how many lines the change round 1 reviewed came to; fixLines:
+// how many the fixes since have (lab-review.ts, fixLimit).
+// cause: the reviewer's word on whether the change caused a finding or it
+// was there before. The runner's own: the card and the backend don't get it.
+export type LedgerFinding = ReviewFinding & { cause?: 'change' | 'before' };
+export type LabLedger = Omit<LabReviewLedger, 'findings'> & { findings: LedgerFinding[]; delivered?: number; answered?: number; baseLines?: number; fixLines?: number };
 // A reviewer's verdict: its findings, none when nothing holds up.
-export type ReviewVerdict = { findings: Pick<ReviewFinding, 'severity' | 'claim' | 'where' | 'case'>[] };
+export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim' | 'where' | 'case' | 'cause'>[] };
 
 export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true };
 
