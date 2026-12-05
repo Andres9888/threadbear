@@ -131,7 +131,12 @@ itself a sandboxed, opaque origin) and never reads cookies: a visitor gets
 only what each table's `access` allows on an **Anyone with link** page, and the
 owner, after the same sign-in gate (`?owner=1` on a public page), gets a
 two-hour bearer token that opens that one page's data (`artifactDataTokens`).
-Removing the web copy deletes its rows and tokens.
+Removing the web copy deletes its rows and tokens. Writes from anyone without
+the owner's token are limited per source (the first `X-Forwarded-For`
+address, hashed with the slug), per page and deployment-wide
+(`VISITOR_WRITE_LIMITS` in `convex/artifacts.ts`, Daybreak 233), counted in
+the component's `writeLimits` table and pruned hourly. A client can make up
+its forwarded address, so the per-page limit is the one that always holds.
 
 ## Sharing
 

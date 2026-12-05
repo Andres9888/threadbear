@@ -295,6 +295,42 @@ export const purgeArtifact = mutation({
   handler: async (ctx, { slug }) => {
     const tables = await ctx.db.query('tables').withIndex('by_slug_name', (q) => q.eq('slug', slug)).take(TABLE_SCAN_LIMIT);
     for (const table of tables) await dropTable(ctx, table);
+    const limits = await ctx.db.query('writeLimits').withIndex('by_slug', (q) => q.eq('slug', slug)).take(PURGE_BATCH);
+    for (const limit of limits) await ctx.db.delete('writeLimits', limit._id);
     return null;
+  },
+});
+
+// One write against every limit given, all or none: a fixed window per key,
+// started by the first write after the last one ended.
+export const takeWrite = mutation({
+  args: { limits: v.array(v.object({ key: v.string(), slug: v.optional(v.string()), max: v.number(), windowMs: v.number() })) },
+  returns: v.union(v.object({ ok: v.literal(true) }), v.object({ ok: v.literal(false), retryAfterMs: v.number() })),
+  handler: async (ctx, { limits }) => {
+    const now = Date.now();
+    const found = [];
+    for (const limit of limits) {
+      const row = await ctx.db.query('writeLimits').withIndex('by_key', (q) => q.eq('key', limit.key)).first();
+      const live = row && row.windowEnd > now ? row : null;
+      if (live && live.count >= limit.max) return { ok: false as const, retryAfterMs: live.windowEnd - now };
+      found.push({ limit, row, live });
+    }
+    for (const { limit, row, live } of found) {
+      if (live) await ctx.db.patch('writeLimits', live._id, { count: live.count + 1 });
+      else if (row) await ctx.db.patch('writeLimits', row._id, { windowStart: now, windowEnd: now + limit.windowMs, count: 1 });
+      else await ctx.db.insert('writeLimits', { key: limit.key, ...(limit.slug !== undefined ? { slug: limit.slug } : {}), windowStart: now, windowEnd: now + limit.windowMs, count: 1 });
+    }
+    return { ok: true as const };
+  },
+});
+
+// Windows long over, a batch at a time (crons.ts).
+export const pruneWriteLimits = mutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const old = await ctx.db.query('writeLimits').withIndex('by_windowEnd', (q) => q.lt('windowEnd', Date.now())).take(PURGE_BATCH);
+    for (const row of old) await ctx.db.delete('writeLimits', row._id);
+    return old.length;
   },
 });

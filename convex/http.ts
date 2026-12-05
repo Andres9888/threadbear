@@ -181,6 +181,14 @@ http.route({
   }),
 });
 
+// Where a request came from, for limiting visitors' writes (artifacts.ts
+// VISITOR_WRITE_LIMITS): the first X-Forwarded-For address, which Convex
+// itself takes as the client's. A client can send one of its own, so this
+// only spreads a page's allowance fairly; the page's own limit still holds.
+export function requestSource(request: Request): string {
+  return (request.headers.get('x-forwarded-for') ?? '').split(',')[0]!.trim().slice(0, 64);
+}
+
 http.route({
   pathPrefix: ARTIFACT_PATH,
   method: 'POST',
@@ -205,7 +213,7 @@ http.route({
     try {
       const res = req.op === 'tables' || req.op === 'list'
         ? await ctx.runQuery(internal.sync.artifactDataHttpRead, args)
-        : await ctx.runMutation(internal.sync.artifactDataHttp, args);
+        : await ctx.runMutation(internal.sync.artifactDataHttp, { ...args, source: requestSource(request) });
       return artifactDataJson(res.status, res.ok ? { ok: true, result: res.result } : { ok: false, error: res.error });
     } catch {
       return artifactDataJson(500, { ok: false, error: 'Something went wrong. Try again.' });

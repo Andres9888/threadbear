@@ -158,5 +158,26 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{ id: string; rows: number; specAt: number; version: number }>,
         Name
       >;
+      takeWrite: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          limits: Array<{
+            key: string;
+            max: number;
+            slug?: string;
+            windowMs: number;
+          }>;
+        },
+        { ok: true } | { ok: false; retryAfterMs: number },
+        Name
+      >;
+      pruneWriteLimits: FunctionReference<
+        "mutation",
+        "internal",
+        {},
+        number,
+        Name
+      >;
     };
   };

@@ -14,7 +14,8 @@ const DAY = 24 * 60 * 60_000;
 
 const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const sync = load('sync');
-const { parseArtifactDataRequest } = load('http');
+const { parseArtifactDataRequest, requestSource } = load('http');
+const artifacts = load('artifacts');
 
 const decl = (json: unknown) => `<!doctype html><html><head><script id="threadbear-tables" type="application/json">${JSON.stringify(json)}</script></head><body>RSVP</body></html>`;
 
@@ -40,8 +41,8 @@ async function ownerToken(b: ReturnType<typeof memoryBackend>, slug: string): Pr
   return out.dataToken;
 }
 
-const visitor = (b: ReturnType<typeof memoryBackend>, slug: string, req: unknown, token?: string) =>
-  call(b.ctx, sync.artifactDataHttp, { slug, req, ...(token ? { token } : {}) });
+const visitor = (b: ReturnType<typeof memoryBackend>, slug: string, req: unknown, token?: string, source?: string) =>
+  call(b.ctx, sync.artifactDataHttp, { slug, req, ...(token ? { token } : {}), ...(source !== undefined ? { source } : {}) });
 
 test('a page declares its tables in one JSON script, with defaults and strict options', () => {
   assert.deepEqual(parseArtifactTables('<html><body>no tables</body></html>'), { ok: true, tables: [] });
@@ -386,4 +387,80 @@ test('the owner\'s watch changes with every row added, changed or removed, and o
   // A page without tables, or an unknown one, has nothing to follow.
   assert.deepEqual(await call(b.ctx, sync.artifactDataWatch, { key: OWNER, slug: 'f'.repeat(32) }), []);
   await assert.rejects(call(b.ctx, sync.artifactDataWatch, { key: 'not-a-key', slug }));
+});
+
+// Daybreak 233: one visitor can't fill a public table and lock everyone else out.
+test('visitors\' writes are limited per source, per page and in all, and the owner\'s are not', async () => {
+  const b = await setup();
+  const { slug } = await publish(b, decl({ rsvps: { access: 'public-read-write', maxRows: 1000 }, notes: {} }), 'public');
+  const add = (source: string) => visitor(b, slug, { op: 'add', table: 'rsvps', data: { from: source } }, undefined, source);
+  const rows = () => b.componentRows('tables').find((t) => t.name === 'rsvps')!.rowCount;
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    // One source is throttled long before the table is full.
+    for (let i = 0; i < 30; i++) assert.equal((await add('203.0.113.7')).ok, true);
+    const throttled = await add('203.0.113.7');
+    assert.equal(throttled.status, 429);
+    assert.match(throttled.error, /Try again in 10 minutes/);
+    // Changes count too, and a refused write takes no room.
+    assert.equal((await visitor(b, slug, { op: 'remove', table: 'rsvps', id: 'nope' }, undefined, '203.0.113.7')).status, 429);
+    assert.equal(rows(), 30);
+
+    // Others still get in, and the owner's own writes never count.
+    assert.equal((await add('198.51.100.2')).ok, true);
+    const token = await ownerToken(b, slug);
+    for (let i = 0; i < 40; i++) assert.equal((await visitor(b, slug, { op: 'add', table: 'notes', data: { i } }, token, '203.0.113.7')).ok, true);
+    assert.equal((await call(b.ctx, sync.artifactData, { key: OWNER, slug, req: { op: 'add', table: 'rsvps', data: { from: 'owner' } } })).ok, true);
+
+    // Many sources (or one making them up) still meet the page's own limit.
+    for (let i = 0; (await add(`made-up-${i}`)).ok; i++);
+    assert.equal(rows(), 1 + 200, 'the owner\'s row and 200 from visitors');
+    assert.equal((await add('192.0.2.1')).status, 429);
+
+    // Ten minutes on, the window is over: the source is back, up to its day's 100.
+    let fromOne = 30;
+    for (;;) {
+      now += 10 * 60_000;
+      const res = await add('203.0.113.7');
+      if (!res.ok) { assert.match(res.error, /Try again in 24 hours/); break; }
+      fromOne++;
+      while ((await add('203.0.113.7')).ok) fromOne++;
+    }
+    assert.equal(fromOne, 100, 'a day allows 100 from one source');
+    assert.equal((await add('198.51.100.2')).ok, true);
+
+    // Limits long over are pruned, and removing the web copy takes the page's with it.
+    const before = b.componentRows('writeLimits').length;
+    now += 25 * 60 * 60_000;
+    assert.equal((await add('198.51.100.9')).ok, true);
+    // A batch at a time, each scheduling the next.
+    for (let i = 0; i < 5; i++) await call(b.ctx, artifacts.pruneWriteLimits, {});
+    assert.ok(b.componentRows('writeLimits').length < before);
+    assert.ok(b.componentRows('writeLimits').every((r) => r.windowEnd > now));
+    const url = `https://site.example/a/${slug}`;
+    await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'unpublish', expected: url } });
+    assert.deepEqual(b.componentRows('writeLimits').map((r) => r.key), ['everyone']);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('the deployment takes only so many visitor writes in all', async () => {
+  const b = await setup();
+  const pages = [];
+  for (let i = 0; i < 6; i++) pages.push((await call(b.ctx, sync.manageArtifact, { key: OWNER, source: String(i).repeat(64), change: { action: 'sync', title: 'Vote', html: decl({ votes: { access: 'public-write', maxRows: 1000 } }), visibility: 'public' } })).url);
+  let taken = 0;
+  for (const url of pages) {
+    for (let i = 0; i < 200; i++) if ((await visitor(b, slugFromUrl(url)!, { op: 'add', table: 'votes', data: {} }, undefined, `s${i}`)).ok) taken++;
+  }
+  assert.equal(taken, 1000);
+});
+
+test('a request\'s source is the first forwarded address', () => {
+  const req = (xff?: string) => new Request('https://site.example/a/x/data', { method: 'POST', ...(xff ? { headers: { 'x-forwarded-for': xff } } : {}) });
+  assert.equal(requestSource(req('203.0.113.7, 10.0.0.1')), '203.0.113.7');
+  assert.equal(requestSource(req()), '');
+  assert.equal(requestSource(req('x'.repeat(500))).length, 64);
 });

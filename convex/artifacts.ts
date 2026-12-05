@@ -634,11 +634,53 @@ export async function readArtifactDataHttp(ctx: QueryCtx, opts: { slug: string; 
   return readArtifactData(ctx, { slug: opts.slug, isOwner, req: opts.req });
 }
 
-export async function runArtifactDataHttp(ctx: MutationCtx, opts: { slug: string; token?: string; req: DataRequest }): Promise<DataResult> {
+// Writes from visitors without owner access (Daybreak 233): one source can't
+// fill a page's table alone, a page takes only so many a window however many
+// sources there seem to be, and the deployment only so many in all. A source
+// is the address the request came from as the HTTP route saw it, hashed with
+// the page; the owner's writes don't count.
+const MINUTE = 60_000;
+export const VISITOR_WRITE_LIMITS = {
+  source: [{ max: 30, windowMs: 10 * MINUTE }, { max: 100, windowMs: 24 * 60 * MINUTE }],
+  page: { max: 200, windowMs: 10 * MINUTE },
+  everyone: { max: 1000, windowMs: 10 * MINUTE },
+} as const;
+
+async function takeVisitorWrite(ctx: MutationCtx, slug: string, source: string | undefined): Promise<DataResult | null> {
+  const who = await sha256(`${slug}\n${source ?? ''}`);
+  const { source: perSource, page, everyone } = VISITOR_WRITE_LIMITS;
+  const res = await ctx.runMutation(components.artifactData.lib.takeWrite, {
+    limits: [
+      ...perSource.map((l) => ({ key: `source:${l.windowMs}:${who}`, slug, ...l })),
+      { key: `page:${slug}`, slug, ...page },
+      { key: 'everyone', ...everyone },
+    ],
+  });
+  if (res.ok) return null;
+  const minutes = Math.max(1, Math.ceil(res.retryAfterMs / MINUTE));
+  const hours = Math.ceil(minutes / 60);
+  const wait = minutes === 1 ? 'a minute' : minutes <= 60 ? `${minutes} minutes` : hours === 1 ? 'an hour' : `${hours} hours`;
+  return { ok: false, status: 429, error: `Too many changes to this page right now. Try again in ${wait}.` };
+}
+
+export async function runArtifactDataHttp(ctx: MutationCtx, opts: { slug: string; token?: string; source?: string; req: DataRequest }): Promise<DataResult> {
   const isOwner = await visitorIsOwner(ctx, opts.slug, opts.token);
   if (isOwner === null) return SESSION_EXPIRED;
+  if (!isOwner && !isReadRequest(opts.req)) {
+    const limited = await takeVisitorWrite(ctx, opts.slug, opts.source);
+    if (limited) return limited;
+  }
   return runArtifactData(ctx, { slug: opts.slug, isOwner, req: opts.req });
 }
+
+export const pruneWriteLimits = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    if ((await ctx.runMutation(components.artifactData.lib.pruneWriteLimits, {})) > 0) await ctx.scheduler.runAfter(0, internal.artifacts.pruneWriteLimits, {});
+    return null;
+  },
+});
 
 async function deleteUnusedArtifactBlob(ctx: MutationCtx, storageId: Id<'_storage'>) {
   if (await ctx.db.query('artifacts').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()) return;

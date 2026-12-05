@@ -43,4 +43,18 @@ export default defineSchema({
   })
     .index('by_table', ['tableId', 'createdAt'])
     .index('by_table_rowId', ['tableId', 'rowId']),
+
+  // How many writes visitors without owner access made in a window, per key
+  // (one source on one page, one page, or everyone: artifacts.ts
+  // VISITOR_WRITE_LIMITS). `slug` is missing on the deployment-wide one.
+  writeLimits: defineTable({
+    key: v.string(),
+    slug: v.optional(v.string()),
+    windowStart: v.number(),
+    windowEnd: v.number(),
+    count: v.number(),
+  })
+    .index('by_key', ['key'])
+    .index('by_slug', ['slug'])
+    .index('by_windowEnd', ['windowEnd']),
 });
