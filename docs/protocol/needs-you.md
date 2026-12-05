@@ -606,12 +606,12 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   whose turn fails with `errorKind: "usageLimit"` marks its login out
   (as a pool thread's does, pinned or not) and hands the same round to
   the next reviewer with room, rebuilt from `labReviewSource: { turnId,
-  seq, reply?, ask?, reviewers?, tried? }` in the reviewed thread's
+  seq, cwd?, reply?, ask?, reviewers?, tried? }` in the reviewed thread's
   thread.json (a panel member's goes to a provider not already on the
   panel, and no login `tried` this round comes round again): the waits
   and ledger name the new thread, a `system.note` says so, and the
-  failed reviewer is archived. One that edited files, or with nobody to
-  take it, goes back as a failure as before. A runner that
+  failed reviewer is archived. One that edited files, a thread moved to
+  another folder since, or nobody to take it, goes back as a failure as before. A runner that
   is draining (Handovers), restarting or stopping makes no threads, so it records
   `labReviewOwed: { turnId, seq, reply? }` in thread.json instead (`seq`:
   where that turn's events end, which its diff is read back from), and the

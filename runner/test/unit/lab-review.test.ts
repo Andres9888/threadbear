@@ -1041,7 +1041,7 @@ test('labReview: a reviewer out of usage that edited files goes back as it is, s
   const id = start(h);
   turn(h, id, { diffs: [codeDiff()] });
   const { reviewId, rs } = reviewSession(h, id);
-  rs.out({ kind: 'event', event: codeDiff('src/auth.ts', 2) });
+  rs.out({ kind: 'event', event: codeDiff('src/auth.ts', 2) as never });
   rs.result('failed', undefined, 'out of usage (402)', { errorKind: 'usageLimit' });
   assert.equal(h.runner.get(id).snoozedUntil, undefined);
   const msg = h.events(id).filter((e) => e.type === 'user.message').at(-1).text as string;

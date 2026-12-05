@@ -351,9 +351,10 @@ export type ThreadRecord = {
   // reviewer whose login turns out to be out of usage hands the same round
   // to the next one with room, and its brief is built again from this
   // (lab-review.ts, replaceReviewer). `ask`: Mike's message it answered,
-  // as the brief gave it; `reviewers`: who the round is on now; `tried`:
+  // as the brief gave it; `cwd`: its folder then (moved since, it isn't
+  // handed on); `reviewers`: who the round is on now; `tried`:
   // logins that turned out out of usage or wouldn't start, this round.
-  labReviewSource?: { turnId: string; seq: number; reply?: string; ask?: string; reviewers?: { threadId: string; accountId: string; provider: Provider }[]; tried?: string[] };
+  labReviewSource?: { turnId: string; seq: number; cwd?: string; reply?: string; ask?: string; reviewers?: { threadId: string; accountId: string; provider: Provider }[]; tried?: string[] };
   snoozedByAgent?: true; // its snooze until a time was its agent's, not Mike's (place.ts)
   wakeOnEmptyInbox?: true; // Mike's "or if inbox empties": the Inbox emptying wakes it before its time (inbox-empty.ts)
   snoozedAt?: string; // when it was last put away, for how long it slept; may be stale once awake

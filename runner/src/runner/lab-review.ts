@@ -137,7 +137,7 @@ export const labReviewPart = {
       return undefined;
     }
     rec.labReviews = round;
-    rec.labReviewSource = { turnId, seq: upTo ?? rec.lastSeq ?? 0, ...(reply ? { reply } : {}), ...(brief.ask ? { ask: brief.ask } : {}), reviewers: started.map((x) => ({ threadId: x.threadId, accountId: x.accountId, provider: x.provider })) };
+    rec.labReviewSource = { turnId, seq: upTo ?? rec.lastSeq ?? 0, cwd: rec.cwd, ...(reply ? { reply } : {}), ...(brief.ask ? { ask: brief.ask } : {}), reviewers: started.map((x) => ({ threadId: x.threadId, accountId: x.accountId, provider: x.provider })) };
     const who = started.map((x) => x.who).join(', ');
     // A panel with another lab in it is another lab's look, for whatever
     // shows one line (the web's heading says "a fresh session" otherwise).
@@ -219,6 +219,9 @@ export const labReviewPart = {
     // One that edited files though told not to goes back as it is, so the
     // agent hears what it changed (deliverReview).
     if (reviewEdits(this, reviewer).size) return false;
+    // Moved to another folder since: its logins and checkout aren't the
+    // ones the change was made for (a kept pool's folder, say).
+    if (source.cwd !== undefined && source.cwd !== parent.rec.cwd) return false;
     const change = this.turnChange(parent, source.turnId, source.seq);
     if (!change) return false;
     const panel = Boolean(ledger.panel?.length);
@@ -226,7 +229,8 @@ export const labReviewPart = {
     // (not marked out, onUsageLimit) mustn't come round again.
     const tried = new Set([...(source.tried ?? []), rec.accountId]);
     // The rest of a panel's labs, the ones done and gone too.
-    const rest = panel ? (source.reviewers ?? []).filter((r) => r.threadId !== rec.id).map((r) => r.provider) : [];
+    // A member moved to another login since counts as where it is now.
+    const rest = panel ? (source.reviewers ?? []).filter((r) => r.threadId !== rec.id).map((r) => this.threads.get(r.threadId)?.rec.provider ?? r.provider) : [];
     let next: ReturnType<Runner['startReviewer']> | undefined;
     // A login that won't start (its model list still loading) leaves it to
     // the next.
