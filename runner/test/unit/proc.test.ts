@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { ProcessRegistry, approxStartTime, followUpKillDue, groupAlive, hasExited, groupSpawner, killGroup, ownStartTime, pidExists, processInfo, sameStart, sameStartTime, startOf } from '../../src/proc.ts';
+import { ProcessRegistry, approxStartTime, descendantStartedSince, etimeSeconds, followUpKillDue, groupAlive, hasExited, groupSpawner, killGroup, ownStartTime, pidExists, processInfo, sameStart, sameStartTime, startOf } from '../../src/proc.ts';
 import { acquireLock } from '../../src/lock.ts';
 import { nullLogger } from '../../src/log.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -386,4 +386,24 @@ test('the process-registry key: one per home, a leftover temporary link is swept
   const outside = path.join(tmpDir(), 'stolen');
   fs.linkSync(file, outside);
   assert.throws(() => readRegistryKey(home), /signing-key file/);
+});
+
+test('etimeSeconds reads ps etime in every width', () => {
+  assert.equal(etimeSeconds('00:07'), 7);
+  assert.equal(etimeSeconds('12:34'), 754);
+  assert.equal(etimeSeconds('01:02:03'), 3723);
+  assert.equal(etimeSeconds('2-01:02:03'), 2 * 86_400 + 3723);
+  assert.equal(etimeSeconds(' 1-00:00:00 '), 86_400);
+  assert.equal(etimeSeconds('nope'), undefined);
+});
+
+test('descendantStartedSince sees a child started since, and not one from before', { skip: process.platform === 'win32' }, async () => {
+  const child = spawn('/bin/sleep', ['30']);
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await descendantStartedSince(process.pid, Date.now() - 60_000), true);
+    assert.equal(await descendantStartedSince(process.pid, Date.now() + 60_000), false);
+  } finally {
+    child.kill('SIGKILL');
+  }
 });
