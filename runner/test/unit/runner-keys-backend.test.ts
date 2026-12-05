@@ -1488,6 +1488,27 @@ test('scheduleRan finishes a one-off paused mid-run unless its at changed (Sched
   const row2 = s.rows('schedules').find((r) => r.id === UUID(93))!;
   assert.equal(row2.finishedAt, undefined, 'rescheduled one-off is not marked finished');
   assert.equal(row2.nextRunAt, slot2);
+
+  // Run Now completion (request set) on a paused one-off that was rearmed mid-run does not finish the replacement.
+  const oneOff3 = sched(UUID(95), MINI, { at: slot1, paused: true });
+  await call(s.ctx, sync.saveSchedule, { key: MINI_KEY, schedule: oneOff3 });
+  await call(s.ctx, sync.saveSchedule, { key: OWNER, schedule: { ...oneOff3, text: 'Replacement', updatedAt: 'u2' }, mustExist: true, rearm: true });
+  await call(s.ctx, sync.scheduleRan, {
+    key: MINI_KEY, scheduleId: UUID(95), holder: 'h',
+    lastRun: { at: '2026-11-18T09:00:02.000Z', outcome: 'sent' }, sent: true, expectUpdatedAt: 'u', finishedAt: '2026-11-18T09:00:02.000Z', request: 'req-1', expectAt: slot1,
+  });
+  assert.equal(s.rows('schedules').find((r) => r.id === UUID(95))?.finishedAt, undefined, 'Run Now does not finish a rearmed replacement');
+
+  // Pre-127 completion (no expectAt) does not finish a paused replacement with an earlier timestamp.
+  const oneOff4 = sched(UUID(96), MINI, { at: slot1, paused: true });
+  const earlierSlot = '2026-11-18T09:00:01.000Z';
+  await call(s.ctx, sync.saveSchedule, { key: MINI_KEY, schedule: oneOff4 });
+  await call(s.ctx, sync.saveSchedule, { key: OWNER, schedule: { ...oneOff4, at: earlierSlot, updatedAt: 'u2' }, mustExist: true, rearm: true });
+  await call(s.ctx, sync.scheduleRan, {
+    key: MINI_KEY, scheduleId: UUID(96), holder: 'h',
+    lastRun: { at: '2026-11-18T09:00:05.000Z', outcome: 'sent' }, sent: true, expectUpdatedAt: 'u', finishedAt: '2026-11-18T09:00:05.000Z',
+  });
+  assert.equal(s.rows('schedules').find((r) => r.id === UUID(96))?.finishedAt, undefined, 'pre-127 run without expectAt does not finish replacement');
 });
 
 test('saveSchedule with mustExist refuses to resurrect a deleted schedule (Schedules C)', async () => {

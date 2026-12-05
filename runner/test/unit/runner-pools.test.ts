@@ -2253,3 +2253,29 @@ test('deliver drops a live session whose login disappeared even before a rescan'
   assert.equal(s.sent.length, 1, 'revoked CLI never got the turn');
   assert.equal(h.runner.get(thread.id).status, 'error');
 });
+
+test('an incomplete account scan does not drop live sessions, and a revoked login keeps running background shells until they finish', async () => {
+  const h = poolHarness();
+  h.runner.create({ text: 'first', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  s.result();
+  // Transient I/O error during account scan: session stays alive.
+  (h.fake as { lastScanIncomplete?: boolean }).lastScanIncomplete = true;
+  h.fake.base = h.fake.base.filter((a) => a.id !== 'claude-3');
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(s.ended, false, 'incomplete scan must not drop live session');
+
+  // Clear incomplete flag, attach a running background shell: rescan marks leave without killing the shell.
+  (h.fake as { lastScanIncomplete?: boolean }).lastScanIncomplete = false;
+  s.out({ kind: 'tasks', tasks: [{ id: 'sh-1', type: 'local_bash', kind: 'shell', description: 'long build' }] });
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(s.ended, false, 'background shell is not killed immediately on rescan');
+  // Once the background shell finishes and its wake grace passes, idle release closes the session.
+  s.out({ kind: 'tasks', tasks: [] });
+  h.clock.advance(10_000);
+  await tick();
+  assert.equal(s.ended, true, 'session released once background shell ends');
+});

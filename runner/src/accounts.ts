@@ -174,7 +174,12 @@ export type DiscoveryConfig = Pick<Config, 'claudeMainDir' | 'claudeMainJson' | 
 // codex-main is ~/.codex. Token Stats' Accounts folder holds claude-N and
 // codex-N, each its own CLAUDE_CONFIG_DIR or CODEX_HOME. Claude accounts
 // come first, so the first account is Claude's.
-export function discoverAccounts(cfg: DiscoveryConfig): Account[] {
+function isMissingDirError(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void): Account[] {
   const out: Account[] = [];
   if (isDirectory(cfg.claudeMainDir)) {
     // A box's login is given (box-mode.ts), not read: a token login has no oauthAccount.
@@ -189,7 +194,8 @@ export function discoverAccounts(cfg: DiscoveryConfig): Account[] {
     let names: string[] = [];
     try {
       names = fs.readdirSync(root);
-    } catch {
+    } catch (e) {
+      if (!isMissingDirError(e)) onScanError?.();
       names = [];
     }
     for (const n of names) if (!dirOf.has(n)) dirOf.set(n, path.join(root, n));
@@ -282,6 +288,9 @@ export class AccountRegistry {
   private at = 0;
   private learned = new Map<string, LearnedAccountInfo>();
   private listeners = new Set<(accounts: Account[]) => void>();
+  // True when the last directory scan hit a transient I/O error (e.g. EIO),
+  // so missing entries must not be mistaken for revoked logins.
+  lastScanIncomplete = false;
   // One per Claude login's folder, for its threadbear-token.json.
   private tokenWatchers = new Map<string, fs.FSWatcher>();
 
@@ -307,7 +316,11 @@ export class AccountRegistry {
   // without restarting the runner. Usage is added fresh on every call.
   list(): Account[] {
     if (Date.now() - this.at > 10_000 || this.cache.length === 0) {
-      const found = discoverAccounts(this.cfg);
+      let incomplete = false;
+      const found = discoverAccounts(this.cfg, () => {
+        incomplete = true;
+      });
+      this.lastScanIncomplete = incomplete;
       const key = JSON.stringify(found);
       const changed = this.scanned !== '' && key !== this.scanned;
       this.scanned = key;

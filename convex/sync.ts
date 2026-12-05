@@ -3219,17 +3219,21 @@ export const scheduleRan = mutation({
       patch.runRequestedBy = undefined;
     }
     const timing = row.updatedAt === expectUpdatedAt && !older;
-    // A one-off paused or renamed between send and record still finishes if
-    // its `at` is unchanged, so resuming it later doesn't run it twice
-    // (Schedules B).
+    // A due one-off paused or renamed between send and record still finishes if
+    // its `at` matches `expectAt` (API 127), so resuming it later doesn't run
+    // it twice (Schedules B). Run Now (`request !== undefined`) and pre-127
+    // callers (`expectAt === undefined`) stay on the normal `timing` guard so
+    // they can't cancel a replacement run.
     const oneOffFinished =
       !timing &&
       !older &&
+      request === undefined &&
+      expectAt !== undefined &&
       finishedAt !== undefined &&
       row.at !== undefined &&
       !row.cron &&
       row.finishedAt === undefined &&
-      (expectAt !== undefined ? row.at === expectAt : row.paused === true && request === undefined && Date.parse(row.at) <= Date.parse(lastRun.at));
+      row.at === expectAt;
     // The holder's claim goes once the run is done with: its request taken
     // off, or its next time put in. A row edited meanwhile keeps the old
     // nextRunAt (the runner tells the run again with the new updatedAt), so

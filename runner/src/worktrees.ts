@@ -320,6 +320,17 @@ export type AsGit = { at: number; fp: string };
 const AS_GIT_MAX_FILES = 2000;
 const AS_GIT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 const AS_GIT_MAX_BYTES = 32 * 1024 * 1024;
+// Checks whether `data` matches git blob `id`, allowing CRLF line-ending
+// conversion when `allowCrlf` (`core.autocrlf=true`) is set on a non-binary
+// file so Windows/autocrlf checkouts of LF blobs aren't rejected as tampered.
+function matchesGitBlob(data: Buffer, id: string, allowCrlf: boolean): boolean {
+  const algo = id.length === 40 ? 'sha1' : 'sha256';
+  if (digestOf(algo, `blob ${data.length}\0`, data) === id) return true;
+  if (!allowCrlf || !data.includes(0x0d) || data.includes(0x00)) return false;
+  const lf = Buffer.from(data.toString('binary').replace(/\r\n/g, '\n'), 'binary');
+  return digestOf(algo, `blob ${lf.length}\0`, lf) === id;
+}
+
 export async function asGitFrom(where: string, folder: string, commit: string): Promise<AsGit | undefined> {
   const rel = path.relative(where, folder);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
@@ -333,6 +344,8 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
   }
   const want = await verifiedFiles(where, commit, parts);
   if (!want) return undefined;
+  const crlfRes = await untrustedGit(where, ['config', '--type=bool', 'core.autocrlf']);
+  const allowCrlf = crlfRes.ok && crlfRes.stdout.trim() === 'true';
   const have: string[] = [];
   const dirs = new Set<string>();
   const walk = (dir: string, relDir: string): boolean => {
@@ -367,7 +380,7 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
         fs.closeSync(fd);
       }
       const id = want.get(f)!;
-      if (digestOf(id.length === 40 ? 'sha1' : 'sha256', `blob ${data.length}\0`, data) !== id) return undefined;
+      if (!matchesGitBlob(data, id, allowCrlf)) return undefined;
       fileShas.set(f, digestOf('sha256', data));
     }
     // Computed directly from the exact verified buffers above (no second read),

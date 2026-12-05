@@ -968,3 +968,20 @@ test('Worktrees F1b: a corrupted loose git object for .threadbear holds the new 
   const copy = path.join(t.w.path, '.threadbear/patches/checks.ts');
   assert.equal((await trust.check(copy, 0)).trusted, false, 'corrupted .threadbear held');
 });
+
+test('Worktrees F1: core.autocrlf=true CRLF checkout of an LF blob still verifies asGit and runs setup', async () => {
+  const { root, main } = makeRepo(KEEP);
+  sh(main, 'git config core.autocrlf true');
+  // Re-checkout main with CRLF so mainCheckout matches autocrlf behavior.
+  fs.rmSync(path.join(main, '.threadbear/patches/checks.ts'));
+  sh(main, 'git checkout -- .threadbear/patches/checks.ts');
+  assert.ok(fs.readFileSync(path.join(main, '.threadbear/patches/checks.ts'), 'utf8').includes('\r\n'), 'checked out with CRLF');
+
+  const trust = new PatchTrust({ file: path.join(root, 'trust.json'), always: [main], byContent: false });
+  const h = makeHarness(undefined, {}, { actionShell: ['/bin/sh', '-c'], actionTimeoutMs: 10_000, patchTrust: trust });
+  const t = await threadWithWorktree(h, main);
+  await until(() => h.events(t.id).some((e) => e.type === 'action.run'), 'setup ran under core.autocrlf=true');
+  assert.ok(fs.existsSync(path.join(t.w.path, '.setup-ran')));
+  const copy = path.join(t.w.path, '.threadbear/patches/checks.ts');
+  assert.equal((await trust.check(copy, 0)).trusted, true, 'CRLF worktree copy not falsely held');
+});

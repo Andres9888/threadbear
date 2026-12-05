@@ -1574,16 +1574,25 @@ export class Runner {
   // Told after each change to the login list goes out (a token made or
   // renewed, a login added, hidden or noted): login-share.ts sends again.
   onAccountsChanged?: () => void;
+  accountRemoved(accountId: string): boolean {
+    if (this.accounts.get(accountId)) return false;
+    return !(this.accounts as { lastScanIncomplete?: boolean }).lastScanIncomplete;
+  }
+
   renewTokens(accounts: Account[]): void {
-    const present = new Set(accounts.map((a) => a.id));
-    for (const id of [...this.tokenKeys.keys()]) {
-      if (!present.has(id)) this.tokenKeys.delete(id);
-    }
-    for (const st of this.threads.values()) {
-      if (!st.rt.session || present.has(st.rec.accountId)) continue;
-      this.cli(st, { kind: 'leave' });
-      if (!st.rt.turn) this.releaseSession(st);
-      this.log.info('a login was removed; its session is released', { threadId: st.rec.id, accountId: st.rec.accountId });
+    const incomplete = Boolean((this.accounts as { lastScanIncomplete?: boolean }).lastScanIncomplete);
+    if (!incomplete) {
+      const present = new Set(accounts.map((a) => a.id));
+      for (const id of [...this.tokenKeys.keys()]) {
+        if (!present.has(id)) this.tokenKeys.delete(id);
+      }
+      for (const st of this.threads.values()) {
+        if (!st.rt.session || present.has(st.rec.accountId)) continue;
+        this.cli(st, { kind: 'leave' });
+        // Keep a session alive until its foreground turn and background shells end.
+        if (!st.rt.turn && st.rt.tasks.length === 0) this.releaseSession(st);
+        this.log.info('a login was removed; its session is released', { threadId: st.rec.id, accountId: st.rec.accountId });
+      }
     }
     for (const a of accounts) {
       if (a.provider !== 'claude') continue;
@@ -3000,7 +3009,7 @@ export class Runner {
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn || !runningSession(rt) || this.stopping || rt.editing) return false;
-    if (ahead.some(q => !isAutomaticInput(q)) || rec.handoff || rec.moved || rt.releaseWhenIdle || turn.interruptRequested || !this.accounts.get(rec.accountId)) return false;
+    if (ahead.some(q => !isAutomaticInput(q)) || rec.handoff || rec.moved || rt.releaseWhenIdle || turn.interruptRequested || this.accountRemoved(rec.accountId)) return false;
     // Nor into a compaction or review (a skill's turn takes them).
     if (turn.noSteer || turn.local) return false;
     return !turn.auto || Boolean(turn.cliStarted);
@@ -3326,7 +3335,7 @@ export class Runner {
     // A folder, account or settings change asked for a fresh CLI, or a CLI
     // update came in since this one started. (One already closing goes
     // anyway: the turn waits for it below.)
-    if (runningSession(rt) && (rt.releaseWhenIdle || rec.handoff || !this.accounts.get(rec.accountId) || (rt.versionMove && rt.tasks.length === 0))) this.releaseSession(st);
+    if (runningSession(rt) && (rt.releaseWhenIdle || rec.handoff || this.accountRemoved(rec.accountId) || (rt.versionMove && rt.tasks.length === 0))) this.releaseSession(st);
     // The folder's Claude Code hooks were trusted since the CLI started
     // without them, or new ones came that aren't (a pull): a fresh CLI
     // reads the folder's settings again.
@@ -3453,7 +3462,7 @@ export class Runner {
     // Mike's, or into a turn held back (runner/outside.ts, mailMayGo).
     const held = this.heldMailFor(st, Boolean(command) || !this.mailMayGo(st, msg.byOwner));
     if (held.mail) text = `${held.mail}\n\n${text}`;
-    if (runningSession(rt) && !this.accounts.get(rec.accountId)) {
+    if (runningSession(rt) && this.accountRemoved(rec.accountId)) {
       this.releaseSession(st);
       while (rt.closing) await rt.closing;
       if (gone()) return;
