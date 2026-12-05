@@ -482,8 +482,9 @@ function guardedFrame(guard: string, opts: { noObserver?: boolean; inBody?: bool
     static parseHTMLUnsafe(html: string) { parsed.push(html); }
     querySelectorAll() { return new NodeList(frames.filter((f) => !(f as { root?: unknown }).root)); }
     replaceChildren() { cleared++; frames = []; }
-    write(s: string) { written.push(s); }
-    writeln(s: string) { written.push(s); }
+    // The guard joins a call's arguments into one string before it gets here.
+    write(...s: string[]) { written.push(s.join('')); }
+    writeln(...s: string[]) { written.push(s.join('')); }
   }
   class MutationObserver {
     constructor(fn: () => void) { notify = fn; }
