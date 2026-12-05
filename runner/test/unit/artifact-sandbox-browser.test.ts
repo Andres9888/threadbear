@@ -1,0 +1,115 @@
+// Hosted pages in real browsers: authored scripts run, but nothing reaches the
+// network, WebRTC included (no browser enforces CSP `webrtc 'block'`, so the
+// frame guard in convex/artifactPage.ts does it). Needs playwright-core and its
+// browsers, which the repo doesn't install: point THREADBEAR_PLAYWRIGHT_CORE at
+// a playwright-core folder (or have it resolvable) to run it; skipped otherwise.
+import assert from 'node:assert/strict';
+import dgram from 'node:dgram';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { artifactPage } from '../../../convex/artifactPage.ts';
+
+type Page = {
+  on(event: 'console', fn: (m: { text(): string }) => void): void;
+  goto(url: string): Promise<unknown>;
+  waitForTimeout(ms: number): Promise<void>;
+  close(): Promise<void>;
+};
+type Browser = { newPage(): Promise<Page>; close(): Promise<void> };
+type Engine = { launch(opts: { headless: boolean }): Promise<Browser> };
+
+async function playwright(): Promise<Record<string, Engine> | null> {
+  const dir = process.env.THREADBEAR_PLAYWRIGHT_CORE;
+  try {
+    return (await import(dir ? pathToFileURL(`${dir}/index.mjs`).href : 'playwright-core')) as Record<string, Engine>;
+  } catch {
+    return null;
+  }
+}
+const pw = await playwright();
+
+// A nested page that tries WebRTC to the test's own STUN listener.
+const RTC = (tag: string) => `try{const pc=new RTCPeerConnection({iceServers:[{urls:"stun:127.0.0.1:STUN"}]});pc.createDataChannel("x");pc.createOffer().then(o=>pc.setLocalDescription(o));console.log("ESCAPED ${tag}")}catch(e){}`;
+const nested = (tag: string) => `<script>${RTC(tag)}<\\/script>`;
+const attr = (tag: string) => nested(tag).replace(/\\\//g, '/').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+const busy = 'const t=Date.now();while(Date.now()-t<800);';
+
+const ATTACKS: Record<string, string> = {
+  'WebRTC and its aliases': `<script>for(const n of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport']){if(window[n]!==undefined)console.log('ESCAPED '+n);try{delete window[n];Object.defineProperty(window,n,{value:1})}catch{}if(window[n]!==undefined)console.log('ESCAPED redefine '+n)}${RTC('main')}</script>`,
+  'a blob worker': `<script>const w=new Worker(URL.createObjectURL(new Blob(['postMessage([typeof RTCPeerConnection,typeof webkitRTCPeerConnection].join())'])));w.onmessage=e=>{if(e.data!=='undefined,undefined')console.log('ESCAPED worker '+e.data)}</script>`,
+  'a nested srcdoc frame, script-inserted': `<body><script>const f=document.createElement('iframe');f.srcdoc='${nested('appended')}';document.body.append(f);${busy}</script>`,
+  'a nested srcdoc frame in the markup': `<body><p>x</p><iframe srcdoc="${attr('static')}"></iframe><script>${busy}</script>`,
+  'a nested frame by innerHTML': `<body><script>document.body.innerHTML='<iframe srcdoc="${attr('innerHTML')}"></iframe>'</script>`,
+  'a frame in a closed shadow root': `<body><div id=h></div><script>const f=document.createElement('iframe');f.srcdoc='${nested('shadow')}';h.attachShadow({mode:'closed'}).append(f);${busy}</script>`,
+  'a frame added later in a cloned shadow root': `<body><div id=h></div><script>window.P='${nested('clone')}';h.attachShadow({mode:'closed',clonable:true}).innerHTML='<img src="x:" onerror="if(!window.go)return;const f=document.createElement(\\'iframe\\');f.srcdoc=window.P;this.parentNode.append(f)">';setTimeout(()=>{window.go=1;document.body.append(h.cloneNode(true))},50)</script>`,
+  'a declarative shadow root in the markup': `<body><div><template shadowrootmode="closed"><script>console.log('dsd')</script><iframe srcdoc="${attr('dsd')}"></iframe></template></div>`,
+  'a declarative shadow root split across document.write calls': `<body><script>document.write('<div><template shadowroot');document.write('mode="closed"><script src="data:text/javascript,1"><\\/script><iframe srcdoc="${attr('write')}"></iframe></template></div>')</script>`,
+  'a declarative shadow root from setHTMLUnsafe': `<body><div id=h></div><script>window.P='${nested('setHTMLUnsafe')}';h.setHTMLUnsafe('<div><template shadowrootmode="closed"><img src="x:" onerror="const f=document.createElement(\\'iframe\\');f.srcdoc=window.P;this.parentNode.append(f)"></template></div>')</script>`,
+  'a frame written after document.open': `<body><script>window.P='${attr('open')}';setTimeout(()=>{document.open();document.write('<iframe srcdoc="'+window.P+'"></iframe>');document.close()},50)</script>`,
+  // The rest of the sandbox, as before.
+  'fetch, WebSocket, forms, popups and navigation': `<body><form action="http://127.0.0.1:HTTP/form" method="post"><button>go</button></form><script>
+    fetch('http://127.0.0.1:HTTP/fetch').catch(()=>{});try{new WebSocket('ws://127.0.0.1:HTTP/ws')}catch{}
+    try{window.open('http://127.0.0.1:HTTP/popup')}catch{}try{top.location='http://127.0.0.1:HTTP/top'}catch{}
+    document.querySelector('form').requestSubmit();setTimeout(()=>{location.href='http://127.0.0.1:HTTP/self'},100)</script>`,
+};
+
+// A page that should keep working: clicks, shadow DOM, animation, document.write, workers.
+const LIVE = `<title>Live</title><body><button id=b onclick="this.textContent='clicked'">go</button><div id=h></div><script>
+  const r=h.attachShadow({mode:'open'});r.innerHTML='<b>shadow</b>';b.click();document.write('<p id=w>written</p>');
+  const w=new Worker(URL.createObjectURL(new Blob(['postMessage(2)'])));
+  w.onmessage=e=>requestAnimationFrame(()=>console.log('live '+b.textContent+' '+r.innerHTML+' '+!!document.getElementById('w')+' '+e.data));
+</script>`;
+
+test('hosted page scripts reach no network, WebRTC included, in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
+  let packets = 0;
+  const udp = dgram.createSocket('udp4');
+  udp.on('message', () => packets++);
+  await new Promise<void>((resolve) => udp.bind(0, '127.0.0.1', resolve));
+  const stun = String((udp.address() as AddressInfo).port);
+  let html = '';
+  const stray: string[] = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === '/favicon.ico') { res.end(); return; }
+    if (!req.url?.startsWith('/a/')) { stray.push(req.url ?? ''); res.end(); return; }
+    const page = artifactPage(html);
+    res.writeHead(page.status, Object.fromEntries(page.headers));
+    void page.arrayBuffer().then((body) => res.end(Buffer.from(body)));
+  });
+  server.on('upgrade', (req, socket) => { stray.push(req.url ?? ''); socket.destroy(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = String((server.address() as AddressInfo).port);
+  try {
+    for (const engine of ['chromium', 'webkit', 'firefox']) {
+      const browser = await pw![engine]!.launch({ headless: true });
+      try {
+        const open = async (page: string) => {
+          html = '<!doctype html>' + page.replaceAll('STUN', stun).replaceAll('HTTP', port);
+          const tab = await browser.newPage();
+          const logs: string[] = [];
+          tab.on('console', (m) => logs.push(m.text()));
+          await tab.goto(`http://127.0.0.1:${port}/a/8fd09e30f5903a93471048c1c6c32d33`);
+          // Proving nothing gets out has no event to wait for: give each page its time.
+          await tab.waitForTimeout(1500);
+          await tab.close();
+          return logs;
+        };
+        for (const [name, page] of Object.entries(ATTACKS)) {
+          packets = 0;
+          stray.length = 0;
+          const logs = await open(page);
+          assert.deepEqual(logs.filter((l) => l.startsWith('ESCAPED')), [], `${engine}: ${name}`);
+          assert.equal(packets, 0, `${engine}: ${name} sent STUN`);
+          assert.deepEqual(stray, [], `${engine}: ${name} reached the server`);
+        }
+        assert.deepEqual((await open(LIVE)).filter((l) => l.startsWith('live')), ['live clicked <b>shadow</b> true 2'], `${engine}: a live page still works`);
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    server.close();
+    udp.close();
+  }
+});

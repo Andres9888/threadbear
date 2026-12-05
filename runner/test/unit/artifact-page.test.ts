@@ -153,8 +153,8 @@ function fakeLocation(href: string, queue: (task: () => void) => void, win: () =
 }
 
 // The real viewer script and the real frame bridge, joined by one ordered task queue.
-async function artifactInBrowser(href: string, data?: ArtifactDataConfig) {
-  const page = await artifactPage('<h2 id="cost">Cost</h2>', undefined, 'T', data).text();
+async function artifactInBrowser(href: string, data?: ArtifactDataConfig, html = '<h2 id="cost">Cost</h2>') {
+  const page = await artifactPage(html, undefined, 'T', data).text();
   const finish = page.slice(page.lastIndexOf('<script>(()=>{') + 8, page.lastIndexOf('</script>'));
   const tasks: (() => void)[] = [];
   const queue = (task: () => void) => tasks.push(task);
@@ -187,12 +187,14 @@ async function artifactInBrowser(href: string, data?: ArtifactDataConfig) {
   runInNewContext(finish, viewer);
   // The frame parses its srcdoc: the bridge's script runs before anything authored.
   assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><script>/);
-  runInNewContext(iframe.srcdoc.slice(iframe.srcdoc.indexOf('<script>') + 8, iframe.srcdoc.indexOf('</script>')), frame);
+  // The first script is the frame guard (artifact-sandbox-browser.test.ts runs it in real browsers); then the bridge.
+  const [guard, bridge] = [...iframe.srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  runInNewContext(bridge!, frame);
   // A #link clicked in the frame: a native jump within its about:srcdoc.
   const follow = (hash: string) => inner.location.replace('about:srcdoc' + hash);
   const load = () => { iframe.dispatch('load'); flush(); };
   const typeHash = (value: string) => { top.location.replace(value); flush(); };
-  return { top: top.location, inner: inner.location, scrolls: inner.navigations, viewer, frame, contentWindow, follow, load, flush, typeHash, element, srcdoc: iframe.srcdoc, seq: () => sent.at(-1)!.seq };
+  return { top: top.location, inner: inner.location, scrolls: inner.navigations, viewer, frame, contentWindow, follow, load, flush, typeHash, element, srcdoc: iframe.srcdoc, guard: guard!, seq: () => sent.at(-1)!.seq };
 }
 
 test('a #section in the link scrolls the page there, and #links in the page move the address bar', async () => {
@@ -452,4 +454,114 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
   fetches[1].resolve({ status: 204 });
   for (let i = 0; i < 6; i++) await Promise.resolve();
   assert.equal(reloads, 1);
+});
+
+// The frame guard on its own, in a stand-in for the frame's window: just
+// enough DOM for it to take hold of (the real thing: artifact-sandbox-browser.test.ts).
+function guardedFrame(guard: string, opts: { noObserver?: boolean } = {}) {
+  class NodeList { items: unknown[]; constructor(items: unknown[]) { this.items = items; } get length() { return this.items.length; } item(i: number) { return this.items[i]; } }
+  const removed: unknown[] = [];
+  const observed: unknown[] = [];
+  const written: string[] = [];
+  const parsed: string[] = [];
+  const shadowInits: Record<string, unknown>[] = [];
+  let frames: unknown[] = [];
+  let cleared = 0;
+  let stopped = 0;
+  let notify = () => {};
+  class Element {
+    remove() { removed.push(this); frames = frames.filter((f) => f !== this); }
+    attachShadow(init: Record<string, unknown>) { shadowInits.push({ ...init }); return new ShadowRoot(); }
+    setHTMLUnsafe(html: string) { parsed.push(html); }
+  }
+  class DocumentFragment { querySelectorAll() { return new NodeList(frames.filter((f) => (f as { root?: unknown }).root === this)); } }
+  class ShadowRoot extends DocumentFragment { setHTMLUnsafe(html: string) { parsed.push(html); } }
+  class Document {
+    static parseHTMLUnsafe(html: string) { parsed.push(html); }
+    querySelectorAll() { return new NodeList(frames.filter((f) => !(f as { root?: unknown }).root)); }
+    replaceChildren() { cleared++; frames = []; }
+    write(s: string) { written.push(s); }
+    writeln(s: string) { written.push(s); }
+  }
+  class MutationObserver {
+    constructor(fn: () => void) { notify = fn; }
+    observe(target: unknown, o: Record<string, unknown>) { assert.equal(Object.getPrototypeOf(o), null); assert.equal(o.subtree, true); observed.push(target); }
+  }
+  const document = new Document();
+  const win: Record<string, unknown> = {
+    Object, Reflect, String, TypeError, NodeList, Element, DocumentFragment, ShadowRoot, Document, Range: class {},
+    ...(opts.noObserver ? {} : { MutationObserver }),
+    document: Object.assign(document, { documentElement: { replaceChildren() { cleared++; } } }),
+    stop() { stopped++; },
+    RTCPeerConnection: class {}, webkitRTCPeerConnection: class {}, RTCDataChannel: class {}, RTCSessionDescription: class {},
+  };
+  // window.length counts the document's frames, and one the page has hidden where no query finds it.
+  Object.defineProperty(win, 'length', { get: () => frames.filter((f) => [undefined, 'hidden'].includes((f as { root?: string }).root)).length, configurable: true });
+  win.window = win;
+  runInNewContext(guard, win);
+  return {
+    win, document, removed, observed, written, parsed, shadowInits,
+    cleared: () => cleared, stopped: () => stopped,
+    addFrame(root?: unknown) { const f = Object.assign(new Element(), { root }); frames.push(f); notify(); return f; },
+    hideFrame() { frames.push(Object.assign(new Element(), { root: 'hidden' })); notify(); },
+  };
+}
+
+test('the frame guard takes WebRTC away for good before the page runs', async () => {
+  const at = await artifactInBrowser('https://threadbear.example/a/x');
+  assert.ok(at.srcdoc.indexOf(at.guard) < at.srcdoc.indexOf('threadbear.artifact.hash'), 'the guard runs before the bridge and the page');
+  const frame = guardedFrame(at.guard);
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceTransport']) {
+    assert.equal(frame.win[name], undefined, name);
+    const d = Object.getOwnPropertyDescriptor(frame.win, name)!;
+    assert.equal(d.configurable, false, name);
+    assert.equal(d.writable, false, name);
+  }
+  assert.equal(frame.stopped(), 0);
+  assert.deepEqual(frame.observed, [frame.document]);
+});
+
+test('the frame guard removes nested frames, in shadow roots too, and clears a page hiding one', async () => {
+  const { guard } = await artifactInBrowser('https://threadbear.example/a/x');
+  const frame = guardedFrame(guard);
+  const inDocument = frame.addFrame();
+  assert.deepEqual(frame.removed, [inDocument]);
+
+  // attachShadow reports each root, closed ones included, and a clone never copies one.
+  const host = new (frame.win.Element as new () => { attachShadow(init: object): unknown })();
+  const root = host.attachShadow({ mode: 'closed', clonable: true, delegatesFocus: true });
+  assert.deepEqual(frame.shadowInits, [{ mode: 'closed', clonable: false, delegatesFocus: true, slotAssignment: undefined, serializable: undefined, customElementRegistry: undefined, referenceTarget: undefined }]);
+  assert.equal(frame.observed.at(-1), root);
+  const inShadow = frame.addFrame(root);
+  assert.equal(frame.removed.at(-1), inShadow);
+  assert.equal(frame.cleared(), 0);
+
+  // A frame it can't find or remove but the window still counts: the whole page goes.
+  frame.hideFrame();
+  assert.equal(frame.cleared(), 1);
+});
+
+test('declarative shadow roots are switched off, in the page and in what its scripts parse', async () => {
+  const at = await artifactInBrowser('https://threadbear.example/a/x', undefined, '<div><template ShadowRootMode="closed"><iframe></iframe></template></div>');
+  const authored = at.srcdoc.slice(at.srcdoc.lastIndexOf('</script>') + 9);
+  assert.equal(authored, '<div><template tbDsdOff="closed"><iframe></iframe></template></div>');
+
+  const frame = guardedFrame(at.guard);
+  const el = new (frame.win.Element as new () => { setHTMLUnsafe(html: string): void })();
+  el.setHTMLUnsafe('<template SHADOWROOTMODE=open>');
+  (frame.win.Document as unknown as { parseHTMLUnsafe(html: string): void }).parseHTMLUnsafe('<template shadowrootmode=open>');
+  assert.deepEqual(frame.parsed, ['<template tbDsdOff=open>', '<template tbDsdOff=open>']);
+  // Split across document.write calls: the attribute's name is broken where the calls meet.
+  frame.document.write('<div><template shadowroot');
+  frame.document.write('mode="closed">', '<p>');
+  frame.document.writeln('<template shadowrootmode=open>');
+  frame.document.write('plain');
+  assert.deepEqual(frame.written, ['<div><template shadowroot', '_mode="closed"><p>', '<template tbDsdOff=open>', 'plain']);
+});
+
+test('a frame guard that cannot take hold stops the page before anything authored runs', async () => {
+  const { guard } = await artifactInBrowser('https://threadbear.example/a/x');
+  const frame = guardedFrame(guard, { noObserver: true });
+  assert.equal(frame.stopped(), 1);
+  assert.equal(frame.cleared(), 1);
 });

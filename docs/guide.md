@@ -569,7 +569,10 @@ to open it in your browser,
 lets you **Update web copy** after local edits or **Remove web copy** to take
 the link down. The hosted page keeps inline styles, embedded media and inline
 scripts inside a sandbox isolated from your Threadbear sign-in, with background
-requests, subresources and forms blocked. Files beside the page stay on your Mac.
+requests, subresources, forms and WebRTC blocked. Frames inside the page (an
+`<iframe>`, even one with `srcdoc`) and declarative shadow roots
+(`<template shadowrootmode>`) don't work there: the page has them taken out.
+Files beside the page stay on your Mac.
 
 #### Pages with data
 

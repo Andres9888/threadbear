@@ -100,6 +100,14 @@ a visibility menu (**Private** / **Anyone with link**), and **Copy link**.
 Inline styles, embedded media and inline scripts run in an opaque iframe inside a
 trusted viewer. The parent's `frame-src 'none'` also blocks the child's
 self-navigation; networking, forms, popups and top-level navigation are blocked.
+No browser enforces CSP `webrtc 'block'` yet, so the frame's first script (the
+frame guard in `convex/artifactPage.ts`, Daybreak 229) takes WebRTC away before
+the page runs and removes any nested frame the moment it appears (a nested
+`srcdoc` frame would get WebRTC back), on the light DOM and in every shadow
+root; declarative shadow roots, which it couldn't watch, are switched off by
+renaming `shadowrootmode`. Workers never had `RTCPeerConnection`.
+`runner/test/unit/artifact-sandbox-browser.test.ts` tries all of it in
+Chromium, WebKit and Firefox when playwright-core is around.
 An external link appears in the viewer for a separate **Open link** click, so an
 app interaction cannot send the browser elsewhere by itself. A `#section` in
 the link scrolls the page there, and in-page `#links` move the address bar's
