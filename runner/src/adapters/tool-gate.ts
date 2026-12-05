@@ -56,6 +56,8 @@ export async function gateThreadbearTool(deps: ToolGateDeps, call: ToolGateCall)
     const base = ans.message || (ans.decision === 'expired' ? 'The request expired before the user answered.' : 'The user denied this. Ask them how to proceed.');
     return { allowed: false, message: [base, ans.reviewer].filter(Boolean).join(' ') };
   }
-  if (ans.decision === 'allowAlways' && !alwaysAsk && !plan) deps.addRules([fullName]);
+  // Read again: a card shown in Ask and answered after the thread went into
+  // Plan first keeps no rule either (Codex's third review).
+  if (ans.decision === 'allowAlways' && !alwaysAsk && !plan && deps.mode() !== 'plan') deps.addRules([fullName]);
   return { allowed: true };
 }

@@ -157,6 +157,23 @@ test('Plan first: saved Always allow rules for update_thread and another changin
   assert.equal(asked.length, 2);
 });
 
+test('Plan first: a card shown in Ask and answered Always after the switch keeps no rule', async () => {
+  let mode: 'plan' | 'ask' = 'ask';
+  const added: string[][] = [];
+  const gate = gateThreadbearTool({
+    requestApproval: async (): Promise<ToolApprovalAnswer> => {
+      mode = 'plan';
+      return { decision: 'allowAlways' };
+    },
+    cwd: () => '/tmp',
+    mode: () => mode,
+    rules: () => [],
+    addRules: (r: string[]) => void added.push(r),
+  }, { fullName: 'mcp__threadbear__update_project', args: {}, signal: new AbortController().signal });
+  assert.deepEqual(await gate, { allowed: true });
+  assert.deepEqual(added, []);
+});
+
 test('Plan first: no agent takes a thread out of it, through update_thread, a thread key or the runner; Mike still does', async () => {
   const h = makeHarness();
   const { id } = planThread(h, 'ask');
