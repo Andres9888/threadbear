@@ -1758,6 +1758,14 @@ class Reach {
       return;
     }
     if (!st.isFile()) return;
+    // A JS runtime installed where runtimes go (~/.nvm's, Homebrew's, the
+    // runner's own), run: the runtime, as it is when it's outside the
+    // folder (noteBins), not a script to read. A home patch's folder is
+    // home, which holds ~/.nvm: npx's `#!/usr/bin/env node` reached node
+    // itself, 140 MB, unreadable, and every edit in every Ask and Auto
+    // thread asked (Mike's Storybook patch, 3 Dec 2026). A script by
+    // that name isn't one (isCompiledExecutable).
+    if (how === 'run' && isCompiledExecutable(real) && isStandardRuntimeBinary(abs, this.home)) return;
     this.files.add(real);
     if (this.files.size > MAX_SCRIPT_FILES) return this.fail(undefined, undefined, `what it runs reaches more than ${MAX_SCRIPT_FILES} files, more than patch trust follows.`);
     const depth = (ctx?.depth ?? 0) + 1;
