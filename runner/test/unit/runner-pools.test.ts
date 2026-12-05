@@ -950,6 +950,26 @@ test("a model another login lists by alias still starts when an ACP model list w
   assert.equal(cursor.sessions.length, 0);
 });
 
+test("a signed-out alias match does not bypass a failed ACP model probe", async () => {
+  const cursor = new FakeAdapter('cursor');
+  cursor.models = async () => { throw new Error('The agent exited (code 1)'); };
+  const claude = new FakeAdapter();
+  const h = makeHarness(undefined, {}, {
+    adapters: { claude, cursor },
+    accounts: new FakeAccounts([
+      { ...listedLogin('claude', 'claude', [modelChoice('opus', 'claude-opus-5-5')]), signedOut: true },
+      listedLogin('cursor', 'cursor'),
+    ]),
+  });
+  await tick();
+  await assert.rejects(
+    h.runner.createAfterModelProbe({ text: 'Start', model: 'claude-opus-5-5', origin: 'schedule' }),
+    (e: RpcError) => e.code === -32020 && /model lists/.test(e.message),
+  );
+  assert.equal(claude.sessions.length, 0);
+  assert.equal(cursor.sessions.length, 0);
+});
+
 test('a create waits for the OpenCode deadline before returning busy without a thread', async () => {
   const open = new FakeAdapter('opencode');
   open.models = async () => new Promise(() => {});

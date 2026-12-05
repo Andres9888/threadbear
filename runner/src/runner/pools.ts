@@ -183,9 +183,10 @@ export const poolsPart = {
       // id, even if another login already lists it as a resolved alias.
       if (!matches.some((a) => pickerModelRow(a, model))) {
         // After createAfterModelProbe has tried an ACP login and its list
-        // still failed to load, only block a model no other login offers.
+        // still failed to load, only block a model no usable login offers.
+        const hasUsableMatch = matches.some((a) => !a.signedOut && !a.planEnded);
         const cold = members.filter((a) => a.models === undefined && a.provider !== 'claude' && a.provider !== 'codex'
-          && !(p.probed?.has(a.id) && matches.length));
+          && !(p.probed?.has(a.id) && hasUsableMatch));
         if (cold.length) throw new ModelListsPending(cold);
       }
       const pooled = matches.filter((a) => pooledIds.has(a.id));
