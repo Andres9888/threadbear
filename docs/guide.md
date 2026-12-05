@@ -387,7 +387,7 @@ the clip or sound you're on. A note with a small coloured ring points at part of
 picture, circled there in the same colour; the pen on the pane's bar hides
 those marks, and then one shows only while you point at its note. Along the
 bottom is a small picture of every option: click one to see it, and tick the
-ones you want, or None of them at the end of the row. Ticks show as chips over the message box, each with × to take
+ones you want. Ticks show as chips over the message box, each with × to take
 it back, and your next message (or Return with nothing typed) sends them as
 the review's answer with whatever you wrote or pasted. Another chip names the
 option you're looking at, the picture, and how far into a clip: your next
