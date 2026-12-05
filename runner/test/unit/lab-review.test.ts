@@ -1018,6 +1018,38 @@ test('labReview: a reviewer out of usage hands the round to the next lab at once
   assert.match(msg, /drops the session on refresh/);
 });
 
+test('labReview: a review handed on runs out again and goes on down the order, never back to a login tried', () => {
+  const h = withOpenCode(setup({ accounts: [...withCodex(), OPENCODE], cfg: { labReviewers: [{ provider: 'opencode' }, { provider: 'codex' }, { provider: 'claude' }] } }));
+  const id = start(h, 'Fix the login bug');
+  turn(h, id, { diffs: [codeDiff()], reply: 'Fixed the login bug.' });
+  const first = reviewSession(h, id);
+  first.rs.result('failed', undefined, 'out of usage (402)', { errorKind: 'usageLimit' });
+  const second = reviewSession(h, id);
+  assert.equal(h.runner.get(second.reviewId).accountId, 'codex-main');
+  second.rs.result('failed', undefined, 'codex-main hit its usage limit', { errorKind: 'usageLimit' });
+  const third = reviewsOf(h, id)[0].threadId;
+  const t = h.runner.get(third);
+  assert.equal(t.provider, 'claude', 'a fresh session of its own lab, the last in the order');
+  assert.ok(h.events(id).some((e) => e.type === 'system.note' && /a fresh Claude .* session \(not another lab\) is reviewing this change instead/.test(e.text)));
+  assert.match(h.events(third).find((e) => e.type === 'user.message').text as string, /Fix the login bug/);
+  assert.deepEqual(h.runner.threads.get(id)!.rec.labReviewSource?.tried?.sort(), ['codex-main', 'opencode-main']);
+  assert.ok(h.runner.get(id).snoozedUntil);
+});
+
+test('labReview: a reviewer out of usage that edited files goes back as it is, so the agent hears what it changed', () => {
+  const h = withOpenCode(setup({ accounts: [...withCodex(), OPENCODE], cfg: { labReviewers: [{ provider: 'opencode' }, { provider: 'codex' }] } }));
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff()] });
+  const { reviewId, rs } = reviewSession(h, id);
+  rs.out({ kind: 'event', event: codeDiff('src/auth.ts', 2) });
+  rs.result('failed', undefined, 'out of usage (402)', { errorKind: 'usageLimit' });
+  assert.equal(h.runner.get(id).snoozedUntil, undefined);
+  const msg = h.events(id).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.match(msg, /stopped with an error before it gave a verdict/);
+  assert.match(msg, /auth\.ts/);
+  assert.ok(h.runner.get(reviewId).archivedAt);
+});
+
 test('labReview: a reviewer out of usage with nobody else to take it still releases the thread it reviews', () => {
   const h = setup({ cfg: { labReviewers: [{ provider: 'codex' }] } });
   const id = start(h);

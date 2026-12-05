@@ -122,7 +122,7 @@ export const labReviewPart = {
     const round = (rec.labReviews ?? 0) + 1;
     const panel = logins.length > 1;
     const brief = { ask: lastAsk(this, st), reply, change, round, earlier: rec.labReview?.findings, panel };
-    const started: { threadId: string; who: string; independent: boolean }[] = [];
+    const started: ReturnType<Runner['startReviewer']>[] = [];
     for (const login of logins) {
       try {
         started.push(this.startReviewer(st, login, brief));
@@ -137,7 +137,7 @@ export const labReviewPart = {
       return undefined;
     }
     rec.labReviews = round;
-    rec.labReviewSource = { turnId, seq: upTo ?? rec.lastSeq ?? 0, ...(reply ? { reply } : {}) };
+    rec.labReviewSource = { turnId, seq: upTo ?? rec.lastSeq ?? 0, ...(reply ? { reply } : {}), ...(brief.ask ? { ask: brief.ask } : {}), reviewers: started.map((x) => ({ threadId: x.threadId, accountId: x.accountId, provider: x.provider })) };
     const who = started.map((x) => x.who).join(', ');
     // A panel with another lab in it is another lab's look, for whatever
     // shows one line (the web's heading says "a fresh session" otherwise).
@@ -164,7 +164,7 @@ export const labReviewPart = {
 
   // One review thread for `st`'s change on `login`: started with the brief,
   // marked as reviewing `st`. Throws when it won't start.
-  startReviewer(this: Runner, st: ThreadState, login: ReviewLogin, b: { ask: string; reply?: string; change: TurnChange; round: number; earlier?: ReviewFinding[]; panel: boolean }): { threadId: string; who: string; independent: boolean } {
+  startReviewer(this: Runner, st: ThreadState, login: ReviewLogin, b: { ask: string; reply?: string; change: TurnChange; round: number; earlier?: ReviewFinding[]; panel: boolean }): { threadId: string; who: string; independent: boolean; accountId: string; provider: Provider } {
     const { rec } = st;
     const { thread } = this.create({
       text: reviewBrief({ rec, ...b, independent: login.independent, lean: paidPerToken(login) }),
@@ -195,7 +195,7 @@ export const labReviewPart = {
     }
     // The model it really runs on: create falls back to the default for
     // one the login doesn't list (yet), and the name shouldn't claim it.
-    return { threadId: thread.id, who: reviewerName(login, thread.model), independent: login.independent };
+    return { threadId: thread.id, who: reviewerName(login, thread.model), independent: login.independent, accountId: login.account.id, provider: login.account.provider };
   },
 
   // A reviewer whose login turned out to be out of usage hands its round
@@ -216,23 +216,38 @@ export const labReviewPart = {
     const source = parent.rec.labReviewSource;
     const wait = parent.rec.pendingReview?.find((w) => w.threadId === rec.id && !w.done);
     if (!ledger || !source || !wait || !this.reviewUntouched(reviewer)) return false;
-    const panel = Boolean(ledger.panel?.length);
-    const rest = panel ? (parent.rec.pendingReview ?? []).filter((w) => w.threadId !== rec.id).map((w) => this.threads.get(w.threadId)?.rec.provider).filter((p): p is Provider => !!p) : [];
-    const login = this.reviewLogin(parent.rec, { accounts: [rec.accountId], providers: rest });
-    if (!login) return false;
+    // One that edited files though told not to goes back as it is, so the
+    // agent hears what it changed (deliverReview).
+    if (reviewEdits(this, reviewer).size) return false;
     const change = this.turnChange(parent, source.turnId, source.seq);
     if (!change) return false;
-    let next: { threadId: string; who: string; independent: boolean };
-    try {
-      next = this.startReviewer(parent, login, { ask: lastAsk(this, parent), reply: source.reply, change, round: ledger.rounds, earlier: ledger.findings, panel });
-    } catch (e) {
-      this.log.warn('replacement lab review failed to start', { threadId: parent.rec.id, account: login.account.id, error: e instanceof Error ? e.message : String(e) });
-      return false;
+    const panel = Boolean(ledger.panel?.length);
+    // Every login tried this round stays out of it: one whose model ran out
+    // (not marked out, onUsageLimit) mustn't come round again.
+    const tried = new Set([...(source.tried ?? []), rec.accountId]);
+    // The rest of a panel's labs, the ones done and gone too.
+    const rest = panel ? (source.reviewers ?? []).filter((r) => r.threadId !== rec.id).map((r) => r.provider) : [];
+    let next: ReturnType<Runner['startReviewer']> | undefined;
+    // A login that won't start (its model list still loading) leaves it to
+    // the next.
+    for (let i = 0; i < 8 && !next; i++) {
+      const login = this.reviewLogin(parent.rec, { accounts: [...tried], providers: rest });
+      if (!login) break;
+      try {
+        next = this.startReviewer(parent, login, { ask: source.ask ?? '', reply: source.reply, change, round: ledger.rounds, earlier: ledger.findings, panel });
+      } catch (e) {
+        tried.add(login.account.id);
+        this.log.warn('replacement lab review failed to start', { threadId: parent.rec.id, account: login.account.id, error: e instanceof Error ? e.message : String(e) });
+      }
     }
+    source.tried = [...tried];
+    this.markDirty(parent);
+    if (!next) return false;
     const was = ledger.panel?.find((p) => p.threadId === rec.id)?.reviewer ?? (ledger.threadId === rec.id ? ledger.reviewer : providerName(rec.provider));
     wait.threadId = next.threadId;
     const sleeping = parent.rec.waitingOn?.find((w) => w.threadId === rec.id && w.review && !w.done);
     if (sleeping) sleeping.threadId = next.threadId;
+    source.reviewers = [...(source.reviewers ?? []).filter((r) => r.threadId !== rec.id), { threadId: next.threadId, accountId: next.accountId, provider: next.provider }];
     const member = ledger.panel?.find((p) => p.threadId === rec.id);
     if (member) {
       member.threadId = next.threadId;
@@ -242,10 +257,9 @@ export const labReviewPart = {
     if (ledger.threadId === rec.id) ledger.threadId = next.threadId;
     ledger.reviewer = ledger.panel?.length ? ledger.panel.map((p) => p.reviewer).join(', ') : next.who;
     ledger.independent = ledger.panel?.length ? ledger.panel.some((p) => p.independent) : next.independent;
-    this.markDirty(parent);
     const kind = next.independent ? next.who : `a fresh ${next.who} session (not another lab)`;
     this.emit(parent, { type: 'system.note', text: `${was} is out of usage, so ${kind} is reviewing this change instead, in thread ${next.threadId.slice(0, 8)}.` });
-    this.log.info('lab review handed on from a login out of usage', { threadId: parent.rec.id, from: rec.id, to: next.threadId, account: login.account.id });
+    this.log.info('lab review handed on from a login out of usage', { threadId: parent.rec.id, from: rec.id, to: next.threadId, account: next.accountId });
     this.update({ threadId: rec.id, archived: true, archivedBy: 'threadbear', why: `its login is out of usage, so ${next.who} reviews the change instead` });
     return true;
   },
@@ -800,4 +814,16 @@ export function refusalsThisTurn(events: { type: string; text?: unknown }[], pre
     }
   }
   return events.slice(start).filter((e) => e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(prefix)).length;
+}
+
+// The files a review thread changed, though it was told not to.
+export function reviewEdits(runner: Runner, st: ThreadState): Set<string> {
+  const out = new Set<string>();
+  const last = st.rec.lastSeq ?? 0;
+  try {
+    for (const e of runner.store.log(st.rec.id).read(1, last)) if (e.type === 'edit.diff') out.add(path.basename((e as unknown as { path: string }).path));
+  } catch {
+    // Unreadable: said as no edits.
+  }
+  return out;
 }

@@ -535,8 +535,8 @@ export const poolsPart = {
 
   // A pinned thread at its limit waits for its own login: until the window
   // at its limit resets plus a minute, or UNKNOWN_WAIT_MS when no reading
-  // says when. Not marked ran-dry: a pinned thread's limit is its own
-  // business, and the pool code goes by the login's reading.
+  // says when. The login was marked ran-dry before this (onUsageLimit), as
+  // a pool thread's is: a reading can show room a refusal says isn't there.
   waitForOwnLogin(this: Runner, st: ThreadState, why: string, limitMessage = ''): void {
     const { rec } = st;
     const now = this.clock.now();
