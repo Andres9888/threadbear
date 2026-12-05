@@ -205,6 +205,7 @@ function sourcePrefix(address: string): string {
   const groups = halves.length === 2 ? [...head, ...Array<string>(8 - head.length - tail.length).fill('0'), ...tail] : head;
   if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return ip;
   const words = groups.map((g) => parseInt(g, 16));
+  if (words.slice(0, 5).every((w) => w === 0) && words[5] === 0xffff) return [words[6]! >> 8, words[6]! & 0xff, words[7]! >> 8, words[7]! & 0xff].join('.');
   return `${words.slice(0, 3).map((w) => w.toString(16)).join(':')}:${(words[3]! & 0xff00).toString(16)}::/56`;
 }
 

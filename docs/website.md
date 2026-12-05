@@ -141,9 +141,10 @@ per page and deployment-wide (`VISITOR_WRITE_LIMITS` in `convex/artifacts.ts`,
 Daybreak 233). Only writes that go through count. The rates are counted in
 the component's `writeLimits` table, pruned hourly. Convex's cloud edge sets
 `X-Forwarded-For` to the caller's address itself, so a visitor can't make up
-sources; an IPv6 caller counts by its /56. A self-hosted backend may pass a
-client's header through, and with no forwarded address at all only the
-per-page and deployment limits apply.
+sources; an IPv6 caller counts by its /56, and a source also has a limit
+across all pages. A self-hosted backend needs a proxy in front that does the
+same: without one a client's header passes through, and with no forwarded
+address at all every visitor counts as one source.
 
 ## Sharing
 

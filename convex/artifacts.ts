@@ -588,13 +588,13 @@ export async function readArtifactData(ctx: QueryCtx, opts: { slug: string; isOw
   return { ok: true, status: 200, result: { rows: res.rows, ...(res.cursor ? { cursor: res.cursor } : {}) } };
 }
 
-export async function runArtifactData(ctx: MutationCtx, opts: { slug: string; isOwner: boolean; req: DataRequest; visitor?: { who: string | undefined } }): Promise<DataResult> {
+export async function runArtifactData(ctx: MutationCtx, opts: { slug: string; isOwner: boolean; req: DataRequest; visitor?: Visitor }): Promise<DataResult> {
   const { slug, isOwner, req, visitor } = opts;
   if (isReadRequest(req)) return readArtifactData(ctx, opts);
   const allowed = await authorize(ctx, slug, isOwner, req);
   if (!allowed.ok) return allowed.res;
   if (visitor === undefined) return (await writeRow(ctx, slug, req, allowed, isOwner, undefined)).result;
-  const limits = visitorLimits(slug, visitor.who);
+  const limits = visitorLimits(slug, visitor);
   const room = await ctx.runMutation(components.artifactData.lib.checkWrite, { limits });
   if (!room.ok) return tooMany(room.retryAfterMs);
   const res = await writeRow(ctx, slug, req, allowed, isOwner, visitor.who);
@@ -652,7 +652,9 @@ export async function readArtifactDataHttp(ctx: QueryCtx, opts: { slug: string; 
 // can't fill a page's table and lock everyone else out:
 // - a source (where the request came from, as the HTTP route saw it) may
 //   hold a share of a table's rows (visitorShare) and make 30 changes in ten
-//   minutes;
+//   minutes to a page, and 100 across all of them (so one address can't use
+//   up the deployment's allowance for every page). Requests with no address
+//   all count as one source;
 // - a page takes 200 changes in ten minutes and 400 a day from visitors,
 //   however many sources they come from;
 // - the deployment takes 1000 in ten minutes.
@@ -663,20 +665,25 @@ export async function readArtifactDataHttp(ctx: QueryCtx, opts: { slug: string; 
 const MINUTE = 60_000;
 export const VISITOR_WRITE_LIMITS = {
   source: { max: 30, windowMs: 10 * MINUTE },
+  sourceAnywhere: { max: 100, windowMs: 10 * MINUTE },
   share: { fraction: 0.1, min: 5 },
   page: [{ max: 200, windowMs: 10 * MINUTE }, { max: 400, windowMs: 24 * 60 * MINUTE }],
   everyone: { max: 1000, windowMs: 10 * MINUTE },
 } as const;
 
 // Keyed with the owner key, so the hash can't be turned back into an address.
-async function visitorSource(slug: string, source: string): Promise<string> {
-  return sha256(`${process.env.RUNNER_KEY ?? ''}\n${slug}\n${source}`);
+// One hash for the page (rows and its limits go with it), one for anywhere.
+type Visitor = { who: string; anywhere: string };
+async function visitorSource(slug: string, source: string): Promise<Visitor> {
+  const key = process.env.RUNNER_KEY ?? '';
+  return { who: await sha256(`${key}\n${slug}\n${source}`), anywhere: await sha256(`${key}\n*\n${source}`) };
 }
 
-function visitorLimits(slug: string, who: string | undefined) {
-  const { source, page, everyone } = VISITOR_WRITE_LIMITS;
+function visitorLimits(slug: string, { who, anywhere }: Visitor) {
+  const { source, sourceAnywhere, page, everyone } = VISITOR_WRITE_LIMITS;
   return [
-    ...(who !== undefined ? [{ key: `source:${who}`, slug, ...source }] : []),
+    { key: `source:${who}`, slug, ...source },
+    { key: `visitor:${anywhere}`, ...sourceAnywhere },
     ...page.map((l) => ({ key: `page:${l.windowMs}:${slug}`, slug, ...l })),
     { key: 'everyone', ...everyone },
   ];
@@ -699,9 +706,7 @@ function tooMany(retryAfterMs: number): DataResult {
 export async function runArtifactDataHttp(ctx: MutationCtx, opts: { slug: string; token?: string; source?: string; req: DataRequest }): Promise<DataResult> {
   const isOwner = await visitorIsOwner(ctx, opts.slug, opts.token);
   if (isOwner === null) return SESSION_EXPIRED;
-  // No address at all (a deployment whose edge doesn't say): only the page's
-  // and the deployment's limits apply, rather than every visitor sharing one.
-  const visitor = isOwner ? undefined : { who: opts.source ? await visitorSource(opts.slug, opts.source) : undefined };
+  const visitor = isOwner ? undefined : await visitorSource(opts.slug, opts.source ?? '');
   return runArtifactData(ctx, { slug: opts.slug, isOwner, req: opts.req, ...(visitor !== undefined ? { visitor } : {}) });
 }
 

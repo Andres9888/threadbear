@@ -452,7 +452,8 @@ test('visitors\' writes are limited per source and per page, and the owner\'s ar
   // Removing the web copy takes all of the page's limits with it, however many.
   await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'unpublish', expected: res.url } });
   await b.drainComponent();
-  assert.deepEqual(b.componentRows('writeLimits').map((r) => r.key), ['everyone']);
+  // What's left counts across pages (the deployment's, and each source's), and is pruned as it ends.
+  assert.deepEqual(b.componentRows('writeLimits').filter((r) => r.slug !== undefined || !/^(everyone|visitor:)/.test(r.key as string)), []);
 });
 
 test('one visitor can hold only a share of a table, and the owner removing rows frees it', async () => {
@@ -515,7 +516,8 @@ test('removing a page clears its limits however many there are', async () => {
   assert.ok(b.componentRows('writeLimits').length > 250);
   await call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: { action: 'unpublish', expected: res.url } });
   await b.drainComponent();
-  assert.deepEqual(b.componentRows('writeLimits').map((r) => r.key), ['everyone']);
+  // What's left counts across pages (the deployment's, and each source's), and is pruned as it ends.
+  assert.deepEqual(b.componentRows('writeLimits').filter((r) => r.slug !== undefined || !/^(everyone|visitor:)/.test(r.key as string)), []);
 });
 
 test('requests for missing pages, tables or rights cost nothing', async () => {
@@ -547,12 +549,22 @@ test('the deployment takes only so many visitor writes in all', async () => {
   assert.equal(taken, 1000);
 });
 
-test('with no address to go on, visitors don\'t share one visitor\'s limits; the page\'s still hold', async () => {
+test('with no address to go on, every visitor counts as one source', async () => {
   const b = await setup();
   const { slug } = await publish(b, decl({ rsvps: { access: 'public-write', maxRows: 1000 } }), 'public');
   let taken = 0;
-  for (let i = 0; i < 250; i++) if ((await visitor(b, slug, { op: 'add', table: 'rsvps', data: {} }, undefined, '')).ok) taken++;
-  assert.equal(taken, 200);
+  for (let i = 0; i < 250; i++) if ((await visitor(b, slug, { op: 'add', table: 'rsvps', data: {} }, undefined, i % 2 ? '' : undefined)).ok) taken++;
+  assert.equal(taken, 30);
+});
+
+test('one source can\'t use up the deployment\'s allowance across many pages', async () => {
+  const b = await setup();
+  const slugs: string[] = [];
+  for (let i = 0; i < 6; i++) slugs.push(slugFromUrl((await call(b.ctx, sync.manageArtifact, { key: OWNER, source: String(i).repeat(64), change: { action: 'sync', title: 'Vote', html: decl({ votes: { access: 'public-write', maxRows: 1000 } }), visibility: 'public' } })).url)!);
+  let taken = 0;
+  for (const slug of slugs) for (let i = 0; i < 30; i++) if ((await visitor(b, slug, { op: 'add', table: 'votes', data: {} }, undefined, '203.0.113.7')).ok) taken++;
+  assert.equal(taken, 100);
+  assert.equal((await visitor(b, slugs[5]!, { op: 'add', table: 'votes', data: {} }, undefined, '198.51.100.2')).ok, true, 'others still get in');
 });
 
 test('a request\'s source is its forwarded address, an IPv6 one by its /56', () => {
@@ -566,5 +578,6 @@ test('a request\'s source is its forwarded address, an IPv6 one by its /56', () 
   assert.deepEqual(new Set(one.map((ip) => requestSource(req(ip)))), new Set(['2001:db8:12:3400::/56']));
   assert.notEqual(requestSource(req('2001:db8:12:3500::1')), requestSource(req('2001:db8:12:3400::1')));
   assert.equal(requestSource(req('::ffff:198.51.100.2')), '198.51.100.2');
+  assert.equal(requestSource(req('::ffff:c633:6402')), '198.51.100.2');
   assert.equal(requestSource(req('::1')), '0:0:0:0::/56');
 });
