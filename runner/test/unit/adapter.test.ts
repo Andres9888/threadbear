@@ -217,7 +217,7 @@ test("a folder's own settings load normally; with untrusted Claude settings, onl
 
 test("F2/F8: a session started in Full with a folder's untrusted permission rules can make every tool ask once the thread leaves Full", async () => {
   const plain = start();
-  assert.equal(plain.state.options.hooks.PreToolUse.length, 1, "only the edit check's hook, and no round trip per tool, where none is needed");
+  assert.ok(plain.state.options.hooks.PreToolUse.every((h: { matcher?: string }) => h.matcher), "every hook has its tools, and no round trip per tool, where none is needed");
   // Reads are checked for the secrets folder on every session: one on Full can be lowered mid-session.
   assert.match('Read', new RegExp(`^(${plain.state.options.hooks.PreToolUse[0].matcher})$`));
   plain.state.close!();
@@ -865,7 +865,7 @@ test('Plan first: a saved rule for a changing threadbear tool still asks; reads 
 // Codex's and Gemini's break-it reviews (5 Dec 2026): shell, edit and other
 // servers' rules too.
 test('Plan first: saved shell, edit and MCP rules ask too, and no new rule is saved', async () => {
-  const rules = ['Bash(npm publish:*)', 'Edit(/repo/**)', 'mcp__github__create_issue', 'mcp__slack', 'Read(/repo/**)'];
+  const rules = ['Bash(npm publish:*)', 'Edit(/repo/**)', 'mcp__github__create_issue', 'mcp__slack', 'Read(/repo/**)', 'Skill(deploy)'];
   const { state, approvals } = start(rules, { permissionMode: 'plan' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async () => ({ decision: 'allowAlways' }));
   const pre = state.options.hooks.PreToolUse[0].hooks[0];
   const decide = async (name: string, input: Record<string, unknown>) => (await pre({ hook_event_name: 'PreToolUse', tool_name: name, tool_use_id: `p-${name}`, tool_input: input }))?.hookSpecificOutput;
@@ -876,6 +876,13 @@ test('Plan first: saved shell, edit and MCP rules ask too, and no new rule is sa
   }
   // What no rule covers is left to the CLI, as before.
   assert.equal((await decide('mcp__github__list_issues', {}))?.permissionDecision, undefined);
+  // A tool the main hook isn't for goes through the second one.
+  const otherHook = state.options.hooks.PreToolUse.at(-1);
+  assert.match('Skill', new RegExp(`^(${otherHook.matcher})$`));
+  assert.doesNotMatch('Read', new RegExp(`^(${otherHook.matcher})$`));
+  const other = otherHook.hooks[0];
+  assert.equal((await other({ hook_event_name: 'PreToolUse', tool_name: 'CronCreate', tool_use_id: 'p-cron', tool_input: {} }))?.hookSpecificOutput, undefined, 'no rule for it');
+  assert.equal((await other({ hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_use_id: 'p-skill', tool_input: { skill: 'deploy' } }))?.hookSpecificOutput?.permissionDecision, 'ask');
   assert.equal((await decide('Read', { file_path: '/repo/a.ts' }))?.permissionDecision, undefined);
   // A card in Plan offers no Always allow, and an answer of one isn't kept.
   const r = await state.options.canUseTool('mcp__github__create_issue', { title: 't' }, { signal: new AbortController().signal, toolUseID: 'p-card' });
@@ -909,6 +916,14 @@ test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () 
   assert.ok(planRuleCovers('mcp__github', 'mcp__github__merge', {}));
   assert.ok(!planRuleCovers('mcp__github', 'mcp__githubx__merge', {}));
   assert.ok(planRuleCovers('*', 'Bash', { command: 'x' }));
+  // Words as the CLI reads them, and other tools that change something
+  // (Gemini's fourth review).
+  assert.ok(planRuleCovers('Bash(git push:*)', 'Bash', { command: "git  'push' origin main" }));
+  assert.ok(planRuleCovers('Bash(git push:*)', 'Bash', { command: 'git \\\npush origin' }));
+  assert.ok(planRuleCovers('CronCreate', 'CronCreate', {}));
+  assert.ok(planRuleCovers('Skill(deploy)', 'Skill', {}));
+  assert.ok(!planRuleCovers('WebFetch', 'WebFetch', {}));
+  assert.ok(!planRuleCovers('*', 'Read', {}));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {

@@ -389,16 +389,20 @@ export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks befor
 // MCP tool. Plan first asks for those instead (Daybreak 232). Wider than the
 // CLI's own matching, never narrower: a shell rule covers a command with
 // each of its literal pieces in it, in order, anywhere; an edit rule any
-// edit; an MCP rule any tool starting with what comes before its first *.
-// Rules for tools that only read aren't looked at.
+// edit; an MCP rule any tool starting with what comes before its first *;
+// any other tool's rule that tool. Shell text is compared without quotes,
+// backslashes or runs of spaces, as the CLI reads words. Rules for tools
+// that only read (or only plan) aren't looked at.
 const PLAN_EDIT_TOOLS = new Set([...EDIT_TOOLS, 'NotebookEdit']);
 const PLAN_SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
+const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task', 'Agent', 'AskUserQuestion', 'ExitPlanMode', 'BashOutput', 'TaskOutput']);
+const shellWords = (text: string) => text.replace(/\\\r?\n/g, ' ').replace(/["'\\]/g, '').replace(/\s+/g, ' ').trim();
 export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>): boolean {
   const m = /^([^(]+?)(?:\(([\s\S]*)\))?$/.exec(rule.trim());
   if (!m) return false;
   const tool = m[1]!.trim();
   const content = m[2];
-  if (name.startsWith('mcp__threadbear__')) return false;
+  if (name.startsWith('mcp__threadbear__') || PLAN_FREE_TOOLS.has(name)) return false;
   // A tool name with a * in it could name any tool.
   if (tool.includes('*') && !tool.startsWith('mcp__')) return true;
   if (name.startsWith('mcp__')) {
@@ -407,12 +411,13 @@ export function planRuleCovers(rule: string, name: string, input: Record<string,
     return name === tool || name.startsWith(before === tool ? `${tool}__` : before);
   }
   if (PLAN_EDIT_TOOLS.has(name)) return PLAN_EDIT_TOOLS.has(tool);
-  if (!PLAN_SHELL_TOOLS.has(name) || tool !== name) return false;
-  const pieces = (content ?? '').replace(/:\*$/, '*').split('*').map((p) => p.trim()).filter(Boolean);
+  if (!PLAN_SHELL_TOOLS.has(name)) return tool === name;
+  if (tool !== name) return false;
+  const pieces = (content ?? '').replace(/:\*$/, '*').split('*').map(shellWords).filter(Boolean);
   if (!pieces.length) return true;
   let text: string;
   try {
-    text = typeof input.command === 'string' ? input.command : JSON.stringify(input) ?? '';
+    text = shellWords(typeof input.command === 'string' ? input.command : JSON.stringify(input) ?? '');
   } catch {
     return true;
   }
@@ -475,6 +480,15 @@ export function outsideAsks(toolName: string): boolean {
 // Bash (onSecretsCall). Bash is in the matcher already, through ASKS_IN_ASK.
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 const SECRETS_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'PowerShell', 'Monitor'];
+// The tools the main PreToolUse hook is for, as the CLI matches them.
+const MAIN_HOOK = new RegExp(`^(?:${[QUEUE_HOOK_MATCHER, ...SECRETS_ONLY_TOOLS].join('|')})$`);
+// Claude's built-in tools outside it that change or start something, for
+// Plan first's second hook, with those the thread's saved rules name.
+const PLAN_OTHER_TOOLS = ['CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Skill', 'SlashCommand', 'KillShell', 'KillBash', 'TaskStop', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow', 'PushNotification', 'NotebookEdit'];
+export function planOtherMatcher(rules: readonly string[]): string {
+  const named = rules.map((r) => /^([A-Za-z][\w-]*)(?:\(|$)/.exec(r.trim())?.[1]).filter((n): n is string => !!n && !n.startsWith('mcp__') && !MAIN_HOOK.test(n) && !PLAN_FREE_TOOLS.has(n));
+  return [...new Set([...PLAN_OTHER_TOOLS, ...named])].filter((n) => !MAIN_HOOK.test(n)).join('|');
+}
 
 // A queued call as a card listed it: its tool, its whole input and
 // whether it wrote code then. An allow holds only for exactly that.
@@ -672,6 +686,10 @@ class ClaudeSession implements AgentSession {
           // untrusted ones stop applying once the thread leaves Full
           // (askBeforeEveryTool). Only on a session that may need it.
           ...(opts.heldGrants ? [{ hooks: [async () => (this.askEvery ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const, permissionDecisionReason: "The folder's permission rules aren't trusted for this thread." } } : {})] }] : []),
+          // Plan first for the other tools that change something, and any
+          // a saved rule names (onPlanRule; the hook above runs it for its
+          // own). A matcher, so other calls make no round trip.
+          { matcher: planOtherMatcher(opts.allowRules ?? []), hooks: [async (input: HookInput) => this.onPlanRule(input) ?? {}] },
         ],
         SessionStart: [{ hooks: [async (input) => this.onCompact(input)] }],
 
