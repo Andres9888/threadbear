@@ -5,6 +5,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
+import { guardRunnerPaths, isRunnerSecret } from '../../src/fsutil.ts';
+import { protectedRunnerPaths } from '../../src/secrets-guard.ts';
 import { claudeCommands } from '../../src/claude-trust.ts';
 import { trackedNodeModules } from '../../src/tracked-packages.ts';
 import { git as worktreeGit } from '../../src/worktrees.ts';
@@ -692,4 +694,26 @@ test("a branch's reflog lands in the repository even when it had no logs folder"
   const r = await untrustedGit(repo, ['update-ref', '-m', 'moved', 'refs/heads/x', 'HEAD']);
   assert.ok(r.ok, r.stderr);
   assert.ok(fs.existsSync(path.join(repo, '.git', 'logs', 'refs', 'heads', 'x')));
+});
+
+// Codex's fifth review: with the runner's own secret check (main.ts), its
+// copies are in the secrets' company, and still read back.
+test("with the runner's secret check in place, git's change to the config is still saved", { skip: process.platform === 'win32' }, async () => {
+  const home = process.env.THREADBEAR_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear');
+  guardRunnerPaths(protectedRunnerPaths(home));
+  useGitSnapshotHome(home, isRunnerSecret);
+  try {
+    const { repo, root } = raced();
+    const target = path.join(root, 'target.git');
+    execFileSync('git', ['init', '-q', '--bare', target], { stdio: 'pipe' });
+    execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', target], { stdio: 'pipe' });
+    const pushed = await untrustedGit(repo, ['push', '-q', '-u', 'origin', 'main'], { network: 'remote' });
+    assert.ok(pushed.ok, pushed.stderr);
+    assert.equal(execFileSync('git', ['-C', repo, 'config', 'branch.main.remote'], { encoding: 'utf8' }).trim(), 'origin');
+    const st = await untrustedGit(repo, ['status', '--porcelain']);
+    assert.ok(st.ok, st.stderr);
+  } finally {
+    guardRunnerPaths({ secrets: [], home: [] });
+    useGitSnapshotHome(home, () => false);
+  }
 });

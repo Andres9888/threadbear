@@ -161,3 +161,12 @@ test('a Monitor command naming the secrets is refused like a Bash one (Windows r
   assert.ok(denySecrets('Monitor', { command: `tail -f ${path.join(home, 'secrets', 'runner-token')}`, description: 'watch' }, home));
   assert.equal(denySecrets('Monitor', { command: 'tail -f build.log', description: 'watch' }, home), undefined);
 });
+
+// Gemini's fifth review of Daybreak 228: the copies of repositories' git
+// config are no file tool's to read either.
+test("Claude's file tools can't read the runner's copies of a repository's git config", () => {
+  const copy = path.join(home, 'runner', 'git-snapshots', 'git-abc', 'config');
+  assert.ok(denySecrets('Read', { file_path: copy }, home));
+  assert.ok(denySecrets('Grep', { pattern: '.', path: path.join(home, 'runner') }, home));
+  assert.equal(denySecrets('Read', { file_path: path.join(home, 'runner', 'notes.txt') }, home), undefined);
+});

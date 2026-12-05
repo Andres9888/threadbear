@@ -867,7 +867,7 @@ function snapshotRoot(): string {
 // without waiting. The copy is somewhere a thread's sandbox may read, so
 // never one of the runner's secrets, whatever name it has here (Codex's
 // third review).
-function fileBytes(file: string): Buffer | undefined {
+function fileBytes(file: string, own = false): Buffer | undefined {
   let fd: number;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
@@ -878,9 +878,20 @@ function fileBytes(file: string): Buffer | undefined {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return undefined;
-    if (runnerSecret(st)) throw new Error(`${file} is one of Threadbear's own secrets, so Threadbear left git alone.`);
+    // The copy's own files are in the secrets' company now
+    // (protectedRunnerPaths), so they're read without that check.
+    if (!own && runnerSecret(st)) throw new Error(`${file} is one of Threadbear's own secrets, so Threadbear left git alone.`);
     if (st.size > SNAPSHOT_CAP) throw new Error(`${file} is too big for Threadbear to copy.`);
-    return fs.readFileSync(fd);
+    // At most the size it had: one that grows meanwhile isn't read on
+    // (Codex's fifth review).
+    const buf = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < st.size) {
+      const n = fs.readSync(fd, buf, got, st.size - got, got);
+      if (n <= 0) break;
+      got += n;
+    }
+    return buf.subarray(0, got);
   } finally {
     fs.closeSync(fd);
   }
@@ -996,7 +1007,7 @@ function finishSnapshot(s: Snapshot): string | undefined {
         return `Threadbear couldn't point the worktree at this repository's git folder: ${e instanceof Error ? e.message : String(e)}`;
       }
     }
-    const now = fileBytes(path.join(s.dir, 'config')) ?? Buffer.alloc(0);
+    const now = fileBytes(path.join(s.dir, 'config'), true) ?? Buffer.alloc(0);
     if (now.equals(s.written)) return undefined;
     if (s.merged) return "git changed this repository's config, which has per-worktree settings, and Threadbear didn't save the change.";
     // The same file in the same folder as was copied: never through a link
@@ -1202,7 +1213,9 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // One checked to go across the network goes only there: an address
       // that changed since can't turn it into a local one (Gemini's third
       // review).
-      if (transport === 'network' && opts.network === 'remote') env.GIT_ALLOW_PROTOCOL = 'https:ssh';
+      // Not a clone, whose address is classified before the owner's own
+      // url.insteadOf (a local mirror) applies (Codex's fifth review).
+      if (transport === 'network' && opts.network === 'remote' && sub !== 'clone') env.GIT_ALLOW_PROTOCOL = 'https:ssh';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
