@@ -331,12 +331,15 @@ export function repoProofConfig(entries: readonly ConfigEntry[], network?: 'bund
   if (network === 'remote') {
         const owners = (match: (k: string) => boolean) => entries.filter((e) => match(e.key) && TRUSTED_SCOPES.has(e.scope));
     const helper = (k: string) => /^credential\.([\s\S]*\.)?helper$/.test(k);
-    // Whatever the listing found: a helper or transport program added to
-    // the repo's config after it isn't in `entries` (Daybreak 228). An
-    // empty helper empties the list so far, a repo's for any address too;
-    // then the owner's, in order.
-    out.push('-c', 'credential.helper=');
-    for (const e of owners(helper)) out.push('-c', `${settable(e.key)}=${e.value}`);
+    // The command reads the same copy of the repo's config the listing did
+    // (snapshotGit), so a helper of the repo's is in `entries`. An empty
+    // helper empties the list so far; then the owner's, in order. Only then:
+    // an owner's helper for an address with = in it can't be given back
+    // (Codex's tenth review).
+    if (entries.some((e) => helper(e.key) && !TRUSTED_SCOPES.has(e.scope))) {
+      out.push('-c', 'credential.helper=');
+      for (const e of owners(helper)) out.push('-c', `${settable(e.key)}=${e.value}`);
+    }
     for (const t of TRANSPORT) {
       for (const key of new Set([t.name, ...entries.filter((e) => t.key.test(e.key) && !TRUSTED_SCOPES.has(e.scope)).map((e) => e.key)])) {
         const own = owners((k) => k.toLowerCase() === key.toLowerCase()).pop();
@@ -1134,10 +1137,11 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         const from = dir;
         // The repository as the transfer grammar reads it, past an option's
         // value (Codex's and Gemini's seventh reviews), and that word itself,
-        // not a ref pattern spelled the same (their eighth).
+        // not a ref pattern spelled the same (their eighth), there as git
+        // looks for it (with .git after it too: their tenth).
         const at = readTransfer(sub, rest).at[0];
         const repo = at === undefined ? undefined : rest[at];
-        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && fs.existsSync(path.resolve(from, repo))) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
+        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && ENTER_REPO_SUFFIXES.some((x) => fs.existsSync(path.resolve(from, repo + x)))) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
         scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
         dir = scratch;
         for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);

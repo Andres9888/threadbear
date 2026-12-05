@@ -981,6 +981,17 @@ test('Plan first lets its own plan file be written, and nothing else an edit rul
   const other = tmpDir();
   fs.symlinkSync(dir, path.join(other, 'plans'));
   assert.ok(!planFileWrite(other, 'Write', { file_path: path.join(other, 'plans', 'b.md') }, new Set()));
+  // A config folder reached through a link, its plans folder not there yet
+  // (Gemini's tenth review).
+  const real = tmpDir();
+  const linked = path.join(tmpDir(), 'claude');
+  fs.symlinkSync(real, linked);
+  const mine = new Set<string>();
+  assert.ok(planFileWrite(linked, 'Write', { file_path: path.join(linked, 'plans', 'p.md') }, mine));
+  fs.mkdirSync(path.join(real, 'plans'));
+  fs.writeFileSync(path.join(real, 'plans', 'p.md'), 'plan\n');
+  assert.ok(planFileWrite(linked, 'Edit', { file_path: path.join(linked, 'plans', 'p.md') }, mine));
+  assert.ok(planFileWrite(linked, 'Edit', { file_path: path.join(fs.realpathSync(real), 'plans', 'p.md') }, mine));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {

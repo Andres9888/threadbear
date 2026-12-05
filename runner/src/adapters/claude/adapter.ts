@@ -411,10 +411,11 @@ export function planFileWrite(configDir: string, name: string, input: Record<str
     if (fs.lstatSync(plansAt, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     const given = path.resolve(input.file_path);
     if (!given.endsWith('.md') || path.basename(given) !== path.basename(input.file_path)) return false;
-    // The folder as the CLI may spell it (/var or /private/var).
-    const plans = fs.existsSync(plansAt) ? fs.realpathSync(plansAt) : plansAt;
-    const folder = fs.existsSync(path.dirname(given)) ? fs.realpathSync(path.dirname(given)) : path.dirname(given);
-    if (folder !== plans) return false;
+    // The folder as the CLI may spell it (/var or /private/var), there yet
+    // or not (Gemini's tenth review).
+    const real = (p: string) => (fs.existsSync(p) ? fs.realpathSync(p) : path.join(fs.realpathSync(path.dirname(p)), path.basename(p)));
+    const plans = real(plansAt);
+    if (real(path.dirname(given)) !== plans) return false;
     const file = path.join(plans, path.basename(given));
     const st = fs.lstatSync(file, { throwIfNoEntry: false });
     if (st && !(st.isFile() && own.has(file))) return false;

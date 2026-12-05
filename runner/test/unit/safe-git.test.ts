@@ -849,3 +849,16 @@ test("a filter or hook added to the repo's config after the check never runs as 
   try { execFileSync('git', ['-C', plain.repo, 'worktree', 'add', '-q', '-b', 'w', path.join(plain.root, 'w'), 'HEAD'], { stdio: 'pipe' }); } catch { /* required filter */ }
   assert.ok(plain.ran());
 });
+
+// Codex's and Gemini's tenth reviews.
+test("an owner's credential helper for an address with = in it doesn't stop a transfer from a repo with no helper of its own", () => {
+  const config = repoProofConfig([{ scope: 'global', key: 'credential.https://git.example/projects/team=tools.helper', value: 'store' }, { scope: 'local', key: 'remote.origin.url', value: 'https://github.com/x/y.git' }], 'remote');
+  assert.ok(!config.includes('credential.helper='));
+});
+
+test('ls-remote outside a repository finds a repository named without its .git', { skip: process.platform === 'win32' }, async () => {
+  const root = tmpDir();
+  execFileSync('git', ['init', '-q', '--bare', path.join(root, 'bare.git')], { stdio: 'pipe' });
+  const r = await untrustedGit(root, ['ls-remote', 'bare'], { network: 'remote' });
+  assert.ok(r.ok, r.stderr);
+});
