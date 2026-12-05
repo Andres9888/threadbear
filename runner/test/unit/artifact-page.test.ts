@@ -188,7 +188,7 @@ async function artifactInBrowser(href: string, data?: ArtifactDataConfig, html =
   const frame = fakeWindow({ parent, location: inner.location, history: inner.history, URL, Element: class {}, HTMLFormElement: class {}, window: {} });
   runInNewContext(finish, viewer);
   // The frame parses its srcdoc: the bridge's script runs before anything authored.
-  assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><script>/);
+  assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><meta http-equiv="Content-Security-Policy" content="connect-src 'none'"><script>/);
   // The first script is the frame guard (artifact-sandbox-browser.test.ts runs it in real browsers); then the bridge.
   const [guard, bridge] = [...iframe.srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   runInNewContext(bridge!, frame);

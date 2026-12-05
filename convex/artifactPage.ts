@@ -174,7 +174,13 @@ const VIEWER_URL = '"tb:viewer-url"';
 //   (the next write, or the page after the script) can't finish it; and
 //   clones never copy one (clonable is turned off).
 // It never [[Set]]s on anything the page could give a setter (roots grow by
-// defineProperty), so Array.prototype setters can't hide a root from it.
+// defineProperty, with a descriptor of its own), so Array.prototype or
+// Object.prototype accessors can't hide a root from it; if a root still
+// can't be added, the page is cleared.
+// The frame also gets connect-src 'none' of its own: on a page with tables
+// only the viewer talks to the data URL, so the frame can't even make a
+// synchronous request (a nested event loop in some engines) to the one
+// address the viewer's policy allows.
 // Anything this can't set up stops the page before authored markup loads.
 // Everything it uses later is taken now, before the page can replace it.
 export const DSD_OFF = 'tbDsdOff';
@@ -193,16 +199,18 @@ const mo=new MutationObserver(check);const opts=create(null);opts.childList=true
 apply(observe,mo,[D,opts]);
 const lock=(o,k,value)=>def(o,k,{value,writable:false,configurable:false});
 const keys=['mode','delegatesFocus','slotAssignment','serializable','customElementRegistry','referenceTarget'];
-lock(Element.prototype,'attachShadow',function attachShadow(init){const o=create(null);if(init!==null&&init!==undefined)for(let i=0;i<keys.length;i++)o[keys[i]]=init[keys[i]];o.clonable=false;const root=apply(attach,this,[o]);try{apply(observe,mo,[root,opts])}catch(e){apply(clear,D,[]);throw e}def(roots,roots.length,{value:root,writable:true,enumerable:true,configurable:true});return root});
+lock(Element.prototype,'attachShadow',function attachShadow(init){const o=create(null);if(init!==null&&init!==undefined)for(let i=0;i<keys.length;i++)o[keys[i]]=init[keys[i]];o.clonable=false;const root=apply(attach,this,[o]);try{apply(observe,mo,[root,opts]);const d=create(null);d.value=root;d.writable=d.enumerable=d.configurable=true;def(roots,roots.length,d)}catch(e){apply(clear,D,[]);throw e}return root});
 const T=[];for(const c of 'shadowrootmode')T[T.length]=c.charCodeAt(0);
 const at=(s,i)=>{if(i<0||i+14>s.length)return false;for(let k=0;k<14;k++)if((apply(cc,s,[i+k])|32)!==T[k])return false;return true};
 const off=s=>{let out='',from=0;for(let i=0;i+14<=s.length;i++)if(at(s,i)){out+=apply(slice,s,[from,i])+'${DSD_OFF}';from=i+14;i+=13}return out+apply(slice,s,[from])};
-const wrap=f=>function(html){const a=[off(str(html))];for(let i=1;i<arguments.length;i++)a[i]=arguments[i];return apply(f,this,a)};
+const wrap=f=>function(html,options){return apply(f,this,arguments.length>1?[off(str(html)),options]:[off(str(html))])};
 for(const [o,names] of [[Element.prototype,['setHTMLUnsafe','setHTML']],[ShadowRoot.prototype,['setHTMLUnsafe','setHTML']],[Document,['parseHTMLUnsafe','parseHTML']]])for(const k of names)if(typeof o[k]==='function')lock(o,k,wrap(o[k]));
 for(const o of [Element.prototype,ShadowRoot.prototype,Document.prototype,Document,Range.prototype])for(const k of O.getOwnPropertyNames(o))if(/^stream\\w*HTML/i.test(k))lock(o,k,()=>{throw new TypeError('Not available here')});
 const opensName=s=>{for(let n=s.length<13?s.length:13;n>0;n--){let k=0;while(k<n&&(apply(cc,s,[s.length-n+k])|32)===T[k])k++;if(k===n)return true}return false};
 for(const k of ['write','writeln']){const f=Document.prototype[k];lock(Document.prototype,k,function(){let s='';for(let i=0;i<arguments.length;i++)s+=str(arguments[i]);s=off(s);if(opensName(s))s+='\u200b';return apply(f,this,[s])})}
 }catch{try{W.stop()}finally{D.documentElement.replaceChildren()}}})();`;
+
+const FRAME_OFFLINE = `<meta http-equiv="Content-Security-Policy" content="connect-src 'none'">`;
 
 function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
   // #links: the bridge's <base href="about:srcdoc"> makes every #link (a,
@@ -229,14 +237,14 @@ function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
   // Other links resolve against the viewer's URL, as they would without the base.
   const linkBridge = fragmentBridge + "addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const raw=(a.getAttribute('href')??'').trim();if(raw.startsWith('#'))return;let u;try{u=new URL(raw," + VIEWER_URL + ")}catch{return}if(!['http:','https:'].includes(u.protocol))return;e.preventDefault();parent.postMessage({type:'threadbear.artifact.open',url:u.href},'*')},true);{const ga=Element.prototype.getAttribute;const last=e=>{if(!(e.target instanceof HTMLFormElement))return;const m=((e.submitter?ga.call(e.submitter,'formmethod'):null)??ga.call(e.target,'method')??'').toLowerCase();if(m!=='dialog')e.preventDefault()};addEventListener('submit',()=>{removeEventListener('submit',last);addEventListener('submit',last)},true);}";
   if (!dataConfig) {
-    return `<base href="about:srcdoc"><script>${FRAME_GUARD}</script><script>${linkBridge}</script>`;
+    return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}</script>`;
   }
   const meta = JSON.stringify({
     mode: dataConfig.mode,
     tables: dataConfig.tables,
   }).replace(/</g, '\\u003c');
   const dataBridge = `(()=>{const pending=new Map();let seq=0;const meta=${meta};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='threadbear.artifact.data.result')return;const entry=pending.get(e.data.reqId);if(!entry)return;pending.delete(e.data.reqId);if(e.data.ok)entry.resolve(e.data.result);else{const err=new Error(e.data.error||'Request failed');err.status=e.data.status;entry.reject(err);}});const call=(req)=>new Promise((resolve,reject)=>{const reqId='tb_'+String(++seq);pending.set(reqId,{resolve,reject});parent.postMessage({type:'threadbear.artifact.data',reqId,req},'*');});const api=Object.freeze({mode:meta.mode,tables:Object.freeze(meta.tables),list:(table,opts)=>call({op:'list',table,...(opts&&typeof opts==='object'?{limit:opts.limit,order:opts.order}:{})}),add:(table,data,opts)=>call({op:'add',table,data,...(opts&&typeof opts==='object'&&opts.id!==undefined?{id:opts.id}:{})}),update:(table,id,patch)=>call({op:'update',table,id,patch}),remove:(table,id)=>call({op:'remove',table,id})});Object.defineProperty(window,'threadbear',{value:Object.freeze({data:api}),configurable:false,writable:false});})();`;
-  return `<base href="about:srcdoc"><script>${FRAME_GUARD}</script><script>${linkBridge}${dataBridge}</script>`;
+  return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}${dataBridge}</script>`;
 }
 
 export function artifactPage(

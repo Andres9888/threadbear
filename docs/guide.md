@@ -603,7 +603,7 @@ holds at most `maxRows` rows (500 unless set, 1000 at most) of up to 8 KB
 each, and `fields`, when given, fixes each row's fields and their types
 (`string`, `number`, `boolean` or `any`). So one visitor can't fill a table,
 changes from anyone without your access are limited: one place can hold a
-tenth of a table's rows (at least 5) and make 30 changes every ten minutes,
+tenth of a table's rows (at least 5, never more than half) and make 30 changes every ten minutes,
 and a page takes 200 changes every ten minutes and 400 a day. Past that the
 call fails with status 429 and says how long to wait. Yours never count, and
 deleting rows makes room again. Taking a table out of the

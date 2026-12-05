@@ -140,7 +140,8 @@ table's rows (kept on the row as `source`, never returned) and a rate; and
 per page and deployment-wide (`VISITOR_WRITE_LIMITS` in `convex/artifacts.ts`,
 Daybreak 233). Only writes that go through count. The rates are counted in
 the component's `writeLimits` table, pruned hourly. A client can make up its
-forwarded address, so the per-page limits are the ones that always hold.
+forwarded address, so the per-page limits are the ones that always hold;
+with no forwarded address at all, only those apply.
 
 ## Sharing
 
