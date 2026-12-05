@@ -654,7 +654,7 @@ export async function readArtifactDataHttp(ctx: QueryCtx, opts: { slug: string; 
 //   hold a share of a table's rows (visitorShare) and make 30 changes in ten
 //   minutes;
 // - a page takes 200 changes in ten minutes and 400 a day from visitors,
-//   however many sources there seem to be (a client can make one up);
+//   however many sources they come from;
 // - the deployment takes 1000 in ten minutes.
 // Limits are checked once the request is allowed, and only a write that
 // changed something counts, so requests for missing pages, tables or rights,

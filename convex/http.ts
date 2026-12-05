@@ -182,11 +182,30 @@ http.route({
 });
 
 // Where a request came from, for limiting visitors' writes (artifacts.ts
-// VISITOR_WRITE_LIMITS): the first X-Forwarded-For address, which Convex
-// itself takes as the client's. A client can send one of its own, so this
-// only spreads a page's allowance fairly; the page's own limit still holds.
+// VISITOR_WRITE_LIMITS): the X-Forwarded-For address. Convex's cloud edge sets
+// that header to the caller's address itself, replacing whatever the client
+// sent, so a visitor can't make up new sources there (a self-hosted backend
+// may pass a client's header through; the page's own limits hold either way).
+// An IPv6 caller counts by its /56, as one connection can pick any address in
+// its allocation; an IPv4 one by its address.
 export function requestSource(request: Request): string {
-  return (request.headers.get('x-forwarded-for') ?? '').split(',')[0]!.trim().slice(0, 64);
+  const first = (request.headers.get('x-forwarded-for') ?? '').split(',').map((part) => part.trim()).find((part) => part !== '') ?? '';
+  return sourcePrefix(first).slice(0, 64);
+}
+
+function sourcePrefix(address: string): string {
+  const ip = address.replace(/^\[|\](?::\d+)?$/g, '').replace(/%.*$/, '').toLowerCase();
+  if (!ip.includes(':')) return ip;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (mapped) return mapped[1]!;
+  const halves = ip.split('::');
+  if (halves.length > 2) return ip;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const groups = halves.length === 2 ? [...head, ...Array<string>(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return ip;
+  const words = groups.map((g) => parseInt(g, 16));
+  return `${words.slice(0, 3).map((w) => w.toString(16)).join(':')}:${(words[3]! & 0xff00).toString(16)}::/56`;
 }
 
 http.route({

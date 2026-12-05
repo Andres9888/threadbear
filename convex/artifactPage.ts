@@ -135,7 +135,9 @@ export function leadingDoctypeEnd(h: string): number {
   const lt = String.fromCharCode(60);
   let i = h.charCodeAt(0) === 0xfeff ? 1 : 0;
   for (;;) {
-    while (i !== h.length && /\s/.test(h[i]!)) i++;
+    // Only what the parser skips before a doctype: anything else (a no-break
+    // space, say) starts the body, where the bridge's CSP meta would be ignored.
+    while (i !== h.length && ' \t\n\f\r'.includes(h[i]!)) i++;
     if (!h.startsWith(lt + '!--', i)) break;
     if (h.startsWith(lt + '!-->', i)) { i += 5; continue; }
     if (h.startsWith(lt + '!--->', i)) { i += 6; continue; }
@@ -170,8 +172,9 @@ const VIEWER_URL = '"tb:viewer-url"';
 //   whole page. A shadow root made without attachShadow can't be seen, so
 //   declarative ones are switched off: the viewer renames shadowrootmode in
 //   the page, and here in what scripts parse; a document.write ending with
-//   the start of that name gets a zero-width space, so what's parsed next
-//   (the next write, or the page after the script) can't finish it; and
+//   the start of that name, where an attribute name could start, gets a
+//   zero-width space, so what's parsed next (the next write, or the page after
+//   the script) can't finish it (writeln's newline already ends a name); and
 //   clones never copy one (clonable is turned off).
 // It never [[Set]]s on anything the page could give a setter (roots grow by
 // defineProperty, with a descriptor of its own), so Array.prototype or
@@ -180,12 +183,14 @@ const VIEWER_URL = '"tb:viewer-url"';
 // The frame also gets connect-src 'none' of its own: on a page with tables
 // only the viewer talks to the data URL, so the frame can't even make a
 // synchronous request (a nested event loop in some engines) to the one
-// address the viewer's policy allows.
+// address the viewer's policy allows. That meta only counts in the head, so
+// a guard that finds the body already started stops the page.
 // Anything this can't set up stops the page before authored markup loads.
 // Everything it uses later is taken now, before the page can replace it.
 export const DSD_OFF = 'tbDsdOff';
 const FRAME_GUARD = `(()=>{const W=window,D=document,O=Object,apply=Reflect.apply,def=O.defineProperty,own=O.getOwnPropertyDescriptor,proto=O.getPrototypeOf;
 try{
+if(D.body!==null)throw 0;
 const names=O.getOwnPropertyNames(W);for(const n of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver'])names.push(n);
 for(const n of names)if(/^(?:webkit|moz)?RTC/.test(n)){delete W[n];def(W,n,{value:undefined,writable:false,configurable:false})}
 if(W.RTCPeerConnection!==undefined||W.webkitRTCPeerConnection!==undefined)throw 0;
@@ -206,8 +211,9 @@ const off=s=>{let out='',from=0;for(let i=0;i+14<=s.length;i++)if(at(s,i)){out+=
 const wrap=f=>function(html,options){return apply(f,this,arguments.length>1?[off(str(html)),options]:[off(str(html))])};
 for(const [o,names] of [[Element.prototype,['setHTMLUnsafe','setHTML']],[ShadowRoot.prototype,['setHTMLUnsafe','setHTML']],[Document,['parseHTMLUnsafe','parseHTML']]])for(const k of names)if(typeof o[k]==='function')lock(o,k,wrap(o[k]));
 for(const o of [Element.prototype,ShadowRoot.prototype,Document.prototype,Document,Range.prototype])for(const k of O.getOwnPropertyNames(o))if(/^stream\\w*HTML/i.test(k))lock(o,k,()=>{throw new TypeError('Not available here')});
-const opensName=s=>{for(let n=s.length<13?s.length:13;n>0;n--){let k=0;while(k<n&&(apply(cc,s,[s.length-n+k])|32)===T[k])k++;if(k===n)return true}return false};
-for(const k of ['write','writeln']){const f=Document.prototype[k];lock(Document.prototype,k,function(){let s='';for(let i=0;i<arguments.length;i++)s+=str(arguments[i]);s=off(s);if(opensName(s))s+='\u200b';return apply(f,this,[s])})}
+const delim=c=>c===9||c===10||c===12||c===13||c===32||c===47||c===34||c===39;
+const opensName=s=>{for(let n=s.length<13?s.length:13;n>0;n--){const b=s.length-n;if(b>0&&!delim(apply(cc,s,[b-1])))continue;let k=0;while(k<n&&(apply(cc,s,[b+k])|32)===T[k])k++;if(k===n)return true}return false};
+for(const k of ['write','writeln']){const f=Document.prototype[k];lock(Document.prototype,k,function(){let s='';for(let i=0;i<arguments.length;i++)s+=str(arguments[i]);s=off(s);if(k==='write'&&opensName(s))s+='\u200b';return apply(f,this,[s])})}
 }catch{try{W.stop()}finally{D.documentElement.replaceChildren()}}})();`;
 
 const FRAME_OFFLINE = `<meta http-equiv="Content-Security-Policy" content="connect-src 'none'">`;

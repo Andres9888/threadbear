@@ -62,9 +62,9 @@ const ATTACKS: Record<string, string> = {
 
 // A page that should keep working: clicks, shadow DOM, animation, document.write, workers.
 const LIVE = `<title>Live</title><body><button id=b onclick="this.textContent='clicked'">go</button><div id=h></div><script>
-  const r=h.attachShadow({mode:'open'});r.innerHTML='<b>shadow</b>';b.click();document.write('<p id=w>written</p>');
+  const r=h.attachShadow({mode:'open'});r.innerHTML='<b>shadow</b>';b.click();document.write('<p id="status');document.write('">written</p>');
   const w=new Worker(URL.createObjectURL(new Blob(['postMessage(2)'])));
-  w.onmessage=e=>requestAnimationFrame(()=>console.log('live '+b.textContent+' '+r.innerHTML+' '+!!document.getElementById('w')+' '+e.data));
+  w.onmessage=e=>requestAnimationFrame(()=>console.log('live '+b.textContent+' '+r.innerHTML+' '+!!document.getElementById('status')+' '+e.data));
 </script>`;
 
 test('hosted page scripts reach no network, WebRTC included, in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
@@ -75,6 +75,7 @@ test('hosted page scripts reach no network, WebRTC included, in real browsers', 
   const stun = String((udp.address() as AddressInfo).port);
   let html = '';
   let owner = false;
+  let dataHits = 0;
   const stray: string[] = [];
   const server = http.createServer((req, res) => {
     if (req.url === '/favicon.ico') { res.end(); return; }
@@ -85,7 +86,7 @@ test('hosted page scripts reach no network, WebRTC included, in real browsers', 
       return;
     }
     if (!req.url?.startsWith('/a/')) { stray.push(req.url ?? ''); res.end(); return; }
-    if (req.url.endsWith('/data')) { res.end('{"ok":true,"result":{"rows":[]}}'); return; }
+    if (req.url.endsWith('/data')) { dataHits++; res.end('{"ok":true,"result":{"rows":[]}}'); return; }
     const page = artifactPage(html, undefined, 'T', owner ? { endpoint: `http://127.0.0.1:${port}/a/8fd09e30f5903a93471048c1c6c32d33/data`, mode: 'owner', tables: [], ownerToken: 'x' } : undefined);
     res.writeHead(page.status, Object.fromEntries(page.headers));
     void page.arrayBuffer().then((body) => res.end(Buffer.from(body)));
@@ -97,8 +98,8 @@ test('hosted page scripts reach no network, WebRTC included, in real browsers', 
     for (const engine of ['chromium', 'webkit', 'firefox']) {
       const browser = await pw![engine]!.launch({ headless: true });
       try {
-        const open = async (page: string) => {
-          html = '<!doctype html>' + page.replaceAll('STUN', stun).replaceAll('HTTP', port);
+        const open = async (page: string, doctype = '<!doctype html>') => {
+          html = doctype + page.replaceAll('STUN', stun).replaceAll('HTTP', port);
           const tab = await browser.newPage();
           const logs: string[] = [];
           tab.on('console', (m) => logs.push(m.text()));
@@ -121,6 +122,14 @@ test('hosted page scripts reach no network, WebRTC included, in real browsers', 
         packets = 0;
         assert.deepEqual((await open(ATTACKS['WebRTC and its aliases']!)).filter((l) => l.startsWith('ESCAPED')), [], `${engine}: owner mode`);
         assert.equal(packets, 0, `${engine}: owner mode sent STUN`);
+        // Only the viewer talks to the data URL; the frame can't, even with a no-break
+        // space before its doctype trying to push the frame's policy out of the head.
+        dataHits = 0;
+        const direct = `<script>const u='http://127.0.0.1:HTTP/a/8fd09e30f5903a93471048c1c6c32d33/data';try{const x=new XMLHttpRequest();x.open('POST',u,false);x.send('{}');console.log('ESCAPED xhr '+x.status)}catch{}fetch(u,{method:'POST',body:'{}'}).then(()=>console.log('ESCAPED fetch'),()=>{})</script>`;
+        for (const start of ['<!doctype html>', '\u00a0<!doctype html>', '\v<!doctype html>']) {
+          assert.deepEqual((await open(direct, start)).filter((l) => l.startsWith('ESCAPED')), [], `${engine}: data URL from the frame (${JSON.stringify(start)})`);
+        }
+        assert.equal(dataHits, 0, `${engine}: the frame reached the data URL`);
         owner = false;
         assert.deepEqual((await open(LIVE)).filter((l) => l.startsWith('live')), ['live clicked <b>shadow</b> true 2'], `${engine}: a live page still works`);
 

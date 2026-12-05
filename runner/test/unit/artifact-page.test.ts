@@ -460,7 +460,7 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
 
 // The frame guard on its own, in a stand-in for the frame's window: just
 // enough DOM for it to take hold of (the real thing: artifact-sandbox-browser.test.ts).
-function guardedFrame(guard: string, opts: { noObserver?: boolean } = {}) {
+function guardedFrame(guard: string, opts: { noObserver?: boolean; inBody?: boolean } = {}) {
   class NodeList { items: unknown[]; constructor(items: unknown[]) { this.items = items; } get length() { return this.items.length; } item(i: number) { return this.items[i]; } }
   const removed: unknown[] = [];
   const observed: unknown[] = [];
@@ -493,7 +493,7 @@ function guardedFrame(guard: string, opts: { noObserver?: boolean } = {}) {
   const win: Record<string, unknown> = {
     Object, Reflect, String, TypeError, NodeList, Element, DocumentFragment, ShadowRoot, Document, Range: class {},
     ...(opts.noObserver ? {} : { MutationObserver }),
-    document: Object.assign(document, { documentElement: { replaceChildren() { cleared++; } } }),
+    document: Object.assign(document, { documentElement: { replaceChildren() { cleared++; } }, body: opts.inBody ? {} : null }),
     stop() { stopped++; },
     RTCPeerConnection: class {}, webkitRTCPeerConnection: class {}, RTCDataChannel: class {}, RTCSessionDescription: class {},
   };
@@ -564,7 +564,16 @@ test('declarative shadow roots are switched off, in the page and in what its scr
   frame.document.write('mode="closed">', '<p>');
   frame.document.writeln('<template shadowrootmode=open>');
   frame.document.write('plain', ' S');
-  assert.deepEqual(frame.written, ['<div><template shadowroot\u200b', 'mode="closed"><p>', '<template tbDsdOff=open>', 'plain S\u200b']);
+  frame.document.write('<template a="x"sh');
+  frame.document.write('shadowroot');
+  assert.deepEqual(frame.written, ['<div><template shadowroot\u200b', 'mode="closed"><p>', '<template tbDsdOff=open>', 'plain S\u200b', '<template a="x"sh\u200b', 'shadowroot\u200b']);
+  // Only where an attribute name could start: ordinary writes split anywhere else stay as they are.
+  frame.written.length = 0;
+  frame.document.write('<div id="status');
+  frame.document.write('<p>Thanks');
+  frame.document.write('<style>.cards');
+  frame.document.writeln('<script>const x = this s');
+  assert.deepEqual(frame.written, ['<div id="status', '<p>Thanks', '<style>.cards', '<script>const x = this s']);
 });
 
 test('a frame guard that cannot take hold stops the page before anything authored runs', async () => {
@@ -572,4 +581,8 @@ test('a frame guard that cannot take hold stops the page before anything authore
   const frame = guardedFrame(guard, { noObserver: true });
   assert.equal(frame.stopped(), 1);
   assert.equal(frame.cleared(), 1);
+  // Nor if it finds itself in the body, where the frame's own CSP meta wouldn't count.
+  const late = guardedFrame(guard, { inBody: true });
+  assert.equal(late.stopped(), 1);
+  assert.equal(guardedFrame(guard).stopped(), 0);
 });

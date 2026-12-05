@@ -336,6 +336,9 @@ test('the bridge goes after a leading doctype or first, never inside authored ma
   assert.ok(performance.now() - started < 500);
   assert.equal(leadingDoctypeEnd('<!--x--!> <!--> <!DOCTYPE html><p>'), '<!--x--!> <!--> <!DOCTYPE html>'.length);
   assert.ok(!leadingDoctypeEnd.toString().includes('<'));
+  // Only the whitespace the parser skips: a no-break space (or \v) before the doctype starts the body.
+  assert.equal(leadingDoctypeEnd(' \t\n\f\r<!doctype html>'), ' \t\n\f\r<!doctype html>'.length);
+  for (const ws of ['\u00a0', '\v', '\u2028', '\u3000']) assert.equal(leadingDoctypeEnd(`${ws}<!doctype html><p>`), 0);
   const B = '<script>bridge</script>';
   assert.equal(injectBridge('<!doctype html><!-- <head> --><html><head></head></html>', B), `<!doctype html>${B}<!-- <head> --><html><head></head></html>`);
   assert.equal(injectBridge('<p>x</p><script>const s = "<head></head>";</script>', B), `${B}<p>x</p><script>const s = "<head></head>";</script>`);
@@ -552,9 +555,16 @@ test('with no address to go on, visitors don\'t share one visitor\'s limits; the
   assert.equal(taken, 200);
 });
 
-test('a request\'s source is the first forwarded address', () => {
+test('a request\'s source is its forwarded address, an IPv6 one by its /56', () => {
   const req = (xff?: string) => new Request('https://site.example/a/x/data', { method: 'POST', ...(xff ? { headers: { 'x-forwarded-for': xff } } : {}) });
   assert.equal(requestSource(req('203.0.113.7, 10.0.0.1')), '203.0.113.7');
+  assert.equal(requestSource(req(' , 203.0.113.7')), '203.0.113.7');
   assert.equal(requestSource(req()), '');
   assert.equal(requestSource(req('x'.repeat(500))).length, 64);
+  // One IPv6 connection can pick any address in its allocation: all of these are one source.
+  const one = ['2001:db8:12:3400::1', '2001:0db8:0012:34ff:ffff:ffff:ffff:ffff', '[2001:db8:12:3456::9]:443', '2001:DB8:12:3401:a:b:c:d%eth0'];
+  assert.deepEqual(new Set(one.map((ip) => requestSource(req(ip)))), new Set(['2001:db8:12:3400::/56']));
+  assert.notEqual(requestSource(req('2001:db8:12:3500::1')), requestSource(req('2001:db8:12:3400::1')));
+  assert.equal(requestSource(req('::ffff:198.51.100.2')), '198.51.100.2');
+  assert.equal(requestSource(req('::1')), '0:0:0:0::/56');
 });

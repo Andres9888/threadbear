@@ -134,14 +134,16 @@ only what each table's `access` allows on an **Anyone with link** page, and the
 owner, after the same sign-in gate (`?owner=1` on a public page), gets a
 two-hour bearer token that opens that one page's data (`artifactDataTokens`).
 Removing the web copy deletes its rows and tokens. Writes from anyone without
-the owner's token are limited per source (the first `X-Forwarded-For`
+the owner's token are limited per source (the `X-Forwarded-For`
 address, hashed with the slug and keyed with `RUNNER_KEY`): a share of each
 table's rows (kept on the row as `source`, never returned) and a rate; and
 per page and deployment-wide (`VISITOR_WRITE_LIMITS` in `convex/artifacts.ts`,
 Daybreak 233). Only writes that go through count. The rates are counted in
-the component's `writeLimits` table, pruned hourly. A client can make up its
-forwarded address, so the per-page limits are the ones that always hold;
-with no forwarded address at all, only those apply.
+the component's `writeLimits` table, pruned hourly. Convex's cloud edge sets
+`X-Forwarded-For` to the caller's address itself, so a visitor can't make up
+sources; an IPv6 caller counts by its /56. A self-hosted backend may pass a
+client's header through, and with no forwarded address at all only the
+per-page and deployment limits apply.
 
 ## Sharing
 
