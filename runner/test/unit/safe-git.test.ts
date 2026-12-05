@@ -717,3 +717,19 @@ test("with the runner's secret check in place, git's change to the config is sti
     useGitSnapshotHome(home, () => false);
   }
 });
+
+// Gemini's sixth review: regressions the reviews' fixes brought.
+test('a checkout reached through a linked folder, and ls-remote of a relative path outside a repository, still work', { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  fs.mkdirSync(path.join(repo, 'pkg'));
+  fs.writeFileSync(path.join(repo, 'pkg', 'f.txt'), 'x\n');
+  const linked = path.join(root, 'app');
+  fs.symlinkSync(path.join(repo, 'pkg'), linked);
+  const st = await untrustedGit(linked, ['status', '--porcelain']);
+  assert.ok(st.ok, st.stderr);
+  const plain = path.join(root, 'plain');
+  fs.mkdirSync(plain);
+  execFileSync('git', ['init', '-q', '--bare', path.join(plain, 'bare.git')], { stdio: 'pipe' });
+  const listed = await untrustedGit(plain, ['ls-remote', './bare.git'], { network: 'remote' });
+  assert.ok(listed.ok, listed.stderr);
+});

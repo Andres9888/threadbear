@@ -352,8 +352,15 @@ export function repoProofConfig(entries: readonly ConfigEntry[], network?: 'bund
 type GitStep = { cwd: string; args: string[]; env: NodeJS.ProcessEnv; timeoutMs: number; bytes?: boolean; input?: string | Buffer };
 
 // Whether top is the folder git finds a .git in, from dir up.
+// From dir as git sees it once it's there (a link resolved: Gemini's sixth
+// review).
 function sameCheckout(dir: string, top: string): boolean {
-  let root = path.resolve(dir);
+  let root: string;
+  try {
+    root = fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
   while (!fs.existsSync(path.join(root, '.git'))) {
     const parent = path.dirname(root);
     if (parent === root) return false;
@@ -1065,7 +1072,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
     else break;
   }
   const sub = args[at];
-  const rest = args.slice(at + 1);
+  let rest = args.slice(at + 1);
   // Commands used by moves, worktrees, format replay and deployment. Each
   // is covered by the configuration and per-command overrides below. Stash
   // and submodule commands remain out: they have their own execution paths.
@@ -1096,6 +1103,12 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // above it, so a .git made in the caller's folder meanwhile isn't
       // found by the command (Gemini's third review).
       if (!where.ok) {
+        // A relative address that's there (the first word not an option)
+        // is the caller's folder's.
+        const from = dir;
+        const at = rest.findIndex((a) => !a.startsWith('-'));
+        const repo = rest[at];
+        if (repo !== undefined && !path.isAbsolute(repo) && !/^[a-z][a-z0-9+.-]*:/i.test(repo) && fs.existsSync(path.resolve(from, repo))) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
         scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
         dir = scratch;
         for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);
