@@ -651,7 +651,7 @@ shown on the composer (the box you type in) and changed by clicking it.
   harm, it goes ahead and the thread says "Allowed by the reviewer" with its
   reason. If the reviewer has doubts, or can't run (no pool, a private folder,
   a card or brief too long to read whole), the card comes to you after a note
-  with its reason. It treats everything it reads as data, and text trying to
+  with its reason. If it ran out of time or failed, the note says just that. It treats everything it reads as data, and text trying to
   tell it what to answer is a reason to hand you the card. Cards that hand out
   access lasting past the one action (switching a thread to more access,
   starting a thread with more, a schedule, moving a thread, changing its

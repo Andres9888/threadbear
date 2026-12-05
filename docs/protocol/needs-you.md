@@ -526,7 +526,9 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   `approval.requested` is ever sent. Anything else (`ask`, unreadable, the
   call failing, a private folder, input over 40,000 characters) puts the
   card up as before, after a `system.note` with the reviewer's reason when
-  it gave one. The answer must be that JSON object alone (a code fence at
+  it gave one. A call that timed out says so instead ("The reviewer ran out
+  of time, so this one's up to you."), and one that failed "The reviewer
+  couldn't run, so this one's up to you.", so neither reads as a doubt. The answer must be that JSON object alone (a code fence at
   most) with a non-empty `why`. The thread stays `running` while the
   reviewer thinks, and the call sits in `rt.reviews`: Stop or the turn
   ending answers it `expired` at once, and a message from Mike `deny`
@@ -550,7 +552,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   in one update. When the reviewer left a card for
   Mike with a reason and he says no (Deny, or writing instead), the
   answer carries it as `reviewer`, which the agent is told after the
-  denial, so it can tell him why he was asked.
+  denial, so it can tell him why he was asked (for a timeout or failure, that
+  the reviewer couldn't judge it).
 - **Review by another lab** (`Settings.labReview`, on unless
   `runner.json` has `"labReview": false`, Settings > General > Code
   review; `runner/src/runner/lab-review.ts`. An experiment from 6 Nov
