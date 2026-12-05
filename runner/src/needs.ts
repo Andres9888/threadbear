@@ -770,6 +770,21 @@ export function settledElsewhereNudge(ids: string[]): string {
 export function settledElsewhereNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, SETTLED_ELSEWHERE_NUDGE);
 }
+// The other end of those: a thread told by another this turn that its work
+// is done or handled there, still ending as a Done card in Mike's inbox. The
+// Sentry thread 456da79f, told by a3c171b9 that 8336117de fixed its runner
+// freezes (5 Dec 2026), had only archive's "when the user asked" to go on.
+// Asked once a turn, only in a turn another thread's message was in (not a
+// report from one it started: Runner.threadMessages).
+export const SETTLED_HERE_NUDGE = 'Not ended: another thread messaged you this turn';
+export function settledHereNudge(ids: string[]): string {
+  return `${SETTLED_HERE_NUDGE} (${ids.map((id) => `thread:${id}`).join(', ')}). If it says the work here is done or handled there, and nothing on your card is still for the user, end with needs "nothing" and archive: true, so they needn't archive it. If not, call end_turn again as you were: this note comes once a turn.`;
+}
+export function settledHereNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, SETTLED_HERE_NUDGE);
+}
+// And never over a reply to the user's own message they haven't read.
+export const KEEPS_ANSWER = "Not ended: archiving now would hide your earlier reply to the user, which they haven't read yet. Leave archive out, so it stays where they'll see it.";
 // Threads Mike linked (thread:<id>) in his messages this turn: whole ids
 // only, as a short one may be anyone's.
 const THREAD_LINK = /\(thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/gi;

@@ -175,7 +175,17 @@ Otherwise a turn with a message from Mike linking a whole thread id
 `needs: "you"`, not archived), that it didn't message this turn, is refused with
 `Not ended: the user pointed you this turn at another thread that is still
 waiting on them` (`settledElsewhereNudge`): if its work settles that one, it
-tells it so. Only one of the two comes a turn. Coordinators, their hidden
+tells it so. Otherwise a turn ending with needs `"nothing"`, not put
+away, with a message from another thread in it (send_message's
+`[Sent by the agent in the thread ...]` line; not a report from a thread it
+started) is refused with `Not ended: another thread messaged you this turn`
+(`settledHereNudge`): if that message says its work is done or handled there,
+it ends with `archive: true` (end_turn's `archive` says so too). Only one of the
+three comes a turn. In such a turn without a message from Mike, `archive: true`
+over a reply to his own message he hasn't read (Quiet inbox's
+`unseenAnswerWhy`) is refused every time (`KEEPS_ANSWER`), and the runner keeps
+the thread in the inbox if one gets through, with the note `Kept in the inbox,
+not archived: ...` (`Runner.threadMessages`, `hidesUnseenAnswer`). Coordinators, their hidden
 helpers and sub-agents' calls are left alone. `schedule_message` likewise
 refuses, once a turn, a one-off (`when`) `new_thread` schedule that isn't
 starred or for another runner (`scheduleHereNudge`), as a check on the

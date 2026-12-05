@@ -11,7 +11,7 @@ import { FakeClock } from '../../src/clock.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { RemoteThreads } from '../../src/thread-index.ts';
-import { hasDeadEnd, HANDOFF_NUDGE, needsFromTool, PLAIN_CARD_NUDGE, SCHEDULE_HERE_NUDGE, SETTLED_ELSEWHERE_NUDGE, threadsMikeLinked, unreadMessageRefusal } from '../../src/needs.ts';
+import { hasDeadEnd, HANDOFF_NUDGE, needsFromTool, PLAIN_CARD_NUDGE, SCHEDULE_HERE_NUDGE, SETTLED_ELSEWHERE_NUDGE, SETTLED_HERE_NUDGE, KEEPS_ANSWER, threadsMikeLinked, unreadMessageRefusal } from '../../src/needs.ts';
 import { toPhoneAsk } from '../../src/sync.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { toolTitle } from '../../src/tools.ts';
@@ -1922,6 +1922,90 @@ test('end_turn asks once when Mike pointed the turn at a thread still waiting on
   assert.equal((await t3.call('end_turn', card)).error, false);
   // A link in another agent's message isn't Mike pointing at it.
   assert.deepEqual(threadsMikeLinked([{ seq: 1, ts: '', threadId: 'x', type: 'user.message', text: `[Sent by the agent in the thread "A" (1234abcd)]\n\n[S](thread:${sentry.thread.id})`, images: [] }]), []);
+});
+
+test('a thread told by another that its work is done is asked once to archive itself, never over an unread answer (456da79f, 5 Dec)', async () => {
+  // a3c171b9 told the Sentry thread its runner freezes were fixed in
+  // 8336117de; it still ended as a Done card Mike had to archive.
+  const setup = async (seen: boolean) => {
+    const h = makeHarness();
+    const sentry = start(h, 'Sentry: runner freezes');
+    sentry.s.text('m1', 'Looks like a freeze in the runner.');
+    toolCall(sentry.s, 'e1', END_TURN, { asks: [{ question: 'Record a profile when it freezes?', options: [{ label: 'Yes' }, { label: 'Leave it' }] }] });
+    sentry.s.result();
+    await tick();
+    if (seen) h.runner.markSeen(sentry.thread.id, h.runner.get(sentry.thread.id).lastSeq);
+    const fixer = start(h, 'Fix the freezes');
+    fixer.s.text('m1', 'Fixed.');
+    const sent = await tools(h, fixer.thread.id).call('send_message', { threadId: sentry.thread.id, text: 'Fixed in 8336117de, so you can archive yourself.' });
+    assert.equal(sent.error, false, sent.text);
+    await tick();
+    // Its own session carries on, or a fresh one if that one ended.
+    const s = h.adapter.last === fixer.s ? sentry.s : h.adapter.last;
+    if (s !== sentry.s) s.init();
+    s.text('m2', 'Settled by 8336117de.');
+    const { call } = tools(h, sentry.thread.id);
+    let n = 0;
+    const end = async (args: Record<string, unknown>) => {
+      const itemId = `t${++n}`;
+      toolCall(s, itemId, END_TURN, args);
+      const r = await call('end_turn', args);
+      s.out({ kind: 'event', event: { type: 'tool.result', itemId, ok: !r.error, text: r.text, truncated: false, images: [] } });
+      return r;
+    };
+    return { h, sentry, fixer, s, end };
+  };
+  const done = { headline: 'Fixed elsewhere', needs: 'nothing' };
+
+  const t = await setup(true);
+  const asked = await t.end(done);
+  assert.equal(asked.error, true);
+  assert.ok(asked.text.startsWith(SETTLED_HERE_NUDGE), asked.text);
+  assert.match(asked.text, new RegExp(`thread:${t.fixer.thread.id.slice(0, 8)}`));
+  assert.equal((await t.end({ ...done, archive: true })).error, false);
+  t.s.result();
+  await tick();
+  assert.ok(t.h.runner.get(t.sentry.thread.id).archivedAt, 'archived itself');
+
+  // Once a turn: as it was, it's taken, and stays a Done card.
+  const asIs = await setup(true);
+  assert.equal((await asIs.end(done)).error, true);
+  assert.equal((await asIs.end(done)).error, false);
+
+  // Mike hasn't read its answer to him: not asked, and an archive is
+  // refused, and kept by the runner if it got through anyway.
+  const unread = await setup(false);
+  assert.equal((await unread.end({ ...done, archive: true })).text, KEEPS_ANSWER);
+  assert.equal((await unread.end(done)).error, false, 'no note when it may not archive');
+  const kept = await setup(false);
+  toolCall(kept.s, 'x1', END_TURN, { ...done, archive: true });
+  toolResult(kept.s, 'x1');
+  kept.s.result();
+  await tick();
+  assert.equal(kept.h.runner.get(kept.sentry.thread.id).archivedAt, undefined);
+  const notes = (await kept.h.runner.events(kept.sentry.thread.id, {})).events.filter((e) => e.type === 'system.note').map((e) => (e as { text: string }).text);
+  assert.ok(notes.some((x) => x.startsWith('Kept in the inbox, not archived')), notes.join('\n'));
+
+  // A report from a thread it started isn't news of its own work.
+  const h = makeHarness();
+  const parent = start(h, 'Sweep the logs');
+  parent.s.text('m1', 'Started a helper.');
+  const child = start(h, 'Look at one log', { startedBy: { kind: 'thread', label: 'Sweep the logs', threadId: parent.thread.id } });
+  toolCall(parent.s, 'p1', END_TURN, done);
+  toolResult(parent.s, 'p1');
+  parent.s.result();
+  await tick();
+  h.runner.markSeen(parent.thread.id, h.runner.get(parent.thread.id).lastSeq);
+  child.s.text('m1', 'Looked.');
+  assert.equal((await tools(h, child.thread.id).call('send_message', { threadId: parent.thread.id, text: 'Nothing in it.' })).error, false);
+  child.s.result();
+  await tick();
+  const s = h.adapter.last === child.s ? parent.s : h.adapter.last;
+  if (s !== parent.s) s.init();
+  assert.ok((await h.runner.events(parent.thread.id, {})).events.some((e) => e.type === 'user.message' && e.text.includes('Nothing in it.')), 'the report reached it');
+  s.text('m2', 'Noted.');
+  toolCall(s, 'p2', END_TURN, done);
+  assert.equal((await tools(h, parent.thread.id).call('end_turn', done)).error, false);
 });
 
 test('schedule_message asks once before a one-off check in a new thread (1de0b9db, 4 Dec)', async () => {

@@ -1062,6 +1062,12 @@ started, and ones a tool or a schedule started, don't archive this way,
 unless you turn on Settings > Notifications > Quiet inbox (`"quietInbox": true`
 in `runner.json`, off by default).
 
+Any thread, yours too, can archive itself when another thread messages it
+that its work is done or handled there and it has nothing left for you: the
+thread that fixed what a Sentry thread was asking about tells it so, and it
+goes. Not over a reply to your own message you haven't read yet: that one
+stays in the inbox, with a note saying why.
+
 With Quiet inbox on, one of your own threads that finishes with nothing for
 you is archived too when a strong model (Opus, or Codex when your pool's
 Claude logins are out of room) judges you didn't need to read the reply, with
