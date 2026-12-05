@@ -381,6 +381,8 @@ const ASKS_IN_ASK = new Set([...EDIT_TOOLS, 'NotebookEdit', 'Bash', 'WebFetch'])
 // queue (wouldAsk). A regex, as the CLI reads it.
 const QUEUE_HOOK_MATCHER = [...ASKS_IN_ASK, 'mcp__.*'].join('|');
 
+export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks before changing anything, whatever was always allowed before.';
+
 export const OUTSIDE_SEND_REASON = 'This thread read something from outside (an email), so sending or posting anything needs your OK until you write here.';
 
 // Whether another server's MCP tool looks like it sends or posts something
@@ -804,6 +806,11 @@ class ClaudeSession implements AgentSession {
     const call = input as { tool_name?: string; tool_use_id?: string; tool_input?: unknown };
     if (typeof call.tool_name !== 'string' || !call.tool_name.startsWith('mcp__')) return undefined;
     const own = call.tool_name.startsWith('mcp__threadbear__');
+    // Plan first changes nothing without Mike: an Always allow saved for a
+    // threadbear tool that changes something, before the thread went into
+    // it, doesn't count there. A hook's ask comes before allow rules
+    // (Daybreak 232; tool-gate.ts for the other CLIs).
+    if (own && this.mode === 'plan' && !this.deps.neverAsk?.has(call.tool_name)) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: PLAN_RULES_REASON } };
     if (this.mode !== 'full' && !own) {
       let text: string;
       try {
@@ -1305,7 +1312,7 @@ class ClaudeSession implements AgentSession {
         input: card.input,
         wholeInput: input,
         // "Always allow" would defeat a tool that's meant to ask every time.
-        canAlwaysAllow: !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name),
+        canAlwaysAllow: !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && !(this.mode === 'plan' && name.startsWith('mcp__threadbear__')),
         ...(outsideSend ? { noReview: true as const } : {}),
         signal: o.signal,
         ...(waiting?.queued.length ? { queued: waiting.queued } : {}),

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, alwaysAllow, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -834,6 +834,32 @@ test('the threadbear tools that only read or end the turn never ask, in any mode
     state.close!();
   }
   for (const name of ALWAYS_ASK_TOOLS) assert.ok(!NEVER_ASK_TOOLS.has(name));
+});
+
+// Daybreak 232: an Always allow saved for a threadbear tool that changes
+// something (update_thread above all) went in as one of the CLI's allow
+// rules, which let it through in Plan first too. There a hook asks first,
+// which comes before allow rules, and the card offers no Always allow.
+test('Plan first: a saved rule for a changing threadbear tool still asks; reads go through', async () => {
+  const rules = ['mcp__threadbear__update_thread', 'mcp__threadbear__update_project'];
+  const { state, approvals } = start(rules, { permissionMode: 'plan' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async () => ({ decision: 'deny' }));
+  assert.ok(rules.every((r) => state.options.allowedTools.includes(r)), 'the saved rules are still handed to the CLI');
+  const pre = state.options.hooks.PreToolUse[0].hooks[0];
+  const hook = (name: string) => pre({ hook_event_name: 'PreToolUse', tool_name: name, tool_use_id: `h-${name}`, tool_input: { permissionMode: 'ask' } });
+  for (const name of rules) {
+    const out = await hook(name);
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, 'ask', name);
+    assert.equal(out.hookSpecificOutput.permissionDecisionReason, PLAN_RULES_REASON);
+    await state.options.canUseTool(name, { permissionMode: 'ask' }, { signal: new AbortController().signal, toolUseID: `h-${name}` });
+  }
+  assert.deepEqual(approvals.map((a) => [a.name, a.canAlwaysAllow]), rules.map((r) => [r, false]));
+  assert.equal((await hook('mcp__threadbear__list_threads'))?.hookSpecificOutput?.permissionDecision, undefined);
+  state.close!();
+  // In Ask the hook leaves them to the rules, as before.
+  const ask = start(rules, { permissionMode: 'ask' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
+  const askPre = ask.state.options.hooks.PreToolUse[0].hooks[0];
+  assert.equal((await askPre({ hook_event_name: 'PreToolUse', tool_name: rules[0], tool_use_id: 'a1', tool_input: {} }))?.hookSpecificOutput?.permissionDecision, undefined);
+  ask.state.close!();
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {
