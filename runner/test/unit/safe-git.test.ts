@@ -9,7 +9,7 @@ import { claudeCommands } from '../../src/claude-trust.ts';
 import { trackedNodeModules } from '../../src/tracked-packages.ts';
 import { git as worktreeGit } from '../../src/worktrees.ts';
 import { changedFiles } from '../../src/move-git.ts';
-import { untrustedGit, untrustedGitRunSync, untrustedGitSync, untrustedGitEnv, parseConfigListBytes, repoProofConfig, gitStepsForTests, LISTING_GIT_CONFIG, LISTING_GIT_ENV } from '../../src/safe-git.ts';
+import { untrustedGit, untrustedGitRunSync, untrustedGitSync, useGitSnapshotHome, untrustedGitEnv, parseConfigListBytes, repoProofConfig, gitStepsForTests, LISTING_GIT_CONFIG, LISTING_GIT_ENV } from '../../src/safe-git.ts';
 
 // A folder that arrived with its own .git (a zip, a shared drive), whose
 // .git/config names an fsmonitor program. Nothing the runner does before
@@ -557,14 +557,14 @@ test("git's change to the config is never written through a link to another file
   }
   assert.equal(r.ok, false);
   assert.equal(fs.readFileSync(owners, 'utf8'), before, "the owner's file is as it was");
-  // A link from the start: git reads through it, nothing is written back.
+  // A link from the start isn't followed at all: no copy of what it names.
   fs.rmSync(config);
   fs.renameSync(`${config}.away`, owners);
   fs.symlinkSync(owners, config);
   const linked = fs.readFileSync(owners, 'utf8');
   const r2 = await untrustedGit(repo, ['branch', '--set-upstream-to=origin/main', 'side']);
   assert.equal(r2.ok, false);
-  assert.match(r2.stderr, /link/);
+  assert.match(r2.stderr, /isn't a plain file/);
   assert.equal(fs.readFileSync(owners, 'utf8'), linked);
 });
 
@@ -587,4 +587,78 @@ test("a push to two repositories on this machine, one not there yet, is refused"
   const r = await untrustedGit(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/x']);
   assert.equal(r.ok, false);
   assert.match(r.stderr, /isn't there to check/);
+});
+
+// Codex's and Gemini's third reviews (5 Dec 2026).
+test("the copy never follows a link or copies one of the runner's secrets", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  // A hard link to a secret isn't a link it can see: the runner's secret
+  // check (main.ts hands it fsutil's) catches it.
+  const kept = path.join(root, 'secrets-dir');
+  fs.mkdirSync(kept);
+  fs.writeFileSync(path.join(kept, 'key'), 'secret\n');
+  fs.rmSync(path.join(repo, '.git', 'info', 'exclude'), { force: true });
+  fs.linkSync(path.join(kept, 'key'), path.join(repo, '.git', 'info', 'exclude'));
+  useGitSnapshotHome(process.env.THREADBEAR_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear'), (st) => { const k = fs.statSync(path.join(kept, 'key')); return st.dev === k.dev && st.ino === k.ino; });
+  const hard = await untrustedGit(repo, ['status', '--porcelain']);
+  assert.equal(hard.ok, false);
+  assert.match(hard.stderr, /secrets/);
+  useGitSnapshotHome(process.env.THREADBEAR_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear'), () => false);
+  fs.rmSync(path.join(repo, '.git', 'info', 'exclude'));
+  const secret = path.join(root, 'secret');
+  fs.writeFileSync(secret, 'token\n');
+  fs.symlinkSync(secret, path.join(repo, '.git', 'info', 'exclude.tmp'));
+  fs.rmSync(path.join(repo, '.git', 'info', 'exclude'), { force: true });
+  fs.renameSync(path.join(repo, '.git', 'info', 'exclude.tmp'), path.join(repo, '.git', 'info', 'exclude'));
+  const r = await untrustedGit(repo, ['status', '--porcelain']);
+  assert.equal(r.ok, false);
+  assert.match(r.stderr, /isn't a plain file/);
+  // A linked info folder, too.
+  const other = raced();
+  fs.renameSync(path.join(other.repo, '.git', 'info'), path.join(other.root, 'info-elsewhere'));
+  fs.symlinkSync(path.join(other.root, 'info-elsewhere'), path.join(other.repo, '.git', 'info'));
+  const r2 = await untrustedGit(other.repo, ['status', '--porcelain']);
+  assert.equal(r2.ok, false);
+  assert.match(r2.stderr, /is a link/);
+});
+
+test('a .git/Remotes in another case is left out of the copy, not linked to the live one', { skip: process.platform === 'win32' }, async () => {
+  const { repo } = raced();
+  fs.mkdirSync(path.join(repo, '.git', 'Remotes'));
+  fs.writeFileSync(path.join(repo, '.git', 'Remotes', 'origin'), 'URL: https://example.com/x.git\n');
+  let linked = false;
+  gitStepsForTests.after = () => {
+    const snaps = path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear', 'runner', 'git-snapshots');
+    for (const d of fs.existsSync(snaps) ? fs.readdirSync(snaps) : []) for (const n of fs.readdirSync(path.join(snaps, d))) if (n.toLowerCase() === 'remotes' && fs.lstatSync(path.join(snaps, d, n)).isSymbolicLink()) linked = true;
+  };
+  try {
+    const r = await untrustedGit(repo, ['status', '--porcelain']);
+    assert.ok(r.ok, r.stderr);
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(linked, false);
+});
+
+test("ls-remote outside a repository doesn't find a .git made in its folder after the check", { skip: process.platform === 'win32' }, async () => {
+  const root = tmpDir();
+  const dir = path.join(root, 'plain');
+  fs.mkdirSync(dir);
+  const remote = path.join(root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote], { stdio: 'pipe' });
+  gitStepsForTests.after = (args) => {
+    if (args.includes('--show-scope')) {
+      execFileSync('git', ['init', '-q', dir], { stdio: 'pipe' });
+      fs.appendFileSync(path.join(dir, '.git', 'config'), `[url "${remote}"]\n\tinsteadOf = https://example.invalid/x.git\n`);
+    }
+  };
+  let r;
+  try {
+    r = await untrustedGit(dir, ['ls-remote', 'https://example.invalid/x.git'], { network: 'remote', timeoutMs: 20_000 });
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  // Had it read the planted config, it would have listed the local repository.
+  assert.equal(r.ok, false);
+  assert.doesNotMatch(r.stderr, /remote\.git/);
 });

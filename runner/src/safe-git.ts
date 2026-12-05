@@ -805,10 +805,10 @@ const MODULE_BLOBS = [':0:.gitmodules', ':1:.gitmodules', ':2:.gitmodules', ':3:
 type Snapshot = {
   dir: string;
   common: string;
-  // The config as copied, and the file it was (a link isn't written back
-  // through), with the folder it's in as it resolved then.
+  // The config as copied, and the file it was, with the folder it's in as
+  // it resolved then.
   original: Buffer | undefined;
-  file: { dev: number; ino: number } | 'link' | undefined;
+  file: { dev: number; ino: number } | undefined;
   realCommon: string;
   written: Buffer;
   merged: boolean;
@@ -829,9 +829,13 @@ function snapshotted(sub: string, rest: readonly string[]): boolean {
 // The runner's data dir, as main.ts names it (the one secrets-guard.ts
 // keeps threads from writing); else as config.ts would find it. Never the
 // temp folder, which a thread's sandbox can write.
+// And how it tells one of its secrets (fsutil.ts isRunnerSecret), which
+// this file, also run on its own (format-replay.ts), doesn't import.
 let snapshotHome: string | undefined;
-export function useGitSnapshotHome(home: string): void {
+let runnerSecret: (st: Stats) => boolean = () => false;
+export function useGitSnapshotHome(home: string, isSecret?: (st: Stats) => boolean): void {
   snapshotHome = path.resolve(home);
+  if (isSecret) runnerSecret = isSecret;
 }
 function snapshotRoot(): string {
   const env = startupEnv();
@@ -845,11 +849,14 @@ function snapshotRoot(): string {
   return root;
 }
 // A regular file's bytes, or undefined when there's none (or it isn't one:
-// a fifo would hang git as it would this). Opened without waiting.
+// a fifo would hang git as it would this, and a link isn't followed). Opened
+// without waiting. The copy is somewhere a thread's sandbox may read, so
+// never one of the runner's secrets, whatever name it has here (Codex's
+// third review).
 function fileBytes(file: string): Buffer | undefined {
   let fd: number;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
   } catch (e) {
     if (['ENOENT', 'ENOTDIR', 'ENXIO', 'ELOOP'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
     throw e;
@@ -857,6 +864,7 @@ function fileBytes(file: string): Buffer | undefined {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return undefined;
+    if (runnerSecret(st)) throw new Error(`${file} is one of Threadbear's own secrets, so Threadbear left git alone.`);
     if (st.size > SNAPSHOT_CAP) throw new Error(`${file} is too big for Threadbear to copy.`);
     return fs.readFileSync(fd);
   } finally {
@@ -869,16 +877,19 @@ export function snapshotGit(common: string, worktrees = false): Snapshot {
     const realCommon = fs.realpathSync(common);
     const st = fs.lstatSync(path.join(common, 'config'), { throwIfNoEntry: false });
     const original = fileBytes(path.join(common, 'config'));
-    if (!original && fs.existsSync(path.join(common, 'config'))) throw new Error("This repository's .git/config isn't a plain file, so Threadbear left git alone.");
-    const file = !st || !original ? undefined : st.isSymbolicLink() ? 'link' as const : { dev: st.dev, ino: st.ino };
+    if (!original && st) throw new Error("This repository's .git/config isn't a plain file, so Threadbear left git alone.");
+    const file = st && original ? { dev: st.dev, ino: st.ino } : undefined;
     const written = original ?? Buffer.alloc(0);
     fs.writeFileSync(path.join(dir, 'config'), written, { mode: 0o600, flag: 'wx' });
     fs.mkdirSync(path.join(dir, 'info'));
+    // Folders it copies from are the repository's own, never a link to
+    // somewhere else.
+    for (const sub of ['info', 'remotes', 'branches']) if (fs.lstatSync(path.join(common, sub), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`This repository's .git/${sub} is a link, so Threadbear left git alone.`);
     for (const name of ['attributes', 'exclude']) {
       const bytes = fileBytes(path.join(common, 'info', name));
       if (bytes) fs.writeFileSync(path.join(dir, 'info', name), bytes, { mode: 0o600, flag: 'wx' });
       // A fifo there would hang git as it opened it.
-      else if (name === 'attributes' && fs.existsSync(path.join(common, 'info', name))) throw new Error("This repository's .git/info/attributes isn't a plain file, so Threadbear left git alone.");
+      else if (fs.lstatSync(path.join(common, 'info', name), { throwIfNoEntry: false })) throw new Error(`This repository's .git/info/${name} isn't a plain file, so Threadbear left git alone.`);
     }
     // Remotes defined the old way name where a transfer goes: copied too,
     // so the one checked is the one git uses.
@@ -899,10 +910,17 @@ export function snapshotGit(common: string, worktrees = false): Snapshot {
       fs.mkdirSync(path.join(common, 'worktrees'), { recursive: true });
       before = new Set(fs.readdirSync(path.join(common, 'worktrees')));
     }
-    const names = new Set(fs.readdirSync(common));
+    // Names as a case-insensitive disk (a Mac's) reads them: .git/Remotes
+    // is .git/remotes there, so it's left out too (Gemini's third review).
+    const seen = new Set<string>();
+    for (const name of fs.readdirSync(common)) {
+      const key = name.toLowerCase();
+      if (SNAPSHOT_LEFT_OUT.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      fs.symlinkSync(path.join(common, name), path.join(dir, name));
+    }
     // Ones git may make: linked even before they're there.
-    for (const name of ['packed-refs', 'shallow']) names.add(name);
-    for (const name of names) if (!SNAPSHOT_LEFT_OUT.has(name)) fs.symlinkSync(path.join(common, name), path.join(dir, name));
+    for (const name of ['packed-refs', 'shallow']) if (!seen.has(name)) fs.symlinkSync(path.join(common, name), path.join(dir, name));
     return { dir, common, original, file, realCommon, written, merged: false, worktrees: before };
   } catch (e) {
     removeSnapshot(dir);
@@ -935,7 +953,9 @@ function relinkWorktrees(s: Snapshot): void {
   for (const id of ids.filter((i) => !s.worktrees?.has(i))) {
     const named = fileBytes(path.join(s.common, 'worktrees', id, 'gitdir'))?.toString('utf8').trim();
     if (!named || !path.isAbsolute(named) || path.basename(named) !== '.git') continue;
-    if (fs.realpathSync(path.dirname(named)) !== path.dirname(named)) continue;
+    let parent: string;
+    try { parent = fs.realpathSync(path.dirname(named)); } catch { continue; }
+    if (parent !== path.dirname(named)) continue;
     const dotGit = fs.lstatSync(named, { throwIfNoEntry: false });
     if (!dotGit?.isFile()) continue;
     const line = /^gitdir: (.+?)\r?\n?$/.exec(fileBytes(named)?.toString('utf8') ?? '')?.[1];
@@ -961,7 +981,6 @@ function finishSnapshot(s: Snapshot): string | undefined {
     const now = fileBytes(path.join(s.dir, 'config')) ?? Buffer.alloc(0);
     if (now.equals(s.written)) return undefined;
     if (s.merged) return "git changed this repository's config, which has per-worktree settings, and Threadbear didn't save the change.";
-    if (s.file === 'link') return "git changed this repository's config, which is a link to another file, and Threadbear didn't save the change.";
     // The same file in the same folder as was copied: never through a link
     // (one swapped in would have the owner write where it points).
     const real = path.join(s.common, 'config');
@@ -1001,7 +1020,7 @@ function finishSnapshot(s: Snapshot): string | undefined {
 // read the repo's config (the same variables as the command, so it reads
 // the config the command will), the checks above, and the -c settings. Ends
 // with the command to run, or the failure to return instead.
-type Prepared = { run: GitStep; source?: Snapshot; targets: Snapshot[] } | { result: UntrustedGitResult };
+type Prepared = { run: GitStep; source?: Snapshot; targets: Snapshot[]; scratch?: string } | { result: UntrustedGitResult };
 function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOptions): Generator<GitStep, Prepared, UntrustedGitResult> {
   // An empty GIT_ASKPASS stops git asking any program, core.askPass too.
   // No lazy fetch even for a fetch: a local origin's upload-pack inherits
@@ -1031,6 +1050,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
   // This repository's snapshot, and a local push target's.
   let source: Snapshot | undefined;
   const targets: Snapshot[] = [];
+  let scratch: string | undefined;
   let handedOff = false;
   try {
     let where: UntrustedGitResult | undefined;
@@ -1043,6 +1063,14 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // its own to snapshot (its transport programs are the owner's whatever
       // the listing says: repoProofConfig).
       if (!where.ok && sub !== 'ls-remote') return { result: { ok: false, code: where.code || 128, stdout: '', stderr: where.stderr || 'not a git repository' } };
+      // And then from an empty folder of the runner's own, with no looking
+      // above it, so a .git made in the caller's folder meanwhile isn't
+      // found by the command (Gemini's third review).
+      if (!where.ok) {
+        scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
+        dir = scratch;
+        for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);
+      }
     }
     if (where?.ok) {
       const lines = where.stdout.replace(/\n$/, '').split('\n');
@@ -1147,6 +1175,10 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // the repo's http.* settings, which then reach nothing, don't stop it (a
       // big repo's http.postBuffer).
       if (transport === 'local') env.GIT_ALLOW_PROTOCOL = 'file';
+      // One checked to go across the network goes only there: an address
+      // that changed since can't turn it into a local one (Gemini's third
+      // review).
+      if (transport === 'network') env.GIT_ALLOW_PROTOCOL = 'https:ssh';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
@@ -1162,11 +1194,11 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
     // What's left of the caller's time, when it gave one.
     const left = opts.timeoutMs === undefined ? timeout : Math.max(1, timeout - (Date.now() - started));
     handedOff = true;
-    return { source, targets, run: { cwd: dir, args: [...config, ...extra, '-C', dir, sub, ...inside, ...pack, ...rest], env, timeoutMs: left, ...(opts.bytes ? { bytes: true } : {}), ...(opts.input !== undefined ? { input: opts.input } : {}) } };
+    return { source, targets, ...(scratch ? { scratch } : {}), run: { cwd: dir, args: [...config, ...extra, '-C', dir, sub, ...inside, ...pack, ...rest], env, timeoutMs: left, ...(opts.bytes ? { bytes: true } : {}), ...(opts.input !== undefined ? { input: opts.input } : {}) } };
   } catch (e) {
     return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
   } finally {
-    if (!handedOff) for (const x of [...(source ? [source] : []), ...targets]) removeSnapshot(x.dir);
+    if (!handedOff) for (const x of [...(source ? [source] : []), ...targets, ...(scratch ? [{ dir: scratch }] : [])]) removeSnapshot(x.dir);
   }
 }
 
@@ -1215,8 +1247,9 @@ export function untrustedGitRunSync(dir: string, args: readonly string[], opts: 
 
 // The command's result, once its snapshots are put away: a config change
 // git made that couldn't be saved fails it.
-function finished({ source, targets }: { source?: Snapshot; targets: readonly Snapshot[] }, r: UntrustedGitResult): UntrustedGitResult {
+function finished({ source, targets, scratch }: { source?: Snapshot; targets: readonly Snapshot[]; scratch?: string }, r: UntrustedGitResult): UntrustedGitResult {
   for (const t of targets) removeSnapshot(t.dir);
+  if (scratch) removeSnapshot(scratch);
   const why = source && finishSnapshot(source);
   return why ? { ...r, ok: false, code: r.code || 1, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}${why}` } : r;
 }
