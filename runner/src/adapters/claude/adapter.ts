@@ -395,7 +395,9 @@ export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks befor
 // that only read (or only plan) aren't looked at.
 const PLAN_EDIT_TOOLS = new Set([...EDIT_TOOLS, 'NotebookEdit']);
 const PLAN_SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
-const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task', 'Agent', 'AskUserQuestion', 'ExitPlanMode', 'BashOutput', 'TaskOutput']);
+// ExitPlanMode isn't one: a rule that covers it would leave Plan first
+// without the plan's card (Gemini's sixth review).
+const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task', 'Agent', 'AskUserQuestion', 'BashOutput', 'TaskOutput']);
 const shellWords = (text: string) => text.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '').replace(/\s+/g, ' ').trim();
 export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>): boolean {
   const m = /^([^(]+?)(?:\(([\s\S]*)\))?$/.exec(rule.trim());
@@ -484,7 +486,7 @@ const SECRETS_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'Power
 const MAIN_HOOK = new RegExp(`^(?:${[QUEUE_HOOK_MATCHER, ...SECRETS_ONLY_TOOLS].join('|')})$`);
 // Claude's built-in tools outside it that change or start something, for
 // Plan first's second hook, with those the thread's saved rules name.
-const PLAN_OTHER_TOOLS = ['CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Skill', 'SlashCommand', 'KillShell', 'KillBash', 'TaskStop', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow', 'PushNotification', 'NotebookEdit'];
+const PLAN_OTHER_TOOLS = ['ExitPlanMode', 'CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Skill', 'SlashCommand', 'KillShell', 'KillBash', 'TaskStop', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow', 'PushNotification', 'NotebookEdit'];
 export function planOtherMatcher(rules: readonly string[]): string {
   // A rule whose tool name has a * in it could name any tool.
   if (rules.some((r) => /^[^(]*\*/.test(r.trim()) && !r.trim().startsWith('mcp__'))) return '.*';
@@ -881,6 +883,12 @@ class ClaudeSession implements AgentSession {
     const edit = this.onEditCall(input);
     return edit.hookSpecificOutput ? edit : (this.onPlanRule(input) ?? edit);
   }
+  // Whether a rule for this tool could be held to Plan first by a hook of
+  // this session, or only lets a tool that reads through.
+  private holdable(tool: string): boolean {
+    return !tool.includes('*') && (MAIN_HOOK.test(tool) || this.planOtherRe.test(tool) || PLAN_FREE_TOOLS.has(tool));
+  }
+
   private onPlanRule(input: HookInput): { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'ask'; permissionDecisionReason: string } } | undefined {
     if (this.mode !== 'plan' || input.hook_event_name !== 'PreToolUse') return undefined;
     const call = input as { tool_name?: string; tool_input?: unknown };
@@ -894,11 +902,6 @@ class ClaudeSession implements AgentSession {
     const call = input as { tool_name?: string; tool_use_id?: string; tool_input?: unknown };
     if (typeof call.tool_name !== 'string' || !call.tool_name.startsWith('mcp__')) return undefined;
     const own = call.tool_name.startsWith('mcp__threadbear__');
-    // Plan first changes nothing without Mike: an Always allow saved for a
-    // threadbear tool that changes something, before the thread went into
-    // it, doesn't count there. A hook's ask comes before allow rules
-    // (Daybreak 232; tool-gate.ts for the other CLIs).
-    if (own && this.mode === 'plan' && !this.deps.neverAsk?.has(call.tool_name)) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: PLAN_RULES_REASON } };
     if (this.mode !== 'full' && !own) {
       let text: string;
       try {
@@ -920,6 +923,12 @@ class ClaudeSession implements AgentSession {
       }
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: own ? OUTSIDE_TB_REASON : OUTSIDE_SEND_REASON } };
     }
+    // Plan first changes nothing without Mike: an Always allow saved for a
+    // threadbear tool that changes something, before the thread went into
+    // it, doesn't count there. A hook's ask comes before allow rules
+    // (Daybreak 232; tool-gate.ts for the other CLIs). After the outside
+    // check, whose card says why it matters more (Gemini's sixth review).
+    if (own && this.mode === 'plan' && !this.deps.neverAsk?.has(call.tool_name)) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: PLAN_RULES_REASON } };
     return undefined;
   }
 
@@ -1390,6 +1399,10 @@ class ClaudeSession implements AgentSession {
       waiting = { toolUseId: o.toolUseID, queued: this.queueAfter(o.toolUseID, grants), grants };
       this.waitingCards.add(waiting);
     }
+    // "Always allow" would defeat a tool that's meant to ask every time.
+    // Nor kept in Plan first, nor for a tool no hook could hold to Plan
+    // first later (planOtherMatcher is fixed when the session starts).
+    const offerAlways = !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan' && this.holdable(name);
     let ans: Awaited<ReturnType<SessionSink['requestApproval']>>;
     try {
       ans = await this.sink.requestApproval({
@@ -1399,10 +1412,7 @@ class ClaudeSession implements AgentSession {
         title: code ? `${title} (${codeWriteNote(code)})` : title,
         input: card.input,
         wholeInput: input,
-        // "Always allow" would defeat a tool that's meant to ask every time.
-        // Nor kept in Plan first, nor for a tool no hook could hold to Plan
-        // first later (planOtherMatcher is fixed when the session starts).
-        canAlwaysAllow: !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan' && (MAIN_HOOK.test(name) || this.planOtherRe.test(name) || PLAN_FREE_TOOLS.has(name)),
+        canAlwaysAllow: offerAlways,
         ...(outsideSend ? { noReview: true as const } : {}),
         signal: o.signal,
         ...(waiting?.queued.length ? { queued: waiting.queued } : {}),
@@ -1412,8 +1422,9 @@ class ClaudeSession implements AgentSession {
     }
     if (waiting && ans.queued && (ans.decision === 'allow' || ans.decision === 'allowAlways' || ans.decision === 'deny')) this.keepQueuedAnswers(waiting, ans.queued);
     // A client that offers it anyway gets this once, never a rule; nor is
-    // one saved in Plan first (Daybreak 232).
-    const decision = (code || this.mode === 'plan') && ans.decision === 'allowAlways' ? 'allow' : ans.decision;
+    // one saved in Plan first (Daybreak 232), or wherever the card didn't
+    // offer one (Gemini's sixth review).
+    const decision = (code || this.mode === 'plan' || !offerAlways) && ans.decision === 'allowAlways' ? 'allow' : ans.decision;
     switch (decision) {
       case 'allow':
         if (plan && ans.mode) {
@@ -1428,7 +1439,9 @@ class ClaudeSession implements AgentSession {
         }
         return { behavior: 'allow', updatedInput: input, toolUseID: o.toolUseID, decisionClassification: 'user_temporary' };
       case 'allowAlways': {
-        const { updates, rules } = alwaysAllow(name, o.suggestions, input);
+        // Only rules a hook can hold to Plan first later (the CLI's
+        // suggestions can name other tools).
+        const { updates, rules } = alwaysAllow(name, o.suggestions, input, (tool) => this.holdable(tool));
         for (const r of rules) this.savedRules.add(r);
         if (rules.length) this.sink.output({ kind: 'allowRules', rules });
         return {
@@ -1698,14 +1711,14 @@ export function commandFile(name: string, base: string): string | undefined {
 // tb gets one rule for exactly the command that was allowed, and never the
 // CLI's suggested prefix (docs/protocol/connection.md, "A thread's own key"): allowing
 // `tb new --ask x` shouldn't allow `tb new --full y` the next time.
-export function alwaysAllow(name: string, suggestions: PermissionUpdate[] | undefined, input?: Record<string, unknown>): { updates: PermissionUpdate[]; rules: string[] } {
+export function alwaysAllow(name: string, suggestions: PermissionUpdate[] | undefined, input?: Record<string, unknown>, keep: (tool: string) => boolean = () => true): { updates: PermissionUpdate[]; rules: string[] } {
   const updates: PermissionUpdate[] = [];
   const rules: string[] = [];
   const command = name === 'Bash' && typeof input?.command === 'string' ? input.command : undefined;
   const isTb = command !== undefined && mentionsTb(command);
   for (const s of suggestions ?? []) {
     if (s.type === 'addRules' && s.behavior === 'allow' && s.rules.length) {
-      const kept = isTb ? s.rules.filter((r) => r.toolName !== 'Bash') : s.rules;
+      const kept = (isTb ? s.rules.filter((r) => r.toolName !== 'Bash') : s.rules).filter((r) => keep(r.toolName));
       if (kept.length) {
         updates.push({ ...s, rules: kept, destination: 'session' });
         rules.push(...kept.map(ruleString));

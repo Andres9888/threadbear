@@ -897,6 +897,30 @@ test('Plan first: saved shell, edit and MCP rules ask too, and no new rule is sa
   ask.state.close!();
 });
 
+// Gemini's sixth review (6 Dec 2026).
+test('Plan first: a saved * rule still brings ExitPlanMode to its card; an outside thread says why; no Always where none was offered', async () => {
+  const { state } = start(['*'], { permissionMode: 'plan' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
+  const otherHook = state.options.hooks.PreToolUse.at(-1);
+  assert.equal(otherHook.matcher, '.*');
+  const out = await otherHook.hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'ExitPlanMode', tool_use_id: 'x1', tool_input: { plan: 'p' } });
+  assert.equal(out?.hookSpecificOutput?.permissionDecision, 'ask');
+  state.close!();
+  const outside = start([], { permissionMode: 'plan', outside: true }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
+  const pre = outside.state.options.hooks.PreToolUse[0].hooks[0];
+  const said = await pre({ hook_event_name: 'PreToolUse', tool_name: 'mcp__threadbear__send_message', tool_use_id: 'x2', tool_input: { text: 'hi' } });
+  assert.equal(said?.hookSpecificOutput?.permissionDecisionReason, OUTSIDE_TB_REASON);
+  outside.state.close!();
+  // In Ask, a tool no hook could hold later gets no Always, and an answer of one keeps nothing.
+  const ask = start([], { permissionMode: 'ask' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async () => ({ decision: 'allowAlways' }));
+  const r = await ask.state.options.canUseTool('TeamCreate', { name: 't' }, { signal: new AbortController().signal, toolUseID: 'x3' });
+  assert.equal(ask.approvals.at(-1)?.canAlwaysAllow, false);
+  assert.equal(r.updatedPermissions, undefined);
+  // A suggestion naming another tool isn't kept.
+  const kept = alwaysAllow('Edit', [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit' }, { toolName: 'TeamCreate' }] }], {}, (t) => t === 'Edit');
+  assert.deepEqual(kept.rules, ['Edit']);
+  ask.state.close!();
+});
+
 test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () => {
   assert.ok(planRuleCovers('Bash', 'Bash', { command: 'ls' }));
   assert.ok(planRuleCovers('Bash(git push:*)', 'Bash', { command: 'echo hi; git push origin' }));
