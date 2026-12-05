@@ -1003,10 +1003,10 @@ test("git add from a folder inside the repo still finds a submodule elsewhere in
   }
   const { repo, ran, withLink } = withSubmodule();
   fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
-  const r = await untrustedGit(repo, ['add', '--', 'b.txt']);
+  const r = await untrustedGit(repo, ['add', '--', ':(literal)b.txt']);
   assert.ok(r.ok, r.stderr);
   assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^b\.txt$/m);
-  const d = await untrustedGit(path.join(repo, 'd'), ['add', '--', '.']);
+  const d = await untrustedGit(path.join(repo, 'd'), ['add', '--', ':(literal)c.txt']);
   assert.ok(d.ok, d.stderr);
   assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^d\/c\.txt$/m);
   assert.equal(ran(), false);
@@ -1037,12 +1037,15 @@ test("what a thread writes into git add's index lock meanwhile doesn't end up in
 // Gemini's thirteenth review: add's paths as git reads them, not as
 // ls-files does.
 test("git add reaches a submodule however its path or options are spelled, and the filter never runs", { skip: process.platform === 'win32' }, async () => {
-  const cases: [string, string[]][] = [['', ['add', '--', 'sub/']], ['', ['add', 'sub/']], ['', ['add', 'sub/.']], ['d', ['add', '--', '../sub/']], ['', ['add', '--chmod', '+x', '-A']], ['', ['add', '--pathspec-fr', 'paths.txt']], ['', ['-c', 'core.ignoreCase=true', 'add', '--', 'SUB']], ['', ['add', '--', 'su*']], ['', ['add', '--', ':(icase)SUB']]];
+  const cases: [string, string[]][] = [['', ['add', '--', 'sub/']], ['', ['add', 'sub/']], ['', ['add', 'sub/.']], ['d', ['add', '--', '../sub/']], ['', ['add', '--chmod', '+x', '-A']], ['', ['add', '--pathspec-fr', 'paths.txt']], ['', ['-c', 'core.ignoreCase=true', 'add', '--', 'SUB']], ['', ['add', '--', 'su*']], ['', ['add', '--', ':(icase)SUB']],
+    // Gemini's fourteenth review: a decomposed name git composes, a full
+    // path from a subfolder, spellings with . or a / at the end.
+    ['', ['add', '--', ':(literal)cafe\u0301']], ['d', ['add', '--', '__REPO__/sub']], ['d', ['add', '--', ':(literal)__REPO__/sub']], ['d', ['add', '--', ':(literal)../sub']], ['', ['add', '--', ':(literal)sub/']], ['', ['add', '--', ':(literal)./sub']], ['', ['add', '--', ':(literal)SUB']], ['', ['--work-tree=d', '--work-tree=.', 'add', '--', ':(literal)sub']]];
   for (const [from, args] of cases) {
     const { repo, ran, withLink } = withSubmodule();
     fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
     fs.writeFileSync(path.join(repo, 'paths.txt'), 'sub\n');
-    const r = await untrustedGit(path.join(repo, from), args);
+    const r = await untrustedGit(path.join(repo, from), args.map((a) => a.replace('__REPO__', repo)));
     assert.equal(ran(), false, args.join(' '));
     assert.equal(r.ok, false, args.join(' '));
   }
@@ -1052,7 +1055,50 @@ test("git add reaches a submodule however its path or options are spelled, and t
   const work = path.join(root, 'work');
   fs.mkdirSync(work);
   fs.writeFileSync(path.join(work, 'a.txt'), 'formatted\n');
-  const r = await untrustedGit(repo, [`--work-tree=${work}`, 'add', '-A', '--force', '--', 'a.txt']);
+  const r = await untrustedGit(repo, [`--work-tree=${work}`, 'add', '-A', '--force', '--', ':(literal)a.txt']);
   assert.ok(r.ok, r.stderr);
   assert.equal(ran(), false);
+});
+
+test("a sparse index is refused for git add, and git add works through a linked folder", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = withSubmodule();
+  fs.mkdirSync(path.join(repo, 'e'));
+  fs.writeFileSync(path.join(repo, 'e', 'e.txt'), 'e\n');
+  execFileSync('git', ['-C', repo, 'add', 'd/c.txt', 'e/e.txt'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'd'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'sparse-checkout', 'set', '--cone', 'd'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'config', 'index.sparse', 'true'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'sparse-checkout', 'reapply'], { stdio: 'pipe' });
+  assert.match(execFileSync('git', ['-C', repo, 'ls-files', '--sparse', '--stage'], { encoding: 'utf8' }), /^040000 /m);
+  const sparse = await untrustedGit(repo, ['add', '-A']);
+  assert.equal(sparse.ok, false);
+  assert.match(sparse.stderr, /sparse/);
+  const plain = withSubmodule();
+  const linked = path.join(plain.root, 'linked');
+  fs.symlinkSync(plain.repo, linked);
+  const r = await untrustedGit(linked, ['add', '--', ':(literal)b.txt']);
+  assert.ok(r.ok, r.stderr);
+  void root;
+});
+
+test("a .gitmodules written after the check, ignore = none, never has commit look inside a submodule", { skip: process.platform === 'win32' }, async () => {
+  for (const args of [['commit', '-q', '-a'], ['commit', '-q', '--allow-empty'], ['commit', '-qam', 'x']]) {
+    let steps = 0;
+    gitStepsForTests.after = () => { steps++; };
+    const counted = withSubmodule();
+    fs.writeFileSync(path.join(counted.repo, '.git', 'index'), counted.withLink());
+    await untrustedGit(counted.repo, args, { env: AUTHOR });
+    for (let at = 0; at < steps; at++) {
+      const { repo, ran, withLink } = withSubmodule();
+      fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+      let seen = 0;
+      gitStepsForTests.after = () => { if (seen++ === at) fs.writeFileSync(path.join(repo, '.gitmodules'), '[submodule "sub"]\n\tpath = sub\n\turl = https://example.invalid/s.git\n\tignore = none\n'); };
+      try {
+        await untrustedGit(repo, args, { env: AUTHOR });
+      } finally {
+        gitStepsForTests.after = undefined;
+      }
+      assert.equal(ran(), false, `${args.join(' ')} after check ${at + 1} of ${steps}`);
+    }
+  }
 });

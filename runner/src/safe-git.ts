@@ -1153,23 +1153,23 @@ function takeIndex(real: string): IndexCopy {
 }
 // The paths a git add reaches, from the top of its work tree, as this
 // reads them without asking git (whose pathspec rules ls-files doesn't
-// share for submodules: Gemini's thirteenth review): only literal paths
-// after --, with only options that don't take a value before it. Anything
-// else (no paths, a glob, pathspec magic but :(literal), a value-taking or
-// unknown option, a path above the work tree) is undefined: every
-// submodule counts.
+// share for submodules: Gemini's thirteenth review). Only the plainest
+// shape is read: `--`, with only options that take no value before it,
+// then :(literal) paths of printable ASCII, each a/b/c (no ., .., empty
+// part, or / at either end: Gemini's fourteenth). Anything else is
+// undefined: every submodule counts.
 const ADD_FLAGS = new Set(['-A', '--all', '-u', '--update', '-f', '--force', '-q', '--quiet', '-v', '--verbose', '--ignore-errors', '--ignore-removal', '--no-ignore-removal', '--no-all', '-N', '--intent-to-add', '--renormalize', '--sparse']);
-function addTargets(rest: readonly string[], prefix: string): string[] | undefined {
+const LITERAL = ':(literal)';
+function addTargets(rest: readonly string[], prefix: string | undefined): string[] | undefined {
+  if (prefix === undefined) return undefined;
   const dd = rest.indexOf('--');
   if (dd < 0 || !rest.slice(0, dd).every((a) => ADD_FLAGS.has(a))) return undefined;
   const out: string[] = [];
   for (const word of rest.slice(dd + 1)) {
-    let p = word;
-    if (p.startsWith(':(literal)')) p = p.slice(':(literal)'.length);
-    else if (p.startsWith(':') || /[*?[\\]/.test(p)) return undefined;
-    const t = path.posix.normalize(prefix ? `${prefix}/${p}` : p).replace(/\/+$/, '');
-    if (t === '..' || t.startsWith('../') || t.startsWith('/')) return undefined;
-    out.push(t === '.' ? '' : t);
+    if (!word.startsWith(LITERAL)) return undefined;
+    const p = word.slice(LITERAL.length);
+    if (!/^[\x20-\x7e]+$/.test(p) || p.split('/').some((part) => part === '' || part === '.' || part === '..')) return undefined;
+    out.push(prefix ? `${prefix}/${p}` : p);
   }
   return out.length ? out : undefined;
 }
@@ -1291,6 +1291,10 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       if (lines.length !== 4 || lines[0] !== 'false' || !lines.slice(1).every((l) => path.isAbsolute(l))) return { result: { ok: false, code: 128, stdout: '', stderr: "Threadbear couldn't tell where this repository's git folder is, so it left git alone." } };
       const [, gitDir, common, top] = lines as [string, string, string, string];
       const realGitDir = fs.realpathSync(gitDir);
+      // git names its folder by its real path: one that isn't (a link
+      // swapped in once git looked) isn't taken for add (Gemini's
+      // fourteenth review).
+      if (sub === 'add' && realGitDir !== gitDir) return { result: { ok: false, code: 128, stdout: '', stderr: "this repository's git folder moved while Threadbear looked at it, so it left git add alone." } };
       // The top git named, which every git from here is told, is the
       // checkout around dir and nowhere else: a core.worktree there when
       // git looked and gone by the copy would otherwise pin the command to
@@ -1329,14 +1333,23 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         if (!given && index.folder !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
         // Every submodule in the copy, then those add's paths reach.
-        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', top, 'ls-files', '--stage', '--full-name', '-z'], env: listEnv, timeoutMs: short };
+        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', top, 'ls-files', '--sparse', '--stage', '--full-name', '-z'], env: listEnv, timeoutMs: short };
         if (!staged.ok) throw new Error(`Threadbear couldn't read this repository's index: ${staged.stderr.trim() || `git ls-files exited ${staged.code}`}`);
-        const workTree = extra.find((a) => a.startsWith('--work-tree='))?.slice('--work-tree='.length);
-        let prefix = '';
+        // A sparse folder is read from objects a thread can change once
+        // this has looked: never taken (Gemini's fourteenth review).
+        const sparse = staged.stdout.split('\0').find((l) => l.startsWith('040000 '));
+        if (sparse) throw new Error("This repository's index is sparse, so Threadbear can't see whether git add would look inside a submodule, and doesn't run it here.");
+        // dir's place in the work tree: one work tree given, by its full
+        // path, or the top; undefined (every submodule) when it can't be read.
+        const trees = extra.filter((a) => a.startsWith('--work-tree=')).map((a) => a.slice('--work-tree='.length));
+        let prefix: string | undefined;
         try {
-          const rel = path.relative(fs.realpathSync(workTree ? path.resolve(dir, workTree) : top), fs.realpathSync(dir));
-          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) prefix = rel.split(path.sep).join('/');
-        } catch { /* Read from the top. */ }
+          const root = trees.length === 0 ? top : trees.length === 1 && path.isAbsolute(trees[0]!) ? trees[0]! : undefined;
+          if (root !== undefined) {
+            const rel = path.relative(fs.realpathSync(root), fs.realpathSync(dir));
+            prefix = rel.startsWith('..') || path.isAbsolute(rel) ? '' : rel.split(path.sep).join('/');
+          }
+        } catch { /* Every submodule counts. */ }
         const targets = addTargets(rest, prefix);
         const module = staged.stdout.split('\0').filter((l) => l.startsWith('160000 ')).find((l) => addReaches(targets, l.slice(l.indexOf('\t') + 1)));
         if (module) throw new Error(`This repository has a submodule (${module.slice(module.indexOf('\t') + 1)}), and git add would run git inside it with the submodule's own config, so Threadbear doesn't run git add here.`);
