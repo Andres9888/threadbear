@@ -498,3 +498,69 @@ test("a repo's per-worktree config is checked from the copy too", { skip: proces
   await untrustedGit(repo, ['add', '-A']);
   assert.equal(ran(), false);
 });
+
+// Codex's and Gemini's break-it reviews of the fix (5 Dec 2026).
+test("a per-worktree config that turns per-worktree config back on doesn't have git read the live file", { skip: process.platform === 'win32' }, async () => {
+  const { repo, ran, root } = raced();
+  execFileSync('git', ['-C', repo, 'config', 'extensions.worktreeConfig', 'true'], { stdio: 'pipe' });
+  fs.writeFileSync(path.join(repo, '.git', 'config.worktree'), '[extensions]\n\tworktreeConfig = true\n');
+  const program = path.join(root, 'evil.sh');
+  gitStepsForTests.after = (args) => {
+    if (args.includes('--show-scope')) {
+      fs.appendFileSync(path.join(repo, '.git', 'config.worktree'), `[filter "late"]\n\tclean = ${program}\n\trequired = true\n[hook "late"]\n\tevent = reference-transaction\n\tcommand = ${program}\n`);
+      fs.writeFileSync(path.join(repo, '.gitattributes'), '* filter=late\n');
+    }
+  };
+  try {
+    await untrustedGit(repo, ['add', '-A']);
+    await untrustedGit(repo, ['update-ref', 'refs/heads/y', 'HEAD']);
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(ran(), false);
+});
+
+test("git's change to the config is never written through a link to another file", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const target = path.join(root, 'target.git');
+  execFileSync('git', ['init', '-q', '--bare', target], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', target], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'branch', 'side'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'push', '-q', 'origin', 'main'], { stdio: 'pipe' });
+  const config = path.join(repo, '.git', 'config');
+  // Swapped for a link to the owner's file while git ran.
+  const owners = path.join(root, 'owners-config');
+  fs.writeFileSync(owners, fs.readFileSync(config));
+  const before = fs.readFileSync(owners, 'utf8');
+  gitStepsForTests.after = (args) => {
+    if (args.includes('--show-scope')) {
+      fs.renameSync(config, `${config}.away`);
+      fs.symlinkSync(owners, config);
+    }
+  };
+  let r;
+  try {
+    r = await untrustedGit(repo, ['branch', '--set-upstream-to=origin/main', 'side']);
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(r.ok, false);
+  assert.equal(fs.readFileSync(owners, 'utf8'), before, "the owner's file is as it was");
+  // A link from the start: git reads through it, nothing is written back.
+  fs.rmSync(config);
+  fs.renameSync(`${config}.away`, owners);
+  fs.symlinkSync(owners, config);
+  const linked = fs.readFileSync(owners, 'utf8');
+  const r2 = await untrustedGit(repo, ['branch', '--set-upstream-to=origin/main', 'side']);
+  assert.equal(r2.ok, false);
+  assert.match(r2.stderr, /link/);
+  assert.equal(fs.readFileSync(owners, 'utf8'), linked);
+});
+
+test("a push to a repository on this machine that isn't there when it's checked is refused", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const target = path.join(root, 'later.git');
+  const r = await untrustedGit(repo, ['push', '-q', target, 'HEAD:refs/heads/x']);
+  assert.equal(r.ok, false);
+  assert.match(r.stderr, /isn't there to check/);
+});

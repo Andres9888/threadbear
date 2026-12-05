@@ -741,6 +741,9 @@ function* checkTransfer(dir: string, sub: string, rest: readonly string[], entri
     checkEndpoint(d, listed.bytes, asTarget);
   }
   const local = repos.filter(localAddress).length;
+  // One that wasn't there to check could be by the time receive-pack starts,
+  // which would then read its config as it is then.
+  if (push && local && pushTargets.length === 0) throw refuse("the repository it would push to on this machine isn't there to check.");
   if (local && local < repos.length) throw refuse('the repositories it could reach are both on this machine and across the network; name the one to use.');
   return repos.length === 0 ? undefined : local ? 'local' : 'network';
 }
@@ -793,7 +796,19 @@ const MODULE_BLOBS = [':0:.gitmodules', ':1:.gitmodules', ':2:.gitmodules', ':3:
 // write (secrets-guard.ts protectedRunnerPaths), and is removed after the
 // command. A change git makes to the config (a branch's upstream, a push
 // -u) is written back, unless the repository's own changed meanwhile.
-type Snapshot = { dir: string; common: string; original: Buffer | undefined; written: Buffer; merged: boolean; worktrees: boolean };
+type Snapshot = {
+  dir: string;
+  common: string;
+  // The config as copied, and the file it was (a link isn't written back
+  // through), with the folder it's in as it resolved then.
+  original: Buffer | undefined;
+  file: { dev: number; ino: number } | 'link' | undefined;
+  realCommon: string;
+  written: Buffer;
+  merged: boolean;
+  // The repository's worktrees before the command, when it's a worktree one.
+  worktrees: Set<string> | undefined;
+};
 const SNAPSHOT_LEFT_OUT = new Set(['config', 'config.lock', 'info', 'hooks', 'remotes', 'branches']);
 const SNAPSHOT_CAP = 16 * 1024 * 1024;
 // Commands that never start a program and print or need the real paths:
@@ -805,16 +820,23 @@ function snapshotted(sub: string, rest: readonly string[]): boolean {
   if (['rev-parse', 'config', 'clone', 'init'].includes(sub)) return false;
   return !(sub === 'worktree' && ['list', 'prune'].includes(rest[0] ?? ''));
 }
+// The runner's data dir, as main.ts names it (the one secrets-guard.ts
+// keeps threads from writing); else as config.ts would find it. Never the
+// temp folder, which a thread's sandbox can write.
+let snapshotHome: string | undefined;
+export function useGitSnapshotHome(home: string): void {
+  snapshotHome = path.resolve(home);
+}
 function snapshotRoot(): string {
   const env = startupEnv();
-  const home = [env.THREADBEAR_HOME, env.THREADBEAR_DATA_DIR].find((h) => h && path.isAbsolute(h)) ?? dataDirFor();
-  for (const root of [path.join(home, 'runner', 'git-snapshots'), path.join(os.tmpdir(), 'threadbear-git-snapshots')]) {
-    try {
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-      return root;
-    } catch { /* The next place. */ }
+  const home = snapshotHome ?? [env.THREADBEAR_HOME, env.THREADBEAR_DATA_DIR].find((h) => h && path.isAbsolute(h)) ?? dataDirFor();
+  const root = path.join(home, 'runner', 'git-snapshots');
+  try {
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  } catch (e) {
+    throw new Error(`Threadbear couldn't make its private folder for git's config (${root}): ${e instanceof Error ? e.message : String(e)}`);
   }
-  throw new Error("Threadbear couldn't make a private folder for git's config.");
+  return root;
 }
 // A regular file's bytes, or undefined when there's none (or it isn't one:
 // a fifo would hang git as it would this). Opened without waiting.
@@ -838,8 +860,11 @@ function fileBytes(file: string): Buffer | undefined {
 export function snapshotGit(common: string, worktrees = false): Snapshot {
   const dir = fs.mkdtempSync(path.join(snapshotRoot(), 'git-'));
   try {
+    const realCommon = fs.realpathSync(common);
+    const st = fs.lstatSync(path.join(common, 'config'), { throwIfNoEntry: false });
     const original = fileBytes(path.join(common, 'config'));
     if (!original && fs.existsSync(path.join(common, 'config'))) throw new Error("This repository's .git/config isn't a plain file, so Threadbear left git alone.");
+    const file = !st || !original ? undefined : st.isSymbolicLink() ? 'link' as const : { dev: st.dev, ino: st.ino };
     const written = original ?? Buffer.alloc(0);
     fs.writeFileSync(path.join(dir, 'config'), written, { mode: 0o600, flag: 'wx' });
     fs.mkdirSync(path.join(dir, 'info'));
@@ -863,12 +888,16 @@ export function snapshotGit(common: string, worktrees = false): Snapshot {
     }
     // A worktree add makes its folder in worktrees/, which has to be the
     // repository's own.
-    if (worktrees) fs.mkdirSync(path.join(common, 'worktrees'), { recursive: true });
+    let before: Set<string> | undefined;
+    if (worktrees) {
+      fs.mkdirSync(path.join(common, 'worktrees'), { recursive: true });
+      before = new Set(fs.readdirSync(path.join(common, 'worktrees')));
+    }
     const names = new Set(fs.readdirSync(common));
     // Ones git may make: linked even before they're there.
     for (const name of ['packed-refs', 'shallow']) names.add(name);
     for (const name of names) if (!SNAPSHOT_LEFT_OUT.has(name)) fs.symlinkSync(path.join(common, name), path.join(dir, name));
-    return { dir, common, original, written, merged: false, worktrees };
+    return { dir, common, original, file, realCommon, written, merged: false, worktrees: before };
   } catch (e) {
     removeSnapshot(dir);
     throw e;
@@ -895,9 +924,12 @@ function relinkWorktrees(s: Snapshot): void {
   const copies = [...new Set([s.dir, fs.realpathSync(s.dir)])];
   let ids: string[];
   try { ids = fs.readdirSync(path.join(s.common, 'worktrees')); } catch { return; }
-  for (const id of ids) {
+  // Only one this command made, whose .git git just wrote at a path with no
+  // link in it.
+  for (const id of ids.filter((i) => !s.worktrees?.has(i))) {
     const named = fileBytes(path.join(s.common, 'worktrees', id, 'gitdir'))?.toString('utf8').trim();
-    if (!named || !path.isAbsolute(named)) continue;
+    if (!named || !path.isAbsolute(named) || path.basename(named) !== '.git') continue;
+    if (fs.realpathSync(path.dirname(named)) !== path.dirname(named)) continue;
     const dotGit = fs.lstatSync(named, { throwIfNoEntry: false });
     if (!dotGit?.isFile()) continue;
     const line = /^gitdir: (.+?)\r?\n?$/.exec(fileBytes(named)?.toString('utf8') ?? '')?.[1];
@@ -923,18 +955,24 @@ function finishSnapshot(s: Snapshot): string | undefined {
     const now = fileBytes(path.join(s.dir, 'config')) ?? Buffer.alloc(0);
     if (now.equals(s.written)) return undefined;
     if (s.merged) return "git changed this repository's config, which has per-worktree settings, and Threadbear didn't save the change.";
+    if (s.file === 'link') return "git changed this repository's config, which is a link to another file, and Threadbear didn't save the change.";
+    // The same file in the same folder as was copied: never through a link
+    // (one swapped in would have the owner write where it points).
     const real = path.join(s.common, 'config');
+    const changed = "this repository's git config changed while Threadbear's git ran, so git's own change to it wasn't saved.";
+    if (fs.realpathSync(s.common) !== s.realCommon) return changed;
+    const st = fs.lstatSync(real, { throwIfNoEntry: false });
+    if (s.file ? !st?.isFile() || st.dev !== s.file.dev || st.ino !== s.file.ino : st) return changed;
     const current = fileBytes(real);
-    if (!(current ?? Buffer.alloc(0)).equals(s.original ?? Buffer.alloc(0)) || !!current !== !!s.original) return "this repository's git config changed while Threadbear's git ran, so git's own change to it wasn't saved.";
-    const target = s.original ? fs.realpathSync(real) : real;
-    const lock = `${target}.lock`;
-    const fd = fs.openSync(lock, 'wx', s.original ? fs.statSync(target).mode & 0o777 : 0o644);
+    if (!(current ?? Buffer.alloc(0)).equals(s.original ?? Buffer.alloc(0)) || !!current !== !!s.original) return changed;
+    const lock = `${real}.lock`;
+    const fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), st ? st.mode & 0o777 : 0o644);
     try {
       fs.writeFileSync(fd, now);
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(lock, target);
+    fs.renameSync(lock, real);
     return undefined;
   } catch (e) {
     return `Threadbear couldn't save git's change to this repository's config: ${e instanceof Error ? e.message : String(e)}`;
@@ -1002,10 +1040,13 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       const own = path.join(snap.dir, 'config');
       const perWorktree = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, 'config', '--file', own, '--bool', '--get', 'extensions.worktreeConfig'], env: outsideEnv, timeoutMs: short };
       if (perWorktree.ok && perWorktree.stdout.trim() === 'true') {
+        // Added first, then the setting taken out of all of it: one in the
+        // per-worktree file too would otherwise have git read the live file
+        // again (Codex and Gemini, Daybreak 228 break-it reviews).
         const extra = fileBytes(path.join(gitDir, 'config.worktree'));
+        if (extra) fs.appendFileSync(own, Buffer.concat([Buffer.from('\n'), extra]));
         const off = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, 'config', '--file', own, '--unset-all', 'extensions.worktreeConfig'], env: outsideEnv, timeoutMs: short };
         if (!off.ok) throw new Error("Threadbear couldn't read this repository's per-worktree git config.");
-        if (extra) fs.appendFileSync(own, Buffer.concat([Buffer.from('\n'), extra]));
         snap.written = fs.readFileSync(own);
         snap.merged = true;
       }
