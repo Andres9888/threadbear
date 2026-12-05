@@ -900,6 +900,15 @@ test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () 
   assert.ok(!planRuleCovers('mcp__threadbear__update_thread', 'Bash', { command: 'x' }));
   assert.ok(!planRuleCovers('WebFetch(domain:x.com)', 'WebFetch', {}));
   assert.ok(!planRuleCovers('Read', 'Read', {}));
+  // A * anywhere (Codex's and Gemini's second reviews).
+  assert.ok(planRuleCovers('Bash(git * main)', 'Bash', { command: 'git push origin main' }));
+  assert.ok(planRuleCovers('Bash(rm -f *.tmp)', 'Bash', { command: 'rm -f a.tmp' }));
+  assert.ok(planRuleCovers('Bash(* --force)', 'Bash', { command: 'git push --force' }));
+  assert.ok(!planRuleCovers('Bash(git * main)', 'Bash', { command: 'git status' }));
+  assert.ok(planRuleCovers('mcp__github__*issue*', 'mcp__github__create_issue', {}));
+  assert.ok(planRuleCovers('mcp__github', 'mcp__github__merge', {}));
+  assert.ok(!planRuleCovers('mcp__github', 'mcp__githubx__merge', {}));
+  assert.ok(planRuleCovers('*', 'Bash', { command: 'x' }));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {

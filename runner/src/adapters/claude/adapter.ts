@@ -384,12 +384,13 @@ const QUEUE_HOOK_MATCHER = [...ASKS_IN_ASK, 'mcp__.*'].join('|');
 export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks before changing anything, whatever was always allowed before.';
 
 // Whether a saved Always allow rule (Claude's syntax: Tool, Tool(content),
-// mcp__server, mcp__server__*) could cover this call of a tool that changes
-// something: a shell command, an edit, another server's MCP tool. Plan
-// first asks for those instead (Daybreak 232). Wider than the CLI's own
-// matching, never narrower: a Bash rule covers a command with its words
-// anywhere in it, an edit rule any edit. Rules for tools that only read
-// aren't looked at.
+// mcp__server, mcp__server__*, with * anywhere) could cover this call of a
+// tool that changes something: a shell command, an edit, another server's
+// MCP tool. Plan first asks for those instead (Daybreak 232). Wider than the
+// CLI's own matching, never narrower: a shell rule covers a command with
+// each of its literal pieces in it, in order, anywhere; an edit rule any
+// edit; an MCP rule any tool starting with what comes before its first *.
+// Rules for tools that only read aren't looked at.
 const PLAN_EDIT_TOOLS = new Set([...EDIT_TOOLS, 'NotebookEdit']);
 const PLAN_SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>): boolean {
@@ -397,21 +398,31 @@ export function planRuleCovers(rule: string, name: string, input: Record<string,
   if (!m) return false;
   const tool = m[1]!.trim();
   const content = m[2];
+  if (name.startsWith('mcp__threadbear__')) return false;
+  // A tool name with a * in it could name any tool.
+  if (tool.includes('*') && !tool.startsWith('mcp__')) return true;
   if (name.startsWith('mcp__')) {
-    if (name.startsWith('mcp__threadbear__') || !tool.startsWith('mcp__')) return false;
-    return name === tool || name.startsWith(tool.replace(/\*+$/, ''));
+    if (!tool.startsWith('mcp__')) return false;
+    const before = tool.split('*')[0]!;
+    return name === tool || name.startsWith(before === tool ? `${tool}__` : before);
   }
   if (PLAN_EDIT_TOOLS.has(name)) return PLAN_EDIT_TOOLS.has(tool);
   if (!PLAN_SHELL_TOOLS.has(name) || tool !== name) return false;
-  const words = (content ?? '').trim().replace(/:?\*$/, '').trim();
-  if (!words) return true;
+  const pieces = (content ?? '').replace(/:\*$/, '*').split('*').map((p) => p.trim()).filter(Boolean);
+  if (!pieces.length) return true;
   let text: string;
   try {
     text = typeof input.command === 'string' ? input.command : JSON.stringify(input) ?? '';
   } catch {
     return true;
   }
-  return text.includes(words);
+  let at = 0;
+  for (const piece of pieces) {
+    const i = text.indexOf(piece, at);
+    if (i < 0) return false;
+    at = i + piece.length;
+  }
+  return true;
 }
 
 export const OUTSIDE_SEND_REASON = 'This thread read something from outside (an email), so sending or posting anything needs your OK until you write here.';
