@@ -1021,12 +1021,26 @@ function relinkWorktrees(s: Snapshot): void {
 // packed-refs: Codex's seventh review). Only the file that was there: one
 // another git wrote since (a new inode, as git renames its lock over it)
 // stays (Codex's eighth review).
+// Under git's own lock for it, so no other git replaces it in between
+// (Codex's eleventh); one holding it now keeps it.
 function removeRemoved(s: Snapshot): void {
   for (const { name, dev, ino } of s.removable) {
     if (fs.lstatSync(path.join(s.dir, name), { throwIfNoEntry: false })) continue;
     const real = path.join(s.common, name);
-    const st = fs.lstatSync(real, { throwIfNoEntry: false });
-    if (st?.isFile() && st.dev === dev && st.ino === ino) fs.unlinkSync(real);
+    let lock: number;
+    try {
+      lock = fs.openSync(`${real}.lock`, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw e;
+    }
+    try {
+      const st = fs.lstatSync(real, { throwIfNoEntry: false });
+      if (st?.isFile() && st.dev === dev && st.ino === ino) fs.unlinkSync(real);
+    } finally {
+      fs.closeSync(lock);
+      fs.unlinkSync(`${real}.lock`);
+    }
   }
 }
 function finishSnapshot(s: Snapshot): string | undefined {
@@ -1140,8 +1154,11 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // not a ref pattern spelled the same (their eighth), there as git
         // looks for it (with .git after it too: their tenth).
         const at = readTransfer(sub, rest).at[0];
+        // Joined, not resolved: a .. after a link is the link's target's
+        // parent, as git finds it (Codex's eleventh).
+        const base = path.resolve(from) + path.sep;
         const repo = at === undefined ? undefined : rest[at];
-        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && ENTER_REPO_SUFFIXES.some((x) => fs.existsSync(path.resolve(from, repo + x)))) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
+        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && ENTER_REPO_SUFFIXES.some((x) => fs.existsSync(`${base}${repo}${x}`))) rest = rest.map((a, i) => (i === at ? `${base}${a}` : a));
         scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
         dir = scratch;
         for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);
@@ -1164,6 +1181,9 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // real git folder, so it goes into the copy, and the copy reads no other.
       const own = path.join(snap.dir, 'config');
       const perWorktree = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, 'config', '--file', own, '--bool', '--get', 'extensions.worktreeConfig'], env: outsideEnv, timeoutMs: short };
+      // Not there is 1; anything else (a timeout, a value that isn't a
+      // bool) can't be taken for off (Codex's eleventh review).
+      if (!perWorktree.ok && (perWorktree.code !== 1 || perWorktree.timedOut)) throw new Error("Threadbear couldn't read this repository's per-worktree git config setting.");
       if (perWorktree.ok && perWorktree.stdout.trim() === 'true') {
         // Added first, then the setting taken out of all of it: one in the
         // per-worktree file too would otherwise have git read the live file

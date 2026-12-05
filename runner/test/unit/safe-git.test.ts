@@ -862,3 +862,31 @@ test('ls-remote outside a repository finds a repository named without its .git',
   const r = await untrustedGit(root, ['ls-remote', 'bare'], { network: 'remote' });
   assert.ok(r.ok, r.stderr);
 });
+
+// Codex's eleventh review.
+test("a shallow file another git holds the lock for is left to it", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second'], { stdio: 'pipe' });
+  const clone = path.join(root, 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${repo}`, clone], { stdio: 'pipe' });
+  const shallow = path.join(clone, '.git', 'shallow');
+  gitStepsForTests.ran = () => fs.writeFileSync(`${shallow}.lock`, '');
+  try {
+    const r = await untrustedGit(clone, ['fetch', '-q', '--unshallow'], { network: 'remote' });
+    assert.ok(r.ok, r.stderr);
+  } finally {
+    gitStepsForTests.ran = undefined;
+  }
+  assert.ok(fs.existsSync(shallow));
+  assert.ok(fs.existsSync(`${shallow}.lock`));
+});
+
+test('ls-remote outside a repository follows a .. after a link as git does', { skip: process.platform === 'win32' }, async () => {
+  const root = tmpDir();
+  fs.mkdirSync(path.join(root, 'group', 'project'), { recursive: true });
+  execFileSync('git', ['init', '-q', '--bare', path.join(root, 'group', 'mirror.git')], { stdio: 'pipe' });
+  fs.mkdirSync(path.join(root, 'plain'));
+  fs.symlinkSync(path.join(root, 'group', 'project'), path.join(root, 'plain', 'link'));
+  const r = await untrustedGit(path.join(root, 'plain'), ['ls-remote', 'link/../mirror'], { network: 'remote' });
+  assert.ok(r.ok, r.stderr);
+});
