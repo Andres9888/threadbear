@@ -143,7 +143,7 @@ const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const NATIVE = process.platform === 'darwin' ? MACH_O : ELF;
 const FOREIGN = process.platform === 'darwin' ? ELF : MACH_O;
 test("a home patch that runs npx or node from ~/.nvm doesn't make every edit ask", { skip: process.platform === 'win32' }, async () => {
-  const bin = '.nvm/versions/node/v26.0.0/bin';
+  const bin = path.join('.nvm', 'versions', 'node', 'v26.0.0', 'bin');
   const npxCli = '.nvm/versions/node/v26.0.0/lib/node_modules/npm/bin/npx-cli.js';
   const savedHome = process.env.HOME;
   const savedPath = process.env.PATH;
