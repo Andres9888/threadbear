@@ -7,7 +7,7 @@ import { Then, When } from '@cucumber/cucumber';
 import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-type Pane = { review: string; status: string; option?: string | null; shot: number; marks: boolean; picked: string[]; showing: boolean; page: boolean; error?: string | null };
+type Pane = { review: string; status: string; option?: string | null; recommended?: string | null; shot: number; marks: boolean; picked: string[]; showing: boolean; page: boolean; error?: string | null };
 const pane = (d: Dump) => (d as { reviewPane?: Pane | null }).reviewPane ?? null;
 const box = (d: Dump) => d.composer as { reviewPicks?: string[]; reviewAt?: string };
 
@@ -79,4 +79,8 @@ When('I press the pen on the review\'s bar', async function (this: ThreadbearWor
 
 When('I open the comparison window from the review\'s bar', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'click', tip: WINDOW });
+});
+
+Then('{string} is marked recommended in the review beside the thread', async function (this: ThreadbearWorld, id: string) {
+  await this.until(`${id} marked recommended on the strip`, (d) => pane(d)?.recommended === id);
 });

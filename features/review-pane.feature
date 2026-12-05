@@ -60,6 +60,13 @@ Feature: A design review beside its thread
     And I tick "C · Account pools" in the review beside the thread
     Then the message box holds no picks
 
+  # Mike, 5 Dec: the strip didn't show which one the agent recommends. A
+  # "Recommended" chip with its gold star sits on that option's picture.
+  @review.pane @windows-pending @linux-pending
+  Scenario: The agent's pick is marked on the strip
+    When I press "Compare 4 images"
+    Then "C" is marked recommended in the review beside the thread
+
   @review.pane @windows-pending @linux-pending
   Scenario: An option there for reference has no tick
     When I press "Compare 4 images"

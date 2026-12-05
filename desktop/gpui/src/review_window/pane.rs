@@ -874,6 +874,27 @@ impl ReviewPane {
                             p.hairline
                         }),
                 );
+            // The agent's pick, on its picture where the eye goes first and
+            // no long name can push it out of sight (Mike's pick, 5 Dec).
+            if review.recommended.as_deref() == Some(option.id.as_str()) {
+                picture = picture.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(5.))
+                        .left(px(5.))
+                        .gap(px(4.))
+                        .items_center()
+                        .pl(px(5.))
+                        .pr(px(6.))
+                        .rounded(px(4.))
+                        .bg(black().opacity(0.7))
+                        .text_color(white())
+                        .text_size(px(10.5))
+                        .line_height(px(15.))
+                        .child(icon("star.fill", 10., style::recommended_star(cx)))
+                        .child("Recommended"),
+                );
+            }
             // How many things it has to scroll through.
             if shots.len() > 1 {
                 picture = picture.child(
@@ -980,6 +1001,7 @@ impl ReviewPane {
             "review": review.id,
             "status": review.status,
             "option": review.options.get(self.option).map(|o| o.id.clone()),
+            "recommended": review.recommended,
             "shot": self.shot,
             "time": self.time,
             "marks": self.marks_on,
