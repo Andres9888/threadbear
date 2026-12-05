@@ -100,7 +100,10 @@ function commandSpellings(command: string): string[] {
 
 export function protectedRunnerPaths(home: string): { secrets: string[]; tools: string[]; home: string[] } {
   const forms = (name: string) => [...new Set([path.resolve(home, name), resolved(path.join(home, name))])];
-  return { secrets: forms('secrets'), tools: forms('tools'), home: [...new Set([path.resolve(home), resolved(home)])] };
+  // The copies of repositories' git config untrusted git reads
+  // (safe-git.ts snapshotGit) count as secrets too: no thread reads them,
+  // whatever a swapped folder got copied in (Daybreak 228 break-it reviews).
+  return { secrets: [...forms('secrets'), ...forms(path.join('runner', 'git-snapshots'))], tools: forms('tools'), home: [...new Set([path.resolve(home), resolved(home)])] };
 }
 
 // The native CLI reports its final merged settings, including user and

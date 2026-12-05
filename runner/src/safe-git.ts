@@ -351,6 +351,20 @@ export function repoProofConfig(entries: readonly ConfigEntry[], network?: 'bund
 // and the sync entry points (as objectChecks, below).
 type GitStep = { cwd: string; args: string[]; env: NodeJS.ProcessEnv; timeoutMs: number; bytes?: boolean; input?: string | Buffer };
 
+// Whether top is the folder git finds a .git in, from dir up.
+function sameCheckout(dir: string, top: string): boolean {
+  let root = path.resolve(dir);
+  while (!fs.existsSync(path.join(root, '.git'))) {
+    const parent = path.dirname(root);
+    if (parent === root) return false;
+    root = parent;
+  }
+  try {
+    return fs.realpathSync(top) === fs.realpathSync(root);
+  } catch {
+    return false;
+  }
+}
 function* checkWorktree(dir: string, entries: readonly ConfigEntry[], env: NodeJS.ProcessEnv): Generator<GitStep, void, UntrustedGitResult> {
   if (!entries.some((e) => !TRUSTED_SCOPES.has(e.scope) && e.key === 'core.worktree')) return;
   let root = path.resolve(dir);
@@ -905,6 +919,10 @@ export function snapshotGit(common: string, worktrees = false): Snapshot {
     }
     // A worktree add makes its folder in worktrees/, which has to be the
     // repository's own.
+    // Reflogs go to the repository's own logs/, made first if a checkout
+    // has none yet, or git would write them in the copy (Codex's fourth
+    // review).
+    try { fs.mkdirSync(path.join(common, 'logs')); } catch { /* There already, or a folder git can't write either. */ }
     let before: Set<string> | undefined;
     if (worktrees) {
       fs.mkdirSync(path.join(common, 'worktrees'), { recursive: true });
@@ -1076,6 +1094,12 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       const lines = where.stdout.replace(/\n$/, '').split('\n');
       if (lines.length !== 4 || lines[0] !== 'false' || !lines.slice(1).every((l) => path.isAbsolute(l))) return { result: { ok: false, code: 128, stdout: '', stderr: "Threadbear couldn't tell where this repository's git folder is, so it left git alone." } };
       const [, gitDir, common, top] = lines as [string, string, string, string];
+      // The top git named, which every git from here is told, is the
+      // checkout around dir and nowhere else: a core.worktree there when
+      // git looked and gone by the copy would otherwise pin the command to
+      // where it pointed (Gemini's fourth review; checkWorktree did this
+      // only for a core.worktree still in the listing).
+      if (!sameCheckout(dir, top)) return { result: { ok: false, code: 128, stdout: '', stderr: 'This repository core.worktree points outside its checkout; Threadbear left it alone.' } };
       const snap = snapshotGit(common, sub === 'worktree');
       source = snap;
       for (const e of [env, listEnv]) Object.assign(e, { GIT_DIR: gitDir, GIT_COMMON_DIR: snap.dir, GIT_WORK_TREE: top });
@@ -1178,7 +1202,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // One checked to go across the network goes only there: an address
       // that changed since can't turn it into a local one (Gemini's third
       // review).
-      if (transport === 'network') env.GIT_ALLOW_PROTOCOL = 'https:ssh';
+      if (transport === 'network' && opts.network === 'remote') env.GIT_ALLOW_PROTOCOL = 'https:ssh';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };

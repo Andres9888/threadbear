@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { denySecrets, unsafeSecretsSandbox } from '../../src/secrets-guard.ts';
+import { denySecrets, protectedRunnerPaths, unsafeSecretsSandbox } from '../../src/secrets-guard.ts';
 import { threadEnv } from '../../src/restart.ts';
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-guard-')));
@@ -144,7 +144,7 @@ test('limited file tools cannot replace managed CLI bytes or authenticity record
 // Windows sends no native sandbox (Mike, 1 Dec), so this check never runs
 // there, and its backslash paths would all read as escapes.
 test('effective read exceptions must be provably disjoint from secrets', { skip: process.platform === 'win32' && 'no native sandbox on Windows' }, () => {
-  const settings = (allowRead: unknown[]) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: [path.join(home, 'secrets')], denyWrite: [home], allowRead } } });
+  const settings = (allowRead: unknown[]) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: protectedRunnerPaths(home).secrets, denyWrite: [home], allowRead } } });
   for (const p of [home, path.join(home, 'secrets'), path.join(home, 'secrets', 'runner-token'), path.join(home, 'SECRETS', 'nested'), '//host/share/data', '~/file', '/tmp/$HOME', '/tmp/%USERPROFILE%', '/tmp/*', '/tmp/[abc]', path.join(home, '{secrets,notes}'), path.join(home, '@(secrets)'), path.join(home, '!(threads)'), path.join(home, 'secr\\ets')]) assert.ok(unsafeSecretsSandbox(settings([p]), home), p);
   assert.equal(unsafeSecretsSandbox(settings([path.join(home, 'threads')]), home), undefined);
 });
@@ -152,7 +152,7 @@ test('effective read exceptions must be provably disjoint from secrets', { skip:
 // Below Full access no shell may write a patch folder (code-writes.ts,
 // patchFolderDenies): settings whose denyWrite lost it fail the same way.
 test("the effective sandbox must deny writing the patch folders it was given", { skip: process.platform === 'win32' && 'no native sandbox on Windows' }, () => {
-  const settings = (extra: string[]) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: [path.join(home, 'secrets')], denyWrite: [home, ...extra], allowRead: [] } } });
+  const settings = (extra: string[]) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: protectedRunnerPaths(home).secrets, denyWrite: [home, ...extra], allowRead: [] } } });
   assert.match(unsafeSecretsSandbox(settings([]), home, ['/**/.threadbear']) ?? '', /patch folders/);
   assert.equal(unsafeSecretsSandbox(settings(['/**/.threadbear']), home, ['/**/.threadbear']), undefined);
 });

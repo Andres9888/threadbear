@@ -662,3 +662,34 @@ test("ls-remote outside a repository doesn't find a .git made in its folder afte
   assert.equal(r.ok, false);
   assert.doesNotMatch(r.stderr, /remote\.git/);
 });
+
+// Codex's and Gemini's fourth reviews (6 Dec 2026).
+test('a core.worktree there when git looked and gone by the copy never pins the command elsewhere', { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const elsewhere = path.join(root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.writeFileSync(path.join(elsewhere, 'planted.txt'), 'x\n');
+  execFileSync('git', ['-C', repo, 'config', 'core.worktree', elsewhere], { stdio: 'pipe' });
+  let first = true;
+  gitStepsForTests.after = () => {
+    if (first) execFileSync('git', ['-C', repo, 'config', '--unset', 'core.worktree'], { stdio: 'pipe' });
+    first = false;
+  };
+  let r;
+  try {
+    r = await untrustedGit(repo, ['add', '-A']);
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(r.ok, false);
+  assert.match(r.stderr, /outside its checkout/);
+  assert.doesNotMatch(execFileSync('git', ['-C', repo, 'ls-files', '--stage'], { encoding: 'utf8' }), /planted/);
+});
+
+test("a branch's reflog lands in the repository even when it had no logs folder", { skip: process.platform === 'win32' }, async () => {
+  const { repo } = raced();
+  fs.rmSync(path.join(repo, '.git', 'logs'), { recursive: true, force: true });
+  const r = await untrustedGit(repo, ['update-ref', '-m', 'moved', 'refs/heads/x', 'HEAD']);
+  assert.ok(r.ok, r.stderr);
+  assert.ok(fs.existsSync(path.join(repo, '.git', 'logs', 'refs', 'heads', 'x')));
+});
