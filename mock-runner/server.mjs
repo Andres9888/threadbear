@@ -1163,6 +1163,26 @@ async function dispatch(client, method, p) {
       if (!Number.isInteger(days) || days < 1 || days > 14) throw rpcError(-32602, 'days must be a whole number from 1 to 14');
       return mockUsageStats(days);
     }
+    // The Usage panel's refresh (docs/protocol/settings.md): a moment's wait
+    // so the spinner shows, then Codex read again, a little lower each time.
+    case 'usage.refresh': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      const days = p.days ?? 8;
+      if (!Number.isInteger(days) || days < 1 || days > 14) throw rpcError(-32602, 'days must be a whole number from 1 to 14');
+      if (p.force) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const codex = accounts.find((a) => a.provider === 'codex' && a.usage);
+        if (codex) {
+          codex.usage = {
+            ...codex.usage,
+            readAt: new Date().toISOString(),
+            windows: (codex.usage.windows ?? []).map((w) => ({ ...w, remainingPercent: Math.max(0, w.remainingPercent - 6) })),
+          };
+          broadcast('accounts.updated', { accounts: publicAccounts() });
+        }
+      }
+      return mockUsageStats(days);
+    }
     case 'clis.list':
     case 'clis.check':
     case 'clis.update':
