@@ -333,3 +333,25 @@ test("a move's pack refuses a repo with a submodule, leaving it as it was, and t
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'changed\n');
   assert.ok(!fs.existsSync(path.join(repo, '.git', 'index.lock')));
 });
+
+// Gemini's twelfth review: a box save adds the thread's staged files after
+// the rest, to an index with a nested repository the first add put in.
+test("a box save's pack carries a nested repository and the staged files after it", { skip: process.platform === 'win32' }, async () => {
+  const root = tmp();
+  const repo = path.join(root, 'r');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q');
+  write(repo, 'a.txt', 'a\n');
+  git(repo, 'add', 'a.txt');
+  git(repo, 'commit', '-qm', 'first');
+  const tool = path.join(repo, 'tool');
+  fs.mkdirSync(tool);
+  git(tool, 'init', '-q');
+  write(tool, 'f.txt', 'x\n');
+  git(tool, 'add', 'f.txt');
+  git(tool, 'commit', '-qm', 's');
+  write(repo, 'n.txt', 'staged\n');
+  git(repo, 'add', 'n.txt');
+  const r = await packGit(repo, repo, path.join(root, 'save.bundle'), { leaveOut: () => false });
+  assert.ok(r.ok, r.ok ? '' : r.reason);
+});

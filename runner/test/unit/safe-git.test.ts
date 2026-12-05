@@ -919,6 +919,8 @@ function withSubmodule(): { repo: string; root: string; sub: string; ran: () => 
   fs.writeFileSync(path.join(sub, 'f.txt'), 'y\n');
   fs.utimesSync(path.join(sub, 'f.txt'), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
   fs.writeFileSync(path.join(repo, 'b.txt'), 'new\n');
+  fs.mkdirSync(path.join(repo, 'd'));
+  fs.writeFileSync(path.join(repo, 'd', 'c.txt'), 'c\n');
   // The repo's index with the submodule in it, as a thread could write it.
   const withLink = () => {
     const other = path.join(root, `index-${Math.random()}`);
@@ -989,4 +991,45 @@ test("git add's result lands in the repo's index, a nested repository it adds is
   assert.equal(refused.ok, false);
   assert.match(refused.stderr, /another git is using this repository's index/);
   assert.ok(fs.existsSync(path.join(locked.repo, '.git', 'index.lock')));
+});
+
+// Gemini's twelfth review.
+test("git add from a folder inside the repo still finds a submodule elsewhere in it, and one its paths don't name doesn't stop it", { skip: process.platform === 'win32' }, async () => {
+  for (const args of [['add', '-A'], ['add', '-u'], ['add', ':/'], ['add', '../sub'], ['add', '--', '../sub/f.txt']]) {
+    const { repo, ran, withLink } = withSubmodule();
+    fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+    await untrustedGit(path.join(repo, 'd'), args);
+    assert.equal(ran(), false, args.join(' '));
+  }
+  const { repo, ran, withLink } = withSubmodule();
+  fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+  const r = await untrustedGit(repo, ['add', '--', 'b.txt']);
+  assert.ok(r.ok, r.stderr);
+  assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^b\.txt$/m);
+  const d = await untrustedGit(path.join(repo, 'd'), ['add', '.']);
+  assert.ok(d.ok, d.stderr);
+  assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^d\/c\.txt$/m);
+  assert.equal(ran(), false);
+});
+
+test("untrusted git commit's own adding (-a, -i, paths) never looks inside a submodule", { skip: process.platform === 'win32' }, async () => {
+  for (const args of [['commit', '-qam', 'x'], ['commit', '-qm', 'x', '--', 'sub'], ['commit', '-qm', 'x', '-i', '--', 'sub'], ['commit', '-qm', 'x', '-o', '--', 'a.txt']]) {
+    const { repo, ran, withLink } = withSubmodule();
+    fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'b\n');
+    await untrustedGit(repo, args, { env: AUTHOR });
+    assert.equal(ran(), false, args.join(' '));
+  }
+});
+
+test("what a thread writes into git add's index lock meanwhile doesn't end up in the index", { skip: process.platform === 'win32' }, async () => {
+  const { repo } = withSubmodule();
+  gitStepsForTests.ran = () => fs.writeFileSync(path.join(repo, '.git', 'index.lock'), Buffer.alloc(1 << 20, 'x'));
+  try {
+    assert.ok((await untrustedGit(repo, ['add', '-A'])).ok);
+  } finally {
+    gitStepsForTests.ran = undefined;
+  }
+  assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^b\.txt$/m);
+  execFileSync('git', ['-C', repo, 'fsck', '--no-dangling', '--cache', '--no-progress'], { stdio: 'pipe' });
 });

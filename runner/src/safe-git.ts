@@ -1023,9 +1023,12 @@ function relinkWorktrees(s: Snapshot): void {
 // stays (Codex's eighth review).
 // Under git's own lock for it, so no other git replaces it in between
 // (Codex's eleventh); one holding it now keeps it.
+// Only in the folder that was copied: one swapped for a link meanwhile
+// isn't the owner's to change (Gemini's twelfth).
 function removeRemoved(s: Snapshot): void {
   for (const { name, dev, ino } of s.removable) {
     if (fs.lstatSync(path.join(s.dir, name), { throwIfNoEntry: false })) continue;
+    if (fs.realpathSync(s.common) !== s.realCommon) return;
     const real = path.join(s.common, name);
     let lock: number;
     try {
@@ -1036,12 +1039,27 @@ function removeRemoved(s: Snapshot): void {
     }
     try {
       const st = fs.lstatSync(real, { throwIfNoEntry: false });
-      if (st?.isFile() && st.dev === dev && st.ino === ino) fs.unlinkSync(real);
+      if (holding(lock, `${real}.lock`) && st?.isFile() && st.dev === dev && st.ino === ino) fs.unlinkSync(real);
     } finally {
-      fs.closeSync(lock);
-      fs.unlinkSync(`${real}.lock`);
+      letGo(lock, `${real}.lock`);
     }
   }
+}
+// Whether the lock file at `file` is still the one open as `fd` (not one
+// another git took after this one's went, nor a link swapped in).
+function holding(fd: number, file: string): boolean {
+  try {
+    const held = fs.fstatSync(fd), there = fs.lstatSync(file, { throwIfNoEntry: false });
+    return !!there?.isFile() && there.dev === held.dev && there.ino === held.ino;
+  } catch {
+    return false;
+  }
+}
+// Closes a lock this took and removes it, only while it's still this one's.
+function letGo(fd: number, file: string): void {
+  const mine = holding(fd, file);
+  try { fs.closeSync(fd); } catch { /* Closed already. */ }
+  if (mine) try { fs.unlinkSync(file); } catch { /* Gone already. */ }
 }
 function finishSnapshot(s: Snapshot): string | undefined {
   try {
@@ -1104,32 +1122,46 @@ function finishSnapshot(s: Snapshot): string | undefined {
 // follow-up). A new nested repository add puts in is added after git
 // looks, as a gitlink, not looked inside. Its result goes back by the same
 // lock, only over the index that was copied.
-type IndexCopy = { real: string; lock: string; fd: number; dir: string; copy: string; before?: Buffer; file?: { dev: number; ino: number } };
+type IndexCopy = { real: string; lock: string; fd: number; dir: string; copy: string; before?: Buffer; file?: { dev: number; ino: number; mode: number }; folder: string };
 const INDEX_CAP = 1024 * 1024 * 1024;
 function takeIndex(real: string): IndexCopy {
   const lock = `${real}.lock`;
   let fd: number;
   try {
-    fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o644);
+    fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`another git is using this repository's index (${lock} is there), so Threadbear left git add alone.`);
     throw e;
   }
   let dir: string | undefined;
   try {
+    const folder = fs.realpathSync(path.dirname(real));
     const st = fs.lstatSync(real, { throwIfNoEntry: false });
     if (st && !st.isFile()) throw new Error("this repository's index isn't a plain file, so Threadbear left git add alone.");
     const before = st ? fileBytes(real, false, INDEX_CAP) : undefined;
+    // Gone or swapped between the two looks: not read as no index (Gemini's twelfth).
+    if (st && !before) throw new Error("this repository's index changed as Threadbear read it, so it left git add alone.");
     dir = fs.mkdtempSync(path.join(snapshotRoot(), 'index-'));
     const copy = path.join(dir, 'index');
     if (before) fs.writeFileSync(copy, before, { flag: 'wx', mode: 0o600 });
-    return { real, lock, fd, dir, copy, ...(before ? { before } : {}), ...(st ? { file: { dev: st.dev, ino: st.ino } } : {}) };
+    return { real, lock, fd, dir, copy, folder, ...(before ? { before } : {}), ...(st ? { file: { dev: st.dev, ino: st.ino, mode: st.mode } } : {}) };
   } catch (e) {
-    try { fs.closeSync(fd); } catch { /* Closed already. */ }
-    try { fs.unlinkSync(lock); } catch { /* Gone already. */ }
+    letGo(fd, lock);
     if (dir) removeSnapshot(dir);
     throw e;
   }
+}
+// The paths an add names, or undefined when it names none (or reads them
+// from a file), so its whole index counts.
+function addPaths(rest: readonly string[]): string[] | undefined {
+  const paths: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (a === '--') { paths.push(...rest.slice(i + 1)); break; }
+    if (/^--pathspec-from-file(=|$)/.test(a)) return undefined;
+    if (!a.startsWith('-')) paths.push(a);
+  }
+  return paths.length ? paths : undefined;
 }
 // Puts git add's index in place of the one copied (when it ran and changed
 // it), and lets the lock go either way.
@@ -1140,14 +1172,17 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
     const after = fileBytes(x.copy, true, INDEX_CAP);
     if (!after || (x.before && after.equals(x.before))) return undefined;
     const changed = "this repository's index changed while Threadbear's git add ran, so what it added wasn't saved.";
+    if (fs.realpathSync(path.dirname(x.real)) !== x.folder) return changed;
     const st = fs.lstatSync(x.real, { throwIfNoEntry: false });
     if (x.file ? !st?.isFile() || st.dev !== x.file.dev || st.ino !== x.file.ino : st) return changed;
     const current = st ? fileBytes(x.real, false, INDEX_CAP) : undefined;
     if (!!current !== !!x.before || (current && x.before && !current.equals(x.before))) return changed;
-    // Still the lock this took, not one swapped in for it.
-    const held = fs.fstatSync(x.fd), there = fs.lstatSync(x.lock, { throwIfNoEntry: false });
-    if (!there?.isFile() || there.dev !== held.dev || there.ino !== held.ino) return changed;
-    fs.writeFileSync(x.fd, after);
+    // Still the lock this took, not one swapped in for it, and only what
+    // git wrote in it (a thread can write to it too).
+    if (!holding(x.fd, x.lock)) return changed;
+    fs.ftruncateSync(x.fd, 0);
+    fs.fchmodSync(x.fd, x.file ? x.file.mode & 0o777 : 0o644);
+    fs.writeSync(x.fd, after, 0, after.length, 0);
     fs.closeSync(x.fd);
     fs.renameSync(x.lock, x.real);
     renamed = true;
@@ -1155,10 +1190,7 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
   } catch (e) {
     return `Threadbear couldn't save what git add put in this repository's index: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
-    if (!renamed) {
-      try { fs.closeSync(x.fd); } catch { /* Closed already. */ }
-      try { fs.unlinkSync(x.lock); } catch { /* Gone already. */ }
-    }
+    if (!renamed) letGo(x.fd, x.lock);
     removeSnapshot(x.dir);
   }
 }
@@ -1227,7 +1259,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // parent, as git finds it (Codex's eleventh).
         const base = path.resolve(from) + path.sep;
         const repo = at === undefined ? undefined : rest[at];
-        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && ENTER_REPO_SUFFIXES.some((x) => fs.existsSync(`${base}${repo}${x}`))) rest = rest.map((a, i) => (i === at ? `${base}${a}` : a));
+        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && ENTER_REPO_SUFFIXES.some((x) => fs.existsSync(`${base}${repo.replace(/\/+$/, '')}${x}`))) rest = rest.map((a, i) => (i === at ? `${base}${a}` : a));
         scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
         dir = scratch;
         for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);
@@ -1266,9 +1298,15 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       }
       if (sub === 'add') {
         const given = opts.env?.GIT_INDEX_FILE;
-        index = takeIndex(given ? path.resolve(dir, given) : path.join(gitDir, 'index'));
+        // Joined, as git -C dir takes it (a .. after a link).
+        index = takeIndex(given ? (path.isAbsolute(given) ? given : `${path.resolve(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'));
         for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
-        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'ls-files', '--stage', '-z'], env: listEnv, timeoutMs: short };
+        // The submodules add would look at: those its paths name, as git
+        // reads them from dir; with none named (add -A, -u), or paths from a
+        // file, all of them (Gemini's twelfth review: ls-files alone lists
+        // only dir's).
+        const paths = addPaths(rest);
+        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, ...extra.filter((a) => a.startsWith('--work-tree=')), '-C', paths ? dir : top, 'ls-files', '--stage', '-z', ...(paths ? ['--', ...paths] : [])], env: listEnv, timeoutMs: short };
         if (!staged.ok) throw new Error(`Threadbear couldn't read this repository's index: ${staged.stderr.trim() || `git ls-files exited ${staged.code}`}`);
         const module = staged.stdout.split('\0').find((l) => l.startsWith('160000 '));
         if (module) throw new Error(`This repository has a submodule (${module.slice(module.indexOf('\t') + 1)}), and git add would run git inside it with the submodule's own config, so Threadbear doesn't run git add here.`);
