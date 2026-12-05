@@ -40,9 +40,13 @@ export default defineSchema({
     data: v.any(),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Who added it, for a visitor without owner access: a keyed hash of
+    // where the request came from and the page (artifacts.ts), never shown.
+    source: v.optional(v.string()),
   })
     .index('by_table', ['tableId', 'createdAt'])
-    .index('by_table_rowId', ['tableId', 'rowId']),
+    .index('by_table_rowId', ['tableId', 'rowId'])
+    .index('by_table_source', ['tableId', 'source']),
 
   // How many writes visitors without owner access made in a window, per key
   // (one source on one page, one page, or everyone: artifacts.ts

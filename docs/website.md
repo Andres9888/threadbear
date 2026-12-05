@@ -105,7 +105,9 @@ frame guard in `convex/artifactPage.ts`, Daybreak 229) takes WebRTC away before
 the page runs and removes any nested frame the moment it appears (a nested
 `srcdoc` frame would get WebRTC back), on the light DOM and in every shadow
 root; declarative shadow roots, which it couldn't watch, are switched off by
-renaming `shadowrootmode`. Workers never had `RTCPeerConnection`.
+renaming `shadowrootmode`. Workers never had `RTCPeerConnection`. The viewer
+and gate send `Cross-Origin-Opener-Policy: same-origin`, so a page opened from
+another site has no opener to post to.
 `runner/test/unit/artifact-sandbox-browser.test.ts` tries all of it in
 Chromium, WebKit and Firefox when playwright-core is around.
 An external link appears in the viewer for a separate **Open link** click, so an
@@ -133,10 +135,12 @@ owner, after the same sign-in gate (`?owner=1` on a public page), gets a
 two-hour bearer token that opens that one page's data (`artifactDataTokens`).
 Removing the web copy deletes its rows and tokens. Writes from anyone without
 the owner's token are limited per source (the first `X-Forwarded-For`
-address, hashed with the slug), per page and deployment-wide
-(`VISITOR_WRITE_LIMITS` in `convex/artifacts.ts`, Daybreak 233), counted in
-the component's `writeLimits` table and pruned hourly. A client can make up
-its forwarded address, so the per-page limit is the one that always holds.
+address, hashed with the slug and keyed with `RUNNER_KEY`): a share of each
+table's rows (kept on the row as `source`, never returned) and a rate; and
+per page and deployment-wide (`VISITOR_WRITE_LIMITS` in `convex/artifacts.ts`,
+Daybreak 233). Only writes that go through count. The rates are counted in
+the component's `writeLimits` table, pruned hourly. A client can make up its
+forwarded address, so the per-page limits are the ones that always hold.
 
 ## Sharing
 

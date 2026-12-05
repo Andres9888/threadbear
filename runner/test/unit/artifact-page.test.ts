@@ -41,6 +41,8 @@ test('artifacts allow up to 10 MiB and run authored scripts inside an opaque off
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  // No opener to postMessage to (cross-lab review of Daybreak 229).
+  assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
   const policy = response.headers.get('content-security-policy') ?? '';
   assert.equal(policy, ARTIFACT_CSP);
   assert.match(policy, /(?:^|; )frame-src 'none'(?:;|$)/);
@@ -534,6 +536,11 @@ test('the frame guard removes nested frames, in shadow roots too, and clears a p
   assert.equal(frame.observed.at(-1), root);
   const inShadow = frame.addFrame(root);
   assert.equal(frame.removed.at(-1), inShadow);
+  // A setter on Array.prototype can't keep a root off the list (Gemini's review).
+  runInNewContext('Object.defineProperty(Array.prototype, 1, { set() {}, configurable: true })', frame.win);
+  const hidden = host.attachShadow({ mode: 'closed' });
+  const inHidden = frame.addFrame(hidden);
+  assert.equal(frame.removed.at(-1), inHidden);
   assert.equal(frame.cleared(), 0);
 
   // A frame it can't find or remove but the window still counts: the whole page goes.
@@ -551,12 +558,13 @@ test('declarative shadow roots are switched off, in the page and in what its scr
   el.setHTMLUnsafe('<template SHADOWROOTMODE=open>');
   (frame.win.Document as unknown as { parseHTMLUnsafe(html: string): void }).parseHTMLUnsafe('<template shadowrootmode=open>');
   assert.deepEqual(frame.parsed, ['<template tbDsdOff=open>', '<template tbDsdOff=open>']);
-  // Split across document.write calls: the attribute's name is broken where the calls meet.
+  // A write that ends partway into the name gets a zero-width space, so the
+  // next write (or the page after the script) can't finish it.
   frame.document.write('<div><template shadowroot');
   frame.document.write('mode="closed">', '<p>');
   frame.document.writeln('<template shadowrootmode=open>');
-  frame.document.write('plain');
-  assert.deepEqual(frame.written, ['<div><template shadowroot', '_mode="closed"><p>', '<template tbDsdOff=open>', 'plain']);
+  frame.document.write('plain', ' S');
+  assert.deepEqual(frame.written, ['<div><template shadowroot\u200b', 'mode="closed"><p>', '<template tbDsdOff=open>', 'plain S\u200b']);
 });
 
 test('a frame guard that cannot take hold stops the page before anything authored runs', async () => {

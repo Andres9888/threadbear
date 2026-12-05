@@ -98,6 +98,9 @@ export const ARTIFACT_CSP = artifactCsp();
 
 const baseHeaders = {
   'Cache-Control': 'no-store',
+  // A tab that opened this one could otherwise hear from the page through
+  // top.opener.postMessage, round connect-src (cross-lab review of 229).
+  'Cross-Origin-Opener-Policy': 'same-origin',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-DNS-Prefetch-Control': 'off',
@@ -166,8 +169,12 @@ const VIEWER_URL = '"tb:viewer-url"';
 //   now reports; one we can't see (window.length still counts it) clears the
 //   whole page. A shadow root made without attachShadow can't be seen, so
 //   declarative ones are switched off: the viewer renames shadowrootmode in
-//   the page, and here in what scripts parse (across document.write calls
-//   too), and clones never copy one (clonable is turned off).
+//   the page, and here in what scripts parse; a document.write ending with
+//   the start of that name gets a zero-width space, so what's parsed next
+//   (the next write, or the page after the script) can't finish it; and
+//   clones never copy one (clonable is turned off).
+// It never [[Set]]s on anything the page could give a setter (roots grow by
+// defineProperty), so Array.prototype setters can't hide a root from it.
 // Anything this can't set up stops the page before authored markup loads.
 // Everything it uses later is taken now, before the page can replace it.
 export const DSD_OFF = 'tbDsdOff';
@@ -185,15 +192,16 @@ const check=()=>{sweep(D,qsD);for(let i=0;i<roots.length;i++)sweep(roots[i],qsF)
 const mo=new MutationObserver(check);const opts=create(null);opts.childList=true;opts.subtree=true;
 apply(observe,mo,[D,opts]);
 const lock=(o,k,value)=>def(o,k,{value,writable:false,configurable:false});
-lock(Element.prototype,'attachShadow',function attachShadow(init){const o=create(null);if(init!==null&&init!==undefined)for(const k of ['mode','delegatesFocus','slotAssignment','serializable','customElementRegistry','referenceTarget'])o[k]=init[k];o.clonable=false;const root=apply(attach,this,[o]);try{apply(observe,mo,[root,opts])}catch(e){apply(clear,D,[]);throw e}roots[roots.length]=root;return root});
+const keys=['mode','delegatesFocus','slotAssignment','serializable','customElementRegistry','referenceTarget'];
+lock(Element.prototype,'attachShadow',function attachShadow(init){const o=create(null);if(init!==null&&init!==undefined)for(let i=0;i<keys.length;i++)o[keys[i]]=init[keys[i]];o.clonable=false;const root=apply(attach,this,[o]);try{apply(observe,mo,[root,opts])}catch(e){apply(clear,D,[]);throw e}def(roots,roots.length,{value:root,writable:true,enumerable:true,configurable:true});return root});
 const T=[];for(const c of 'shadowrootmode')T[T.length]=c.charCodeAt(0);
 const at=(s,i)=>{if(i<0||i+14>s.length)return false;for(let k=0;k<14;k++)if((apply(cc,s,[i+k])|32)!==T[k])return false;return true};
 const off=s=>{let out='',from=0;for(let i=0;i+14<=s.length;i++)if(at(s,i)){out+=apply(slice,s,[from,i])+'${DSD_OFF}';from=i+14;i+=13}return out+apply(slice,s,[from])};
 const wrap=f=>function(html){const a=[off(str(html))];for(let i=1;i<arguments.length;i++)a[i]=arguments[i];return apply(f,this,a)};
 for(const [o,names] of [[Element.prototype,['setHTMLUnsafe','setHTML']],[ShadowRoot.prototype,['setHTMLUnsafe','setHTML']],[Document,['parseHTMLUnsafe','parseHTML']]])for(const k of names)if(typeof o[k]==='function')lock(o,k,wrap(o[k]));
 for(const o of [Element.prototype,ShadowRoot.prototype,Document.prototype,Document,Range.prototype])for(const k of O.getOwnPropertyNames(o))if(/^stream\\w*HTML/i.test(k))lock(o,k,()=>{throw new TypeError('Not available here')});
-let tail='';
-for(const k of ['write','writeln']){const f=Document.prototype[k];lock(Document.prototype,k,function(){let s='';for(let i=0;i<arguments.length;i++)s+=str(arguments[i]);s=off(s);for(let p=0;p<tail.length;p++)if(at(tail+s,p)){s='_'+s;break}tail=apply(slice,tail+s,[-13]);return apply(f,this,[s])})}
+const opensName=s=>{for(let n=s.length<13?s.length:13;n>0;n--){let k=0;while(k<n&&(apply(cc,s,[s.length-n+k])|32)===T[k])k++;if(k===n)return true}return false};
+for(const k of ['write','writeln']){const f=Document.prototype[k];lock(Document.prototype,k,function(){let s='';for(let i=0;i<arguments.length;i++)s+=str(arguments[i]);s=off(s);if(opensName(s))s+='\u200b';return apply(f,this,[s])})}
 }catch{try{W.stop()}finally{D.documentElement.replaceChildren()}}})();`;
 
 function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {

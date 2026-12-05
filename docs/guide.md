@@ -602,10 +602,11 @@ its header opens it with your access, for reading the RSVPs, say. A table
 holds at most `maxRows` rows (500 unless set, 1000 at most) of up to 8 KB
 each, and `fields`, when given, fixes each row's fields and their types
 (`string`, `number`, `boolean` or `any`). So one visitor can't fill a table,
-changes from anyone without your access are limited: 30 every ten minutes and
-100 a day from one place, 200 every ten minutes to one page, and the call
-fails with status 429 and a "try again in" message past that. Yours never
-count. Taking a table out of the
+changes from anyone without your access are limited: one place can hold a
+tenth of a table's rows (at least 5) and make 30 changes every ten minutes,
+and a page takes 200 changes every ten minutes and 400 a day. Past that the
+call fails with status 429 and says how long to wait. Yours never count, and
+deleting rows makes room again. Taking a table out of the
 declaration deletes its rows, but only when the page names `threadbear-tables` in just that one declaration (or nowhere): anything less clear keeps the stored tables and says why. **Remove web copy** deletes them all.
 
 In the Mac app, a page with tables gets a **Data** button beside **Copy link**, with how many rows it holds. It swaps the page for its saved rows: a tab per table, newest first, **Export CSV** (every row, to Downloads), **Refresh**, and the bin on a row to delete it (a second click confirms). While it's open, new rows show up by themselves within a second or so; if you've loaded older rows with **Load more**, only the counts update, so you don't lose your place, and **Refresh** brings in the newest.
