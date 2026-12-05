@@ -19,7 +19,7 @@ import type { ThreadMoving } from './moves.ts';
 // cause: the reviewer's word on whether the change caused a finding or it
 // was there before. The runner's own: the card and the backend don't get it.
 export type LedgerFinding = ReviewFinding & { cause?: 'change' | 'before' };
-export type LabLedger = Omit<LabReviewLedger, 'findings'> & { findings: LedgerFinding[]; delivered?: number; answered?: number; baseLines?: number; fixLines?: number };
+export type LabLedger = Omit<LabReviewLedger, 'findings'> & { findings: LedgerFinding[]; delivered?: number; answered?: number; baseLines?: number; fixLines?: number; basePanel?: true };
 // A reviewer's verdict: its findings, none when nothing holds up.
 export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim' | 'where' | 'case' | 'cause'>[] };
 

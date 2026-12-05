@@ -8,10 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CODEX_FLAGS, FakeAccounts, FakeAdapter, makeHarness, testConfig, tick, tmpDir, withCodex, ACCOUNTS } from '../helpers/fakes.ts';
 import { Runner, type Notification } from '../../src/runner.ts';
-import { ThreadStore } from '../../src/store.ts';
+import { ThreadStore, type LabLedger } from '../../src/store.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
-import { FINDINGS_REFUSED, LAB_REVIEW_ROUNDS, findingsProblem, parseAnswers, parseVerdict } from '../../src/runner/lab-review.ts';
+import { FINDINGS_REFUSED, LAB_REVIEW_ROUNDS, applyAnswers, findingsProblem, parseAnswers, parseVerdict } from '../../src/runner/lab-review.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { loadConfig } from '../../src/config.ts';
 import { SettingsService, settingsMethods } from '../../src/settings.ts';
@@ -1160,6 +1160,10 @@ test('labReview: parked needs a note, and is refused for a finding the reviewer 
   assert.match(findingsProblem({ open }, answer({ outcome: 'parked', note: 'Old.' }, { outcome: 'fixed' }), 'nothing')!, /#1 .*this change caused.*dispute/);
   assert.equal(findingsProblem({ open }, answer({ outcome: 'fixed' }, { outcome: 'parked', note: 'Old.' }), 'nothing'), undefined);
   assert.equal(parseVerdict({ findings: [{ claim: 'x', cause: 'before' }, { claim: 'y', cause: 'nonsense' }] })!.findings.map((f) => f.cause).join(), 'before,');
+  // Taken anyway after the refusals: the refused park isn't an answer.
+  const ledger: LabLedger = { reviewer: 'Codex', independent: true, rounds: 1, threadId: 't', passed: false, delivered: 1, findings: open.map((f) => ({ ...f })) };
+  applyAnswers(ledger, answer({ outcome: 'parked', note: 'Old.' }, { outcome: 'parked', note: 'Old.' }));
+  assert.deepEqual(ledger.findings.map((f) => f.outcome), [undefined, 'parked', 'parked']);
 });
 
 test('labReview: the next round is told what was parked, to check it really was there before', () => {

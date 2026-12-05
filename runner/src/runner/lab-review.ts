@@ -136,7 +136,7 @@ export const labReviewPart = {
     if (rec.confined) return undefined;
     // A fix round keeps the kind of review the change began with: a big
     // fix to a small change doesn't bring in the panel.
-    const logins = this.reviewLogins(rec, fixing ? Boolean(rec.labReview?.panel) : panelChange(change, this.cfg.labPanelLines));
+    const logins = this.reviewLogins(rec, fixing ? Boolean(rec.labReview?.basePanel) : panelChange(change, this.cfg.labPanelLines));
     if (!logins.length) {
       this.emit(st, { type: 'system.note', text: rec.outside ? 'Not reviewed: while an email holds this thread back only a Claude login reviews it, and none has room.' : 'Not reviewed: there is no other login on this runner to review the change with.' });
       // Said once, until the next message from Mike.
@@ -175,6 +175,7 @@ export const labReviewPart = {
       ...(started.length > 1 ? { panel: started.map((x) => ({ reviewer: x.who, threadId: x.threadId, independent: x.independent })) } : {}),
     });
     if (round === 1) rec.labReview.baseLines = changeLines(change);
+    if (round === 1 && started.length > 1) rec.labReview.basePanel = true;
     this.markDirty(st);
     const ids = started.map((x) => x.threadId);
     const threads = ids.map((x) => x.slice(0, 8)).join(', ');
@@ -630,7 +631,7 @@ export function reviewBrief(p: { rec: ThreadRecord; ask: string; reply?: string;
       : '',
     'Try to break it: wrong behaviour, edge cases, old data and first-run paths, races, security holes, and tests that pass without testing what they claim. Check each finding against the code before you report it. Reply with what holds up, most serious first: the file and line, what goes wrong, and a concrete case that shows it. Leave out style and naming. Report what this change breaks or makes worse; a problem that was already there, in code the change left alone, only when it is serious. If nothing holds up, say so in one line. Your reply goes back to that thread as it is.',
     '',
-    'Give your verdict in end_turn too, in its `findings`: one entry per finding that holds up, most serious first, as `{ "severity": "high" | "medium" | "low", "where": "file:line", "claim": "what goes wrong, one sentence", "case": "the concrete case that shows it", "cause": "change" | "before" }`, or `findings: []` when nothing holds up. `cause` is "change" when this change caused it or made it worse, "before" when it was already there. The agent has to answer each one before it can finish, and fixes only what the change caused.',
+    'Give your verdict in end_turn too, in its `findings`: one entry per finding that holds up, most serious first, as `{ "severity": "high" | "medium" | "low", "where": "file:line", "claim": "what goes wrong, one sentence", "case": "the concrete case that shows it", "cause": "change" | "before" }`, or `findings: []` when nothing holds up. `cause` is "change" when this change caused it or made it worse, "before" when it was already there before the first change this thread made (in a later round, not merely before the fix). The agent has to answer each one before it can finish, and fixes only what the change caused.',
     p.lean ? `\n${READING_BUDGET}` : '',
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '').join('\n');
 }
@@ -644,6 +645,7 @@ export function startRound(ledger: LabLedger | undefined, r: { reviewer: string;
     ...(ledger?.delivered !== undefined ? { delivered: ledger.delivered } : {}),
     ...(ledger?.answered !== undefined ? { answered: ledger.answered } : {}),
     ...(ledger?.baseLines !== undefined ? { baseLines: ledger.baseLines } : {}),
+    ...(ledger?.basePanel ? { basePanel: true as const } : {}),
     ...(ledger?.fixLines !== undefined ? { fixLines: ledger.fixLines } : {}),
     ...r,
     passed: false,
@@ -763,7 +765,7 @@ export function findingsProblem(review: ReviewOwed | undefined, input: Record<st
     return `${FINDINGS_REFUSED}'s findings you left are for the user to decide, so end_turn needs needs "you" and an ask for each. Call it again with them, or fix them.`;
   }
   if (review.over && (needs !== 'you' || !asks)) {
-    return `${FINDINGS_REFUSED}'s fixes have come to ${review.over.fix} lines, more than the ${review.over.limit} the change it reviewed allows, and a review shouldn't grow the job. Cut them back to what the change itself caused and park the rest, or call end_turn again with needs "you" and an ask: say what the bigger fix is for and ask whether to keep it.`;
+    return `${FINDINGS_REFUSED}'s fixes have come to ${review.over.fix} lines, more than the ${review.over.limit} the change it reviewed allows, and a review shouldn't grow the job. Don't edit further (an edit taken back still counts): call end_turn again with needs "you" and an ask saying what the bigger fix is for and asking whether to keep it.`;
   }
   return undefined;
 }
@@ -809,7 +811,9 @@ export function applyAnswers(ledger: LabLedger, input: Record<string, unknown> |
   for (const f of ledger.findings) {
     if (f.round !== ledger.rounds) continue;
     const a = answers.get(f.id);
-    if (!a) continue;
+    // Parked when the reviewer says the change caused it: refused
+    // (findingsProblem), so not an answer if the turn ends anyway.
+    if (!a || (a.outcome === 'parked' && f.cause === 'change')) continue;
     f.outcome = a.outcome;
     if (a.note) f.note = a.note;
     else delete f.note;
@@ -819,7 +823,8 @@ export function applyAnswers(ledger: LabLedger, input: Record<string, unknown> |
 
 // What the card shows: the ledger without the runner's own bookkeeping.
 export function ledgerCard(ledger: LabLedger): LabReviewLedger {
-  const { delivered: _d, answered: _a, baseLines: _b, fixLines: _f, ...card } = ledger;
+  const { delivered: _d, answered: _a, baseLines: _b, fixLines: _f, basePanel: _p, ...card } = ledger;
+  void _p;
   void _d;
   void _a;
   void _b;
