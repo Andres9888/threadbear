@@ -8,6 +8,7 @@ import { paths } from './config.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import type { LateChecks, WakeWhen } from './wake-when.ts';
 import type { RuleAsk } from './rule-cards.ts';
+import type { ThreadMoving } from './moves.ts';
 
 // Review by another lab's ledger as the runner keeps it: what goes on the
 // card (LabReviewLedger), plus where it is. delivered: the latest round's
@@ -427,6 +428,10 @@ export type ThreadRecord = {
   // itself (Codex) is waiting for the next turn, which says so. The
   // session carries on; there's no handoff.
   moved?: { fromCwd: string };
+  // Persisted while a cross-runner move is actively freezing this thread on S,
+  // so a runner restart mid-move keeps it frozen until Convex settles the move
+  // (Moves F3). Stripped when packed or adopted on T.
+  moving?: ThreadMoving;
   sessionUsed?: boolean; // nativeSessionId has a transcript, so the next start resumes it
   sessionCostTotal?: number; // the CLI's running total_cost_usd for this native session
   lastTurnCompletedSeq: number;

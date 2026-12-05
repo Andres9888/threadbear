@@ -1223,6 +1223,7 @@ export class Runner {
         rec.lastSeq >= 0;
       if (!archivedQuiet) rec.lastSeq = this.store.log(rec.id).lastSeq;
       const st: ThreadState = { rec, rt: newRuntime(Date.parse(rec.lastActivityAt) || 0) };
+      if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
       // A box's restored thread: nothing starts (recovery, a carry-on, a
       // wake) until its worktree's setup has run (setUpRestored).
       if (this.boxHolds.length && rec.id === this.boxThread) st.rt.holds = new Set(this.boxHolds);
@@ -1535,7 +1536,14 @@ export class Runner {
   }
 
   rescanAccounts(): void {
-    const list = this.safeAccounts();
+    let listed: Account[] | undefined;
+    try {
+      listed = this.accounts.list();
+    } catch (e) {
+      this.log.warn('could not list the accounts', { error: String(e) });
+    }
+    const list = listed ?? [];
+    if (listed) this.renewTokens(listed);
     const fresh = new Set(list.filter((a) => !this.probed.has(a.id)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id));
     if (accountsKey(list) !== this.accountsShown) this.accountsChanged();
@@ -1567,6 +1575,16 @@ export class Runner {
   // renewed, a login added, hidden or noted): login-share.ts sends again.
   onAccountsChanged?: () => void;
   renewTokens(accounts: Account[]): void {
+    const present = new Set(accounts.map((a) => a.id));
+    for (const id of [...this.tokenKeys.keys()]) {
+      if (!present.has(id)) this.tokenKeys.delete(id);
+    }
+    for (const st of this.threads.values()) {
+      if (!st.rt.session || present.has(st.rec.accountId)) continue;
+      this.cli(st, { kind: 'leave' });
+      if (!st.rt.turn) this.releaseSession(st);
+      this.log.info('a login was removed; its session is released', { threadId: st.rec.id, accountId: st.rec.accountId });
+    }
     for (const a of accounts) {
       if (a.provider !== 'claude') continue;
       const key = JSON.stringify(a.yearToken ?? null);
@@ -1587,8 +1605,14 @@ export class Runner {
     // A login added, or a usage reading that shows room again, can carry
     // on a thread waiting for room in its pool.
     this.armRoomTimer();
-    const accounts = this.safeAccounts();
-    this.renewTokens(accounts);
+    let listed: Account[] | undefined;
+    try {
+      listed = this.accounts.list();
+    } catch (e) {
+      this.log.warn('could not list the accounts', { error: String(e) });
+    }
+    const accounts = listed ?? [];
+    if (listed) this.renewTokens(listed);
     // The built-in pools follow the login list.
     const pools = this.pools(accounts);
     const poolsKey = JSON.stringify(pools);
@@ -2424,6 +2448,25 @@ export class Runner {
     return this.summary(this.mustGet(threadId));
   }
 
+  // Whether the thread is currently hibernating for a sleep that shouldn't be
+  // cut short by a stale app-restart watch (Hibernate B3): Mike's own timed/
+  // words snooze, runner restart/release, or waitFor threads. Agent backstop
+  // snoozes (`by: 'agent'`) and `runs` (e.g. wait_for_app_restart paired with
+  // end_turn snooze/waitForRuns) still wake on app restart.
+  isHibernatingForOtherThanApp(threadId: string): boolean {
+    const st = this.threads.get(threadId);
+    if (!st) return false;
+    const place = placeOf(st.rec);
+    if (place.kind !== 'snoozed') return false;
+    const until = Date.parse(place.sleep.until);
+    if (Number.isFinite(until) && until <= this.clock.now()) return false;
+    const kind = place.sleep.for;
+    if (kind.kind === 'app' || kind.kind === 'runs') return false;
+    if (kind.kind === 'time' && kind.by === 'agent') return false;
+    if (kind.kind === 'words' && kind.wakeWhen.by === 'agent') return false;
+    return true;
+  }
+
   private subagentReads = new SubagentTranscripts();
 
   // A thread's queue, for a resume after a restart to find its own copy
@@ -2957,7 +3000,7 @@ export class Runner {
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn || !runningSession(rt) || this.stopping || rt.editing) return false;
-    if (ahead.some(q => !isAutomaticInput(q)) || rec.handoff || rec.moved || rt.releaseWhenIdle || turn.interruptRequested) return false;
+    if (ahead.some(q => !isAutomaticInput(q)) || rec.handoff || rec.moved || rt.releaseWhenIdle || turn.interruptRequested || !this.accounts.get(rec.accountId)) return false;
     // Nor into a compaction or review (a skill's turn takes them).
     if (turn.noSteer || turn.local) return false;
     return !turn.auto || Boolean(turn.cliStarted);
@@ -3283,7 +3326,7 @@ export class Runner {
     // A folder, account or settings change asked for a fresh CLI, or a CLI
     // update came in since this one started. (One already closing goes
     // anyway: the turn waits for it below.)
-    if (runningSession(rt) && (rt.releaseWhenIdle || rec.handoff || (rt.versionMove && rt.tasks.length === 0))) this.releaseSession(st);
+    if (runningSession(rt) && (rt.releaseWhenIdle || rec.handoff || !this.accounts.get(rec.accountId) || (rt.versionMove && rt.tasks.length === 0))) this.releaseSession(st);
     // The folder's Claude Code hooks were trusted since the CLI started
     // without them, or new ones came that aren't (a pull): a fresh CLI
     // reads the folder's settings again.
@@ -3410,6 +3453,11 @@ export class Runner {
     // Mike's, or into a turn held back (runner/outside.ts, mailMayGo).
     const held = this.heldMailFor(st, Boolean(command) || !this.mailMayGo(st, msg.byOwner));
     if (held.mail) text = `${held.mail}\n\n${text}`;
+    if (runningSession(rt) && !this.accounts.get(rec.accountId)) {
+      this.releaseSession(st);
+      while (rt.closing) await rt.closing;
+      if (gone()) return;
+    }
     if (!rt.session) {
       const account = this.accounts.get(rec.accountId);
       if (!account) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);

@@ -2219,3 +2219,37 @@ test('unhinted new threads prefer a main provider while explicit backup provider
   h.setUsage('codex-main', room(0, 30, true));
   assert.equal(h.runner.pickForNew({ poolId: 'main', cwd: '/x' })?.accountId, 'claude-main');
 });
+
+test('a removed login releases its live CLI session and cannot run further turns', async () => {
+  const h = poolHarness();
+  const { thread } = h.runner.create({ text: 'first', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  s.result();
+  assert.equal(s.ended, false);
+  // Shared login taken back and rescanned: idle session is released right away.
+  h.fake.base = h.fake.base.filter((a) => a.id !== 'claude-3');
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(s.ended, true, 'idle CLI session released on rescan');
+  // Next message fails cleanly instead of reusing the revoked session.
+  h.runner.send(thread.id, 'second');
+  await tick();
+  assert.equal(s.sent.length, 1, 'old CLI never received the second turn');
+  assert.equal(h.runner.get(thread.id).status, 'error');
+});
+
+test('deliver drops a live session whose login disappeared even before a rescan', async () => {
+  const h = poolHarness();
+  const { thread } = h.runner.create({ text: 'first', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  s.result();
+  // Account removed without calling rescanAccounts yet.
+  h.fake.base = h.fake.base.filter((a) => a.id !== 'claude-3');
+  h.runner.send(thread.id, 'second');
+  await tick();
+  assert.equal(s.ended, true, 'live CLI session released by deliver');
+  assert.equal(s.sent.length, 1, 'revoked CLI never got the turn');
+  assert.equal(h.runner.get(thread.id).status, 'error');
+});
