@@ -1573,6 +1573,8 @@ editor on Once with that time filled in, ready to check and save, and
 a minute after the thread's login has room again (or, on a pool, the first
 of its logins of that kind), or with room left, after the next reset of a
 limit it has used. With old readings, or none saying when, it's greyed out.
+To hide the arrow, turn off Settings > Appearance > Message box > Show
+the Send later arrow; right-clicking Send still offers the same menu.
 A schedule sends only words, so pictures in the box stay there.
 
 The Scheduled view lists them under Active, Paused and Done, with
