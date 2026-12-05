@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -924,6 +924,11 @@ test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () 
   assert.ok(planRuleCovers('Skill(deploy)', 'Skill', {}));
   assert.ok(!planRuleCovers('WebFetch', 'WebFetch', {}));
   assert.ok(!planRuleCovers('*', 'Read', {}));
+  // A continuation joins words, as the shell does (Gemini's fifth review).
+  assert.ok(planRuleCovers('Bash(git push:*)', 'Bash', { command: 'git pu\\\nsh origin' }));
+  assert.equal(planOtherMatcher(['*']), '.*');
+  assert.equal(planOtherMatcher(['Team*']), '.*');
+  assert.match('TeamCreate', new RegExp(`^(?:${planOtherMatcher(['TeamCreate'])})$`));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {

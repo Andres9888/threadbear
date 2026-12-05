@@ -396,7 +396,7 @@ export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks befor
 const PLAN_EDIT_TOOLS = new Set([...EDIT_TOOLS, 'NotebookEdit']);
 const PLAN_SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task', 'Agent', 'AskUserQuestion', 'ExitPlanMode', 'BashOutput', 'TaskOutput']);
-const shellWords = (text: string) => text.replace(/\\\r?\n/g, ' ').replace(/["'\\]/g, '').replace(/\s+/g, ' ').trim();
+const shellWords = (text: string) => text.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '').replace(/\s+/g, ' ').trim();
 export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>): boolean {
   const m = /^([^(]+?)(?:\(([\s\S]*)\))?$/.exec(rule.trim());
   if (!m) return false;
@@ -486,6 +486,8 @@ const MAIN_HOOK = new RegExp(`^(?:${[QUEUE_HOOK_MATCHER, ...SECRETS_ONLY_TOOLS].
 // Plan first's second hook, with those the thread's saved rules name.
 const PLAN_OTHER_TOOLS = ['CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Skill', 'SlashCommand', 'KillShell', 'KillBash', 'TaskStop', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow', 'PushNotification', 'NotebookEdit'];
 export function planOtherMatcher(rules: readonly string[]): string {
+  // A rule whose tool name has a * in it could name any tool.
+  if (rules.some((r) => /^[^(]*\*/.test(r.trim()) && !r.trim().startsWith('mcp__'))) return '.*';
   const named = rules.map((r) => /^([A-Za-z][\w-]*)(?:\(|$)/.exec(r.trim())?.[1]).filter((n): n is string => !!n && !n.startsWith('mcp__') && !MAIN_HOOK.test(n) && !PLAN_FREE_TOOLS.has(n));
   return [...new Set([...PLAN_OTHER_TOOLS, ...named])].filter((n) => !MAIN_HOOK.test(n)).join('|');
 }
@@ -559,8 +561,11 @@ class ClaudeSession implements AgentSession {
   private endTurnTaken = false;
   // askBeforeEveryTool was called.
   private askEvery = false;
-  // The thread's saved Always allow rules this session has (planRuleCovers).
+  // The thread's saved Always allow rules this session has (planRuleCovers),
+  // and the tools Plan first's second hook is for, fixed at the start.
   private savedRules = new Set<string>();
+  private planOther = '';
+  private planOtherRe = /^$/;
   // One reply: whether this session's end_turn is that kind, and whether
   // the agent has written words since the turn's end_turn.
   private oneReply = false;
@@ -636,6 +641,8 @@ class ClaudeSession implements AgentSession {
     // why, as failIfUnavailable would refuse the whole CLI instead.
     this.sandboxProblem = this.nativeSandbox ? (deps.sandboxProblem ?? (() => nativeSandboxProblem(deps.platform ?? process.platform)))() : undefined;
     if (this.sandboxProblem) this.secretsSandbox = false;
+    this.planOther = planOtherMatcher((opts.allowRules ?? []).filter((r) => !isTbPrefixRule(r)));
+    this.planOtherRe = new RegExp(`^(?:${this.planOther})$`);
     const options: Options = {
       cwd: opts.cwd,
       pathToClaudeCodeExecutable: deps.claudePath,
@@ -689,7 +696,7 @@ class ClaudeSession implements AgentSession {
           // Plan first for the other tools that change something, and any
           // a saved rule names (onPlanRule; the hook above runs it for its
           // own). A matcher, so other calls make no round trip.
-          { matcher: planOtherMatcher(opts.allowRules ?? []), hooks: [async (input: HookInput) => this.onPlanRule(input) ?? {}] },
+          { matcher: this.planOther, hooks: [async (input: HookInput) => this.onPlanRule(input) ?? {}] },
         ],
         SessionStart: [{ hooks: [async (input) => this.onCompact(input)] }],
 
@@ -1393,7 +1400,9 @@ class ClaudeSession implements AgentSession {
         input: card.input,
         wholeInput: input,
         // "Always allow" would defeat a tool that's meant to ask every time.
-        canAlwaysAllow: !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan',
+        // Nor kept in Plan first, nor for a tool no hook could hold to Plan
+        // first later (planOtherMatcher is fixed when the session starts).
+        canAlwaysAllow: !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan' && (MAIN_HOOK.test(name) || this.planOtherRe.test(name) || PLAN_FREE_TOOLS.has(name)),
         ...(outsideSend ? { noReview: true as const } : {}),
         signal: o.signal,
         ...(waiting?.queued.length ? { queued: waiting.queued } : {}),
