@@ -1370,7 +1370,7 @@ export class Runner {
       if (params.origin === 'schedule' && params.scheduleId && this.wasScheduleDeleted(params.scheduleId)) {
         throw new RpcError(ErrorCode.other, 'The schedule was deleted before its thread could start.');
       }
-      return this.create(params);
+      return this.create(params, { probed: pending });
     }
   }
 

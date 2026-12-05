@@ -928,6 +928,28 @@ test('a cold OpenCode list defers ambiguous names and retries a failed probe wit
   assert.equal(open.sessions.length, 4);
 });
 
+test("a model another login lists by alias still starts when an ACP model list won't load", async () => {
+  const cursor = new FakeAdapter('cursor');
+  let probes = 0;
+  cursor.models = async () => {
+    probes++;
+    throw new Error('The agent exited (code 1)');
+  };
+  const claude = new FakeAdapter();
+  const h = makeHarness(undefined, {}, {
+    adapters: { claude, cursor },
+    accounts: new FakeAccounts([
+      listedLogin('claude', 'claude', [modelChoice('opus', 'claude-opus-5-5')]),
+      listedLogin('cursor', 'cursor'),
+    ]),
+  });
+  await tick();
+  const { thread } = await h.runner.createAfterModelProbe({ text: 'Start', model: 'claude-opus-5-5', origin: 'schedule' });
+  assert.ok(probes >= 1);
+  assert.equal(thread.accountId, 'claude');
+  assert.equal(cursor.sessions.length, 0);
+});
+
 test('a create waits for the OpenCode deadline before returning busy without a thread', async () => {
   const open = new FakeAdapter('opencode');
   open.models = async () => new Promise(() => {});
