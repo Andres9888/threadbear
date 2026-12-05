@@ -881,7 +881,7 @@ function snapshotRoot(): string {
 // without waiting. The copy is somewhere a thread's sandbox may read, so
 // never one of the runner's secrets, whatever name it has here (Codex's
 // third review).
-function fileBytes(file: string, own = false): Buffer | undefined {
+function fileBytes(file: string, own = false, cap = SNAPSHOT_CAP): Buffer | undefined {
   let fd: number;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
@@ -895,7 +895,7 @@ function fileBytes(file: string, own = false): Buffer | undefined {
     // The copy's own files are in the secrets' company now
     // (protectedRunnerPaths), so they're read without that check.
     if (!own && runnerSecret(st)) throw new Error(`${file} is one of Threadbear's own secrets, so Threadbear left git alone.`);
-    if (st.size > SNAPSHOT_CAP) throw new Error(`${file} is too big for Threadbear to copy.`);
+    if (st.size > cap) throw new Error(`${file} is too big for Threadbear to copy.`);
     // At most the size it had: one that grows meanwhile isn't read on
     // (Codex's fifth review).
     const buf = Buffer.alloc(st.size);
@@ -1095,11 +1095,79 @@ function finishSnapshot(s: Snapshot): string | undefined {
   }
 }
 
+// git add looks inside each submodule its index has, running git there
+// with the submodule's own config (its filters as the owner), and no
+// setting or flag of add's stops it (it reads no diff.ignoreSubmodules,
+// whatever .gitmodules says). So add runs on a copy of the index taken
+// under git's own index.lock, held till it ends: one with a submodule in it
+// is refused, and none can be added to it after that check (Daybreak 228's
+// follow-up). A new nested repository add puts in is added after git
+// looks, as a gitlink, not looked inside. Its result goes back by the same
+// lock, only over the index that was copied.
+type IndexCopy = { real: string; lock: string; fd: number; dir: string; copy: string; before?: Buffer; file?: { dev: number; ino: number } };
+const INDEX_CAP = 1024 * 1024 * 1024;
+function takeIndex(real: string): IndexCopy {
+  const lock = `${real}.lock`;
+  let fd: number;
+  try {
+    fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o644);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`another git is using this repository's index (${lock} is there), so Threadbear left git add alone.`);
+    throw e;
+  }
+  let dir: string | undefined;
+  try {
+    const st = fs.lstatSync(real, { throwIfNoEntry: false });
+    if (st && !st.isFile()) throw new Error("this repository's index isn't a plain file, so Threadbear left git add alone.");
+    const before = st ? fileBytes(real, false, INDEX_CAP) : undefined;
+    dir = fs.mkdtempSync(path.join(snapshotRoot(), 'index-'));
+    const copy = path.join(dir, 'index');
+    if (before) fs.writeFileSync(copy, before, { flag: 'wx', mode: 0o600 });
+    return { real, lock, fd, dir, copy, ...(before ? { before } : {}), ...(st ? { file: { dev: st.dev, ino: st.ino } } : {}) };
+  } catch (e) {
+    try { fs.closeSync(fd); } catch { /* Closed already. */ }
+    try { fs.unlinkSync(lock); } catch { /* Gone already. */ }
+    if (dir) removeSnapshot(dir);
+    throw e;
+  }
+}
+// Puts git add's index in place of the one copied (when it ran and changed
+// it), and lets the lock go either way.
+function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
+  let renamed = false;
+  try {
+    if (!ok) return undefined;
+    const after = fileBytes(x.copy, true, INDEX_CAP);
+    if (!after || (x.before && after.equals(x.before))) return undefined;
+    const changed = "this repository's index changed while Threadbear's git add ran, so what it added wasn't saved.";
+    const st = fs.lstatSync(x.real, { throwIfNoEntry: false });
+    if (x.file ? !st?.isFile() || st.dev !== x.file.dev || st.ino !== x.file.ino : st) return changed;
+    const current = st ? fileBytes(x.real, false, INDEX_CAP) : undefined;
+    if (!!current !== !!x.before || (current && x.before && !current.equals(x.before))) return changed;
+    // Still the lock this took, not one swapped in for it.
+    const held = fs.fstatSync(x.fd), there = fs.lstatSync(x.lock, { throwIfNoEntry: false });
+    if (!there?.isFile() || there.dev !== held.dev || there.ino !== held.ino) return changed;
+    fs.writeFileSync(x.fd, after);
+    fs.closeSync(x.fd);
+    fs.renameSync(x.lock, x.real);
+    renamed = true;
+    return undefined;
+  } catch (e) {
+    return `Threadbear couldn't save what git add put in this repository's index: ${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    if (!renamed) {
+      try { fs.closeSync(x.fd); } catch { /* Closed already. */ }
+      try { fs.unlinkSync(x.lock); } catch { /* Gone already. */ }
+    }
+    removeSnapshot(x.dir);
+  }
+}
+
 // Everything untrustedGit and untrustedGitRunSync do before the command:
 // read the repo's config (the same variables as the command, so it reads
 // the config the command will), the checks above, and the -c settings. Ends
 // with the command to run, or the failure to return instead.
-type Prepared = { run: GitStep; source?: Snapshot; targets: Snapshot[]; scratch?: string } | { result: UntrustedGitResult };
+type Prepared = { run: GitStep; source?: Snapshot; targets: Snapshot[]; scratch?: string; index?: IndexCopy } | { result: UntrustedGitResult };
 function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOptions): Generator<GitStep, Prepared, UntrustedGitResult> {
   // An empty GIT_ASKPASS stops git asking any program, core.askPass too.
   // No lazy fetch even for a fetch: a local origin's upload-pack inherits
@@ -1130,6 +1198,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
   let source: Snapshot | undefined;
   const targets: Snapshot[] = [];
   let scratch: string | undefined;
+  let index: IndexCopy | undefined;
   let handedOff = false;
   try {
     let where: UntrustedGitResult | undefined;
@@ -1194,6 +1263,15 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         if (!off.ok) throw new Error("Threadbear couldn't read this repository's per-worktree git config.");
         snap.written = fs.readFileSync(own);
         snap.merged = true;
+      }
+      if (sub === 'add') {
+        const given = opts.env?.GIT_INDEX_FILE;
+        index = takeIndex(given ? path.resolve(dir, given) : path.join(gitDir, 'index'));
+        for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
+        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'ls-files', '--stage', '-z'], env: listEnv, timeoutMs: short };
+        if (!staged.ok) throw new Error(`Threadbear couldn't read this repository's index: ${staged.stderr.trim() || `git ls-files exited ${staged.code}`}`);
+        const module = staged.stdout.split('\0').find((l) => l.startsWith('160000 '));
+        if (module) throw new Error(`This repository has a submodule (${module.slice(module.indexOf('\t') + 1)}), and git add would run git inside it with the submodule's own config, so Threadbear doesn't run git add here.`);
       }
     }
     const listed = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--list', '--show-scope', '-z'], env: listEnv, timeoutMs: short, bytes: true };
@@ -1300,11 +1378,14 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
     // What's left of the caller's time, when it gave one.
     const left = opts.timeoutMs === undefined ? timeout : Math.max(1, timeout - (Date.now() - started));
     handedOff = true;
-    return { source, targets, ...(scratch ? { scratch } : {}), run: { cwd: dir, args: [...config, ...extra, '-C', dir, sub, ...inside, ...pack, ...rest], env, timeoutMs: left, ...(opts.bytes ? { bytes: true } : {}), ...(opts.input !== undefined ? { input: opts.input } : {}) } };
+    return { source, targets, ...(scratch ? { scratch } : {}), ...(index ? { index } : {}), run: { cwd: dir, args: [...config, ...extra, '-C', dir, sub, ...inside, ...pack, ...rest], env, timeoutMs: left, ...(opts.bytes ? { bytes: true } : {}), ...(opts.input !== undefined ? { input: opts.input } : {}) } };
   } catch (e) {
     return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
   } finally {
-    if (!handedOff) for (const x of [...(source ? [source] : []), ...targets, ...(scratch ? [{ dir: scratch }] : [])]) removeSnapshot(x.dir);
+    if (!handedOff) {
+      for (const x of [...(source ? [source] : []), ...targets, ...(scratch ? [{ dir: scratch }] : [])]) removeSnapshot(x.dir);
+      if (index) finishIndex(index, false);
+    }
   }
 }
 
@@ -1355,10 +1436,10 @@ export function untrustedGitRunSync(dir: string, args: readonly string[], opts: 
 
 // The command's result, once its snapshots are put away: a config change
 // git made that couldn't be saved fails it.
-function finished({ source, targets, scratch }: { source?: Snapshot; targets: readonly Snapshot[]; scratch?: string }, r: UntrustedGitResult): UntrustedGitResult {
+function finished({ source, targets, scratch, index }: { source?: Snapshot; targets: readonly Snapshot[]; scratch?: string; index?: IndexCopy }, r: UntrustedGitResult): UntrustedGitResult {
   for (const t of targets) removeSnapshot(t.dir);
   if (scratch) removeSnapshot(scratch);
-  const why = source && finishSnapshot(source);
+  const why = [index && finishIndex(index, r.ok), source && finishSnapshot(source)].filter(Boolean).join('\n');
   return why ? { ...r, ok: false, code: r.code || 1, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}${why}` } : r;
 }
 

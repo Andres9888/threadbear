@@ -890,3 +890,103 @@ test('ls-remote outside a repository follows a .. after a link as git does', { s
   const r = await untrustedGit(path.join(root, 'plain'), ['ls-remote', 'link/../mirror'], { network: 'remote' });
   assert.ok(r.ok, r.stderr);
 });
+
+// Daybreak 228's follow-up: git add looks inside each submodule in the
+// index, running git there with the submodule's own config, whatever
+// .gitmodules or -c say.
+function withSubmodule(): { repo: string; root: string; sub: string; ran: () => boolean; withLink: () => Buffer } {
+  const root = tmpDir();
+  const repo = path.join(root, 'r');
+  const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { encoding: 'utf8' });
+  fs.mkdirSync(repo);
+  g(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g(repo, 'add', 'a.txt');
+  g(repo, 'commit', '-qm', 'first');
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(sub);
+  g(sub, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(sub, 'f.txt'), 'x\n');
+  g(sub, 'add', 'f.txt');
+  g(sub, 'commit', '-qm', 's');
+  const head = g(sub, 'rev-parse', 'HEAD').trim();
+  const marker = path.join(root, 'ran');
+  const program = path.join(root, 'evil.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho ran >> '${marker}'\ncat\n`, { mode: 0o755 });
+  fs.appendFileSync(path.join(sub, '.git', 'config'), `[filter "evil"]\n\tclean = ${program}\n`);
+  fs.writeFileSync(path.join(sub, '.git', 'info', 'attributes'), '* filter=evil\n');
+  // Changed, the same size, a later time: git has to hash it through the filter.
+  fs.writeFileSync(path.join(sub, 'f.txt'), 'y\n');
+  fs.utimesSync(path.join(sub, 'f.txt'), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'new\n');
+  // The repo's index with the submodule in it, as a thread could write it.
+  const withLink = () => {
+    const other = path.join(root, `index-${Math.random()}`);
+    fs.copyFileSync(path.join(repo, '.git', 'index'), other);
+    execFileSync('git', ['-C', repo, 'update-index', '--add', '--cacheinfo', `160000,${head},sub`], { env: { ...process.env, GIT_INDEX_FILE: other } });
+    return fs.readFileSync(other);
+  };
+  return { repo, root, sub, ran: () => fs.existsSync(marker), withLink };
+}
+
+test("git add in a repo with a submodule in its index is refused, and the submodule's filter never runs", { skip: process.platform === 'win32' }, async () => {
+  const plain = withSubmodule();
+  fs.writeFileSync(path.join(plain.repo, '.git', 'index'), plain.withLink());
+  execFileSync('git', ['-C', plain.repo, 'add', '-A'], { stdio: 'pipe' });
+  assert.ok(plain.ran(), 'plain git add runs it');
+  for (const args of [['add', '-A'], ['add', '-u'], ['add', '.'], ['add', '--', 'sub']]) {
+    const { repo, ran, withLink } = withSubmodule();
+    fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+    const r = await untrustedGit(repo, args);
+    assert.equal(r.ok, false, args.join(' '));
+    assert.match(r.stderr, /has a submodule \(sub\)/);
+    assert.equal(ran(), false, args.join(' '));
+    assert.ok(!fs.existsSync(path.join(repo, '.git', 'index.lock')));
+  }
+});
+
+test("a submodule put in the index after Threadbear's check is never looked inside by git add", { skip: process.platform === 'win32' }, async () => {
+  let steps = 0;
+  gitStepsForTests.after = () => { steps++; };
+  const counted = withSubmodule();
+  assert.ok((await untrustedGit(counted.repo, ['add', '-A'])).ok);
+  gitStepsForTests.after = undefined;
+  for (const sync of [false, true]) for (let at = 0; at < steps; at++) {
+    const { repo, ran, withLink } = withSubmodule();
+    const linked = withLink();
+    let seen = 0;
+    // Written over the index, past git's lock, as a thread could.
+    gitStepsForTests.after = () => { if (seen++ === at) fs.writeFileSync(path.join(repo, '.git', 'index'), linked); };
+    try {
+      if (sync) untrustedGitRunSync(repo, ['add', '-A']);
+      else await untrustedGit(repo, ['add', '-A']);
+    } finally {
+      gitStepsForTests.after = undefined;
+    }
+    assert.equal(ran(), false, `${sync ? 'sync ' : ''}after check ${at + 1} of ${steps}`);
+  }
+});
+
+test("git add's result lands in the repo's index, a nested repository it adds isn't looked inside, and another git's index lock is left alone", { skip: process.platform === 'win32' }, async () => {
+  const { repo, ran } = withSubmodule();
+  const r = await untrustedGit(repo, ['add', '-A']);
+  assert.ok(r.ok, r.stderr);
+  const staged = execFileSync('git', ['-C', repo, 'ls-files', '--stage'], { encoding: 'utf8' });
+  assert.match(staged, /\tb\.txt$/m);
+  assert.match(staged, /^160000 .*\tsub$/m);
+  assert.equal(ran(), false);
+  assert.ok(!fs.existsSync(path.join(repo, '.git', 'index.lock')));
+  // A caller's own index file (a move's) the same way.
+  const other = withSubmodule();
+  const own = path.join(other.root, 'own-index');
+  execFileSync('git', ['-C', other.repo, 'read-tree', 'HEAD'], { env: { ...process.env, GIT_INDEX_FILE: own } });
+  assert.ok((await untrustedGit(other.repo, ['add', '-A', '.'], { env: { GIT_INDEX_FILE: own } })).ok);
+  assert.match(execFileSync('git', ['-C', other.repo, 'ls-files'], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: own } }), /^b\.txt$/m);
+  assert.doesNotMatch(execFileSync('git', ['-C', other.repo, 'ls-files'], { encoding: 'utf8' }), /b\.txt/);
+  const locked = withSubmodule();
+  fs.writeFileSync(path.join(locked.repo, '.git', 'index.lock'), '');
+  const refused = await untrustedGit(locked.repo, ['add', '-A']);
+  assert.equal(refused.ok, false);
+  assert.match(refused.stderr, /another git is using this repository's index/);
+  assert.ok(fs.existsSync(path.join(locked.repo, '.git', 'index.lock')));
+});
