@@ -2287,29 +2287,70 @@ test('an incomplete account scan does not drop live sessions, and a revoked logi
   assert.equal(s.ended, true, 'session released once background shell ends');
 });
 
-test('discoverAccounts flags a non-ENOENT stat error on an individual login entry as incomplete', () => {
+test('a login that reappears before its background shell finishes clears removal-only leave (#17)', async () => {
+  const h = poolHarness();
+  const original = h.fake.base.find((a) => a.id === 'claude-3')!;
+  const { thread } = h.runner.create({ text: 'first', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  s.result();
+  s.out({ kind: 'tasks', tasks: [{ id: 'sh-1', type: 'local_bash', kind: 'shell', description: 'build' }] });
+  // Temporarily missing on a complete scan, then reappears before the shell ends.
+  h.fake.base = h.fake.base.filter((a) => a.id !== 'claude-3');
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(s.ended, false);
+  h.fake.base = [...h.fake.base, original];
+  h.runner.rescanAccounts();
+  await tick();
+  // Follow-up message runs on the same CLI without killing the background shell.
+  h.runner.send(thread.id, 'continue');
+  await tick();
+  assert.equal(s.ended, false, 'reappeared login does not kill background shell on follow-up');
+  assert.equal(s.sent.length, 2, 'follow-up delivered to existing CLI');
+});
+
+test('discoverAccounts flags non-ENOENT I/O errors on individual logins, Codex config.toml, and configured claudeLogins (#9/#16)', () => {
   const root = tmpDir();
-  const dir = path.join(root, 'claude-3');
-  fs.mkdirSync(dir);
+  const claudeDir = path.join(root, 'claude-3');
+  const codexDir = path.join(root, 'codex-1');
+  const extraDir = path.join(tmpDir(), 'custom-claude');
+  fs.mkdirSync(claudeDir);
+  fs.mkdirSync(codexDir);
+  fs.mkdirSync(extraDir);
+  const codexToml = path.join(codexDir, 'config.toml');
+  fs.writeFileSync(codexToml, 'cli_auth_credentials_store = "keyring"\n');
+
   const realStat = fs.statSync;
-  let flagged = false;
-  (fs as { statSync: typeof fs.statSync }).statSync = ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
-    if (String(p) === dir) {
-      const err = Object.assign(new Error('EIO'), { code: 'EIO' });
-      throw err;
+  const realRead = fs.readFileSync;
+  const runWithFault = (faultPath: string, kind: 'stat' | 'read', extra?: { id: string; dir: string }[]) => {
+    let flagged = false;
+    if (kind === 'stat') {
+      (fs as { statSync: typeof fs.statSync }).statSync = ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+        if (String(p) === faultPath) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return realStat(p, opts as never);
+      }) as typeof fs.statSync;
+    } else {
+      (fs as { readFileSync: typeof fs.readFileSync }).readFileSync = ((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+        if (String(p) === faultPath) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return realRead(p, opts as never);
+      }) as typeof fs.readFileSync;
     }
-    return realStat(p, opts as never);
-  }) as typeof fs.statSync;
-  try {
-    const found = discoverAccounts(
-      { claudeMainDir: path.join(root, 'missing-main'), claudeMainJson: path.join(root, 'missing.json'), tokenStatsAccountsDir: root, userHome: root, pathEnv: '' },
-      () => {
-        flagged = true;
-      },
-    );
-    assert.equal(found.some((a) => a.id === 'claude-3'), false);
-    assert.equal(flagged, true, 'EIO on an individual login stat marks the scan incomplete');
-  } finally {
-    (fs as { statSync: typeof fs.statSync }).statSync = realStat;
-  }
+    try {
+      discoverAccounts(
+        { claudeMainDir: path.join(root, 'missing-main'), claudeMainJson: path.join(root, 'missing.json'), tokenStatsAccountsDir: root, userHome: root, pathEnv: '', ...(extra ? { claudeLogins: extra } : {}) },
+        () => {
+          flagged = true;
+        },
+      );
+      return flagged;
+    } finally {
+      (fs as { statSync: typeof fs.statSync }).statSync = realStat;
+      (fs as { readFileSync: typeof fs.readFileSync }).readFileSync = realRead;
+    }
+  };
+
+  assert.equal(runWithFault(claudeDir, 'stat'), true, 'EIO on claude-3 stat flags incomplete');
+  assert.equal(runWithFault(codexToml, 'read'), true, 'EIO on Keychain Codex config.toml flags incomplete');
+  assert.equal(runWithFault(extraDir, 'stat', [{ id: 'custom', dir: extraDir }]), true, 'EIO on runner.json claudeLogins stat flags incomplete');
 });

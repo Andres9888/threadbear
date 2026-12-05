@@ -1576,6 +1576,9 @@ export class Runner {
   // one. Else Send again after New token… runs on the old token, and its
   // refusal marks the new one out (Codex's review, 17 Nov).
   private tokenKeys = new Map<string, string>();
+  // Threads whose `releaseWhenIdle` was set solely because a scan missed their
+  // login; cleared if the login reappears before the session closes (#17).
+  private removedLeave = new Set<string>();
   // Told after each change to the login list goes out (a token made or
   // renewed, a login added, hidden or noted): login-share.ts sends again.
   onAccountsChanged?: () => void;
@@ -1586,14 +1589,30 @@ export class Runner {
 
   renewTokens(accounts: Account[]): void {
     const incomplete = Boolean((this.accounts as { lastScanIncomplete?: boolean }).lastScanIncomplete);
+    const present = new Set(accounts.map((a) => a.id));
+    // If a login that was temporarily missed reappears before its session
+    // closed, undo the removal-only `leave` so a follow-up won't kill its shell.
+    for (const id of [...this.removedLeave]) {
+      const st = this.threads.get(id);
+      if (!st || !st.rt.session) {
+        this.removedLeave.delete(id);
+        continue;
+      }
+      if (present.has(st.rec.accountId)) {
+        this.removedLeave.delete(id);
+        this.cli(st, { kind: 'stay' });
+      }
+    }
     if (!incomplete) {
-      const present = new Set(accounts.map((a) => a.id));
       for (const id of [...this.tokenKeys.keys()]) {
         if (!present.has(id)) this.tokenKeys.delete(id);
       }
       for (const st of this.threads.values()) {
         if (!st.rt.session || present.has(st.rec.accountId)) continue;
-        this.cli(st, { kind: 'leave' });
+        if (!st.rt.releaseWhenIdle) {
+          this.cli(st, { kind: 'leave' });
+          this.removedLeave.add(st.rec.id);
+        }
         // Keep a session alive until its foreground turn and background shells end.
         if (!st.rt.turn && st.rt.tasks.length === 0) this.releaseSession(st);
         this.log.info('a login was removed; its session is released', { threadId: st.rec.id, accountId: st.rec.accountId });
@@ -3125,6 +3144,9 @@ export class Runner {
   // the table says never happens is made as the old writes made it, and
   // logged, so a real one shows up.
   cli(st: ThreadState, e: CliEvent): CliMove {
+    if (e.kind === 'leave' || e.kind === 'release' || e.kind === 'exited' || e.kind === 'drop' || e.kind === 'stay') {
+      this.removedLeave.delete(st.rec.id);
+    }
     const from = cliOf(st.rt).kind;
     const res = cliRuntime(st.rt, e);
     if (!res.ok) {

@@ -136,11 +136,12 @@ export function resolveDefaultModel(settingsModel: string | undefined, learned: 
 // The top-level `key = value` lines of a Codex config.toml, before its first
 // [table]. Only the named keys are kept; nothing else in the file is read
 // into memory past this, and there's no TOML dependency for three strings.
-export function readCodexConfig(configTomlPath: string): { model?: string; effort?: EffortLevel; credentialsStore?: string } {
+export function readCodexConfig(configTomlPath: string, onScanError?: () => void): { model?: string; effort?: EffortLevel; credentialsStore?: string } {
   let text: string;
   try {
     text = fs.readFileSync(configTomlPath, 'utf8');
-  } catch {
+  } catch (e) {
+    if (!isMissingDirError(e)) onScanError?.();
     return {};
   }
   const out: { model?: string; effort?: EffortLevel; credentialsStore?: string } = {};
@@ -186,7 +187,7 @@ function existsChecked(file: string, onScanError?: () => void): boolean {
 export function isCodexLogin(dir: string, onScanError?: () => void): boolean {
   if (!isDirectoryChecked(dir, onScanError)) return false;
   if (existsChecked(path.join(dir, 'auth.json'), onScanError)) return true;
-  const store = readCodexConfig(path.join(dir, 'config.toml')).credentialsStore;
+  const store = readCodexConfig(path.join(dir, 'config.toml'), onScanError).credentialsStore;
   return store === 'keyring' || store === 'auto';
 }
 
@@ -244,6 +245,7 @@ export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void)
         never: [cfg.userHome, cfg.claudeMainDir, path.join(cfg.userHome, '.claude'), path.join(cfg.userHome, '.codex'), ...(cfg.codexMainDir ? [cfg.codexMainDir] : [])],
         notIn: [cfg.tokenStatsAccountsDir, ...(cfg.accountsDir ? [cfg.accountsDir] : [])],
       },
+      onScanError,
     );
     out.splice(claudeCount, 0, ...added.map(({ id, dir }) => claudeAccount(id, dir, readLoginProfile(path.join(dir, '.claude.json')))));
   }

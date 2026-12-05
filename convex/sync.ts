@@ -2944,7 +2944,7 @@ export const schedules = query({
     const rows = caller.owner ? ctx.db.query('schedules') : ctx.db.query('schedules').withIndex('by_runnerId', (q) => q.eq('runnerId', caller.runnerId));
     for await (const row of rows) {
       if (!row.owned) continue;
-      const { _id, _creationTime, owned, claim, rearmedAt: _ra, updatedMs: _u, ...rest } = row;
+      const { _id, _creationTime, owned, claim, rearmedAt: _ra, postRearm: _pr, supersededRunAt: _sr, updatedMs: _u, ...rest } = row;
       out.push(rest);
     }
     return out;
@@ -2976,7 +2976,7 @@ export const schedulesSince = query({
     const own = caller.owner ? undefined : caller.runnerId;
     const at = Date.now();
     const shown = (row: Doc<'schedules'>) => {
-      const { _id, _creationTime, owned: _o, claim: _c, rearmedAt: _ra, ...rest } = row;
+      const { _id, _creationTime, owned: _o, claim: _c, rearmedAt: _ra, postRearm: _pr, supersededRunAt: _sr, ...rest } = row;
       return rest;
     };
     if (since === undefined) {
@@ -3060,11 +3060,23 @@ export const saveSchedule = mutation({
       merged.runRequestedBy = undefined;
     }
     const claim = row.claim && row.nextRunAt === merged.nextRunAt ? { claim: row.claim } : {};
-    const rearmed = rearm === true ? { rearmedAt: merged.updatedAt } : row.rearmedAt !== undefined ? { rearmedAt: row.rearmedAt } : {};
+    // Clock-skew-safe rearm generation: track the `updatedAt` strings written
+    // at or after the latest explicit `rearm: true` (capped at 20), plus any
+    // superseded pre-rearm run marker.
+    const postRearm =
+      rearm === true
+        ? [merged.updatedAt]
+        : row.postRearm !== undefined
+          ? [...row.postRearm.filter((u) => u !== merged.updatedAt).slice(-19), merged.updatedAt]
+          : undefined;
+    const rearmMeta = {
+      ...(postRearm !== undefined ? { postRearm } : {}),
+      ...(rearm !== true && row.supersededRunAt !== undefined ? { supersededRunAt: row.supersededRunAt } : {}),
+    };
     await syncWake(ctx, merged);
     // Moved to another runner: the one it was on follows only its own rows.
     if (row.runnerId !== merged.runnerId) await ctx.db.insert('scheduleGone', { id: row.id, runnerId: row.runnerId, at: Date.now() });
-    await ctx.db.replace(row._id, { ...merged, owned: true, ...claim, ...rearmed, updatedMs: Date.now() });
+    await ctx.db.replace(row._id, { ...merged, owned: true, ...claim, ...rearmMeta, updatedMs: Date.now() });
     return null;
   },
 });
@@ -3219,16 +3231,22 @@ export const scheduleRan = mutation({
       patch.runRequestedAuthority = undefined;
       patch.runRequestedBy = undefined;
     }
-    const timing = row.updatedAt === expectUpdatedAt && !older;
+    // A run from before the latest explicit `rearm: true` (checked by set
+    // membership in `postRearm`, never wall-clock comparison) — or a retry of
+    // a run already marked superseded — must never advance/finish the rearmed
+    // replacement (Schedules #14/#15).
+    const fromBeforeRearm = row.postRearm !== undefined && !row.postRearm.includes(expectUpdatedAt);
+    const superseded = fromBeforeRearm || (row.supersededRunAt !== undefined && row.supersededRunAt === lastRun.at);
+    if (fromBeforeRearm && !older) patch.supersededRunAt = caller.owner ? lastRun.at : cutBytes(lastRun.at, 64);
+    const timing = !superseded && row.updatedAt === expectUpdatedAt && !older;
     // A due or local Run Now one-off paused or renamed between send and record
     // still finishes if its `at` matches `expectAt` (API 127) and it was not
-    // explicitly rearmed since `expectUpdatedAt`, so resuming it later doesn't
-    // run it twice while an explicit same-time rearm isn't cancelled.
-    const rearmedSince = row.rearmedAt !== undefined && row.rearmedAt > expectUpdatedAt;
+    // superseded by an explicit rearm, so resuming it later doesn't run it
+    // twice while an explicit same-time rearm isn't cancelled.
     const oneOffFinished =
       !timing &&
       !older &&
-      !rearmedSince &&
+      !superseded &&
       request === undefined &&
       expectAt !== undefined &&
       finishedAt !== undefined &&

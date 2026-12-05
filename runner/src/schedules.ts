@@ -116,7 +116,7 @@ type UnrecordedRun = RanParams & { since: number; slot?: string };
 // What only this process keeps about one: how often it's been tried, whether
 // that's been warned of, and whether the backend has said yes (it's
 // forgotten once a row shows it, as a yes can come with the row edited).
-type HeldRun = UnrecordedRun & { tries?: number; warned?: boolean; acked?: boolean };
+type HeldRun = UnrecordedRun & { tries?: number; warned?: boolean; acked?: boolean; retriedFor?: string };
 type Hold = { kind: 'due' | 'request'; expect: string; lost: boolean; timer?: TimerHandle };
 // convex/sync.ts claimSchedule's claim lasts 2 minutes; renewed well inside it.
 const CLAIM_RENEW_MS = 45_000;
@@ -1604,7 +1604,7 @@ export class Scheduler {
       if (this.recording.has(key)) return;
       this.recording.add(key);
       try {
-        const { since: _s, slot: _sl, tries: _t, warned: _w, acked: _a, ...p } = run;
+        const { since: _s, slot: _sl, tries: _t, warned: _w, acked: _a, retriedFor: _rf, ...p } = run;
         await backend.ran(p);
         // A yes for what was sent: if an edit came in meanwhile and the run
         // took its updatedAt (overlayUnrecorded), it's told again with that.
@@ -1642,12 +1642,18 @@ export class Scheduler {
       }
       const recorded = sameRun(rec.lastRun, run.lastRun);
       const stale = run.slot !== undefined && rec.nextRunAt === run.slot && !rec.paused;
-      if ((recorded || run.acked) && !stale) {
+      // If we already retried this recorded run against the row's current
+      // `updatedAt` and the backend kept `nextRunAt` on `run.slot`, the backend
+      // deliberately preserved a same-time rearm: forget the superseded run so
+      // the replacement can fire instead of spinning forever.
+      const superseded = recorded && Boolean(run.acked) && run.retriedFor === rec.updatedAt;
+      if (((recorded || run.acked) && !stale) || superseded) {
         this.forgetRun(key);
         continue;
       }
       if (stale && rec.updatedAt !== run.expectUpdatedAt) {
         run.expectUpdatedAt = rec.updatedAt;
+        run.retriedFor = rec.updatedAt;
         run.acked = false;
         this.saveRun(run);
       } else if (stale && run.acked) run.acked = false;

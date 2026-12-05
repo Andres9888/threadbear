@@ -1499,15 +1499,25 @@ test('scheduleRan finishes a one-off paused mid-run unless its at changed (Sched
   });
   assert.equal(s.rows('schedules').find((r) => r.id === UUID(95))?.finishedAt, undefined, 'Run Now does not finish a rearmed replacement');
 
-  // Local Run Now or due run (request omitted) on a one-off explicitly rearmed at the same `at` mid-run does not finish the replacement.
-  const oneOff5 = sched(UUID(97), MINI, { at: slot1, paused: true });
+  // Local Run Now or due run (request omitted) on a one-off explicitly rearmed at the same `at` mid-run does not finish the replacement — even under clock skew (#15) or when retried with the rearmed updatedAt (#14).
+  const oneOff5 = sched(UUID(97), MINI, { at: slot1, paused: true, updatedAt: '2026-11-18T09:00:10.000Z' });
   await call(s.ctx, sync.saveSchedule, { key: MINI_KEY, schedule: oneOff5 });
-  await call(s.ctx, sync.saveSchedule, { key: OWNER, schedule: { ...oneOff5, text: 'Rearmed same time', updatedAt: 'u2' }, mustExist: true, rearm: true });
+  // Rearm from a runner whose wall clock is behind (earlier updatedAt string than original).
+  const skewedRearmAt = '2026-11-18T08:59:00.000Z';
+  await call(s.ctx, sync.saveSchedule, { key: OWNER, schedule: { ...oneOff5, text: 'Rearmed same time', nextRunAt: slot1, updatedAt: skewedRearmAt }, mustExist: true, rearm: true });
   await call(s.ctx, sync.scheduleRan, {
     key: MINI_KEY, scheduleId: UUID(97), holder: 'h',
-    lastRun: { at: '2026-11-18T09:00:02.000Z', outcome: 'sent' }, sent: true, expectUpdatedAt: 'u', finishedAt: '2026-11-18T09:00:02.000Z', expectAt: slot1,
+    lastRun: { at: '2026-11-18T09:00:02.000Z', outcome: 'sent' }, sent: true, expectUpdatedAt: '2026-11-18T09:00:10.000Z', finishedAt: '2026-11-18T09:00:02.000Z', expectAt: slot1,
   });
-  assert.equal(s.rows('schedules').find((r) => r.id === UUID(97))?.finishedAt, undefined, 'explicit same-time rearm is not finished by earlier run');
+  assert.equal(s.rows('schedules').find((r) => r.id === UUID(97))?.finishedAt, undefined, 'clock-skewed same-time rearm is not finished by earlier run');
+  // Runner retry rewriting expectUpdatedAt to the rearmed revision for the same superseded run still does not clear nextRunAt or set finishedAt.
+  await call(s.ctx, sync.scheduleRan, {
+    key: MINI_KEY, scheduleId: UUID(97), holder: 'h',
+    lastRun: { at: '2026-11-18T09:00:02.000Z', outcome: 'sent' }, sent: true, expectUpdatedAt: skewedRearmAt, finishedAt: '2026-11-18T09:00:02.000Z', expectAt: slot1,
+  });
+  const row5 = s.rows('schedules').find((r) => r.id === UUID(97))!;
+  assert.equal(row5.finishedAt, undefined, 'retry of superseded run does not finish replacement');
+  assert.equal(row5.nextRunAt, slot1, 'retry of superseded run keeps replacement nextRunAt');
 
   // Pre-127 completion (no expectAt) does not finish a paused replacement with an earlier timestamp.
   const oneOff4 = sched(UUID(96), MINI, { at: slot1, paused: true });

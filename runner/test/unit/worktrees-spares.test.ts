@@ -993,6 +993,16 @@ test('Worktrees F1: core.autocrlf=true CRLF checkout of an LF blob still verifie
   const headCrlf = sh(main, 'git rev-parse main');
   assert.ok(await asGitFrom(main, path.join(main, '.threadbear'), headCrlf), 'eol=crlf passes when core.autocrlf=false');
 
+  // Mixed LF + CRLF on a multiline file under eol=crlf must be rejected (#18).
+  commit(main, { '.threadbear/patches/checks.ts': `// line 1\n${KEEP}` }, 'multiline patch');
+  fs.rmSync(path.join(main, '.threadbear/patches/checks.ts'));
+  sh(main, 'git checkout -- .threadbear/patches/checks.ts');
+  const headMulti = sh(main, 'git rev-parse main');
+  assert.ok(await asGitFrom(main, path.join(main, '.threadbear'), headMulti), 'pure CRLF multiline passes');
+  const pureCrlf = fs.readFileSync(path.join(main, '.threadbear/patches/checks.ts'), 'utf8');
+  fs.writeFileSync(path.join(main, '.threadbear/patches/checks.ts'), pureCrlf.replace('\r\n', '\n'));
+  assert.equal(await asGitFrom(main, path.join(main, '.threadbear'), headMulti), undefined, 'mixed LF+CRLF is rejected');
+
   sh(main, 'git config core.autocrlf true');
   commit(main, { '.gitattributes': '.threadbear/patches/checks.ts text eol=lf\n' }, 'eol=lf attr');
   const headLf = sh(main, 'git rev-parse main');

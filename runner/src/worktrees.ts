@@ -334,7 +334,9 @@ async function crlfAllowedFor(where: string, gitRelPrefix: string, files: string
   const coreEolCrlf = eolRes.ok && eolRes.stdout.trim().toLowerCase() === 'crlf';
   const attrs = new Map<string, { text?: string; eol?: string }>();
   const relPaths = files.map((f) => `${gitRelPrefix}/${f}`);
-  const attrRes = await untrustedGit(where, ['check-attr', '-z', 'text', 'eol', '--', ...relPaths]);
+  // Pass paths over stdin (-z --stdin) so a .threadbear tree with up to
+  // AS_GIT_MAX_FILES deep paths never hits OS ARG_MAX / E2BIG (#20).
+  const attrRes = await untrustedGit(where, ['check-attr', '--stdin', '-z', 'text', 'eol'], { input: `${relPaths.join('\0')}\0` });
   if (attrRes.ok) {
     const tokens = attrRes.stdout.split('\0');
     for (let i = 0; i + 2 < tokens.length; i += 3) {
@@ -368,7 +370,11 @@ function matchesGitBlob(data: Buffer, id: string, allowCrlf: boolean): boolean {
   const algo = id.length === 40 ? 'sha1' : 'sha256';
   if (digestOf(algo, `blob ${data.length}\0`, data) === id) return true;
   if (!allowCrlf || !data.includes(0x0d) || data.includes(0x00)) return false;
-  const lf = Buffer.from(data.toString('binary').replace(/\r\n/g, '\n'), 'binary');
+  const text = data.toString('binary');
+  // Git converts every LF in an LF blob to CRLF on checkout; reject mixed
+  // LF/CRLF files that Git would never produce (#18).
+  if (/(^|[^\r])\n/.test(text)) return false;
+  const lf = Buffer.from(text.replace(/\r\n/g, '\n'), 'binary');
   return digestOf(algo, `blob ${lf.length}\0`, lf) === id;
 }
 
