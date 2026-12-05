@@ -721,7 +721,14 @@ function* checkTransfer(dir: string, sub: string, rest: readonly string[], entri
   }
   const home = env.HOME || os.homedir();
   const found = new Map<string, boolean>(); // git dir: checked as a push target
-  for (const r of repos) for (const d of localGitDirs(roots, r, home)) found.set(d, push || !!found.get(d));
+  for (const r of repos) {
+    const dirs = localGitDirs(roots, r, home);
+    // One that wasn't there to check could be by the time receive-pack
+    // starts, which would then read its config as it is then (Gemini's
+    // first and second reviews).
+    if (push && localAddress(r) && dirs.length === 0) throw refuse(`the repository it would push to on this machine (${r}) isn't there to check.`);
+    for (const d of dirs) found.set(d, push || !!found.get(d));
+  }
   // An option's value naming a repository (clone's --reference) is read as a source.
   for (const v of read.values) for (const d of localGitDirs(roots, v, home)) if (!found.has(d)) found.set(d, false);
   if (found.size > 64) throw refuse('the command could reach too many repositories on this machine to check.');
@@ -732,7 +739,9 @@ function* checkTransfer(dir: string, sub: string, rest: readonly string[], entri
   if (pushTargets.length > 1) throw refuse('it could push to more than one repository on this machine; name the one to use.');
   for (const [d, asTarget] of found) {
     let snap: Snapshot | undefined;
-    if (asTarget) {
+    // Not on Windows, where the repository's own isn't snapshotted either
+    // (snapshotted), and making links takes a privilege most users lack.
+    if (asTarget && process.platform !== 'win32') {
       snap = snapshotGit(d);
       targets.push(snap);
     }
@@ -741,9 +750,6 @@ function* checkTransfer(dir: string, sub: string, rest: readonly string[], entri
     checkEndpoint(d, listed.bytes, asTarget);
   }
   const local = repos.filter(localAddress).length;
-  // One that wasn't there to check could be by the time receive-pack starts,
-  // which would then read its config as it is then.
-  if (push && local && pushTargets.length === 0) throw refuse("the repository it would push to on this machine isn't there to check.");
   if (local && local < repos.length) throw refuse('the repositories it could reach are both on this machine and across the network; name the one to use.');
   return repos.length === 0 ? undefined : local ? 'local' : 'network';
 }
@@ -961,19 +967,29 @@ function finishSnapshot(s: Snapshot): string | undefined {
     const real = path.join(s.common, 'config');
     const changed = "this repository's git config changed while Threadbear's git ran, so git's own change to it wasn't saved.";
     if (fs.realpathSync(s.common) !== s.realCommon) return changed;
-    const st = fs.lstatSync(real, { throwIfNoEntry: false });
-    if (s.file ? !st?.isFile() || st.dev !== s.file.dev || st.ino !== s.file.ino : st) return changed;
-    const current = fileBytes(real);
-    if (!(current ?? Buffer.alloc(0)).equals(s.original ?? Buffer.alloc(0)) || !!current !== !!s.original) return changed;
+    // git's own lock first, as git config takes it: a change made before it
+    // is seen below, and none can be made while it's held (Codex's second
+    // review).
     const lock = `${real}.lock`;
-    const fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), st ? st.mode & 0o777 : 0o644);
+    const fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    let renamed = false;
     try {
+      const st = fs.lstatSync(real, { throwIfNoEntry: false });
+      if (s.file ? !st?.isFile() || st.dev !== s.file.dev || st.ino !== s.file.ino : st) return changed;
+      const current = fileBytes(real);
+      if (!(current ?? Buffer.alloc(0)).equals(s.original ?? Buffer.alloc(0)) || !!current !== !!s.original) return changed;
+      fs.fchmodSync(fd, st ? st.mode & 0o777 : 0o644);
       fs.writeFileSync(fd, now);
-    } finally {
       fs.closeSync(fd);
+      fs.renameSync(lock, real);
+      renamed = true;
+      return undefined;
+    } finally {
+      if (!renamed) {
+        try { fs.closeSync(fd); } catch { /* Closed already. */ }
+        try { fs.unlinkSync(lock); } catch { /* Gone already. */ }
+      }
     }
-    fs.renameSync(lock, real);
-    return undefined;
   } catch (e) {
     return `Threadbear couldn't save git's change to this repository's config: ${e instanceof Error ? e.message : String(e)}`;
   } finally {

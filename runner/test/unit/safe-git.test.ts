@@ -375,6 +375,17 @@ function raced(): { repo: string; root: string; ran: () => boolean; plant: (wher
 
 const AUTHOR = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 
+// Hooks named in config (hook.<name>.command) are git 2.54's; an older git
+// (the check host's 2.43) has only the filter to race.
+const CONFIG_HOOKS = (() => {
+  if (process.platform === 'win32') return false;
+  const { repo, ran, plant } = raced();
+  plant();
+  fs.rmSync(path.join(repo, '.gitattributes'));
+  execFileSync('git', ['-C', repo, 'update-ref', 'refs/heads/probe', 'HEAD'], { stdio: 'pipe' });
+  return ran();
+})();
+
 test('the raced filter and hook really run under plain git, so the checks below mean something', { skip: process.platform === 'win32' }, () => {
   const { repo, ran, plant } = raced();
   plant();
@@ -383,7 +394,7 @@ test('the raced filter and hook really run under plain git, so the checks below 
   const hooked = raced();
   hooked.plant();
   execFileSync('git', ['-C', hooked.repo, 'update-ref', 'refs/heads/x', 'HEAD'], { stdio: 'pipe' });
-  assert.ok(hooked.ran(), 'the hook ran');
+  if (CONFIG_HOOKS) assert.ok(hooked.ran(), 'the hook ran');
 });
 
 test("a filter or hook added to the repo's config between Threadbear's check and its git never runs, at any step", { skip: process.platform === 'win32' }, async () => {
@@ -442,7 +453,7 @@ test("a local push target's hook added after Threadbear checked the target never
   // The hook does run where nothing stops it.
   plant();
   execFileSync('git', ['-C', repo, 'push', '-q', target, 'HEAD:refs/heads/plain'], { stdio: 'pipe' });
-  assert.ok(fs.existsSync(marker));
+  if (CONFIG_HOOKS) assert.ok(fs.existsSync(marker));
 });
 
 test("git's own change to the config is saved, a worktree it adds is the repo's, and the copy is gone", { skip: process.platform === 'win32' }, async () => {
@@ -561,6 +572,19 @@ test("a push to a repository on this machine that isn't there when it's checked 
   const { repo, root } = raced();
   const target = path.join(root, 'later.git');
   const r = await untrustedGit(repo, ['push', '-q', target, 'HEAD:refs/heads/x']);
+  assert.equal(r.ok, false);
+  assert.match(r.stderr, /isn't there to check/);
+});
+
+test("a push to two repositories on this machine, one not there yet, is refused", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const there = path.join(root, 'there.git');
+  execFileSync('git', ['init', '-q', '--bare', there], { stdio: 'pipe' });
+  const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  g('remote', 'add', 'origin', there);
+  g('config', '--add', 'remote.origin.pushurl', there);
+  g('config', '--add', 'remote.origin.pushurl', path.join(root, 'later.git'));
+  const r = await untrustedGit(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/x']);
   assert.equal(r.ok, false);
   assert.match(r.stderr, /isn't there to check/);
 });
