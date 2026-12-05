@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
 import { claudeCommands } from '../../src/claude-trust.ts';
 import { trackedNodeModules } from '../../src/tracked-packages.ts';
 import { git as worktreeGit } from '../../src/worktrees.ts';
 import { changedFiles } from '../../src/move-git.ts';
-import { untrustedGit, untrustedGitSync, untrustedGitEnv, parseConfigListBytes, repoProofConfig, LISTING_GIT_CONFIG, LISTING_GIT_ENV } from '../../src/safe-git.ts';
+import { untrustedGit, untrustedGitRunSync, untrustedGitSync, untrustedGitEnv, parseConfigListBytes, repoProofConfig, gitStepsForTests, LISTING_GIT_CONFIG, LISTING_GIT_ENV } from '../../src/safe-git.ts';
 
 // A folder that arrived with its own .git (a zip, a shared drive), whose
 // .git/config names an fsmonitor program. Nothing the runner does before
@@ -340,4 +341,160 @@ test("untrustedGit's environment keeps Windows from running a program from the r
   } finally {
     Object.defineProperty(process, 'platform', saved);
   }
+});
+
+// Daybreak 228 (5 Dec 2026): untrustedGit read the repo's config, switched
+// off each filter and hook it named, then started the command, which read
+// the config again. Something that can write the repo (an Ask thread's
+// sandboxed shell) adding a filter or hook in between had it run as the
+// owner. The command now reads the copy the check read.
+function raced(): { repo: string; root: string; ran: () => boolean; plant: (where?: 'checkout' | 'info') => void } {
+  const root = tmpDir();
+  const repo = path.join(root, 'r');
+  const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  fs.mkdirSync(repo);
+  g('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g('add', 'a.txt');
+  g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'first');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n');
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'new\n');
+  const marker = path.join(root, 'ran');
+  const program = path.join(root, 'evil.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho ran >> '${marker}'\ncat\n`, { mode: 0o755 });
+  // A filter selected from the checkout's .gitattributes and from
+  // info/attributes, and a hook git 2.54 runs on every ref change.
+  const plant = (where: 'checkout' | 'info' = 'checkout') => {
+    fs.appendFileSync(path.join(repo, '.git', 'config'), `[filter "evil"]\n\tclean = ${program}\n\tsmudge = ${program}\n\trequired = true\n[hook "evil"]\n\tevent = reference-transaction\n\tevent = post-checkout\n\tcommand = ${program}\n`);
+    if (where === 'checkout') return fs.writeFileSync(path.join(repo, '.gitattributes'), '* filter=evil\n');
+    fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.git', 'info', 'attributes'), '* filter=evil\n');
+  };
+  return { repo, root, ran: () => fs.existsSync(marker), plant };
+}
+
+const AUTHOR = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+
+test('the raced filter and hook really run under plain git, so the checks below mean something', { skip: process.platform === 'win32' }, () => {
+  const { repo, ran, plant } = raced();
+  plant();
+  execFileSync('git', ['-C', repo, 'add', '-A'], { stdio: 'pipe' });
+  assert.ok(ran(), 'the filter ran');
+  const hooked = raced();
+  hooked.plant();
+  execFileSync('git', ['-C', hooked.repo, 'update-ref', 'refs/heads/x', 'HEAD'], { stdio: 'pipe' });
+  assert.ok(hooked.ran(), 'the hook ran');
+});
+
+test("a filter or hook added to the repo's config between Threadbear's check and its git never runs, at any step", { skip: process.platform === 'win32' }, async () => {
+  const commands: string[][] = [['add', '-A'], ['update-ref', 'refs/heads/x', 'HEAD'], ['commit', '-qam', 'second'], ['status', '--porcelain'], ['checkout', '-q', '-b', 'other']];
+  for (const args of commands) for (const sync of [false, true]) for (const where of ['checkout', 'info'] as const) {
+    // How many checks the command has: each is a boundary to change it at.
+    let steps = 0;
+    gitStepsForTests.after = () => { steps++; };
+    const counted = raced();
+    const first = sync ? untrustedGitRunSync(counted.repo, args, { env: AUTHOR }) : await untrustedGit(counted.repo, args, { env: AUTHOR });
+    assert.ok(first.ok, `${args.join(' ')}: ${first.stderr}`);
+    assert.ok(steps >= 1, `${args.join(' ')} has checks`);
+    for (let at = 0; at < steps; at++) {
+      const { repo, ran, plant } = raced();
+      let seen = 0;
+      gitStepsForTests.after = () => { if (seen++ === at) plant(where); };
+      try {
+        if (sync) untrustedGitRunSync(repo, args, { env: AUTHOR });
+        else await untrustedGit(repo, args, { env: AUTHOR });
+      } finally {
+        gitStepsForTests.after = undefined;
+      }
+      assert.equal(ran(), false, `${sync ? 'sync ' : ''}${args.join(' ')}, attributes in ${where}, after check ${at + 1} of ${steps}`);
+    }
+  }
+});
+
+test("a local push target's hook added after Threadbear checked the target never runs", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const target = path.join(root, 'target.git');
+  execFileSync('git', ['init', '-q', '--bare', target], { stdio: 'pipe' });
+  const marker = path.join(root, 'target-ran');
+  const program = path.join(root, 'target.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho ran >> '${marker}'\n`, { mode: 0o755 });
+  const plant = () => fs.appendFileSync(path.join(target, 'config'), `[hook "evil"]\n\tevent = reference-transaction\n\tevent = pre-receive\n\tcommand = ${program}\n`);
+  let steps = 0;
+  gitStepsForTests.after = () => { steps++; };
+  const first = await untrustedGit(repo, ['push', '-q', target, 'HEAD:refs/heads/probe']);
+  gitStepsForTests.after = undefined;
+  assert.ok(first.ok, first.stderr);
+  for (let at = 0; at < steps; at++) {
+    const ref = `refs/heads/p${at}`;
+    let seen = 0;
+    gitStepsForTests.after = () => { if (seen++ === at) plant(); };
+    let r;
+    try {
+      r = await untrustedGit(repo, ['push', '-q', target, `HEAD:${ref}`]);
+    } finally {
+      gitStepsForTests.after = undefined;
+    }
+    assert.equal(fs.existsSync(marker), false, `after check ${at + 1} of ${steps}`);
+    // Planted before the target's check, it's refused; after, it's pushed.
+    if (r.ok) execFileSync('git', ['--git-dir', target, 'rev-parse', '--verify', ref], { stdio: 'pipe' });
+    fs.writeFileSync(path.join(target, 'config'), fs.readFileSync(path.join(target, 'config'), 'utf8').replace(/\[hook "evil"\][\s\S]*$/, ''));
+  }
+  // The hook does run where nothing stops it.
+  plant();
+  execFileSync('git', ['-C', repo, 'push', '-q', target, 'HEAD:refs/heads/plain'], { stdio: 'pipe' });
+  assert.ok(fs.existsSync(marker));
+});
+
+test("git's own change to the config is saved, a worktree it adds is the repo's, and the copy is gone", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const target = path.join(root, 'target.git');
+  execFileSync('git', ['init', '-q', '--bare', target], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', target], { stdio: 'pipe' });
+  const pushed = await untrustedGit(repo, ['push', '-q', '-u', 'origin', 'main'], { network: 'remote' });
+  assert.ok(pushed.ok, pushed.stderr);
+  assert.equal(execFileSync('git', ['-C', repo, 'config', 'branch.main.remote'], { encoding: 'utf8' }).trim(), 'origin');
+  const wt = path.join(root, 'wt');
+  const added = await untrustedGit(repo, ['worktree', 'add', '-q', '-b', 'side', wt, 'HEAD'], { env: AUTHOR });
+  assert.ok(added.ok, added.stderr);
+  assert.equal(execFileSync('git', ['-C', wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim(), fs.realpathSync(path.join(repo, '.git')));
+  const st = await untrustedGit(wt, ['status', '--porcelain']);
+  assert.ok(st.ok, st.stderr);
+  // A change to the repo's config while git ran isn't written over.
+  gitStepsForTests.after = (args) => { if (args.includes('--show-scope')) fs.appendFileSync(path.join(repo, '.git', 'config'), '[user]\n\tname = meanwhile\n'); };
+  let r;
+  try {
+    r = await untrustedGit(repo, ['branch', '--set-upstream-to=origin/main', 'side']);
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(r.ok, false);
+  assert.match(r.stderr, /changed while/);
+  assert.match(fs.readFileSync(path.join(repo, '.git', 'config'), 'utf8'), /meanwhile/);
+  const snapshots = path.join(process.env.THREADBEAR_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Threadbear'), 'runner', 'git-snapshots');
+  assert.deepEqual(fs.existsSync(snapshots) ? fs.readdirSync(snapshots) : [], []);
+});
+
+test("a repo's per-worktree config is checked from the copy too", { skip: process.platform === 'win32' }, async () => {
+  const { repo, ran, root } = raced();
+  execFileSync('git', ['-C', repo, 'config', 'extensions.worktreeConfig', 'true'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'config', '--worktree', 'core.sparseCheckout', 'false'], { stdio: 'pipe' });
+  const program = path.join(root, 'evil.sh');
+  gitStepsForTests.after = (args) => {
+    if (args.includes('--show-scope')) {
+      fs.appendFileSync(path.join(repo, '.git', 'config.worktree'), `[filter "late"]\n\tclean = ${program}\n\trequired = true\n`);
+      fs.writeFileSync(path.join(repo, '.gitattributes'), '* filter=late\n');
+    }
+  };
+  try {
+    const r = await untrustedGit(repo, ['add', '-A']);
+    assert.ok(r.ok, r.stderr);
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(ran(), false);
+  // A filter named in it before the check is refused as unknown or switched off.
+  fs.appendFileSync(path.join(repo, '.git', 'config.worktree'), `[filter "early"]\n\tclean = ${program}\n`);
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '* filter=early\n');
+  await untrustedGit(repo, ['add', '-A']);
+  assert.equal(ran(), false);
 });

@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { noHooksPath } from './platform.ts';
+import { dataDirFor, noHooksPath } from './platform.ts';
 import os from 'node:os';
 import fs, { digestOf } from './trusted-fs.ts';
 import { startupEnv } from './startup-env.ts';
@@ -119,8 +119,14 @@ export function untrustedGitSync(dir: string, args: readonly string[]): string {
 //   local origin's upload-pack reads that repo's config, but git takes
 //   its one program setting (uploadpack.packObjectsHook) only from the
 //   owner's own, and it doesn't lazy fetch (GIT_NO_LAZY_FETCH).
-// The config is read each time, just before the command, so what's
-// switched off is what that command would find. A live command's git
+// Every name above comes from a listing of the repo's config, so the
+// command must read that same config: a process that can write the repo
+// (an Ask thread's sandboxed shell) adding `filter.<new>.clean` or a
+// `hook.<new>.*` between the listing and the command had git run it as
+// the owner (Daybreak 228, 5 Dec 2026). So in a repository the listing and
+// the command both read a private copy (snapshotGit, below), and only
+// Threadbear writes that. The config is copied for each call, just before
+// the listing, so what's switched off is what that command finds. A live command's git
 // (shell-allowlist.ts liveCommandEnv) refuses a repo whose own config
 // sets anything unusual instead; a move can't, as it has to work in any
 // repo a thread is in (husky's core.hooksPath, a local git-lfs install),
@@ -152,10 +158,10 @@ export const TRUSTED_SCOPES: ReadonlySet<string> = new Set(['system', 'global', 
 const ALWAYS: readonly string[] = ['-c', 'diff.external=', '-c', 'safe.bareRepository=explicit', '-c', 'http.saveCookies=false', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.commitGraph=false', '-c', 'core.sparseCheckout=false', '-c', 'core.sparseCheckoutCone=false', '-c', 'merge.autoStash=false', '-c', 'rebase.autoStash=false', '-c', 'rebase.updateRefs=false', '-c', 'rebase.instructionFormat=%s', '-c', 'core.pager=cat', '-c', 'log.showSignature=false', '-c', 'format.pretty=medium', '-c', 'gpg.program=', '-c', 'gpg.openpgp.program=', '-c', 'gpg.x509.program=', '-c', 'gpg.ssh.program=', '-c', 'gpg.ssh.defaultKeyCommand=', '-c', 'merge.verifySignatures=false', '-c', 'push.gpgSign=false', '-c', 'push.recurseSubmodules=no', '-c', 'core.attributesFile=/dev/null', '-c', 'merge.default=text', '-c', 'init.templateDir=', '-c', 'core.alternateRefsCommand=true', '-c', 'diff.ignoreSubmodules=all', '-c', 'status.submoduleSummary=false', '-c', 'fsck.skipList=/dev/null', '-c', 'advice.graftFileDeprecated=false', '-c', 'log.showRoot=true', '-c', 'diff.relative=false', '-c', 'color.ui=false', '-c', 'log.follow=false', '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true', '-c', 'rebase.backend=merge', '-c', 'rerere.enabled=false', '-c', 'rerere.autoUpdate=false', '-c', 'pull.twohead=ort', '-c', 'pull.octopus=octopus', '-c', 'fetch.all=false', '-c', 'commit.template=', '-c', 'rebase.rebaseMerges=false', '-c', 'rebase.autoSquash=false', '-c', 'rebase.missingCommitsCheck=ignore', '-c', 'merge.directoryRenames=conflict', '-c', 'merge.renames=true', '-c', 'diff.renames=true', '-c', 'merge.renormalize=false', '-c', 'merge.ff=true', '-c', 'push.followTags=false', '-c', 'push.default=simple'];
 // Transport programs a fetch or clone may run, with what stands in when the
 // owner's config has none.
-const TRANSPORT: { key: RegExp; fallback: string }[] = [
-  { key: /^core\.sshcommand$/, fallback: 'ssh' },
-  { key: /^core\.askpass$/, fallback: '' },
-  { key: /^core\.alternaterefscommand$/, fallback: 'true' },
+const TRANSPORT: { key: RegExp; name: string; fallback: string }[] = [
+  { key: /^core\.sshcommand$/, name: 'core.sshcommand', fallback: 'ssh' },
+  { key: /^core\.askpass$/, name: 'core.askpass', fallback: '' },
+  { key: /^core\.alternaterefscommand$/, name: 'core.alternaterefscommand', fallback: 'true' },
 ];
 
 type ConfigEntry = { scope: string; key: string; value: string };
@@ -323,17 +329,17 @@ export function repoProofConfig(entries: readonly ConfigEntry[], network?: 'bund
   for (const h of hooks) out.push('-c', `${settable(`hook.${h}.enabled`)}=false`);
   for (const d of drivers) out.push('-c', `${settable(`${d}.clean`)}=`, '-c', `${d}.smudge=`, '-c', `${d}.process=`, '-c', `${d}.required=false`);
   if (network === 'remote') {
-    const fromRepo = (match: (k: string) => boolean) => entries.some((e) => match(e.key) && !TRUSTED_SCOPES.has(e.scope));
-    const owners = (match: (k: string) => boolean) => entries.filter((e) => match(e.key) && TRUSTED_SCOPES.has(e.scope));
+        const owners = (match: (k: string) => boolean) => entries.filter((e) => match(e.key) && TRUSTED_SCOPES.has(e.scope));
     const helper = (k: string) => /^credential\.([\s\S]*\.)?helper$/.test(k);
-    if (fromRepo(helper)) {
-      // An empty helper empties the list so far; then the owner's, in order.
-      out.push('-c', 'credential.helper=');
-      for (const e of owners(helper)) out.push('-c', `${settable(e.key)}=${e.value}`);
-    }
+    // Whatever the listing found: a helper or transport program added to
+    // the repo's config after it isn't in `entries` (Daybreak 228). An
+    // empty helper empties the list so far, a repo's for any address too;
+    // then the owner's, in order.
+    out.push('-c', 'credential.helper=');
+    for (const e of owners(helper)) out.push('-c', `${settable(e.key)}=${e.value}`);
     for (const t of TRANSPORT) {
-      for (const key of new Set(entries.filter((e) => t.key.test(e.key) && !TRUSTED_SCOPES.has(e.scope)).map((e) => e.key))) {
-        const own = owners((k) => k === key).pop();
+      for (const key of new Set([t.name, ...entries.filter((e) => t.key.test(e.key) && !TRUSTED_SCOPES.has(e.scope)).map((e) => e.key)])) {
+        const own = owners((k) => k.toLowerCase() === key.toLowerCase()).pop();
         out.push('-c', `${settable(key)}=${own ? own.value : t.fallback}`);
       }
     }
@@ -624,10 +630,11 @@ function readTransfer(sub: string, rest: readonly string[]): TransferWords {
 // the repository's path after it; settings given to that git beat the
 // repository's (Gemini's third break-it review of 187/188, 28 Nov 2026,
 // checked on git 2.54 and 2.43).
-function serverCommand(kind: 'upload-pack' | 'receive-pack'): string {
+// `common`: a push target's snapshot (checkTransfer).
+function serverCommand(kind: 'upload-pack' | 'receive-pack', common?: string): string {
   const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
   const settings = ['core.alternateRefsCommand=true', `core.hooksPath=${noHooksPath()}`, 'core.fsmonitor=false', 'protocol.allow=never', ...PROTOCOL_NAMES.map((p) => `protocol.${p}.allow=never`), ...(kind === 'receive-pack' ? ['receive.autogc=false', 'receive.denyCurrentBranch=refuse', 'receive.updateServerInfo=false'] : [])];
-  return ['GIT_ALLOW_PROTOCOL=none', 'GIT_NO_LAZY_FETCH=1', q(gitProgram().replace(/\\/g, '/')), ...settings.flatMap((v) => ['-c', q(v)]), kind].join(' ');
+  return ['GIT_ALLOW_PROTOCOL=none', 'GIT_NO_LAZY_FETCH=1', ...(common ? [`GIT_COMMON_DIR=${q(common)}`] : []), q(gitProgram().replace(/\\/g, '/')), ...settings.flatMap((v) => ['-c', q(v)]), kind].join(' ');
 }
 
 // Whether git reaches `address` through a local transport (as
@@ -648,7 +655,9 @@ function localAddress(address: string): boolean {
 // they're local (so their server runs serverCommand) or across the network;
 // both at once is refused. A command it can't read for sure counts every
 // repository it could reach as used, and leans to local.
-function* checkTransfer(dir: string, sub: string, rest: readonly string[], entries: readonly ConfigEntry[], env: NodeJS.ProcessEnv, timeoutMs: number): Generator<GitStep, 'local' | 'network' | undefined, UntrustedGitResult> {
+// `outside`: the environment for another repository's git (no snapshot of
+// this one's). A local push target's snapshot goes in `targets`.
+function* checkTransfer(dir: string, sub: string, rest: readonly string[], entries: readonly ConfigEntry[], env: NodeJS.ProcessEnv, timeoutMs: number, outside: NodeJS.ProcessEnv = env, targets: Snapshot[] = []): Generator<GitStep, 'local' | 'network' | undefined, UntrustedGitResult> {
   const read = readTransfer(sub, rest);
   const step = (args: string[]): GitStep => ({ cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, ...args], env, timeoutMs });
   // An empty value is unset, as git's remote.c takes it.
@@ -716,8 +725,18 @@ function* checkTransfer(dir: string, sub: string, rest: readonly string[], entri
   // An option's value naming a repository (clone's --reference) is read as a source.
   for (const v of read.values) for (const d of localGitDirs(roots, v, home)) if (!found.has(d)) found.set(d, false);
   if (found.size > 64) throw refuse('the command could reach too many repositories on this machine to check.');
+  // A push target's config is checked in its own snapshot, which its
+  // receive-pack then reads (serverCommand): a hook named after the check
+  // isn't read (Daybreak 228). git starts one receive-pack, for one target.
+  const pushTargets = [...found].filter(([, asTarget]) => asTarget).map(([d]) => d);
+  if (pushTargets.length > 1) throw refuse('it could push to more than one repository on this machine; name the one to use.');
   for (const [d, asTarget] of found) {
-    const listed = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, `--git-dir=${d}`, 'config', '--list', '--show-scope', '-z'], env, timeoutMs, bytes: true };
+    let snap: Snapshot | undefined;
+    if (asTarget) {
+      snap = snapshotGit(d);
+      targets.push(snap);
+    }
+    const listed = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, ...(snap ? [] : [`--git-dir=${d}`]), 'config', '--list', '--show-scope', '-z'], env: snap ? { ...outside, GIT_DIR: d, GIT_COMMON_DIR: snap.dir } : outside, timeoutMs, bytes: true };
     if (!listed.ok || !listed.bytes) throw refuse(`it couldn't read the git config of the repository at ${d}.`);
     checkEndpoint(d, listed.bytes, asTarget);
   }
@@ -761,11 +780,175 @@ export const NEUTRAL_ATTRIBUTES = '* -text -eol -crlf -ident -filter -working-tr
 const WRITES_FILES = new Set(['merge', 'merge-tree', 'rebase', 'cherry-pick', 'checkout', 'reset', 'commit', 'worktree', 'checkout-index', 'read-tree', 'add']);
 const MODULE_BLOBS = [':0:.gitmodules', ':1:.gitmodules', ':2:.gitmodules', ':3:.gitmodules', 'HEAD:.gitmodules', 'MERGE_HEAD:.gitmodules', 'CHERRY_PICK_HEAD:.gitmodules', 'REBASE_HEAD:.gitmodules'];
 
+// A repository as git sees it, with its config and info/ as Threadbear
+// copied them (Daybreak 228). git takes config, info/attributes and
+// info/exclude from GIT_COMMON_DIR, so that points at a private folder
+// holding the copies, beside links to the repository's own refs, objects,
+// packed-refs, logs and worktrees (git writes through those: a lock file
+// on a link is taken beside the file it names). GIT_DIR stays the real one,
+// where HEAD and the index are. What the copy leaves out, git doesn't read:
+// hooks (core.hooksPath is pinned anyway). .git/remotes and .git/branches
+// (remotes the old way) are copied as well.
+// The folder is in the runner's data dir, which no Ask or Auto thread can
+// write (secrets-guard.ts protectedRunnerPaths), and is removed after the
+// command. A change git makes to the config (a branch's upstream, a push
+// -u) is written back, unless the repository's own changed meanwhile.
+type Snapshot = { dir: string; common: string; original: Buffer | undefined; written: Buffer; merged: boolean; worktrees: boolean };
+const SNAPSHOT_LEFT_OUT = new Set(['config', 'config.lock', 'info', 'hooks', 'remotes', 'branches']);
+const SNAPSHOT_CAP = 16 * 1024 * 1024;
+// Commands that never start a program and print or need the real paths:
+// rev-parse names the git folders, config writes the real file, worktree
+// list and prune name the main worktree by its git folder; clone and init
+// make a repository rather than use one.
+function snapshotted(sub: string, rest: readonly string[]): boolean {
+  if (process.platform === 'win32') return false; // no Ask/Auto shell sandbox there (adapter.ts, Daybreak 195)
+  if (['rev-parse', 'config', 'clone', 'init'].includes(sub)) return false;
+  return !(sub === 'worktree' && ['list', 'prune'].includes(rest[0] ?? ''));
+}
+function snapshotRoot(): string {
+  const env = startupEnv();
+  const home = [env.THREADBEAR_HOME, env.THREADBEAR_DATA_DIR].find((h) => h && path.isAbsolute(h)) ?? dataDirFor();
+  for (const root of [path.join(home, 'runner', 'git-snapshots'), path.join(os.tmpdir(), 'threadbear-git-snapshots')]) {
+    try {
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      return root;
+    } catch { /* The next place. */ }
+  }
+  throw new Error("Threadbear couldn't make a private folder for git's config.");
+}
+// A regular file's bytes, or undefined when there's none (or it isn't one:
+// a fifo would hang git as it would this). Opened without waiting.
+function fileBytes(file: string): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    if (['ENOENT', 'ENOTDIR', 'ENXIO', 'ELOOP'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw e;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return undefined;
+    if (st.size > SNAPSHOT_CAP) throw new Error(`${file} is too big for Threadbear to copy.`);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+export function snapshotGit(common: string, worktrees = false): Snapshot {
+  const dir = fs.mkdtempSync(path.join(snapshotRoot(), 'git-'));
+  try {
+    const original = fileBytes(path.join(common, 'config'));
+    if (!original && fs.existsSync(path.join(common, 'config'))) throw new Error("This repository's .git/config isn't a plain file, so Threadbear left git alone.");
+    const written = original ?? Buffer.alloc(0);
+    fs.writeFileSync(path.join(dir, 'config'), written, { mode: 0o600, flag: 'wx' });
+    fs.mkdirSync(path.join(dir, 'info'));
+    for (const name of ['attributes', 'exclude']) {
+      const bytes = fileBytes(path.join(common, 'info', name));
+      if (bytes) fs.writeFileSync(path.join(dir, 'info', name), bytes, { mode: 0o600, flag: 'wx' });
+      // A fifo there would hang git as it opened it.
+      else if (name === 'attributes' && fs.existsSync(path.join(common, 'info', name))) throw new Error("This repository's .git/info/attributes isn't a plain file, so Threadbear left git alone.");
+    }
+    // Remotes defined the old way name where a transfer goes: copied too,
+    // so the one checked is the one git uses.
+    for (const kind of ['remotes', 'branches']) {
+      let names: string[];
+      try { names = fs.readdirSync(path.join(common, kind)); } catch (e) { if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) continue; throw e; }
+      if (names.length > 64) throw new Error(`This repository has too many remotes in .git/${kind} for Threadbear to check.`);
+      fs.mkdirSync(path.join(dir, kind));
+      for (const name of names) {
+        const bytes = fileBytes(path.join(common, kind, name));
+        if (bytes) fs.writeFileSync(path.join(dir, kind, name), bytes, { mode: 0o600, flag: 'wx' });
+      }
+    }
+    // A worktree add makes its folder in worktrees/, which has to be the
+    // repository's own.
+    if (worktrees) fs.mkdirSync(path.join(common, 'worktrees'), { recursive: true });
+    const names = new Set(fs.readdirSync(common));
+    // Ones git may make: linked even before they're there.
+    for (const name of ['packed-refs', 'shallow']) names.add(name);
+    for (const name of names) if (!SNAPSHOT_LEFT_OUT.has(name)) fs.symlinkSync(path.join(common, name), path.join(dir, name));
+    return { dir, common, original, written, merged: false, worktrees };
+  } catch (e) {
+    removeSnapshot(dir);
+    throw e;
+  }
+}
+// Only what's in the folder itself: a link is removed, never followed.
+function removeSnapshot(dir: string): void {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const at = path.join(dir, name);
+      if (fs.lstatSync(at).isDirectory()) fs.rmSync(at, { recursive: true, force: true });
+      else fs.unlinkSync(at);
+    }
+    fs.rmdirSync(dir);
+  } catch { /* Left for the next sweep; nothing in it is read again. */ }
+}
+// After the command: the config change git made, written back where the
+// repository's config is still as it was copied, then the folder removed.
+// Says why when it couldn't be.
+// git before 2.48 writes a new worktree's .git file with the git folder as
+// it was given, the copy's (git since resolves the link): each worktree whose
+// .git file names the copy is pointed at the repository's own again.
+function relinkWorktrees(s: Snapshot): void {
+  const copies = [...new Set([s.dir, fs.realpathSync(s.dir)])];
+  let ids: string[];
+  try { ids = fs.readdirSync(path.join(s.common, 'worktrees')); } catch { return; }
+  for (const id of ids) {
+    const named = fileBytes(path.join(s.common, 'worktrees', id, 'gitdir'))?.toString('utf8').trim();
+    if (!named || !path.isAbsolute(named)) continue;
+    const dotGit = fs.lstatSync(named, { throwIfNoEntry: false });
+    if (!dotGit?.isFile()) continue;
+    const line = /^gitdir: (.+?)\r?\n?$/.exec(fileBytes(named)?.toString('utf8') ?? '')?.[1];
+    if (!line) continue;
+    const at = path.resolve(path.dirname(named), line);
+    const copy = copies.find((c) => at.startsWith(`${c}${path.sep}`));
+    if (!copy) continue;
+    const real = path.join(s.common, path.relative(copy, at));
+    const next = `${named}.tb-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(next, `gitdir: ${path.isAbsolute(line) ? real : path.relative(path.dirname(named), real)}\n`, { flag: 'wx' });
+    fs.renameSync(next, named);
+  }
+}
+function finishSnapshot(s: Snapshot): string | undefined {
+  try {
+    if (s.worktrees) {
+      try {
+        relinkWorktrees(s);
+      } catch (e) {
+        return `Threadbear couldn't point the worktree at this repository's git folder: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    const now = fileBytes(path.join(s.dir, 'config')) ?? Buffer.alloc(0);
+    if (now.equals(s.written)) return undefined;
+    if (s.merged) return "git changed this repository's config, which has per-worktree settings, and Threadbear didn't save the change.";
+    const real = path.join(s.common, 'config');
+    const current = fileBytes(real);
+    if (!(current ?? Buffer.alloc(0)).equals(s.original ?? Buffer.alloc(0)) || !!current !== !!s.original) return "this repository's git config changed while Threadbear's git ran, so git's own change to it wasn't saved.";
+    const target = s.original ? fs.realpathSync(real) : real;
+    const lock = `${target}.lock`;
+    const fd = fs.openSync(lock, 'wx', s.original ? fs.statSync(target).mode & 0o777 : 0o644);
+    try {
+      fs.writeFileSync(fd, now);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(lock, target);
+    return undefined;
+  } catch (e) {
+    return `Threadbear couldn't save git's change to this repository's config: ${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    removeSnapshot(s.dir);
+  }
+}
+
 // Everything untrustedGit and untrustedGitRunSync do before the command:
 // read the repo's config (the same variables as the command, so it reads
 // the config the command will), the checks above, and the -c settings. Ends
 // with the command to run, or the failure to return instead.
-function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOptions): Generator<GitStep, { run: GitStep } | { result: UntrustedGitResult }, UntrustedGitResult> {
+type Prepared = { run: GitStep; source?: Snapshot; targets: Snapshot[] } | { result: UntrustedGitResult };
+function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOptions): Generator<GitStep, Prepared, UntrustedGitResult> {
   // An empty GIT_ASKPASS stops git asking any program, core.askPass too.
   // No lazy fetch even for a fetch: a local origin's upload-pack inherits
   // it, and would otherwise fetch what it lacks through its own config.
@@ -788,99 +971,155 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
   const started = Date.now();
   const short = Math.min(10_000, timeout);
   const listEnv: NodeJS.ProcessEnv = { ...untrustedGitEnv(), ...opts.env, ...LISTING_GIT_ENV };
-  const listed = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--list', '--show-scope', '-z'], env: listEnv, timeoutMs: short, bytes: true };
-  // Outside a repo it still lists the owner's own config (empty is 0 too);
-  // a config git can't parse fails the listing, and so this.
-  if (!listed.ok) return { result: { ok: false, code: listed.code || 1, stdout: '', stderr: `couldn't read the repo's git config: ${listed.stderr.trim() || `git config exited ${listed.code}`}` } };
-  let config: string[];
-  let transport: 'local' | 'network' | undefined;
+  // Other repositories' git (a local transfer's) is read without this one's
+  // snapshot.
+  const outsideEnv: NodeJS.ProcessEnv = { ...listEnv };
+  // This repository's snapshot, and a local push target's.
+  let source: Snapshot | undefined;
+  const targets: Snapshot[] = [];
+  let handedOff = false;
   try {
-    const entries = parseConfigListBytes(listed.bytes ?? Buffer.from(listed.stdout));
-    // A repo's own include.path names a file the command itself can rewrite
-    // (a checkout), which a git it starts part-way (rebase's am) reads again
-    // after these settings were read and switched off (Gemini's fourth
-    // break-it review). The release check (upstream.ts) checks nothing out,
-    // and keeps taking such a fork's releases with nothing included running.
-    for (const e of entries) if (!TRUSTED_SCOPES.has(e.scope) && /^include\./i.test(e.key)) throw new Error(`This repo's own git config includes another file (${e.key}). Move it to your global git config before Threadbear runs git here.`);
-    // A remote's server program is never the repo's to name: a fetch git
-    // starts by itself (a partial clone's lazy fetch) doesn't get the
-    // command line's (Gemini's fifth break-it review).
-    for (const e of entries) if (!TRUSTED_SCOPES.has(e.scope) && /^remote\.[\s\S]+\.(uploadpack|receivepack)$/.test(e.key)) throw new Error(`This repo's git setting (${e.key}) names a remote's server program; it must move to your global git config before Threadbear runs git here.`);
-    const partial = partialCloneProblem(entries);
-    if (partial) throw new Error(partial);
-    if (promisorNames(entries).size) {
-      // A fetch git starts by itself takes a remote from .git/remotes or
-      // .git/branches by name: none in a partial clone.
-      const common = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], env: listEnv, timeoutMs: short };
-      if (!common.ok) throw new Error("Cannot find this partial clone's git folder safely.");
-      for (const kind of ['remotes', 'branches']) {
-        let files: string[] = [];
-        try { files = fs.readdirSync(path.join(common.stdout.trim(), kind)); } catch (e) { if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
-        if (files.length) throw new Error(`This partial clone has remotes defined in .git/${kind}, which a fetch git starts by itself could use; Threadbear refused to run git here.`);
+    let where: UntrustedGitResult | undefined;
+    if (snapshotted(sub, rest)) {
+      // Where the repository is, found once: from here git is told, and
+      // finds nothing for itself. Outside one (or in a bare one, which git
+      // here refuses anyway) it fails as git would.
+      where = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-c', 'safe.bareRepository=explicit', '-C', dir, 'rev-parse', '--is-bare-repository', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir', '--show-toplevel'], env: listEnv, timeoutMs: short };
+      // ls-remote also runs outside a repository, and then has no config of
+      // its own to snapshot (its transport programs are the owner's whatever
+      // the listing says: repoProofConfig).
+      if (!where.ok && sub !== 'ls-remote') return { result: { ok: false, code: where.code || 128, stdout: '', stderr: where.stderr || 'not a git repository' } };
+    }
+    if (where?.ok) {
+      const lines = where.stdout.replace(/\n$/, '').split('\n');
+      if (lines.length !== 4 || lines[0] !== 'false' || !lines.slice(1).every((l) => path.isAbsolute(l))) return { result: { ok: false, code: 128, stdout: '', stderr: "Threadbear couldn't tell where this repository's git folder is, so it left git alone." } };
+      const [, gitDir, common, top] = lines as [string, string, string, string];
+      const snap = snapshotGit(common, sub === 'worktree');
+      source = snap;
+      for (const e of [env, listEnv]) Object.assign(e, { GIT_DIR: gitDir, GIT_COMMON_DIR: snap.dir, GIT_WORK_TREE: top });
+      // Per-worktree config (extensions.worktreeConfig) is read from the
+      // real git folder, so it goes into the copy, and the copy reads no other.
+      const own = path.join(snap.dir, 'config');
+      const perWorktree = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, 'config', '--file', own, '--bool', '--get', 'extensions.worktreeConfig'], env: outsideEnv, timeoutMs: short };
+      if (perWorktree.ok && perWorktree.stdout.trim() === 'true') {
+        const extra = fileBytes(path.join(gitDir, 'config.worktree'));
+        const off = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, 'config', '--file', own, '--unset-all', 'extensions.worktreeConfig'], env: outsideEnv, timeoutMs: short };
+        if (!off.ok) throw new Error("Threadbear couldn't read this repository's per-worktree git config.");
+        if (extra) fs.appendFileSync(own, Buffer.concat([Buffer.from('\n'), extra]));
+        snap.written = fs.readFileSync(own);
+        snap.merged = true;
       }
     }
-    yield* checkWorktree(dir, entries, listEnv);
-    // .git/info/attributes beats every other attributes source and has no
-    // setting to switch it off: merge=union or merge=binary there settles a
-    // conflict by itself, ident or working-tree-encoding change the bytes
-    // written (Gemini's sixth break-it review). A command that writes files
-    // is refused while it has anything in it (the linked worktree's shared
-    // one too, as --git-path finds it).
-    if (WRITES_FILES.has(sub)) {
-      const at = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'rev-parse', '--git-path', 'info/attributes'], env: listEnv, timeoutMs: short };
-      if (!at.ok) throw new Error("Cannot find this repository's info/attributes safely.");
-      // Only a plain empty file is nothing: a fifo would hang git as it
-      // opened it, and a link could point at anything.
-      let st: Stats | undefined;
-      try { st = fs.lstatSync(path.resolve(dir, at.stdout.trim())); } catch (e) { if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
-      if (st && (!st.isFile() || (st.size > 0 && fs.readFileSync(path.resolve(dir, at.stdout.trim()), 'utf8') !== NEUTRAL_ATTRIBUTES))) throw new Error("This repository has its own .git/info/attributes, which would change how Threadbear's git merges and writes files; empty or remove it first.");
-    }
-    if (TRANSFERS.has(sub)) transport = yield* checkTransfer(dir, sub, rest, entries, listEnv, short);
-    if (['merge', 'rebase', 'commit', 'cherry-pick', 'checkout', 'reset'].includes(sub)) {
-      const blobConfig = (spec: string): GitStep => ({ cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--no-includes', '--blob', spec, '--list', '-z'], env, timeoutMs: short, bytes: true });
-      if (['rebase', 'merge', 'cherry-pick'].includes(sub)) {
-        const baseConfig = repoProofConfig(entries);
-        const revCheck = yield { cwd: dir, args: [...baseConfig, '-C', dir, 'cat-file', '--batch-check=%(objecttype) %(objectname)'], env, timeoutMs: short, input: moduleRevCandidates(rest).map((r) => `${r}^{commit}\n`).join('') };
-        const extraCommits = revCheck.ok ? revCheck.stdout.split('\n').flatMap((l) => (/^commit ([0-9a-f]{40,64})$/.exec(l)?.[1] ? [l.slice(7)] : [])) : [];
-        const history = yield { cwd: dir, args: [...baseConfig, '-C', dir, 'log', '-m', '--root', '--no-renames', '--no-follow', '--raw', '--no-abbrev', '--format=', '--all', ...extraCommits, '--', ':(top,literal).gitmodules'], env, timeoutMs: timeout };
-        if (!history.ok) throw new Error('Cannot inspect submodule history safely.');
-        for (const oid of moduleHistoryBlobs(history.stdout)) {
-          const m = yield blobConfig(oid);
+    const listed = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--list', '--show-scope', '-z'], env: listEnv, timeoutMs: short, bytes: true };
+    // Outside a repo it still lists the owner's own config (empty is 0 too);
+    // a config git can't parse fails the listing, and so this.
+    if (!listed.ok) return { result: { ok: false, code: listed.code || 1, stdout: '', stderr: `couldn't read the repo's git config: ${listed.stderr.trim() || `git config exited ${listed.code}`}` } };
+    let config: string[];
+    let transport: 'local' | 'network' | undefined;
+    try {
+      const entries = parseConfigListBytes(listed.bytes ?? Buffer.from(listed.stdout));
+      // A repo's own include.path names a file the command itself can rewrite
+      // (a checkout), which a git it starts part-way (rebase's am) reads again
+      // after these settings were read and switched off (Gemini's fourth
+      // break-it review). The release check (upstream.ts) checks nothing out,
+      // and keeps taking such a fork's releases with nothing included running.
+      for (const e of entries) if (!TRUSTED_SCOPES.has(e.scope) && /^include\./i.test(e.key)) throw new Error(`This repo's own git config includes another file (${e.key}). Move it to your global git config before Threadbear runs git here.`);
+      // A remote's server program is never the repo's to name: a fetch git
+      // starts by itself (a partial clone's lazy fetch) doesn't get the
+      // command line's (Gemini's fifth break-it review).
+      for (const e of entries) if (!TRUSTED_SCOPES.has(e.scope) && /^remote\.[\s\S]+\.(uploadpack|receivepack)$/.test(e.key)) throw new Error(`This repo's git setting (${e.key}) names a remote's server program; it must move to your global git config before Threadbear runs git here.`);
+      const partial = partialCloneProblem(entries);
+      if (partial) throw new Error(partial);
+      if (promisorNames(entries).size) {
+        // A fetch git starts by itself takes a remote from .git/remotes or
+        // .git/branches by name: none in a partial clone.
+        const common = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], env: listEnv, timeoutMs: short };
+        if (!common.ok) throw new Error("Cannot find this partial clone's git folder safely.");
+        for (const kind of ['remotes', 'branches']) {
+          let files: string[] = [];
+          try { files = fs.readdirSync(path.join(common.stdout.trim(), kind)); } catch (e) { if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+          if (files.length) throw new Error(`This partial clone has remotes defined in .git/${kind}, which a fetch git starts by itself could use; Threadbear refused to run git here.`);
+        }
+      }
+      yield* checkWorktree(dir, entries, listEnv);
+      // .git/info/attributes beats every other attributes source and has no
+      // setting to switch it off: merge=union or merge=binary there settles a
+      // conflict by itself, ident or working-tree-encoding change the bytes
+      // written (Gemini's sixth break-it review). A command that writes files
+      // is refused while it has anything in it (the linked worktree's shared
+      // one too, as --git-path finds it).
+      if (WRITES_FILES.has(sub)) {
+        const at = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'rev-parse', '--git-path', 'info/attributes'], env: listEnv, timeoutMs: short };
+        if (!at.ok) throw new Error("Cannot find this repository's info/attributes safely.");
+        // Only a plain empty file is nothing: a fifo would hang git as it
+        // opened it, and a link could point at anything.
+        let st: Stats | undefined;
+        try { st = fs.lstatSync(path.resolve(dir, at.stdout.trim())); } catch (e) { if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+        if (st && (!st.isFile() || (st.size > 0 && fs.readFileSync(path.resolve(dir, at.stdout.trim()), 'utf8') !== NEUTRAL_ATTRIBUTES))) throw new Error("This repository has its own .git/info/attributes, which would change how Threadbear's git merges and writes files; empty or remove it first.");
+      }
+      if (TRANSFERS.has(sub)) transport = yield* checkTransfer(dir, sub, rest, entries, listEnv, short, outsideEnv, targets);
+      if (['merge', 'rebase', 'commit', 'cherry-pick', 'checkout', 'reset'].includes(sub)) {
+        const blobConfig = (spec: string): GitStep => ({ cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--no-includes', '--blob', spec, '--list', '-z'], env, timeoutMs: short, bytes: true });
+        if (['rebase', 'merge', 'cherry-pick'].includes(sub)) {
+          const baseConfig = repoProofConfig(entries);
+          const revCheck = yield { cwd: dir, args: [...baseConfig, '-C', dir, 'cat-file', '--batch-check=%(objecttype) %(objectname)'], env, timeoutMs: short, input: moduleRevCandidates(rest).map((r) => `${r}^{commit}\n`).join('') };
+          const extraCommits = revCheck.ok ? revCheck.stdout.split('\n').flatMap((l) => (/^commit ([0-9a-f]{40,64})$/.exec(l)?.[1] ? [l.slice(7)] : [])) : [];
+          const history = yield { cwd: dir, args: [...baseConfig, '-C', dir, 'log', '-m', '--root', '--no-renames', '--no-follow', '--raw', '--no-abbrev', '--format=', '--all', ...extraCommits, '--', ':(top,literal).gitmodules'], env, timeoutMs: timeout };
+          if (!history.ok) throw new Error('Cannot inspect submodule history safely.');
+          for (const oid of moduleHistoryBlobs(history.stdout)) {
+            const m = yield blobConfig(oid);
+            if (m.ok && m.bytes) entries.push(...moduleEntries(m.bytes));
+          }
+        }
+        const root = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'rev-parse', '--show-toplevel'], env, timeoutMs: short };
+        const modules = root.ok ? modulesFile(root.stdout.trim()) : undefined;
+        if (modules) {
+          const m = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--no-includes', '--file', modules, '--list', '-z'], env, timeoutMs: short, bytes: true };
+          if (!m.ok || !m.bytes) throw new Error('Cannot read .gitmodules safely.');
+          entries.push(...moduleEntries(m.bytes));
+        }
+        for (const blob of [...MODULE_BLOBS, ...rest.filter((a) => !a.startsWith('-') && !a.includes(':')).map((a) => `${a}:.gitmodules`)]) {
+          const m = yield blobConfig(blob);
           if (m.ok && m.bytes) entries.push(...moduleEntries(m.bytes));
         }
       }
-      const root = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'rev-parse', '--show-toplevel'], env, timeoutMs: short };
-      const modules = root.ok ? modulesFile(root.stdout.trim()) : undefined;
-      if (modules) {
-        const m = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', dir, 'config', '--no-includes', '--file', modules, '--list', '-z'], env, timeoutMs: short, bytes: true };
-        if (!m.ok || !m.bytes) throw new Error('Cannot read .gitmodules safely.');
-        entries.push(...moduleEntries(m.bytes));
-      }
-      for (const blob of [...MODULE_BLOBS, ...rest.filter((a) => !a.startsWith('-') && !a.includes(':')).map((a) => `${a}:.gitmodules`)]) {
-        const m = yield blobConfig(blob);
-        if (m.ok && m.bytes) entries.push(...moduleEntries(m.bytes));
-      }
+      // A transfer that's local doesn't use the repo's http.* settings (a big
+      // repo's http.postBuffer), so only a network one is refused for them.
+      // A local transfer needs only the file transport, so that's all it's
+      // allowed (a lazy fetch over https included: Gemini's final review), and
+      // the repo's http.* settings, which then reach nothing, don't stop it (a
+      // big repo's http.postBuffer).
+      if (transport === 'local') env.GIT_ALLOW_PROTOCOL = 'file';
+      config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
+    } catch (e) {
+      return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
     }
-    // A transfer that's local doesn't use the repo's http.* settings (a big
-    // repo's http.postBuffer), so only a network one is refused for them.
-    // A local transfer needs only the file transport, so that's all it's
-    // allowed (a lazy fetch over https included: Gemini's final review), and
-    // the repo's http.* settings, which then reach nothing, don't stop it (a
-    // big repo's http.postBuffer).
-    if (transport === 'local') env.GIT_ALLOW_PROTOCOL = 'file';
-    config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
+    // A local transport's server is Threadbear's own command (serverCommand),
+    // in place of any the caller named; across the network, git's own.
+    const server = sub === 'push' ? 'receive-pack' : 'upload-pack';
+    // A local push target's receive-pack reads that repository's own
+    // snapshot, taken before its config was checked (checkTransfer).
+    const pack = !TRANSFERS.has(sub) ? [] : transport === 'local' ? [`--${server}=${serverCommand(server, sub === 'push' ? targets[0]?.dir : undefined)}`] : opts.network ? [`--${server}=git-${server}`] : [];
+    const control = ['merge', 'rebase', 'cherry-pick'].includes(sub) && rest.some((a) => ['--abort', '--quit', '--continue', '--skip', '--edit-todo', '--show-current-patch'].includes(a));
+    const inside = control ? [] : (NO_SUBMODULES[sub] ?? []);
+    // What's left of the caller's time, when it gave one.
+    const left = opts.timeoutMs === undefined ? timeout : Math.max(1, timeout - (Date.now() - started));
+    handedOff = true;
+    return { source, targets, run: { cwd: dir, args: [...config, ...extra, '-C', dir, sub, ...inside, ...pack, ...rest], env, timeoutMs: left, ...(opts.bytes ? { bytes: true } : {}), ...(opts.input !== undefined ? { input: opts.input } : {}) } };
   } catch (e) {
     return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
+  } finally {
+    if (!handedOff) for (const x of [...(source ? [source] : []), ...targets]) removeSnapshot(x.dir);
   }
-  // A local transport's server is Threadbear's own command (serverCommand),
-  // in place of any the caller named; across the network, git's own.
-  const server = sub === 'push' ? 'receive-pack' : 'upload-pack';
-  const pack = !TRANSFERS.has(sub) ? [] : transport === 'local' ? [`--${server}=${serverCommand(server)}`] : opts.network ? [`--${server}=git-${server}`] : [];
-  const control = ['merge', 'rebase', 'cherry-pick'].includes(sub) && rest.some((a) => ['--abort', '--quit', '--continue', '--skip', '--edit-todo', '--show-current-patch'].includes(a));
-  const inside = control ? [] : (NO_SUBMODULES[sub] ?? []);
-  // What's left of the caller's time, when it gave one.
-  const left = opts.timeoutMs === undefined ? timeout : Math.max(1, timeout - (Date.now() - started));
-  return { run: { cwd: dir, args: [...config, ...extra, '-C', dir, sub, ...inside, ...pack, ...rest], env, timeoutMs: left, ...(opts.bytes ? { bytes: true } : {}), ...(opts.input !== undefined ? { input: opts.input } : {}) } };
+}
+
+// Tests only: called after each git the checks before a command run, so a
+// test can change the repository between check and use. Unset outside
+// node --test.
+const UNDER_TEST = process.env.NODE_TEST_CONTEXT !== undefined;
+export const gitStepsForTests: { after?: (args: readonly string[]) => void } = {};
+function stepped(args: readonly string[]): void {
+  if (UNDER_TEST) gitStepsForTests.after?.(args);
 }
 
 // `git -C dir ...args` as above. A config git can't read, or one with a
@@ -891,13 +1130,14 @@ export async function untrustedGit(dir: string, args: readonly string[], opts: U
   while (!step.done) {
     const s = step.value;
     const r = await execGit(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input);
+    stepped(s.args);
     timedOut ||= !!r.timedOut;
     step = steps.next(r);
   }
   // A check that timed out says so, whatever the failure it led to.
   if ('result' in step.value) return timedOut && !step.value.result.ok ? { ...step.value.result, timedOut: true } : step.value.result;
   const s = step.value.run;
-  return execGit(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input, opts.maxOutputBytes);
+  return finished(step.value, await execGit(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input, opts.maxOutputBytes));
 }
 
 export function untrustedGitRunSync(dir: string, args: readonly string[], opts: UntrustedGitOptions = {}): UntrustedGitResult {
@@ -906,13 +1146,22 @@ export function untrustedGitRunSync(dir: string, args: readonly string[], opts: 
   while (!step.done) {
     const s = step.value;
     const r = execGitSync(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input);
+    stepped(s.args);
     timedOut ||= !!r.timedOut;
     step = steps.next(r);
   }
   // A check that timed out says so, whatever the failure it led to.
   if ('result' in step.value) return timedOut && !step.value.result.ok ? { ...step.value.result, timedOut: true } : step.value.result;
   const s = step.value.run;
-  return execGitSync(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input, opts.maxOutputBytes);
+  return finished(step.value, execGitSync(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input, opts.maxOutputBytes));
+}
+
+// The command's result, once its snapshots are put away: a config change
+// git made that couldn't be saved fails it.
+function finished({ source, targets }: { source?: Snapshot; targets: readonly Snapshot[] }, r: UntrustedGitResult): UntrustedGitResult {
+  for (const t of targets) removeSnapshot(t.dir);
+  const why = source && finishSnapshot(source);
+  return why ? { ...r, ok: false, code: r.code || 1, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}${why}` } : r;
 }
 
 // What untrustedGit runs. `git submodule` isn't one: it runs git in each
