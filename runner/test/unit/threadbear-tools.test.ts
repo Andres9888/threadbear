@@ -1840,6 +1840,15 @@ test('end_turn asks once when a thread another started passed its work to a thre
   assert.match(refused.text, /archive: true/);
   // Once a turn: as it was, it's taken.
   assert.equal((await end(t, 'e2', card)).error, false);
+  // The next turn, which sent nothing, isn't asked about the last one's.
+  t.sweep.s.result();
+  await tick();
+  t.h.runner.send(t.sweep.thread.id, 'Anything else?');
+  await tick();
+  const next = { ...t, sweep: { ...t.sweep, s: t.h.adapter.last } };
+  next.sweep.s.init();
+  next.sweep.s.text('m2', 'Nothing else.');
+  assert.equal((await end(next, 'e3', card)).error, false);
 
   // Archiving itself is what it asks for.
   const archiving = setup();
@@ -1899,6 +1908,18 @@ test('end_turn asks once when Mike pointed the turn at a thread still waiting on
   await t2.call('send_message', { threadId: sentry.thread.id, text: 'Fixed in 8336117de; you can archive yourself.' });
   toolCall(again.s, 'e1', END_TURN, card);
   assert.equal((await t2.call('end_turn', card)).error, false);
+  // Passed on and pointed at both: one note, then it's taken.
+  const coord = start(h, 'Coordinator');
+  const both = start(h, `Sweep, and see [Sentry](thread:${sentry.thread.id})`, { startedBy: { kind: 'thread', label: 'Coordinator', threadId: coord.thread.id } });
+  both.s.text('m1', 'Swept.');
+  const t3 = tools(h, both.thread.id, undefined, () => true);
+  await t3.call('send_message', { threadId: done.thread.id, text: 'Yours.' });
+  toolCall(both.s, 'e1', END_TURN, card);
+  const once = await t3.call('end_turn', card);
+  assert.equal(once.error, true);
+  both.s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: false, text: once.text, truncated: false, images: [] } });
+  toolCall(both.s, 'e2', END_TURN, card);
+  assert.equal((await t3.call('end_turn', card)).error, false);
   // A link in another agent's message isn't Mike pointing at it.
   assert.deepEqual(threadsMikeLinked([{ seq: 1, ts: '', threadId: 'x', type: 'user.message', text: `[Sent by the agent in the thread "A" (1234abcd)]\n\n[S](thread:${sentry.thread.id})`, images: [] }]), []);
 });
@@ -1920,6 +1941,8 @@ test('schedule_message asks once before a one-off check in a new thread (1de0b9d
   s.text('m1', 'Batching is live.');
   const call = scheduling(h, thread.id);
   const check = { title: '24h Modal spend check', text: 'Check Modal spend after a day.', when: '1d', new_thread: true };
+  // A bad time is said first, and doesn't spend the note.
+  assert.doesNotMatch((await call({ ...check, when: 'whenever' })).text, /^Not scheduled/);
   const refused = await call(check);
   assert.equal(refused.error, true);
   assert.ok(refused.text.startsWith(SCHEDULE_HERE_NUDGE), refused.text);

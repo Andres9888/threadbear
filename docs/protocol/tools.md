@@ -161,6 +161,27 @@ runner on Windows, gives its own `bin/`. Like every variable here, the
 value is from when the CLI started: `THREADBEAR_RUNNER_VERSION` is the
 version of the runner that started it, which may since have updated.
 
+**Work another open thread has.** `end_turn` adds one more once-a-turn
+refusal (the others are in needs-you.md), naming the other threads by id only
+(`thread:<id>`; their titles and cards are other agents' words). A thread
+another thread, a schedule or a tool started (`startedBy`) that sent a message
+this turn to an open thread other than the thread that started it (a
+schedule's run counts the thread that booked it as an owner too), and isn't
+archiving, snoozing or waiting on threads, is refused with `Not ended: this turn
+you passed work to another thread that is still open` (`handoffNudge`):
+anything left for Mike goes to that thread, and this one ends archived.
+Otherwise a turn with a message from Mike linking a whole thread id
+(`thread:<uuid>`, not another agent's message) still waiting on him (card
+`needs: "you"`, not archived), that it didn't message this turn, is refused with
+`Not ended: the user pointed you this turn at another thread that is still
+waiting on them` (`settledElsewhereNudge`): if its work settles that one, it
+tells it so. Only one of the two comes a turn. Coordinators, their hidden
+helpers and sub-agents' calls are left alone. `schedule_message` likewise
+refuses, once a turn, a one-off (`when`) `new_thread` schedule that isn't
+starred or for another runner (`scheduleHereNudge`), as a check on the
+thread's own work belongs in that thread. Since 5 Dec 2026: on 3 and 4 Dec Mike
+opened such threads four times to say another thread had it.
+
 ## Agent plugins
 
 Support for local [agent-plugins.org](https://agent-plugins.org/) v1.0.0

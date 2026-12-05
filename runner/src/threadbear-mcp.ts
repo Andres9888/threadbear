@@ -530,8 +530,13 @@ export function buildThreadbearTools(
   // HANDOFF_NUDGE). Kept in memory, as code mode's calls never show up
   // as send_message in the thread's events.
   const sentTo = new Map<string, number>();
-  const otherThreadsNote = async (input: Record<string, unknown>, events: PersistedEvent[]): Promise<string | undefined> => {
-    if (opts.otherThreadsNote === false || !events.length || opts.coordinators?.()?.forThread(selfId)) return undefined;
+  const otherThreadsNote = async (input: Record<string, unknown>, all: PersistedEvent[]): Promise<string | undefined> => {
+    // One note a turn, of the two: called again as it was, it's taken.
+    if (opts.otherThreadsNote === false || alreadyNoted('elsewhere', all, handoffNudged(all) || settledElsewhereNudged(all)) || opts.coordinators?.()?.forThread(selfId)) return undefined;
+    // turnEvents' last page can reach back into earlier turns.
+    const from = all.findLastIndex((e) => e.type === 'turn.started');
+    const events = from > 0 ? all.slice(from) : all;
+    if (!events.length) return undefined;
     const sentHere = [...sentTo].filter(([, seq]) => seq >= events[0].seq).map(([id]) => id);
     // Mike's messages this turn, with the one that started it, which comes
     // just before its turn.started.
@@ -541,14 +546,15 @@ export function buildThreadbearTools(
     if (!sentHere.length && !linked.length) return undefined;
     // As checkJobs: a call not in the thread's events is a sub-agent's.
     if (!codex && !(await replied()).landed) return undefined;
-    const look = (id: string) => inTime((async () => control.get(id))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
+    // A coordinator's hidden helper isn't this thread's to hear of.
+    const look = (id: string) => (opts.coordinators?.()?.helperOwner(id) ? Promise.resolve(undefined) : inTime((async () => control.get(id))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined));
     const me = await look(selfId);
     if (!me) return undefined;
     // Passed on, and still here: only in a thread the user didn't start
     // (one they did is theirs to read), and not to its own starter, which
     // its report goes to anyway.
     const putAway = input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length > 0);
-    if (me.startedBy && !putAway && !alreadyNoted('handoff', events, handoffNudged(events))) {
+    if (me.startedBy && !putAway) {
       const starter = me.startedBy.kind === 'thread' ? me.startedBy.threadId : undefined;
       const open: string[] = [];
       for (const id of sentHere.filter((x) => x !== starter)) {
@@ -556,18 +562,18 @@ export function buildThreadbearTools(
         if (t && !t.archivedAt) open.push(id);
       }
       if (open.length) {
-        markNoted('handoff', events);
+        markNoted('elsewhere', all);
         return handoffNudge(open);
       }
     }
-    if (!linked.length || alreadyNoted('settled', events, settledElsewhereNudged(events))) return undefined;
+    if (!linked.length) return undefined;
     const waiting: string[] = [];
     for (const id of linked) {
       const t = await look(id);
       if (t && !t.archivedAt && t.needs === 'you') waiting.push(id);
     }
     if (!waiting.length) return undefined;
-    markNoted('settled', events);
+    markNoted('elsewhere', all);
     return settledElsewhereNudge(waiting);
   };
 
@@ -1208,7 +1214,9 @@ export function buildThreadbearTools(
         // A one-off in a new thread, asked about once a turn (needs.ts,
         // SCHEDULE_HERE_NUDGE). Not a starred one or one for another
         // machine: both are said to be things of their own.
-        if (new_thread && when !== undefined && !star && !runner && opts.otherThreadsNote !== false) {
+        if (new_thread && when !== undefined && !star && !runner?.trim() && opts.otherThreadsNote !== false) {
+          // A bad time is said first, rather than spending the note.
+          parseWhen(when, now());
           const events = await turnEvents();
           if (!alreadyNoted('scheduleHere', events, scheduleHereNudged(events))) {
             markNoted('scheduleHere', events);
