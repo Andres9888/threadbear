@@ -399,18 +399,27 @@ const PLAN_SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 // without the plan's card (Gemini's sixth review). Nor Agent or Task: a
 // subagent can run in a mode of its own (Codex's seventh review).
 const PLAN_FREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'AskUserQuestion', 'BashOutput', 'TaskOutput']);
-// Writing its plan, a file straight in the account's plans folder that isn't
-// a link, is what Plan first is for: the CLI lets it through in plan mode
-// (Gemini's seventh review).
-export function planFileWrite(configDir: string, name: string, input: Record<string, unknown>): boolean {
+// Writing its plan, a new .md file straight in the account's plans folder
+// (not a link), or one this session made so, is what Plan first is for: the
+// CLI lets it through in plan mode (Gemini's seventh review). Another
+// file there (another thread's plan) still asks (its eighth). `own`: the
+// files this session made, which a let-through write adds to.
+export function planFileWrite(configDir: string, name: string, input: Record<string, unknown>, own: Set<string>): boolean {
   if (!EDIT_TOOLS.has(name) || typeof input.file_path !== 'string') return false;
-  const plans = path.resolve(configDir, 'plans');
-  const file = path.resolve(input.file_path);
-  if (path.dirname(file) !== plans || !file.endsWith('.md')) return false;
   try {
-    if (fs.lstatSync(plans, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    const plansAt = path.resolve(configDir, 'plans');
+    if (fs.lstatSync(plansAt, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    const given = path.resolve(input.file_path);
+    if (!given.endsWith('.md') || path.basename(given) !== path.basename(input.file_path)) return false;
+    // The folder as the CLI may spell it (/var or /private/var).
+    const plans = fs.existsSync(plansAt) ? fs.realpathSync(plansAt) : plansAt;
+    const folder = fs.existsSync(path.dirname(given)) ? fs.realpathSync(path.dirname(given)) : path.dirname(given);
+    if (folder !== plans) return false;
+    const file = path.join(plans, path.basename(given));
     const st = fs.lstatSync(file, { throwIfNoEntry: false });
-    return !st || st.isFile();
+    if (st && !(st.isFile() && own.has(file))) return false;
+    own.add(file);
+    return true;
   } catch {
     return false;
   }
@@ -585,6 +594,8 @@ class ClaudeSession implements AgentSession {
   private savedRules = new Set<string>();
   private planOther = '';
   private planOtherRe = /^$/;
+  // Plan files this session wrote (planFileWrite).
+  private planFiles = new Set<string>();
   // One reply: whether this session's end_turn is that kind, and whether
   // the agent has written words since the turn's end_turn.
   private oneReply = false;
@@ -911,7 +922,7 @@ class ClaudeSession implements AgentSession {
     const call = input as { tool_name?: string; tool_input?: unknown };
     if (typeof call.tool_name !== 'string') return undefined;
     const args = call.tool_input && typeof call.tool_input === 'object' ? call.tool_input as Record<string, unknown> : {};
-    if (planFileWrite(this.opts.account.configDir, call.tool_name, args)) return undefined;
+    if (planFileWrite(this.opts.account.configDir, call.tool_name, args, this.planFiles)) return undefined;
     for (const rule of this.savedRules) if (planRuleCovers(rule, call.tool_name, args)) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: PLAN_RULES_REASON } };
     return undefined;
   }

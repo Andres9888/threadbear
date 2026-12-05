@@ -959,20 +959,28 @@ test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () 
   assert.match('Agent', new RegExp(`^(?:${planOtherMatcher([])})$`));
 });
 
-test('Plan first lets the plan file itself be written, and nothing else an edit rule covers (Gemini\'s seventh review)', () => {
+test('Plan first lets its own plan file be written, and nothing else an edit rule covers (Gemini\'s seventh and eighth reviews)', () => {
   const dir = tmpDir();
   fs.mkdirSync(path.join(dir, 'plans'));
-  assert.ok(planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'a-plan.md') }));
-  assert.ok(planFileWrite(dir, 'Edit', { file_path: path.join(dir, 'plans', 'a-plan.md') }));
-  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'x', 'a.md') }));
-  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', '..', 'settings.md') }));
-  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'a.sh') }));
-  assert.ok(!planFileWrite(dir, 'NotebookEdit', { file_path: path.join(dir, 'plans', 'a.md') }));
+  const plans = fs.realpathSync(path.join(dir, 'plans'));
+  const own = new Set<string>();
+  assert.ok(planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'a-plan.md') }, own));
+  fs.writeFileSync(path.join(plans, 'a-plan.md'), 'plan\n');
+  assert.ok(planFileWrite(dir, 'Edit', { file_path: path.join(dir, 'plans', 'a-plan.md') }, own));
+  // Through the folder's real path too.
+  assert.ok(planFileWrite(dir, 'Edit', { file_path: path.join(plans, 'a-plan.md') }, own));
+  // Another thread's plan, there before this session wrote it.
+  fs.writeFileSync(path.join(plans, 'other.md'), 'theirs\n');
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'other.md') }, own));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'x', 'a.md') }, own));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', '..', 'settings.md') }, own));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'a.sh') }, own));
+  assert.ok(!planFileWrite(dir, 'NotebookEdit', { file_path: path.join(dir, 'plans', 'a.md') }, own));
   fs.symlinkSync(path.join(dir, 'elsewhere.md'), path.join(dir, 'plans', 'link.md'));
-  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'link.md') }));
+  assert.ok(!planFileWrite(dir, 'Write', { file_path: path.join(dir, 'plans', 'link.md') }, own));
   const other = tmpDir();
   fs.symlinkSync(dir, path.join(other, 'plans'));
-  assert.ok(!planFileWrite(other, 'Write', { file_path: path.join(other, 'plans', 'a.md') }));
+  assert.ok(!planFileWrite(other, 'Write', { file_path: path.join(other, 'plans', 'b.md') }, new Set()));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {

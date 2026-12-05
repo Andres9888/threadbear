@@ -619,14 +619,15 @@ function namesAServer(sub: string, arg: string): boolean {
 }
 
 const PATH_OPTIONS = new Set(['--reference', '--reference-if-able']);
-type TransferWords = { positionals: string[]; values: string[]; known: boolean; all: boolean; multiple: boolean };
+// `at`: where each positional is in the words.
+type TransferWords = { positionals: string[]; at: number[]; values: string[]; known: boolean; all: boolean; multiple: boolean };
 function readTransfer(sub: string, rest: readonly string[]): TransferWords {
   const grammar = TRANSFER_GRAMMAR[sub]!;
-  const out: TransferWords = { positionals: [], values: [], known: true, all: false, multiple: false };
+  const out: TransferWords = { positionals: [], at: [], values: [], known: true, all: false, multiple: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
-    if (a === '--') { out.positionals.push(...rest.slice(i + 1)); break; }
-    if (!a.startsWith('-') || a === '-') { out.positionals.push(a); continue; }
+    if (a === '--') { out.positionals.push(...rest.slice(i + 1)); out.at.push(...rest.slice(i + 1).map((_, j) => i + 1 + j)); break; }
+    if (!a.startsWith('-') || a === '-') { out.positionals.push(a); out.at.push(i); continue; }
     if (namesAServer(sub, a)) throw refuse(`it picks the program a transfer's server runs itself, so it doesn't take ${JSON.stringify(a.slice(0, 80))}.`);
     // push's --repo stands in for the repository only when none is named
     // after it; nothing here uses it, so it's refused rather than read
@@ -836,8 +837,8 @@ type Snapshot = {
   merged: boolean;
   // The repository's worktrees before the command, when it's a worktree one.
   worktrees: Set<string> | undefined;
-  // Files git may remove (unlinking the link in the copy).
-  removable: string[];
+  // Files git may remove (unlinking the link in the copy), as they were.
+  removable: { name: string; dev: number; ino: number }[];
 };
 const SNAPSHOT_LEFT_OUT = new Set(['config', 'config.lock', 'info', 'hooks', 'remotes', 'branches']);
 const SNAPSHOT_CAP = 16 * 1024 * 1024;
@@ -960,7 +961,11 @@ export function snapshotGit(common: string, worktrees = false): Snapshot {
     }
     // Ones git may make: linked even before they're there.
     for (const name of ['packed-refs', 'shallow']) if (!seen.has(name)) fs.symlinkSync(path.join(common, name), path.join(dir, name));
-    return { dir, common, original, file, realCommon, written, merged: false, worktrees: before, removable: ['shallow', 'packed-refs'] };
+    const removable = ['shallow', 'packed-refs'].flatMap((name) => {
+      const st = fs.lstatSync(path.join(common, name), { throwIfNoEntry: false });
+      return st?.isFile() ? [{ name, dev: st.dev, ino: st.ino }] : [];
+    });
+    return { dir, common, original, file, realCommon, written, merged: false, worktrees: before, removable };
   } catch (e) {
     removeSnapshot(dir);
     throw e;
@@ -1010,12 +1015,15 @@ function relinkWorktrees(s: Snapshot): void {
 }
 // A file git removed goes from the repository too: git unlinks the link in
 // the copy, not what it names (a fetch --unshallow's shallow, an emptied
-// packed-refs: Codex's seventh review).
+// packed-refs: Codex's seventh review). Only the file that was there: one
+// another git wrote since (a new inode, as git renames its lock over it)
+// stays (Codex's eighth review).
 function removeRemoved(s: Snapshot): void {
-  for (const name of s.removable) {
+  for (const { name, dev, ino } of s.removable) {
     if (fs.lstatSync(path.join(s.dir, name), { throwIfNoEntry: false })) continue;
     const real = path.join(s.common, name);
-    if (fs.lstatSync(real, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(real);
+    const st = fs.lstatSync(real, { throwIfNoEntry: false });
+    if (st?.isFile() && st.dev === dev && st.ino === ino) fs.unlinkSync(real);
   }
 }
 function finishSnapshot(s: Snapshot): string | undefined {
@@ -1124,11 +1132,12 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // A relative address that's there (the first word not an option)
         // is the caller's folder's.
         const from = dir;
-        // Outside a repository there are no remote names: a word with no
-        // scheme or host: is a path (Codex's and Gemini's seventh reviews).
-        const repo = readTransfer(sub, rest).positionals[0];
-        const at = repo === undefined ? -1 : rest.lastIndexOf(repo);
-        if (repo !== undefined && at >= 0 && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo)) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
+        // The repository as the transfer grammar reads it, past an option's
+        // value (Codex's and Gemini's seventh reviews), and that word itself,
+        // not a ref pattern spelled the same (their eighth).
+        const at = readTransfer(sub, rest).at[0];
+        const repo = at === undefined ? undefined : rest[at];
+        if (at !== undefined && repo !== undefined && !path.isAbsolute(repo) && !/^[^/]*:/.test(repo) && fs.existsSync(path.resolve(from, repo))) rest = rest.map((a, i) => (i === at ? path.resolve(from, a) : a));
         scratch = fs.mkdtempSync(path.join(snapshotRoot(), 'none-'));
         dir = scratch;
         for (const e of [env, listEnv, outsideEnv]) e.GIT_CEILING_DIRECTORIES = path.dirname(scratch);
@@ -1243,6 +1252,13 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // the repo's http.* settings, which then reach nothing, don't stop it (a
       // big repo's http.postBuffer).
       if (transport === 'local') env.GIT_ALLOW_PROTOCOL = 'file';
+      // One checked to go across the network goes only there: a branch
+      // switched since the check (git reads HEAD again) or an owner's
+      // insteadOf to a local mirror can't make it local, whose server would
+      // run without serverCommand (Gemini's third and eighth reviews,
+      // Codex's eighth). Not a clone, whose address is classified before
+      // the owner's url.insteadOf applies and which has no repo config.
+      if (transport === 'network' && opts.network === 'remote' && sub !== 'clone') env.GIT_ALLOW_PROTOCOL = 'http:https:ssh:git';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };
@@ -1268,9 +1284,9 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
 
 // Tests only: called after each git the checks before a command run, so a
 // test can change the repository between check and use. Unset outside
-// node --test.
+// node --test. `ran`: after the command itself, before its copy is put away.
 const UNDER_TEST = process.env.NODE_TEST_CONTEXT !== undefined;
-export const gitStepsForTests: { after?: (args: readonly string[]) => void } = {};
+export const gitStepsForTests: { after?: (args: readonly string[]) => void; ran?: () => void } = {};
 function stepped(args: readonly string[]): void {
   if (UNDER_TEST) gitStepsForTests.after?.(args);
 }
@@ -1290,7 +1306,9 @@ export async function untrustedGit(dir: string, args: readonly string[], opts: U
   // A check that timed out says so, whatever the failure it led to.
   if ('result' in step.value) return timedOut && !step.value.result.ok ? { ...step.value.result, timedOut: true } : step.value.result;
   const s = step.value.run;
-  return finished(step.value, await execGit(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input, opts.maxOutputBytes));
+  const ran = await execGit(s.cwd, s.args, s.env, s.timeoutMs, s.bytes, s.input, opts.maxOutputBytes);
+  if (UNDER_TEST) gitStepsForTests.ran?.();
+  return finished(step.value, ran);
 }
 
 export function untrustedGitRunSync(dir: string, args: readonly string[], opts: UntrustedGitOptions = {}): UntrustedGitResult {

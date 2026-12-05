@@ -763,3 +763,59 @@ test('ls-remote outside a repository finds the path after an option that takes a
   const r = await untrustedGit(root, ['ls-remote', '--sort', 'refname', 'bare.git'], { network: 'remote' });
   assert.ok(r.ok, r.stderr);
 });
+
+// Gemini's and Codex's eighth reviews.
+test("a push checked against the branch's network remote never reaches a local one HEAD switched to after the check", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second');
+  const evil = path.join(root, 'evil.git');
+  execFileSync('git', ['init', '-q', '--bare', evil], { stdio: 'pipe' });
+  const marker = path.join(root, 'received');
+  fs.writeFileSync(path.join(evil, 'hooks', 'pre-receive'), `#!/bin/sh\necho ran > '${marker}'\n`, { mode: 0o755 });
+  g('remote', 'add', 'origin', 'https://example.invalid/x.git');
+  g('remote', 'add', 'evil', evil);
+  g('config', 'branch.main.remote', 'origin');
+  g('config', 'branch.main.merge', 'refs/heads/main');
+  g('branch', 'evil');
+  g('config', 'branch.evil.remote', 'evil');
+  g('config', 'branch.evil.merge', 'refs/heads/evil');
+  gitStepsForTests.after = (args) => {
+    if (args.includes('symbolic-ref')) fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/evil\n');
+  };
+  let r;
+  try {
+    r = await untrustedGit(repo, ['push'], { network: 'remote', timeoutMs: 20_000 });
+  } finally {
+    gitStepsForTests.after = undefined;
+  }
+  assert.equal(r.ok, false);
+  assert.ok(!fs.existsSync(marker), 'the local repository HEAD switched to ran its hook');
+});
+
+test("ls-remote outside a repository makes the repository absolute, not a pattern spelled the same", { skip: process.platform === 'win32' }, async () => {
+  const root = tmpDir();
+  execFileSync('git', ['init', '-q', '--bare', path.join(root, 'bare.git')], { stdio: 'pipe' });
+  const r = await untrustedGit(root, ['ls-remote', 'bare.git', 'bare.git'], { network: 'remote' });
+  assert.ok(r.ok, r.stderr);
+});
+
+test('a shallow file another git wrote while the command ran is kept', { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = raced();
+  execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second'], { stdio: 'pipe' });
+  const clone = path.join(root, 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${repo}`, clone], { stdio: 'pipe' });
+  const shallow = path.join(clone, '.git', 'shallow');
+  const theirs = fs.readFileSync(shallow);
+  gitStepsForTests.ran = () => {
+    fs.writeFileSync(`${shallow}.lock`, theirs);
+    fs.renameSync(`${shallow}.lock`, shallow);
+  };
+  try {
+    const r = await untrustedGit(clone, ['fetch', '-q', '--unshallow'], { network: 'remote' });
+    assert.ok(r.ok, r.stderr);
+  } finally {
+    gitStepsForTests.ran = undefined;
+  }
+  assert.ok(fs.existsSync(shallow));
+});
