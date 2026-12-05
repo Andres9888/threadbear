@@ -444,7 +444,7 @@ test('visitors\' writes are limited per source and per page, and the owner\'s ar
     advance(24 * 60 * 60_000);
     assert.equal((await add('192.0.2.1')).ok, true);
     const before = b.componentRows('writeLimits').length;
-    for (let i = 0; i < 5; i++) await call(b.ctx, artifacts.pruneWriteLimits, {});
+    for (let i = 0; i < 10; i++) await call(b.ctx, artifacts.pruneWriteLimits, {});
     assert.ok(b.componentRows('writeLimits').length < before);
     assert.ok(b.componentRows('writeLimits').every((r) => r.windowEnd > Date.now()));
   });
@@ -549,6 +549,24 @@ test('the deployment takes only so many visitor writes in all', async () => {
   assert.equal(taken, 1000);
 });
 
+test('one source takes at most a quarter of a page\'s day, so it can\'t shut the page for everyone', async () => {
+  const b = await setup();
+  const { slug } = await publish(b, decl({ votes: { access: 'public-read-write', maxRows: 1000 } }), 'public');
+  const listed = await visitor(b, slug, { op: 'add', table: 'votes', data: { n: 0 } }, undefined, '203.0.113.7');
+  const id = listed.result.row.id as string;
+  await withClock(async (advance) => {
+    let taken = 1;
+    for (let w = 0; w < 10; w++, advance(10 * 60_000)) {
+      for (let i = 0; i < 30; i++) if ((await visitor(b, slug, { op: 'update', table: 'votes', id, patch: { n: i } }, undefined, '203.0.113.7')).ok) taken++;
+    }
+    assert.equal(taken, 100);
+    const day = await visitor(b, slug, { op: 'update', table: 'votes', id, patch: { n: 1 } }, undefined, '203.0.113.7');
+    assert.equal(day.status, 429);
+    assert.match(day.error, /Try again in \d+ hours/);
+    assert.equal((await visitor(b, slug, { op: 'add', table: 'votes', data: {} }, undefined, '198.51.100.2')).ok, true, 'others still get in');
+  });
+});
+
 test('with no address to go on, every visitor counts as one source', async () => {
   const b = await setup();
   const { slug } = await publish(b, decl({ rsvps: { access: 'public-write', maxRows: 1000 } }), 'public');
@@ -579,5 +597,9 @@ test('a request\'s source is its forwarded address, an IPv6 one by its /56', () 
   assert.notEqual(requestSource(req('2001:db8:12:3500::1')), requestSource(req('2001:db8:12:3400::1')));
   assert.equal(requestSource(req('::ffff:198.51.100.2')), '198.51.100.2');
   assert.equal(requestSource(req('::ffff:c633:6402')), '198.51.100.2');
+  assert.equal(requestSource(req('0:0:0:0:0:ffff:198.51.100.2')), '198.51.100.2');
+  assert.equal(requestSource(req('2001:db8:12:3456::192.0.2.1')), '2001:db8:12:3400::/56');
+  // Malformed addresses are kept as they are, never thrown on.
+  for (const bad of ['1:2:3:4:5::6:7:8:9', '1:2:3', '::ffff:999.1.1.1', 'a::b::c', '1:2:3:4:5:6:7:8:9']) assert.equal(requestSource(req(bad)), bad);
   assert.equal(requestSource(req('::1')), '0:0:0:0::/56');
 });

@@ -652,7 +652,8 @@ export async function readArtifactDataHttp(ctx: QueryCtx, opts: { slug: string; 
 // can't fill a page's table and lock everyone else out:
 // - a source (where the request came from, as the HTTP route saw it) may
 //   hold a share of a table's rows (visitorShare) and make 30 changes in ten
-//   minutes to a page, and 100 across all of them (so one address can't use
+//   minutes and 100 a day to a page (a quarter of its day), and 100 in ten
+//   minutes across all of them (so one address can't use
 //   up the deployment's allowance for every page). Requests with no address
 //   all count as one source;
 // - a page takes 200 changes in ten minutes and 400 a day from visitors,
@@ -664,7 +665,7 @@ export async function readArtifactDataHttp(ctx: QueryCtx, opts: { slug: string; 
 // writes never count.
 const MINUTE = 60_000;
 export const VISITOR_WRITE_LIMITS = {
-  source: { max: 30, windowMs: 10 * MINUTE },
+  source: [{ max: 30, windowMs: 10 * MINUTE }, { max: 100, windowMs: 24 * 60 * MINUTE }],
   sourceAnywhere: { max: 100, windowMs: 10 * MINUTE },
   share: { fraction: 0.1, min: 5 },
   page: [{ max: 200, windowMs: 10 * MINUTE }, { max: 400, windowMs: 24 * 60 * MINUTE }],
@@ -682,7 +683,7 @@ async function visitorSource(slug: string, source: string): Promise<Visitor> {
 function visitorLimits(slug: string, { who, anywhere }: Visitor) {
   const { source, sourceAnywhere, page, everyone } = VISITOR_WRITE_LIMITS;
   return [
-    { key: `source:${who}`, slug, ...source },
+    ...source.map((l) => ({ key: `source:${l.windowMs}:${who}`, slug, ...l })),
     { key: `visitor:${anywhere}`, ...sourceAnywhere },
     ...page.map((l) => ({ key: `page:${l.windowMs}:${slug}`, slug, ...l })),
     { key: 'everyone', ...everyone },
