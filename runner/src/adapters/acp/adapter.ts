@@ -569,6 +569,9 @@ export const UNSOLICITED_TOOL_STALL_MS = 5 * 60_000;
 export const ACP_LOCAL_TOOL_STALL_MS = 5 * 60_000;
 export const ACP_TURN_SILENCE_MS = 20 * 60_000;
 const SHELL_TOOL_NAME = /^(?:execute|bash|shell|terminal|run_command)$/i;
+// How long before its first frame reached the runner a shell's command may
+// have started (a busy runner reads frames late; Codex's review).
+const SHELL_START_SLACK_MS = 30_000;
 const LOCAL_FAST_TOOL_KINDS = new Set(['read', 'edit', 'delete', 'move', 'search']);
 const LOCAL_FAST_TOOL_NAMES = new Set(['read', 'edit', 'write', 'delete', 'move', 'glob', 'grep', 'search', 'list', 'ls']);
 const SUBAGENT_WRAPPER_TOOL_NAME = /^(?:task|subagent|agent)$/i;
@@ -1342,10 +1345,13 @@ export class AcpSession implements AgentSession {
       if (frames.mcp || frames.grokUseTool || frames.ids.size > 0 || (frames.confirmedMcp?.size ?? 0) > 0) return false;
       for (const k of frames.kinds) if (k !== 'execute') return false;
     }
-    const names = [tool.name, tool.title, ...(frames ? frames.names : [])].filter((n): n is string => typeof n === 'string' && n.trim() !== '');
+    const named = (ns: unknown[]): string[] => ns.flatMap((n) => (typeof n === 'string' && n.trim() ? [n.trim()] : []));
     // call_mcp_tool, delegate, task and the like aren't shells whatever their kind.
-    if (names.some((n) => canonicalToolName(n.trim()).startsWith('mcp__') || (NON_LOCAL_TOOL_NAME.test(n.trim()) && !SHELL_TOOL_NAME.test(n.trim())))) return false;
-    return tool.acpKind === 'execute' || (names.length > 0 && names.every((n) => SHELL_TOOL_NAME.test(n.trim())));
+    if (named([tool.name, tool.title, ...(frames ? frames.names : [])]).some((n) => canonicalToolName(n).startsWith('mcp__') || (NON_LOCAL_TOOL_NAME.test(n) && !SHELL_TOOL_NAME.test(n)))) return false;
+    // Known by its name (OpenCode's "shell"), never by a title, which a later
+    // frame can change (Codex's review): unnamed ones wait as before.
+    const names = named([tool.name, ...(frames ? frames.names : [])]);
+    return names.length > 0 && names.every((n) => SHELL_TOOL_NAME.test(n));
   }
 
   private stallWatchdogMode(): { mode: 'local_tool' | 'idle' | 'shell'; label?: string; since?: number } | undefined {
@@ -1362,7 +1368,7 @@ export class AcpSession implements AgentSession {
         // From the first frame, not when the watchdog first counted it: a
         // fetch open beside it would otherwise move this past the command's
         // start (Codex's review).
-        const since = Math.min(...shells.map((t) => t.startedAt ?? turn.startedAt));
+        const since = Math.min(...shells.map((t) => t.startedAt ?? turn.startedAt)) - SHELL_START_SLACK_MS;
         const first = shells[0]!;
         return { mode: 'shell', label: firstLineSafely(first.title || first.name || 'a shell command', 60, '…'), since };
       }

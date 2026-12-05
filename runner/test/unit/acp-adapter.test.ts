@@ -3871,7 +3871,7 @@ test('ACP stall watchdog: a silent shell with no command running fails at ACP_TU
   await r.exited();
   assert.equal(looks.length, 1);
   assert.ok(looks[0]!.pid > 0);
-  assert.ok(looks[0]!.since >= before && looks[0]!.since <= Date.now(), 'looks for processes since the shell opened');
+  assert.ok(looks[0]!.since >= before - 30_000 && looks[0]!.since <= Date.now() - 30_000, 'looks for processes since the shell opened, with slack for a late frame');
   assert.match(r.exitError()?.message ?? '', /OpenCode stopped responding while running shell \(20 minutes with no update and no command running\)/);
   const closed = events(r.outputs, 'tool.result').find((e: { itemId: string }) => e.itemId === 'call_shell_wedged') as { ok: boolean; text: string } | undefined;
   assert.ok(closed, 'the dangling shell row is closed');
@@ -3921,7 +3921,7 @@ test('ACP stall watchdog: the look starts from when the shell opened, even if a 
   frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'web-1', status: 'completed' });
   t.mock.timers.tick(ACP_TURN_SILENCE_MS);
   assert.equal(looks.length, 1);
-  assert.ok(looks[0]! <= opened + 20, `looked from ${looks[0]! - opened} ms after the shell opened`);
+  assert.ok(looks[0]! <= opened - 30_000 + 20, `looked from ${looks[0]! - opened} ms after the shell opened`);
 });
 
 test('ACP stall watchdog: call_mcp_tool with kind execute is not taken for a shell', { timeout: 5000 }, async (t) => {
@@ -3932,6 +3932,21 @@ test('ACP stall watchdog: call_mcp_tool with kind execute is not taken for a she
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   frame(s, { toolCallId: 'mcp-1', name: 'call_mcp_tool', title: 'call_mcp_tool', kind: 'execute', status: 'in_progress', rawInput: { server: 'x', tool: 'y' } });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS * 3);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(looks, 0);
+  assert.equal(r.exitError(), null);
+});
+
+test('ACP stall watchdog: an unnamed execute tool is not taken for a shell, whatever its title becomes', { timeout: 5000 }, async (t) => {
+  let looks = 0;
+  const r = rig({ mode: 'full', processStartedSince: async () => (looks++, false) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  frame(s, { toolCallId: 'x-1', title: 'call_mcp_tool', kind: 'execute', status: 'in_progress', rawInput: {} });
+  frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'x-1', title: 'shell', status: 'in_progress' });
   t.mock.timers.tick(ACP_TURN_SILENCE_MS * 3);
   await new Promise((res) => setImmediate(res));
   assert.equal(looks, 0);

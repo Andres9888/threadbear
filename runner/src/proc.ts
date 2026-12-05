@@ -831,8 +831,9 @@ export function etimeSeconds(etime: string): number | undefined {
 
 // Whether a process that started at or after `since` (ms, two seconds' slack
 // for ps's whole seconds) is still running below `pid`, or in one of
-// `groups` (the tool command groups ProcessRegistry.scan noted for it, which
-// keep a worker whose shell has exited and left it to launchd): how an
+// its own group or `groups` (the tool command groups ProcessRegistry.scan
+// noted for it), which keep a worker whose shell has exited and left it to
+// launchd. A recycled group id can only make it wait longer: how an
 // agent's shell tool that has gone silent is told from one still running a
 // command (the ACP stall watchdog). Zombies don't count. undefined where it
 // can't be told (Windows, ps failing), which callers take as "maybe".
@@ -843,7 +844,8 @@ export function descendantStartedSince(pid: number, since: number, groups: numbe
       if (err) return resolve(undefined);
       type Row = { pid: number; pgid: number; fresh: boolean };
       const kids = new Map<number, Row[]>();
-      const inGroups = new Set(groups.filter((g) => g > 1 && g !== pid));
+      // The agent's own group too: a non-detached shell's worker stays in it.
+      const inGroups = new Set([pid, ...groups].filter((g) => g > 1));
       for (const line of stdout.split('\n')) {
         const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)/.exec(line);
         const secs = m ? etimeSeconds(m[4]!) : undefined;
