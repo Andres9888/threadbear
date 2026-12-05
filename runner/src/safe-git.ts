@@ -1258,7 +1258,9 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // run without serverCommand (Gemini's third and eighth reviews,
       // Codex's eighth). Not a clone, whose address is classified before
       // the owner's url.insteadOf applies and which has no repo config.
-      if (transport === 'network' && opts.network === 'remote' && sub !== 'clone') env.GIT_ALLOW_PROTOCOL = 'http:https:ssh:git';
+      // And one that may not use the network can't reach anything then
+      // (Gemini's ninth review).
+      if (transport === 'network' && sub !== 'clone') env.GIT_ALLOW_PROTOCOL = opts.network === 'remote' ? 'https:ssh' : 'none';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };

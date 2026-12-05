@@ -781,16 +781,19 @@ test("a push checked against the branch's network remote never reaches a local o
   g('config', 'branch.evil.remote', 'evil');
   g('config', 'branch.evil.merge', 'refs/heads/evil');
   gitStepsForTests.after = (args) => {
-    if (args.includes('symbolic-ref')) fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/evil\n');
+    if (args.includes("symbolic-ref")) fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/evil\n');
   };
-  let r;
-  try {
-    r = await untrustedGit(repo, ['push'], { network: 'remote', timeoutMs: 20_000 });
-  } finally {
-    gitStepsForTests.after = undefined;
+  for (const network of ['remote', 'bundle'] as const) {
+    fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    let r;
+    try {
+      r = await untrustedGit(repo, ['push'], { network, timeoutMs: 20_000 });
+    } finally {
+      if (network === 'bundle') gitStepsForTests.after = undefined;
+    }
+    assert.equal(r.ok, false);
+    assert.ok(!fs.existsSync(marker), `the local repository HEAD switched to ran its hook (${network})`);
   }
-  assert.equal(r.ok, false);
-  assert.ok(!fs.existsSync(marker), 'the local repository HEAD switched to ran its hook');
 });
 
 test("ls-remote outside a repository makes the repository absolute, not a pattern spelled the same", { skip: process.platform === 'win32' }, async () => {
@@ -818,4 +821,31 @@ test('a shallow file another git wrote while the command ran is kept', { skip: p
     gitStepsForTests.ran = undefined;
   }
   assert.ok(fs.existsSync(shallow));
+});
+
+// Gemini's ninth review: worktree add checks the new worktree out with a
+// git of its own.
+test("a filter or hook added to the repo's config after the check never runs as worktree add checks out", { skip: process.platform === 'win32' }, async () => {
+  let steps = 0;
+  gitStepsForTests.after = () => { steps++; };
+  const counted = raced();
+  const first = await untrustedGit(counted.repo, ['worktree', 'add', '-q', '-b', 'w', path.join(counted.root, 'w'), 'HEAD'], { env: AUTHOR });
+  gitStepsForTests.after = undefined;
+  assert.ok(first.ok, first.stderr);
+  for (let at = 0; at < steps; at++) {
+    const { repo, root, ran, plant } = raced();
+    let seen = 0;
+    gitStepsForTests.after = () => { if (seen++ === at) plant('info'); };
+    try {
+      await untrustedGit(repo, ['worktree', 'add', '-q', '-b', 'w', path.join(root, 'w'), 'HEAD'], { env: AUTHOR });
+    } finally {
+      gitStepsForTests.after = undefined;
+    }
+    assert.equal(ran(), false, `after check ${at + 1} of ${steps}`);
+  }
+  // And plain git, with the same plant, does run it.
+  const plain = raced();
+  plain.plant('info');
+  try { execFileSync('git', ['-C', plain.repo, 'worktree', 'add', '-q', '-b', 'w', path.join(plain.root, 'w'), 'HEAD'], { stdio: 'pipe' }); } catch { /* required filter */ }
+  assert.ok(plain.ran());
 });
