@@ -849,7 +849,8 @@ export function descendantStartedSince(pid: number, since: number, groups: numbe
       for (const line of stdout.split('\n')) {
         const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)/.exec(line);
         const secs = m ? etimeSeconds(m[4]!) : undefined;
-        if (!m || secs === undefined || Number(m[1]) === process.pid) continue;
+        // Not the runner, and not the agent itself (it leads its own group).
+        if (!m || secs === undefined || Number(m[1]) === process.pid || Number(m[1]) === pid) continue;
         const row = { pid: Number(m[1]), pgid: Number(m[3]), fresh: !m[5]!.startsWith('Z') && now - secs * 1000 >= since - 2000 };
         if (row.fresh && inGroups.has(row.pgid)) return resolve(true);
         const list = kids.get(Number(m[2])) ?? [];

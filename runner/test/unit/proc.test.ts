@@ -412,6 +412,7 @@ test('descendantStartedSince sees a command started since below the agent or in 
     assert.equal(await descendantStartedSince(agent.pid!, Date.now() + 60_000), false, 'one from before the shell opened');
     assert.equal(await descendantStartedSince(process.pid + 10_000_000, since), false, 'nothing below a pid that has no children');
     assert.equal(await descendantStartedSince(process.pid + 10_000_000, since, [worker.pid!]), true, 'a worker in a noted group');
+    assert.equal(await descendantStartedSince(worker.pid!, since), false, 'the agent itself, leading its own group, is not a command');
   } finally {
     try { process.kill(-agent.pid!, 'SIGKILL'); } catch { /* gone */ }
     worker.kill('SIGKILL');
