@@ -3020,9 +3020,15 @@ class Reach {
         // is home, which holds ~/.nvm, so npx's `#!/usr/bin/env node` reached
         // node itself, 140 MB, unreadable, and every edit in every Ask and
         // Auto thread asked (Mike's Storybook patch, 3 Dec 2026). What it's
-        // given is still checked (program, after this). Only a program this
-        // OS runs as one: a shell runs anything else as a script.
-        if (res.inRepoFile && isNativeProgram(res.inRepoFile) && isStandardRuntimeBinary(res.inRepoFile, this.home)) continue;
+        // given is still checked (program, after this), so only by its own
+        // name (`report-node` linked to node isn't checked as node), and only
+        // a program this OS runs as one: a shell runs anything else as a
+        // script. Noted as a program it runs, as one outside is: a check's
+        // digest hashes it (Codex's reviews, 5 Dec 2026).
+        if (res.inRepoFile && programName(path.basename(res.inRepoFile)) === prog && isNativeProgram(res.inRepoFile) && isStandardRuntimeBinary(res.inRepoFile, this.home)) {
+          this.resolvedBins.add(res.inRepoFile);
+          continue;
+        }
         if (res.inRepoFile) this.follow(res.inRepoFile, 'run', ctx, line);
         continue;
       }

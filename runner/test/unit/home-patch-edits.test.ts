@@ -172,15 +172,30 @@ test("a home patch that runs npx or node from ~/.nvm doesn't make every edit ask
     // A script named node there is still read, and runs as code: one with
     // a #!, and one that starts like another OS's program, which a shell
     // runs as a script here (Codex's review).
-    for (const head of ['#!/bin/sh\n', 'MZ=1\n', `${FOREIGN.toString('latin1')}=1\n`]) {
+    for (const head of [Buffer.from('#!/bin/sh\n'), Buffer.from('MZ=1\n'), Buffer.concat([FOREIGN, Buffer.from('=1\n')])]) {
     const root = fs.realpathSync(tmpDir());
-    put(path.join(root, bin, 'node'), `${head}exec /usr/bin/true\n`);
-    fs.chmodSync(path.join(root, bin, 'node'), 0o755);
+    fs.mkdirSync(path.join(root, bin), { recursive: true });
+    fs.writeFileSync(path.join(root, bin, 'node'), Buffer.concat([head, Buffer.from('exec /usr/bin/true\n')]), { mode: 0o755 });
     put(path.join(root, '.threadbear/bin/go.mjs'), "console.log('go');\n");
     process.env.HOME = root;
     process.env.PATH = `${path.join(root, bin)}:/usr/bin:/bin`;
     const { runsAsCode } = await withHomePatch(`export default { actions: [{ title: 'Start', run: 'node ~/.threadbear/bin/go.mjs' }] };`, {}, root);
-    assert.equal(runsAsCode(path.join(root, bin, 'node')), true, JSON.stringify(head));
+    assert.equal(runsAsCode(path.join(root, bin, 'node')), true, JSON.stringify(head.toString('latin1')));
+    }
+    // Node under another name isn't checked as node, so it's read as before
+    // and can't be (Codex's review: `report-node --env-file=.env`).
+    {
+      const root = fs.realpathSync(tmpDir());
+      const node = path.join(root, bin, 'node');
+      fs.mkdirSync(path.dirname(node), { recursive: true });
+      fs.writeFileSync(node, Buffer.concat([NATIVE, Buffer.alloc(64)]), { mode: 0o755 });
+      fs.mkdirSync(path.join(root, 'bin'));
+      fs.symlinkSync(node, path.join(root, 'bin', 'report-node'));
+      put(path.join(root, '.threadbear/bin/go.mjs'), "console.log('go');\n");
+      process.env.HOME = root;
+      process.env.PATH = `${path.join(root, 'bin')}:/usr/bin:/bin`;
+      const { runsAsCode, cwd } = await withHomePatch(`export default { actions: [{ title: 'Start', run: 'report-node --env-file=.env ~/.threadbear/bin/go.mjs' }] };`, {}, root);
+      assert.equal(runsAsCode(path.join(cwd, 'notes.md')), 'unsure');
     }
   } finally {
     process.env.HOME = savedHome;
