@@ -3332,6 +3332,12 @@ export class Runner {
       }
       return gone() ? 'gone' : looks;
     };
+    // A removed login with background shells still running must not accept a
+    // new turn, and must not hard-stop the CLI and kill those shells either:
+    // fail this turn cleanly so `scheduleIdle` releases the CLI once they end.
+    if (runningSession(rt) && this.accountRemoved(rec.accountId) && rt.tasks.length > 0) {
+      throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
+    }
     // A folder, account or settings change asked for a fresh CLI, or a CLI
     // update came in since this one started. (One already closing goes
     // anyway: the turn waits for it below.)
@@ -3463,6 +3469,7 @@ export class Runner {
     const held = this.heldMailFor(st, Boolean(command) || !this.mailMayGo(st, msg.byOwner));
     if (held.mail) text = `${held.mail}\n\n${text}`;
     if (runningSession(rt) && this.accountRemoved(rec.accountId)) {
+      if (rt.tasks.length > 0) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
       this.releaseSession(st);
       while (rt.closing) await rt.closing;
       if (gone()) return;

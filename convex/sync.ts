@@ -2944,7 +2944,7 @@ export const schedules = query({
     const rows = caller.owner ? ctx.db.query('schedules') : ctx.db.query('schedules').withIndex('by_runnerId', (q) => q.eq('runnerId', caller.runnerId));
     for await (const row of rows) {
       if (!row.owned) continue;
-      const { _id, _creationTime, owned, claim, updatedMs: _u, ...rest } = row;
+      const { _id, _creationTime, owned, claim, rearmedAt: _ra, updatedMs: _u, ...rest } = row;
       out.push(rest);
     }
     return out;
@@ -2976,7 +2976,7 @@ export const schedulesSince = query({
     const own = caller.owner ? undefined : caller.runnerId;
     const at = Date.now();
     const shown = (row: Doc<'schedules'>) => {
-      const { _id, _creationTime, owned: _o, claim: _c, ...rest } = row;
+      const { _id, _creationTime, owned: _o, claim: _c, rearmedAt: _ra, ...rest } = row;
       return rest;
     };
     if (since === undefined) {
@@ -3060,10 +3060,11 @@ export const saveSchedule = mutation({
       merged.runRequestedBy = undefined;
     }
     const claim = row.claim && row.nextRunAt === merged.nextRunAt ? { claim: row.claim } : {};
+    const rearmed = rearm === true ? { rearmedAt: merged.updatedAt } : row.rearmedAt !== undefined ? { rearmedAt: row.rearmedAt } : {};
     await syncWake(ctx, merged);
     // Moved to another runner: the one it was on follows only its own rows.
     if (row.runnerId !== merged.runnerId) await ctx.db.insert('scheduleGone', { id: row.id, runnerId: row.runnerId, at: Date.now() });
-    await ctx.db.replace(row._id, { ...merged, owned: true, ...claim, updatedMs: Date.now() });
+    await ctx.db.replace(row._id, { ...merged, owned: true, ...claim, ...rearmed, updatedMs: Date.now() });
     return null;
   },
 });
@@ -3219,14 +3220,15 @@ export const scheduleRan = mutation({
       patch.runRequestedBy = undefined;
     }
     const timing = row.updatedAt === expectUpdatedAt && !older;
-    // A due one-off paused or renamed between send and record still finishes if
-    // its `at` matches `expectAt` (API 127), so resuming it later doesn't run
-    // it twice (Schedules B). Run Now (`request !== undefined`) and pre-127
-    // callers (`expectAt === undefined`) stay on the normal `timing` guard so
-    // they can't cancel a replacement run.
+    // A due or local Run Now one-off paused or renamed between send and record
+    // still finishes if its `at` matches `expectAt` (API 127) and it was not
+    // explicitly rearmed since `expectUpdatedAt`, so resuming it later doesn't
+    // run it twice while an explicit same-time rearm isn't cancelled.
+    const rearmedSince = row.rearmedAt !== undefined && row.rearmedAt > expectUpdatedAt;
     const oneOffFinished =
       !timing &&
       !older &&
+      !rearmedSince &&
       request === undefined &&
       expectAt !== undefined &&
       finishedAt !== undefined &&

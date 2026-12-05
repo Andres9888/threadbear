@@ -320,9 +320,50 @@ export type AsGit = { at: number; fp: string };
 const AS_GIT_MAX_FILES = 2000;
 const AS_GIT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 const AS_GIT_MAX_BYTES = 32 * 1024 * 1024;
-// Checks whether `data` matches git blob `id`, allowing CRLF line-ending
-// conversion when `allowCrlf` (`core.autocrlf=true`) is set on a non-binary
-// file so Windows/autocrlf checkouts of LF blobs aren't rejected as tampered.
+// Resolves per-path CRLF eligibility from Git's own attributes (`text`, `eol`)
+// plus `core.autocrlf` / `core.eol`, so `text eol=crlf` passes even when
+// `core.autocrlf=false` and `eol=lf` / `-text` reject CRLF even when true.
+async function crlfAllowedFor(where: string, gitRelPrefix: string, files: string[]): Promise<Set<string>> {
+  const allowed = new Set<string>();
+  if (!files.length) return allowed;
+  const [crlfRes, eolRes] = await Promise.all([
+    untrustedGit(where, ['config', '--type=bool', 'core.autocrlf']),
+    untrustedGit(where, ['config', 'core.eol']),
+  ]);
+  const autocrlf = crlfRes.ok && crlfRes.stdout.trim() === 'true';
+  const coreEolCrlf = eolRes.ok && eolRes.stdout.trim().toLowerCase() === 'crlf';
+  const attrs = new Map<string, { text?: string; eol?: string }>();
+  const relPaths = files.map((f) => `${gitRelPrefix}/${f}`);
+  const attrRes = await untrustedGit(where, ['check-attr', '-z', 'text', 'eol', '--', ...relPaths]);
+  if (attrRes.ok) {
+    const tokens = attrRes.stdout.split('\0');
+    for (let i = 0; i + 2 < tokens.length; i += 3) {
+      const p = tokens[i]!;
+      const attr = tokens[i + 1]!;
+      const val = tokens[i + 2]!;
+      let entry = attrs.get(p);
+      if (!entry) {
+        entry = {};
+        attrs.set(p, entry);
+      }
+      if (attr === 'text') entry.text = val;
+      else if (attr === 'eol') entry.eol = val;
+    }
+  }
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]!;
+    const a = attrs.get(relPaths[i]!);
+    if (a?.text === 'unset') continue; // -text / binary
+    if (a?.eol === 'lf') continue; // explicit LF
+    if (a?.eol === 'crlf') {
+      allowed.add(f);
+      continue;
+    }
+    if (autocrlf || (coreEolCrlf && (a?.text === 'set' || a?.text === 'auto'))) allowed.add(f);
+  }
+  return allowed;
+}
+
 function matchesGitBlob(data: Buffer, id: string, allowCrlf: boolean): boolean {
   const algo = id.length === 40 ? 'sha1' : 'sha256';
   if (digestOf(algo, `blob ${data.length}\0`, data) === id) return true;
@@ -344,8 +385,6 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
   }
   const want = await verifiedFiles(where, commit, parts);
   if (!want) return undefined;
-  const crlfRes = await untrustedGit(where, ['config', '--type=bool', 'core.autocrlf']);
-  const allowCrlf = crlfRes.ok && crlfRes.stdout.trim() === 'true';
   const have: string[] = [];
   const dirs = new Set<string>();
   const walk = (dir: string, relDir: string): boolean => {
@@ -364,6 +403,7 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
   let fp: string;
   try {
     if (!walk(folder, '') || have.length !== want.size || have.some((f) => !want.has(f))) return undefined;
+    const crlfAllowed = await crlfAllowedFor(where, parts.join('/'), have);
     let total = 0;
     const fileShas = new Map<string, string>();
     for (const f of have) {
@@ -380,7 +420,7 @@ export async function asGitFrom(where: string, folder: string, commit: string): 
         fs.closeSync(fd);
       }
       const id = want.get(f)!;
-      if (!matchesGitBlob(data, id, allowCrlf)) return undefined;
+      if (!matchesGitBlob(data, id, crlfAllowed.has(f))) return undefined;
       fileShas.set(f, digestOf('sha256', data));
     }
     // Computed directly from the exact verified buffers above (no second read),

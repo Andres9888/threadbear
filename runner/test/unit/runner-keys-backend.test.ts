@@ -1499,6 +1499,16 @@ test('scheduleRan finishes a one-off paused mid-run unless its at changed (Sched
   });
   assert.equal(s.rows('schedules').find((r) => r.id === UUID(95))?.finishedAt, undefined, 'Run Now does not finish a rearmed replacement');
 
+  // Local Run Now or due run (request omitted) on a one-off explicitly rearmed at the same `at` mid-run does not finish the replacement.
+  const oneOff5 = sched(UUID(97), MINI, { at: slot1, paused: true });
+  await call(s.ctx, sync.saveSchedule, { key: MINI_KEY, schedule: oneOff5 });
+  await call(s.ctx, sync.saveSchedule, { key: OWNER, schedule: { ...oneOff5, text: 'Rearmed same time', updatedAt: 'u2' }, mustExist: true, rearm: true });
+  await call(s.ctx, sync.scheduleRan, {
+    key: MINI_KEY, scheduleId: UUID(97), holder: 'h',
+    lastRun: { at: '2026-11-18T09:00:02.000Z', outcome: 'sent' }, sent: true, expectUpdatedAt: 'u', finishedAt: '2026-11-18T09:00:02.000Z', expectAt: slot1,
+  });
+  assert.equal(s.rows('schedules').find((r) => r.id === UUID(97))?.finishedAt, undefined, 'explicit same-time rearm is not finished by earlier run');
+
   // Pre-127 completion (no expectAt) does not finish a paused replacement with an earlier timestamp.
   const oneOff4 = sched(UUID(96), MINI, { at: slot1, paused: true });
   const earlierSlot = '2026-11-18T09:00:01.000Z';

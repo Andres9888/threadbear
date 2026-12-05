@@ -6,7 +6,6 @@ import { isEffortLevel, type Account, type EffortLevel, type ModelChoice } from 
 import type { UsageStore } from './usage.ts';
 import { resetHint } from './reset-hint.ts';
 import type { Config } from './config.ts';
-import { isDirectory } from './fsutil.ts';
 import { claudeLoginsToAdd } from './claude-logins.ts';
 
 // What a .claude.json says about its login: oauthAccount's emailAddress,
@@ -158,11 +157,35 @@ export function readCodexConfig(configTomlPath: string): { model?: string; effor
   return out;
 }
 
+function isMissingDirError(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function isDirectoryChecked(dir: string, onScanError?: () => void): boolean {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch (e) {
+    if (!isMissingDirError(e)) onScanError?.();
+    return false;
+  }
+}
+
+function existsChecked(file: string, onScanError?: () => void): boolean {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (e) {
+    if (!isMissingDirError(e)) onScanError?.();
+    return false;
+  }
+}
+
 // A Codex home counts as a login when auth.json exists (checked, never
 // opened: it holds the tokens) or config.toml keeps them in the Keychain.
-export function isCodexLogin(dir: string): boolean {
-  if (!isDirectory(dir)) return false;
-  if (fs.existsSync(path.join(dir, 'auth.json'))) return true;
+export function isCodexLogin(dir: string, onScanError?: () => void): boolean {
+  if (!isDirectoryChecked(dir, onScanError)) return false;
+  if (existsChecked(path.join(dir, 'auth.json'), onScanError)) return true;
   const store = readCodexConfig(path.join(dir, 'config.toml')).credentialsStore;
   return store === 'keyring' || store === 'auto';
 }
@@ -174,14 +197,9 @@ export type DiscoveryConfig = Pick<Config, 'claudeMainDir' | 'claudeMainJson' | 
 // codex-main is ~/.codex. Token Stats' Accounts folder holds claude-N and
 // codex-N, each its own CLAUDE_CONFIG_DIR or CODEX_HOME. Claude accounts
 // come first, so the first account is Claude's.
-function isMissingDirError(e: unknown): boolean {
-  const code = (e as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-}
-
 export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void): Account[] {
   const out: Account[] = [];
-  if (isDirectory(cfg.claudeMainDir)) {
+  if (isDirectoryChecked(cfg.claudeMainDir, onScanError)) {
     // A box's login is given (box-mode.ts), not read: a token login has no oauthAccount.
     const own = cfg.claudeMainEmail ? { email: cfg.claudeMainEmail } : readLoginProfile(cfg.claudeMainJson);
     out.push(claudeAccount('claude-main', cfg.claudeMainDir, own?.email ? own : readLoginProfile(path.join(cfg.claudeMainDir, '.claude.json'))));
@@ -207,11 +225,11 @@ export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void)
       .sort((a, b) => Number(a[1]) - Number(b[1]))
       .map((m) => ({ id: m[0], dir: dirOf.get(m[0])! }));
   for (const { id, dir } of numbered('claude')) {
-    if (isDirectory(dir)) out.push(claudeAccount(id, dir, readLoginProfile(path.join(dir, '.claude.json'))));
+    if (isDirectoryChecked(dir, onScanError)) out.push(claudeAccount(id, dir, readLoginProfile(path.join(dir, '.claude.json'))));
   }
   const codex = cfg.codexMainDir ? [{ id: 'codex-main', dir: cfg.codexMainDir }] : [];
   for (const { id, dir } of [...codex, ...numbered('codex')]) {
-    if (isCodexLogin(dir)) out.push(codexAccount(id, dir));
+    if (isCodexLogin(dir, onScanError)) out.push(codexAccount(id, dir));
   }
   const acp = acpAccounts({ home: cfg.userHome, pathEnv: cfg.pathEnv, paths: { cursor: cfg.cursorPath, opencode: cfg.opencodePath, grok: cfg.grokPath, antigravity: cfg.antigravityPath } });
   // Folders runner.json's claudeLogins lists, after the Claude

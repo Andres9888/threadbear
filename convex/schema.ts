@@ -1343,6 +1343,11 @@ export const appSchema = defineSchema({
     runRequestedAt: v.optional(v.string()),
     runRequestedAuthority: v.optional(v.string()),
     runRequestedBy: v.optional(v.union(v.literal('full'), v.literal('ask'), v.literal('auto'))),
+    // When an explicit rearm (saveSchedule with rearm: true) last re-armed
+    // this schedule's updatedAt: an in-flight completion from before that
+    // updatedAt must not mark the replacement run finished. Stripped from
+    // schedules/schedulesSince queries like `claim`.
+    rearmedAt: v.optional(v.string()),
     // When what a runner reads last changed (API 48), for sync:schedulesSince.
     // A claim doesn't move it: runners aren't told about claims, so a claim
     // re-runs nobody. Rows from before have none until they're next written,

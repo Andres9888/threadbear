@@ -18,6 +18,7 @@ import { CallerGate } from '../../src/rpc-gate.ts';
 import { UsageStore, type UsageReading } from '../../src/usage.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
+import { discoverAccounts } from '../../src/accounts.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT, type SignInSink, type UsageSink } from '../../src/runner.ts';
 
 const MIN = 60_000;
@@ -2256,7 +2257,7 @@ test('deliver drops a live session whose login disappeared even before a rescan'
 
 test('an incomplete account scan does not drop live sessions, and a revoked login keeps running background shells until they finish', async () => {
   const h = poolHarness();
-  h.runner.create({ text: 'first', accountId: 'claude-3' });
+  const { thread } = h.runner.create({ text: 'first', accountId: 'claude-3' });
   const s = h.adapter.last;
   s.init();
   s.result();
@@ -2273,9 +2274,42 @@ test('an incomplete account scan does not drop live sessions, and a revoked logi
   h.runner.rescanAccounts();
   await tick();
   assert.equal(s.ended, false, 'background shell is not killed immediately on rescan');
+  // A follow-up message fails cleanly without killing the still-running background shell.
+  h.runner.send(thread.id, 'follow-up');
+  await tick();
+  assert.equal(s.ended, false, 'follow-up on revoked login must not kill running background shell');
+  assert.equal(s.sent.length, 1, 'revoked CLI never received the follow-up');
+  assert.equal(h.runner.get(thread.id).status, 'error');
   // Once the background shell finishes and its wake grace passes, idle release closes the session.
   s.out({ kind: 'tasks', tasks: [] });
   h.clock.advance(10_000);
   await tick();
   assert.equal(s.ended, true, 'session released once background shell ends');
+});
+
+test('discoverAccounts flags a non-ENOENT stat error on an individual login entry as incomplete', () => {
+  const root = tmpDir();
+  const dir = path.join(root, 'claude-3');
+  fs.mkdirSync(dir);
+  const realStat = fs.statSync;
+  let flagged = false;
+  (fs as { statSync: typeof fs.statSync }).statSync = ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    if (String(p) === dir) {
+      const err = Object.assign(new Error('EIO'), { code: 'EIO' });
+      throw err;
+    }
+    return realStat(p, opts as never);
+  }) as typeof fs.statSync;
+  try {
+    const found = discoverAccounts(
+      { claudeMainDir: path.join(root, 'missing-main'), claudeMainJson: path.join(root, 'missing.json'), tokenStatsAccountsDir: root, userHome: root, pathEnv: '' },
+      () => {
+        flagged = true;
+      },
+    );
+    assert.equal(found.some((a) => a.id === 'claude-3'), false);
+    assert.equal(flagged, true, 'EIO on an individual login stat marks the scan incomplete');
+  } finally {
+    (fs as { statSync: typeof fs.statSync }).statSync = realStat;
+  }
 });

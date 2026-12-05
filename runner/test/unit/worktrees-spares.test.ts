@@ -984,4 +984,19 @@ test('Worktrees F1: core.autocrlf=true CRLF checkout of an LF blob still verifie
   assert.ok(fs.existsSync(path.join(t.w.path, '.setup-ran')));
   const copy = path.join(t.w.path, '.threadbear/patches/checks.ts');
   assert.equal((await trust.check(copy, 0)).trusted, true, 'CRLF worktree copy not falsely held');
+
+  // Per-path .gitattributes: text eol=crlf passes with core.autocrlf=false, while eol=lf rejects CRLF even with core.autocrlf=true.
+  sh(main, 'git config core.autocrlf false');
+  commit(main, { '.gitattributes': '.threadbear/patches/checks.ts text eol=crlf\n' }, 'eol=crlf attr');
+  fs.rmSync(path.join(main, '.threadbear/patches/checks.ts'));
+  sh(main, 'git checkout -- .threadbear/patches/checks.ts');
+  const headCrlf = sh(main, 'git rev-parse main');
+  assert.ok(await asGitFrom(main, path.join(main, '.threadbear'), headCrlf), 'eol=crlf passes when core.autocrlf=false');
+
+  sh(main, 'git config core.autocrlf true');
+  commit(main, { '.gitattributes': '.threadbear/patches/checks.ts text eol=lf\n' }, 'eol=lf attr');
+  const headLf = sh(main, 'git rev-parse main');
+  const lfText = fs.readFileSync(path.join(main, '.threadbear/patches/checks.ts'), 'utf8').replace(/\r\n/g, '\n');
+  fs.writeFileSync(path.join(main, '.threadbear/patches/checks.ts'), lfText.replace(/\n/g, '\r\n'));
+  assert.equal(await asGitFrom(main, path.join(main, '.threadbear'), headLf), undefined, 'eol=lf rejects CRLF even when core.autocrlf=true');
 });
