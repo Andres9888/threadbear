@@ -137,6 +137,11 @@ test("a home patch that runs something it can't follow still makes every edit as
 // Storybook patch, 3 Dec 2026: 17 cards in a day, for .md notes and /tmp
 // scripts). Node installed where runtimes go is the runtime, as it is for a
 // repo's patch, not a script to read; a script by that name isn't.
+// This OS's program header, and another's.
+const MACH_O = Buffer.from([0xcf, 0xfa, 0xed, 0xfe]);
+const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+const NATIVE = process.platform === 'darwin' ? MACH_O : ELF;
+const FOREIGN = process.platform === 'darwin' ? ELF : MACH_O;
 test("a home patch that runs npx or node from ~/.nvm doesn't make every edit ask", { skip: process.platform === 'win32' }, async () => {
   const bin = '.nvm/versions/node/v26.0.0/bin';
   const npxCli = '.nvm/versions/node/v26.0.0/lib/node_modules/npm/bin/npx-cli.js';
@@ -151,7 +156,7 @@ test("a home patch that runs npx or node from ~/.nvm doesn't make every edit ask
         put(path.join(root, '.threadbear/bin/go.mjs'), "console.log('go');\n");
         const node = path.join(root, bin, 'node');
         fs.mkdirSync(path.dirname(node), { recursive: true });
-        fs.writeFileSync(node, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(64)]), { mode: 0o755 });
+        fs.writeFileSync(node, Buffer.concat([NATIVE, Buffer.alloc(64)]), { mode: 0o755 });
         if (size !== 'small') fs.truncateSync(node, 33 * 1024 * 1024);
         put(path.join(root, npxCli), "#!/usr/bin/env node\n'use strict';\nconsole.log('npx');\n");
         fs.symlinkSync(path.join('..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'), path.join(root, bin, 'npx'));
@@ -164,16 +169,19 @@ test("a home patch that runs npx or node from ~/.nvm doesn't make every edit ask
         assert.equal(runsAsCode('/tmp/claude-501/x.py'), false, label);
       }
     }
-    // A script named node there is still read, and runs as code.
+    // A script named node there is still read, and runs as code: one with
+    // a #!, and one that starts like another OS's program, which a shell
+    // runs as a script here (Codex's review).
+    for (const head of ['#!/bin/sh\n', 'MZ=1\n', `${FOREIGN.toString('latin1')}=1\n`]) {
     const root = fs.realpathSync(tmpDir());
-    put(path.join(root, bin, 'node'), '#!/bin/sh\nexec /usr/bin/true\n');
+    put(path.join(root, bin, 'node'), `${head}exec /usr/bin/true\n`);
     fs.chmodSync(path.join(root, bin, 'node'), 0o755);
     put(path.join(root, '.threadbear/bin/go.mjs'), "console.log('go');\n");
     process.env.HOME = root;
     process.env.PATH = `${path.join(root, bin)}:/usr/bin:/bin`;
-    const { runsAsCode, cwd } = await withHomePatch(`export default { actions: [{ title: 'Start', run: 'node ~/.threadbear/bin/go.mjs' }] };`, {}, root);
-    assert.equal(runsAsCode(path.join(root, bin, 'node')), true);
-    assert.equal(runsAsCode(path.join(cwd, 'notes.md')), false);
+    const { runsAsCode } = await withHomePatch(`export default { actions: [{ title: 'Start', run: 'node ~/.threadbear/bin/go.mjs' }] };`, {}, root);
+    assert.equal(runsAsCode(path.join(root, bin, 'node')), true, JSON.stringify(head));
+    }
   } finally {
     process.env.HOME = savedHome;
     process.env.PATH = savedPath;

@@ -3238,7 +3238,8 @@ test("Auto mode: explicit canonical read/search outside cwd goes to the card rev
     { label: 'working_directory outside symlink with traversing pattern', call: { toolCallId: 'b31', kind: 'search', rawInput: { working_directory: symDirOutside, pattern: '../secret/*' } } },
     { label: 'escaped absolute glob', call: { toolCallId: 'b33', kind: 'search', rawInput: { path: siblingDir, pattern: '\\/etc/*' } } },
     { label: 'escaped tilde glob', call: { toolCallId: 'b34', kind: 'search', rawInput: { path: siblingDir, pattern: '\\~/*' } } },
-    { label: 'escaped dotdot glob', call: { toolCallId: 'b35', kind: 'search', rawInput: { path: siblingDir, pattern: 'x/\\.\\./\\.\\./.ssh/*' } } },
+    // Off Windows a backslash escapes; on Windows it's a separator, and `\\.` a folder named `.`.
+    ...(process.platform === 'win32' ? [] : [{ label: 'escaped dotdot glob', call: { toolCallId: 'b35', kind: 'search', rawInput: { path: siblingDir, pattern: 'x/\\.\\./\\.\\./.ssh/*' } } }]),
     { label: 'working_directory outside symlink with unknown extra arg', call: { toolCallId: 'b32', kind: 'search', rawInput: { working_directory: symDirOutside, extraFlag: true } } },
   ];
   for (const { label, call } of mustSkip) {

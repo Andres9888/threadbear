@@ -506,6 +506,27 @@ export function isCompiledExecutable(file: string): boolean {
   }
 }
 
+// Whether `file` starts as a program this OS runs itself: Mach-O on a Mac,
+// ELF on Linux, PE on Windows. Any other file a shell is asked to run, even
+// one isCompiledExecutable takes (an `MZ...` script, an ELF on a Mac), is
+// run as a shell script when the exec fails (Codex's review, 5 Dec 2026).
+export function isNativeProgram(file: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (!isCompiledExecutable(file)) return false;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(4);
+    if (fs.readSync(fd, buf, 0, 4, 0) < 4) return false;
+    if (platform === 'win32') return buf[0] === 0x4d && buf[1] === 0x5a;
+    if (platform === 'darwin') return [0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca].includes(buf.readUInt32BE(0));
+    return buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 // Homebrew's prefixes, whose Cellar holds each formula's real files: what
 // /opt/homebrew/bin/bun links to is /opt/homebrew/Cellar/bun/<version>/bin/bun.
 const HOMEBREW_PREFIXES = ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew'];
@@ -1758,14 +1779,6 @@ class Reach {
       return;
     }
     if (!st.isFile()) return;
-    // A JS runtime installed where runtimes go (~/.nvm's, Homebrew's, the
-    // runner's own), run: the runtime, as it is when it's outside the
-    // folder (noteBins), not a script to read. A home patch's folder is
-    // home, which holds ~/.nvm: npx's `#!/usr/bin/env node` reached node
-    // itself, 140 MB, unreadable, and every edit in every Ask and Auto
-    // thread asked (Mike's Storybook patch, 3 Dec 2026). A script by
-    // that name isn't one (isCompiledExecutable).
-    if (how === 'run' && isCompiledExecutable(real) && isStandardRuntimeBinary(abs, this.home)) return;
     this.files.add(real);
     if (this.files.size > MAX_SCRIPT_FILES) return this.fail(undefined, undefined, `what it runs reaches more than ${MAX_SCRIPT_FILES} files, more than patch trust follows.`);
     const depth = (ctx?.depth ?? 0) + 1;
@@ -3001,6 +3014,15 @@ class Reach {
         // temporary target, or world-writable target fails closed even outside
         // strict mode (Gemini R3 #3).
         if (strictPath || res.fatalExecutable) return this.fail(ctx, line, `runs ${called}, and PATH ${res.reason}, so patch trust can't tell which program runs.`);
+        // A JS runtime installed where runtimes go (~/.nvm's, the runner's
+        // own...), found by name: the runtime, as it is when that folder isn't
+        // the repo's (noteBins), not a script to read. A home patch's folder
+        // is home, which holds ~/.nvm, so npx's `#!/usr/bin/env node` reached
+        // node itself, 140 MB, unreadable, and every edit in every Ask and
+        // Auto thread asked (Mike's Storybook patch, 3 Dec 2026). What it's
+        // given is still checked (program, after this). Only a program this
+        // OS runs as one: a shell runs anything else as a script.
+        if (res.inRepoFile && isNativeProgram(res.inRepoFile) && isStandardRuntimeBinary(res.inRepoFile, this.home)) continue;
         if (res.inRepoFile) this.follow(res.inRepoFile, 'run', ctx, line);
         continue;
       }
