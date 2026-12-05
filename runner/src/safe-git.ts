@@ -1151,17 +1151,37 @@ function takeIndex(real: string): IndexCopy {
     throw e;
   }
 }
-// The paths an add names, or undefined when it names none (or reads them
-// from a file), so its whole index counts.
-function addPaths(rest: readonly string[]): string[] | undefined {
-  const paths: string[] = [];
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i]!;
-    if (a === '--') { paths.push(...rest.slice(i + 1)); break; }
-    if (/^--pathspec-from-file(=|$)/.test(a)) return undefined;
-    if (!a.startsWith('-')) paths.push(a);
+// The paths a git add reaches, from the top of its work tree, as this
+// reads them without asking git (whose pathspec rules ls-files doesn't
+// share for submodules: Gemini's thirteenth review): only literal paths
+// after --, with only options that don't take a value before it. Anything
+// else (no paths, a glob, pathspec magic but :(literal), a value-taking or
+// unknown option, a path above the work tree) is undefined: every
+// submodule counts.
+const ADD_FLAGS = new Set(['-A', '--all', '-u', '--update', '-f', '--force', '-q', '--quiet', '-v', '--verbose', '--ignore-errors', '--ignore-removal', '--no-ignore-removal', '--no-all', '-N', '--intent-to-add', '--renormalize', '--sparse']);
+function addTargets(rest: readonly string[], prefix: string): string[] | undefined {
+  const dd = rest.indexOf('--');
+  if (dd < 0 || !rest.slice(0, dd).every((a) => ADD_FLAGS.has(a))) return undefined;
+  const out: string[] = [];
+  for (const word of rest.slice(dd + 1)) {
+    let p = word;
+    if (p.startsWith(':(literal)')) p = p.slice(':(literal)'.length);
+    else if (p.startsWith(':') || /[*?[\\]/.test(p)) return undefined;
+    const t = path.posix.normalize(prefix ? `${prefix}/${p}` : p).replace(/\/+$/, '');
+    if (t === '..' || t.startsWith('../') || t.startsWith('/')) return undefined;
+    out.push(t === '.' ? '' : t);
   }
-  return paths.length ? paths : undefined;
+  return out.length ? out : undefined;
+}
+// Whether add with those paths would look at submodule `link` (in it, or
+// inside it, which git refuses anyway), in either case.
+function addReaches(targets: readonly string[] | undefined, link: string): boolean {
+  if (!targets) return true;
+  const g = link.toLowerCase();
+  return targets.some((p) => {
+    const t = p.toLowerCase();
+    return t === '' || t === g || g.startsWith(`${t}/`) || t.startsWith(`${g}/`);
+  });
 }
 // Puts git add's index in place of the one copied (when it ran and changed
 // it), and lets the lock go either way.
@@ -1182,10 +1202,11 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
     if (!holding(x.fd, x.lock)) return changed;
     fs.ftruncateSync(x.fd, 0);
     fs.fchmodSync(x.fd, x.file ? x.file.mode & 0o777 : 0o644);
-    fs.writeSync(x.fd, after, 0, after.length, 0);
-    fs.closeSync(x.fd);
+    fs.writeFileSync(x.fd, after);
+    // Closed once it's in place, so a failed rename still lets it go.
     fs.renameSync(x.lock, x.real);
     renamed = true;
+    try { fs.closeSync(x.fd); } catch { /* Closed already. */ }
     return undefined;
   } catch (e) {
     return `Threadbear couldn't save what git add put in this repository's index: ${e instanceof Error ? e.message : String(e)}`;
@@ -1269,6 +1290,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       const lines = where.stdout.replace(/\n$/, '').split('\n');
       if (lines.length !== 4 || lines[0] !== 'false' || !lines.slice(1).every((l) => path.isAbsolute(l))) return { result: { ok: false, code: 128, stdout: '', stderr: "Threadbear couldn't tell where this repository's git folder is, so it left git alone." } };
       const [, gitDir, common, top] = lines as [string, string, string, string];
+      const realGitDir = fs.realpathSync(gitDir);
       // The top git named, which every git from here is told, is the
       // checkout around dir and nowhere else: a core.worktree there when
       // git looked and gone by the copy would otherwise pin the command to
@@ -1298,17 +1320,25 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       }
       if (sub === 'add') {
         const given = opts.env?.GIT_INDEX_FILE;
+        // The git folder where it was when git named it: one swapped for a
+        // link since isn't the owner's to lock or write (Gemini's
+        // thirteenth review).
+        if (!given && fs.realpathSync(gitDir) !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         // Joined, as git -C dir takes it (a .. after a link).
         index = takeIndex(given ? (path.isAbsolute(given) ? given : `${path.resolve(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'));
+        if (!given && index.folder !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
-        // The submodules add would look at: those its paths name, as git
-        // reads them from dir; with none named (add -A, -u), or paths from a
-        // file, all of them (Gemini's twelfth review: ls-files alone lists
-        // only dir's).
-        const paths = addPaths(rest);
-        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, ...extra.filter((a) => a.startsWith('--work-tree=')), '-C', paths ? dir : top, 'ls-files', '--stage', '-z', ...(paths ? ['--', ...paths] : [])], env: listEnv, timeoutMs: short };
+        // Every submodule in the copy, then those add's paths reach.
+        const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', top, 'ls-files', '--stage', '--full-name', '-z'], env: listEnv, timeoutMs: short };
         if (!staged.ok) throw new Error(`Threadbear couldn't read this repository's index: ${staged.stderr.trim() || `git ls-files exited ${staged.code}`}`);
-        const module = staged.stdout.split('\0').find((l) => l.startsWith('160000 '));
+        const workTree = extra.find((a) => a.startsWith('--work-tree='))?.slice('--work-tree='.length);
+        let prefix = '';
+        try {
+          const rel = path.relative(fs.realpathSync(workTree ? path.resolve(dir, workTree) : top), fs.realpathSync(dir));
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) prefix = rel.split(path.sep).join('/');
+        } catch { /* Read from the top. */ }
+        const targets = addTargets(rest, prefix);
+        const module = staged.stdout.split('\0').filter((l) => l.startsWith('160000 ')).find((l) => addReaches(targets, l.slice(l.indexOf('\t') + 1)));
         if (module) throw new Error(`This repository has a submodule (${module.slice(module.indexOf('\t') + 1)}), and git add would run git inside it with the submodule's own config, so Threadbear doesn't run git add here.`);
       }
     }

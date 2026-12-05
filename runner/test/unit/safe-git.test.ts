@@ -1006,7 +1006,7 @@ test("git add from a folder inside the repo still finds a submodule elsewhere in
   const r = await untrustedGit(repo, ['add', '--', 'b.txt']);
   assert.ok(r.ok, r.stderr);
   assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^b\.txt$/m);
-  const d = await untrustedGit(path.join(repo, 'd'), ['add', '.']);
+  const d = await untrustedGit(path.join(repo, 'd'), ['add', '--', '.']);
   assert.ok(d.ok, d.stderr);
   assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^d\/c\.txt$/m);
   assert.equal(ran(), false);
@@ -1032,4 +1032,27 @@ test("what a thread writes into git add's index lock meanwhile doesn't end up in
   }
   assert.match(execFileSync('git', ['-C', repo, 'ls-files'], { encoding: 'utf8' }), /^b\.txt$/m);
   execFileSync('git', ['-C', repo, 'fsck', '--no-dangling', '--cache', '--no-progress'], { stdio: 'pipe' });
+});
+
+// Gemini's thirteenth review: add's paths as git reads them, not as
+// ls-files does.
+test("git add reaches a submodule however its path or options are spelled, and the filter never runs", { skip: process.platform === 'win32' }, async () => {
+  const cases: [string, string[]][] = [['', ['add', '--', 'sub/']], ['', ['add', 'sub/']], ['', ['add', 'sub/.']], ['d', ['add', '--', '../sub/']], ['', ['add', '--chmod', '+x', '-A']], ['', ['add', '--pathspec-fr', 'paths.txt']], ['', ['-c', 'core.ignoreCase=true', 'add', '--', 'SUB']], ['', ['add', '--', 'su*']], ['', ['add', '--', ':(icase)SUB']]];
+  for (const [from, args] of cases) {
+    const { repo, ran, withLink } = withSubmodule();
+    fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+    fs.writeFileSync(path.join(repo, 'paths.txt'), 'sub\n');
+    const r = await untrustedGit(path.join(repo, from), args);
+    assert.equal(ran(), false, args.join(' '));
+    assert.equal(r.ok, false, args.join(' '));
+  }
+  // A literal path elsewhere, from another work tree, as a format replay names it.
+  const { repo, root, ran, withLink } = withSubmodule();
+  fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  fs.writeFileSync(path.join(work, 'a.txt'), 'formatted\n');
+  const r = await untrustedGit(repo, [`--work-tree=${work}`, 'add', '-A', '--force', '--', 'a.txt']);
+  assert.ok(r.ok, r.stderr);
+  assert.equal(ran(), false);
 });
