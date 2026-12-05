@@ -2186,7 +2186,10 @@ lists. Every change lists who reviews, in order: drag them into the order you wa
 provider you have a login for (Grok, say), and pick each one's model and
 effort in the same model picker as the message box. The first that isn't the thread's own provider and has a login
 with room does the review, so when one runs out for the week, the next
-takes over. You can list a provider more than once on different models.
+takes over. A reviewer that only finds out it's out once it starts (a
+spent Grok balance, say) hands the review to the next with room straight
+away, and its login is passed over until it has room again (on a panel,
+to a lab not already on it). You can list a provider more than once on different models.
 Gemini reviews through the Gemini login on a Google plan (above), or
 through OpenCode: give OpenCode a Google AI Studio key
 (`opencode auth login google`) and its Gemini models show up under

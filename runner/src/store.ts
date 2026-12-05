@@ -347,6 +347,11 @@ export type ThreadRecord = {
   // makes no threads), for the runner that adopts or loads this one to start.
   // `seq`: where that turn's events end, which its diff is read back from.
   labReviewOwed?: { turnId: string; seq?: number; reply?: string };
+  // The turn the review under way checks, as labReviewOwed keeps one: a
+  // reviewer whose login turns out to be out of usage hands the same round
+  // to the next one with room, and its brief is built again from this
+  // (lab-review.ts, replaceReviewer).
+  labReviewSource?: { turnId: string; seq: number; reply?: string };
   snoozedByAgent?: true; // its snooze until a time was its agent's, not Mike's (place.ts)
   wakeOnEmptyInbox?: true; // Mike's "or if inbox empties": the Inbox emptying wakes it before its time (inbox-empty.ts)
   snoozedAt?: string; // when it was last put away, for how long it slept; may be stale once awake

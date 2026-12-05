@@ -4510,7 +4510,7 @@ export class Runner {
     // A failed review that won't carry on by itself on another login (a
     // pool move) or once the network is back: a pinned login at its limit
     // would sleep until it resets, and a refused one until Mike signs in.
-    if (outcome === 'failed' && !turn.local && !netLost && rec.accountId === loginBefore) this.releaseFailedReview(st, r.error, turn.lastText);
+    if (outcome === 'failed' && !turn.local && !netLost && rec.accountId === loginBefore) this.releaseFailedReview(st, r.error, turn.lastText, !!limitHit);
     // Safety net: an untouched automatic Review: thread whose parent moved on,
     // archived or was deleted (e.g. across a runner handover) never strands in
     // the inbox. Reviews Mike stopped, took over, or held by authority are kept.
@@ -4886,7 +4886,7 @@ export class Runner {
     const wasAwaitedReview = this.awaitedReview(rec);
     // A review whose CLI died or wouldn't start: the thread it reviews
     // hears, rather than sleeping a day. Not one Mike stopped.
-    if (!interrupted) this.releaseFailedReview(st, message, turn.lastText);
+    if (!interrupted) this.releaseFailedReview(st, message, turn.lastText, limit);
     if (interrupted && this.hasPendingReview(rec)) {
       rt.reviewPausedByStop = true;
     } else if (!interrupted && !limit && !auth && !rt.turn && !rec.queue.length && !this.stopping && this.hasPendingReview(rec)) {

@@ -968,6 +968,94 @@ test('labReview: a review whose CLI dies, or whose pinned login is refused, stil
   }
 });
 
+// 4 Dec 2026: grok-main's balance ran out (a 402 while its reading still
+// showed room), and every review given to Grok failed in 3 seconds for
+// hours, as its login never counted as out.
+test('labReview: a reviewer out of usage hands the round to the next lab at once, and its login is passed over after', () => {
+  const h = withOpenCode(setup({ accounts: [...withCodex(), OPENCODE], cfg: { labReviewers: [{ provider: 'opencode' }, { provider: 'codex' }] } }));
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff()], reply: 'Fixed the login bug.' });
+  const first = reviewSession(h, id);
+  assert.equal(h.runner.get(first.reviewId).accountId, 'opencode-main');
+  first.rs.result('failed', undefined, 'opencode-main is out of OpenCode usage (402 Payment Required)', { errorKind: 'usageLimit' });
+
+  // Still waiting, now on Codex, with the same change and ask in its brief.
+  const parent = h.runner.get(id);
+  assert.ok(parent.snoozedUntil, 'it still waits on a review');
+  const waits = reviewsOf(h, id);
+  assert.equal(waits.length, 1);
+  const nextId = waits[0].threadId;
+  assert.notEqual(nextId, first.reviewId);
+  assert.equal(h.runner.threads.get(id)!.rec.pendingReview?.[0].threadId, nextId);
+  const next = h.runner.get(nextId);
+  assert.equal(next.accountId, 'codex-main');
+  assert.equal(h.runner.threads.get(nextId)!.rec.reviewOf, id);
+  const brief = h.events(nextId).find((e) => e.type === 'user.message').text as string;
+  assert.match(brief, /Fix the login bug/);
+  assert.match(brief, /Fixed the login bug\./);
+  assert.match(brief, /\+new 0/);
+  const ledger = h.runner.threads.get(id)!.rec.labReview!;
+  assert.equal(ledger.threadId, nextId);
+  assert.match(ledger.reviewer, /^Codex/);
+  assert.equal(ledger.rounds, 1, 'the same round, not a new one');
+  assert.ok(h.events(id).some((e) => e.type === 'system.note' && /is out of usage, so Codex .* is reviewing this change instead/.test(e.text)));
+  assert.equal(h.events(id).filter((e) => e.type === 'user.message').length, 1, 'the agent is not woken with the failure');
+  const gone = h.runner.get(first.reviewId);
+  assert.ok(gone.archivedAt);
+  assert.equal(gone.archivedBy, 'threadbear');
+
+  // The login counts as out until it has room again: the next review
+  // starts on Codex.
+  assert.equal(h.runner.reviewLogin(h.runner.threads.get(id)!.rec)?.account.id, 'codex-main');
+
+  // Codex's review comes back as any review does.
+  const rs = h.codex.sessions.find((s) => s.opts.threadId === nextId)!;
+  rs.init();
+  turn(h, nextId, { session: rs, reply: 'src/app.ts:3 drops the session on refresh.' });
+  assert.equal(h.runner.get(id).snoozedUntil, undefined);
+  const msg = h.events(id).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.match(msg, /Codex reviewed the change/);
+  assert.match(msg, /drops the session on refresh/);
+});
+
+test('labReview: a reviewer out of usage with nobody else to take it still releases the thread it reviews', () => {
+  const h = setup({ cfg: { labReviewers: [{ provider: 'codex' }] } });
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff()] });
+  const { reviewId, rs } = reviewSession(h, id);
+  // Claude, the thread's own lab, is out too.
+  for (const a of ['claude-main', 'claude-3']) h.runner.noteRanDry(a);
+  rs.result('failed', undefined, 'codex-main hit its usage limit', { errorKind: 'usageLimit' });
+  assert.equal(h.runner.get(id).snoozedUntil, undefined);
+  const msg = h.events(id).filter((e) => e.type === 'user.message').at(-1).text as string;
+  assert.match(msg, /stopped with an error before it gave a verdict/);
+  assert.ok(h.runner.get(reviewId).archivedAt);
+});
+
+test('labReview panel: a member out of usage hands its part to a lab not already on the panel', () => {
+  const h = withOpenCode(setup({ accounts: [...withCodex(), OPENCODE], cfg: { labReviewers: [{ provider: 'codex' }, { provider: 'opencode' }, { provider: 'claude' }], labPanel: [{ provider: 'codex' }, { provider: 'opencode' }] } }));
+  const id = start(h);
+  turn(h, id, { diffs: [codeDiff('src/app.ts', 200)] });
+  const waits = reviewsOf(h, id);
+  assert.equal(waits.length, 2);
+  const oc = waits.find((w) => h.runner.get(w.threadId).accountId === 'opencode-main')!.threadId;
+  const cx = waits.find((w) => h.runner.get(w.threadId).accountId === 'codex-main')!.threadId;
+  const ocs = h.codex.sessions.find((s) => s.opts.threadId === oc)!;
+  ocs.init();
+  ocs.result('failed', undefined, 'out of usage (402 Payment Required)', { errorKind: 'usageLimit' });
+  const now = reviewsOf(h, id);
+  assert.equal(now.length, 2);
+  assert.ok(now.some((w) => w.threadId === cx), 'the other member keeps its part');
+  const repl = now.find((w) => w.threadId !== cx)!.threadId;
+  // Not Codex again: Claude, the thread's own provider, as a fresh session.
+  assert.equal(h.runner.get(repl).provider, 'claude');
+  const ledger = h.runner.threads.get(id)!.rec.labReview!;
+  assert.deepEqual(ledger.panel?.map((p) => p.threadId).sort(), [cx, repl].sort());
+  assert.match(ledger.reviewer, /Claude/);
+  assert.doesNotMatch(ledger.reviewer, /OpenCode/);
+  assert.ok(h.runner.get(oc).archivedAt);
+});
+
 test('labReview: a review Mike stops is left for him', () => {
   const h = setup();
   const id = start(h);

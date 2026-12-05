@@ -354,6 +354,18 @@ export const poolsPart = {
     this.markDirty(st);
     const pool = this.poolById(rec.poolId);
     if (!pool) {
+      // Pinned, it stays, but its login is still out for everything else
+      // that picks one (pools, small jobs, lab reviews), unless the turn's
+      // own model is what ran out. Before, only a pool thread marked it: a
+      // Grok review thread (pinned) found grok-main out of its balance (a
+      // 402 while its reading showed room) and the next review went to it
+      // again, all afternoon (4 Dec 2026).
+      const model = rec.model ?? st.rt.sessionModel ?? own?.defaultModel;
+      const now = this.clock.now();
+      if (own && !(model && loginOk(own) && exhaustedModelWindow(own, model, now))) {
+        this.markRanDry(own, limitMessage);
+        this.armRoomTimer();
+      }
       if (this.bucket(rec) !== 'inbox' || rec.queue.length || rec.carryOnAtReset === false) return;
       this.waitForOwnLogin(st, 'hit its usage limit.', limitMessage);
       return;

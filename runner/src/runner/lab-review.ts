@@ -121,55 +121,23 @@ export const labReviewPart = {
     }
     const round = (rec.labReviews ?? 0) + 1;
     const panel = logins.length > 1;
+    const brief = { ask: lastAsk(this, st), reply, change, round, earlier: rec.labReview?.findings, panel };
     const started: { threadId: string; who: string; independent: boolean }[] = [];
     for (const login of logins) {
-      let threadId: string;
-      let model: string | undefined;
       try {
-        const { thread } = this.create({
-          text: reviewBrief({ rec, ask: lastAsk(this, st), reply, change, independent: login.independent, round, earlier: rec.labReview?.findings, panel, lean: paidPerToken(login) }),
-          cwd: rec.cwd,
-          accountId: login.account.id,
-          // The reviewer's own, else the provider's default model at high.
-          // create checks both against the login (checkSettings), and drops
-          // an effort its provider has none of.
-          model: login.reviewer.model ?? this.defaultModelFor(login.account.provider),
-          effort: login.reviewer.effort ?? 'high',
-          // Never more access than the reviewed thread has: its brief carries
-          // that thread's diff and reply, which in an Ask or Auto thread may
-          // come from text Mike doesn't trust, and the reviewer runs commands
-          // (its tests) in the same checkout. A Full thread's review stays
-          // Full, as before; an Ask or Auto one asks or checks the same way.
-          // Anything else (a record from before modes) gets Ask. A thread an
-          // email holds back counts as what it has now (runner/outside.ts).
-          permissionMode: reviewMode(heldMode(rec)),
-          title: cutSafely(`Review: ${rec.title}`, 120),
-          // The same checkout, as it is now, not a worktree of its own.
-          worktree: false,
-          startedBy: { kind: 'thread', label: 'Review', threadId: rec.id, threadTitle: rec.title, why: 'checks a change before it is called done' },
-        });
-        threadId = thread.id;
-        model = thread.model;
+        started.push(this.startReviewer(st, login, brief));
       } catch (e) {
         // One of a panel that won't start leaves the rest to it.
         this.log.warn('lab review failed to start', { threadId: rec.id, account: login.account.id, error: e instanceof Error ? e.message : String(e) });
         if (!panel) this.emit(st, { type: 'system.note', text: `Not reviewed: the review thread couldn't start (${e instanceof Error ? e.message : String(e)}).` });
-        continue;
       }
-      const reviewer = this.threads.get(threadId);
-      if (reviewer) {
-        reviewer.rec.reviewOf = rec.id;
-        this.markDirty(reviewer);
-      }
-      // The model it really runs on: create falls back to the default for
-      // one the login doesn't list (yet), and the name shouldn't claim it.
-      started.push({ threadId, who: reviewerName(login, model), independent: login.independent });
     }
     if (!started.length) {
       if (panel) this.emit(st, { type: 'system.note', text: 'Not reviewed: none of the review panel could start.' });
       return undefined;
     }
     rec.labReviews = round;
+    rec.labReviewSource = { turnId, seq: upTo ?? rec.lastSeq ?? 0, ...(reply ? { reply } : {}) };
     const who = started.map((x) => x.who).join(', ');
     // A panel with another lab in it is another lab's look, for whatever
     // shows one line (the web's heading says "a fresh session" otherwise).
@@ -192,6 +160,94 @@ export const labReviewPart = {
     this.emit(st, { type: 'system.note', text });
     this.log.info('lab review started', { threadId: rec.id, reviewers: ids, accounts: logins.map((l) => l.account.id), round });
     return ids;
+  },
+
+  // One review thread for `st`'s change on `login`: started with the brief,
+  // marked as reviewing `st`. Throws when it won't start.
+  startReviewer(this: Runner, st: ThreadState, login: ReviewLogin, b: { ask: string; reply?: string; change: TurnChange; round: number; earlier?: ReviewFinding[]; panel: boolean }): { threadId: string; who: string; independent: boolean } {
+    const { rec } = st;
+    const { thread } = this.create({
+      text: reviewBrief({ rec, ...b, independent: login.independent, lean: paidPerToken(login) }),
+      cwd: rec.cwd,
+      accountId: login.account.id,
+      // The reviewer's own, else the provider's default model at high.
+      // create checks both against the login (checkSettings), and drops
+      // an effort its provider has none of.
+      model: login.reviewer.model ?? this.defaultModelFor(login.account.provider),
+      effort: login.reviewer.effort ?? 'high',
+      // Never more access than the reviewed thread has: its brief carries
+      // that thread's diff and reply, which in an Ask or Auto thread may
+      // come from text Mike doesn't trust, and the reviewer runs commands
+      // (its tests) in the same checkout. A Full thread's review stays
+      // Full, as before; an Ask or Auto one asks or checks the same way.
+      // Anything else (a record from before modes) gets Ask. A thread an
+      // email holds back counts as what it has now (runner/outside.ts).
+      permissionMode: reviewMode(heldMode(rec)),
+      title: cutSafely(`Review: ${rec.title}`, 120),
+      // The same checkout, as it is now, not a worktree of its own.
+      worktree: false,
+      startedBy: { kind: 'thread', label: 'Review', threadId: rec.id, threadTitle: rec.title, why: 'checks a change before it is called done' },
+    });
+    const reviewer = this.threads.get(thread.id);
+    if (reviewer) {
+      reviewer.rec.reviewOf = rec.id;
+      this.markDirty(reviewer);
+    }
+    // The model it really runs on: create falls back to the default for
+    // one the login doesn't list (yet), and the name shouldn't claim it.
+    return { threadId: thread.id, who: reviewerName(login, thread.model), independent: login.independent };
+  },
+
+  // A reviewer whose login turned out to be out of usage hands its round
+  // on, the same turn, to the next reviewer in Mike's order with room: by
+  // then onUsageLimit has marked the login out (ranDry), so the pickers
+  // pass over it until a reading shows it has room again. On 4 Dec 2026
+  // grok-main's balance ran out (a 402 while its reading still showed 25%
+  // of its week) and every review given to Grok failed in 3 seconds for
+  // hours, its round going back with no review from it. One of a panel
+  // goes to a lab none of the rest of the panel is. False when there's
+  // none to take it, or the round can't be rebuilt: the failure goes back
+  // as before (releaseFailedReview).
+  replaceReviewer(this: Runner, reviewer: ThreadState): boolean {
+    const { rec } = reviewer;
+    const parent = rec.reviewOf ? this.threads.get(rec.reviewOf) : undefined;
+    if (!parent || parent.rt.deleted || parent.rec.archivedAt || !this.cfg.labReview) return false;
+    const ledger = parent.rec.labReview;
+    const source = parent.rec.labReviewSource;
+    const wait = parent.rec.pendingReview?.find((w) => w.threadId === rec.id && !w.done);
+    if (!ledger || !source || !wait || !this.reviewUntouched(reviewer)) return false;
+    const panel = Boolean(ledger.panel?.length);
+    const rest = panel ? (parent.rec.pendingReview ?? []).filter((w) => w.threadId !== rec.id).map((w) => this.threads.get(w.threadId)?.rec.provider).filter((p): p is Provider => !!p) : [];
+    const login = this.reviewLogin(parent.rec, { accounts: [rec.accountId], providers: rest });
+    if (!login) return false;
+    const change = this.turnChange(parent, source.turnId, source.seq);
+    if (!change) return false;
+    let next: { threadId: string; who: string; independent: boolean };
+    try {
+      next = this.startReviewer(parent, login, { ask: lastAsk(this, parent), reply: source.reply, change, round: ledger.rounds, earlier: ledger.findings, panel });
+    } catch (e) {
+      this.log.warn('replacement lab review failed to start', { threadId: parent.rec.id, account: login.account.id, error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+    const was = ledger.panel?.find((p) => p.threadId === rec.id)?.reviewer ?? (ledger.threadId === rec.id ? ledger.reviewer : providerName(rec.provider));
+    wait.threadId = next.threadId;
+    const sleeping = parent.rec.waitingOn?.find((w) => w.threadId === rec.id && w.review && !w.done);
+    if (sleeping) sleeping.threadId = next.threadId;
+    const member = ledger.panel?.find((p) => p.threadId === rec.id);
+    if (member) {
+      member.threadId = next.threadId;
+      member.reviewer = next.who;
+      member.independent = next.independent;
+    }
+    if (ledger.threadId === rec.id) ledger.threadId = next.threadId;
+    ledger.reviewer = ledger.panel?.length ? ledger.panel.map((p) => p.reviewer).join(', ') : next.who;
+    ledger.independent = ledger.panel?.length ? ledger.panel.some((p) => p.independent) : next.independent;
+    this.markDirty(parent);
+    const kind = next.independent ? next.who : `a fresh ${next.who} session (not another lab)`;
+    this.emit(parent, { type: 'system.note', text: `${was} is out of usage, so ${kind} is reviewing this change instead, in thread ${next.threadId.slice(0, 8)}.` });
+    this.log.info('lab review handed on from a login out of usage', { threadId: parent.rec.id, from: rec.id, to: next.threadId, account: login.account.id });
+    this.update({ threadId: rec.id, archived: true, archivedBy: 'threadbear', why: `its login is out of usage, so ${next.who} reviews the change instead` });
+    return true;
   },
 
   // What this thread's end_turn owes the review (findingsProblem): a
@@ -232,9 +288,12 @@ export const labReviewPart = {
   // finish is kept in the record, and the runner that adopts either thread
   // reconciles the wait. Not one stopping, whose next start resumes the
   // turn it cut short.
-  releaseFailedReview(this: Runner, st: ThreadState, error: string | undefined, lastText: string | undefined): void {
+  // One out of usage hands the review to the next reviewer instead
+  // (replaceReviewer).
+  releaseFailedReview(this: Runner, st: ThreadState, error: string | undefined, lastText: string | undefined, outOfUsage = false): void {
     const { rec, rt } = st;
     if (rt.turn || rt.deleted || rec.archivedAt || this.stopping || !this.awaitedReview(rec)) return;
+    if (outOfUsage && this.replaceReviewer(st)) return;
     delete rec.reviewVerdict;
     const stopped = `The review stopped with an error before it gave a verdict: ${error?.trim() || 'no reason given'}.`;
     this.markFinished(st, [stopped, lastText?.trim()].filter(Boolean).join('\n\n'));
@@ -335,20 +394,22 @@ export const labReviewPart = {
   // order (Settings > General > Code review, lab-reviewers.ts) that's another lab and has
   // a login with room the folder allows, else a fresh session of the
   // thread's own provider. The reviewer's model and effort come with it.
-  reviewLogin(this: Runner, rec: ThreadRecord): ReviewLogin | undefined {
-    const pick = reviewPicker(this, rec);
+  // `skip`: logins and providers not to take (replaceReviewer).
+  reviewLogin(this: Runner, rec: ThreadRecord, skip: { accounts?: string[]; providers?: Provider[] } = {}): ReviewLogin | undefined {
+    const pick = reviewPicker(this, rec, skip.accounts);
     const order = this.cfg.labReviewers ?? DEFAULT_LAB_REVIEWERS;
     // A thread outside content holds back starts its reviewer held back too
     // (new-threads.ts), and one on another lab's CLI would never start
     // (runner/outside.ts, outsideOnCodex): only Claude reviews it, till
     // Mike writes (Codex's fourth review, 3 Dec 2026).
     if (rec.outside && rec.provider !== 'claude') return undefined;
-    const labs = rec.outside ? [] : order.filter((r) => r.provider !== rec.provider);
+    const labs = rec.outside ? [] : order.filter((r) => r.provider !== rec.provider && !skip.providers?.includes(r.provider));
     for (const r of labs) {
       const account = pick(r.provider);
       if (account) return { account, independent: true, reviewer: r };
     }
     // Its own provider, as listed if it is (for its model and effort).
+    if (skip.providers?.includes(rec.provider)) return undefined;
     const own = order.find((r) => r.provider === rec.provider) ?? { provider: rec.provider };
     const same = pick(rec.provider);
     if (!same) return undefined;
@@ -381,8 +442,8 @@ export const labReviewPart = {
 // The login with room a review of `rec` can run on, for a provider: in the
 // pool its folder is kept for, if it is, else in the open pools or outside
 // any.
-function reviewPicker(runner: Runner, rec: ThreadRecord): (provider: Provider) => Account | undefined {
-  const accounts = runner.usableAccounts();
+function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = []): (provider: Provider) => Account | undefined {
+  const accounts = runner.usableAccounts().filter((a) => !exclude.includes(a.id));
   const pools = runner.pools();
   // Kept for its folder, or for the folder it came from: a thread's
   // worktree sits beside the repo (<repo>-threads/slot-n), outside the
