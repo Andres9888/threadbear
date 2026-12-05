@@ -794,7 +794,7 @@ export function resolveProgramOnPath(
   name: string,
   entries: string[],
   opts: { home?: string; top: string; strict?: boolean; cwd?: string },
-): { ok: true; resolved?: { file: string; real: string; userOwned: boolean } } | { ok: false; reason: string; inRepoFile?: string; fatalExecutable?: boolean } {
+): { ok: true; resolved?: { file: string; real: string; userOwned: boolean } } | { ok: false; reason: string; inRepoFile?: string; inRepoName?: string; fatalExecutable?: boolean } {
   const topKeys = [dirKey(opts.top), dirKey(realOrNearest(opts.top))];
   const temps = tempDirKeys();
   const entryOpts = { ...opts, topKeys, temps };
@@ -821,7 +821,7 @@ export function resolveProgramOnPath(
         if (hit) {
           const real = realOrNearest(hit);
           if ([dirKey(hit), dirKey(real)].some((k) => topKeys.some((t) => insideDirKey(k, t)))) {
-            return { ok: false, reason: `resolves "${name}" to repository file ${hit}`, inRepoFile: real };
+            return { ok: false, reason: `resolves "${name}" to repository file ${hit}`, inRepoFile: real, inRepoName: hit };
           }
           const aliasWhy = executableAliasProblem(name, hit, real);
           if (aliasWhy) return { ok: false, reason: aliasWhy, fatalExecutable: true };
@@ -834,7 +834,7 @@ export function resolveProgramOnPath(
     const real = realOrNearest(candidate);
     const keys = [dirKey(candidate), dirKey(real)];
     if (keys.some((k) => topKeys.some((t) => insideDirKey(k, t)))) {
-      return { ok: false, reason: `resolves "${name}" to repository file ${candidate}`, inRepoFile: real };
+      return { ok: false, reason: `resolves "${name}" to repository file ${candidate}`, inRepoFile: real, inRepoName: candidate };
     }
     if (keys.some((k) => temps.some((t) => insideDirKey(k, t)))) {
       return { ok: false, reason: `resolves "${name}" to temporary file ${candidate}`, fatalExecutable: true };
@@ -3023,10 +3023,15 @@ class Reach {
         // given is still checked (program, after this), so only by its own
         // name (`report-node` linked to node isn't checked as node), and only
         // a program this OS runs as one: a shell runs anything else as a
-        // script. Noted as a program it runs, as one outside is: a check's
-        // digest hashes it (Codex's reviews, 5 Dec 2026).
-        if (res.inRepoFile && programName(path.basename(res.inRepoFile)) === prog && isNativeProgram(res.inRepoFile) && isStandardRuntimeBinary(res.inRepoFile, this.home)) {
-          this.resolvedBins.add(res.inRepoFile);
+        // script. Noted as a program it runs, by the name found and the file,
+        // as one outside is: a check's digest hashes it and its write guard
+        // knows it (Codex's reviews, 5 Dec 2026).
+        const named = res.inRepoName ?? res.inRepoFile;
+        if (res.inRepoFile && named && programName(path.basename(res.inRepoFile)) === prog && isNativeProgram(res.inRepoFile) && isStandardRuntimeBinary(named, this.home)) {
+          for (const f of new Set([named, res.inRepoFile])) {
+            this.reached.add(f);
+            this.resolvedBins.add(f);
+          }
           continue;
         }
         if (res.inRepoFile) this.follow(res.inRepoFile, 'run', ctx, line);
