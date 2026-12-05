@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -860,6 +860,46 @@ test('Plan first: a saved rule for a changing threadbear tool still asks; reads 
   const askPre = ask.state.options.hooks.PreToolUse[0].hooks[0];
   assert.equal((await askPre({ hook_event_name: 'PreToolUse', tool_name: rules[0], tool_use_id: 'a1', tool_input: {} }))?.hookSpecificOutput?.permissionDecision, undefined);
   ask.state.close!();
+});
+
+// Codex's and Gemini's break-it reviews (5 Dec 2026): shell, edit and other
+// servers' rules too.
+test('Plan first: saved shell, edit and MCP rules ask too, and no new rule is saved', async () => {
+  const rules = ['Bash(npm publish:*)', 'Edit(/repo/**)', 'mcp__github__create_issue', 'mcp__slack', 'Read(/repo/**)'];
+  const { state, approvals } = start(rules, { permissionMode: 'plan' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async () => ({ decision: 'allowAlways' }));
+  const pre = state.options.hooks.PreToolUse[0].hooks[0];
+  const decide = async (name: string, input: Record<string, unknown>) => (await pre({ hook_event_name: 'PreToolUse', tool_name: name, tool_use_id: `p-${name}`, tool_input: input }))?.hookSpecificOutput;
+  for (const [name, input] of [['Bash', { command: 'cd x && npm publish --tag next' }], ['Write', { file_path: '/repo/a.ts', content: 'x' }], ['mcp__github__create_issue', { title: 't' }], ['mcp__slack__post_message', { text: 'hi' }]] as const) {
+    const out = await decide(name, input);
+    assert.equal(out?.permissionDecision, 'ask', name);
+    assert.equal(out.permissionDecisionReason, PLAN_RULES_REASON, name);
+  }
+  // What no rule covers is left to the CLI, as before.
+  assert.equal((await decide('mcp__github__list_issues', {}))?.permissionDecision, undefined);
+  assert.equal((await decide('Read', { file_path: '/repo/a.ts' }))?.permissionDecision, undefined);
+  // A card in Plan offers no Always allow, and an answer of one isn't kept.
+  const r = await state.options.canUseTool('mcp__github__create_issue', { title: 't' }, { signal: new AbortController().signal, toolUseID: 'p-card' });
+  assert.equal(r.behavior, 'allow');
+  assert.equal(r.updatedPermissions, undefined);
+  assert.equal(approvals.at(-1)?.canAlwaysAllow, false);
+  state.close!();
+  // In Ask they're left to the rules.
+  const ask = start(rules, { permissionMode: 'ask' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
+  const askPre = ask.state.options.hooks.PreToolUse[0].hooks[0];
+  assert.equal((await askPre({ hook_event_name: 'PreToolUse', tool_name: 'mcp__github__create_issue', tool_use_id: 'a2', tool_input: {} }))?.hookSpecificOutput?.permissionDecision, undefined);
+  ask.state.close!();
+});
+
+test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () => {
+  assert.ok(planRuleCovers('Bash', 'Bash', { command: 'ls' }));
+  assert.ok(planRuleCovers('Bash(git push:*)', 'Bash', { command: 'echo hi; git push origin' }));
+  assert.ok(!planRuleCovers('Bash(git push:*)', 'Bash', { command: 'git status' }));
+  assert.ok(planRuleCovers('Edit', 'NotebookEdit', {}));
+  assert.ok(planRuleCovers('Write(/x/**)', 'Edit', {}));
+  assert.ok(planRuleCovers('mcp__gh__*', 'mcp__gh__merge', {}));
+  assert.ok(!planRuleCovers('mcp__threadbear__update_thread', 'Bash', { command: 'x' }));
+  assert.ok(!planRuleCovers('WebFetch(domain:x.com)', 'WebFetch', {}));
+  assert.ok(!planRuleCovers('Read', 'Read', {}));
 });
 
 test('each permission mode maps to the SDK mode that enforces it', () => {
