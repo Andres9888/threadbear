@@ -210,6 +210,25 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   saying "Next is Peter's review of the live site" and three follow-ups
   never answered, and Mike nearly archived it. He didn't want old questions
   carried onto cards by rule, as some no longer apply.
+- **Work another open thread has.** Two notes, each once a turn, naming
+  the other threads by id only (`thread:<id>`; their titles and cards are
+  other agents' words). A thread another thread, a schedule or a tool
+  started (`startedBy`) that sent a message this turn to an open thread
+  other than its own starter, and isn't archiving, snoozing or waiting on
+  threads, is refused with `Not ended: this turn you passed work to another
+  thread that is still open` (`handoffNudge`): anything left for Mike goes to
+  that thread, and this one ends archived. Any thread whose turn had a message
+  from Mike linking a whole thread id (`thread:<uuid>`, not another agent's
+  message) still waiting on him (card `needs: "you"`, not archived), that it
+  didn't message this turn, is refused with `Not ended: the user pointed you
+  this turn at another thread that is still waiting on them`
+  (`settledElsewhereNudge`): if its work settles that one, it tells it so.
+  Coordinators and sub-agents' calls are left alone. Since 5 Dec 2026: on 3
+  and 4 Dec Mike opened such threads four times to say another thread had it.
+  `schedule_message` likewise refuses, once a turn, a one-off (`when`)
+  `new_thread` schedule that isn't starred or for another runner (`Not
+  scheduled: a one-off run in a new thread...`, `scheduleHereNudge`), as a
+  check on the thread's own work belongs in that thread.
 - **Bullet replies off.** `Settings.bulletReplies: false` (runner.json
   only since 2 Nov; Mike, 30 Oct 2026: he liked the folded working but not always
   the bullets in place of the agent's message). `end_turn`'s description

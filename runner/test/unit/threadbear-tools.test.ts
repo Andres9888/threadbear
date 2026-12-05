@@ -8,9 +8,10 @@ import { copySessionTranscript, projectDirName } from '../../src/transcripts.ts'
 import { buildThreadbearTools, parseWhen, threadbearMcpServer, type RemoteControl } from '../../src/threadbear-mcp.ts';
 import { Relay, type RelayRow } from '../../src/relay.ts';
 import { FakeClock } from '../../src/clock.ts';
+import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { RemoteThreads } from '../../src/thread-index.ts';
-import { hasDeadEnd, needsFromTool, PLAIN_CARD_NUDGE, unreadMessageRefusal } from '../../src/needs.ts';
+import { hasDeadEnd, HANDOFF_NUDGE, needsFromTool, PLAIN_CARD_NUDGE, SCHEDULE_HERE_NUDGE, SETTLED_ELSEWHERE_NUDGE, threadsMikeLinked, unreadMessageRefusal } from '../../src/needs.ts';
 import { toPhoneAsk } from '../../src/sync.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { toolTitle } from '../../src/tools.ts';
@@ -1809,6 +1810,133 @@ test('end_turn asks once about an ask pointing at another thread with no link, a
   assert.equal(fine.error, false, fine.text);
   // And it reaches the phone (toPhoneAsk keeps it).
   assert.deepEqual(toPhoneAsk({ action: 'x', links: [{ title: 'Open its thread', url: `thread:${app.id}` }, { title: 'File', url: '/tmp/a.png' }] }).links, [{ title: 'Open its thread', url: `thread:${app.id}` }]);
+});
+
+test('end_turn asks once when a thread another started passed its work to a thread still open (b54f1d46, 4 Dec)', async () => {
+  // The Omi sweep sent its bugs and cost numbers to the thread moving
+  // Earshot onto Modal, then asked Mike that thread's question itself.
+  const card = { headline: 'MOSS day 1', asks: [{ question: 'Keep the capitals the new model writes?', options: [{ label: 'Keep them' }, { label: 'Go lowercase' }] }] };
+  const setup = (startedByCoordinator = true) => {
+    const h = makeHarness();
+    const owner = start(h, 'Move Earshot to Modal');
+    const coord = start(h, 'Omi coordinator');
+    const sweep = start(h, 'Daily Omi sweep', startedByCoordinator ? { startedBy: { kind: 'thread', label: 'Coordinator', threadId: coord.thread.id } } : {});
+    sweep.s.text('m1', 'Checked the first clips.');
+    return { h, owner, coord, sweep, call: tools(h, sweep.thread.id, undefined, () => true).call };
+  };
+  const end = async (t: ReturnType<typeof setup>, itemId: string, args: Record<string, unknown>) => {
+    toolCall(t.sweep.s, itemId, END_TURN, args);
+    const r = await t.call('end_turn', args);
+    t.sweep.s.out({ kind: 'event', event: { type: 'tool.result', itemId, ok: !r.error, text: r.text, truncated: false, images: [] } });
+    return r;
+  };
+
+  const t = setup();
+  assert.equal((await t.call('send_message', { threadId: t.owner.thread.id, text: 'A "(pause)" loop reached Earshot.' })).error, false);
+  const refused = await end(t, 'e1', card);
+  assert.equal(refused.error, true);
+  assert.ok(refused.text.startsWith(HANDOFF_NUDGE), refused.text);
+  assert.match(refused.text, new RegExp(`thread:${t.owner.thread.id}`));
+  assert.match(refused.text, /archive: true/);
+  // Once a turn: as it was, it's taken.
+  assert.equal((await end(t, 'e2', card)).error, false);
+
+  // Archiving itself is what it asks for.
+  const archiving = setup();
+  await archiving.call('send_message', { threadId: archiving.owner.thread.id, text: 'Yours now.' });
+  assert.equal((await end(archiving, 'e1', { headline: 'Passed on', needs: 'nothing', archive: true })).error, false);
+
+  // A report to its own starter, or a thread Mike started, isn't asked about.
+  const toStarter = setup();
+  await toStarter.call('send_message', { threadId: toStarter.coord.thread.id, text: 'Sweep done.' });
+  assert.equal((await end(toStarter, 'e1', card)).error, false);
+  const mikes = setup(false);
+  await mikes.call('send_message', { threadId: mikes.owner.thread.id, text: 'Yours now.' });
+  assert.equal((await end(mikes, 'e1', card)).error, false);
+
+  // Nor one sent to a thread that's archived since.
+  const gone = setup();
+  await gone.call('send_message', { threadId: gone.owner.thread.id, text: 'Yours now.' });
+  gone.owner.s.result();
+  await tick();
+  gone.h.runner.update({ threadId: gone.owner.thread.id, archived: true });
+  assert.equal((await end(gone, 'e1', card)).error, false);
+});
+
+test('end_turn asks once when Mike pointed the turn at a thread still waiting on him (456da79f, 3 Dec)', async () => {
+  // Mike asked "Is this thread related?" with a link to a Sentry thread
+  // still asking him about runner freezes; the thread fixed them, said so
+  // and ended, and the Sentry thread kept asking until he went there.
+  const h = makeHarness();
+  const sentry = start(h, 'Sentry: runner freezes');
+  const ask = { asks: [{ question: 'Record a profile when the runner freezes?', options: [{ label: 'Yes' }, { label: 'Leave it' }] }] };
+  toolCall(sentry.s, 'e1', END_TURN, ask);
+  sentry.s.result();
+  await tick();
+  assert.equal(h.runner.get(sentry.thread.id).needs, 'you');
+  const done = start(h, 'Ship the docs');
+  done.s.result();
+  await tick();
+
+  const mine = start(h, `Something locked up. Is this thread related? [Sentry: runner freezes](thread:${sentry.thread.id}) Also [docs](thread:${done.thread.id})`);
+  mine.s.text('m1', 'Same freeze, fixed and landed.');
+  const { call } = tools(h, mine.thread.id, undefined, () => true);
+  const card = { headline: 'Freezes fixed', needs: 'nothing' };
+  toolCall(mine.s, 'e1', END_TURN, card);
+  const refused = await call('end_turn', card);
+  assert.equal(refused.error, true);
+  assert.ok(refused.text.startsWith(SETTLED_ELSEWHERE_NUDGE), refused.text);
+  assert.match(refused.text, new RegExp(`thread:${sentry.thread.id}`));
+  assert.doesNotMatch(refused.text, new RegExp(done.thread.id), 'one with nothing waiting on Mike is left out');
+  mine.s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: false, text: refused.text, truncated: false, images: [] } });
+  toolCall(mine.s, 'e2', END_TURN, card);
+  assert.equal((await call('end_turn', card)).error, false);
+
+  // Told with send_message this turn, it isn't asked about.
+  const again = start(h, `Is this related? [Sentry](thread:${sentry.thread.id})`);
+  again.s.text('m1', 'Yes, fixed.');
+  const t2 = tools(h, again.thread.id, undefined, () => true);
+  await t2.call('send_message', { threadId: sentry.thread.id, text: 'Fixed in 8336117de; you can archive yourself.' });
+  toolCall(again.s, 'e1', END_TURN, card);
+  assert.equal((await t2.call('end_turn', card)).error, false);
+  // A link in another agent's message isn't Mike pointing at it.
+  assert.deepEqual(threadsMikeLinked([{ seq: 1, ts: '', threadId: 'x', type: 'user.message', text: `[Sent by the agent in the thread "A" (1234abcd)]\n\n[S](thread:${sentry.thread.id})`, images: [] }]), []);
+});
+
+test('schedule_message asks once before a one-off check in a new thread (1de0b9db, 4 Dec)', async () => {
+  // 20fcb4ca booked "24h Modal spend check" as a new thread while it was
+  // still on the same costs; it ran as a thread of its own in Mike's inbox.
+  const scheduling = (h: ReturnType<typeof makeHarness>, id: string) => {
+    const sched = new Scheduler({ runner: h.runner, home: h.home, clock: h.clock, log: nullLogger, zone: () => 'UTC' });
+    sched.start();
+    const t = buildThreadbearTools(h.runner, id, () => h.clock.now(), sched, undefined, undefined, { sleep: async () => undefined }).find((x) => x.name === 'schedule_message')!;
+    return async (args: Record<string, unknown>) => {
+      const r = (await t.handler(args as never, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: r.content.map((c) => c.text).join('\n'), error: Boolean(r.isError) };
+    };
+  };
+  const h = makeHarness();
+  const { thread, s } = start(h, 'Move Earshot to Modal');
+  s.text('m1', 'Batching is live.');
+  const call = scheduling(h, thread.id);
+  const check = { title: '24h Modal spend check', text: 'Check Modal spend after a day.', when: '1d', new_thread: true };
+  const refused = await call(check);
+  assert.equal(refused.error, true);
+  assert.ok(refused.text.startsWith(SCHEDULE_HERE_NUDGE), refused.text);
+  assert.match(refused.text, /leave out new_thread/);
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'x1', ok: false, text: refused.text, truncated: false, images: [] } });
+  // Once a turn: as it was, it's booked.
+  const booked = await call(check);
+  assert.equal(booked.error, false, booked.text);
+  assert.match(booked.text, /^Scheduled /);
+  // Sent here it never is; nor is one repeating or starred.
+  const h2 = makeHarness();
+  const o = start(h2);
+  const call2 = scheduling(h2, o.thread.id);
+  for (const args of [{ when: '1d' }, { cron: '@daily', new_thread: true }, { when: '1d', new_thread: true, star: true }]) {
+    const r = await call2({ text: 'x', ...args });
+    assert.equal(r.error, false, r.text);
+  }
 });
 
 test("an ask's review link reaches the phone, which opens it in its Reviews sheet", () => {
