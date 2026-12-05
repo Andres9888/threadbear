@@ -633,19 +633,11 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   from earlier rounds' (`ReviewFinding.id`, stable), and its wake
   message lists them by number and asks for an answer to each in its
   own `end_turn`: `{ id, outcome: "fixed" | "disputed" | "left" | "parked", note? }`.
-  `parked` (5 Dec 2026) is for a finding that's true but was there
-  before the change, in code it didn't touch: it isn't fixed, and its
-  note tells Mike what it is. The reviewer says which each finding is in
-  its verdict's `cause` (`"change"` or `"before"`, kept in the runner's
-  ledger only), and one it marked `"change"` can't be parked, only fixed,
-  disputed or left.
-  Until it gives one for every finding of the round, with a note on each
-  disputed or parked one and `needs: "you"` with an ask for any left (with no
-  ask, no card would show it), its `end_turn` is
-  refused (`Not ended: the review`, at most twice a turn, then taken as
-  it is, as a session holding the older form of the tool can't send
-  them). The turn that answers carries the ledger on its
-  `turn.completed` as `review`:
+  `parked` (5 Dec 2026): true, but there before the change in code it didn't touch, so not fixed; its note tells Mike what it is.
+  The reviewer's verdict gives each finding's `cause` (`"change"` or `"before"`, kept in the runner's ledger only), and one marked `"change"` can't be parked.
+  Until it gives one for every finding of the round, with a note on each disputed or parked one and `needs: "you"` with an ask for any left
+  (with no ask, no card would show it), its `end_turn` is refused (`Not ended: the review`, at most twice a turn, then taken as it is,
+  as a session holding the older form of the tool can't send them). The turn that answers carries the ledger on its `turn.completed` as `review`:
 
   ```ts
   type ReviewFinding = { id: number, round: number, severity: "high" | "medium" | "low",
@@ -659,22 +651,13 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
     findings: ReviewFinding[] }
   ```
 
-  A message that isn't Mike's (another thread's, a schedule's) doesn't
-  clear a ledger whose findings wait for answers; his does. A finding it
-  fixed gets another round on that turn's change whatever its size and
-  whatever it touched (the 5-line minimum and the docs exception don't
-  apply), with the earlier
-  findings and answers in the brief, so the reviewer checks the fixes
-  and the disputes; a round that finds nothing passes and the agent
-  finishes. Disputed, left or parked alone start no round. A fix round
-  keeps the kind of review round 1 had: one reviewer stays one, however
-  big the fix. The fixes of all rounds together may come to as many
-  lines as the change round 1 reviewed (50 at least; the wake message
-  says how many are left): a turn past that has its `end_turn` refused
-  the same way until it asks Mike (`needs: "you"` with an ask), and one
-  taken anyway gets no further round, a `Not reviewed again` note and
-  `unchecked`. A client that doesn't know `parked` draws it as no
-  answer, and counts it as answered. The ledger is drawn
+  A message that isn't Mike's (another thread's, a schedule's) doesn't clear a ledger whose findings wait for answers; his does.
+  A finding it fixed gets another round on that turn's change whatever its size and whatever it touched (the 5-line minimum and the docs
+  exception don't apply), with the earlier findings and answers in the brief, so the reviewer checks the fixes, the disputes and what was parked;
+  a round that finds nothing passes and the agent finishes. Disputed, left or parked alone start no round. A fix round keeps the kind of review
+  round 1 had (one reviewer stays one). All rounds' fixes together may come to as many lines as the change round 1 reviewed (50 at least; the wake
+  message says how many are left): past that `end_turn` is refused the same way until it asks Mike, and a turn taken anyway gets no further round,
+  a `Not reviewed again` note and `unchecked`. A client that doesn't know `parked` draws it as no answer, answered. The ledger is drawn
   as a quiet row in the transcript, over the turn's reply (under its
   folded work), on this runner's own threads; it was on the done card
   until Mike moved it, 12 Nov 2026, as it happens in the background.
