@@ -397,13 +397,23 @@ test('etimeSeconds reads ps etime in every width', () => {
   assert.equal(etimeSeconds('nope'), undefined);
 });
 
-test('descendantStartedSince sees a child started since, and not one from before', { skip: process.platform === 'win32' }, async () => {
-  const child = spawn('/bin/sleep', ['30']);
+test('descendantStartedSince sees a command started since below the agent or in its noted groups, not an older one', { skip: process.platform === 'win32' }, async () => {
+  // A stand-in agent whose only child is a sleep, and a worker in a group of
+  // its own that isn't below it (as a shell's worker left to launchd is).
+  const agent = spawn('/bin/sh', ['-c', 'sleep 30 & wait'], { detached: true, stdio: 'ignore' });
+  const worker = spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' });
   try {
-    await new Promise((r) => setTimeout(r, 200));
-    assert.equal(await descendantStartedSince(process.pid, Date.now() - 60_000), true);
-    assert.equal(await descendantStartedSince(process.pid, Date.now() + 60_000), false);
+    const since = Date.now() - 60_000;
+    const deadline = Date.now() + PATIENCE_MS;
+    while (!(await descendantStartedSince(agent.pid!, since))) {
+      assert.ok(Date.now() < deadline, 'the agent\'s sleep never showed');
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(await descendantStartedSince(agent.pid!, Date.now() + 60_000), false, 'one from before the shell opened');
+    assert.equal(await descendantStartedSince(process.pid + 10_000_000, since), false, 'nothing below a pid that has no children');
+    assert.equal(await descendantStartedSince(process.pid + 10_000_000, since, [worker.pid!]), true, 'a worker in a noted group');
   } finally {
-    child.kill('SIGKILL');
+    try { process.kill(-agent.pid!, 'SIGKILL'); } catch { /* gone */ }
+    worker.kill('SIGKILL');
   }
 });

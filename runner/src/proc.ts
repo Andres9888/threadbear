@@ -389,6 +389,11 @@ export class ProcessRegistry {
     return now;
   }
 
+  // Every group noted for the CLI's tool commands, running or not.
+  groupsOf(pid: number): number[] {
+    return (this.entries.get(pid)?.groups ?? []).map((g) => g.pgid);
+  }
+
   // Groups the CLI's tool commands ran in that are still running.
   toolGroups(pid: number): number[] {
     return (this.entries.get(pid)?.groups ?? []).filter((g) => sameGroup(g)).map((g) => g.pgid);
@@ -824,23 +829,29 @@ export function etimeSeconds(etime: string): number | undefined {
   return Number(m[1] ?? 0) * 86_400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4]);
 }
 
-// Whether a process below `pid` that started at or after `since` (ms, a
-// second's slack for ps's whole seconds) is still running: how an agent's
-// shell tool that has gone silent is told from one that is still running a
-// command (the ACP stall watchdog). undefined where it can't be told
-// (Windows, ps failing), which callers take as "maybe".
-export function descendantStartedSince(pid: number, since: number, now = Date.now()): Promise<boolean | undefined> {
+// Whether a process that started at or after `since` (ms, two seconds' slack
+// for ps's whole seconds) is still running below `pid`, or in one of
+// `groups` (the tool command groups ProcessRegistry.scan noted for it, which
+// keep a worker whose shell has exited and left it to launchd): how an
+// agent's shell tool that has gone silent is told from one still running a
+// command (the ACP stall watchdog). Zombies don't count. undefined where it
+// can't be told (Windows, ps failing), which callers take as "maybe".
+export function descendantStartedSince(pid: number, since: number, groups: number[] = [], now = Date.now()): Promise<boolean | undefined> {
   if (IS_WINDOWS) return Promise.resolve(undefined);
   return new Promise((resolve) => {
-    execFile('/bin/ps', ['-axo', 'pid=,ppid=,etime='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+    execFile('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,etime=,stat='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(undefined);
-      const kids = new Map<number, { pid: number; started: number }[]>();
+      type Row = { pid: number; pgid: number; fresh: boolean };
+      const kids = new Map<number, Row[]>();
+      const inGroups = new Set(groups.filter((g) => g > 1 && g !== pid));
       for (const line of stdout.split('\n')) {
-        const m = /^\s*(\d+)\s+(\d+)\s+(\S+)/.exec(line);
-        const secs = m ? etimeSeconds(m[3]!) : undefined;
-        if (!m || secs === undefined) continue;
+        const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)/.exec(line);
+        const secs = m ? etimeSeconds(m[4]!) : undefined;
+        if (!m || secs === undefined || Number(m[1]) === process.pid) continue;
+        const row = { pid: Number(m[1]), pgid: Number(m[3]), fresh: !m[5]!.startsWith('Z') && now - secs * 1000 >= since - 2000 };
+        if (row.fresh && inGroups.has(row.pgid)) return resolve(true);
         const list = kids.get(Number(m[2])) ?? [];
-        list.push({ pid: Number(m[1]), started: now - secs * 1000 });
+        list.push(row);
         kids.set(Number(m[2]), list);
       }
       const seen = new Set<number>();
@@ -849,7 +860,7 @@ export function descendantStartedSince(pid: number, since: number, now = Date.no
         const p = stack.pop()!;
         if (seen.has(p.pid)) continue;
         seen.add(p.pid);
-        if (p.started >= since - 2000) return resolve(true);
+        if (p.fresh) return resolve(true);
         stack.push(...(kids.get(p.pid) ?? []));
       }
       resolve(false);

@@ -159,7 +159,8 @@ export type AcpAdapterDeps = {
   unsolicitedSettleMs?: { endTurn?: number; endTurnWaitText?: number; text?: number; idle?: number; toolStall?: number };
   turnStallMs?: { localTool?: number; idle?: number };
   // Whether the agent (pid) has a process that started at or after `since`
-  // still running; undefined when it can't be told (proc.ts).
+  // still running; undefined when it can't be told (proc.ts,
+  // descendantStartedSince).
   processStartedSince?: (pid: number, since: number) => Promise<boolean | undefined>;
 };
 
@@ -1342,13 +1343,10 @@ export class AcpSession implements AgentSession {
       for (const k of frames.kinds) if (k !== 'execute') return false;
     }
     const names = [tool.name, tool.title, ...(frames ? frames.names : [])].filter((n): n is string => typeof n === 'string' && n.trim() !== '');
-    if (names.some((n) => canonicalToolName(n.trim()).startsWith('mcp__'))) return false;
+    // call_mcp_tool, delegate, task and the like aren't shells whatever their kind.
+    if (names.some((n) => canonicalToolName(n.trim()).startsWith('mcp__') || (NON_LOCAL_TOOL_NAME.test(n.trim()) && !SHELL_TOOL_NAME.test(n.trim())))) return false;
     return tool.acpKind === 'execute' || (names.length > 0 && names.every((n) => SHELL_TOOL_NAME.test(n.trim())));
   }
-
-  // When each open shell was first seen, for the watchdog's look at what the
-  // agent is running (stallWatchdogMode).
-  private shellOpenedAt = new Map<string, number>();
 
   private stallWatchdogMode(): { mode: 'local_tool' | 'idle' | 'shell'; label?: string; since?: number } | undefined {
     const turn = this.turn;
@@ -1361,13 +1359,10 @@ export class AcpSession implements AgentSession {
       if (!open.every((t) => this.isLocalFastTool(t))) {
         if (!open.every((t) => this.isLocalFastTool(t) || this.isShellTool(t))) return undefined;
         const shells = open.filter((t) => !this.isLocalFastTool(t));
-        const ids = new Set(shells.map((t) => t.id));
-        for (const id of this.shellOpenedAt.keys()) if (!ids.has(id)) this.shellOpenedAt.delete(id);
-        let since = Infinity;
-        for (const t of shells) {
-          if (!this.shellOpenedAt.has(t.id)) this.shellOpenedAt.set(t.id, this.now());
-          since = Math.min(since, this.shellOpenedAt.get(t.id)!);
-        }
+        // From the first frame, not when the watchdog first counted it: a
+        // fetch open beside it would otherwise move this past the command's
+        // start (Codex's review).
+        const since = Math.min(...shells.map((t) => t.startedAt ?? turn.startedAt));
         const first = shells[0]!;
         return { mode: 'shell', label: firstLineSafely(first.title || first.name || 'a shell command', 60, '…'), since };
       }
@@ -1423,7 +1418,8 @@ export class AcpSession implements AgentSession {
     const pid = this.proc.processId;
     if (!pid) return undefined;
     try {
-      return await (this.deps.processStartedSince ?? descendantStartedSince)(pid, since);
+      if (this.deps.processStartedSince) return await this.deps.processStartedSince(pid, since);
+      return await descendantStartedSince(pid, since, this.deps.registry.groupsOf(pid));
     } catch {
       return undefined;
     }

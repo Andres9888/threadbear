@@ -3905,6 +3905,39 @@ test('ACP stall watchdog: a silent shell still running a command waits, looks ag
   assert.match(r.exitError()?.message ?? '', /stopped responding while running bash \(20 minutes with no update and no command running\)/);
 });
 
+test('ACP stall watchdog: the look starts from when the shell opened, even if a fetch beside it held the watchdog', { timeout: 5000 }, async (t) => {
+  const looks: number[] = [];
+  const r = rig({ mode: 'full', processStartedSince: async (_pid, since) => (looks.push(since), true) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = Date.now();
+  frame(s, { toolCallId: 'sh-1', name: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 2700' } });
+  frame(s, { toolCallId: 'web-1', name: 'webfetch', kind: 'fetch', status: 'in_progress', rawInput: { url: 'https://example.com' } });
+  // Real time passes while the fetch is open (the session's clock is the real
+  // Date.now; only setTimeout is mocked).
+  for (const end = Date.now() + 40; Date.now() < end;) { /* wait */ }
+  frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'web-1', status: 'completed' });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS);
+  assert.equal(looks.length, 1);
+  assert.ok(looks[0]! <= opened + 20, `looked from ${looks[0]! - opened} ms after the shell opened`);
+});
+
+test('ACP stall watchdog: call_mcp_tool with kind execute is not taken for a shell', { timeout: 5000 }, async (t) => {
+  let looks = 0;
+  const r = rig({ mode: 'full', processStartedSince: async () => (looks++, false) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  frame(s, { toolCallId: 'mcp-1', name: 'call_mcp_tool', title: 'call_mcp_tool', kind: 'execute', status: 'in_progress', rawInput: { server: 'x', tool: 'y' } });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS * 3);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(looks, 0);
+  assert.equal(r.exitError(), null);
+});
+
 test('ACP stall watchdog: output from the shell during the look keeps the turn going', { timeout: 5000 }, async (t) => {
   const pending: ((v: boolean) => void)[] = [];
   const r = rig({ mode: 'full', processStartedSince: () => new Promise<boolean>((res) => pending.push(res)) });
