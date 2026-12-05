@@ -1155,9 +1155,10 @@ function takeIndex(real: string): IndexCopy {
 // reads them without asking git (whose pathspec rules ls-files doesn't
 // share for submodules: Gemini's thirteenth review). Only the plainest
 // shape is read: `--`, with only options that take no value before it,
-// then :(literal) paths of printable ASCII, each a/b/c (no ., .., empty
-// part, or / at either end: Gemini's fourteenth). Anything else is
-// undefined: every submodule counts.
+// then :(literal) paths, each a/b/c (no ., .., empty part, or / at either
+// end: Gemini's fourteenth). Anything else is undefined: every submodule
+// counts. The command is then given these, from the top (:(top,literal)),
+// so where git starts from can't move them (Gemini's fifteenth).
 const ADD_FLAGS = new Set(['-A', '--all', '-u', '--update', '-f', '--force', '-q', '--quiet', '-v', '--verbose', '--ignore-errors', '--ignore-removal', '--no-ignore-removal', '--no-all', '-N', '--intent-to-add', '--renormalize', '--sparse']);
 const LITERAL = ':(literal)';
 function addTargets(rest: readonly string[], prefix: string | undefined): string[] | undefined {
@@ -1168,7 +1169,7 @@ function addTargets(rest: readonly string[], prefix: string | undefined): string
   for (const word of rest.slice(dd + 1)) {
     if (!word.startsWith(LITERAL)) return undefined;
     const p = word.slice(LITERAL.length);
-    if (!/^[\x20-\x7e]+$/.test(p) || p.split('/').some((part) => part === '' || part === '.' || part === '..')) return undefined;
+    if (p.split('/').some((part) => part === '' || part === '.' || part === '..')) return undefined;
     out.push(prefix ? `${prefix}/${p}` : p);
   }
   return out.length ? out : undefined;
@@ -1177,9 +1178,11 @@ function addTargets(rest: readonly string[], prefix: string | undefined): string
 // inside it, which git refuses anyway), in either case.
 function addReaches(targets: readonly string[] | undefined, link: string): boolean {
   if (!targets) return true;
-  const g = link.toLowerCase();
+  // git composes a decomposed name on macOS, and may ignore case.
+  const fold = (v: string) => v.normalize('NFC').toLowerCase();
+  const g = fold(link);
   return targets.some((p) => {
-    const t = p.toLowerCase();
+    const t = fold(p);
     return t === '' || t === g || g.startsWith(`${t}/`) || t.startsWith(`${g}/`);
   });
 }
@@ -1346,11 +1349,12 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         try {
           const root = trees.length === 0 ? top : trees.length === 1 && path.isAbsolute(trees[0]!) ? trees[0]! : undefined;
           if (root !== undefined) {
-            const rel = path.relative(fs.realpathSync(root), fs.realpathSync(dir));
-            prefix = rel.startsWith('..') || path.isAbsolute(rel) ? '' : rel.split(path.sep).join('/');
+            const rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(dir));
+            prefix = rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? '' : rel.split(path.sep).join('/');
           }
         } catch { /* Every submodule counts. */ }
         const targets = addTargets(rest, prefix);
+        if (targets) rest = [...rest.slice(0, rest.indexOf('--') + 1), ...targets.map((t) => `:(top,literal)${t}`)];
         const module = staged.stdout.split('\0').filter((l) => l.startsWith('160000 ')).find((l) => addReaches(targets, l.slice(l.indexOf('\t') + 1)));
         if (module) throw new Error(`This repository has a submodule (${module.slice(module.indexOf('\t') + 1)}), and git add would run git inside it with the submodule's own config, so Threadbear doesn't run git add here.`);
       }

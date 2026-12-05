@@ -894,7 +894,7 @@ test('ls-remote outside a repository follows a .. after a link as git does', { s
 // Daybreak 228's follow-up: git add looks inside each submodule in the
 // index, running git there with the submodule's own config, whatever
 // .gitmodules or -c say.
-function withSubmodule(): { repo: string; root: string; sub: string; ran: () => boolean; withLink: () => Buffer } {
+function withSubmodule(at = 'sub'): { repo: string; root: string; sub: string; ran: () => boolean; withLink: () => Buffer } {
   const root = tmpDir();
   const repo = path.join(root, 'r');
   const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { encoding: 'utf8' });
@@ -903,8 +903,8 @@ function withSubmodule(): { repo: string; root: string; sub: string; ran: () => 
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   g(repo, 'add', 'a.txt');
   g(repo, 'commit', '-qm', 'first');
-  const sub = path.join(repo, 'sub');
-  fs.mkdirSync(sub);
+  const sub = path.join(repo, at);
+  fs.mkdirSync(sub, { recursive: true });
   g(sub, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(sub, 'f.txt'), 'x\n');
   g(sub, 'add', 'f.txt');
@@ -919,13 +919,13 @@ function withSubmodule(): { repo: string; root: string; sub: string; ran: () => 
   fs.writeFileSync(path.join(sub, 'f.txt'), 'y\n');
   fs.utimesSync(path.join(sub, 'f.txt'), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
   fs.writeFileSync(path.join(repo, 'b.txt'), 'new\n');
-  fs.mkdirSync(path.join(repo, 'd'));
+  fs.mkdirSync(path.join(repo, 'd'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'd', 'c.txt'), 'c\n');
   // The repo's index with the submodule in it, as a thread could write it.
   const withLink = () => {
     const other = path.join(root, `index-${Math.random()}`);
     fs.copyFileSync(path.join(repo, '.git', 'index'), other);
-    execFileSync('git', ['-C', repo, 'update-index', '--add', '--cacheinfo', `160000,${head},sub`], { env: { ...process.env, GIT_INDEX_FILE: other } });
+    execFileSync('git', ['-C', repo, 'update-index', '--add', '--cacheinfo', `160000,${head},${at.normalize('NFC')}`], { env: { ...process.env, GIT_INDEX_FILE: other } });
     return fs.readFileSync(other);
   };
   return { repo, root, sub, ran: () => fs.existsSync(marker), withLink };
@@ -1100,5 +1100,46 @@ test("a .gitmodules written after the check, ignore = none, never has commit loo
       }
       assert.equal(ran(), false, `${args.join(' ')} after check ${at + 1} of ${steps}`);
     }
+  }
+});
+
+// Gemini's fifteenth review: where add runs from, however it's spelled or
+// moved, can't take its paths to a submodule.
+test("git add's literal paths reach the submodule they name from any folder, and a folder moved after the check can't take them to one", { skip: process.platform === 'win32' }, async () => {
+  const cases: { at: string; from: string; args: (repo: string, root: string) => string[] }[] = [
+    { at: '..a/sub', from: '..a', args: () => ['add', '--', ':(literal)sub'] },
+    { at: 'caf\u00e9/sub', from: 'cafe\u0301', args: () => ['add', '--', ':(literal)sub'] },
+    { at: 'd/sub', from: 'd', args: (repo) => [`--work-tree=${repo.replace(/\/r$/, '/R')}`, 'add', '--', ':(literal)sub'] },
+  ];
+  for (const c of cases) {
+    const { repo, root, ran, withLink } = withSubmodule(c.at);
+    fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+    if (!fs.existsSync(path.join(repo, c.from))) continue;
+    await untrustedGit(path.join(repo, c.from), c.args(repo, root));
+    assert.equal(ran(), false, `${c.at} from ${c.from}`);
+  }
+  // d swapped for a link to the top after the check.
+  let steps = 0;
+  gitStepsForTests.after = () => { steps++; };
+  const counted = withSubmodule();
+  fs.writeFileSync(path.join(counted.repo, '.git', 'index'), counted.withLink());
+  await untrustedGit(path.join(counted.repo, 'd'), ['add', '--', ':(literal)c.txt']);
+  gitStepsForTests.after = undefined;
+  for (let at = 0; at < steps; at++) {
+    const { repo, ran, withLink } = withSubmodule();
+    fs.writeFileSync(path.join(repo, '.git', 'index'), withLink());
+    fs.writeFileSync(path.join(repo, 'd', 'sub'), 'not a repo\n');
+    let seen = 0;
+    gitStepsForTests.after = () => {
+      if (seen++ !== at) return;
+      fs.renameSync(path.join(repo, 'd'), path.join(repo, 'd.bak'));
+      fs.symlinkSync(repo, path.join(repo, 'd'));
+    };
+    try {
+      await untrustedGit(path.join(repo, 'd'), ['add', '--', ':(literal)sub']);
+    } finally {
+      gitStepsForTests.after = undefined;
+    }
+    assert.equal(ran(), false, `after check ${at + 1} of ${steps}`);
   }
 });

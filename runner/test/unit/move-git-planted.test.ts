@@ -351,7 +351,8 @@ test("a box save's pack carries a nested repository and the staged files after i
   git(tool, 'add', 'f.txt');
   git(tool, 'commit', '-qm', 's');
   write(repo, 'n.txt', 'staged\n');
-  git(repo, 'add', 'n.txt');
+  write(repo, 'caf\u00e9.txt', 'staged\n');
+  git(repo, 'add', 'n.txt', 'caf\u00e9.txt');
   const r = await packGit(repo, repo, path.join(root, 'save.bundle'), { leaveOut: () => false });
   assert.ok(r.ok, r.ok ? '' : r.reason);
 });
