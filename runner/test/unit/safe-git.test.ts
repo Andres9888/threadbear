@@ -864,7 +864,7 @@ test('ls-remote outside a repository finds a repository named without its .git',
 });
 
 // Codex's eleventh review.
-test("a shallow file another git holds the lock for is left to it", { skip: process.platform === 'win32' }, async () => {
+test("a shallow file another git holds the lock for is left to it, and the fetch says so", { skip: process.platform === 'win32' }, async () => {
   const { repo, root } = raced();
   execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second'], { stdio: 'pipe' });
   const clone = path.join(root, 'shallow');
@@ -873,7 +873,8 @@ test("a shallow file another git holds the lock for is left to it", { skip: proc
   gitStepsForTests.ran = () => fs.writeFileSync(`${shallow}.lock`, '');
   try {
     const r = await untrustedGit(clone, ['fetch', '-q', '--unshallow'], { network: 'remote' });
-    assert.ok(r.ok, r.stderr);
+    assert.equal(r.ok, false);
+    assert.match(r.stderr, /another git is using/);
   } finally {
     gitStepsForTests.ran = undefined;
   }
@@ -1141,5 +1142,67 @@ test("git add's literal paths reach the submodule they name from any folder, and
       gitStepsForTests.after = undefined;
     }
     assert.equal(ran(), false, `after check ${at + 1} of ${steps}`);
+  }
+});
+
+// Codex's and Gemini's sixteenth reviews.
+test("git add counts a submodule by its mode's type, refuses a split index, keeps the index's time and a partial add's result", { skip: process.platform === 'win32' }, async () => {
+  // A gitlink stored with other mode bits set.
+  const odd = withSubmodule();
+  const linked = odd.withLink();
+  const other = path.join(odd.root, 'odd-index');
+  fs.writeFileSync(other, linked);
+  const head = execFileSync('git', ['-C', odd.sub, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['-C', odd.repo, 'update-index', '--index-info'], { input: `160644 ${head}\tsub\n`, env: { ...process.env, GIT_INDEX_FILE: other } });
+  fs.copyFileSync(other, path.join(odd.repo, '.git', 'index'));
+  const r1 = await untrustedGit(odd.repo, ['add', '-A']);
+  assert.equal(odd.ran(), false);
+  assert.equal(r1.ok, false);
+  // A split index.
+  const split = withSubmodule();
+  execFileSync('git', ['-C', split.repo, 'update-index', '--split-index'], { stdio: 'pipe' });
+  const r2 = await untrustedGit(split.repo, ['add', '-A']);
+  assert.equal(r2.ok, false);
+  assert.match(r2.stderr, /split/);
+  // A file staged and changed in the same second as the index: git
+  // compares it by content, as it would with the real index.
+  const racy = withSubmodule();
+  const when = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  execFileSync('git', ['-C', racy.repo, 'add', 'b.txt'], { stdio: 'pipe' });
+  fs.writeFileSync(path.join(racy.repo, 'b.txt'), 'NEW\n');
+  fs.utimesSync(path.join(racy.repo, 'b.txt'), when, when);
+  fs.utimesSync(path.join(racy.repo, '.git', 'index'), when, when);
+  assert.ok((await untrustedGit(racy.repo, ['add', '-u'])).ok);
+  assert.equal(execFileSync('git', ['-C', racy.repo, 'show', ':b.txt'], { encoding: 'utf8' }), 'NEW\n');
+  // add --ignore-errors that stages one file and fails on another.
+  const partial = withSubmodule();
+  fs.writeFileSync(path.join(partial.repo, 'locked.txt'), 'x\n', { mode: 0o000 });
+  const r3 = await untrustedGit(partial.repo, ['add', '--ignore-errors', '--', ':(literal)b.txt', ':(literal)locked.txt']);
+  assert.equal(r3.ok, false);
+  assert.match(execFileSync('git', ['-C', partial.repo, 'ls-files'], { encoding: 'utf8' }), /^b\.txt$/m);
+});
+
+test("a caller's index folder swapped for a link isn't written through, a checkout lists no changes, and a paused rebase isn't continued", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = withSubmodule();
+  const mine = path.join(root, 'mine');
+  fs.mkdirSync(mine);
+  execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { env: { ...process.env, GIT_INDEX_FILE: path.join(mine, 'index') } });
+  const elsewhere = path.join(root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.renameSync(mine, `${mine}.bak`);
+  fs.symlinkSync(elsewhere, mine);
+  const r = await untrustedGit(repo, ['add', '-A', '.'], { env: { GIT_INDEX_FILE: path.join(mine, 'index') } });
+  assert.equal(r.ok, false);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+  // A .git that's a link still works.
+  const { repo: linkedRepo, root: linkedRoot } = withSubmodule();
+  fs.renameSync(path.join(linkedRepo, '.git'), path.join(linkedRoot, 'real.git'));
+  fs.symlinkSync(path.join(linkedRoot, 'real.git'), path.join(linkedRepo, '.git'));
+  const viaLink = await untrustedGit(linkedRepo, ['add', '--', ':(literal)b.txt']);
+  assert.ok(viaLink.ok, viaLink.stderr);
+  for (const args of [['checkout', '--no-quiet', 'main'], ['rebase', '--continue'], ['rebase', '--skip'], ['rebase', '--edit-todo']]) {
+    const refused = await untrustedGit(repo, args);
+    assert.equal(refused.ok, false, args.join(' '));
+    assert.match(refused.stderr, /doesn't run git/);
   }
 });

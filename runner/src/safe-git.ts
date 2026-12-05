@@ -1034,7 +1034,9 @@ function removeRemoved(s: Snapshot): void {
     try {
       lock = fs.openSync(`${real}.lock`, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      // Said, not skipped: the command would otherwise report a change it
+      // didn't make (Codex's sixteenth review).
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`another git is using ${real}, so git's removal of it wasn't made.`);
       throw e;
     }
     try {
@@ -1122,10 +1124,15 @@ function finishSnapshot(s: Snapshot): string | undefined {
 // follow-up). A new nested repository add puts in is added after git
 // looks, as a gitlink, not looked inside. Its result goes back by the same
 // lock, only over the index that was copied.
-type IndexCopy = { real: string; lock: string; fd: number; dir: string; copy: string; before?: Buffer; file?: { dev: number; ino: number; mode: number }; folder: string };
+type IndexCopy = { real: string; lock: string; fd: number; dir: string; copy: string; before?: Buffer; file?: { dev: number; ino: number; mode: number }; folder: string; parent?: { dev: number; ino: number } };
 const INDEX_CAP = 1024 * 1024 * 1024;
-function takeIndex(real: string): IndexCopy {
+function takeIndex(real: string, given: boolean): IndexCopy {
   const lock = `${real}.lock`;
+  // A caller's own index file is in a folder of its own, which a thread
+  // could swap for a link (a temp folder: Gemini's sixteenth review): it
+  // must be a folder, the same one at the end.
+  const parent = given ? fs.lstatSync(path.dirname(real), { throwIfNoEntry: false }) : undefined;
+  if (given && (!parent?.isDirectory() || parent.isSymbolicLink())) throw new Error("the index file's folder isn't a plain folder, so Threadbear left git add alone.");
   let fd: number;
   try {
     fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
@@ -1143,8 +1150,13 @@ function takeIndex(real: string): IndexCopy {
     if (st && !before) throw new Error("this repository's index changed as Threadbear read it, so it left git add alone.");
     dir = fs.mkdtempSync(path.join(snapshotRoot(), 'index-'));
     const copy = path.join(dir, 'index');
-    if (before) fs.writeFileSync(copy, before, { flag: 'wx', mode: 0o600 });
-    return { real, lock, fd, dir, copy, folder, ...(before ? { before } : {}), ...(st ? { file: { dev: st.dev, ino: st.ino, mode: st.mode } } : {}) };
+    if (before) {
+      fs.writeFileSync(copy, before, { flag: 'wx', mode: 0o600 });
+      // Its time too: git checks entries as new as the index by content
+      // (Codex's sixteenth review).
+      fs.utimesSync(copy, st!.atime, st!.mtime);
+    }
+    return { real, lock, fd, dir, copy, folder, ...(parent ? { parent: { dev: parent.dev, ino: parent.ino } } : {}), ...(before ? { before } : {}), ...(st ? { file: { dev: st.dev, ino: st.ino, mode: st.mode } } : {}) };
   } catch (e) {
     letGo(fd, lock);
     if (dir) removeSnapshot(dir);
@@ -1196,6 +1208,10 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
     if (!after || (x.before && after.equals(x.before))) return undefined;
     const changed = "this repository's index changed while Threadbear's git add ran, so what it added wasn't saved.";
     if (fs.realpathSync(path.dirname(x.real)) !== x.folder) return changed;
+    if (x.parent) {
+      const now = fs.lstatSync(path.dirname(x.real));
+      if (now.isSymbolicLink() || now.dev !== x.parent.dev || now.ino !== x.parent.ino) return changed;
+    }
     const st = fs.lstatSync(x.real, { throwIfNoEntry: false });
     if (x.file ? !st?.isFile() || st.dev !== x.file.dev || st.ino !== x.file.ino : st) return changed;
     const current = st ? fileBytes(x.real, false, INDEX_CAP) : undefined;
@@ -1206,6 +1222,8 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
     fs.ftruncateSync(x.fd, 0);
     fs.fchmodSync(x.fd, x.file ? x.file.mode & 0o777 : 0o644);
     fs.writeFileSync(x.fd, after);
+    // And still after writing (Codex's sixteenth review).
+    if (!holding(x.fd, x.lock)) return changed;
     // Closed once it's in place, so a failed rename still lets it go.
     fs.renameSync(x.lock, x.real);
     renamed = true;
@@ -1243,6 +1261,10 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
   // Commands used by moves, worktrees, format replay and deployment. Each
   // is covered by the configuration and per-command overrides below. Stash
   // and submodule commands remain out: they have their own execution paths.
+  // Nor what would undo the flags below, or run a paused rebase's own
+  // exec lines (Codex's sixteenth review): no caller needs them.
+  const undone = (sub === 'checkout' && rest.includes('--no-quiet')) || (sub === 'rebase' && rest.some((a) => ['--continue', '--skip', '--edit-todo'].includes(a)));
+  if (undone) return { result: { ok: false, code: 1, stdout: '', stderr: `untrustedGit doesn't run git ${sub} ${rest.find((a) => ['--no-quiet', '--continue', '--skip', '--edit-todo'].includes(a))}.` } };
   if (!sub || !SUBCOMMANDS.has(sub)) return { result: { ok: false, code: 1, stdout: '', stderr: `untrustedGit doesn't run git ${[sub, sub === 'worktree' ? rest[0] : undefined].filter(Boolean).join(' ')}: nobody has looked at what a repo's config could make it run.` } };
   const started = Date.now();
   const short = Math.min(10_000, timeout);
@@ -1293,11 +1315,10 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       const lines = where.stdout.replace(/\n$/, '').split('\n');
       if (lines.length !== 4 || lines[0] !== 'false' || !lines.slice(1).every((l) => path.isAbsolute(l))) return { result: { ok: false, code: 128, stdout: '', stderr: "Threadbear couldn't tell where this repository's git folder is, so it left git alone." } };
       const [, gitDir, common, top] = lines as [string, string, string, string];
+      // Where the git folder is, by its real path, as git looked: a .git
+      // that's a link is fine (Gemini's sixteenth review), one moving after
+      // this isn't taken for add.
       const realGitDir = fs.realpathSync(gitDir);
-      // git names its folder by its real path: one that isn't (a link
-      // swapped in once git looked) isn't taken for add (Gemini's
-      // fourteenth review).
-      if (sub === 'add' && realGitDir !== gitDir) return { result: { ok: false, code: 128, stdout: '', stderr: "this repository's git folder moved while Threadbear looked at it, so it left git add alone." } };
       // The top git named, which every git from here is told, is the
       // checkout around dir and nowhere else: a core.worktree there when
       // git looked and gone by the copy would otherwise pin the command to
@@ -1332,15 +1353,22 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // thirteenth review).
         if (!given && fs.realpathSync(gitDir) !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         // Joined, as git -C dir takes it (a .. after a link).
-        index = takeIndex(given ? (path.isAbsolute(given) ? given : `${path.resolve(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'));
+        index = takeIndex(given ? (path.isAbsolute(given) ? given : `${path.resolve(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'), !!given);
         if (!given && index.folder !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
         // Every submodule in the copy, then those add's paths reach.
         const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', top, 'ls-files', '--sparse', '--stage', '--full-name', '-z'], env: listEnv, timeoutMs: short };
         if (!staged.ok) throw new Error(`Threadbear couldn't read this repository's index: ${staged.stderr.trim() || `git ls-files exited ${staged.code}`}`);
+        // A split index reads its base from the live git folder, which a
+        // thread can change after this looked (Codex's sixteenth review).
+        const shared = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', top, 'rev-parse', '--shared-index-path'], env: listEnv, timeoutMs: short };
+        if (!shared.ok || shared.stdout.trim()) throw new Error("This repository's index is split (core.splitIndex), so Threadbear can't see whether git add would look inside a submodule, and doesn't run it here.");
         // A sparse folder is read from objects a thread can change once
         // this has looked: never taken (Gemini's fourteenth review).
-        const sparse = staged.stdout.split('\0').find((l) => l.startsWith('040000 '));
+        // By the mode's type bits, as git reads it: 160000 or 040000 with
+        // other bits set still counts (Codex's sixteenth review).
+        const kind = (l: string) => parseInt(l.slice(0, l.indexOf(' ')), 8) & 0o170000;
+        const sparse = staged.stdout.split('\0').find((l) => l && kind(l) === 0o040000);
         if (sparse) throw new Error("This repository's index is sparse, so Threadbear can't see whether git add would look inside a submodule, and doesn't run it here.");
         // dir's place in the work tree: one work tree given, by its full
         // path, or the top; undefined (every submodule) when it can't be read.
@@ -1355,7 +1383,7 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         } catch { /* Every submodule counts. */ }
         const targets = addTargets(rest, prefix);
         if (targets) rest = [...rest.slice(0, rest.indexOf('--') + 1), ...targets.map((t) => `:(top,literal)${t}`)];
-        const module = staged.stdout.split('\0').filter((l) => l.startsWith('160000 ')).find((l) => addReaches(targets, l.slice(l.indexOf('\t') + 1)));
+        const module = staged.stdout.split('\0').filter((l) => l && kind(l) === 0o160000).find((l) => addReaches(targets, l.slice(l.indexOf('\t') + 1)));
         if (module) throw new Error(`This repository has a submodule (${module.slice(module.indexOf('\t') + 1)}), and git add would run git inside it with the submodule's own config, so Threadbear doesn't run git add here.`);
       }
     }
@@ -1524,7 +1552,9 @@ export function untrustedGitRunSync(dir: string, args: readonly string[], opts: 
 function finished({ source, targets, scratch, index }: { source?: Snapshot; targets: readonly Snapshot[]; scratch?: string; index?: IndexCopy }, r: UntrustedGitResult): UntrustedGitResult {
   for (const t of targets) removeSnapshot(t.dir);
   if (scratch) removeSnapshot(scratch);
-  const why = [index && finishIndex(index, r.ok), source && finishSnapshot(source)].filter(Boolean).join('\n');
+  // git writes its index whole or not at all, so one it changed is kept
+  // even when it exits non-zero (add --ignore-errors: Codex's sixteenth).
+  const why = [index && finishIndex(index, true), source && finishSnapshot(source)].filter(Boolean).join('\n');
   return why ? { ...r, ok: false, code: r.code || 1, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}${why}` } : r;
 }
 
@@ -1558,7 +1588,9 @@ const NO_SUBMODULES: Record<string, readonly string[]> = {
   show: ['--no-show-signature', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'],
   log: ['--no-show-signature', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'],
   'diff-tree': DIFF,
-  checkout: NO_RECURSE,
+  // Quiet too: a checkout that lists local changes reads .gitmodules'
+  // ignore = none over diff.ignoreSubmodules (Gemini's sixteenth review).
+  checkout: [...NO_RECURSE, '-q'],
   diff: DIFF,
   'diff-index': DIFF,
   'diff-files': DIFF,
