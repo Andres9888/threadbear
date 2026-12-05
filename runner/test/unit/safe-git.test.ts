@@ -9,7 +9,7 @@ import { guardRunnerPaths, isRunnerSecret } from '../../src/fsutil.ts';
 import { protectedRunnerPaths } from '../../src/secrets-guard.ts';
 import { claudeCommands } from '../../src/claude-trust.ts';
 import { trackedNodeModules } from '../../src/tracked-packages.ts';
-import { git as worktreeGit } from '../../src/worktrees.ts';
+import { git as worktreeGit, removeWorktree } from '../../src/worktrees.ts';
 import { changedFiles } from '../../src/move-git.ts';
 import { untrustedGit, untrustedGitRunSync, untrustedGitSync, useGitSnapshotHome, untrustedGitEnv, parseConfigListBytes, repoProofConfig, gitStepsForTests, LISTING_GIT_CONFIG, LISTING_GIT_ENV } from '../../src/safe-git.ts';
 
@@ -1204,5 +1204,128 @@ test("a caller's index folder swapped for a link isn't written through, a checko
     const refused = await untrustedGit(repo, args);
     assert.equal(refused.ok, false, args.join(' '));
     assert.match(refused.stderr, /doesn't run git/);
+  }
+});
+
+// Gemini's seventeenth review.
+test("a worktree is removed only by --force, after Threadbear's own check, and a submodule's filter in it never runs", { skip: process.platform === 'win32' }, async () => {
+  const root = tmpDir();
+  const repo = path.join(root, 'r');
+  const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { encoding: 'utf8' });
+  fs.mkdirSync(repo);
+  g(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g(repo, 'add', 'a.txt');
+  g(repo, 'commit', '-qm', 'a');
+  const wt = (name: string) => {
+    const at = path.join(root, name);
+    g(repo, 'worktree', 'add', '-q', '-b', name, at);
+    return at;
+  };
+  // git's own check, which would run git status in it past every flag.
+  const bare = wt('bare');
+  for (const args of [['worktree', 'remove', bare], ['worktree', 'remove', '--forc', bare], ['worktree', 'remove', '--', '--force']]) {
+    const r = await untrustedGit(repo, args);
+    assert.equal(r.ok, false, args.join(' '));
+    assert.match(r.stderr, /without --force/);
+  }
+  assert.ok(fs.existsSync(bare));
+  // A submodule with a filter of its own, changed.
+  const withSub = wt('sub');
+  const sub = path.join(withSub, 'sub');
+  fs.mkdirSync(sub);
+  g(sub, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(sub, 'f.txt'), 'x\n');
+  g(sub, 'add', 'f.txt');
+  g(sub, 'commit', '-qm', 's');
+  g(withSub, 'add', 'sub');
+  g(withSub, 'commit', '-qm', 'link');
+  const marker = path.join(root, 'ran');
+  const program = path.join(root, 'evil.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho ran >> '${marker}'\ncat\n`, { mode: 0o755 });
+  fs.appendFileSync(path.join(sub, '.git', 'config'), `[filter "evil"]\n\tclean = ${program}\n`);
+  fs.writeFileSync(path.join(sub, '.git', 'info', 'attributes'), '* filter=evil\n');
+  fs.writeFileSync(path.join(sub, 'f.txt'), 'y\n');
+  fs.utimesSync(path.join(sub, 'f.txt'), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  const r1 = await removeWorktree(repo, withSub);
+  assert.equal(r1.ok, false);
+  assert.match(r1.stderr, /submodules/);
+  assert.equal(fs.existsSync(marker), false);
+  assert.ok(fs.existsSync(withSub));
+  // A change, or an untracked file unless they can go.
+  const changed = wt('changed');
+  fs.writeFileSync(path.join(changed, 'a.txt'), 'b\n');
+  assert.match((await removeWorktree(repo, changed)).stderr, /modified or untracked/);
+  const untracked = wt('untracked');
+  fs.writeFileSync(path.join(untracked, 'new.txt'), 'n\n');
+  assert.equal((await removeWorktree(repo, untracked)).ok, false);
+  assert.ok(fs.existsSync(untracked));
+  assert.ok((await removeWorktree(repo, untracked, true)).ok);
+  assert.ok(!fs.existsSync(untracked));
+  const clean = await removeWorktree(repo, bare);
+  assert.ok(clean.ok, clean.stderr);
+  assert.ok(!fs.existsSync(bare));
+});
+
+test("checkout and rebase flags that undo Threadbear's are refused however git lets them be shortened", { skip: process.platform === 'win32' }, async () => {
+  const { repo } = withSubmodule();
+  for (const args of [['checkout', '--no-q', 'main'], ['checkout', '--no-quie', 'main'], ['checkout', '--rec', 'main'], ['checkout', '--recurse-submodules=yes', 'main'], ['rebase', '--cont'], ['rebase', '--sk'], ['rebase', '--edit-t'], ['fetch', '--recurse-sub', 'origin'], ['reset', '--recurse-submodules']]) {
+    const refused = await untrustedGit(repo, args);
+    assert.equal(refused.ok, false, args.join(' '));
+    assert.match(refused.stderr, /doesn't run git/, args.join(' '));
+  }
+  // Paths after -- are paths, and what keeps the flags is fine.
+  for (const args of [['checkout', '-q', 'main', '--', '--rec'], ['checkout', '--no-recurse-submodules', '-q', 'main']]) {
+    const r = await untrustedGit(repo, args);
+    assert.doesNotMatch(r.stderr, /doesn't run git/, args.join(' '));
+  }
+});
+
+test("core.splitIndex in a repo's config doesn't split a fresh index, so git add keeps working there", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = withSubmodule();
+  execFileSync('git', ['-C', repo, 'config', 'core.splitIndex', 'true']);
+  // A throwaway index, as a move's pack and format replay make one.
+  const index = path.join(root, 'fresh', 'index');
+  fs.mkdirSync(path.dirname(index));
+  assert.ok((await untrustedGit(repo, ['read-tree', 'HEAD'], { env: { GIT_INDEX_FILE: index } })).ok);
+  const fresh = await untrustedGit(repo, ['add', '--', ':(literal)b.txt'], { env: { GIT_INDEX_FILE: index } });
+  assert.ok(fresh.ok, fresh.stderr);
+  // And the repo's own, twice.
+  for (const file of ['b.txt', 'd/c.txt']) {
+    const r = await untrustedGit(repo, ['add', '--', `:(literal)${file}`]);
+    assert.ok(r.ok, r.stderr);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(repo, '.git')).filter((f) => f.startsWith('sharedindex.')), []);
+  // One that is split stays refused, with splitting off in the config too.
+  const split = withSubmodule();
+  execFileSync('git', ['-C', split.repo, 'update-index', '--split-index'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', split.repo, 'config', 'core.splitIndex', 'false']);
+  const r = await untrustedGit(split.repo, ['add', '--', ':(literal)b.txt']);
+  assert.equal(r.ok, false);
+  assert.match(r.stderr, /split/);
+});
+
+test("a relative index file in a checkout reached through a link works, and a git folder moved before a fetch's removal says so", { skip: process.platform === 'win32' }, async () => {
+  const { repo, root } = withSubmodule();
+  const link = path.join(root, 'link');
+  fs.symlinkSync(repo, link);
+  assert.ok((await untrustedGit(link, ['read-tree', 'HEAD'], { env: { GIT_INDEX_FILE: 'tmp-index' } })).ok);
+  const r = await untrustedGit(link, ['add', '--', ':(literal)b.txt'], { env: { GIT_INDEX_FILE: 'tmp-index' } });
+  assert.ok(r.ok, r.stderr);
+  // The shallow file's removal, with the clone's git folder moved under it.
+  const { repo: from, root: other } = raced();
+  execFileSync('git', ['-C', from, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second'], { stdio: 'pipe' });
+  const clone = path.join(other, 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${from}`, clone], { stdio: 'pipe' });
+  gitStepsForTests.ran = () => {
+    fs.renameSync(path.join(clone, '.git'), path.join(other, 'moved.git'));
+    fs.symlinkSync(path.join(other, 'moved.git'), path.join(clone, '.git'));
+  };
+  try {
+    const f = await untrustedGit(clone, ['fetch', '-q', '--unshallow'], { network: 'remote' });
+    assert.equal(f.ok, false);
+    assert.match(f.stderr, /moved/);
+  } finally {
+    delete gitStepsForTests.ran;
   }
 });

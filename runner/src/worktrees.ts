@@ -106,6 +106,27 @@ export function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {
   return untrustedGit(cwd, args, { env, network, timeoutMs: gitLimits.timeoutMs });
 }
 
+// git worktree remove, with git's own check first done here, through
+// untrustedGit: git's runs git status in the worktree past untrustedGit's
+// flags, which looks inside a submodule with that submodule's own config
+// (Gemini's seventeenth review), so untrustedGit only removes with
+// --force. Refused, as git would, for a submodule, a change, or an
+// untracked file unless `untracked` lets them go (git's --force).
+export async function removeWorktree(mainCheckout: string, where: string, untracked = false): Promise<GitResult> {
+  if (!untracked) {
+    const fail = (stderr: string): GitResult => ({ ok: false, code: 128, stdout: '', stderr });
+    const staged = await git(where, ['ls-files', '--stage', '-z']);
+    if (!staged.ok) return staged;
+    const gitDir = await gitOut(where, ['rev-parse', '--absolute-git-dir']);
+    if (!gitDir) return fail(`fatal: git couldn't read ${where}`);
+    if (staged.stdout.split('\0').some((l) => l.startsWith('160000 ')) || fs.existsSync(path.join(gitDir, 'modules'))) return fail('fatal: working trees containing submodules cannot be moved or removed');
+    const status = await git(where, ['status', '--porcelain']);
+    if (!status.ok) return status;
+    if (status.stdout.trim()) return fail(`fatal: '${where}' contains modified or untracked files, use --force to delete it`);
+  }
+  return git(mainCheckout, ['worktree', 'remove', '--force', where]);
+}
+
 function mergeGit(cwd: string, args: string[], mergeDriver?: MergeDriverOption, extraEnv: NodeJS.ProcessEnv = {}): Promise<GitResult> {
   if (!mergeDriver) return git(cwd, args, extraEnv);
   const w = weaveMergeArgs(mergeDriver);
@@ -4381,7 +4402,6 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
       }
       // Couldn't be set aside: removed instead, below.
     }
-    const args = ['worktree', 'remove', ...(lines.length ? ['--force'] : []), w.path];
     if (!stillOurs()) return LET_GO;
     // On its branch still, or detached just above (a spare that couldn't be
     // locked), and nothing else.
@@ -4397,7 +4417,7 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
     if (edited) return edited;
     if (!stillOurs()) return LET_GO;
     if (!worktreeFolderNow(w, head)) return CHANGED;
-    const rm = await git(w.mainCheckout, args);
+    const rm = await removeWorktree(w.mainCheckout, w.path, lines.length > 0);
     if (!rm.ok) return { removed: false, reason: `git worktree remove failed: ${firstLine(rm.stderr)}` };
   } else {
     if (!stillOurs()) return LET_GO;
