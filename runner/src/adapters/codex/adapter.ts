@@ -1867,11 +1867,12 @@ export class CodexSession implements AgentSession {
   private exited(error?: Error, failedStart = false): void {
     if (this.exitedCalled) return;
     this.exitedCalled = true;
-    // Messages it never took, saved for the next one (SessionSink.exited):
-    // not one whose turn Codex has already said started, before its
-    // turn/start answered (Codex's review).
-    const took = this.turn?.codexTurnId ? this.starting?.id : undefined;
-    const unreceived = this.unstarted().filter((id) => id !== took);
+    // Messages it never took, and those Stop dropped, saved for the next
+    // one (SessionSink.exited). Not the one whose turn/start is still out:
+    // Codex may have taken it (turn/started, even a finished turn, can come
+    // before the answer: Codex's reviews), and replaying it would be worse.
+    const starting = this.starting?.id;
+    const unreceived = [...new Set([...this.unstarted(), ...(this.turn?.dropped ?? [])])].filter((id) => id !== starting);
     this.endTurnWindow();
     this.endSessionWindow();
     this.state = 'closed';

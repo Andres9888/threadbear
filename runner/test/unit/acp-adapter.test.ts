@@ -4093,6 +4093,17 @@ test('ACP turn watch: a Stop the agent never answers stops the session after its
   assert.deepEqual(r.unreceivedAtExit(), ['typed-2'], 'what Stop dropped is named for the runner to save');
 });
 
+test('ACP turn watch: an agent whose input closed but still runs stops the turn and names the unwritten message', { timeout: 5000 }, async () => {
+  const r = rig({ mode: 'full' });
+  const s = r.start();
+  await ready(r, s);
+  (s as unknown as { proc: { child: { stdin: { destroy: () => void } } } }).proc.child.stdin.destroy();
+  s.send({ id: 'unwritten', text: 'hello', images: [] });
+  await r.exited();
+  assert.match(r.exitError()?.message ?? '', /OpenCode stopped taking input/);
+  assert.deepEqual(r.unreceivedAtExit(), ['unwritten']);
+});
+
 // Hole (c), 6 Dec 2026: a message typed into a turn a stall stop ended was
 // dropped with the held queue; now the exit names it, for the runner to save.
 test('ACP turn watch: a stall stop names the messages it never sent', { timeout: 5000 }, async (t) => {

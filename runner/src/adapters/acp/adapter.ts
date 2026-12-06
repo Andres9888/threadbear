@@ -1387,15 +1387,22 @@ export class AcpSession implements AgentSession {
     let childLocalLabel: string | undefined;
     for (const [childId, entry] of subagents) {
       const hasTrackedChild = parentsWithTrackedChild.has(childId);
+      const childOpen = this.normalizer.openChildTools(childId);
+      // A tool its frames show is read from them, with their time, not again
+      // from opencode.db's name, whose earlier time would win (Codex's review).
+      const framed = new Set(childOpen.flatMap((t) => [t.name, t.title]).flatMap((n) => {
+        const own = typeof n === 'string' ? n.trim() : '';
+        return own ? [(own.startsWith(`${entry.description}: `) ? own.slice(entry.description.length + 2) : own).trim().toLowerCase()] : [];
+      }));
       for (const name of entry.activeTools ?? []) {
         const lower = name.trim().toLowerCase();
-        if (LOCAL_FAST_TOOL_NAMES.has(lower)) continue;
+        if (LOCAL_FAST_TOOL_NAMES.has(lower) || framed.has(lower)) continue;
         if (hasTrackedChild && SUBAGENT_WRAPPER_TOOL_NAME.test(lower)) continue;
         // No frame says when: from when it was first seen, or its busy spell began if earlier.
         busy.push({ shell: SHELL_TOOL_NAME.test(lower), since: Math.min(entry.firstSeenAt, entry.busySince ?? Infinity), label: label(name.trim(), entry.description) });
       }
       let blockedLocally = false;
-      for (const t of this.normalizer.openChildTools(childId)) {
+      for (const t of childOpen) {
         if (this.isLocalFastTool(t, entry.description)) {
           blockedLocally = true;
           childLocalLabel ??= label(t.name || t.title || t.acpKind || 'a local tool', entry.description);
@@ -2474,7 +2481,15 @@ export class AcpSession implements AgentSession {
       turn.dispatched = true;
       this.ownResults.clear();
       this.watch.send({ kind: 'dispatch' });
-      let r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      let r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null).catch((e: unknown) => {
+        // Never written (its input closed with the agent still running):
+        // not dispatched after all, so the exit names it as unread.
+        if (e instanceof AcpExitedError && this.proc.alive) {
+          dispatched = false;
+          turn.dispatched = false;
+        }
+        throw e;
+      });
       // A turn that finished without end_turn leaves the runner reading the
       // card from the prose, which drops follow-ups and the task list; on
       // 27 Nov 2026 Gemini, OpenCode and Cursor threads ended with no card at
