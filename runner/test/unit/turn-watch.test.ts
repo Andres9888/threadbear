@@ -293,12 +293,11 @@ test('TurnWatch keeps one timer, the state\'s, and drops a late look', async (t)
 test('TurnWatch counts only the time the Mac was awake', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
-  let sleepAt: number | undefined;
-  const clock = new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => sleepAt });
-  // Awake, the clock ticks each second; asleep, nothing runs.
+  let up = 0;
+  const clock = new SleepClock({ now: () => now, up: () => up });
+  // Awake, the clock ticks each second; asleep, nothing runs and the CPUs stop.
   const pass = (ms: number, asleep = false) => {
     if (asleep) {
-      sleepAt = now + 500;
       now += ms;
       t.mock.timers.tick(ms);
       return;
@@ -306,6 +305,7 @@ test('TurnWatch counts only the time the Mac was awake', (t) => {
     for (let left = ms; left > 0; left -= SLEEP_TICK_MS) {
       const step = Math.min(left, SLEEP_TICK_MS);
       now += step;
+      up += step;
       clock.tick();
       t.mock.timers.tick(step);
     }
@@ -318,16 +318,17 @@ test('TurnWatch counts only the time the Mac was awake', (t) => {
   pass(30 * 60_000, true);
   assert.deepEqual(acts, [], 'half an hour asleep is no time with no update');
   assert.equal(w.state.kind, 'silent');
-  pass(ACP_TURN_SILENCE_MS - 60_000 - 2 * SLEEP_TICK_MS);
+  pass(ACP_TURN_SILENCE_MS - 60_000 - SLEEP_TICK_MS);
   assert.deepEqual(acts, []);
-  pass(2 * SLEEP_TICK_MS);
+  pass(SLEEP_TICK_MS);
   assert.equal(acts.length, 1, 'the twentieth awake minute ends it');
 });
 
 test('a stalled process, not asleep, still fails a quiet turn on time', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
-  const clock = new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => undefined });
+  // The CPUs run on through the stall.
+  const clock = new SleepClock({ now: () => now, up: () => now });
   const acts: WatchOut[] = [];
   const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock });
   w.send({ kind: 'prepare' });
@@ -341,7 +342,7 @@ test('a Stop\'s grace stays a plain timer through sleep, inside the runner\'s ow
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
   const acts: WatchOut[] = [];
-  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => now }) });
+  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: new SleepClock({ now: () => now, up: () => 0 }) });
   w.send({ kind: 'prepare' });
   w.send({ kind: 'dispatch' });
   w.send({ kind: 'stop' });

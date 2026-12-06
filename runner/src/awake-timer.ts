@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 
 // A timeout that counts only the time this process was awake to act.
 //
@@ -46,60 +46,57 @@ export function awakeTimeout(ms: number, fn: () => void, now: () => number = () 
   };
 }
 
-// How long the Mac has slept in all, while this process watched: Node's own
-// clock (and so setTimeout) runs on through sleep (THREADBEAR-3S, 6 Dec
-// 2026). A gap between ticks counts only when the Mac says it went to sleep
-// inside it (kern.sleeptime), so a stalled or starved process stays awake
-// time; elsewhere nothing counts (Linux's clock stops in suspend anyway).
+// How long the machine has slept in all, while this process watched: on a
+// Mac Node's own clock (and so setTimeout) runs on through sleep
+// (THREADBEAR-3S, 6 Dec 2026). The CPUs' time counters stop in sleep, so a
+// gap between ticks where they moved less than the clock is sleep; a stalled
+// or starved process sees them move with it, and that stays awake time.
 // `slept` looks at the clock itself too, so a timer that fires on waking,
 // before the next tick, sees the sleep.
 export const SLEEP_TICK_MS = 1_000;
-const GAP_MS = 5 * SLEEP_TICK_MS;
+const SLEEP_MS = 5 * SLEEP_TICK_MS;
 
-// When the Mac last went to sleep (ms since the epoch), or undefined.
-function lastSleepAt(): number | undefined {
-  if (process.platform !== 'darwin') return undefined;
-  try {
-    const out = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.sleeptime'], { encoding: 'utf8', timeout: 2_000 });
-    const m = /sec = (\d+), usec = (\d+)/.exec(out);
-    return m ? Number(m[1]) * 1000 + Number(m[2]) / 1000 : undefined;
-  } catch {
-    return undefined;
+// Time the CPUs have been up, in ms (the busiest one's counters), or
+// undefined where they aren't to be had.
+function cpuUpMs(): number | undefined {
+  let most: number | undefined;
+  for (const c of os.cpus()) {
+    const t = c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq;
+    if (most === undefined || t > most) most = t;
   }
+  return most;
 }
 
-export type SleepClockDeps = { now?: () => number; wall?: () => number; lastSleepAt?: () => number | undefined };
+export type SleepClockDeps = { now?: () => number; up?: () => number | undefined };
 
 export class SleepClock {
   private last: number;
-  private lastWall: number;
-  private paused = 0;
+  private lastUp: number | undefined;
+  private asleep = 0;
   readonly now: () => number;
-  private readonly wall: () => number;
-  private readonly lastSleepAt: () => number | undefined;
+  private readonly up: () => number | undefined;
   constructor(d: SleepClockDeps = {}) {
     this.now = d.now ?? (() => performance.now());
-    this.wall = d.wall ?? Date.now;
-    this.lastSleepAt = d.lastSleepAt ?? lastSleepAt;
+    this.up = d.up ?? cpuUpMs;
     this.last = this.now();
-    this.lastWall = this.wall();
+    this.lastUp = this.up();
   }
 
   tick(): void {
     const t = this.now();
+    const up = this.up();
     const gap = t - this.last;
-    const from = this.lastWall;
+    const sleep = up === undefined || this.lastUp === undefined ? 0 : gap - (up - this.lastUp);
     this.last = t;
-    this.lastWall = this.wall();
-    if (gap <= GAP_MS) return;
-    const at = this.lastSleepAt();
-    // Up to a tick of the gap may have been awake before the sleep.
-    if (at !== undefined && at >= from - SLEEP_TICK_MS) this.paused += gap - SLEEP_TICK_MS;
+    this.lastUp = up;
+    // A sleep is most of its gap; the counters running a little slow over a
+    // long stall is not one.
+    if (sleep > SLEEP_MS && sleep > gap / 2) this.asleep += sleep;
   }
 
   slept(): number {
     this.tick();
-    return this.paused;
+    return this.asleep;
   }
 }
 

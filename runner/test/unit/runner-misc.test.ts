@@ -47,26 +47,30 @@ describe('approval-reason', () => {
 });
 
 describe('sleep clock', () => {
-  test('counts a gap only when the Mac went to sleep inside it', () => {
+  test('counts a gap only where the CPUs stopped too', () => {
     let now = 0;
-    let sleepAt: number | undefined;
-    const c = new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => sleepAt });
+    let up = 0;
+    const c = new SleepClock({ now: () => now, up: () => up });
+    const awake = (ms: number) => ((now += ms), (up += ms * 0.99));
     for (let i = 0; i < 100; i++) {
-      now += 1_050;
+      awake(1_050);
       c.tick();
     }
-    now += 30 * 60_000;
+    awake(30 * 60_000);
     c.tick();
     assert.equal(c.slept(), 0, 'late ticks and a half-hour stall of an awake process are not sleep');
-    sleepAt = now + 400;
     now += 30 * 60_000;
-    assert.equal(c.slept(), 30 * 60_000 - 1_000, 'a sleep counts when asked, before the next tick');
-    now += 500;
+    assert.equal(c.slept(), 30 * 60_000, 'a sleep counts when asked, before the next tick');
+    awake(500);
     c.tick();
-    sleepAt = now + 200;
     now += 8_000;
     c.tick();
-    assert.equal(c.slept(), 30 * 60_000 - 1_000 + 7_000, 'a short sleep counts too');
+    assert.equal(c.slept(), 30 * 60_000 + 8_000, 'a short sleep counts too');
+  });
+
+  test('reads this machine\'s CPUs', () => {
+    const c = new SleepClock();
+    assert.equal(c.slept(), 0);
   });
 });
 
