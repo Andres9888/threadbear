@@ -578,6 +578,20 @@ fn link_files_open_through_the_link_check() {
     assert!(!link.contains("open_file(&path"), "{link}");
     let checked = fn_body(&gate, "pub(crate) fn open_link_file(");
     assert!(checked.contains("policy::decide_link_file("), "{checked}");
+    // A file panel's Open in its app, where a link's file previews first.
+    let files = std::fs::read_to_string(src.join("files.rs")).unwrap();
+    let button = files
+        .split("\"Open in its app\".to_owned(),")
+        .nth(1)
+        .unwrap()
+        .split("Some(row.into_any_element())")
+        .next()
+        .unwrap();
+    assert!(
+        button.contains("crate::open_gate::open_link_file("),
+        "{button}"
+    );
+    assert!(!button.contains("open_file_in_app("), "{button}");
     // A Highlights link row's `file:` URL too (Codex's review).
     let highlights = std::fs::read_to_string(src.join("highlights.rs"))
         .unwrap()

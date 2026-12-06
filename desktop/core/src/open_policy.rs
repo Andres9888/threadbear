@@ -73,17 +73,18 @@ fn hides(c: char) -> bool {
 }
 
 /// A character that shows as nothing in a file's name, though it isn't one
-/// `hides_text` looks for: Unicode's other default ignorables (the blank
-/// fillers, the combining grapheme joiner, Khmer's silent vowels, variation
-/// selectors) and Braille's empty pattern. A run of them reads as a gap that
-/// could push a name's real ending out of sight, or sits unseen in a name
-/// that then reads as another's (Codex's review of the Daybreak 235 fix).
+/// `hides_text` looks for: the rest of Unicode's default ignorables (the
+/// blank fillers, the combining grapheme joiner, Khmer's silent vowels,
+/// variation selectors, the unassigned ones a later Unicode may use),
+/// Braille's empty pattern and the object replacement character, which
+/// AppKit draws as nothing. A run of them reads as a gap that could push a
+/// name's real ending out of sight, or sits unseen in a name that then reads
+/// as another's (Codex's and Gemini's reviews of the Daybreak 235 fix).
 /// Spaces aren't among them: they show as what they are, and the Mac's own
 /// screenshots have a narrow no-break one (U+202F) before "PM".
 fn blank(c: char) -> bool {
-    matches!(c as u32,
-        0x34F | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x2800 | 0x3164 | 0xFFA0
-        | 0x180B..=0x180F | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+    let v = c as u32;
+    crate::reducer::card_text::is_default_ignorable(v) || v == 0x2800 || v == 0xFFFC
 }
 
 /// Whether a file's name or path has a character `visible` would spell out.
@@ -123,10 +124,7 @@ pub fn link_kind(url: &str) -> LinkKind {
     }
     match scheme(url) {
         // A link to a place in the page itself (`#usage`) names no file.
-        None => match url_path(url) {
-            path if path.is_empty() || hides_in_name(&path) => LinkKind::Refuse,
-            path => LinkKind::File(path),
-        },
+        None => file_kind(url_path(url)),
         Some(s) if s == "http" || s == "https" => {
             if crate::reducer::event::is_web_address(url) {
                 LinkKind::Web(url.to_owned())
@@ -157,22 +155,13 @@ pub fn link_kind(url: &str) -> LinkKind {
             } else {
                 path
             };
-            // Looked at again once decoded: `%0A`, `%09` or `%E2%80%AE` is
-            // printable ASCII in the link and a line break, a tab or a
-            // right-to-left override in the name (Daybreak 235).
-            if path.is_empty() || hides_in_name(&path) {
-                LinkKind::Refuse
-            } else {
-                LinkKind::File(path)
-            }
+            file_kind(path)
         }
         // A Windows path's drive letter reads as a one-letter scheme.
-        Some(s) if s.len() == 1 && url[2..].starts_with(['/', '\\']) => {
-            LinkKind::File(url.to_owned())
-        }
+        Some(s) if s.len() == 1 && url[2..].starts_with(['/', '\\']) => file_kind(url.to_owned()),
         // A drive-relative path is still a file, never an app's scheme.
         // Its missing root (or an embedded device name) is refused below.
-        Some(s) if cfg!(windows) && s.len() == 1 => LinkKind::File(url.to_owned()),
+        Some(s) if cfg!(windows) && s.len() == 1 => file_kind(url.to_owned()),
         // Counted as the phones and the website count it (UTF-16).
         // One that asks is printable ASCII only: a space, a blank filler
         // (U+2800, U+3164) or a run of wide letters could push the rest of
@@ -182,6 +171,18 @@ pub fn link_kind(url: &str) -> LinkKind {
             LinkKind::Refuse
         }
         Some(_) => LinkKind::Ask(url.to_owned()),
+    }
+}
+
+/// A link's file, looked at again once decoded: `%0A`, `%09` or
+/// `%E2%80%AE` is printable ASCII in the link and a line break, a tab or a
+/// right-to-left override in the name, and a byte that isn't UTF-8 decodes
+/// to U+FFFD, which another file's name could have (Daybreak 235).
+fn file_kind(path: String) -> LinkKind {
+    if path.is_empty() || hides_in_name(&path) || path.contains('\u{FFFD}') {
+        LinkKind::Refuse
+    } else {
+        LinkKind::File(path)
     }
 }
 
@@ -1515,10 +1516,20 @@ pub fn decide_link_file(
             visible(&look.resolved.to_string_lossy()),
         ));
     };
-    match unshowable(resolved) {
-        Some(why) => FileVerdict::Refuse(why),
-        None => verdict,
+    if let Some(why) = unshowable(resolved) {
+        return FileVerdict::Refuse(why);
     }
+    // And the app it would open in, which the question names with its folder.
+    if let Some(app) = &look.app {
+        let shown = app.path.to_str().map(|p| format!("{p}/{}", app.name));
+        if shown.as_deref().is_none_or(|s| unshowable(s).is_some()) {
+            return FileVerdict::Refuse(format!(
+                "The app {} would open in has a name or folder that hides, reorders or stands in for text, or is too long to show, so Threadbear doesn't open it from a link.",
+                visible(crate::highlights::last_component(resolved)),
+            ));
+        }
+    }
+    verdict
 }
 
 /// Why a link's file at `path` isn't opened, if it isn't.
@@ -4097,6 +4108,16 @@ mod tests {
             "file:///tmp/a%E3%85%A4%E3%85%A4.command",
             "report%E2%80%AEfdp.command",
             "docs/a%0A.md",
+            // Unassigned default ignorables and the object replacement
+            // character, drawn as nothing (Gemini's review).
+            "file:///tmp/report%E2%81%A5.command",
+            "file:///tmp/report%EF%BF%B0.command",
+            "file:///tmp/report%F3%A0%80%80.command",
+            "file:///tmp/report%EF%BF%BC.command",
+            // A byte that isn't UTF-8, and a Windows path with a filler.
+            "file:///tmp/run%FF.md",
+            "C:\\work\\notes\u{3164}.md",
+            "C:/work/notes\u{17B4}.md",
         ] {
             assert_eq!(link_kind(url), LinkKind::Refuse, "{url}");
         }
@@ -4306,6 +4327,17 @@ mod tests {
             assert!(!hides_in_name(part), "{part:?}");
         }
         assert_eq!(visible("a\u{202E}b\tc"), "a[U+202E]b[U+0009]c");
+        assert_eq!(visible("a\u{2065}\u{FFFC}"), "a[U+2065][U+FFFC]");
+
+        // From a link, a file whose app's name or folder hides text isn't
+        // opened at all (Gemini's review).
+        let FileVerdict::Refuse(why) =
+            decide_link_file(&doc.to_string_lossy(), Origin::ThisMac, &app_for)
+        else {
+            panic!()
+        };
+        assert!(why.contains("The app thing.weird would open in"), "{why}");
+        assert!(!hides_in_name(&why), "{why}");
         assert_eq!(visible("café 日本"), "café 日本");
     }
 
@@ -4328,10 +4360,7 @@ mod tests {
             decide_link_file(&plain.to_string_lossy(), Origin::ThisMac, &none),
             FileVerdict::Refuse(_)
         ));
-        assert_eq!(
-            link_kind("file:///tmp/run%FF.command"),
-            LinkKind::File("/tmp/run\u{FFFD}.command".into())
-        );
+        assert_eq!(link_kind("file:///tmp/run%FF.command"), LinkKind::Refuse);
         assert!(matches!(
             decide_link_file("/tmp/run\u{FFFD}.command", Origin::ThisMac, &none),
             FileVerdict::Refuse(_)
