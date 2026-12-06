@@ -487,11 +487,11 @@ export const requestPicture = mutation({
   args: { token: v.string(), threadId: v.string(), seq: v.number(), index: v.number() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, seq, index }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(index) || seq < 0 || index < 0 || index > 100) throw new ConvexError({ kind: 'invalid', message: 'no such picture' });
     const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
     if (!t) throw new ConvexError({ kind: 'notFound', message: 'no such thread' });
-    return queue(ctx, t.runnerId, 'picture', threadId, { seq, index });
+    return queue(ctx, me.id, t.runnerId, 'picture', threadId, { seq, index });
   },
 });
 
@@ -930,10 +930,10 @@ export const schedule = mutation({
   args: { token: v.string(), scheduleId: v.string(), action: v.union(v.literal('pause'), v.literal('resume'), v.literal('run')) },
   returns: v.id('commands'),
   handler: async (ctx, { token, scheduleId, action }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const s = await ctx.db.query('schedules').withIndex('by_scheduleId', (q) => q.eq('id', scheduleId)).unique();
     if (!s) throw new ConvexError({ kind: 'notFound', message: 'no such schedule' });
-    return queue(ctx, s.runnerId, 'schedule', undefined, { scheduleId, action });
+    return queue(ctx, me.id, s.runnerId, 'schedule', undefined, { scheduleId, action });
   },
 });
 
@@ -949,7 +949,7 @@ export const send = mutation({
     const t = await findThread(ctx, threadId);
     const photoArgs = await commandImages(ctx, me.id, images);
     const videoArgs = await commandVideos(ctx, me.id, videos, images?.length ?? 0);
-    return queue(ctx, t.runnerId, 'send', threadId, { text, ...(answers?.length ? { answers } : {}), ...photoArgs, ...videoArgs });
+    return queue(ctx, me.id, t.runnerId, 'send', threadId, { text, ...(answers?.length ? { answers } : {}), ...photoArgs, ...videoArgs });
   },
 });
 
@@ -979,13 +979,18 @@ export const waiting = query({
 // Takes back a message the runner hasn't taken yet (API 57). false once it
 // has: sync:takeCommand and this both check `pending` in one transaction, so
 // only one of them wins. The photos and videos go too, as nothing will fetch them now.
+// Only the token that sent it may (issuerTokenId): every token sees a thread's
+// waiting messages, and another's cancel would drop its words and photos. A
+// row from before issuerTokenId (7 Dec 2026) has no sender to match, so no
+// token can take it back; it runs, or expires, as before.
 export const cancel = mutation({
   args: { token: v.string(), commandId: v.id('commands') },
   returns: v.boolean(),
   handler: async (ctx, { token, commandId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const c = await ctx.db.get(commandId);
     if (!c || c.kind !== 'send' || c.args?.from === 'mac' || c.state !== 'pending') return false;
+    if (c.issuerTokenId !== me.id) throw new ConvexError({ kind: 'forbidden', message: 'Only the device that sent this message can take it back.' });
     if ((await commandMachine.send(ctx, commandId, { type: 'CANCEL' })).status !== 'done') return false;
     await ctx.db.patch(commandId, { note: 'Cancelled', args: finishedArgs(c.args) });
     await endCommandFiles(ctx, commandId);
@@ -1001,10 +1006,10 @@ export const press = mutation({
   args: { token: v.string(), threadId: v.string(), buttonId: v.string() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, buttonId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (!/^[a-z0-9]{8}$/.test(buttonId)) throw new ConvexError({ kind: 'invalid', message: 'no such button' });
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'press', threadId, { buttonId });
+    return queue(ctx, me.id, t.runnerId, 'press', threadId, { buttonId });
   },
 });
 
@@ -1015,9 +1020,9 @@ export const slashCommands = mutation({
   args: { token: v.string(), threadId: v.string() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'slashCommands', threadId, {});
+    return queue(ctx, me.id, t.runnerId, 'slashCommands', threadId, {});
   },
 });
 
@@ -1050,10 +1055,10 @@ export const designReviews = mutation({
   args: { token: v.string(), threadId: v.string(), reviewId: v.optional(v.string()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, reviewId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (reviewId !== undefined && !/^[a-zA-Z0-9-]{1,200}$/.test(reviewId)) throw new ConvexError('Invalid review id.');
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'designReviews', threadId, reviewId ? { reviewId } : {});
+    return queue(ctx, me.id, t.runnerId, 'designReviews', threadId, reviewId ? { reviewId } : {});
   },
 });
 
@@ -1110,7 +1115,7 @@ export const respondReview = mutation({
     let next = 0;
     const sent = marks?.length ? { marks: marks.map(({ storageId, ...m }) => ({ ...m, ...(storageId ? { image: next++ } : {}) })) } : {};
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respondReview', threadId, { reviewId, revision, draft: { ...draft, ...sent }, ...images });
+    return queue(ctx, me.id, t.runnerId, 'respondReview', threadId, { reviewId, revision, draft: { ...draft, ...sent }, ...images });
   },
 });
 
@@ -1121,9 +1126,9 @@ export const interrupt = mutation({
   args: { token: v.string(), threadId: v.string() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'interrupt', threadId, {});
+    return queue(ctx, me.id, t.runnerId, 'interrupt', threadId, {});
   },
 });
 
@@ -1131,9 +1136,9 @@ export const respond = mutation({
   args: { token: v.string(), threadId: v.string(), approvalId: v.string(), decision: v.union(v.literal('allow'), v.literal('allowAlways'), v.literal('deny')), message: v.optional(v.string()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, approvalId, decision, message }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respond', threadId, { approvalId, decision, ...(message ? { message } : {}) });
+    return queue(ctx, me.id, t.runnerId, 'respond', threadId, { approvalId, decision, ...(message ? { message } : {}) });
   },
 });
 
@@ -1144,9 +1149,9 @@ export const answer = mutation({
   args: { token: v.string(), threadId: v.string(), approvalId: v.string(), answers: v.record(v.string(), v.string()), message: v.optional(v.string()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, approvalId, answers, message }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respond', threadId, { approvalId, decision: 'answered', answers, message: message ?? Object.values(answers).join('; ') });
+    return queue(ctx, me.id, t.runnerId, 'respond', threadId, { approvalId, decision: 'answered', answers, message: message ?? Object.values(answers).join('; ') });
   },
 });
 
@@ -1163,10 +1168,10 @@ export const secret = mutation({
   },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, approvalId, sealed, decline }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (!decline && !sealed) throw new Error('sealed or decline is required');
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respond', threadId, decline ? { approvalId, decision: 'deny', secret: true } : { approvalId, decision: 'answered', secret: true, sealed });
+    return queue(ctx, me.id, t.runnerId, 'respond', threadId, decline ? { approvalId, decision: 'deny', secret: true } : { approvalId, decision: 'answered', secret: true, sealed });
   },
 });
 
@@ -1195,7 +1200,7 @@ export const update = mutation({
   },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, change }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (
       !('snooze' in change || 'wake' in change || 'archive' in change || 'unarchive' in change || 'markSeen' in change || 'title' in change || 'star' in change) &&
       change.accountId === undefined &&
@@ -1210,7 +1215,7 @@ export const update = mutation({
       const existing = await existingMarkSeen(ctx, t);
       if (existing) return existing;
     }
-    return queue(ctx, t.runnerId, 'update', threadId, change);
+    return queue(ctx, me.id, t.runnerId, 'update', threadId, change);
   },
 });
 
@@ -1270,9 +1275,9 @@ export const share = mutation({
   args: { token: v.string(), threadId: v.string(), access: v.union(v.literal('off'), v.literal('link')), newLink: v.optional(v.boolean()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, access, newLink }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'share', threadId, { access, ...(newLink ? { newLink: true } : {}) });
+    return queue(ctx, me.id, t.runnerId, 'share', threadId, { access, ...(newLink ? { newLink: true } : {}) });
   },
 });
 
@@ -1287,7 +1292,7 @@ export const create = mutation({
     const target = runnerId ? await knownRunner(ctx, runnerId) : await mainRunner(ctx);
     const photoArgs = await commandImages(ctx, me.id, images);
     const videoArgs = await commandVideos(ctx, me.id, videos, images?.length ?? 0);
-    return queue(ctx, target, 'create', undefined, { text, ...(cwd ? { cwd } : {}), ...(accountId ? { accountId } : {}), ...(poolId ? { poolId } : {}), ...(poolId && provider ? { provider } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...photoArgs, ...videoArgs });
+    return queue(ctx, me.id, target, 'create', undefined, { text, ...(cwd ? { cwd } : {}), ...(accountId ? { accountId } : {}), ...(poolId ? { poolId } : {}), ...(poolId && provider ? { provider } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...photoArgs, ...videoArgs });
   },
 });
 
@@ -1480,9 +1485,9 @@ export const loadEarlier = mutation({
   args: { token: v.string(), threadId: v.string(), beforeSeq: v.number() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, beforeSeq }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'page', threadId, { beforeSeq });
+    return queue(ctx, me.id, t.runnerId, 'page', threadId, { beforeSeq });
   },
 });
 
@@ -1522,6 +1527,15 @@ export const registerDevice = mutation({
       .query('devices')
       .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
       .unique();
+    // Another token's registration (or an old one with no token) moves to
+    // this token only with proof it's the same install: the pushKey it
+    // registered with, made on the phone and kept in its keychain, which no
+    // query returns. That covers re-pairing a phone, after a reinstall or a
+    // revoked token, as its key survives both. Knowing the push address alone
+    // isn't enough: that let any token take a phone's pushes over.
+    if (existing && existing.tokenId !== t.id && !(existing.pushKey !== undefined && pushKey !== undefined && sameSecret(pushKey, existing.pushKey))) {
+      throw new ConvexError({ kind: 'forbidden', message: 'this push address is registered to another pairing' });
+    }
     const key = pushKey ?? existing?.pushKey;
     const row = { apnsToken, environment, tokenName: t.name, tokenId: t.id, updatedAt: Date.now(), ...(existing?.notify ? { notify: existing.notify } : {}), ...(key ? { pushKey: key } : {}), ...(platform ? { platform } : {}), ...(webPush ? { webPush } : {}) };
     // A phone token's oldest registrations give way to a new one (or one it
@@ -1586,11 +1600,7 @@ export const setNotifications = mutation({
   args: { token: v.string(), apnsToken: v.string(), notify: v.union(v.literal('away'), v.literal('always'), v.literal('off')) },
   returns: v.null(),
   handler: async (ctx, { token, apnsToken, notify }) => {
-    await checkPhoneToken(ctx, token);
-    const row = await ctx.db
-      .query('devices')
-      .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
-      .unique();
+    const row = await myDevice(ctx, await checkPhoneToken(ctx, token), apnsToken);
     if (!row) throw new ConvexError({ kind: 'notFound', message: 'this phone has not registered for notifications' });
     await ctx.db.patch(row._id, { notify });
     return null;
@@ -1608,18 +1618,33 @@ export const setViewing = mutation({
   args: { token: v.string(), apnsToken: v.string(), threadId: v.string(), open: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { token, apnsToken, threadId, open }) => {
-    await checkPhoneToken(ctx, token);
-    const row = await ctx.db
-      .query('devices')
-      .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
-      .unique();
-    // Not registered for notifications: nothing to hold back.
+    const row = await myDevice(ctx, await checkPhoneToken(ctx, token), apnsToken);
+    // Not registered for notifications (by this token): nothing to hold back.
     if (!row) return null;
     if (open) await ctx.db.patch('devices', row._id, { viewing: { threadId, at: Date.now() } });
     else if (row.viewing?.threadId === threadId) await ctx.db.patch('devices', row._id, { viewing: undefined });
     return null;
   },
 });
+
+// The device row for this push address, if this token registered it. Another
+// token's (or an old row with no token) is as good as none: knowing a phone's
+// push address mustn't let a token turn its notifications off or hold them back.
+async function myDevice(ctx: QueryCtx, me: { id: Id<'tokens'> }, apnsToken: string) {
+  const row = await ctx.db
+    .query('devices')
+    .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
+    .unique();
+  return row?.tokenId === me.id ? row : null;
+}
+
+// Compares two secrets in time that doesn't depend on where they differ.
+function sameSecret(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 
 async function findThread(ctx: QueryCtx, threadId: string) {
   const t = await ctx.db
@@ -1702,14 +1727,16 @@ async function knownRunner(ctx: QueryCtx, runnerId: string): Promise<string> {
 // what the runner's own pendingCommands reads. One that waits too long goes
 // (sync:pruneFiles, COMMAND_KEEP_MS). Its photos are recorded in commandFiles
 // so a delete elsewhere sees they're still on their way (sync.ts storageInUse).
-async function queue(ctx: MutationCtx, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview', threadId: string | undefined, args: Record<string, unknown>) {
+// `issuer`: the phone or browser token that asked, kept on the row as
+// issuerTokenId so only that token can take it back (cancel).
+async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview', threadId: string | undefined, args: Record<string, unknown>) {
   let n = 0;
   let bytes = docBytes(args);
   for await (const c of ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', runnerId).eq('state', 'pending'))) {
     bytes += docBytes(c);
     if (++n >= WAITING_PER_RUNNER || bytes > WAITING_BYTES_PER_RUNNER) throw new ConvexError({ kind: 'tooMany', message: 'Too much is waiting for that runner: it takes it when it next comes online.' });
   }
-  const commandId = await queued(ctx, { runnerId, ...(threadId ? { threadId } : {}), kind, args, createdAt: Date.now() });
+  const commandId = await queued(ctx, { runnerId, ...(threadId ? { threadId } : {}), kind, args, issuerTokenId: issuer, createdAt: Date.now() });
   for (const storageId of new Set(commandStorageIds(args))) await ctx.db.insert('commandFiles', { storageId, commandId });
   return commandId;
 }
