@@ -476,16 +476,22 @@ export const patchesPart = {
   // patches.trust: trusts the versions of a thread's untrusted patch files
   // that the app showed (by hash), then reads every thread's patches again.
   // Only files the thread lists as untrusted: this isn't a way to trust
-  // any path.
+  // any path. One the thread lists that already loads is skipped: trusting
+  // a patch trusts its whole repo, so the row beside it in Patches still
+  // shows Trust for a moment after it has nothing left to do (5 Dec 2026).
   async trustPatches(this: Runner, threadId: string, files: { file: string; hash: string }[]): Promise<{ trusted: string[] }> {
     const st = this.mustGet(threadId);
-    const waiting = this.patchSet(st).patches.filter((p) => p.untrusted && p.file);
+    const all = this.patchSet(st).patches;
+    const waiting = all.filter((p) => p.untrusted && p.file);
+    const loaded = (file: string) => all.some((p) => p.file === file && !p.untrusted);
     for (const { file, hash } of files) {
       const p = waiting.find((w) => w.file === file);
+      if (!p && loaded(file)) continue;
       if (!p) throw new RpcError(ErrorCode.badParams, `${file} isn't one of this thread's patches waiting to be trusted`);
       if (p.hash !== hash) throw new RpcError(ErrorCode.badParams, `${path.basename(file)} has changed since it was shown; look again`);
     }
     const trusted = files
+      .filter(({ file }) => waiting.some((w) => w.file === file))
       .filter(({ file, hash }) => (waiting.find((w) => w.file === file)?.source === 'claude' ? this.patchTrust.trustClaude(st.rec.cwd, hash) : this.patchTrust.trust(file, hash)))
       .map((f) => f.file);
     this.log.info('patches trusted', { threadId, files: trusted });

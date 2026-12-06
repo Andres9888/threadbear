@@ -1345,6 +1345,34 @@ test('runner: Trust pressed on a second patch while the first one is still loadi
   assert.deepEqual(after.panels?.filter((p) => p.title === 'A' || p.title === 'B').map((p) => p.title).sort(), ['A', 'B']);
 });
 
+// Trust pressed on the second row after the first one's trust had loaded
+// the whole repo: the app still showed the second row waiting, and the
+// runner refused it as "isn't one of this thread's patches waiting to be
+// trusted" (5 Dec 2026). A patch the thread has that already loads is done.
+test('runner: Trust pressed on a patch its repo has just been trusted for is no error', async () => {
+  const root = tmpDir();
+  const project = path.join(root, 'app');
+  const dir = path.join(project, '.threadbear', 'patches');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'a.ts'), `export default { panels: [{ title: "A", url: "https://example.com/a" }] };\n`);
+  fs.writeFileSync(path.join(dir, 'b.ts'), `export default { panels: [{ title: "B", url: "https://example.com/b" }] };\n`);
+  const home = tmpDir();
+  const h = makeHarness(home, {}, { panelsRoot: root, patchTrust: new PatchTrust({ file: path.join(home, 'patch-trust.json') }) });
+  const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: project });
+  await tick();
+  await h.runner.patchesIdle();
+  const shown = h.runner.get(thread.id).patches!;
+  const [a, b] = ['a', 'b'].map((id) => shown.find((p) => p.id === id)!);
+  assert.equal(b.untrusted, 'new');
+
+  assert.deepEqual(await h.runner.trustPatches(thread.id, [{ file: a.file!, hash: a.hash! }]), { trusted: [a.file] });
+  assert.equal(h.runner.get(thread.id).patches?.find((p) => p.id === 'b')?.untrusted, undefined);
+  // The press on b's row, as the app still showed it.
+  assert.deepEqual(await h.runner.trustPatches(thread.id, [{ file: b.file!, hash: b.hash! }]), { trusted: [] });
+  // Still only the thread's own patches.
+  await assert.rejects(h.runner.trustPatches(thread.id, [{ file: '/etc/x/.threadbear/patches/a.ts', hash: b.hash! }]), (e: RpcError) => e.code === -32602);
+});
+
 // ---- Daybreak 220: a trusted patch shares node:fs with the trust code
 
 // node:fs's own functions and the environment, put back after a test whose
