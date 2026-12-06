@@ -301,17 +301,18 @@ thread it started finishes. The phone's and the website's Done cards
 show the same list, and so does this Mac for a thread on another Mac.
 
 When
-the reply does need you, a Needs you card takes its place in the message
-box, outlined, listing what to do; the same list is near the top of the
+the reply does need you, a Needs you card sits at the bottom of the
+transcript, outlined, listing what to do; the same list is near the top of the
 thread's [Highlights](#highlights), with a box to tick off beside each
 one. Its heading says what's wanted ("Decisions needed" when every ask
 has answers to pick). When there are several asks and they'd take a lot
 of room, the card shows one at a time, with ‹ 1 of 3 › by the heading;
-picking an answer moves on to the next ask still waiting for one. A long
-ask scrolls inside the box, so the reply stays in sight. The chevron at
-the card's top right collapses it to its heading, to read the reply behind
-it, and brings it back; the next card opens again. Once you reply, the
-card goes.
+picking an answer moves on to the next ask still waiting for one. The card
+scrolls naturally with the transcript so you have the full screen to read
+the reply above it; once it scrolls out of view, a slim sticky bar appears
+over the message box with a Jump ↓ button to take you back down (and any
+answers you've already picked show as chips over the box so nothing goes
+unseen). Once you reply, the card goes.
 
 To answer a Needs you card, click its buttons: your picks show on the
 card and go with your next message. A button you pick fills and hops, so
