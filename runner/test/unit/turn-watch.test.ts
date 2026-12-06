@@ -286,6 +286,33 @@ test('TurnWatch keeps one timer, the state\'s, and drops a late look', async (t)
   assert.equal(w.state.kind, 'idle');
 });
 
+// THREADBEAR-3S (6 Dec 2026): Node's timers count the time a Mac spends
+// asleep, so a turn quiet before the lid shut was failed for "20 minutes with
+// no update" on a DarkWake half an hour later, with under a minute awake.
+test('TurnWatch counts only the time the Mac was awake', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  let slept = 0;
+  const pass = (ms: number, asleep = 0) => {
+    now += ms;
+    slept += asleep;
+    t.mock.timers.tick(ms);
+  };
+  const acts: WatchOut[] = [];
+  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: { now: () => now, slept: () => slept } });
+  w.send({ kind: 'prepare' });
+  w.send({ kind: 'dispatch' });
+  pass(60_000);
+  pass(30 * 60_000, 30 * 60_000);
+  assert.deepEqual(acts, [], 'half an hour asleep is no time with no update');
+  assert.equal(w.state.kind, 'silent');
+  pass(ACP_TURN_SILENCE_MS - 60_000 - 1);
+  assert.deepEqual(acts, []);
+  pass(1);
+  assert.equal(acts.length, 1, 'the twentieth awake minute ends it');
+  assert.deepEqual(acts[0], { do: 'fail', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS } });
+});
+
 // ---- The guard: the adapter moves the watch only through TurnWatch.send.
 test('only turn-watch.ts moves an ACP turn\'s watch, and only its moves end a quiet turn', () => {
   const dir = path.resolve(import.meta.dirname, '../../src/adapters/acp');

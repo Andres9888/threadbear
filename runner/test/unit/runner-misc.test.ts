@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { makeHarness, tick, FakeAccounts, tmpDir, testConfig } from '../helpers/fakes.ts';
 import { checkEvent } from '../helpers/protocol-check.ts';
 import { WebSocketServer } from 'ws';
-import { awakeTimeout } from '../../src/awake-timer.ts';
+import { awakeTimeout, SleepClock } from '../../src/awake-timer.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { RpcServer } from '../../src/rpc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -43,6 +43,23 @@ describe('approval-reason', () => {
     assert.equal(cards[0].reason, "Auto mode's safety check couldn't clear this: Deploys to production.");
     assert.equal('reason' in cards[1], false);
     for (const c of cards) assert.deepEqual(checkEvent(c), []);
+  });
+});
+
+describe('sleep clock', () => {
+  test('adds up pauses longer than a few ticks, not the ticks themselves', () => {
+    let now = 0;
+    const c = new SleepClock(() => now);
+    for (let i = 0; i < 100; i++) {
+      now += 1_050;
+      c.tick();
+    }
+    assert.equal(c.slept(), 0, 'a late tick is not sleep');
+    now += 30 * 60_000;
+    assert.equal(c.slept(), 30 * 60_000 - 1_000, 'a pause counts when asked, before the next tick');
+    now += 500;
+    c.tick();
+    assert.equal(c.slept(), 30 * 60_000 - 1_000);
   });
 });
 

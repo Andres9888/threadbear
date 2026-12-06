@@ -43,3 +43,46 @@ export function awakeTimeout(ms: number, fn: () => void, now: () => number = () 
     },
   };
 }
+
+// How long this process has been paused in all, by pauses longer than a few
+// ticks: on a Mac that's sleep, as Node's own clock (and so setTimeout) runs
+// on through it (THREADBEAR-3S, 6 Dec 2026). A tick or two late is a busy
+// loop, and counts as awake. `slept` looks at the clock itself too, so a
+// timer that fires on waking, before the next tick, sees the pause.
+export const SLEEP_TICK_MS = 1_000;
+const PAUSE_MS = 5 * SLEEP_TICK_MS;
+
+export class SleepClock {
+  private last: number;
+  private paused = 0;
+  readonly now: () => number;
+  constructor(now: () => number = () => performance.now()) {
+    this.now = now;
+    this.last = now();
+  }
+
+  tick(): void {
+    const t = this.now();
+    const gap = t - this.last;
+    this.last = t;
+    // Up to a tick of the gap may have been awake before the pause.
+    if (gap > PAUSE_MS) this.paused += gap - SLEEP_TICK_MS;
+  }
+
+  slept(): number {
+    this.tick();
+    return this.paused;
+  }
+}
+
+let processClock: SleepClock | undefined;
+
+// The process's one sleep clock, ticking from its first use.
+export function sleepClock(): SleepClock {
+  if (!processClock) {
+    const clock = new SleepClock();
+    setInterval(() => clock.tick(), SLEEP_TICK_MS).unref();
+    processClock = clock;
+  }
+  return processClock;
+}
