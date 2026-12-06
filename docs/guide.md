@@ -3324,7 +3324,8 @@ app opens.
 - **Text size**: Smaller, Normal or Larger, the same as View > Zoom
   (⌘= and ⌘-), which goes further either way.
 - **Font**: Allo (the default, [a free font](https://allo.joshpuckett.me)
-  that comes with the app), System, Serif or Monospaced for everything but
+  that comes with the app), System, Serif, Monospaced or
+  [OpenDyslexic 3](https://antijingoist.itch.io/opendyslexic) (also built in) for everything but
   code, which keeps its own.
 
 On Mac, Increase Contrast in System Settings > Accessibility > Display
