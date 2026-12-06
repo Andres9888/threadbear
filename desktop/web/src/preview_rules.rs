@@ -16,8 +16,8 @@
 //   srcdoc; data: and blob: frames only while scripts are off.
 // - Every answer carries `policy` as its Content-Security-Policy, which a
 //   page can't loosen.
-// - Scripts are off unless Mike chose Run them for those exact bytes; then the
-//   page is served only while its bytes match (`Site::page_digest`), and
+// - Scripts run automatically once Chromium is sandboxed; the page is served
+//   only while its scanned bytes match (`Site::page_digest`), and
 //   `CLIPBOARD_GUARD` and `COPY_GUARD` run before its own.
 use std::sync::Arc;
 use threadbear_core::local_preview::Site;

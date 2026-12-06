@@ -129,8 +129,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   `~/Applications/Threadbear.app`, which stopped updating when its code
   left the repo on 2 Dec 2026; `./threadbear setup` installs the GPUI app
   beside it. The GPUI app keeps its window and panel layout in `desktop-settings.json` and
-  `gpui-prefs.json` in the data folder (with the local pages you chose
-  Run them for, a digest of each), what a click on a link in a reply
+  `gpui-prefs.json` in the data folder, what a click on a link in a reply
   does (its menu's Default) and the kinds of file you said always open in their app in `desktop-links.json` there, the side pane's
   folded headings in `desktop-highlights.json`, and how it shows files and
   folders (Preview or Markdown, list or icons, the sort, hidden files) in
@@ -1299,8 +1298,9 @@ An HTML file opened in the side pane (a mockup or report an agent made,
 a page in a project) talks to nothing. The app shows the page in its web runtime, from an
 address of its own (`https://<token>.preview.threadbear.invalid/`) that
 never resolves, serving the same files; every other request is cancelled
-before it starts, its proxy goes nowhere, and scripts stay off unless you
-choose Run them for those exact bytes (`desktop/web/src/preview_rules.rs`,
+before it starts, its proxy goes nowhere, clipboard/drag/print/file-picker
+are blocked, and inline scripts run automatically once Chromium is running
+sandboxed inside the app bundle (`desktop/web/src/preview_rules.rs`,
 `desktop/web/src/mac/preview.rs`).
 
 On the Mac itself, a web link you click in the app first goes to

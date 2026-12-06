@@ -441,29 +441,6 @@ fn a_page_with_a_digest_is_served_only_while_it_matches() {
     );
 }
 
-#[test]
-fn consent_is_for_those_bytes_of_that_file() {
-    let mut consent = ScriptConsent::default();
-    assert!(!consent.allows("/a/page.html", "1"));
-    consent.allow("/a/page.html", "1");
-    assert!(consent.allows("/a/page.html", "1"));
-    assert!(!consent.allows("/a/page.html", "2"), "changed");
-    assert!(
-        !consent.allows("/b/page.html", "1"),
-        "another file with the same bytes"
-    );
-    consent.allow("/a/page.html", "2");
-    assert!(!consent.allows("/a/page.html", "1"), "one version per file");
-    for n in 0..300 {
-        consent.allow(&format!("/p{n}.html"), "x");
-    }
-    assert_eq!(consent.0.len(), ScriptConsent::LIMIT);
-    assert!(
-        consent.allows("/p299.html", "x") && !consent.allows("/p0.html", "x"),
-        "the oldest go first"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn only_the_start_of_a_page_is_read_for_names() {

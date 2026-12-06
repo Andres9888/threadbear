@@ -212,11 +212,11 @@ Then('it was copied as a picture', function (this: ThreadbearWorld) {
   assert.match(this.lastAnswer ?? '', /copied (png|public\.png)/);
 });
 
-// A local page in the pane (file.htmlpreview, file.runthem): the bar's words
-// are the dump's `previewNote`, and the page's own title, which the mock's
-// page sets from what its script could fetch, is in `webPanels.pages`.
-Then("the pane's page says {string}", async function (this: ThreadbearWorld, words: string) {
-  await this.until(`the bar over the page to say "${words}"`, (d) => pane(d)?.previewNote === words);
+// A local page in the pane (file.htmlpreview): the page's own title, which
+// the mock's page sets from what its script could fetch, is in
+// `webPanels.pages`.
+Then("the pane's page has no scripts bar", async function (this: ThreadbearWorld) {
+  await this.until('no scripts bar over the page', (d) => pane(d)?.previewKind === 'web' && !pane(d)?.previewNote);
 });
 
 type LocalPage = { key: string; title: string; hidden: boolean; loading: boolean };
@@ -230,11 +230,6 @@ Then('the local page in the pane is titled {string}', { timeout: 120_000 }, asyn
     const d = await this.app.dump();
     throw new Error(`${(e as Error).message}\nwebRuntime: ${JSON.stringify((d as { webRuntime?: unknown }).webRuntime)}\nwebPanels: ${JSON.stringify((d as { webPanels?: unknown }).webPanels)}\npane: ${JSON.stringify(pane(d))}`);
   }
-});
-
-When('I press Run them over the page in the pane', async function (this: ThreadbearWorld) {
-  await this.until('the bar asking to run its scripts', (d) => pane(d)?.previewNote === 'This page has scripts');
-  await this.app.do({ cmd: 'preview', runScripts: true });
 });
 
 When('the owner runner can publish HTML', async function (this: ThreadbearWorld) {

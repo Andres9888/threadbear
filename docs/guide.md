@@ -543,20 +543,18 @@ of the pencil, a menu in its bar switches between Preview (drawn) and
 Markdown (the raw text, ready to type in, saved as above), and the next
 Markdown file you open shows the way you last picked.
 
-An HTML file opens in the side pane as a static page, with the styles,
+An HTML file opens in the side pane with the styles,
 pictures, fonts and media beside it that its markup names. Script files,
 SVGs and other pages beside it don't load, so a mockup made of several
 HTML or JS files shows only its main page. It's kept off the internet
 too, so a font or picture from the web is left out, and its links don't
-open. A page with scripts of its own opens with them off and a bar over
-it: Run them turns them on for that page, still kept off the internet,
-until the file changes, when it asks again. Open the file in your
-browser to see it with everything. The GPUI app shows these pages with its
-web runtime: until that's installed, the pane asks for it where the page
-would be. A page's scripts, there, on a live page's card or in a design
-review, run only once the runtime is inside the app itself, where macOS
-seals Chromium off from your files too: the app puts it there at its next
-update after you install it, and until then the bar says "Can't run yet".
+open. Inline scripts run straight away inside that same offline seal once
+the web runtime is inside the app itself, where macOS seals Chromium off
+from your files too: the app puts it there at its next update after you
+install it, and until then a page with scripts stays static with a bar
+saying "Can't run yet". Open the file in your browser to see it with
+everything. The GPUI app shows these pages with its web runtime: until
+that's installed, the pane asks for it where the page would be.
 
 When your Threadbear deployment is connected, opening a local HTML preview
 uploads it automatically to your deployment's file storage (UTF-8, up
