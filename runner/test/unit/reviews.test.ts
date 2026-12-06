@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
@@ -50,6 +51,38 @@ test('review validation leaves no partial card or copied assets', () => {
   }
   assert.equal(h.runner.events(thread.id).events.length,count);
   assert.equal(h.runner.get(thread.id).pendingReviews,undefined);
+});
+
+// Daybreak 236: a compressed PNG declaring more pixels than the desktop
+// decodes is refused when the review is made, not left for WebKit.
+test('review refuses a compressed picture over 64 million pixels', () => {
+  const {h, thread, input} = fixture();
+  const side = 9000; // 81 million pixels, 1-bit grey: a few KB compressed
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(side, 0);
+  ihdr.writeUInt32BE(side, 4);
+  ihdr[8] = 1;
+  ihdr[9] = 0;
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([len, Buffer.from(type), data, Buffer.alloc(4)]);
+  };
+  const raw = zlib.deflateSync(Buffer.alloc((Math.ceil(side / 8) + 1) * side));
+  const bomb = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', raw), chunk('IEND', Buffer.alloc(0))]);
+  assert.ok(bomb.length < 100 * 1024, `${bomb.length}`);
+  const file = path.join(h.home, 'bomb.png');
+  fs.writeFileSync(file, bomb);
+  const count = h.runner.events(thread.id).events.length;
+  assert.throws(() => h.runner.createReview(thread.id, {...input, options: [{id: 'A', title: 'Bomb', path: file}, input.options[1]]}), /million pixels/);
+  assert.equal(h.runner.events(thread.id).events.length, count);
+  // Right at the limit is still a picture.
+  const edge = path.join(h.home, 'edge.png');
+  const ok = Buffer.from(bomb);
+  ok.writeUInt32BE(8192, 16);
+  ok.writeUInt32BE(8192, 20);
+  fs.writeFileSync(edge, ok);
+  assert.doesNotThrow(() => h.runner.createReview(thread.id, {...input, options: [{id: 'A', title: 'Edge', path: edge}, input.options[1]]}));
 });
 
 test('review rejects stale writes, unknown IDs and reference picks, supports notes-only and cancel', () => {

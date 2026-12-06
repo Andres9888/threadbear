@@ -28,8 +28,6 @@ const CAVEAT_FONT: &[u8] = include_bytes!("../../fonts/caveat/Caveat-Bold.ttf");
 
 /// Maximum bytes read per HTTP Range slice (keeps scrubbing fast and memory low).
 const RANGE_CHUNK_MAX: u64 = 4 * 1024 * 1024;
-/// Maximum size for a single still image served to the canvas.
-const MAX_STILL_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum non-range full media read.
 const MAX_FULL_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum size of an HTML option file loaded into a live card iframe (matches live_pages.rs).
@@ -149,10 +147,15 @@ struct CardEntry {
     digest: String,
 }
 
+/// Stills made fit for WebKit, by option and shot, each with its room in
+/// the books (fit_picture::for_browser), kept while the review is open.
+type MadeStills = Arc<Mutex<HashMap<(usize, usize), Arc<crate::fit_picture::ForBrowser>>>>;
+
 struct ServeData {
     document: Document,
     session_token: String,
     stills: HashMap<(usize, usize), PathBuf>,
+    made: MadeStills,
     media: HashMap<(usize, usize), PathBuf>,
     cards: HashMap<String, CardEntry>,
 }
@@ -448,7 +451,18 @@ extern "C" fn tb_canvas_serve(
                     if let (Some(o), Some(s)) = parsed {
                         if parts[0] == "still" {
                             if let Some(file_path) = data.stills.get(&(o, s)) {
-                                serve_file_with_range(file_path, None, MAX_STILL_BYTES, out);
+                                match still_for_webkit(&data.made, (o, s), file_path) {
+                                    Some(still) => fill_response(
+                                        out,
+                                        200,
+                                        "image/png",
+                                        None,
+                                        None,
+                                        still.png.clone(),
+                                        None,
+                                    ),
+                                    None => fill_not_found(out),
+                                }
                                 return;
                             }
                         } else if parts[0] == "media" {
@@ -692,6 +706,27 @@ fn sha256_hex_bounded(path: &Path, limit: u64) -> Option<String> {
     Some(threadbear_core::local_preview::digest(&buf))
 }
 
+/// A review's still as WebKit is handed it (Daybreak 236): never the file
+/// the agent named, which could be a few KB declaring a billion pixels, but
+/// a PNG the app decoded within its books and shrank to at most
+/// `fit_picture::BROWSER_PIXELS`, made once, with what WebKit holds of it
+/// kept in the books while the review is open. None when it can't be read,
+/// is too big, or there's no room in the books now (WebKit shows it
+/// couldn't load). Run on the scheme's own queue, never the main thread.
+fn still_for_webkit(
+    made: &MadeStills,
+    key: (usize, usize),
+    path: &Path,
+) -> Option<Arc<crate::fit_picture::ForBrowser>> {
+    if let Some(still) = made.lock().ok()?.get(&key) {
+        return Some(still.clone());
+    }
+    let read = || crate::rows::markdown::checked_picture_bytes(path).ok();
+    let still = Arc::new(crate::fit_picture::for_browser(read).ok()?);
+    let mut made = made.lock().ok()?;
+    Some(made.entry(key).or_insert(still).clone())
+}
+
 fn build_serve_data(
     document: Document,
     session_token: &str,
@@ -745,6 +780,7 @@ fn build_serve_data(
             document,
             session_token: session_token.to_owned(),
             stills,
+            made: MadeStills::default(),
             media,
             cards,
         },
@@ -928,6 +964,7 @@ impl HtmlCanvas {
                         document: old.document,
                         session_token: old.session_token.clone(),
                         stills: old.stills.clone(),
+                        made: old.made.clone(),
                         media: old.media.clone(),
                         cards: new_cards,
                     }),
@@ -1281,6 +1318,49 @@ mod tests {
             parse_range("bytes=0-", RANGE_CHUNK_MAX * 4),
             Some((0, RANGE_CHUNK_MAX - 1))
         );
+    }
+
+    // Daybreak 236: a review's still reaches WebKit only as a PNG the app
+    // made within its picture budget, held in the books while the review is
+    // open, never the file the agent named.
+    #[test]
+    fn native_review_stills_pass_through_the_shared_decoder_and_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shot = dir.path().join("shot.png");
+        let mut bytes = Vec::new();
+        image::RgbImage::from_pixel(120, 80, image::Rgb([1, 2, 3]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("jpeg");
+        std::fs::write(&shot, &bytes).expect("write");
+        // A few hundred bytes of PNG claiming 9,000 square: 81 million pixels.
+        let bomb = dir.path().join("bomb.png");
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        header.extend_from_slice(&9000u32.to_be_bytes());
+        header.extend_from_slice(&9000u32.to_be_bytes());
+        header.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(&bomb, &header).expect("write");
+
+        let made = super::MadeStills::default();
+        let still = super::still_for_webkit(&made, (0, 0), &shot).expect("made");
+        assert!(still.png.starts_with(b"\x89PNG"), "a PNG the app made");
+        assert_ne!(still.png, bytes, "not the file as it came");
+        assert_eq!(still.size, (120, 80));
+        assert_eq!(
+            still.held.bytes(),
+            crate::fit_picture::browser_cost((120, 80), still.png.len() as u64)
+        );
+        // Made once, and held as long as the review's serving is.
+        let again = super::still_for_webkit(&made, (0, 0), &shot).expect("again");
+        assert!(std::sync::Arc::ptr_eq(&still, &again));
+        assert!(super::still_for_webkit(&made, (0, 1), &bomb).is_none());
+        // The scheme never serves a still's file as it is.
+        let source = include_str!("html_canvas.rs");
+        let serve = &source[source.find("if parts[0] == \"still\"").unwrap()..];
+        let serve = &serve[..serve.find("} else if parts[0] == \"media\"").unwrap()];
+        assert!(serve.contains("still_for_webkit(") && !serve.contains("serve_file_with_range"));
     }
 
     #[test]

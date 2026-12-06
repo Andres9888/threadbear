@@ -13,12 +13,20 @@
 // - Its main frame shows that page and nothing else: no link, form, refresh or
 //   script takes it anywhere. A frame inside it may be its own origin (which
 //   serves only the page and its assets) or the page's own about:blank or
-//   srcdoc; data: and blob: frames only while scripts are off.
+//   srcdoc; a data: html frame only while scripts are off.
+// - No picture reaches Chromium as a file or a page holds it (Daybreak 238):
+//   its pictures come only from its own origin, where a picture is answered
+//   with what the app made of it within its budget (pictures.rs), and from
+//   the app's picture address for the data: pictures written into its page
+//   and stylesheets, taken onto the view's shelf. No data: or blob: picture,
+//   and a script can't decode a Blob of its own making
+//   (`createImageBitmap`, `ImageDecoder`) where the guard runs.
 // - Every answer carries `policy` as its Content-Security-Policy, which a
 //   page can't loosen.
 // - Scripts run automatically once Chromium is sandboxed; the page is served
 //   only while its scanned bytes match (`Site::page_digest`), and
 //   `CLIPBOARD_GUARD` and `COPY_GUARD` run before its own.
+use crate::pictures::Shelf;
 use std::sync::Arc;
 use threadbear_core::local_preview::Site;
 
@@ -39,6 +47,8 @@ pub struct PreviewSite {
     pub workers: bool,
     /// The view's own origin, `https://<token>.preview.threadbear.invalid`.
     pub origin: String,
+    /// Its pictures, made fit for the browser and held while it's open.
+    pub shelf: Arc<Shelf>,
 }
 
 impl PreviewSite {
@@ -49,6 +59,7 @@ impl PreviewSite {
             scripts,
             workers: false,
             origin: format!("https://{}.{PREVIEW_DOMAIN}", token()),
+            shelf: Shelf::new(),
         }
     }
 
@@ -91,7 +102,7 @@ impl Eq for PreviewSite {}
 /// 128 random bits as hex: the std hasher's keys are fresh random ones each
 /// time it's made, and a counter keeps two made at once apart. Lowercase, as
 /// a host is.
-fn token() -> String {
+pub(crate) fn token() -> String {
     use std::hash::{BuildHasher as _, Hasher as _};
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNT: AtomicU64 = AtomicU64::new(0);
@@ -135,8 +146,10 @@ pub fn policy(scripts: bool, workers: bool) -> String {
     } else {
         "worker-src 'none'"
     };
+    let pictures = format!("img-src 'self' {}", threadbear_core::data_pictures::ORIGIN);
     [
         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
+        &pictures,
         "connect-src 'self'",
         "form-action 'none'",
         frames,
@@ -167,7 +180,9 @@ pub fn may_browse(url: &str, site: &PreviewSite, main: bool) -> bool {
     if lower == "about:srcdoc" || own_path(url, &site.origin).is_some() {
         return true;
     }
-    !site.scripts && (lower.starts_with("data:") || lower.starts_with("blob:"))
+    // Not a data: picture as a frame of its own, which Chromium would decode
+    // (Daybreak 238); a blob: one needs a script to make.
+    !site.scripts && lower.starts_with("data:text/html")
 }
 
 /// Whether a request from the view may start at all: its own origin, or
@@ -175,6 +190,7 @@ pub fn may_browse(url: &str, site: &PreviewSite, main: bool) -> bool {
 pub fn may_request(url: &str, site: &PreviewSite) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     own_path(url, &site.origin).is_some()
+        || crate::pictures::find(url).is_some_and(|(shelf, _)| Arc::ptr_eq(&shelf, &site.shelf))
         || lower.starts_with("data:")
         || lower.starts_with("blob:")
         || lower == "about:blank"
@@ -218,6 +234,19 @@ pub const CLIPBOARD_GUARD: &str = r#"(() => {
   for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCIceCandidate', 'RTCSessionDescription']) {
     try { delete globalThis[name]; } catch (_) {}
     try { Object.defineProperty(globalThis, name, { value: undefined, writable: false, configurable: false }); } catch (_) {}
+  }
+  // No decoding a Blob a script made (Daybreak 238): pictures reach
+  // Chromium only as the app made them. The brand check is Blob's own
+  // getter, so another frame's Blob or a lying toStringTag doesn't pass.
+  try { delete globalThis.ImageDecoder; } catch (_) {}
+  try { Object.defineProperty(globalThis, 'ImageDecoder', { value: undefined, writable: false, configurable: false }); } catch (_) {}
+  const bitmap = globalThis.createImageBitmap, sizeOf = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get, reflect = Reflect.apply;
+  const isBlob = (x) => { try { reflect(sizeOf, x, []); return true; } catch (_) { return false; } };
+  if (bitmap) {
+    try { Object.defineProperty(globalThis, 'createImageBitmap', { value: function (source) {
+      if (isBlob(source)) return Promise.reject(new TypeError('Not available to this page.'));
+      return reflect(bitmap, this, arguments);
+    }, writable: false, configurable: false }); } catch (_) {}
   }
   // No print dialog over the app (the second review of live pages, 19 Nov).
   try { Object.defineProperty(globalThis, 'print', { value: () => {}, writable: false, configurable: false }); } catch (_) {}
@@ -362,6 +391,52 @@ mod tests {
         ] {
             assert!(!may_request(away, &p), "{away}");
         }
+    }
+
+    // Daybreak 238: a local page's pictures come only from its own origin,
+    // where the app answers with what it made of each within its budget, and
+    // from its own shelf on the app's picture address; a data: or blob:
+    // picture is refused by its policy, in a frame as well, and a script
+    // can't decode a Blob it made.
+    #[cfg(unix)]
+    #[test]
+    fn data_and_blob_pictures_cant_go_round_the_budget() {
+        let (p, other) = (preview(true), preview(true));
+        for scripts in [true, false] {
+            for workers in [true, false] {
+                let policy = policy(scripts, workers);
+                let img = policy
+                    .split(';')
+                    .map(str::trim)
+                    .find(|d| d.starts_with("img-src"))
+                    .expect("an img-src of its own, not default-src's data: and blob:");
+                assert_eq!(
+                    img,
+                    format!("img-src 'self' {}", threadbear_core::data_pictures::ORIGIN)
+                );
+            }
+        }
+        let on_shelf = p.shelf.address(0);
+        assert!(may_request(&on_shelf, &p));
+        assert!(!may_request(&on_shelf, &other), "another view's shelf");
+        let off = preview(false);
+        assert!(!may_browse("data:image/png;base64,AAAA", &off, false));
+        assert!(!may_browse("DATA:image/svg+xml,<svg/>", &off, false));
+        assert!(!may_browse("blob:https://x/1", &off, false));
+        assert!(may_browse("data:text/html,<p>x", &off, false));
+        for decodes in ["ImageDecoder", "createImageBitmap", "isBlob(source)"] {
+            assert!(CLIPBOARD_GUARD.contains(decodes), "{decodes}");
+        }
+        // A picture file is one the app makes fit before Chromium has it.
+        for name in [
+            "a.png", "b.JPG", "c.avif", "d.ico", "e.heic", "f.webp", "g.gif", "h.bmp",
+        ] {
+            assert!(
+                threadbear_core::local_preview::is_picture_name(name),
+                "{name}"
+            );
+        }
+        assert!(!threadbear_core::local_preview::is_picture_name("x.css"));
     }
 
     #[test]

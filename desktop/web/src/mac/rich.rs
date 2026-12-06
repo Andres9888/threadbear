@@ -245,8 +245,12 @@ pub async fn draw_page(html: &str, zoom: u32, scale: f32) -> Result<Drawn, Strin
         PAGE_MAX_WIDTH / zoom,
         f64::from(scale) * zoom,
     );
+    // Its data: pictures taken onto a shelf of their own, which hands
+    // Chromium only what the app made of them (pictures.rs, Daybreak 237),
+    // and goes once the page is pictured.
+    let shelf = crate::pictures::Shelf::new();
     let page = rich::html_page(html);
-    view.load(&data_url(&page))
+    view.load(&data_url(&shelf.take_from(&page)))
         .await
         .map_err(|_| "the page went away".to_owned())??;
     let mut looks = Vec::new();
@@ -290,8 +294,9 @@ pub async fn draw_page(html: &str, zoom: u32, scale: f32) -> Result<Drawn, Strin
             png,
         ));
     }
-    // Let go of the agent's page until the next one.
+    // Let go of the agent's page until the next one, and its pictures.
     let _ = view.load("about:blank").await;
+    drop(shelf);
     let (light, dark) = (
         looks.pop().ok_or("no picture")?,
         looks.pop().ok_or("no picture")?,

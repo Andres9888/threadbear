@@ -7457,6 +7457,7 @@ dependencies = [
 name = "threadbear-web"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cc",
  "cef",
  "cef-dll-sys",

@@ -28,6 +28,8 @@ export const maxReviewShots = 8;
 export const maxShotNote = 1000;
 export const maxReviewImages = 40;
 const maxImageBytes = 25 * 1024 * 1024;
+/** As the desktop's DecodeLimits::DEFAULT.source_pixels. */
+export const maxImagePixels = 64 * 1024 * 1024;
 const maxVideoBytes = 200 * 1024 * 1024;
 const maxAudioBytes = 100 * 1024 * 1024;
 const maxPageBytes = 10 * 1024 * 1024;
@@ -61,7 +63,12 @@ function shotFile(raw: unknown, cwd: string): { path: string; kind: ReviewShotKi
   }
   if (size <= maxImageBytes) {
     const info = readImageInfo(file);
-    if (info?.width && info.height) return { path: file, kind: 'image', size };
+    if (info?.width && info.height) {
+      // The desktop decodes at most this many (image_budget.rs's
+      // source_pixels): a few KB of PNG can declare far more (Daybreak 236).
+      if (info.width * info.height > maxImagePixels) bad(`An image must be at most ${maxImagePixels / (1024 * 1024)} million pixels: ${file}`);
+      return { path: file, kind: 'image', size };
+    }
   }
   // Before videos: an M4A is an MP4 with no picture.
   if (readAudioInfo(file)) {
