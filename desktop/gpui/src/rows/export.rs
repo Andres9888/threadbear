@@ -3,6 +3,7 @@
 use super::metrics::*;
 use crate::thread::ThreadPane;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use threadbear_core::reducer::{
     cost_text, duration, ApprovalDecision, DiffHunk, Event, EventsPage, PlanCardState, PlanStatus,
