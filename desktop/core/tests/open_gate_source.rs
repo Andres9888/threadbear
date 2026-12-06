@@ -554,3 +554,27 @@ fn checked_files_open_by_reference_not_by_path() {
         "the Mac hands a path to the system:\n{mac}"
     );
 }
+
+/// Daybreak 235 (7 Dec 2026): a file a link names (a reply's link or the
+/// path in its inline code, `tbpath:`, a page's or pin's link, a path in
+/// Terminal) opens through `open_link_file`, whose `decide_link_file` checks
+/// the decoded name and the real file for text that hides or reorders.
+/// Calling `open_file` from one of those skipped it.
+#[test]
+fn link_files_open_through_the_link_check() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gpui/src");
+    for file in ["reply_links.rs", "terminal.rs"] {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        assert!(
+            !text.contains("open_gate::open_file("),
+            "{file} opens a link's file without the link check"
+        );
+        assert!(text.contains("open_link_file("), "{file}");
+    }
+    let gate = std::fs::read_to_string(src.join("open_gate.rs")).unwrap();
+    let link = fn_body(&gate, "pub(crate) fn open_link(");
+    assert!(link.contains("open_link_file(&path"), "{link}");
+    assert!(!link.contains("open_file(&path"), "{link}");
+    let checked = fn_body(&gate, "pub(crate) fn open_link_file(");
+    assert!(checked.contains("policy::decide_link_file("), "{checked}");
+}
