@@ -1075,6 +1075,27 @@ test("a folder named in a pool's folders starts its threads there; a named pool 
   assert.equal(h.runner.create({ text: 'z' }).thread.poolId, 'codex');
 });
 
+test("a pool kept for certain folders is named for that thread only, never the default elsewhere", () => {
+  const convex = tmpDir();
+  const pools: Pool[] = [
+    { id: 'claude', title: 'Claude', accountIds: ['claude-main'] },
+    { id: 'work', title: 'Work', accountIds: ['claude-3'], folders: [convex] },
+  ];
+  const h = poolHarness({ pools });
+  const elsewhere = tmpDir();
+  const named = h.runner.create({ text: 'x', cwd: elsewhere, poolId: 'work' }).thread;
+  assert.equal(named.poolId, 'work', 'naming it still works for this thread');
+  assert.equal(readRunnerJson(h.home).defaults?.poolId, undefined, "it isn't saved as the default");
+  assert.equal(h.runner.create({ text: 'y', cwd: elsewhere }).thread.poolId, 'claude');
+  h.runner.create({ text: 'z', cwd: elsewhere, accountId: 'claude-3' });
+  assert.equal(readRunnerJson(h.home).defaults?.accountId, undefined, "a login only it holds isn't the default login");
+  // Saved before this fix: ignored outside its folders, kept in them.
+  writeRunnerJson(h.home, { defaults: { poolId: 'work', accountId: 'claude-3' } });
+  assert.equal(h.runner.hello().defaults.poolId, 'claude');
+  assert.equal(h.runner.create({ text: 'w', cwd: elsewhere }).thread.poolId, 'claude');
+  assert.equal(h.runner.create({ text: 'v', cwd: convex }).thread.poolId, 'work');
+});
+
 // ------------------------------------------------------- before a turn
 
 test('before a turn: a login under the minimum moves the thread, carrying the transcript between Claude logins', async () => {

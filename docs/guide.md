@@ -2019,7 +2019,9 @@ of their first message as their title.
 
 Logins are grouped into pools, one for Claude and one for Codex to begin
 with (Settings > Pools). Picking a model starts the thread on a login
-that offers it. A new thread in a pool starts on the login with room whose
+that offers it. A pool kept for certain folders is where new threads in
+them start; picked for a thread anywhere else, it's for that thread only,
+and the next one goes back to your usual pool. A new thread in a pool starts on the login with room whose
 weekly limit resets soonest, so a week's leftover gets spent before it's
 lost rather than draining the login with the most room. A login is used
 until it's all but out (under 1% left), so none of a week goes to waste. When
