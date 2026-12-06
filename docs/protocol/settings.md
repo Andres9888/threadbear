@@ -508,9 +508,10 @@ thread to another login when the one it's on runs out of room.
   named in a `threads.create`; failing that, the pool holding
   `defaults.accountId`). A pool with `folders` is never that default, and
   naming it isn't saved as `defaults.poolId` (nor a login only such pools
-  hold as `defaults.accountId`): it's for its folders' threads and the
-  one it was named for. The apps keep the same rule for their own last
-  pool. When a `model` is named, the runner looks for
+  hold as `defaults.accountId`, nor picked as the default login): it's
+  for its folders' threads and the one it was named for, and a named
+  `model` doesn't spill over into it from another folder. The Mac app
+  keeps the same rule for its own last pool and for Unpin. When a `model` is named, the runner looks for
   logins listing that model. With a named pool it looks inside that pool,
   using `provider` if given. Otherwise it tries the preferred pool first,
   then the other pools in order, looking for a matching login with room.

@@ -157,7 +157,7 @@ export const poolsPart = {
     const open = live.filter((p) => !p.folders?.length);
     const candidates = open.length ? open : live;
     const saved = peekRunnerJson(this.cfg.home).defaults?.poolId ?? this.cfg.defaults.poolId;
-    if (saved && candidates.some((p) => p.id === saved)) return saved;
+    if (saved && open.some((p) => p.id === saved)) return saved;
     const account = defaultAccount ?? this.defaultAccountId();
     return (candidates.find((p) => p.accountIds.includes(account)) ?? candidates[0])?.id;
   },
@@ -179,9 +179,13 @@ export const poolsPart = {
     let preferredWithoutRoom: string | undefined;
     if (p.model) {
       const model = p.model;
-      const search = pool ? [pool, ...pools.filter((x) => !named && x !== pool)] : [];
+      // Pools kept for other folders, and logins only they hold, aren't
+      // this folder's fallback.
+      const here = (x: Pool) => !x.folders?.length || poolForFolder([x], p.cwd) !== undefined;
+      const search = pool ? [pool, ...pools.filter((x) => !named && x !== pool && here(x))] : [];
       const pooledIds = new Set(search.flatMap((x) => x.accountIds));
-      const canPin = (a: Account) => !named && !a.signedOut && !a.planEnded && !a.note;
+      const kept = new Set(pools.filter((x) => !here(x)).flatMap((x) => x.accountIds));
+      const canPin = (a: Account) => !named && !a.signedOut && !a.planEnded && !a.note && !kept.has(a.id);
       const members = accounts.filter((a) => (!hint || a.provider === hint) && (pooledIds.has(a.id) || canPin(a)));
       const matches = modelAccounts(members, model);
       // An unresolved ACP login can still publish the requested picker

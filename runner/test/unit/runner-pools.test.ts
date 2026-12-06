@@ -1094,6 +1094,13 @@ test("a pool kept for certain folders is named for that thread only, never the d
   assert.equal(h.runner.hello().defaults.poolId, 'claude');
   assert.equal(h.runner.create({ text: 'w', cwd: elsewhere }).thread.poolId, 'claude');
   assert.equal(h.runner.create({ text: 'v', cwd: convex }).thread.poolId, 'work');
+  assert.equal(h.runner.hello().defaults.accountId, 'claude-main', "its login isn't the default login either");
+  // Naming a model doesn't spill over into it when the usual pool is out of room.
+  h.setUsage('claude-main', room(0, 60, true));
+  h.setUsage('claude-3', room(90));
+  const modelled = h.runner.create({ text: 'u', cwd: elsewhere, model: 'claude-opus-5-5' }).thread;
+  assert.equal(modelled.poolId, 'claude');
+  assert.equal(modelled.accountId, 'claude-main');
 });
 
 // ------------------------------------------------------- before a turn

@@ -442,11 +442,14 @@ pub fn new_thread_pool(
     if let Some(default) = runner_default.filter(open) {
         return Some(default.to_owned());
     }
+    // With every pool kept for folders, the runner's word, as it has it.
     pools
         .iter()
         .find(|p| p.folders.is_empty())
-        .or(pools.first())
-        .map(|p| p.id.clone())
+        .map(|p| p.id.as_str())
+        .or(runner_default.filter(|p| has(p)))
+        .or(pools.first().map(|p| p.id.as_str()))
+        .map(str::to_owned)
 }
 
 /// `Pools.logins`: the pool's logins the runner has, in the pool's order,
@@ -1793,6 +1796,12 @@ mod tests {
             new_thread_pool(&work_first, None, "/x", "/h", None, None).as_deref(),
             Some("claude"),
             "the first pool not kept for certain folders"
+        );
+        let all_kept = vec![work_first[0].clone()];
+        assert_eq!(
+            new_thread_pool(&all_kept, None, "/x", "/h", None, Some("work")).as_deref(),
+            Some("work"),
+            "with every pool kept for folders, the runner's word"
         );
         assert_eq!(new_thread_pool(&[], None, "/x", "/h", None, None), None);
     }
