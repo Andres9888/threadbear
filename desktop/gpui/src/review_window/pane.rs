@@ -1460,6 +1460,14 @@ impl Composer {
         }
     }
 
+    /// Closes the review beside the thread once the user sends a message,
+    /// freeing its widened space.
+    pub(crate) fn close_review_pane_on_send(&self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.review_pane(cx) {
+            pane.update(cx, |p, cx| p.close_self(cx));
+        }
+    }
+
     /// Over the box: the ticks, so it's plain they go with the message, each
     /// with × to take it back, and what's on show beside the thread.
     pub(crate) fn render_review_pane_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

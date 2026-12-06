@@ -34,13 +34,16 @@ Feature: A design review beside its thread
     And the message box says I'm looking at "B · One picker"
 
   @review.pane @windows-pending @linux-pending
-  Scenario: A message carries which option is on show, once
-    When I press "Compare 4 images"
+  Scenario: A message carries which option is on show, once, and closes the review
+    When I note the dock widths before opening the review
+    And I press "Compare 4 images"
     And I show "B · One picker" in the review beside the thread
     And I type "Why is the menu so long?" in the composer
     And I press Return
     Then my last message says "Why is the menu so long?" and "(Looking at \"B. One picker\" in the review \"Account picker\")"
     And the message box doesn't say what I'm looking at
+    And the review beside the thread is closed
+    And the dock widths are back to how they were
 
   @review.pane @windows-pending @linux-pending
   Scenario: A tick shows over the message box, and Return sends it as the review's answer
