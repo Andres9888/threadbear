@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+
 // A timeout that counts only the time this process was awake to act.
 //
 // The auth handshake's timers (client.ts, rpc.ts) are plain deadlines, and
@@ -44,29 +46,55 @@ export function awakeTimeout(ms: number, fn: () => void, now: () => number = () 
   };
 }
 
-// How long this process has been paused in all, by pauses of half a minute
-// or more: on a Mac that's sleep, as Node's own clock (and so setTimeout) runs
-// on through it (THREADBEAR-3S, 6 Dec 2026). Shorter gaps (a busy loop, a
-// starved process) count as awake. `slept` looks at the clock itself too, so a
-// timer that fires on waking, before the next tick, sees the pause.
+// How long the Mac has slept in all, while this process watched: Node's own
+// clock (and so setTimeout) runs on through sleep (THREADBEAR-3S, 6 Dec
+// 2026). A gap between ticks counts only when the Mac says it went to sleep
+// inside it (kern.sleeptime), so a stalled or starved process stays awake
+// time; elsewhere nothing counts (Linux's clock stops in suspend anyway).
+// `slept` looks at the clock itself too, so a timer that fires on waking,
+// before the next tick, sees the sleep.
 export const SLEEP_TICK_MS = 1_000;
-const PAUSE_MS = 30_000;
+const GAP_MS = 5 * SLEEP_TICK_MS;
+
+// When the Mac last went to sleep (ms since the epoch), or undefined.
+function lastSleepAt(): number | undefined {
+  if (process.platform !== 'darwin') return undefined;
+  try {
+    const out = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.sleeptime'], { encoding: 'utf8', timeout: 2_000 });
+    const m = /sec = (\d+), usec = (\d+)/.exec(out);
+    return m ? Number(m[1]) * 1000 + Number(m[2]) / 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type SleepClockDeps = { now?: () => number; wall?: () => number; lastSleepAt?: () => number | undefined };
 
 export class SleepClock {
   private last: number;
+  private lastWall: number;
   private paused = 0;
   readonly now: () => number;
-  constructor(now: () => number = () => performance.now()) {
-    this.now = now;
-    this.last = now();
+  private readonly wall: () => number;
+  private readonly lastSleepAt: () => number | undefined;
+  constructor(d: SleepClockDeps = {}) {
+    this.now = d.now ?? (() => performance.now());
+    this.wall = d.wall ?? Date.now;
+    this.lastSleepAt = d.lastSleepAt ?? lastSleepAt;
+    this.last = this.now();
+    this.lastWall = this.wall();
   }
 
   tick(): void {
     const t = this.now();
     const gap = t - this.last;
+    const from = this.lastWall;
     this.last = t;
-    // Up to a tick of the gap may have been awake before the pause.
-    if (gap > PAUSE_MS) this.paused += gap - SLEEP_TICK_MS;
+    this.lastWall = this.wall();
+    if (gap <= GAP_MS) return;
+    const at = this.lastSleepAt();
+    // Up to a tick of the gap may have been awake before the sleep.
+    if (at !== undefined && at >= from - SLEEP_TICK_MS) this.paused += gap - SLEEP_TICK_MS;
   }
 
   slept(): number {

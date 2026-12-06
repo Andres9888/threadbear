@@ -293,10 +293,12 @@ test('TurnWatch keeps one timer, the state\'s, and drops a late look', async (t)
 test('TurnWatch counts only the time the Mac was awake', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
-  const clock = new SleepClock(() => now);
+  let sleepAt: number | undefined;
+  const clock = new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => sleepAt });
   // Awake, the clock ticks each second; asleep, nothing runs.
   const pass = (ms: number, asleep = false) => {
     if (asleep) {
+      sleepAt = now + 500;
       now += ms;
       t.mock.timers.tick(ms);
       return;
@@ -316,19 +318,30 @@ test('TurnWatch counts only the time the Mac was awake', (t) => {
   pass(30 * 60_000, true);
   assert.deepEqual(acts, [], 'half an hour asleep is no time with no update');
   assert.equal(w.state.kind, 'silent');
-  // Up to a tick before a pause counts as awake.
   pass(ACP_TURN_SILENCE_MS - 60_000 - 2 * SLEEP_TICK_MS);
   assert.deepEqual(acts, []);
   pass(2 * SLEEP_TICK_MS);
   assert.equal(acts.length, 1, 'the twentieth awake minute ends it');
-  assert.deepEqual(acts[0], { do: 'fail', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS } });
+});
+
+test('a stalled process, not asleep, still fails a quiet turn on time', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const clock = new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => undefined });
+  const acts: WatchOut[] = [];
+  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock });
+  w.send({ kind: 'prepare' });
+  w.send({ kind: 'dispatch' });
+  now += 30 * 60_000;
+  t.mock.timers.tick(30 * 60_000);
+  assert.deepEqual(acts, [{ do: 'fail', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS } }]);
 });
 
 test('a Stop\'s grace stays a plain timer through sleep, inside the runner\'s own wait', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
   const acts: WatchOut[] = [];
-  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: new SleepClock(() => now) });
+  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => now }) });
   w.send({ kind: 'prepare' });
   w.send({ kind: 'dispatch' });
   w.send({ kind: 'stop' });

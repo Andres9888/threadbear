@@ -47,21 +47,26 @@ describe('approval-reason', () => {
 });
 
 describe('sleep clock', () => {
-  test('adds up pauses longer than a few ticks, not the ticks themselves', () => {
+  test('counts a gap only when the Mac went to sleep inside it', () => {
     let now = 0;
-    const c = new SleepClock(() => now);
+    let sleepAt: number | undefined;
+    const c = new SleepClock({ now: () => now, wall: () => now, lastSleepAt: () => sleepAt });
     for (let i = 0; i < 100; i++) {
       now += 1_050;
       c.tick();
     }
-    now += 20_000;
-    c.tick();
-    assert.equal(c.slept(), 0, 'a late tick or a 20 s stall of the loop is not sleep');
     now += 30 * 60_000;
-    assert.equal(c.slept(), 30 * 60_000 - 1_000, 'a pause counts when asked, before the next tick');
+    c.tick();
+    assert.equal(c.slept(), 0, 'late ticks and a half-hour stall of an awake process are not sleep');
+    sleepAt = now + 400;
+    now += 30 * 60_000;
+    assert.equal(c.slept(), 30 * 60_000 - 1_000, 'a sleep counts when asked, before the next tick');
     now += 500;
     c.tick();
-    assert.equal(c.slept(), 30 * 60_000 - 1_000);
+    sleepAt = now + 200;
+    now += 8_000;
+    c.tick();
+    assert.equal(c.slept(), 30 * 60_000 - 1_000 + 7_000, 'a short sleep counts too');
   });
 });
 
