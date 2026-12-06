@@ -901,6 +901,8 @@ const ARCHIVE_NOTES: Record<ArchiveVerdict, string> = {
 const DELTA_INTERVAL_MS = 33;
 // An interrupted turn that the CLI hasn't ended by then is ended anyway, so
 // a CLI that never answers can't leave a thread stuck as running.
+// The ACP adapter stops an agent that ignores Stop sooner than this
+// (turn-watch.ts ACP_STOP_GRACE_MS), so its exit lands on the stopped turn.
 const INTERRUPT_GRACE_MS = 10_000;
 // How long notices from startup are shown to clients that connect later.
 const STARTUP_NOTICE_MS = 10 * 60_000;
@@ -6188,11 +6190,13 @@ export class Runner {
   // never read is saved for the next message, as after Stop, rather than
   // lost (6 Dec 2026). The adapter names what it never sent on; a CLI that
   // says which it took (Claude's receipts) leaves the rest unread.
+  // On a stopped turn only what the adapter names: failTurn's own save
+  // covers the rest, as for any Stop.
   saveUnreadAtExit(st: ThreadState, unreceived?: string[]): void {
     const turn = st.rt.turn;
-    if (!turn || turn.interruptRequested) return;
+    if (!turn) return;
     const unread = new Set(unreceived);
-    if (turn.deliveryKnown) for (const id of turn.messages) if (!turn.startedMessages?.has(id)) unread.add(id);
+    if (turn.deliveryKnown && !turn.interruptRequested) for (const id of turn.messages) if (!turn.startedMessages?.has(id)) unread.add(id);
     if (unread.size) this.saveInterruptedMessages(st, { outcome: 'failed', durationMs: 0, unreceived: [...unread] }, true);
   }
 

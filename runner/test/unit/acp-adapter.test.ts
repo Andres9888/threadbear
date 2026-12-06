@@ -4082,13 +4082,15 @@ test('ACP turn watch: a Stop the agent never answers stops the session after its
   const proc = (s as unknown as { proc: { notify: (m: string, p: unknown) => void } }).proc;
   const notify = proc.notify.bind(proc);
   proc.notify = (m, p) => (m === 'session/cancel' ? undefined : notify(m, p));
+  s.send({ id: 'typed-2', text: 'and the tests', images: [] });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await s.interrupt();
   t.mock.timers.tick(ACP_STOP_GRACE_MS - 1);
   assert.equal(r.exitError(), null);
   t.mock.timers.tick(1);
   await r.exited();
-  assert.match(r.exitError()?.message ?? '', /OpenCode didn't stop when asked \(30 seconds with no answer\)/);
+  assert.match(r.exitError()?.message ?? '', /OpenCode didn't stop when asked \(8 seconds with no answer\)/);
+  assert.deepEqual(r.unreceivedAtExit(), ['typed-2'], 'what Stop dropped is named for the runner to save');
 });
 
 // Hole (c), 6 Dec 2026: a message typed into a turn a stall stop ended was

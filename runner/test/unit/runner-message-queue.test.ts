@@ -678,3 +678,17 @@ test('a CLI that exits mid-turn naming nothing unread, without receipts, saves n
   await tick(4);
   assert.equal(h.runner.mustGet(thread.id).rec.interruptedMessages, undefined);
 });
+
+test('a stopped turn whose CLI exits naming a message it dropped saves it', async () => {
+  const { h, thread, s } = running();
+  s.text('m1', 'Working on it.');
+  h.runner.send(thread.id, 'Also the tests');
+  await tick(4);
+  const typed = s.sent.at(-1)!;
+  h.runner.interrupt(thread.id, { byMike: true });
+  s.sink.exited(new Error("OpenCode didn't stop when asked (8 seconds with no answer), so the session was stopped."), [typed.id!]);
+  await tick(4);
+  const st = h.runner.mustGet(thread.id);
+  assert.equal(st.rec.interruptedMessages?.length, 1);
+  assert.ok(!h.events(thread.id).some((e) => e.type === 'error'), 'a Stop shows no error');
+});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ACP_LOCAL_TOOL_STALL_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, UNSOLICITED_TOOL_STALL_MS,
+  ACP_LOCAL_TOOL_STALL_MS, ACP_LOOK_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, UNSOLICITED_TOOL_STALL_MS,
   moveWatch, stallText, timerOf, TurnWatch, type Wait, type Watch, type WatchEvent, type WatchFacts, type WatchMove, type WatchOut, type WatchTimings,
 } from '../../src/adapters/acp/turn-watch.ts';
 
@@ -16,6 +16,7 @@ const T: WatchTimings = {
   quotaTools: 30 * 60_000,
   diagnosis: EXECUTOR_DIAGNOSTIC_GRACE_MS,
   stop: ACP_STOP_GRACE_MS,
+  look: ACP_LOOK_MS,
 };
 
 const W = {
@@ -40,7 +41,7 @@ const STATES: Record<string, { state: Watch; facts: WatchFacts }> = {
   silentShell: { state: { kind: 'silent', turn: 'prompted', wait: W.shell, ms: T.silence, quiet: 0 }, facts: facts(W.shell) },
   silentWork: { state: { kind: 'silent', turn: 'prompted', wait: W.work, ms: T.openWork, quiet: 0 }, facts: facts(W.work) },
   wakeShell: { state: { kind: 'silent', turn: 'unsolicited', wait: W.shell, ms: T.silence, quiet: 0 }, facts: facts(W.shell) },
-  lookingShell: { state: { kind: 'looking', turn: 'prompted', wait: W.shell, ms: T.silence, quiet: T.silence }, facts: facts(W.shell) },
+  lookingShell: { state: { kind: 'looking', turn: 'prompted', wait: W.shell, ms: T.silence, quiet: T.silence, lookMs: T.look }, facts: facts(W.shell) },
   settling: { state: { kind: 'settling', turn: 'unsolicited', ms: 60_000 }, facts: facts(W.nothing) },
   quota: { state: { kind: 'quota', turn: 'prompted', deadline: 'idle', ms: T.quotaIdle }, facts: facts(W.nothing, { quota: { deadline: 'idle' } }) },
   quotaAsking: { state: { kind: 'quota', turn: 'prompted' }, facts: facts(W.you, { quota: {} }) },
@@ -77,11 +78,11 @@ const TABLE: Record<string, Record<string, string>> = {
   silentShell: { prepare: '!', wake: '!', dispatch: 'silent', progress: 'silent', aside: 'silent', changed: '=', timer: 'looking+look', running: '!', none: '!', unsure: '!', diagnose: 'diagnosing', stop: 'stopping', end: 'idle' },
   silentWork: { prepare: '!', wake: '!', dispatch: 'silent', progress: 'silent', aside: 'silent', changed: '=', timer: 'looking+look', running: '!', none: '!', unsure: '!', diagnose: 'diagnosing', stop: 'stopping', end: 'idle' },
   wakeShell: { prepare: '!', wake: '!', dispatch: '!', progress: 'silent', aside: '=', changed: 'silent', timer: 'looking+look', running: '!', none: '!', unsure: '!', diagnose: 'diagnosing', stop: 'idle', end: 'idle' },
-  lookingShell: { prepare: '!', wake: '!', dispatch: 'silent', progress: 'silent', aside: 'silent', changed: '=', timer: '!', running: 'silent', none: 'idle+fail:shell', unsure: 'silent', diagnose: 'diagnosing', stop: 'stopping', end: 'idle' },
+  lookingShell: { prepare: '!', wake: '!', dispatch: 'silent', progress: 'silent', aside: 'silent', changed: '=', timer: 'silent', running: 'silent', none: 'idle+fail:shell', unsure: 'silent', diagnose: 'diagnosing', stop: 'stopping', end: 'idle' },
   settling: { prepare: '!', wake: '!', dispatch: '!', progress: 'settling', aside: '=', changed: 'settling', timer: 'idle+settle', running: '!', none: '!', unsure: '!', diagnose: 'diagnosing', stop: 'idle', end: 'idle' },
   quota: { prepare: '!', wake: '!', dispatch: 'quota', progress: '=', aside: '=', changed: '=', timer: 'idle+fail:quota', running: '!', none: '!', unsure: '!', diagnose: 'diagnosing', stop: 'idle+kill', end: 'idle' },
   quotaAsking: { prepare: '!', wake: '!', dispatch: 'quota', progress: '=', aside: '=', changed: '=', timer: '!', running: '!', none: '!', unsure: '!', diagnose: 'diagnosing', stop: 'idle+kill', end: 'idle' },
-  diagnosing: { prepare: '!', wake: '!', dispatch: '!', progress: '=', aside: '=', changed: '=', timer: 'idle+fail:diagnosis', running: '!', none: '!', unsure: '!', diagnose: '=', stop: 'stopping', end: 'idle' },
+  diagnosing: { prepare: '!', wake: '!', dispatch: '!', progress: '=', aside: '=', changed: '=', timer: 'idle+fail:diagnosis', running: '!', none: '!', unsure: '!', diagnose: '=', stop: '=', end: 'idle' },
   stopping: { prepare: '!', wake: '!', dispatch: '!', progress: '=', aside: '=', changed: '=', timer: 'idle+fail:stop', running: '!', none: '!', unsure: '!', diagnose: '=', stop: '=', end: 'idle' },
 };
 
@@ -117,10 +118,11 @@ test('a move away from a state on a timer is a fresh state, so its timer goes', 
   }
 });
 
-// Every state has a way out: a timer, a look under way, or it waits on
-// Mike (a card, one of Threadbear's tools: Stop or an answer ends it).
-test('no state waits forever: each has a timer, a look out, or waits on Mike', () => {
-  const ok = (s: Watch, f: WatchFacts) => timerOf(s) !== undefined || s.kind === 'idle' || s.kind === 'preparing' || s.kind === 'looking' || s.kind === 'paused' ||
+// Every state has a way out: a timer, or it waits on Mike (a card, one of
+// Threadbear's tools: Stop or an answer ends it). preparing's requests each
+// have their own timeout.
+test('no state waits forever: each has a timer or waits on Mike', () => {
+  const ok = (s: Watch, f: WatchFacts) => timerOf(s) !== undefined || s.kind === 'idle' || s.kind === 'preparing' || s.kind === 'paused' ||
     (s.kind === 'quota' && f.wait.on === 'you');
   for (const [name, { state, facts: f }] of Object.entries(STATES)) assert.ok(ok(state, f), name);
   // A random walk over every event and every wait reaches only such states.
@@ -233,16 +235,26 @@ test('a look that can\'t tell waits window after window, up to the 2 hour ceilin
   assert.equal(looks, ACP_OPEN_WORK_SILENCE_MS / ACP_TURN_SILENCE_MS);
 });
 
-test('a Stop the agent never answers stops the session after 30 seconds', () => {
+test('a Stop the agent never answers stops the session after 8 seconds, inside the runner\'s 10', () => {
+  const runner = fs.readFileSync(path.resolve(import.meta.dirname, '../../src/runner.ts'), 'utf8');
+  const grace = Number(/const INTERRUPT_GRACE_MS = ([\d_]+);/.exec(runner)![1]!.replace(/_/g, ''));
+  assert.ok(ACP_STOP_GRACE_MS < grace, 'the agent goes while the stopped turn is still the runner\'s');
   const r = walk([[EVENTS.prepare!, facts(W.nothing)], [EVENTS.dispatch!, facts(W.shell)], [EVENTS.stop!, facts(W.shell)]]);
   assert.equal(r.state.kind, 'stopping');
   assert.equal(timerOf(r.state), ACP_STOP_GRACE_MS);
   const m = moveWatch(r.state, EVENTS.timer!, facts(W.shell), T);
   assert.equal(m.out?.do, 'fail');
-  assert.match(stallText('OpenCode', (m.out as Extract<WatchOut, { do: 'fail' }>).why as never), /didn't stop when asked \(30 seconds with no answer\)/);
+  assert.match(stallText('OpenCode', (m.out as Extract<WatchOut, { do: 'fail' }>).why as never), /didn't stop when asked \(8 seconds with no answer\)/);
 });
 
 // ---- The holder: one timer, the current state's.
+
+test('a look that never answers counts as one that can\'t tell', () => {
+  const look = walk([[EVENTS.prepare!, facts(W.nothing)], [EVENTS.dispatch!, facts(W.shell)], [EVENTS.timer!, facts(W.shell)]]).state;
+  assert.equal(timerOf(look), ACP_LOOK_MS);
+  const m = moveWatch(look, EVENTS.timer!, facts(W.shell), T);
+  assert.deepEqual(m.state, moveWatch(look, EVENTS.unsure!, facts(W.shell), T).state);
+});
 
 test('TurnWatch keeps one timer, the state\'s, and drops a late look', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -292,8 +304,8 @@ test('only turn-watch.ts moves an ACP turn\'s watch, and only its moves end a qu
       // A stall or quota stop, or a wake settled as completed, only as a watch move asks.
       if (/failFatal\([^;]*'(stall|quota)'/.test(line) && method !== 'watched') found.push(`${at}: ${line.trim()}`);
       if (/finishUnsolicitedTurn\([^;]*'completed'/.test(line) && !['watched', 'send'].includes(method)) found.push(`${at}: ${line.trim()}`);
-      // No timer of a turn's own outside the watch.
-      if (/\bset(Timeout|Interval)\(/.test(line) && name === 'adapter.ts' && !['shortLived', 'ensureBackgroundPoll'].includes(method)) found.push(`${at}: ${line.trim()}`);
+      // No timer of a turn's own outside the watch (not even an alias).
+      if (/\bset(Timeout|Interval|Immediate)\b/.test(line) && name === 'adapter.ts' && !['shortLived', 'ensureBackgroundPoll'].includes(method)) found.push(`${at}: ${line.trim()}`);
     });
   }
   assert.deepEqual(found, [], 'An ACP turn\'s watch (what ends a quiet turn) moves only through TurnWatch.send in src/adapters/acp/turn-watch.ts. ' +

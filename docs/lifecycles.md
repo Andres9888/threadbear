@@ -130,7 +130,8 @@ clears them. Every state has a way out: a timer, a look under way, or Mike (a
 card, a Threadbear tool). Holes it closed: a wake (OpenCode starting a turn
 by itself) or a sub-agent with a shell or other non-local tool open waited
 forever; a look that couldn't tell (Windows) waited forever; a Stop the agent
-never answered held the next message forever; and a message typed into a turn
+never answered held the next message forever (now 8 s, inside the runner's
+own 10 s, so the exit lands on the stopped turn); and a message typed into a turn
 a stall stop ended was lost (now saved for the next message, as after Stop,
 for any CLI that exits mid-turn: `Runner.saveUnreadAtExit`).
 `turn-watch.test.ts` holds the table of every state and event and the guard
@@ -171,7 +172,7 @@ a wake with nothing open:
   silent --> settling: progress (wake, nothing open)
   settling --> silent: progress (something opened)
   silent --> looking: timer (shell, work)
-  looking --> silent: looked running, or can't tell under 2 h
+  looking --> silent: looked running, or can't tell (or no answer in 1 min) under 2 h
   looking --> idle: looked none, or can't tell at 2 h (fail)
   silent --> idle: timer (nothing, local: fail)
   settling --> idle: timer (completed)
@@ -180,7 +181,7 @@ a wake with nothing open:
   silent --> diagnosing: diagnose
   diagnosing --> idle: timer (fail)
   silent --> stopping: stop (prompted)
-  stopping --> idle: timer 30 s (fail)
+  stopping --> idle: timer 8 s (stop the process)
   silent --> idle: end, stop (wake)
 ```
 

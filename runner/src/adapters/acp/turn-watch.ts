@@ -41,18 +41,18 @@
 //                           delegate, a sub-agent's shell or tool): after 2 h,
 //                           the same look.
 //   looking     that look is out. A process running: silent again for
-//               another window. None: fail. Can't tell (Windows, ps failing):
-//               silent again, until the quiet adds up to the 2 h ceiling,
-//               then fail.
+//               another window. None: fail. Can't tell (Windows, ps failing,
+//               or no answer within a minute): silent again, until the quiet
+//               adds up to the 2 h ceiling, then fail.
 //   settling    unsolicited, nothing open: the wake ends as completed after
 //               its settle window (5 s after an accepted end_turn and text,
 //               15 s after one waiting for text, 30 s after text, 60 s else).
 //   quota       Antigravity said its quota ran out: fail after its grace
 //               (idle or tools), none while a card is open.
 //   diagnosing  an executor error banner streamed without its detail: fail
-//               after 5 s unless the prompt answers first.
+//               after 5 s unless the prompt answers first (Stop too waits it out).
 //   stopping    prompted, Stop sent (session/cancel): the agent's answer ends
-//               the turn; none within 30 s stops the process.
+//               the turn; none within 8 s stops the process.
 //
 // Events (in every state but idle, where only prepare and wake move):
 //
@@ -69,7 +69,8 @@
 //                                                    open moved meanwhile) fresh
 //   looked    the look's answer                      see looking
 //   diagnose  executor banner without detail         diagnosing
-//   stop      Stop                                   stopping (prompted); idle
+//   stop      Stop                                   stopping (prompted; diagnosing
+//                                                    stays); idle
 //                                                    (unsolicited, ended by the
 //                                                    adapter); quota: kill at once
 //   end       the turn's result, the session's exit  idle
@@ -91,8 +92,13 @@ export const ACP_OPEN_WORK_SILENCE_MS = 2 * 60 * 60_000;
 export const UNSOLICITED_TOOL_STALL_MS = 5 * 60_000;
 // The executor can send its banner in one chunk and its HTTP error in the next.
 export const EXECUTOR_DIAGNOSTIC_GRACE_MS = 5_000;
-// How long a Stop waits for the agent to answer session/cancel.
-export const ACP_STOP_GRACE_MS = 30_000;
+// How long a Stop waits for the agent to answer session/cancel: under the
+// runner's own wait (runner.ts INTERRUPT_GRACE_MS, 10 s), so the agent goes
+// while the stopped turn is still the runner's, before a next message can
+// reach it and be failed in its place (Codex's review, 6 Dec 2026).
+export const ACP_STOP_GRACE_MS = 8_000;
+// How long a process look may take before it counts as one that can't tell.
+export const ACP_LOOK_MS = 60_000;
 
 export type TurnKind = 'prompted' | 'unsolicited';
 
@@ -127,6 +133,7 @@ export type WatchTimings = {
   quotaTools: number;
   diagnosis: number;
   stop: number;
+  look: number;
 };
 
 // quiet: silence already waited out across looks that couldn't tell.
@@ -135,7 +142,7 @@ export type Watch =
   | { kind: 'preparing'; turn: 'prompted' }
   | { kind: 'paused'; turn: TurnKind; on: 'you' | 'threadbear' }
   | { kind: 'silent'; turn: TurnKind; wait: Quiet; ms: number; quiet: number }
-  | { kind: 'looking'; turn: TurnKind; wait: Looked; ms: number; quiet: number }
+  | { kind: 'looking'; turn: TurnKind; wait: Looked; ms: number; quiet: number; lookMs: number }
   | { kind: 'settling'; turn: 'unsolicited'; ms: number }
   | { kind: 'quota'; turn: TurnKind; deadline?: 'idle' | 'tools'; ms?: number }
   | { kind: 'diagnosing'; turn: TurnKind; ms: number }
@@ -184,6 +191,8 @@ export function timerOf(state: Watch): number | undefined {
       return state.ms;
     case 'quota':
       return state.ms;
+    case 'looking':
+      return state.lookMs;
     default:
       return undefined;
   }
@@ -241,7 +250,7 @@ export function moveWatch(state: Watch, event: WatchEvent, facts: WatchFacts, t:
       if (!turn) return stay;
       if (state.kind === 'quota') return { state: { kind: 'idle' }, out: { do: 'kill' } };
       if (turn === 'unsolicited') return { state: { kind: 'idle' } };
-      if (state.kind === 'stopping') return stay;
+      if (state.kind === 'stopping' || state.kind === 'diagnosing') return stay;
       return { state: { kind: 'stopping', turn: 'prompted', ms: t.stop } };
     case 'diagnose':
       if (!turn || state.kind === 'diagnosing' || state.kind === 'stopping') return stay;
@@ -274,11 +283,14 @@ export function moveWatch(state: Watch, event: WatchEvent, facts: WatchFacts, t:
           if (!sameWait(state, facts)) return { state: fresh(state.turn, facts, t) };
           const wait = facts.wait as Quiet;
           if (wait.on === 'shell' || wait.on === 'work') {
-            return { state: { kind: 'looking', turn: state.turn, wait, ms: state.ms, quiet: state.quiet + state.ms }, out: { do: 'look', since: wait.since } };
+            return { state: { kind: 'looking', turn: state.turn, wait, ms: state.ms, quiet: state.quiet + state.ms, lookMs: t.look }, out: { do: 'look', since: wait.since } };
           }
           if (wait.on === 'local') return { state: { kind: 'idle' }, out: { do: 'fail', why: { kind: 'local', label: wait.label, ms: state.ms } } };
           return { state: { kind: 'idle' }, out: { do: 'fail', why: { kind: 'nothing', ms: state.ms } } };
         }
+        case 'looking':
+          // A look with no answer (ps hung) is one that can't tell.
+          return moveWatch(state, { kind: 'looked', running: undefined }, facts, t);
         default:
           return refuse;
       }

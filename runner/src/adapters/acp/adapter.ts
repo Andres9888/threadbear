@@ -33,7 +33,7 @@ import { antigravityMcpSchemaDir, type AcpAgent } from './agents.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
 import { AcpNormalizer, absolutePath, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
-import { ACP_LOCAL_TOOL_STALL_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, stallText, TurnWatch, UNSOLICITED_TOOL_STALL_MS, type Wait, type WatchFacts, type WatchOut, type WatchTimings } from './turn-watch.ts';
+import { ACP_LOCAL_TOOL_STALL_MS, ACP_LOOK_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, stallText, TurnWatch, UNSOLICITED_TOOL_STALL_MS, type Wait, type WatchFacts, type WatchOut, type WatchTimings } from './turn-watch.ts';
 import { defaultOpencodeDb, isOpencodeSubagentIdle, probeOpencodeSubagents, subagentStatusFromOutcome, type IdleGate, type OpencodeSubagentProbe } from './opencode-subagents.ts';
 
 // Where an execute call can say it runs (OpenCode's bash tool: workdir).
@@ -651,6 +651,8 @@ type TrackedSubagent = {
   // When the runner first heard of it, kept across re-notes: what its
   // tools' look starts from when no frame says when they opened.
   firstSeenAt: number;
+  // When opencode.db says its current busy spell began (time_busy).
+  busySince?: number;
   idleGate?: IdleGate;
 };
 
@@ -1331,6 +1333,7 @@ export class AcpSession implements AgentSession {
       quotaTools: ANTIGRAVITY_QUOTA_TOOL_GRACE_MS,
       diagnosis: EXECUTOR_DIAGNOSTIC_GRACE_MS,
       stop: t?.stop ?? ACP_STOP_GRACE_MS,
+      look: ACP_LOOK_MS,
     };
   }
 
@@ -1388,7 +1391,8 @@ export class AcpSession implements AgentSession {
         const lower = name.trim().toLowerCase();
         if (LOCAL_FAST_TOOL_NAMES.has(lower)) continue;
         if (hasTrackedChild && SUBAGENT_WRAPPER_TOOL_NAME.test(lower)) continue;
-        busy.push({ shell: SHELL_TOOL_NAME.test(lower), since: entry.firstSeenAt, label: label(name.trim(), entry.description) });
+        // No frame says when: from when it was first seen, or its busy spell began if earlier.
+        busy.push({ shell: SHELL_TOOL_NAME.test(lower), since: Math.min(entry.firstSeenAt, entry.busySince ?? Infinity), label: label(name.trim(), entry.description) });
       }
       let blockedLocally = false;
       for (const t of this.normalizer.openChildTools(childId)) {
@@ -2499,7 +2503,12 @@ export class AcpSession implements AgentSession {
       const effort = this.effortNow();
       if (effort) this.sink.output({ kind: 'effort', level: effort });
     } catch (e) {
-      if (e instanceof AcpExitedError) return; // the exit handler reports it
+      if (e instanceof AcpExitedError) {
+        // The exit handler reports it, unless the agent is still running with
+        // its input closed: then nothing would end the turn (Codex's review).
+        if (this.proc.alive && this.turn === turn && this.state === 'turn') this.failFatal(`${providerName(this.deps.agent.provider)} stopped taking input, so the session was stopped. Send a message to continue.`);
+        return;
+      }
       if (this.finishedBeforeError(turn, e)) {
         this.deps.log.warn('acp prompt failed with a generic error after an accepted end_turn; keeping the turn', { threadId: this.opts.threadId, error: String(e) });
         this.closeOpenMcpCalls('Stopped');
@@ -3016,6 +3025,7 @@ export class AcpSession implements AgentSession {
             changed = true;
             childProgressed = true;
           }
+          if (snap.timeBusy !== undefined && snap.timeBusy > 1e12) entry.busySince = snap.timeBusy;
           const nextActiveKey = (snap.activeTools ?? []).join('\0');
           const prevActiveKey = (entry.activeTools ?? []).join('\0');
           if (nextActiveKey !== prevActiveKey) {
