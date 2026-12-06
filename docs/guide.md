@@ -1040,9 +1040,10 @@ next thread comes in. If it was the last one in the Inbox (archived or
 hibernated), confetti pops from the empty Inbox. When you archive one, a note saying so floats at
 the top of the thread panel for a few seconds (longer while the pointer's
 on it): Undo puts the thread back, and a click anywhere else on it opens
-the thread. Its x, or a sideways two-finger swipe on it, puts the note
+the thread. Hibernating a thread that was awake shows the same note, saying
+Hibernated, and its Undo wakes it. Its x, or a sideways two-finger swipe on it, puts the note
 away early. In the desktop app on a Mac, ⌘Z brings back the last thread you
-archived, then the one before, up to seven, even after the note has
+archived or hibernated, then the one before, up to seven, even after the note has
 gone. It works outside a text box or in an empty message box; while
 there's typing in the box to undo (words, or ones you've just cleared),
 ⌘Z undoes that first. The Archived section at the foot of the list has

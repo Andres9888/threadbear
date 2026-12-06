@@ -127,7 +127,7 @@ pub struct Threadbear {
     sections_cache: std::cell::RefCell<Option<SectionsCache>>,
     pub(crate) last_window_title: String,
     pub(crate) archived_note: Option<ArchivedNote>,
-    /// The last few threads archived here, newest last, for ⌘Z
+    /// The last few threads archived or hibernated here, newest last, for ⌘Z
     /// (`shell::ARCHIVE_UNDO_DEPTH`). Kept after the note goes.
     pub(crate) archive_history: Vec<ArchivedNote>,
     /// How far a swipe has carried the archived note so far, while a
@@ -2630,6 +2630,8 @@ impl Threadbear {
             "terminal": crate::terminal::dump(self, cx),
         });
         dump["coordinatedProjects"] = json!(coordinated_projects);
+        // Whether the archived note is a hibernate's, outside the macro too.
+        dump["archivedNoteHibernated"] = json!(self.archived_note.as_ref().map(|n| n.hibernated));
         // An archived session in the thread's place (archive_search.rs),
         // outside the macro, which is at its recursion limit.
         dump["archivePage"] = self.archive_page_dump(cx);

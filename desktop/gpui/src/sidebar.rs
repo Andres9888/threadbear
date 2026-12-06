@@ -1214,6 +1214,8 @@ impl Threadbear {
         let from_inbox = self.in_inbox(&id, cx);
         // The open thread's page sinks into the moon (archive_flight.rs).
         self.launch_flight(&id, crate::archive_flight::Destination::Hibernate, cx);
+        // "Hibernated" and Undo, at the top of the panel, as archiving has.
+        self.show_hibernated_note(&id, cx);
         let until = iso_time(until_ms);
         let local = until.clone();
         self.update_thread(
@@ -1288,6 +1290,7 @@ impl Threadbear {
     ) {
         let next = self.neighbour_of(&id, cx, now_ms());
         self.launch_flight(&id, crate::archive_flight::Destination::Hibernate, cx);
+        self.show_hibernated_note(&id, cx);
         self.update_thread(
             &id,
             |t| {
@@ -1316,6 +1319,7 @@ impl Threadbear {
     ) {
         let next = self.neighbour_of(&id, cx, now_ms());
         self.launch_flight(&id, crate::archive_flight::Destination::Hibernate, cx);
+        self.show_hibernated_note(&id, cx);
         let before = self.threads.get(&id).cloned();
         if let Some(t) = self.threads.get_mut(&id).map(std::sync::Arc::make_mut) {
             t.snoozed_until = Some(threadbear_core::pending_updates::UNTIL_RESTART.into());

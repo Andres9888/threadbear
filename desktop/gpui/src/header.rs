@@ -47,7 +47,7 @@ macro_rules! tipped {
 }
 
 /// Contents and ids for an elevated undoable toast (`render_undo_toast`),
-/// shared by Archived and Hibernate undo toasts.
+/// shared by the Archived and Hibernated notes.
 pub(crate) struct UndoToastSpec {
     pub(crate) id: &'static str,
     pub(crate) open_id: &'static str,
@@ -2901,8 +2901,8 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// "Archived" and the thread's name with Undo; a click on it opens the
-    /// thread in the Archived section (`ArchivedToast`). An x, or a
+    /// "Archived" (or "Hibernated") and the thread's name with Undo; a click
+    /// on it opens the thread in its section (`ArchivedToast`). An x, or a
     /// sideways swipe on a trackpad, puts it away; it follows the fingers
     /// and goes past `SWIPE_AWAY`, else springs back.
     fn render_archived_toast(
@@ -2925,8 +2925,16 @@ impl Threadbear {
                 open_id: "archived-open",
                 undo_id: "archived-undo",
                 dismiss_id: "archived-dismiss",
-                icon: "archivebox",
-                verb: "Archived",
+                icon: if note.hibernated {
+                    "moon.zzz"
+                } else {
+                    "archivebox"
+                },
+                verb: if note.hibernated {
+                    "Hibernated"
+                } else {
+                    "Archived"
+                },
                 title: note.title,
                 undo_key,
                 undo_tip,

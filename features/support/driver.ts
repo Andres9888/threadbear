@@ -141,6 +141,7 @@ export type Dump = {
   zoom?: number;
   /** The thread the Archived note names, while it's up. */
   archivedNote?: string | null;
+  archivedNoteHibernated?: boolean | null;
   /** The last archive or hibernate flight: where the page started (the
    * transcript, in window points from the top left) and aimed, and once it
    * landed, where the heading's box was. */
