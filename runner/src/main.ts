@@ -546,6 +546,8 @@ async function main(): Promise<void> {
         extraGuidance: () => richGuidance(),
         dataDir: cfg.home,
         mcpServers: sessionMcpServers,
+        reachable: (provider, model) => runner.reachable(provider, model),
+        hadNetworkDisruptionSince: (sinceMs) => runner.hadNetworkDisruptionSince(sinceMs),
       }),
     ]),
   );
@@ -1159,6 +1161,7 @@ async function main(): Promise<void> {
     virtualRunners: () => !box && experimentOn(cfg.home, 'virtualRunners'),
     followProblem: () => (updaterReady ? updater.status().followProblem : undefined),
     updateFailed: () => reportedFailure(),
+    onNetworkError: () => runner.noteNetworkDisruption(),
     // A thread past a move's switch is the other runner's: never written
     // from here again (runner/moves.ts).
     runner: {
@@ -1312,9 +1315,13 @@ async function main(): Promise<void> {
     onJump: (gapMs) => {
       log.info('the clock jumped: reconnecting', { gapMs });
       sync.reconnectNow('clock jumped');
+      runner.onClockJump(gapMs);
       // Not a box's save hold: only the backend lets that go (box-save.ts SaveHold).
     },
   });
+  runner.checkClockJump = () => {
+    clockJumps.tick();
+  };
   // Counts only, and off unless runner.json asks (src/secret-check.ts).
   const secretCheck = new SecretCheck({ home: cfg.home, enabled: cfg.secretCheck === true, log });
   if (secretCheck.on) {

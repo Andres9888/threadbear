@@ -954,6 +954,9 @@ export type SyncDeps = {
   sharedUsage?: { setShared(rows: SharedReading[]): void };
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
+  // Called when a sync flush fails because of a transport/network error, so
+  // the runner knows connectivity was disrupted.
+  onNetworkError?: () => void;
   // What this machine has to say about following GitHub's main, for the
   // heartbeat (update.ts, status().followProblem).
   followProblem?: () => string | undefined;
@@ -4905,6 +4908,9 @@ export class ConvexSync {
       this.backoffMs = this.backoffMs ? Math.min(this.backoffMs * 2, BACKOFF_MAX_MS) : BACKOFF_MIN_MS;
       this.retryAt = this.deps.clock.now() + this.backoffMs;
       this.lastError = String((e as Error)?.message ?? e);
+      if (/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET)\b/i.test(this.lastError)) {
+        this.deps.onNetworkError?.();
+      }
       if (this.lastError !== this.lastLogged) {
         this.lastLogged = this.lastError;
         this.deps.log.warn('convex sync failed; will retry', { error: this.lastError, pending: this.dirty.size + this.removed.size + this.messages.length, retryInMs: this.backoffMs });

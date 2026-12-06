@@ -155,6 +155,12 @@ nothing 20 min, local 5 min (fail);
 shell 20 min, other work 2 h (look)
   end note
   state "looking" as looking
+  state "checking" as checking
+  note right of checking
+nothing or work timed out:
+check network/disruption; offline fails
+as network so runner carries on
+  end note
   state "settling" as settling
   note right of settling
 a wake with nothing open:
@@ -168,15 +174,19 @@ a wake with nothing open:
   idle --> settling: wake
   idle --> silent: wake (open)
   preparing --> silent: dispatch
-  silent --> silent: progress (fresh), changed (kept)
+  silent --> silent: progress (fresh), changed (kept), clockJump (2 min grace on nothing >= 1 min, else fresh)
   silent --> paused: changed (card, our call)
   paused --> silent: progress (answered)
   silent --> settling: progress (wake, nothing open)
   settling --> silent: progress (something opened)
   silent --> looking: timer (shell, work)
   looking --> silent: looked running, or can't tell (or no answer in 1 min) under 2 h
-  looking --> idle: looked none, or can't tell at 2 h (fail)
-  silent --> idle: timer (nothing, local: fail)
+  looking --> checking: looked none or 2 h (work)
+  looking --> idle: looked none or 2 h (shell: fail)
+  silent --> checking: timer (nothing, not after sleep)
+  silent --> idle: timer (local: fail; nothing after sleep: network fail)
+  checking --> silent: progress
+  checking --> idle: checked / timer 10 s (fail; network if !up)
   settling --> idle: timer (completed)
   silent --> quota: Antigravity's quota note
   quota --> idle: timer (fail), stop (kill)
