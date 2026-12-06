@@ -431,12 +431,18 @@ phone names must be one that has heartbeated (or `"any"`), else
   `phone:webPushKey({ token })` → `{ vapid }`, made once and kept in
   `webPushVapid`. An iPhone sends no platform. A phone token
   keeps at most 5 registrations; a new one past that replaces its oldest.
-  A push address another token registered (or a row with no token) moves to
-  this token only when `pushKey` matches the one it was registered with,
-  proof it's the same install (its keychain key survives a reinstall and a
-  re-pair); otherwise `{ kind: "forbidden" }` and the row stays as it was
-  (Daybreak 241, 7 Dec 2026). `phone:setNotifications` and `phone:setViewing`
-  only change this token's own row: another's is treated as unregistered.
+  A push address another live token registered moves to this token only
+  when `pushKey` matches the one it was registered with (proof it's the same
+  install: its keychain key survives a reinstall and a re-pair) and this
+  token was paired after that one (a late registration from an older pairing
+  can't move it back); otherwise `{ kind: "forbidden" }` and the row stays as
+  it was. A row whose token is revoked, expired or gone, or that has none,
+  gets no pushes and counts as no registration: a new one replaces it and
+  keeps nothing of it. Apple tokens are kept in lower case and UnifiedPush
+  endpoints as the URL parser writes them (no fragment), so the same phone
+  can't be registered twice by writing its address differently.
+  `phone:setNotifications` and `phone:setViewing` only change this token's
+  own row: another's is treated as unregistered (Daybreak 241, 7 Dec 2026).
   Revoking a token takes effect in that one small write (its phones get no
   more pushes at once, `devices:targets`); their rows are deleted after, 100
   a run (`tokens:dropDevices`). A push arrives when a thread starts needing Mike,

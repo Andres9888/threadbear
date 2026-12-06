@@ -1511,10 +1511,11 @@ export const registerDevice = mutation({
   // and webPush has the subscription's p256dh and auth, base64url.
   args: { token: v.string(), apnsToken: v.string(), environment: v.union(v.literal('sandbox'), v.literal('production')), pushKey: v.optional(v.string()), platform: v.optional(v.union(v.literal('android'), v.literal('webpush'))), webPush: v.optional(v.object({ p256dh: v.string(), auth: v.string() })) },
   returns: v.null(),
-  handler: async (ctx, { token, apnsToken, environment, pushKey, platform, webPush }) => {
+  handler: async (ctx, { token, apnsToken: given, environment, pushKey, platform, webPush }) => {
     if (pushKey !== undefined && !/^[A-Za-z0-9+/]{43}=$/.test(pushKey)) throw new ConvexError({ kind: 'invalid', message: 'pushKey must be base64 of 32 bytes' });
+    const apnsToken = pushAddress(given, platform);
     if (platform === 'webpush') {
-      const problem = endpointProblem(apnsToken);
+      const problem = endpointProblem(given) ?? endpointProblem(apnsToken);
       if (problem) throw new ConvexError({ kind: 'invalid', message: `apnsToken must be a public https UnifiedPush endpoint (it's ${problem})` });
       if (!webPush || !P256DH.test(webPush.p256dh) || !AUTH_SECRET.test(webPush.auth)) throw new ConvexError({ kind: 'invalid', message: 'webPush needs p256dh (65 bytes) and auth (16 bytes), base64url' });
     } else if (webPush) {
@@ -1523,18 +1524,26 @@ export const registerDevice = mutation({
       if (!FCM_TOKEN.test(apnsToken)) throw new ConvexError({ kind: 'invalid', message: 'apnsToken must be the phone\'s Firebase token' });
     } else if (!APNS_TOKEN.test(apnsToken)) throw new ConvexError({ kind: 'invalid', message: 'apnsToken must be the device token in hex' });
     const t = await checkPhoneToken(ctx, token);
-    const existing = await ctx.db
+    const found = await ctx.db
       .query('devices')
       .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
       .unique();
-    // Another token's registration (or an old one with no token) moves to
-    // this token only with proof it's the same install: the pushKey it
-    // registered with, made on the phone and kept in its keychain, which no
-    // query returns. That covers re-pairing a phone, after a reinstall or a
-    // revoked token, as its key survives both. Knowing the push address alone
-    // isn't enough: that let any token take a phone's pushes over.
-    if (existing && existing.tokenId !== t.id && !(existing.pushKey !== undefined && pushKey !== undefined && sameSecret(pushKey, existing.pushKey))) {
-      throw new ConvexError({ kind: 'forbidden', message: 'this push address is registered to another pairing' });
+    // A row whose token is revoked, expired or gone (or an old one with no
+    // token) gets no pushes (pushTargets.ts) and nobody can use it: it counts
+    // as no registration, and a new one starts afresh, keeping none of it.
+    const owner = found?.tokenId && found.tokenId !== t.id ? await ctx.db.get('tokens', found.tokenId) : null;
+    const existing = found && (found.tokenId === t.id || (owner && !owner.revokedAt && owner.expiresAt >= Date.now())) ? found : null;
+    // A live token's registration moves to this one only with proof it's the
+    // same install: the pushKey it registered with, made on the phone and
+    // kept in its keychain, which no query returns. And only forward, to a
+    // token paired after it, as re-pairing a phone does: an older pairing
+    // (a late registration from before the re-pair) can't take it back.
+    // Knowing the push address alone isn't enough: that let any token take a
+    // phone's pushes over.
+    if (existing && owner) {
+      const me = await ctx.db.get('tokens', t.id);
+      const proven = existing.pushKey !== undefined && pushKey !== undefined && sameSecret(pushKey, existing.pushKey);
+      if (!proven || !me || me._creationTime <= owner._creationTime) throw new ConvexError({ kind: 'forbidden', message: 'this push address is registered to another pairing' });
     }
     const key = pushKey ?? existing?.pushKey;
     const row = { apnsToken, environment, tokenName: t.name, tokenId: t.id, updatedAt: Date.now(), ...(existing?.notify ? { notify: existing.notify } : {}), ...(key ? { pushKey: key } : {}), ...(platform ? { platform } : {}), ...(webPush ? { webPush } : {}) };
@@ -1548,7 +1557,7 @@ export const registerDevice = mutation({
       const over = mine.length - MAX_DEVICES_PER_TOKEN + 1;
       if (over > 0) for (const old of mine.slice(0, over)) await ctx.db.delete(old._id);
     }
-    if (existing) await ctx.db.replace(existing._id, row);
+    if (found) await ctx.db.replace(found._id, row);
     else await ctx.db.insert('devices', row);
     return null;
   },
@@ -1631,11 +1640,31 @@ export const setViewing = mutation({
 // token's (or an old row with no token) is as good as none: knowing a phone's
 // push address mustn't let a token turn its notifications off or hold them back.
 async function myDevice(ctx: QueryCtx, me: { id: Id<'tokens'> }, apnsToken: string) {
+  const address = pushAddress(apnsToken);
   const row = await ctx.db
     .query('devices')
-    .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
+    .withIndex('by_apnsToken', (q) => q.eq('apnsToken', address))
     .unique();
   return row?.tokenId === me.id ? row : null;
+}
+
+// One spelling per push address, so another token can't register the same
+// phone again under a second row (and its own notify setting) by writing it
+// differently: Apple's hex in lower case, as the iPhone sends it and APNs
+// doesn't mind; a UnifiedPush endpoint as the URL parser writes it, without
+// a fragment. A Firebase token is case-sensitive and stays as it is.
+function pushAddress(address: string, platform?: 'android' | 'webpush'): string {
+  if (platform === 'android') return address;
+  if (platform === 'webpush' || (platform === undefined && /^https:/i.test(address))) {
+    try {
+      const u = new URL(address);
+      u.hash = '';
+      return u.href;
+    } catch {
+      return address;
+    }
+  }
+  return APNS_TOKEN.test(address) ? address.toLowerCase() : address;
 }
 
 // Compares two secrets in time that doesn't depend on where they differ.

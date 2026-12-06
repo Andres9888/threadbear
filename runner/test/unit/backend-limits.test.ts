@@ -620,11 +620,12 @@ test('the migration deletes registrations with no real APNs token, and records f
 
 test("taking over other tokens' registrations still keeps a token to five", async () => {
   const s = await setup();
-  // Each takeover proves it's the same install with the row's pushKey (Daybreak 241).
+  // Each takeover proves it's the same install with the row's pushKey, and
+  // goes to the token paired later (Daybreak 241).
   const pushKey = 'C'.repeat(43) + '=';
-  for (let i = 0; i < 10; i++) await call(s.ctx, phone.registerDevice, { token: OTHER_TOKEN, apnsToken: apns(i), environment: 'production', pushKey });
   for (let i = 0; i < 10; i++) await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: apns(i), environment: 'production', pushKey });
-  assert.ok(s.rows('devices').filter((d) => d.tokenId === s.tokenId).length <= 5);
+  for (let i = 0; i < 10; i++) await call(s.ctx, phone.registerDevice, { token: OTHER_TOKEN, apnsToken: apns(i), environment: 'production', pushKey });
+  assert.ok(s.rows('devices').filter((d) => d.tokenId === s.otherId).length <= 5);
 });
 
 test('a command taken and never finished expires too', async () => {
@@ -1606,13 +1607,71 @@ test('Daybreak 241: re-registering another token\'s phone without its pushKey is
     assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token, apnsToken: tok, environment: 'sandbox', pushKey: KEY_B })), 'forbidden', 'another key');
   }
   assert.deepEqual(s.rows('devices').find((d) => d.apnsToken === tok), before);
-  // A row with no pushKey to prove, or no token (from before 5 Nov), can't be taken with the address alone either.
+  // Nor with the address written another way (upper-case hex, as APNs would take it).
+  const lettered = 'ab'.repeat(32);
+  await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: lettered, environment: 'production', pushKey: KEY_A });
+  assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token: SECOND_PHONE, apnsToken: lettered.toUpperCase(), environment: 'production', pushKey: KEY_B })), 'forbidden');
+  assert.equal(await outcome(call(s.ctx, phone.setNotifications, { token: SECOND_PHONE, apnsToken: lettered.toUpperCase(), notify: 'off' })), 'notFound');
+  assert.deepEqual(s.rows('devices').filter((d) => d.apnsToken.toLowerCase() === lettered).map((d) => [d.apnsToken, d.tokenId]), [[lettered, s.tokenId]]);
+  // A live token's row with no pushKey to prove can't be taken with the address alone either.
   await s.ctx.db.insert('devices', { apnsToken: apns(44), environment: 'production', tokenName: 'iphone', tokenId: s.tokenId, updatedAt: 1 });
-  await s.ctx.db.insert('devices', { apnsToken: apns(45), environment: 'production', tokenName: 'iphone', updatedAt: 1, pushKey: KEY_A });
   assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token: SECOND_PHONE, apnsToken: apns(44), environment: 'production', pushKey: KEY_B })), 'forbidden');
-  assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token: SECOND_PHONE, apnsToken: apns(45), environment: 'production' })), 'forbidden');
   assert.equal(s.rows('devices').find((d) => d.apnsToken === apns(44))?.tokenId, s.tokenId);
-  assert.equal(s.rows('devices').find((d) => d.apnsToken === apns(45))?.tokenId, undefined);
+});
+
+test("Daybreak 241: an Android or UnifiedPush phone's row is its token's alone too, however its endpoint is written", async () => {
+  const s = await setup();
+  await secondPhone(s);
+  const fcm = 'fXyZ1234567890abcdef:APA91bHexample_token-with-dashes_0123456789abcdefghij';
+  const endpoint = 'https://ntfy.sh/upAbCdEf123?up=1';
+  const p256dh = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
+  const auth = 'BTBZMqHH6r4Tts7J_aSIgg';
+  await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: fcm, environment: 'production', platform: 'android', pushKey: KEY_A });
+  await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: endpoint, environment: 'production', platform: 'webpush', webPush: { p256dh, auth }, pushKey: KEY_A });
+  for (const [address, platform, extra] of [[fcm, 'android', {}], [endpoint, 'webpush', { webPush: { p256dh, auth } }], ['HTTPS://NTFY.SH/upAbCdEf123?up=1#x', 'webpush', { webPush: { p256dh, auth } }]] as const) {
+    assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token: SECOND_PHONE, apnsToken: address, environment: 'production', platform, ...extra, pushKey: KEY_B })), 'forbidden', address);
+    assert.equal(await outcome(call(s.ctx, phone.setNotifications, { token: SECOND_PHONE, apnsToken: address, notify: 'off' })), 'notFound', address);
+  }
+  assert.equal(s.rows('devices').length, 2);
+  assert.ok(s.rows('devices').every((d) => d.tokenId === s.tokenId && d.notify === undefined));
+  // A Firebase token is case-sensitive: another case is another phone, not this one.
+  await call(s.ctx, phone.setNotifications, { token: TOKEN, apnsToken: fcm, notify: 'always' });
+  assert.equal(await outcome(call(s.ctx, phone.setNotifications, { token: TOKEN, apnsToken: fcm.toUpperCase(), notify: 'off' })), 'notFound');
+  assert.equal(s.rows('devices').find((d) => d.apnsToken === fcm)?.notify, 'always');
+});
+
+test("Daybreak 241: another token can't clear the viewing mark of a phone it doesn't own", async () => {
+  const s = await setup();
+  await secondPhone(s);
+  const tok = apns(47);
+  await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: tok, environment: 'production', pushKey: KEY_A });
+  await call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: tok, threadId: 'A', open: true });
+  await call(s.ctx, phone.setViewing, { token: SECOND_PHONE, apnsToken: tok, threadId: 'A', open: false });
+  assert.equal(s.rows('devices').find((d) => d.apnsToken === tok)?.viewing?.threadId, 'A');
+  assert.equal(((await call(s.ctx, devices.targets, { about: 'A' })) as unknown[]).length, 0, 'still held back while Mike reads it');
+});
+
+test("Daybreak 241: a row whose token is revoked, expired or gone is no one's, and a new registration starts afresh", async () => {
+  const s = await setup();
+  const second = await secondPhone(s);
+  const now = Date.now();
+  const expired = await s.ctx.db.insert('tokens', { hash: await sha256('expired-phone'), name: 'old', kind: 'phone', expiresAt: now - 1, createdAt: now - 200 * DAY });
+  const revoked = await s.ctx.db.insert('tokens', { hash: await sha256('revoked-phone'), name: 'old', kind: 'phone', expiresAt: now + DAY, createdAt: now - DAY, revokedAt: now - 1 });
+  const rows: [string, Record<string, unknown>][] = [
+    [apns(50), { tokenId: expired }],
+    [apns(51), { tokenId: revoked }],
+    [apns(52), {}], // from before 5 Nov 2026: no token at all
+  ];
+  for (const [apnsToken, link] of rows) await s.ctx.db.insert('devices', { apnsToken, environment: 'production', tokenName: 'old', updatedAt: 1, pushKey: KEY_A, notify: 'off', ...link });
+  for (const [apnsToken] of rows) {
+    // Nobody can change it as it is...
+    assert.equal(await outcome(call(s.ctx, phone.setNotifications, { token: SECOND_PHONE, apnsToken, notify: 'always' })), 'notFound');
+    // ...but a phone registering it (its key lost with the old pairing) gets a row of its own, keeping nothing of the old one.
+    await call(s.ctx, phone.registerDevice, { token: SECOND_PHONE, apnsToken, environment: 'production', pushKey: KEY_B });
+    const row = s.rows('devices').find((d) => d.apnsToken === apnsToken)!;
+    assert.deepEqual([row.tokenId, row.pushKey, row.notify], [second, KEY_B, undefined], apnsToken);
+  }
+  assert.equal(s.rows('devices').length, 3);
 });
 
 test('Daybreak 241: the owning token updates its own phone, and a re-paired phone takes its row back with its pushKey', async () => {
@@ -1632,15 +1691,23 @@ test('Daybreak 241: the owning token updates its own phone, and a re-paired phon
   row = s.rows('devices').find((d) => d.apnsToken === tok)!;
   assert.deepEqual([row.tokenId, row.pushKey, row.notify], [second, KEY_B, 'always']);
   assert.equal(s.rows('devices').filter((d) => d.apnsToken === tok).length, 1);
-  // The old token has no say over it now.
+  // The old token has no say over it now, not even with the key: a late
+  // registration from before the re-pair can't move it back.
   assert.equal(await outcome(call(s.ctx, phone.setNotifications, { token: TOKEN, apnsToken: tok, notify: 'off' })), 'notFound');
   assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: tok, environment: 'production' })), 'forbidden');
+  assert.equal(await outcome(call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: tok, environment: 'production', pushKey: KEY_B })), 'forbidden');
+  assert.equal(s.rows('devices').find((d) => d.apnsToken === tok)?.tokenId, second);
   await call(s.ctx, phone.setNotifications, { token: SECOND_PHONE, apnsToken: tok, notify: 'away' });
   assert.equal(s.rows('devices').find((d) => d.apnsToken === tok)?.notify, 'away');
-  // Its token revoked and the phone paired again before the cleanup ran: the key still moves it.
+  // Its token revoked and the phone paired again before the cleanup ran: it registers afresh.
   const third = await s.ctx.db.insert('tokens', { hash: await sha256('third-phone'), name: 'pixel', kind: 'phone', expiresAt: Date.now() + 100 * DAY, createdAt: Date.now() });
   assert.equal(await call(s.ctx, sync.revokeToken, { key: OWNER, id: second }), true);
   await call(s.ctx, phone.registerDevice, { token: 'third-phone', apnsToken: tok, environment: 'production', pushKey: KEY_B });
   assert.equal(s.rows('devices').find((d) => d.apnsToken === tok)?.tokenId, third);
+  // The cleanup that follows the revoke leaves the re-paired row be.
+  while (s.scheduled.length) {
+    const next = s.scheduled.shift() as { fn: string; args: Record<string, unknown> };
+    if (/dropDevices/.test(next.fn)) await call(s.ctx, tokens.dropDevices, next.args);
+  }
   assert.deepEqual(((await call(s.ctx, devices.targets, {})) as { apnsToken: string }[]).map((t) => t.apnsToken), [tok]);
 });
