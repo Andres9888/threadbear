@@ -128,6 +128,8 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
   result at once (optimistic, rolled back with the error if refused) or a spinner that
   takes no more clicks until it lands. Never an idle-looking button clicked twice.
 - Every control gets a tooltip, through the tip helper (`tips_source.rs` checks it).
+- Picking a model, or a provider to run one, opens the one model picker (`PickerHost`
+  in `composer_chips.rs`), never a menu of models or providers of its own.
 - UI copy: plain words, no eyebrow or kicker labels, no em dashes.
 - A menu that picks one of several things with a default (a machine, a link's action,
   the browser) also sets the default from that same menu and marks it with a star.

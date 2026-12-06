@@ -2200,9 +2200,9 @@ When a thread changes code (five lines or more, not counting docs) and
 finishes with nothing for you to do, Threadbear has another lab try to
 break the change: Codex reviews a Claude thread's change, and Claude a
 Codex one's, to begin with. Settings › Code review has two
-lists. Every change lists who reviews, in order: drag them into the order you want, add any other
-provider you have a login for (Grok, say), and pick each one's model and
-effort in the same model picker as the message box. The first that isn't the thread's own provider and has a login
+lists. Every change lists who reviews, in order: drag them into the order you want, add a
+reviewer by picking its model (Grok's, say) from Add Reviewer, which opens the same model
+picker as the message box, and change each one's model and effort from its own. The first that isn't the thread's own provider and has a login
 with room does the review, so when one runs out for the week, the next
 takes over. A reviewer that only finds out it's out once it starts (a
 spent Grok balance, say) hands the review to the next with room straight
