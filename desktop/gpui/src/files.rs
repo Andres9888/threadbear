@@ -1324,6 +1324,54 @@ impl SidePane {
         )
     }
 
+    /// Updates any open HTML preview panel whose hosted URL matches `slug` when
+    /// visibility changes outside the panel (for example after approving a
+    /// visitor access request).
+    pub(crate) fn page_visibility_changed(
+        &mut self,
+        slug: &str,
+        public: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let suffix = format!("/a/{slug}");
+        let next = if public {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        };
+        let mut changed = false;
+        for open in self.files.open.values_mut() {
+            let FileBody::Page(page) = &mut open.body else {
+                continue;
+            };
+            match &mut page.publication {
+                Publication::Ready {
+                    url: Some(url),
+                    visibility,
+                    ..
+                }
+                | Publication::Syncing {
+                    url: Some(url),
+                    visibility,
+                }
+                | Publication::Working {
+                    url: Some(url),
+                    visibility,
+                } => {
+                    let bare = url.split(['?', '#']).next().unwrap_or(url.as_str());
+                    if bare.ends_with(&suffix) && *visibility != next {
+                        *visibility = next;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// Run them: these bytes of this page may run their scripts, from now
     /// until the file changes; it loads again with them on.
     pub(crate) fn run_page_scripts(&mut self, thread_id: &str, cx: &mut Context<Self>) {

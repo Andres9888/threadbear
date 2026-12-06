@@ -227,3 +227,14 @@ Feature: Files opened in the side pane
     Then the preview has a private link
     When I choose to unpublish the preview
     Then the preview has no web link
+
+  @file.host
+  Scenario: A visitor access request appears in a banner and can be approved or ignored
+    When a visitor "Mike" requests access to the private page "SF Trip Plan"
+    Then the access request banner shows "Mike" for "SF Trip Plan"
+    When I ignore the access request
+    Then there are no access request banners
+    When a visitor "Sam" requests access to the private page "SF Trip Plan"
+    Then the access request banner shows "Sam" for "SF Trip Plan"
+    When I make the requested page public
+    Then there are no access request banners

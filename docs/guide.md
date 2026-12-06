@@ -561,10 +561,13 @@ update after you install it, and until then the bar says "Can't run yet".
 When your Threadbear deployment is connected, opening a local HTML preview
 uploads it automatically to your deployment's file storage (UTF-8, up
 to 10 MB) as a **Private** link that only you can open when signed in to
-Threadbear in your browser (if that browser isn't signed in yet, clicking
-**Sign in with Threadbear** on the page opens an approval modal in Threadbear
-on your Mac and signs you straight back into the page). Choose **Open on web**
-to open it in your browser,
+Threadbear in your browser (if you open it in a browser that isn't signed in
+yet, **Owner? Sign in with Threadbear** opens an approval modal in Threadbear
+on your Mac and signs you straight back into the page). If you send a private
+link to someone else, they can click **Request access** (with an optional name);
+Threadbear alerts you on your Mac, phone, and web with a one-click **Make
+public** or **Ignore** button, and their page opens automatically once you make
+it public. Choose **Open on web** to open it in your browser,
 **Copy link** to copy the address, or switch the visibility menu between
 **Private** and **Anyone with link** when you want to share it. The menu also
 lets you **Update web copy** after local edits or **Remove web copy** to take

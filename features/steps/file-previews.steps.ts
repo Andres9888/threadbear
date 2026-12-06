@@ -257,6 +257,29 @@ Then('the preview has no web link', async function (this: ThreadbearWorld) {
   await this.until('the preview to have no web link', (d) => pane(d)?.artifactReady === true && pane(d)?.artifactUrl === null);
 });
 
+When('a visitor {string} requests access to the private page {string}', async function (this: ThreadbearWorld, requesterName: string, title: string) {
+  await this.app.do({ cmd: 'mock', method: 'accessRequest', params: { requesterName, title } });
+});
+
+Then('the access request banner shows {string} for {string}', async function (this: ThreadbearWorld, requesterName: string, title: string) {
+  await this.until(
+    `the access request banner for ${requesterName} on ${title}`,
+    (d) => (d.artifactAccessRequests ?? []).some((r) => r.requesterName === requesterName && r.title === title),
+  );
+});
+
+When('I make the requested page public', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', tip: 'Switch this page to Anyone with link' });
+});
+
+When('I ignore the access request', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', tip: 'Dismiss this access request and keep the page private' });
+});
+
+Then('there are no access request banners', async function (this: ThreadbearWorld) {
+  await this.until('access request banners to clear', (d) => (d.artifactAccessRequests ?? []).length === 0);
+});
+
 // A note in place of the file (one that only opens in its app, or one waiting
 // for the runner), as against the bar over a file (`the pane says`). On
 // Windows the app reads this Mac's own files itself, not through the runner

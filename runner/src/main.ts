@@ -1816,6 +1816,17 @@ async function main(): Promise<void> {
     const source = crypto.createHash('sha256').update(p.path).digest('hex');
     return artifactWatches.watch(p.path, source, p.view, p.on !== false);
   };
+  methods['artifacts.accessRequests'] = () => ({ requests: sync.artifactAccessRequests() });
+  methods['artifacts.resolveAccessRequest'] = (p) => {
+    if (typeof p.id !== 'string' || !p.id || p.id.length > 128) {
+      throw new RpcError(ErrorCode.badParams, 'Give the access request id.');
+    }
+    if (p.action !== 'makePublic' && p.action !== 'ignore') {
+      throw new RpcError(ErrorCode.badParams, 'Choose makePublic or ignore.');
+    }
+    const expectedUpdatedAt = typeof p.expectedUpdatedAt === 'number' && Number.isFinite(p.expectedUpdatedAt) ? p.expectedUpdatedAt : undefined;
+    return sync.resolveArtifactAccessRequest(p.id, p.action, expectedUpdatedAt);
+  };
   methods['artifacts.manage'] = (p) => {
     if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
       throw new RpcError(ErrorCode.badParams, 'Choose a local HTML file.');
