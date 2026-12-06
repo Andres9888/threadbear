@@ -3322,10 +3322,20 @@ app opens.
 - **Light or dark**: three pictures. Same as the Mac (Same as Windows on
   Windows) follows the system's own setting: System Settings > Appearance,
   or Settings > Personalization > Colors > Choose your mode on Windows.
+- **Background**: the window and sidebar background for the look currently
+  showing (Light and Dark each remember their own colour, so Same as the Mac
+  switches between them). Pick the system default, one of four presets
+  (Pure black, Midnight, Warm dark and Forest in Dark; Pure white, Paper,
+  Mist and Blush in Light), or **+** to pick any custom hex colour. Colours
+  whose text contrast falls below 4.5:1 are refused so text stays readable.
 - **Accent**: the colour of buttons, ticks, the outline of a card that
   needs you and the tint behind your own messages. The first dot is the
-  Mac's accent (blue elsewhere); the rest are bear colours (Fur, Honey,
-  Berry, Rose, Plum, Sky, Moss and Slate), from Wayne Sutton's fork.
+  Mac's accent (blue elsewhere); the next eight are bear colours (Fur, Honey,
+  Berry, Rose, Plum, Sky, Moss and Slate), from Wayne Sutton's fork; the
+  last dot (**+**) picks any custom hex colour (kept per device). Text on
+  accent fills switches automatically between white and near-black for
+  contrast, and a line warns if the accent is under 3:1 against the active
+  background.
 - **Spacing**: Roomy, or Compact for shorter sidebar rows and less room
   around each of your messages, so more fits.
 - **Text size**: Smaller, Normal or Larger, the same as View > Zoom
