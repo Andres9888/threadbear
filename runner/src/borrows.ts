@@ -314,8 +314,9 @@ export async function sweepBorrows(mainCheckout: string, opts: SweepOptions, hoo
     if (spares < MAX_SPARES && (await git(mainCheckout, ['worktree', 'lock', '--reason', SPARE, c.path])).ok) {
       spares++;
       to = 'spare';
-    } else if ((await removeWorktree(mainCheckout, c.path)).ok) {
-      // Refused for one with changes or untracked files.
+    } else if ((await removeWorktree(mainCheckout, c.path, () => !threadReopened() && !hasLockOrNewClaim() && readHead(admin) === tip && !!checkoutItself(c.path, admin))).ok) {
+      // Refused for one with changes or untracked files, and if it changed
+      // or was claimed while that was checked (its record's gone by now).
       to = 'removed';
     } else {
       await abortReclaim("git couldn't lock or remove it", { recreateBranch: true });

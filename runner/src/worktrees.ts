@@ -106,24 +106,34 @@ export function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {
   return untrustedGit(cwd, args, { env, network, timeoutMs: gitLimits.timeoutMs });
 }
 
-// git worktree remove, with git's own check first done here, through
-// untrustedGit: git's runs git status in the worktree past untrustedGit's
-// flags, which looks inside a submodule with that submodule's own config
-// (Gemini's seventeenth review), so untrustedGit only removes with
-// --force. Refused, as git would, for a submodule, a change, or an
-// untracked file unless `untracked` lets them go (git's --force).
-export async function removeWorktree(mainCheckout: string, where: string, untracked = false): Promise<GitResult> {
-  if (!untracked) {
-    const fail = (stderr: string): GitResult => ({ ok: false, code: 128, stdout: '', stderr });
-    const staged = await git(where, ['ls-files', '--stage', '-z']);
-    if (!staged.ok) return staged;
-    const gitDir = await gitOut(where, ['rev-parse', '--absolute-git-dir']);
-    if (!gitDir) return fail(`fatal: git couldn't read ${where}`);
-    if (staged.stdout.split('\0').some((l) => l.startsWith('160000 ')) || fs.existsSync(path.join(gitDir, 'modules'))) return fail('fatal: working trees containing submodules cannot be moved or removed');
-    const status = await git(where, ['status', '--porcelain']);
-    if (!status.ok) return status;
-    if (status.stdout.trim()) return fail(`fatal: '${where}' contains modified or untracked files, use --force to delete it`);
-  }
+// What git worktree remove would refuse without --force, asked through
+// untrustedGit: git's own check runs git status in the worktree past
+// untrustedGit's flags, which looks inside a submodule with that
+// submodule's own config (Gemini's seventeenth review), so untrustedGit
+// only removes with --force. A checked-out submodule (git's test: its
+// folder has a .git) or modules folder, a change, or an untracked file
+// unless `untracked` lets them go (git's --force). Why, or undefined.
+export async function worktreeRemovable(where: string, untracked = false): Promise<string | undefined> {
+  if (untracked) return undefined;
+  const staged = await git(where, ['ls-files', '--stage', '-z']);
+  const gitDir = await gitOut(where, ['rev-parse', '--absolute-git-dir']);
+  if (!staged.ok || !gitDir) return `git couldn't read ${where}`;
+  const links = staged.stdout.split('\0').filter((l) => l && (parseInt(l.slice(0, l.indexOf(' ')), 8) & 0o170000) === 0o160000);
+  const checkedOut = links.some((l) => fs.existsSync(path.join(where, l.slice(l.indexOf('\t') + 1), '.git')));
+  if (checkedOut || fs.statSync(path.join(gitDir, 'modules'), { throwIfNoEntry: false })?.isDirectory()) return 'working trees containing submodules cannot be moved or removed';
+  // Untracked files shown whatever the config says (Gemini's eighteenth).
+  const status = await git(where, ['status', '--porcelain', '--untracked-files=normal']);
+  if (!status.ok) return `git couldn't read ${where}`;
+  if (status.stdout.trim()) return `'${where}' contains modified or untracked files, use --force to delete it`;
+  return undefined;
+}
+
+// That check, then the removal. `ready`, asked just before it, says it's
+// still fine to go (the caller's own checks, as they were before).
+export async function removeWorktree(mainCheckout: string, where: string, ready: () => boolean = () => true): Promise<GitResult> {
+  const refused = await worktreeRemovable(where);
+  if (refused) return { ok: false, code: 128, stdout: '', stderr: `fatal: ${refused}` };
+  if (!ready()) return { ok: false, code: 1, stdout: '', stderr: 'it changed while it was checked' };
   return git(mainCheckout, ['worktree', 'remove', '--force', where]);
 }
 
@@ -4415,9 +4425,11 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
     if (!(here = worktreeFolderNow(w, head))) return CHANGED;
     const edited = await editedSince(here);
     if (edited) return edited;
+    const refused = await worktreeRemovable(w.path, lines.length > 0);
+    if (refused) return { removed: false, reason: `git worktree remove failed: ${refused}` };
     if (!stillOurs()) return LET_GO;
     if (!worktreeFolderNow(w, head)) return CHANGED;
-    const rm = await removeWorktree(w.mainCheckout, w.path, lines.length > 0);
+    const rm = await git(w.mainCheckout, ['worktree', 'remove', '--force', w.path]);
     if (!rm.ok) return { removed: false, reason: `git worktree remove failed: ${firstLine(rm.stderr)}` };
   } else {
     if (!stillOurs()) return LET_GO;

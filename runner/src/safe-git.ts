@@ -1132,11 +1132,9 @@ function takeIndex(real: string, given: boolean): IndexCopy {
   const lock = `${real}.lock`;
   // A caller's own index file is in a folder of its own, which a thread
   // could swap for a link (a temp folder: Gemini's sixteenth review): it
-  // must be the same folder at the end, by its real path (below) and
-  // itself. A link to it from the start is fine (a relative index in a
-  // linked checkout: Gemini's seventeenth).
-  const parent = given ? fs.statSync(path.dirname(real), { throwIfNoEntry: false }) : undefined;
-  if (given && !parent?.isDirectory()) throw new Error("the index file's folder isn't a folder, so Threadbear left git add alone.");
+  // must be a folder, the same one at the end.
+  const parent = given ? fs.lstatSync(path.dirname(real), { throwIfNoEntry: false }) : undefined;
+  if (given && (!parent?.isDirectory() || parent.isSymbolicLink())) throw new Error("the index file's folder isn't a plain folder, so Threadbear left git add alone.");
   let fd: number;
   try {
     fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
@@ -1213,8 +1211,8 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
     const changed = "this repository's index changed while Threadbear's git add ran, so what it added wasn't saved.";
     if (fs.realpathSync(path.dirname(x.real)) !== x.folder) return changed;
     if (x.parent) {
-      const now = fs.statSync(path.dirname(x.real));
-      if (now.dev !== x.parent.dev || now.ino !== x.parent.ino) return changed;
+      const now = fs.lstatSync(path.dirname(x.real));
+      if (now.isSymbolicLink() || now.dev !== x.parent.dev || now.ino !== x.parent.ino) return changed;
     }
     const st = fs.lstatSync(x.real, { throwIfNoEntry: false });
     if (x.file ? !st?.isFile() || st.dev !== x.file.dev || st.ino !== x.file.ino : st) return changed;
@@ -1242,20 +1240,22 @@ function finishIndex(x: IndexCopy, ok: boolean): string | undefined {
 }
 
 // What would undo a flag of NO_SUBMODULES's, or run a paused rebase's own
-// exec lines: by its start, as git reads it, after git's shortest.
+// exec lines: by its start, as git reads it, after git's shortest. Only
+// the flags themselves, spelled in full, are let through.
+const IGNORING = ['--ignore-submodules', '--no-ignore-submodules', '--ext-diff', '--textconv'];
 const UNDOES: Record<string, readonly string[]> = {
   checkout: ['--no-quiet', '--recurse-submodules'],
   rebase: ['--continue', '--skip', '--edit-todo'],
-  ...Object.fromEntries(['fetch', 'clone', 'reset', 'read-tree', 'ls-files'].map((s) => [s, ['--recurse-submodules']])),
+  clone: ['--recurse-submodules', '--recursive', '--template'],
+  ...Object.fromEntries(['fetch', 'reset', 'read-tree', 'ls-files', 'push'].map((s) => [s, ['--recurse-submodules']])),
+  ...Object.fromEntries(['status', 'diff', 'diff-tree', 'diff-index', 'diff-files', 'show', 'log'].map((s) => [s, IGNORING])),
 };
+// And --text, an option of its own, not a short --textconv.
+const KEEPS = new Set(['--ignore-submodules=all', '--ignore-submodules', '--recurse-submodules=no', '--template=', '--text']);
 function undoes(sub: string | undefined, arg: string): boolean {
+  if (KEEPS.has(arg)) return false;
   const name = arg.split('=')[0]!;
   return name.length > 2 && (UNDOES[sub ?? ''] ?? []).some((o) => o.startsWith(name) && (!o.startsWith('--no-') || name.length > 5));
-}
-// Where a command's options end: at `--`, or the end.
-function ends(rest: readonly string[]): number {
-  const at = rest.indexOf('--');
-  return at === -1 ? rest.length : at;
 }
 
 // Everything untrustedGit and untrustedGitRunSync do before the command:
@@ -1285,11 +1285,12 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
   // Nor what would undo the flags below, or run a paused rebase's own
   // exec lines (Codex's sixteenth review): no caller needs them.
   // By any spelling git takes, as git reads only an option's start
-  // (Gemini's seventeenth). And a worktree removal only with --force: git's
-  // own check runs git status in it past every flag here, which looks
-  // inside a submodule with its own config (removeWorktree does that check
-  // without it).
-  const undone = rest.slice(0, ends(rest)).find((a) => undoes(sub, a)) ?? (sub === 'worktree' && rest[0] === 'remove' && !rest.slice(1, ends(rest)).some((a) => a === '--force' || /^-f+$/.test(a)) ? 'remove without --force' : undefined);
+  // (Gemini's seventeenth), anywhere in the words: a -- can be an
+  // option's value (Gemini's eighteenth). And a worktree removal only as
+  // `remove --force <path>`: git's own check runs git status in it past
+  // every flag here, which looks inside a submodule with its own config
+  // (removeWorktree does that check without it).
+  const undone = rest.find((a) => undoes(sub, a)) ?? (sub === 'worktree' && rest[0] === 'remove' && !(rest.length >= 3 && rest.slice(1, -1).every((a) => a === '--force' || /^-f+$/.test(a)) && !rest.at(-1)!.startsWith('-')) ? 'remove without --force' : undefined);
   if (undone) return { result: { ok: false, code: 1, stdout: '', stderr: `untrustedGit doesn't run git ${sub} ${undone}.` } };
   if (!sub || !SUBCOMMANDS.has(sub)) return { result: { ok: false, code: 1, stdout: '', stderr: `untrustedGit doesn't run git ${[sub, sub === 'worktree' ? rest[0] : undefined].filter(Boolean).join(' ')}: nobody has looked at what a repo's config could make it run.` } };
   const started = Date.now();
@@ -1378,20 +1379,17 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // link since isn't the owner's to lock or write (Gemini's
         // thirteenth review).
         if (!given && fs.realpathSync(gitDir) !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
-        // Joined, as git -C dir takes it (a .. after a link).
-        index = takeIndex(given ? (path.isAbsolute(given) ? given : `${path.resolve(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'), !!given);
+        // Where git -C dir finds it: from dir's real path, as git's own
+        // folder is (so a checkout reached through a link works: Gemini's
+        // seventeenth review). Only a plain path, no . or .. in it, whose
+        // folder a link could stand in for unseen.
+        if (given && (path.normalize(given) !== given || given.split('/').some((p) => p === '..' || p === '.'))) throw new Error("the index file's path isn't a plain one, so Threadbear left git add alone.");
+        index = takeIndex(given ? (path.isAbsolute(given) ? given : `${fs.realpathSync(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'), !!given);
         if (!given && index.folder !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
         // Every submodule in the copy, then those add's paths reach.
         const staged = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-C', top, 'ls-files', '--sparse', '--stage', '--full-name', '-z'], env: listEnv, timeoutMs: short };
         if (!staged.ok) throw new Error(`Threadbear couldn't read this repository's index: ${staged.stderr.trim() || `git ls-files exited ${staged.code}`}`);
-        // A split index reads its base from the live git folder, which a
-        // thread can change after this looked (Codex's sixteenth review).
-        // Asked with splitting on, as core.splitIndex=false would have git
-        // read the base in and say there's none; an index that isn't split
-        // then shows the empty name (Gemini's seventeenth).
-        const shared = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-c', 'core.splitIndex=true', '-C', top, 'rev-parse', '--shared-index-path'], env: listEnv, timeoutMs: short };
-        if (!shared.ok || (shared.stdout.trim() && !/sharedindex\.0+$/.test(shared.stdout.trim()))) throw new Error("This repository's index is split (core.splitIndex), so Threadbear can't see whether git add would look inside a submodule, and doesn't run it here.");
         // A sparse folder is read from objects a thread can change once
         // this has looked: never taken (Gemini's fourteenth review).
         // By the mode's type bits, as git reads it: 160000 or 040000 with
@@ -1399,6 +1397,13 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         const kind = (l: string) => parseInt(l.slice(0, l.indexOf(' ')), 8) & 0o170000;
         const sparse = staged.stdout.split('\0').find((l) => l && kind(l) === 0o040000);
         if (sparse) throw new Error("This repository's index is sparse, so Threadbear can't see whether git add would look inside a submodule, and doesn't run it here.");
+        // A split index reads its base from the live git folder, which a
+        // thread can change after this looked (Codex's sixteenth review).
+        // Asked with splitting on, as core.splitIndex=false would have git
+        // read the base in and say there's none; an index that isn't split
+        // then shows the empty name (Gemini's seventeenth).
+        const shared = yield { cwd: dir, args: [...LISTING_GIT_CONFIG, '-c', 'core.splitIndex=true', '-C', top, 'rev-parse', '--shared-index-path'], env: listEnv, timeoutMs: short };
+        if (!shared.ok || (shared.stdout.trim() && !/sharedindex\.0+$/.test(shared.stdout.trim()))) throw new Error("This repository's index is split (core.splitIndex), so Threadbear can't see whether git add would look inside a submodule, and doesn't run it here.");
         // dir's place in the work tree: one work tree given, by its full
         // path, or the top; undefined (every submodule) when it can't be read.
         const trees = extra.filter((a) => a.startsWith('--work-tree=')).map((a) => a.slice('--work-tree='.length));

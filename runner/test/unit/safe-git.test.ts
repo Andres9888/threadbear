@@ -9,7 +9,7 @@ import { guardRunnerPaths, isRunnerSecret } from '../../src/fsutil.ts';
 import { protectedRunnerPaths } from '../../src/secrets-guard.ts';
 import { claudeCommands } from '../../src/claude-trust.ts';
 import { trackedNodeModules } from '../../src/tracked-packages.ts';
-import { git as worktreeGit, removeWorktree } from '../../src/worktrees.ts';
+import { git as worktreeGit, removeWorktree, worktreeRemovable } from '../../src/worktrees.ts';
 import { changedFiles } from '../../src/move-git.ts';
 import { untrustedGit, untrustedGitRunSync, untrustedGitSync, useGitSnapshotHome, untrustedGitEnv, parseConfigListBytes, repoProofConfig, gitStepsForTests, LISTING_GIT_CONFIG, LISTING_GIT_ENV } from '../../src/safe-git.ts';
 
@@ -1224,7 +1224,7 @@ test("a worktree is removed only by --force, after Threadbear's own check, and a
   };
   // git's own check, which would run git status in it past every flag.
   const bare = wt('bare');
-  for (const args of [['worktree', 'remove', bare], ['worktree', 'remove', '--forc', bare], ['worktree', 'remove', '--', '--force']]) {
+  for (const args of [['worktree', 'remove', bare], ['worktree', 'remove', '--forc', bare], ['worktree', 'remove', '--', '--force'], ['worktree', 'remove', '--force', '--no-force', bare], ['worktree', 'remove', '-f', '--no-f', bare]]) {
     const r = await untrustedGit(repo, args);
     assert.equal(r.ok, false, args.join(' '));
     assert.match(r.stderr, /without --force/);
@@ -1256,12 +1256,23 @@ test("a worktree is removed only by --force, after Threadbear's own check, and a
   const changed = wt('changed');
   fs.writeFileSync(path.join(changed, 'a.txt'), 'b\n');
   assert.match((await removeWorktree(repo, changed)).stderr, /modified or untracked/);
+  // Shown whatever the config says about untracked files.
+  g(repo, 'config', 'status.showUntrackedFiles', 'no');
   const untracked = wt('untracked');
   fs.writeFileSync(path.join(untracked, 'new.txt'), 'n\n');
   assert.equal((await removeWorktree(repo, untracked)).ok, false);
   assert.ok(fs.existsSync(untracked));
-  assert.ok((await removeWorktree(repo, untracked, true)).ok);
-  assert.ok(!fs.existsSync(untracked));
+  assert.equal(await worktreeRemovable(untracked, true), undefined);
+  // And not when the caller's own check no longer holds.
+  const ready = wt('ready');
+  assert.equal((await removeWorktree(repo, ready, () => false)).ok, false);
+  assert.ok(fs.existsSync(ready));
+  // A submodule that isn't checked out there doesn't stop it, as in git.
+  const unpopulated = wt('unpopulated');
+  g(unpopulated, 'merge', '-q', 'sub');
+  assert.ok(fs.existsSync(path.join(unpopulated, 'sub')) && !fs.existsSync(path.join(unpopulated, 'sub', '.git')));
+  const r2 = await removeWorktree(repo, unpopulated);
+  assert.ok(r2.ok, r2.stderr);
   const clean = await removeWorktree(repo, bare);
   assert.ok(clean.ok, clean.stderr);
   assert.ok(!fs.existsSync(bare));
@@ -1269,13 +1280,15 @@ test("a worktree is removed only by --force, after Threadbear's own check, and a
 
 test("checkout and rebase flags that undo Threadbear's are refused however git lets them be shortened", { skip: process.platform === 'win32' }, async () => {
   const { repo } = withSubmodule();
-  for (const args of [['checkout', '--no-q', 'main'], ['checkout', '--no-quie', 'main'], ['checkout', '--rec', 'main'], ['checkout', '--recurse-submodules=yes', 'main'], ['rebase', '--cont'], ['rebase', '--sk'], ['rebase', '--edit-t'], ['fetch', '--recurse-sub', 'origin'], ['reset', '--recurse-submodules']]) {
+  for (const args of [['checkout', '--no-q', 'main'], ['checkout', '--no-quie', 'main'], ['checkout', '--rec', 'main'], ['checkout', '--recurse-submodules=yes', 'main'], ['rebase', '--cont'], ['rebase', '--sk'], ['rebase', '--edit-t'], ['fetch', '--recurse-sub', 'origin'], ['reset', '--recurse-submodules'],
+    // A -- taken as an option's value, and the other flags git takes back.
+    ['rebase', '-X', '--', '--continue'], ['fetch', '-o', '--', '--recurse-submodules', 'origin'], ['clone', '--recursive', repo, path.join(repo, 'x')], ['clone', '--tem=/tmp', repo, path.join(repo, 'y')], ['push', '--rec=check', 'origin'], ['status', '--ignore-submodules=none'], ['status', '--no-ig'], ['diff', '--ext-diff'], ['log', '--textconv'], ['show', '--ignore-submodules=dirty']]) {
     const refused = await untrustedGit(repo, args);
     assert.equal(refused.ok, false, args.join(' '));
     assert.match(refused.stderr, /doesn't run git/, args.join(' '));
   }
-  // Paths after -- are paths, and what keeps the flags is fine.
-  for (const args of [['checkout', '-q', 'main', '--', '--rec'], ['checkout', '--no-recurse-submodules', '-q', 'main']]) {
+  // What keeps the flags is fine.
+  for (const args of [['checkout', '--no-recurse-submodules', '-q', 'main'], ['status', '--porcelain', '--ignore-submodules=all'], ['diff', '--text', 'HEAD']]) {
     const r = await untrustedGit(repo, args);
     assert.doesNotMatch(r.stderr, /doesn't run git/, args.join(' '));
   }
@@ -1312,6 +1325,12 @@ test("a relative index file in a checkout reached through a link works, and a gi
   assert.ok((await untrustedGit(link, ['read-tree', 'HEAD'], { env: { GIT_INDEX_FILE: 'tmp-index' } })).ok);
   const r = await untrustedGit(link, ['add', '--', ':(literal)b.txt'], { env: { GIT_INDEX_FILE: 'tmp-index' } });
   assert.ok(r.ok, r.stderr);
+  // One with . or .. in it, whose folder a link could stand in for, isn't taken.
+  for (const odd of [path.join(root, 'r', '.', 'tmp-index').replace('/r/', '/r/./'), `${root}/link/../r/tmp-index`]) {
+    const refused = await untrustedGit(repo, ['add', '--', ':(literal)b.txt'], { env: { GIT_INDEX_FILE: odd } });
+    assert.equal(refused.ok, false, odd);
+    assert.match(refused.stderr, /plain one/);
+  }
   // The shallow file's removal, with the clone's git folder moved under it.
   const { repo: from, root: other } = raced();
   execFileSync('git', ['-C', from, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'second'], { stdio: 'pipe' });
