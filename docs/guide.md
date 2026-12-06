@@ -675,6 +675,9 @@ shown on the composer (the box you type in) and changed by clicking it.
   ahead (or Return in an empty message box) lets it start, back in the mode
   the thread had before. Send back, or just writing what you'd change, has
   it plan again. Once it's working, the same card ticks off its steps.
+  While it plans, your saved Always allow rules don't apply and its cards
+  offer no Always allow, and only you take it out of Plan first (Go ahead,
+  or changing its mode): the agent can't switch itself, or another thread.
   On the iPhone app the plan shows as a card in the thread: tap it to read
   the whole plan, copy it, or share it as a Markdown file (Save to Files,
   Notes, AirDrop). Typing what should change sends it back. Go ahead is
