@@ -126,7 +126,7 @@ Threadbear's tools, nothing, local tools, shells, or other open work,
 counting a prompted turn's sub-agents) and sends every event to
 `TurnWatch.send`, the only caller of `moveWatch`; the holder keeps the one
 timer and the one `ps` look, both the current state's, so leaving a state
-clears them. Its windows count only time the Mac was awake (a sleep clock,
+clears them. Its silent windows count only time the Mac was awake (a sleep clock,
 `awake-timer.ts`), as Node's timers run on through sleep (THREADBEAR-3S).
 Every state has a way out: a timer, a look under way, or Mike (a
 card, a Threadbear tool). Holes it closed: a wake (OpenCode starting a turn

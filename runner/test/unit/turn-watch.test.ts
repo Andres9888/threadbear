@@ -6,6 +6,7 @@ import {
   ACP_LOCAL_TOOL_STALL_MS, ACP_LOOK_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, UNSOLICITED_TOOL_STALL_MS,
   moveWatch, stallText, timerOf, TurnWatch, type Wait, type Watch, type WatchEvent, type WatchFacts, type WatchMove, type WatchOut, type WatchTimings,
 } from '../../src/adapters/acp/turn-watch.ts';
+import { SleepClock, SLEEP_TICK_MS } from '../../src/awake-timer.ts';
 
 const T: WatchTimings = {
   localTool: ACP_LOCAL_TOOL_STALL_MS,
@@ -292,25 +293,48 @@ test('TurnWatch keeps one timer, the state\'s, and drops a late look', async (t)
 test('TurnWatch counts only the time the Mac was awake', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
-  let slept = 0;
-  const pass = (ms: number, asleep = 0) => {
-    now += ms;
-    slept += asleep;
-    t.mock.timers.tick(ms);
+  const clock = new SleepClock(() => now);
+  // Awake, the clock ticks each second; asleep, nothing runs.
+  const pass = (ms: number, asleep = false) => {
+    if (asleep) {
+      now += ms;
+      t.mock.timers.tick(ms);
+      return;
+    }
+    for (let left = ms; left > 0; left -= SLEEP_TICK_MS) {
+      const step = Math.min(left, SLEEP_TICK_MS);
+      now += step;
+      clock.tick();
+      t.mock.timers.tick(step);
+    }
   };
   const acts: WatchOut[] = [];
-  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: { now: () => now, slept: () => slept } });
+  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock });
   w.send({ kind: 'prepare' });
   w.send({ kind: 'dispatch' });
   pass(60_000);
-  pass(30 * 60_000, 30 * 60_000);
+  pass(30 * 60_000, true);
   assert.deepEqual(acts, [], 'half an hour asleep is no time with no update');
   assert.equal(w.state.kind, 'silent');
-  pass(ACP_TURN_SILENCE_MS - 60_000 - 1);
+  // Up to a tick before a pause counts as awake.
+  pass(ACP_TURN_SILENCE_MS - 60_000 - 2 * SLEEP_TICK_MS);
   assert.deepEqual(acts, []);
-  pass(1);
+  pass(2 * SLEEP_TICK_MS);
   assert.equal(acts.length, 1, 'the twentieth awake minute ends it');
   assert.deepEqual(acts[0], { do: 'fail', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS } });
+});
+
+test('a Stop\'s grace stays a plain timer through sleep, inside the runner\'s own wait', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const acts: WatchOut[] = [];
+  const w = new TurnWatch({ read: () => facts(W.nothing), act: (o) => acts.push(o), look: async () => undefined, timings: () => T, clock: new SleepClock(() => now) });
+  w.send({ kind: 'prepare' });
+  w.send({ kind: 'dispatch' });
+  w.send({ kind: 'stop' });
+  now += 60 * 60_000;
+  t.mock.timers.tick(ACP_STOP_GRACE_MS);
+  assert.equal(acts[0]?.do, 'fail');
 });
 
 // ---- The guard: the adapter moves the watch only through TurnWatch.send.

@@ -44,13 +44,13 @@ export function awakeTimeout(ms: number, fn: () => void, now: () => number = () 
   };
 }
 
-// How long this process has been paused in all, by pauses longer than a few
-// ticks: on a Mac that's sleep, as Node's own clock (and so setTimeout) runs
-// on through it (THREADBEAR-3S, 6 Dec 2026). A tick or two late is a busy
-// loop, and counts as awake. `slept` looks at the clock itself too, so a
+// How long this process has been paused in all, by pauses of half a minute
+// or more: on a Mac that's sleep, as Node's own clock (and so setTimeout) runs
+// on through it (THREADBEAR-3S, 6 Dec 2026). Shorter gaps (a busy loop, a
+// starved process) count as awake. `slept` looks at the clock itself too, so a
 // timer that fires on waking, before the next tick, sees the pause.
 export const SLEEP_TICK_MS = 1_000;
-const PAUSE_MS = 5 * SLEEP_TICK_MS;
+const PAUSE_MS = 30_000;
 
 export class SleepClock {
   private last: number;

@@ -54,7 +54,9 @@ describe('sleep clock', () => {
       now += 1_050;
       c.tick();
     }
-    assert.equal(c.slept(), 0, 'a late tick is not sleep');
+    now += 20_000;
+    c.tick();
+    assert.equal(c.slept(), 0, 'a late tick or a 20 s stall of the loop is not sleep');
     now += 30 * 60_000;
     assert.equal(c.slept(), 30 * 60_000 - 1_000, 'a pause counts when asked, before the next tick');
     now += 500;
