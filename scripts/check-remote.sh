@@ -435,6 +435,31 @@ PING_SECS="${THREADBEAR_CHECK_PING_SECS:-30}"
 PING_MISSES="${THREADBEAR_CHECK_PING_MISSES:-4}"
 MAX_SECS="${THREADBEAR_CHECK_MAX_SECS:-10800}"
 DEADLINE=$(( $(date +%s) + MAX_SECS ))
+# Shared across watched() subshells, take_copylock and split_run (including
+# split halves) so laptop sleep shifts survive from one remote command to the
+# next (Codex review, 6 Dec 2026).
+deadline_owned=0
+if [ -n "${THREADBEAR_CHECK_DEADLINE_FILE:-}" ] && [ -f "$THREADBEAR_CHECK_DEADLINE_FILE" ]; then
+  deadline_file="$THREADBEAR_CHECK_DEADLINE_FILE"
+else
+  deadline_file="$(mktemp "${TMPDIR:-/tmp}/tb-check-deadline.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$deadline_file" ]; then
+    deadline_owned=1
+    printf '%s\n' "$DEADLINE" >"$deadline_file"
+  fi
+fi
+read_deadline() {
+  local d=""
+  [ -n "$deadline_file" ] && [ -f "$deadline_file" ] && d="$(cat "$deadline_file" 2>/dev/null)"
+  case "$d" in ""|*[!0123456789]*) printf '%s' "$DEADLINE" ;; *) printf '%s' "$d" ;; esac
+}
+write_deadline() {
+  [ -n "$deadline_file" ] || return 0
+  local cur
+  cur="$(read_deadline)"
+  [ "$1" -gt "$cur" ] 2>/dev/null || return 0
+  printf '%s\n' "$1" >"$deadline_file.$$.tmp" 2>/dev/null && mv -f "$deadline_file.$$.tmp" "$deadline_file" 2>/dev/null || rm -f "$deadline_file.$$.tmp"
+}
 PING=(ssh -o BatchMode=yes -o ConnectTimeout=20 -o ControlMaster=no -o ControlPath=none)
 
 # kill_tree <pid>: it and everything under it, all found before any is
@@ -487,14 +512,37 @@ watched() {
   pid=$!
   (
     misses=0
+    prev="$(date +%s)"
+    local_deadline="$(read_deadline)"
     while :; do
       for _ in $(seq 1 $((PING_SECS * 5))); do
         kill -0 "$pid" 2>/dev/null || exit 0
-        [ "$(date +%s)" -lt "$DEADLINE" ] || { kill_tree "$pid"; exit 2; }
+        now="$(date +%s)"
+        if [ $((now - prev)) -gt 15 ]; then
+          # Machine slept (e.g. lid closed while traveling): advance deadline
+          # by the sleep gap and reset ping misses so Wi-Fi has time to return.
+          local_deadline=$((local_deadline + now - prev))
+          write_deadline "$local_deadline"
+          misses=0
+        fi
+        prev="$now"
+        [ "$now" -lt "$local_deadline" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
-      if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then misses=0
-      else misses=$((misses + 1)); fi
+      ping_start="$(date +%s)"
+      if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
+        misses=0
+      else
+        ping_end="$(date +%s)"
+        if [ $((ping_end - ping_start)) -gt $((PING_SECS + 35)) ]; then
+          local_deadline=$((local_deadline + ping_end - ping_start))
+          write_deadline "$local_deadline"
+          misses=0
+        else
+          misses=$((misses + 1))
+        fi
+      fi
+      prev="$(date +%s)"
       [ "$misses" -lt "$PING_MISSES" ] || { kill_tree "$pid"; exit 1; }
     done
   ) &
@@ -924,8 +972,14 @@ take_copylock() {
   else /usr/bin/lockf -k "$1" /bin/sh -c "$hold" sh "$ready" "$$" "$release" & fi
   holder=$!
   # Waiting for another check from this checkout counts towards MAX_SECS too.
+  local cl_prev="$(date +%s)" cl_now
   until [ -e "$ready" ] || ! kill -0 "$holder" 2>/dev/null; do
-    if [ "$(date +%s)" -ge "$DEADLINE" ]; then kill_tree "$holder"; wait "$holder" 2>/dev/null; holder="" release=""; over_time busy; fi
+    cl_now="$(date +%s)"
+    if [ $((cl_now - cl_prev)) -gt 15 ]; then
+      write_deadline $(( $(read_deadline) + cl_now - cl_prev ))
+    fi
+    cl_prev="$cl_now"
+    if [ "$cl_now" -ge "$(read_deadline)" ]; then kill_tree "$holder"; wait "$holder" 2>/dev/null; holder="" release=""; over_time busy; fi
     sleep 0.2
   done
   # The helper gone with no ready file never had the lock (a lock file it
@@ -951,6 +1005,7 @@ finish() {
   drop_copylock
   [ -z "$sentinels" ] || rm -rf "$sentinels"
   [ -z "$split_dir" ] || rm -rf "$split_dir"
+  [ "$deadline_owned" = 1 ] && [ -n "$deadline_file" ] && rm -f "$deadline_file" "$deadline_file".*.tmp
 }
 trap finish EXIT
 # A signal stops everything this started, the ssh to the check host among
@@ -1044,7 +1099,7 @@ host_os() {
 # kept in <out file> and shown marked, its exit in <out file>.code.
 half() {
   (
-    env -u THREADBEAR_CHECK_PREFER THREADBEAR_CHECK_BUSY_EXIT="$SPLIT_BUSY" ${5:+"THREADBEAR_CHECK_MAX_SECS=$5"} \
+    env -u THREADBEAR_CHECK_PREFER THREADBEAR_CHECK_BUSY_EXIT="$SPLIT_BUSY" ${deadline_file:+"THREADBEAR_CHECK_DEADLINE_FILE=$deadline_file"} ${5:+"THREADBEAR_CHECK_MAX_SECS=$5"} \
       /bin/bash "$ROOT/scripts/check-remote.sh" "$2" ${ARGS[@]+"${ARGS[@]}"} --part "$3" </dev/null 2>&1
     echo "$?" >"$4.code"
   ) | tee "$4" | LC_ALL=C awk -v p="[$1] " '{ print p $0; fflush() }'
@@ -1064,7 +1119,7 @@ split_run() {
   echo "Splitting this check: the steps that need no Mac run on $lh, the ones that need a Mac on $mh, at the same time."
   # Each half gets what's left of this run's MAX_SECS, not a whole one of
   # its own from when it starts (Codex's review).
-  c=$((DEADLINE - $(date +%s)))
+  c=$(( $(read_deadline) - $(date +%s) ))
   [ "$c" -ge 1 ] || over_time busy
   half "no Mac" "$lh" linux "$sd/linux" "$c" &
   lpid=$!
@@ -1076,7 +1131,7 @@ split_run() {
   # No Linux host could take its half (gone, out of room): the Mac hosts
   # can run it too, after their own half, rather than nothing pass. Not for
   # a pair, where each step goes back only to where it ran.
-  c=$((DEADLINE - $(date +%s)))
+  c=$(( $(read_deadline) - $(date +%s) ))
   if [ -z "$PAIR_L" ] && couldnt_run "$lfirst" && [ "$c" -ge 1 ]; then
     echo "No host of $lh could take the half that needs no Mac, so it runs on $mh as well."
     half "no Mac" "$mh" linux "$sd/linux" "$c" &
