@@ -1271,6 +1271,11 @@ test("a worktree is removed only by --force, after Threadbear's own check, and a
   const unpopulated = wt('unpopulated');
   g(unpopulated, 'merge', '-q', 'sub');
   assert.ok(fs.existsSync(path.join(unpopulated, 'sub')) && !fs.existsSync(path.join(unpopulated, 'sub', '.git')));
+  // But a staged change to it does, which status here doesn't show.
+  const staged = wt('staged');
+  g(staged, 'merge', '-q', 'sub');
+  g(staged, 'update-index', '--cacheinfo', `160000,${g(repo, 'rev-parse', 'main').trim()},sub`);
+  assert.match(await worktreeRemovable(staged) ?? '', /staged submodule change/);
   const r2 = await removeWorktree(repo, unpopulated);
   assert.ok(r2.ok, r2.stderr);
   const clean = await removeWorktree(repo, bare);
@@ -1282,7 +1287,9 @@ test("checkout and rebase flags that undo Threadbear's are refused however git l
   const { repo } = withSubmodule();
   for (const args of [['checkout', '--no-q', 'main'], ['checkout', '--no-quie', 'main'], ['checkout', '--rec', 'main'], ['checkout', '--recurse-submodules=yes', 'main'], ['rebase', '--cont'], ['rebase', '--sk'], ['rebase', '--edit-t'], ['fetch', '--recurse-sub', 'origin'], ['reset', '--recurse-submodules'],
     // A -- taken as an option's value, and the other flags git takes back.
-    ['rebase', '-X', '--', '--continue'], ['fetch', '-o', '--', '--recurse-submodules', 'origin'], ['clone', '--recursive', repo, path.join(repo, 'x')], ['clone', '--tem=/tmp', repo, path.join(repo, 'y')], ['push', '--rec=check', 'origin'], ['status', '--ignore-submodules=none'], ['status', '--no-ig'], ['diff', '--ext-diff'], ['log', '--textconv'], ['show', '--ignore-submodules=dirty']]) {
+    ['rebase', '-X', '--', '--continue'], ['fetch', '-o', '--', '--recurse-submodules', 'origin'], ['clone', '--recursive', repo, path.join(repo, 'x')], ['clone', '--tem=/tmp', repo, path.join(repo, 'y')], ['push', '--rec=check', 'origin'], ['status', '--ignore-submodules=none'], ['status', '--no-ig'], ['diff', '--ext-diff'], ['log', '--textconv'], ['show', '--ignore-submodules=dirty'],
+    // A pathspec for clone, not off (Codex's and Gemini's nineteenth).
+    ['clone', '--recurse-submodules=no', repo, path.join(repo, 'z')]]) {
     const refused = await untrustedGit(repo, args);
     assert.equal(refused.ok, false, args.join(' '));
     assert.match(refused.stderr, /doesn't run git/, args.join(' '));
@@ -1326,7 +1333,7 @@ test("a relative index file in a checkout reached through a link works, and a gi
   const r = await untrustedGit(link, ['add', '--', ':(literal)b.txt'], { env: { GIT_INDEX_FILE: 'tmp-index' } });
   assert.ok(r.ok, r.stderr);
   // One with . or .. in it, whose folder a link could stand in for, isn't taken.
-  for (const odd of [path.join(root, 'r', '.', 'tmp-index').replace('/r/', '/r/./'), `${root}/link/../r/tmp-index`]) {
+  for (const odd of [path.join(root, 'r', '.', 'tmp-index').replace('/r/', '/r/./'), `${root}/link/../r/tmp-index`, 'sub/tmp-index', `${root}/fresh/`]) {
     const refused = await untrustedGit(repo, ['add', '--', ':(literal)b.txt'], { env: { GIT_INDEX_FILE: odd } });
     assert.equal(refused.ok, false, odd);
     assert.match(refused.stderr, /plain one/);

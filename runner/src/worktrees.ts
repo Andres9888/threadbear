@@ -116,11 +116,25 @@ export function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {
 export async function worktreeRemovable(where: string, untracked = false): Promise<string | undefined> {
   if (untracked) return undefined;
   const staged = await git(where, ['ls-files', '--stage', '-z']);
+  const committed = await git(where, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD']);
   const gitDir = await gitOut(where, ['rev-parse', '--absolute-git-dir']);
-  if (!staged.ok || !gitDir) return `git couldn't read ${where}`;
-  const links = staged.stdout.split('\0').filter((l) => l && (parseInt(l.slice(0, l.indexOf(' ')), 8) & 0o170000) === 0o160000);
-  const checkedOut = links.some((l) => fs.existsSync(path.join(where, l.slice(l.indexOf('\t') + 1), '.git')));
-  if (checkedOut || fs.statSync(path.join(gitDir, 'modules'), { throwIfNoEntry: false })?.isDirectory()) return 'working trees containing submodules cannot be moved or removed';
+  if (!staged.ok || !committed.ok || !gitDir) return `git couldn't read ${where}`;
+  const isLink = (l: string) => (parseInt(l.slice(0, l.indexOf(' ')), 8) & 0o170000) === 0o160000;
+  const name = (l: string) => l.slice(l.indexOf('\t') + 1);
+  // Each gitlink as path and commit, in the index and in HEAD: a staged
+  // change to one is a change status (which never looks at submodules
+  // here) doesn't show (Codex's nineteenth review).
+  const links = staged.stdout.split('\0').filter((l) => l && isLink(l));
+  const inIndex = new Set(links.map((l) => `${l.split(' ')[1]} ${name(l)}`));
+  const inHead = new Set(committed.stdout.split('\0').filter((l) => l && isLink(l)).map((l) => `${l.split(' ')[2]?.split('\t')[0]} ${name(l)}`));
+  if (inIndex.size !== inHead.size || [...inIndex].some((k) => !inHead.has(k))) return `'${where}' has a staged submodule change, use --force to delete it`;
+  try {
+    // A name that isn't UTF-8 can't be looked for, so counts as checked out.
+    const checkedOut = links.some((l) => name(l).includes('\uFFFD') || fs.existsSync(path.join(where, name(l), '.git')));
+    if (checkedOut || fs.statSync(path.join(gitDir, 'modules'), { throwIfNoEntry: false })?.isDirectory()) return 'working trees containing submodules cannot be moved or removed';
+  } catch (e) {
+    return `couldn't look for submodules in ${where}: ${e instanceof Error ? e.message : String(e)}`;
+  }
   // Untracked files shown whatever the config says (Gemini's eighteenth).
   const status = await git(where, ['status', '--porcelain', '--untracked-files=normal']);
   if (!status.ok) return `git couldn't read ${where}`;

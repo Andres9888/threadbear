@@ -1041,6 +1041,8 @@ function removeRemoved(s: Snapshot): void {
       throw e;
     }
     try {
+      // The folder checked again under the lock (Gemini's nineteenth).
+      if (fs.realpathSync(s.common) !== s.realCommon) throw new Error(`this repository's git folder moved, so git's removal of ${name} wasn't made.`);
       const st = fs.lstatSync(real, { throwIfNoEntry: false });
       if (!holding(lock, `${real}.lock`)) throw new Error(`another git took ${real}.lock, so git's removal of ${real} wasn't made.`);
       if (st?.isFile() && st.dev === dev && st.ino === ino) fs.unlinkSync(real);
@@ -1144,6 +1146,9 @@ function takeIndex(real: string, given: boolean): IndexCopy {
   }
   let dir: string | undefined;
   try {
+    // And still that folder once the lock's in it (Gemini's nineteenth).
+    const again = given ? fs.lstatSync(path.dirname(real), { throwIfNoEntry: false }) : undefined;
+    if (parent && (!again?.isDirectory() || again.isSymbolicLink() || again.dev !== parent.dev || again.ino !== parent.ino)) throw new Error("the index file's folder changed, so Threadbear left git add alone.");
     const folder = fs.realpathSync(path.dirname(real));
     const st = fs.lstatSync(real, { throwIfNoEntry: false });
     if (st && !st.isFile()) throw new Error("this repository's index isn't a plain file, so Threadbear left git add alone.");
@@ -1251,9 +1256,18 @@ const UNDOES: Record<string, readonly string[]> = {
   ...Object.fromEntries(['status', 'diff', 'diff-tree', 'diff-index', 'diff-files', 'show', 'log'].map((s) => [s, IGNORING])),
 };
 // And --text, an option of its own, not a short --textconv.
-const KEEPS = new Set(['--ignore-submodules=all', '--ignore-submodules', '--recurse-submodules=no', '--template=', '--text']);
+// Each only where it means that: clone's --recurse-submodules=no is a
+// pathspec, recursing into a submodule at no (Codex's and Gemini's
+// nineteenth reviews).
+const DIFFS = ['--ignore-submodules=all', '--ignore-submodules', '--text'];
+const KEEPS: Record<string, readonly string[]> = {
+  push: ['--recurse-submodules=no'],
+  fetch: ['--recurse-submodules=no'],
+  clone: ['--template='],
+  ...Object.fromEntries(['status', 'diff', 'diff-tree', 'diff-index', 'diff-files', 'show', 'log'].map((s) => [s, DIFFS])),
+};
 function undoes(sub: string | undefined, arg: string): boolean {
-  if (KEEPS.has(arg)) return false;
+  if ((KEEPS[sub ?? ''] ?? []).includes(arg)) return false;
   const name = arg.split('=')[0]!;
   return name.length > 2 && (UNDOES[sub ?? ''] ?? []).some((o) => o.startsWith(name) && (!o.startsWith('--no-') || name.length > 5));
 }
@@ -1383,7 +1397,9 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
         // folder is (so a checkout reached through a link works: Gemini's
         // seventeenth review). Only a plain path, no . or .. in it, whose
         // folder a link could stand in for unseen.
-        if (given && (path.normalize(given) !== given || given.split('/').some((p) => p === '..' || p === '.'))) throw new Error("the index file's path isn't a plain one, so Threadbear left git add alone.");
+        // A relative one only as a bare name, so no folder in its path is
+        // one a thread could link elsewhere (Gemini's nineteenth).
+        if (given && (path.normalize(given) !== given || given.endsWith(path.sep) || given.split(/[\\/]/).some((p) => p === '..' || p === '.') || (!path.isAbsolute(given) && /[\\/]/.test(given)))) throw new Error("the index file's path isn't a plain one, so Threadbear left git add alone.");
         index = takeIndex(given ? (path.isAbsolute(given) ? given : `${fs.realpathSync(dir)}${path.sep}${given}`) : path.join(gitDir, 'index'), !!given);
         if (!given && index.folder !== realGitDir) throw new Error("this repository's git folder moved while Threadbear looked at it, so it left git add alone.");
         for (const e of [env, listEnv]) e.GIT_INDEX_FILE = index.copy;
