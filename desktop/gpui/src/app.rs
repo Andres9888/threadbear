@@ -518,6 +518,24 @@ impl Threadbear {
                 cx,
             );
         });
+        // The element with the keyboard went from the window while its focus
+        // handle lived on (Back from a thread to the new-thread page leaves
+        // its message box focused in the kept pane, pane_cache.rs): GPUI then
+        // sends every key to the window's root, past the shell's actions, so
+        // ⌘], ⌥⌘↓ and ⌘K did nothing until a click (night of 5 Dec). The
+        // nearest focusable place still drawn has it instead, else the shell.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            let to = window
+                .focus_lost_restore_target(cx)
+                .unwrap_or_else(|| this.root_focus.clone());
+            // Leaves AppKit's keyboard where it is: a drawing's fallback, not a request.
+            window.focus(&to, cx);
+            // GPUI draws no frame for a focus moved from this listener, so
+            // the frame on screen would still have none and a second loss
+            // (⌘L into a box behind a page, Codex's and Gemini's reviews)
+            // would go unnoticed: one more frame records it.
+            window.defer(cx, |window, _| window.refresh());
+        });
         // A pin an agent asked to show may only be in Highlights once they've
         // been fetched: their coming is a moment to try it again.
         let side_changed = cx.observe(&side, |this: &mut Threadbear, _, cx| {
@@ -713,6 +731,7 @@ impl Threadbear {
                 side_changed,
                 main_context,
                 browser_watch,
+                focus_lost,
             ],
         };
         // Records nothing unless it's switched on in Settings (activity.rs).
