@@ -76,6 +76,9 @@ pub const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
 /// A page's pictures.
 pub struct Shelf {
     token: String,
+    /// Where its pictures are answered: the app's picture address, or a
+    /// page's own (a review card's, in WebKit).
+    base: String,
     inner: Mutex<Inner>,
 }
 
@@ -94,8 +97,20 @@ static SHELVES: LazyLock<Mutex<HashMap<String, Weak<Shelf>>>> = LazyLock::new(De
 
 impl Shelf {
     pub fn new() -> Arc<Shelf> {
+        let token = crate::preview_rules::token();
+        Shelf::made_at(format!("{}/{token}", data_pictures::ORIGIN), token)
+    }
+
+    /// A shelf whose pictures are answered at `base`/<n> by whoever holds
+    /// it (`made`), not through `find`.
+    pub fn at(base: String) -> Arc<Shelf> {
+        Shelf::made_at(base, crate::preview_rules::token())
+    }
+
+    fn made_at(base: String, token: String) -> Arc<Shelf> {
         let shelf = Arc::new(Shelf {
-            token: crate::preview_rules::token(),
+            token,
+            base,
             inner: Mutex::new(Inner::default()),
         });
         if let Ok(mut all) = SHELVES.lock() {
@@ -107,7 +122,7 @@ impl Shelf {
 
     /// Where picture `n` is answered.
     pub fn address(&self, n: usize) -> String {
-        format!("{}/{}/{n}", data_pictures::ORIGIN, self.token)
+        format!("{}/{n}", self.base)
     }
 
     /// `text` (a page, or a stylesheet) with its plainly written raster data:
@@ -142,9 +157,14 @@ impl Shelf {
         self.made_of(digest, &bytes)
     }
 
-    /// `bytes` (a page's picture file) made fit, held with the page. Blocks.
-    pub fn bound(&self, bytes: &[u8]) -> Result<Arc<Bounded>, Refused> {
-        self.made_of(threadbear_core::local_preview::digest(bytes), bytes)
+    /// `bytes` (a page's picture file, asked for at `address`) made fit,
+    /// held with the page. Kept by address as well as bytes: Chromium
+    /// decodes each address it's given apart, so each is charged (a page's
+    /// site allows only so many spellings of a file, `MAX_VARIANTS_PER_FILE`).
+    /// Blocks.
+    pub fn bound(&self, address: &str, bytes: &[u8]) -> Result<Arc<Bounded>, Refused> {
+        let digest = threadbear_core::local_preview::digest(bytes);
+        self.made_of(format!("{address}\n{digest}"), bytes)
     }
 
     fn made_of(&self, digest: String, bytes: &[u8]) -> Result<Arc<Bounded>, Refused> {
@@ -182,11 +202,14 @@ pub fn is_picture_address(url: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// The shelf and number `url` names, while its page is open.
+/// The shelf and number `url` names, while its page is open. Only its one
+/// spelling: with a query each would be decoded apart, for one charge.
 pub fn find(url: &str) -> Option<(Arc<Shelf>, usize)> {
     let rest = url.strip_prefix(data_pictures::ORIGIN)?.strip_prefix('/')?;
-    let rest = rest.split(['?', '#']).next()?;
     let (token, n) = rest.split_once('/')?;
+    if !n.bytes().all(|b| b.is_ascii_digit()) || (n.len() > 1 && n.starts_with('0')) {
+        return None;
+    }
     let n = n.parse::<usize>().ok()?;
     let shelf = SHELVES.lock().ok()?.get(token)?.upgrade()?;
     Some((shelf, n))
@@ -227,6 +250,11 @@ mod tests {
         let (found, n) = find(&address).unwrap();
         assert!(Arc::ptr_eq(&found, &shelf) && n == 0);
         assert!(find(&format!("{}/nope/0", data_pictures::ORIGIN)).is_none());
+        // One spelling of each: no query, fragment or leading zero.
+        for other in ["?1", "#x", "/", "x"] {
+            assert!(find(&format!("{address}{other}")).is_none(), "{other}");
+        }
+        assert!(find(&address.replace("/0", "/00")).is_none());
         assert!(!is_picture_address(
             "https://pictures.threadbear.invalid.evil/x"
         ));

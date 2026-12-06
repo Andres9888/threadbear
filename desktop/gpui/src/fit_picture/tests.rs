@@ -1425,7 +1425,18 @@ fn chromiums_pages_take_pictures_through_the_books() {
     assert_eq!((made.width, made.height), (40, 30));
     assert!(made.png.starts_with(b"\x89PNG"));
     // A local page's picture file, the same way.
-    assert!(shelf.bound(&png_header(9000, 9000, 0)).is_err());
-    assert!(shelf.bound(b"\0\0\0\x1cftypavif").is_err());
-    assert_eq!(shelf.bound(&png(8, 8)).unwrap().width, 8);
+    assert!(shelf
+        .bound("/bomb.png", &png_header(9000, 9000, 0))
+        .is_err());
+    assert!(shelf.bound("/a.avif", b"\0\0\0\x1cftypavif").is_err());
+    let small = png(8, 8);
+    let once = shelf.bound("/a.png", &small).unwrap();
+    assert_eq!(once.width, 8);
+    // Asked again the same way: one PNG and one hold. Another spelling,
+    // which Chromium decodes apart: held apart.
+    assert!(Arc::ptr_eq(&once, &shelf.bound("/a.png", &small).unwrap()));
+    assert!(!Arc::ptr_eq(
+        &once,
+        &shelf.bound("/a.png?2", &small).unwrap()
+    ));
 }

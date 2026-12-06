@@ -6,6 +6,7 @@
 use crate::pictures;
 use cef::*;
 use std::os::raw::c_int;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// One answer being given: the bytes and how far they've been read.
@@ -73,6 +74,7 @@ pub(crate) fn answering(make: Make, slow: bool, headers: Headers) -> ResourceHan
         slow,
         headers,
         Arc::new(Mutex::new(Answer::default())),
+        Arc::new(AtomicBool::new(false)),
     )
 }
 
@@ -82,6 +84,9 @@ wrap_resource_handler! {
         slow: bool,
         headers: Headers,
         answer: Arc<Mutex<Answer>>,
+        // Chromium no longer wants it (its page closed): a picture still
+        // waiting its turn isn't made, and lets go of its page's shelf.
+        cancelled: Arc<AtomicBool>,
     }
 
     impl ResourceHandler {
@@ -93,8 +98,11 @@ wrap_resource_handler! {
                 let Some(callback) = callback.map(|c| c.clone()) else {
                     return 0;
                 };
-                let answer = self.answer.clone();
+                let (answer, cancelled) = (self.answer.clone(), self.cancelled.clone());
                 pictures::later(move || {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
                     let made = make();
                     if let Ok(mut now) = answer.lock() {
                         *now = made;
@@ -151,6 +159,8 @@ wrap_resource_handler! {
             i32::from(n > 0)
         }
 
-        fn cancel(&self) {}
+        fn cancel(&self) {
+            self.cancelled.store(true, Ordering::Release);
+        }
     }
 }

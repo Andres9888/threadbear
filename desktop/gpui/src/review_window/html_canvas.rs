@@ -145,7 +145,13 @@ struct CardEntry {
     shot: usize,
     path: PathBuf,
     digest: String,
+    /// The data: pictures taken out of its page, answered only as the app
+    /// made them (Daybreak 236 review: a card is an agent's html too).
+    pictures: Arc<threadbear_web::pictures::Shelf>,
 }
+
+/// Where a card's own pictures are answered, under its origin.
+const CARD_PICTURES: &str = "__threadbear_picture/";
 
 /// Stills made fit for WebKit, by option and shot, each with its room in
 /// the books (fit_picture::for_browser), kept while the review is open.
@@ -496,10 +502,32 @@ extern "C" fn tb_canvas_serve(
     };
     let asked = path_and_q.split('#').next().unwrap_or("");
     let rel_path = asked.split('?').next().unwrap_or("");
+    // Pictures only from its own origin, which answers with what the app made
+    // of the data: pictures written into the page, never one as written.
     let csp = format!(
-        "default-src tb-card://{token} 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src tb-card://{token} data: blob:; frame-src tb-card://{token}; worker-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"
+        "default-src tb-card://{token} 'unsafe-inline' 'unsafe-eval' data: blob:; img-src tb-card://{token}; connect-src tb-card://{token} data: blob:; frame-src tb-card://{token}; worker-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"
     );
-    let Some(served) = card.site.serve_asked(asked, rel_path) else {
+    if let Some(n) = rel_path.strip_prefix(CARD_PICTURES) {
+        let made = (asked == rel_path)
+            .then(|| n.parse::<usize>().ok())
+            .flatten()
+            .filter(|_| !n.starts_with('0') || n == "0")
+            .and_then(|n| card.pictures.made(n).ok());
+        match made {
+            Some(made) => fill_response(
+                out,
+                200,
+                "image/png",
+                Some(&csp),
+                Some(CARD_PERMISSIONS_HEADER),
+                made.png.to_vec(),
+                None,
+            ),
+            None => fill_not_found(out),
+        }
+        return;
+    }
+    let Some(mut served) = card.site.serve_asked(asked, rel_path) else {
         fill_response(
             out,
             404,
@@ -511,6 +539,11 @@ extern "C" fn tb_canvas_serve(
         );
         return;
     };
+    if served.mime.starts_with("text/html") {
+        if let Ok(text) = std::str::from_utf8(&served.data) {
+            served.data = Arc::from(card.pictures.take_from(text).into_bytes());
+        }
+    }
     let total = served.data.len() as u64;
     if let Some(rh) = range_header {
         if let Some((start, end)) = parse_range(rh, total) {
@@ -757,9 +790,14 @@ fn build_serve_data(
                             let encoded = threadbear_web::preview_rules::encode_path(&site.page);
                             let card_url = format!("tb-card://{token}/{encoded}");
                             card_urls.insert((oi, si), card_url);
+                            let pictures = threadbear_web::pictures::Shelf::at(format!(
+                                "tb-card://{token}/{}",
+                                CARD_PICTURES.trim_end_matches('/')
+                            ));
                             cards.insert(
                                 token.clone(),
                                 CardEntry {
+                                    pictures,
                                     token,
                                     site: Arc::new(site),
                                     option: oi,
@@ -1361,6 +1399,26 @@ mod tests {
         let serve = &source[source.find("if parts[0] == \"still\"").unwrap()..];
         let serve = &serve[..serve.find("} else if parts[0] == \"media\"").unwrap()];
         assert!(serve.contains("still_for_webkit(") && !serve.contains("serve_file_with_range"));
+    }
+
+    // A review's html card is an agent's page too: its pictures come only
+    // from its own origin, which answers its data: pictures as the app made
+    // them, and never a data: or blob: one as written.
+    #[test]
+    fn a_cards_pictures_are_only_ones_the_app_made() {
+        let source = include_str!("html_canvas.rs");
+        let card = &source[source.find("// Sealed HTML option card").unwrap()..];
+        let card = &card[..card.find("fn parse_event").unwrap()];
+        assert!(card.contains("img-src tb-card://{token};"));
+        assert!(
+            card.contains("card.pictures.made(n)")
+                && card.contains("card.pictures.take_from(text)")
+        );
+        let shelf =
+            threadbear_web::pictures::Shelf::at("tb-card://abc/__threadbear_picture".into());
+        let page = shelf.take_from("<img src=\"data:image/png;base64,iVBORw0KGgo=\">");
+        assert_eq!(page, "<img src=\"tb-card://abc/__threadbear_picture/0\">");
+        assert_eq!(super::CARD_PICTURES, "__threadbear_picture/");
     }
 
     #[test]

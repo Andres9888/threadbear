@@ -885,7 +885,7 @@ pub(crate) fn decode_now<T>(
     plan: impl FnOnce((u32, u32)) -> Plan,
     then: impl FnOnce(image::RgbaImage) -> Option<T>,
 ) -> Result<T, Missed> {
-    decode_now_within(&BOOKS, read, plan, LIMITS.max_side, then)
+    decode_now_within(&BOOKS, read, plan, LIMITS.max_side, |_| 0, then).map(|(made, _)| made)
 }
 
 /// `bytes` reserved in the books there and then, waiting a while for room
@@ -912,13 +912,18 @@ fn reserve_now(ledger: Ledger, bytes: u64) -> Result<Lease, Missed> {
     }
 }
 
+/// `decode_now` against `ledger`, kept to `max_side`, with `keep` bytes more
+/// reserved in the same turn and the same reservation (so pictures waiting
+/// their turn hold nothing: Codex, Daybreak 236 review) and handed back,
+/// still reserved, with what `then` made.
 fn decode_now_within<T>(
     ledger: Ledger,
     read: impl FnOnce() -> Option<Vec<u8>>,
     plan: impl FnOnce((u32, u32)) -> Plan,
     max_side: u32,
+    keep: impl FnOnce((u32, u32)) -> u64,
     then: impl FnOnce(image::RgbaImage) -> Option<T>,
-) -> Result<T, Missed> {
+) -> Result<(T, Lease), Missed> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = read().ok_or(Missed::Failed)?;
@@ -932,7 +937,8 @@ fn decode_now_within<T>(
     };
     let need = image_budget::peak_bytes(bytes.len() as u64, Some(size), false, &limits)
         .saturating_add(plan.made_bytes);
-    let _lease = reserve_now(ledger, need)?;
+    let keep = keep(size);
+    let mut lease = reserve_now(ledger, need.saturating_add(keep))?;
     let decoded = image_budget::decode(&bytes, &limits).map_err(|refused| match refused {
         Refused::Busy => Missed::Busy,
         _ => Missed::Failed,
@@ -943,7 +949,12 @@ fn decode_now_within<T>(
     for pixel in buffer.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    then(buffer).ok_or(Missed::Failed)
+    let made = then(buffer).ok_or(Missed::Failed)?;
+    // The decode's part given back; what's kept stays.
+    let done = lease.bytes.saturating_sub(keep);
+    open(ledger).release(done);
+    lease.bytes -= done;
+    Ok((made, lease))
 }
 
 // What a browser is handed (Daybreak 236, 237, 238). WebKit's review canvas
@@ -1050,14 +1061,10 @@ pub(crate) fn for_browser_in(
             ..LIMITS
         },
     );
-    // Room for what the browser will hold, taken before the work: a PNG is
-    // at most a little over its pixels.
+    // Room for what the browser will hold, taken in the decode's own turn
+    // and reservation: a PNG is at most a little over its pixels.
     let area = u64::from(fitted.0) * u64::from(fitted.1);
-    let mut held = Held::new(reserve_now(
-        ledger,
-        browser_cost(fitted, area * 4 + (1 << 20)),
-    )?);
-    let png = decode_now_within(
+    let (png, lease) = decode_now_within(
         ledger,
         move || Some(bytes),
         |_| Plan {
@@ -1066,6 +1073,7 @@ pub(crate) fn for_browser_in(
             made_bytes: area * 4 + (1 << 20),
         },
         BROWSER_SIDE,
+        |_| browser_cost(fitted, area * 4 + (1 << 20)),
         |picture| {
             let size = picture.dimensions();
             let mut png = Vec::new();
@@ -1084,6 +1092,7 @@ pub(crate) fn for_browser_in(
             Some((png, size))
         },
     )?;
+    let mut held = Held::new(lease);
     let (png, size) = png;
     held.shrink_to(browser_cost(size, png.len() as u64));
     Ok(ForBrowser { png, size, held })

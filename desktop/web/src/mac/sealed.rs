@@ -184,10 +184,10 @@ wrap_resource_request_handler! {
     }
 }
 
+// A sealed page's own requests: what `may_load` allows, and the app's
+// picture address, answered here with pictures the app made fit, never from
+// the network. Everything else is cancelled.
 wrap_resource_request_handler! {
-    /// A sealed page's own requests: what `may_load` allows, and the app's
-    /// picture address, answered here with pictures the app made fit, never
-    /// from the network. Everything else is cancelled.
     pub(crate) struct SealedResources;
 
     impl ResourceRequestHandler {

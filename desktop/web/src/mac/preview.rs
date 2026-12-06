@@ -71,9 +71,8 @@ wrap_resource_request_handler! {
             let request = request?;
             let url = CefString::from(&request.url()).to_string();
             let picture_load = matches!(request.resource_type(), ResourceType::IMAGE | ResourceType::FAVICON);
-            let preview = self.preview.clone();
             let headers: Headers = {
-                let preview = preview.clone();
+                let preview = self.preview.clone();
                 Arc::new(move |answer: &Answer| {
                     let mut headers = plain_headers(answer);
                     // The page can't loosen it, and a 404's carries the stricter one.
@@ -83,7 +82,7 @@ wrap_resource_request_handler! {
                 })
             };
             if crate::pictures::is_picture_address(&url) {
-                let shelf = preview.shelf.clone();
+                let shelf = self.preview.shelf.clone();
                 return Some(answering(Box::new(move || Answer::picture(&url, Some(&shelf))), true, headers));
             }
             let path = own_path(&url, &self.preview.origin)?;
@@ -91,8 +90,9 @@ wrap_resource_request_handler! {
             // (Site::serve_asked): `big.png?1` and `big.png?2` are two.
             let asked = asked_address(&url, &self.preview.origin)?;
             let picture = picture_load || threadbear_core::local_preview::is_picture_name(&path);
+            let preview = self.preview.clone();
             let make: Make = Box::new(move || match preview.site.serve_asked(&asked, &path) {
-                Some(served) => answer_of(&preview, served, picture),
+                Some(served) => answer_of(&preview, &asked, served, picture),
                 None => Answer::missing(),
             });
             Some(answering(make, picture, headers))
@@ -121,11 +121,12 @@ wrap_cookie_access_filter! {
 /// What the view is answered with for a file its site served.
 fn answer_of(
     preview: &PreviewSite,
+    asked: &str,
     served: threadbear_core::local_preview::Served,
     picture: bool,
 ) -> Answer {
     if picture || served.mime.starts_with("image/") {
-        return match preview.shelf.bound(&served.data) {
+        return match preview.shelf.bound(asked, &served.data) {
             Ok(made) => Answer::ok("image/png", made.png.clone()),
             Err(_) => Answer::missing(),
         };
