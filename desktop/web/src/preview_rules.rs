@@ -1,5 +1,5 @@
 // What a local page previewed in the app may do (file.htmlpreview,
-// file.runthem, review.media), with nothing of Chromium's in it so it's tested
+// review.media), with nothing of Chromium's in it so it's tested
 // on any system. mac/preview.rs acts on them. The Swift app's
 // LocalPreviewSchemeHandler and PreviewSandbox, moved onto Chromium:
 //

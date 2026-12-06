@@ -905,39 +905,61 @@ fn css_urls(text: &str, limit: usize) -> Vec<String> {
     out
 }
 
-/// Whether a page has scripts of its own: a `<script`, an `on...=` handler in
-/// a tag or a `javascript:` link anywhere counts, even in a comment. Static
-/// pages without scripts stay plain so their text can still be copied.
+/// Whether a page has scripts of its own: a `<script` tag, an `on...=` handler
+/// in a tag or a `javascript:` URL in a tag, ignoring HTML comments. Static
+/// pages without scripts stay plain so their text can still be copied and
+/// `data:`/`blob:` frames keep working.
 pub fn has_scripts(html: &[u8]) -> bool {
     let text = &html[..html.len().min(SCRIPT_SCAN_BYTES)];
-    if find_all_ci(text, b"<script").next().is_some()
-        || find_all_ci(text, b"javascript:").next().is_some()
-    {
-        return true;
-    }
-    // A handler: a space, `on`, letters, spaces, `=`, where the last `<`
-    // before it comes after the last `>`.
-    let (mut last_open, mut last_close): (Option<usize>, Option<usize>) = (None, None);
+    let mut in_tag = false;
     let mut i = 0;
     while i < text.len() {
         let b = text[i];
-        if b == b'<' {
-            last_open = Some(i);
-        } else if b == b'>' {
-            last_close = Some(i);
-        } else if is_space(b) && starts_ci(text, i + 1, b"on") {
-            let mut j = i + 3;
-            let letters = j;
-            while j < text.len() && text[j].is_ascii_alphabetic() {
-                j += 1;
+        if !in_tag && text[i..].starts_with(b"<!--") {
+            if text[i..].starts_with(b"<!-->") {
+                i += 5;
+                continue;
             }
-            if j > letters {
-                while j < text.len() && is_space(text[j]) {
+            if text[i..].starts_with(b"<!--->") {
+                i += 6;
+                continue;
+            }
+            let Some(rel) = text[i + 4..].windows(3).position(|w| w == b"-->") else {
+                break;
+            };
+            i = i + 4 + rel + 3;
+            continue;
+        }
+        if b == b'<' {
+            if starts_ci(text, i, b"<script")
+                && text
+                    .get(i + 7)
+                    .is_none_or(|&c| is_space(c) || c == b'/' || c == b'>')
+            {
+                return true;
+            }
+            if text.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+                in_tag = true;
+            }
+        } else if b == b'>' {
+            in_tag = false;
+        } else if in_tag {
+            if (b == b'j' || b == b'J') && starts_ci(text, i, b"javascript:") {
+                return true;
+            }
+            if is_space(b) && starts_ci(text, i + 1, b"on") {
+                let mut j = i + 3;
+                let letters = j;
+                while j < text.len() && text[j].is_ascii_alphabetic() {
                     j += 1;
                 }
-                let in_tag = last_open.is_some_and(|o| last_close.is_none_or(|c| o > c));
-                if text.get(j) == Some(&b'=') && in_tag {
-                    return true;
+                if j > letters {
+                    while j < text.len() && is_space(text[j]) {
+                        j += 1;
+                    }
+                    if text.get(j) == Some(&b'=') {
+                        return true;
+                    }
                 }
             }
         }

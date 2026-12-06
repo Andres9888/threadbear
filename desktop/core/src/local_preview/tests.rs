@@ -316,7 +316,24 @@ fn finding_scripts() {
     assert!(yes("<p> x <img\nsrc=a.png ONERROR=go()>"));
     assert!(yes("<<< <div onclick=go()"), "an unclosed tag still counts");
     assert!(!yes("<p>a</p> onclick=go()"));
-    assert!(yes("<!-- <script> -->"), "even in a comment");
+    assert!(!yes("<!-- <script> -->"), "commented script stays static");
+    assert!(
+        !yes("<!-- <div onclick=x> <a href=\"javascript:y()\"> -->"),
+        "commented handler and javascript url stay static"
+    );
+    assert!(yes("<!-- ok --><script>draw()</script>"));
+    assert!(yes("<!--><script>draw()</script>"));
+    assert!(yes("<!---><script>draw()</script>"));
+    assert!(yes("<div title=\"<!--\"><script>draw()</script>"));
+    assert!(
+        !yes("<p>Mentioning javascript: in prose</p>"),
+        "prose javascript: stays static"
+    );
+    assert!(
+        !yes("<p>1 < 2 and javascript: foo</p>"),
+        "bare < does not start a tag"
+    );
+    assert!(!yes("<scripting>not a script tag</scripting>"));
     assert!(yes("<a href=\"JavaScript:go()\">"));
     assert!(yes("é <b onmouseover\t=x> 😀"));
     assert!(!yes("😀<b>😀</b> onmouseover=x"));
