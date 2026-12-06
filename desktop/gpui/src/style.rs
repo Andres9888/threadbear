@@ -200,6 +200,8 @@ pub enum Font {
     System,
     Serif,
     Mono,
+    /// OpenDyslexic 3 (opendyslexic.org), bundled in fonts/opendyslexic.
+    OpenDyslexic,
 }
 
 static FONT: AtomicU32 = AtomicU32::new(0);
@@ -208,7 +210,13 @@ impl Font {
     /// What a fresh install, or settings with no font saved, get. FONT starts
     /// at 0, so it's first in ALL as well.
     pub const DEFAULT: Font = Font::Allo;
-    pub const ALL: [Font; 4] = [Font::Allo, Font::System, Font::Serif, Font::Mono];
+    pub const ALL: [Font; 5] = [
+        Font::Allo,
+        Font::System,
+        Font::Serif,
+        Font::Mono,
+        Font::OpenDyslexic,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -216,6 +224,7 @@ impl Font {
             Font::Serif => "serif",
             Font::Mono => "mono",
             Font::Allo => "allo",
+            Font::OpenDyslexic => "opendyslexic",
         }
     }
 
@@ -232,6 +241,7 @@ impl Font {
             Font::Serif => "Serif",
             Font::Mono => "Monospaced",
             Font::Allo => "Allo",
+            Font::OpenDyslexic => "OpenDyslexic 3",
         }
     }
 
@@ -246,6 +256,7 @@ impl Font {
             Font::Serif => Some("Noto Serif".into()),
             Font::Mono => Some(cx.theme().mono_font_family.clone()),
             Font::Allo => Some("Allo".into()),
+            Font::OpenDyslexic => Some("OpenDyslexic3".into()),
         }
     }
 }
