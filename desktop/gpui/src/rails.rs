@@ -1024,7 +1024,7 @@ impl Threadbear {
                 .any(|a| !a.ticked.unwrap_or(false))
                 && thread.asks_seq.is_some();
             if !project_page {
-                right.push(json!({ "title": "Highlights", "dot": open_ask, "active": showing(shell::HIGHLIGHTS) }));
+                right.push(json!({ "title": "Highlights", "tip": self.shortcut_tip("Highlights", ShortcutCommand::TogglePanels), "dot": open_ask, "active": showing(shell::HIGHLIGHTS) }));
             }
             for p in thread.panels.iter().flatten() {
                 if let (Some(id), Some(title)) = (p["id"].as_str(), p["title"].as_str()) {
