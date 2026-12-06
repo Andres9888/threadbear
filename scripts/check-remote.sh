@@ -550,7 +550,14 @@ watched() {
         [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
+      kill -0 "$pid" 2>/dev/null || exit 0
       ping_start="$(date +%s)"
+      if [ $((ping_start - prev)) -gt 15 ]; then
+        credit_sleep "$prev" "$ping_start"
+        misses=0
+      fi
+      prev="$ping_start"
+      [ "$ping_start" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
       if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
         ping_ok=1
       else

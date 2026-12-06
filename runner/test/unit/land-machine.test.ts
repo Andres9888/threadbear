@@ -2,6 +2,7 @@
 // entry supersession for `tb land` (runner/src/land-machine.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -313,5 +314,215 @@ test('a timed-out check whose wrapper exits early still kills its reparented bac
     assert.equal(alive, false, `reparented worker pid ${workerPid} should have been killed`);
   } finally {
     Object.assign(landLimits, before);
+  }
+});
+
+test('a halved retry does not evict a carried entry already cleared by isolation', async () => {
+  const { main } = makeRepo();
+  const common = path.join(main, '.git');
+  const a = makeBranch(main, 'a0000000');
+  const b = makeBranch(main, 'b0000000');
+  const c = makeBranch(main, 'c0000000');
+  const u = makeBranch(main, 'd0000000');
+  const d = makeBranch(main, 'e0000000');
+  const e = makeBranch(main, 'f0000000');
+  const f = makeBranch(main, '10000000');
+  commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
+  commit(b.path, { 'b.txt': 'b\n' }, 'Add b');
+  commit(c.path, { 'c.txt': 'c\n' }, 'Add c');
+  commit(u.path, { 'u.txt': 'u\n' }, 'Add u');
+  commit(d.path, { 'd.txt': 'd\n' }, 'Add d');
+  commit(e.path, { 'e.txt': 'e\n' }, 'Add e');
+  commit(f.path, { 'f.txt': 'f\n' }, 'Add f');
+  const base = sh(main, 'git rev-parse main');
+
+  // Pairwise failure: b.txt and c.txt fail "unit tests" only together; every
+  // branch passes alone (including u, which is unrelated and already at 1 fail).
+  const pairCheck =
+    'if [ -n "${THREADBEAR_CHECK_ONLY:-}" ]; then ' +
+    'if [ -f b.txt ] && [ -f c.txt ]; then echo \'FAIL  unit tests  1s\'; echo \'To run only what failed again: --only "unit tests"\'; echo \'--only ran: "unit tests"\'; exit 1; fi; ' +
+    'echo \'ok    unit tests  1s\'; echo \'--only ran: "unit tests"\'; exit 0; fi; ' +
+    'if [ -f b.txt ] && [ -f c.txt ]; then echo \'FAIL  unit tests  1s\'; echo \'To run only what failed again: --only "unit tests"\'; exit 1; fi; exit 0';
+
+  const enqueueDead = (wt: ReturnType<typeof makeBranch>, idx: number, carriedFails = 0) => {
+    const commitSha = sh(wt.path, 'git rev-parse HEAD');
+    const entry = joinQueue(common, { branch: wt.branch, path: wt.path, base, commit: commitSha, check: pairCheck, checkFrom: '' });
+    writeEntry(common, { ...entry, pid: 2 ** 22 + 12000 + idx, at: 1000 + idx, inCheckAt: Date.now() - 5000 + idx * 100, ...(carriedFails ? { carriedFails } : {}) });
+    return entry;
+  };
+  enqueueDead(b, 1);
+  enqueueDead(c, 2);
+  const carriedU = enqueueDead(u, 3, 1);
+  enqueueDead(d, 4);
+  enqueueDead(e, 5);
+  enqueueDead(f, 6);
+
+  const cap = capture();
+  const code = await land({ ...a, check: pairCheck }, cap.opts);
+  assert.equal(code, 0, cap.err.join('\n'));
+  const afterU = readEntry(common, carriedU.id);
+  assert.ok(afterU, 'cleared carried entry u must not be evicted on halved retry');
+  assert.equal(afterU.carriedFails, 1, 'carriedFails must not increment on halved retry for an already-cleared part');
+});
+
+test('a reparented background worker dies when the landing process gets SIGKILL after wrapper exit', { skip: process.platform === 'win32' }, async () => {
+  const { root, main } = makeRepo();
+  const a = makeBranch(main, 'a0000000');
+  commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
+  const pidFile = path.join(root, 'worker.pid');
+  const wrapperPidFile = path.join(root, 'wrapper.pid');
+  const runnerScript = path.join(root, 'run-land.ts');
+  const worktreesMod = path.resolve(import.meta.dirname, '../../src/worktrees.ts');
+  const checkCmd = `echo $$ > "${wrapperPidFile}"; sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & exit 0`;
+  fs.writeFileSync(
+    runnerScript,
+    [
+      `import { land, landLimits } from ${JSON.stringify(worktreesMod)};`,
+      'landLimits.checkMaxMs = 60_000;',
+      'landLimits.checkWallMaxMs = 60_000;',
+      `await land({ ...(${JSON.stringify(a)}), check: ${JSON.stringify(checkCmd)} }, { out: () => {}, err: () => {} });`,
+    ].join('\n'),
+  );
+  const child = spawn(process.execPath, [runnerScript], { stdio: 'ignore' });
+  let workerPid = 0;
+  try {
+    let wrapperPid = 0;
+    for (let i = 0; i < 300; i++) {
+      if (fs.existsSync(pidFile) && fs.existsSync(wrapperPidFile)) {
+        const w = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        const wp = Number(fs.readFileSync(wrapperPidFile, 'utf8').trim());
+        if (w > 0 && wp > 0) {
+          workerPid = w;
+          wrapperPid = wp;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(workerPid > 0 && wrapperPid > 0, 'worker and wrapper should have recorded their pids');
+
+    // Wait until the wrapper process itself has exited before killing the landing process.
+    let wrapperAlive = true;
+    for (let i = 0; i < 100; i++) {
+      try {
+        process.kill(wrapperPid, 0);
+      } catch {
+        wrapperAlive = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(wrapperAlive, false, 'wrapper should have exited before landing SIGKILL');
+
+    child.kill('SIGKILL');
+    await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+
+    let alive = true;
+    for (let i = 0; i < 40; i++) {
+      try {
+        process.kill(workerPid, 0);
+      } catch {
+        alive = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(alive, false, `background worker pid ${workerPid} should have been killed after landing SIGKILL`);
+  } finally {
+    try { child.kill('SIGKILL'); } catch {}
+    if (workerPid > 0) {
+      try { process.kill(workerPid, 'SIGKILL'); } catch {}
+    }
+  }
+});
+
+test('a setsid helper holding stderr open keeps the guard PGID reserved until timeout SIGKILL', { skip: process.platform === 'win32' }, async () => {
+  const { root, main } = makeRepo();
+  const a = makeBranch(main, 'a0000000');
+  commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
+  const pgidFile = path.join(root, 'guard.pgid');
+  const wrapperPidFile = path.join(root, 'wrapper.pid');
+  const termFile = path.join(root, 'term.seen');
+  const helperPidFile = path.join(root, 'helper.pid');
+  const helperScript = path.join(root, 'spawn-setsid.mjs');
+  fs.writeFileSync(
+    helperScript,
+    [
+      'import { spawn } from "node:child_process";',
+      'import fs from "node:fs";',
+      `const h = spawn(process.execPath, ["-e", "setTimeout(() => {}, 8500)"], { detached: true, stdio: ["ignore", "ignore", 2] });`,
+      `fs.writeFileSync(${JSON.stringify(helperPidFile)}, String(h.pid));`,
+      'h.unref();',
+    ].join('\n'),
+  );
+  const before = { ...landLimits };
+  Object.assign(landLimits, { checkMaxMs: 1_000, checkWallMaxMs: 15_000 });
+  let helperPid = 0;
+  try {
+    const cmd =
+      `ps -o pgid= -p $$ | tr -d " " > "${pgidFile}"; ` +
+      `echo $$ > "${wrapperPidFile}"; ` +
+      `sh -c 'trap "echo term > \"${termFile}\"; exit 0" TERM; sleep 60 & wait' >/dev/null 2>&1 & ` +
+      `"${process.execPath}" "${helperScript}"; exit 0`;
+    const cap = capture();
+    const landPromise = land({ ...a, check: cmd }, cap.opts);
+
+    let guardPgid = 0;
+    let wrapperPid = 0;
+    for (let i = 0; i < 300; i++) {
+      if (fs.existsSync(pgidFile) && fs.existsSync(wrapperPidFile) && fs.existsSync(helperPidFile)) {
+        const g = Number(fs.readFileSync(pgidFile, 'utf8').trim());
+        const wp = Number(fs.readFileSync(wrapperPidFile, 'utf8').trim());
+        const h = Number(fs.readFileSync(helperPidFile, 'utf8').trim());
+        if (g > 0 && wp > 0 && h > 0) {
+          guardPgid = g;
+          wrapperPid = wp;
+          helperPid = h;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(guardPgid > 0 && wrapperPid > 0, 'guard PGID and wrapper PID should be recorded');
+
+    // Wait for wrapper to exit, then verify guard is still alive reserving PGID.
+    let wrapperAlive = true;
+    for (let i = 0; i < 100; i++) {
+      try {
+        process.kill(wrapperPid, 0);
+      } catch {
+        wrapperAlive = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(wrapperAlive, false, 'wrapper should have exited');
+    assert.doesNotThrow(() => process.kill(guardPgid, 0), 'guard must stay alive after wrapper exits while stderr is open');
+
+    // Wait until timeout SIGTERM actually reaches the process group, then verify
+    // the guard is still alive (reserving PGID until SIGKILL fires at +5s).
+    let termSeen = false;
+    for (let i = 0; i < 200; i++) {
+      if (fs.existsSync(termFile)) {
+        termSeen = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(termSeen, true, 'timeout SIGTERM should have reached the check process group');
+    assert.doesNotThrow(() => process.kill(guardPgid, 0), 'guard must stay alive after timeout SIGTERM until SIGKILL');
+
+    const code = await landPromise;
+    assert.equal(code, 1);
+    assert.match(cap.err.join('\n'), /The check timed out/);
+
+    let guardAlive = true;
+    try { process.kill(guardPgid, 0); } catch { guardAlive = false; }
+    assert.equal(guardAlive, false, 'guard should be gone once timeout SIGKILL fires');
+  } finally {
+    Object.assign(landLimits, before);
+    if (helperPid > 0) {
+      try { process.kill(helperPid, 'SIGKILL'); } catch {}
+    }
   }
 });
