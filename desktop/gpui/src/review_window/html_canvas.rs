@@ -502,16 +502,17 @@ extern "C" fn tb_canvas_serve(
     };
     let asked = path_and_q.split('#').next().unwrap_or("");
     let rel_path = asked.split('?').next().unwrap_or("");
-    // Pictures only from its own origin, which answers with what the app made
-    // of the data: pictures written into the page, never one as written.
+    // Pictures only from its own pictures' folder, which answers with what
+    // the app made of the data: pictures written into the page, never one as
+    // written, nor the page itself taken for a picture (WebKit decodes what
+    // an `<img>` is given whatever its type: Gemini, Daybreak 236 review).
     let csp = format!(
-        "default-src tb-card://{token} 'unsafe-inline' 'unsafe-eval' data: blob:; img-src tb-card://{token}; connect-src tb-card://{token} data: blob:; frame-src tb-card://{token}; worker-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"
+        "default-src tb-card://{token} 'unsafe-inline' 'unsafe-eval' data: blob:; img-src tb-card://{token}/{CARD_PICTURES}; connect-src tb-card://{token} data: blob:; frame-src tb-card://{token}; worker-src blob:; form-action 'none'; base-uri 'none'; object-src 'none'"
     );
     if let Some(n) = rel_path.strip_prefix(CARD_PICTURES) {
         let made = (asked == rel_path)
-            .then(|| n.parse::<usize>().ok())
+            .then(|| threadbear_web::pictures::index(n))
             .flatten()
-            .filter(|_| !n.starts_with('0') || n == "0")
             .and_then(|n| card.pictures.made(n).ok());
         match made {
             Some(made) => fill_response(
@@ -758,6 +759,19 @@ fn still_for_webkit(
     let still = Arc::new(crate::fit_picture::for_browser(read).ok()?);
     let mut made = made.lock().ok()?;
     Some(made.entry(key).or_insert(still).clone())
+}
+
+/// `old`'s stills made for WebKit carried into `new`, for the ones whose
+/// file is the same.
+fn keep_made_stills(old: &ServeData, new: &ServeData) {
+    let (Ok(old_made), Ok(mut new_made)) = (old.made.lock(), new.made.lock()) else {
+        return;
+    };
+    for (key, still) in old_made.iter() {
+        if old.stills.get(key).is_some() && old.stills.get(key) == new.stills.get(key) {
+            new_made.insert(*key, still.clone());
+        }
+    }
 }
 
 fn build_serve_data(
@@ -1066,6 +1080,13 @@ impl HtmlCanvas {
             let (serve_data, card_urls) =
                 build_serve_data(self.document, &self.session_token, review);
             if let Ok(mut reg) = REGISTRY.lock() {
+                // The stills WebKit already has stay held in the books while
+                // their addresses still name the same files (a pick or a mark
+                // is a new revision, and WebKit keeps what it decoded: Gemini,
+                // Daybreak 236 review).
+                if let Some(old) = reg.get(&self.instance_id) {
+                    keep_made_stills(old, &serve_data);
+                }
                 reg.insert(self.instance_id, Arc::new(serve_data));
             }
             self.card_urls = card_urls;
@@ -1401,6 +1422,45 @@ mod tests {
         assert!(serve.contains("still_for_webkit(") && !serve.contains("serve_file_with_range"));
     }
 
+    // Gemini's review: a new revision of the review kept the stills made
+    // for the last one only while WebKit still showed them, so each held
+    // twice. A still whose file is the same carries over; a changed one doesn't.
+    #[test]
+    fn a_new_revision_keeps_the_stills_made_for_the_last() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (a, b) = (dir.path().join("a.png"), dir.path().join("b.png"));
+        for path in [&a, &b] {
+            image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9]))
+                .save(path)
+                .expect("png");
+        }
+        let data = |stills: Vec<((usize, usize), &std::path::Path)>| super::ServeData {
+            document: super::Document::Board,
+            session_token: "t".into(),
+            stills: stills
+                .into_iter()
+                .map(|(k, p)| (k, p.to_path_buf()))
+                .collect(),
+            made: super::MadeStills::default(),
+            media: Default::default(),
+            cards: Default::default(),
+        };
+        let old = data(vec![((0, 0), &a), ((0, 1), &a)]);
+        let kept = super::still_for_webkit(&old.made, (0, 0), &a).expect("made");
+        super::still_for_webkit(&old.made, (0, 1), &a).expect("made");
+        let new = data(vec![((0, 0), &a), ((0, 1), &b)]);
+        super::keep_made_stills(&old, &new);
+        let made = new.made.lock().unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&made[&(0, 0)], &kept),
+            "the same file's still"
+        );
+        assert!(
+            !made.contains_key(&(0, 1)),
+            "its file changed: made again when asked"
+        );
+    }
+
     // A review's html card is an agent's page too: its pictures come only
     // from its own origin, which answers its data: pictures as the app made
     // them, and never a data: or blob: one as written.
@@ -1409,7 +1469,8 @@ mod tests {
         let source = include_str!("html_canvas.rs");
         let card = &source[source.find("// Sealed HTML option card").unwrap()..];
         let card = &card[..card.find("fn parse_event").unwrap()];
-        assert!(card.contains("img-src tb-card://{token};"));
+        assert!(card.contains("img-src tb-card://{token}/{CARD_PICTURES};"));
+        assert!(card.contains("threadbear_web::pictures::index(n)"));
         assert!(
             card.contains("card.pictures.made(n)")
                 && card.contains("card.pictures.take_from(text)")

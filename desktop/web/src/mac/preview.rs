@@ -5,7 +5,9 @@
 // network, keeps nothing: sealed.rs) and every request it makes is answered
 // here or cancelled.
 use super::answer::{answering, plain_headers, Answer, Headers, Make};
-use crate::preview_rules::{asked_address, may_browse, may_request, own_path, policy, PreviewSite};
+use crate::preview_rules::{
+    answer_for, asked_address, may_browse, may_request, own_path, policy, PreviewSite,
+};
 use cef::*;
 use std::os::raw::c_int;
 use std::sync::Arc;
@@ -91,8 +93,8 @@ wrap_resource_request_handler! {
             let asked = asked_address(&url, &self.preview.origin)?;
             let picture = picture_load || threadbear_core::local_preview::is_picture_name(&path);
             let preview = self.preview.clone();
-            let make: Make = Box::new(move || match preview.site.serve_asked(&asked, &path) {
-                Some(served) => answer_of(&preview, &asked, served, picture),
+            let make: Make = Box::new(move || match answer_for(&preview, &asked, &path, picture) {
+                Some((mime, data)) => Answer::ok(mime, data),
                 None => Answer::missing(),
             });
             Some(answering(make, picture, headers))
@@ -116,28 +118,6 @@ wrap_cookie_access_filter! {
             0
         }
     }
-}
-
-/// What the view is answered with for a file its site served.
-fn answer_of(
-    preview: &PreviewSite,
-    asked: &str,
-    served: threadbear_core::local_preview::Served,
-    picture: bool,
-) -> Answer {
-    if picture || served.mime.starts_with("image/") {
-        return match preview.shelf.bound(asked, &served.data) {
-            Ok(made) => Answer::ok("image/png", made.png.clone()),
-            Err(_) => Answer::missing(),
-        };
-    }
-    if served.mime.starts_with("text/html") || served.mime.starts_with("text/css") {
-        if let Ok(text) = std::str::from_utf8(&served.data) {
-            let taken = preview.shelf.take_from(text);
-            return Answer::ok(served.mime, Arc::from(taken.into_bytes()));
-        }
-    }
-    Answer::ok(served.mime, served.data)
 }
 
 /// What a preview does when its page closes: the panel fails the calls still

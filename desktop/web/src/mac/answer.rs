@@ -16,6 +16,9 @@ pub(crate) struct Answer {
     pub mime: String,
     pub data: Arc<[u8]>,
     pub sent: usize,
+    /// A shelf's picture, which never changes at its address: Chromium may
+    /// keep it, so every frame of the page shares the one it was charged for.
+    pub lasting: bool,
 }
 
 impl Answer {
@@ -25,6 +28,7 @@ impl Answer {
             mime: mime.into(),
             data,
             sent: 0,
+            lasting: false,
         }
     }
 
@@ -34,6 +38,7 @@ impl Answer {
             mime: "text/plain".into(),
             data: Arc::from(&b"Not available to this page."[..]),
             sent: 0,
+            lasting: false,
         }
     }
 
@@ -47,7 +52,10 @@ impl Answer {
             return Answer::missing();
         }
         match shelf.made(n) {
-            Ok(made) => Answer::ok("image/png", made.png.clone()),
+            Ok(made) => Answer {
+                lasting: true,
+                ..Answer::ok("image/png", made.png.clone())
+            },
             Err(_) => Answer::missing(),
         }
     }
@@ -58,10 +66,15 @@ pub(crate) type Make = Box<dyn FnOnce() -> Answer + Send>;
 pub(crate) type Headers = Arc<dyn Fn(&Answer) -> Vec<(&'static str, String)> + Send + Sync>;
 
 /// The headers every app-made answer has: nothing kept, sniffed or sent on.
-pub(crate) fn plain_headers(_: &Answer) -> Vec<(&'static str, String)> {
+pub(crate) fn plain_headers(answer: &Answer) -> Vec<(&'static str, String)> {
+    let cache = if answer.lasting && answer.status == 200 {
+        "private, max-age=86400, immutable"
+    } else {
+        "no-store"
+    };
     vec![
         ("X-Content-Type-Options", "nosniff".into()),
-        ("Cache-Control", "no-store".into()),
+        ("Cache-Control", cache.into()),
         ("Referrer-Policy", "no-referrer".into()),
     ]
 }

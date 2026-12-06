@@ -210,6 +210,32 @@ pub fn own_path(url: &str, origin: &str) -> Option<String> {
     threadbear_core::local_preview::percent_decode(path)
 }
 
+/// What the view is answered with for `asked` (its address, query and all)
+/// at `path` on its site, or None for a 404. A picture (`picture`: asked for
+/// as one, or a picture file however asked for) only as the app made it fit
+/// (pictures.rs), never the file's bytes; a page or stylesheet with its
+/// data: pictures taken onto the view's shelf; anything else as served.
+/// Blocks for a picture: never on Chromium's IO thread.
+pub fn answer_for(
+    preview: &PreviewSite,
+    asked: &str,
+    path: &str,
+    picture: bool,
+) -> Option<(String, Arc<[u8]>)> {
+    let served = preview.site.serve_asked(asked, path)?;
+    if picture || served.mime.starts_with("image/") {
+        let made = preview.shelf.bound(asked, &served.data).ok()?;
+        return Some(("image/png".into(), made.png.clone()));
+    }
+    if served.mime.starts_with("text/html") || served.mime.starts_with("text/css") {
+        if let Ok(text) = std::str::from_utf8(&served.data) {
+            let taken = preview.shelf.take_from(text);
+            return Some((served.mime, Arc::from(taken.into_bytes())));
+        }
+    }
+    Some((served.mime, served.data))
+}
+
 /// What `url` asks for on `origin` as the browser spelled it, query and all
 /// but without a fragment (which never reaches a request): the key the
 /// preview's budget counts by (`Site::serve_asked`). None for another origin.
@@ -437,6 +463,80 @@ mod tests {
             );
         }
         assert!(!threadbear_core::local_preview::is_picture_name("x.css"));
+    }
+
+    // Daybreak 238: what a local page's view is handed of its pictures,
+    // with a stand-in for the app's bounder (the real one's refusals, over
+    // 64 million pixels or a kind it doesn't read, are fit_picture's tests).
+    #[cfg(unix)]
+    #[test]
+    fn a_local_pages_pictures_reach_chromium_only_as_the_app_made_them() {
+        use base64::Engine as _;
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\nraw";
+        crate::pictures::tests::stand_in_bounder();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(PNG);
+        let dir = std::env::temp_dir().join(format!(
+            "preview-pictures-{}-{}",
+            std::process::id(),
+            token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("page.html"),
+            format!(
+                "<link rel=stylesheet href=s.css><img src=a.png><img src=b.avif>\
+                 <img src=f.woff><img src=\"data:image/png;base64,{b64}\">"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("s.css"),
+            format!("body {{ background: url(data:image/png;base64,{b64}) }}"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("a.png"), PNG).unwrap();
+        std::fs::write(dir.join("b.avif"), b"not one the app reads").unwrap();
+        std::fs::write(dir.join("f.woff"), b"wOFFfont").unwrap();
+        let site = Site::new(&dir.join("page.html"), None).expect("a site");
+        let p = PreviewSite::new(Arc::new(site), false);
+        let answer = |path: &str, picture: bool| answer_for(&p, path, path, picture);
+        // The page and its stylesheet, their data: pictures on the shelf.
+        let (mime, page) = answer("/page.html", false).unwrap();
+        let page = String::from_utf8(page.to_vec()).unwrap();
+        assert!(mime.starts_with("text/html"));
+        assert!(!page.contains("data:image"), "{page}");
+        assert!(page.contains(&p.shelf.address(0)), "{page}");
+        let (_, css) = answer("/s.css", false).unwrap();
+        let css = String::from_utf8(css.to_vec()).unwrap();
+        assert!(
+            !css.contains("data:") && css.contains(&p.shelf.address(0)),
+            "{css}"
+        );
+        assert_eq!(
+            &*p.shelf.made(0).unwrap().png,
+            [b"made:".as_slice(), PNG].concat()
+        );
+        // A picture file, asked for any way: what the app made, never its bytes.
+        for picture in [true, false] {
+            let (mime, png) = answer("/a.png", picture).unwrap();
+            assert_eq!(mime, "image/png");
+            assert_eq!(&*png, [b"made:".as_slice(), PNG].concat());
+        }
+        // One the app won't make fit is a 404, not left to Chromium.
+        assert!(answer("/b.avif", false).is_none());
+        // Nor is a file a picture is asked for as handed over unmade.
+        assert!(answer("/f.woff", true).is_none());
+        assert_eq!(&*answer("/f.woff", false).unwrap().1, b"wOFFfont");
+    }
+
+    #[test]
+    fn a_pictures_number_has_one_spelling() {
+        use crate::pictures::index;
+        assert_eq!(index("0"), Some(0));
+        assert_eq!(index("12"), Some(12));
+        for other in ["", "+0", "-1", "00", "01", " 1", "1 ", "1e2", "\u{0661}"] {
+            assert_eq!(index(other), None, "{other:?}");
+        }
     }
 
     #[test]

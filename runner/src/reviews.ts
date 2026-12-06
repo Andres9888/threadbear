@@ -260,6 +260,8 @@ function movedRef(ref: unknown, reviewId: string, media: MovedMedia, still: bool
   else if (/\.(mp3|m4a|aac|wav)$/i.test(file.now)) info = size <= maxAudioBytes ? readAudioInfo(file.now) : null;
   else info = /\.(mp4|m4v|mov)$/i.test(file.now) && size <= maxVideoBytes ? readVideoInfo(file.now) : null;
   if (!info) return undefined;
+  // A moved review's picture held to the same pixels as one shown here (Daybreak 236).
+  if (still && info.width && info.height && info.width * info.height > maxImagePixels) return undefined;
   const { width: _w, height: _h, ...rest } = ref as ImageRef;
   return { ...rest, path: file.here, mediaType: info.mediaType, ...('width' in info && info.width ? { width: info.width } : {}), ...('height' in info && info.height ? { height: info.height } : {}) };
 }

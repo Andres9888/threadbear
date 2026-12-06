@@ -53,11 +53,8 @@ test('review validation leaves no partial card or copied assets', () => {
   assert.equal(h.runner.get(thread.id).pendingReviews,undefined);
 });
 
-// Daybreak 236: a compressed PNG declaring more pixels than the desktop
-// decodes is refused when the review is made, not left for WebKit.
-test('review refuses a compressed picture over 64 million pixels', () => {
-  const {h, thread, input} = fixture();
-  const side = 9000; // 81 million pixels, 1-bit grey: a few KB compressed
+// A 1-bit grey PNG of side x side: a few KB compressed whatever it declares.
+function sparsePng(side: number) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(side, 0);
   ihdr.writeUInt32BE(side, 4);
@@ -69,7 +66,14 @@ test('review refuses a compressed picture over 64 million pixels', () => {
     return Buffer.concat([len, Buffer.from(type), data, Buffer.alloc(4)]);
   };
   const raw = zlib.deflateSync(Buffer.alloc((Math.ceil(side / 8) + 1) * side));
-  const bomb = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', raw), chunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', raw), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// Daybreak 236: a compressed PNG declaring more pixels than the desktop
+// decodes is refused when the review is made, not left for WebKit.
+test('review refuses a compressed picture over 64 million pixels', () => {
+  const {h, thread, input} = fixture();
+  const bomb = sparsePng(9000); // 81 million pixels
   assert.ok(bomb.length < 100 * 1024, `${bomb.length}`);
   const file = path.join(h.home, 'bomb.png');
   fs.writeFileSync(file, bomb);
@@ -83,6 +87,17 @@ test('review refuses a compressed picture over 64 million pixels', () => {
   ok.writeUInt32BE(8192, 20);
   fs.writeFileSync(edge, ok);
   assert.doesNotThrow(() => h.runner.createReview(thread.id, {...input, options: [{id: 'A', title: 'Edge', path: edge}, input.options[1]]}));
+  // Nor does a moved review bring one: its pictures are held to the same limit.
+  const id = '0f9e8d7c-1111-4222-8333-444455556666';
+  const rid = '5a4b3c2d-aaaa-4bbb-8ccc-ddddeeeeffff';
+  const now = path.join(h.home, 'moved', 'media');
+  fs.mkdirSync(path.join(now, 'reviews', rid), {recursive: true});
+  fs.writeFileSync(path.join(now, 'reviews', rid, 'bomb.png'), bomb);
+  fs.writeFileSync(path.join(now, 'reviews', rid, 'edge.png'), ok);
+  const theirs = (f: string) => ({path: `/home/someone/.threadbear/threads/${id}/media/reviews/${rid}/${f}`, mediaType: 'image/png'});
+  const moved = fitReview({id: rid, title: 'T', status: 'pending', revision: 1, createdAt: 'c', updatedAt: 'c', draft: {notes: {}},
+    options: [{id: 'bomb', title: 'Bomb', image: theirs('bomb.png')}, {id: 'edge', title: 'Edge', image: theirs('edge.png')}]}, {threadId: id, now, final: now})!;
+  assert.deepEqual(moved.options.map(o => o.id), ['edge']);
 });
 
 test('review rejects stale writes, unknown IDs and reference picks, supports notes-only and cancel', () => {

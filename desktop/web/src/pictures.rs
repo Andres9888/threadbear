@@ -26,6 +26,11 @@ pub struct Bounded {
 }
 
 impl Bounded {
+    /// What a browser holds of it: its pixels decoded, and the PNG.
+    pub fn cost(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height) * 4 + self.png.len() as u64
+    }
+
     /// `held` is the app's room for it in its books, kept as long as this is.
     pub fn new(
         png: Vec<u8>,
@@ -72,6 +77,10 @@ pub fn bound(bytes: Vec<u8>) -> Result<Bounded, Refused> {
 /// past either, the rest stay as data: addresses and the policy refuses them.
 pub const MAX_PICTURES: usize = 512;
 pub const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
+/// The most one page holds in the app's books for its pictures, decoded and
+/// as PNGs, so a page left open (or kept for a moment in the panels' pool)
+/// can't take the whole budget from every other picture.
+pub const MAX_HELD_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A page's pictures.
 pub struct Shelf {
@@ -91,6 +100,8 @@ struct Inner {
     /// What's been made of a picture's bytes, by their digest: one PNG and
     /// one hold, however often it's asked for.
     made: HashMap<String, Arc<Bounded>>,
+    /// What those hold, as `browser_cost` counts it.
+    held_bytes: u64,
 }
 
 static SHELVES: LazyLock<Mutex<HashMap<String, Weak<Shelf>>>> = LazyLock::new(Default::default);
@@ -102,9 +113,13 @@ impl Shelf {
     }
 
     /// A shelf whose pictures are answered at `base`/<n> by whoever holds
-    /// it (`made`), not through `find`.
+    /// it (`made`), never through `find`.
     pub fn at(base: String) -> Arc<Shelf> {
-        Shelf::made_at(base, crate::preview_rules::token())
+        Arc::new(Shelf {
+            token: crate::preview_rules::token(),
+            base,
+            inner: Mutex::new(Inner::default()),
+        })
     }
 
     fn made_at(base: String, token: String) -> Arc<Shelf> {
@@ -179,7 +194,16 @@ impl Shelf {
         let made = Arc::new(bound(bytes.to_vec())?);
         let mut inner = self.inner.lock().map_err(|_| Refused::Failed)?;
         // Made twice at once: the first one kept, the other's hold let go.
-        Ok(inner.made.entry(digest).or_insert(made).clone())
+        if let Some(first) = inner.made.get(&digest) {
+            return Ok(first.clone());
+        }
+        let cost = made.cost();
+        if inner.held_bytes.saturating_add(cost) > MAX_HELD_BYTES {
+            return Err(Refused::Busy);
+        }
+        inner.held_bytes += cost;
+        inner.made.insert(digest, made.clone());
+        Ok(made)
     }
 
     /// How many pictures are held for this shelf, for tests.
@@ -207,12 +231,19 @@ pub fn is_picture_address(url: &str) -> bool {
 pub fn find(url: &str) -> Option<(Arc<Shelf>, usize)> {
     let rest = url.strip_prefix(data_pictures::ORIGIN)?.strip_prefix('/')?;
     let (token, n) = rest.split_once('/')?;
-    if !n.bytes().all(|b| b.is_ascii_digit()) || (n.len() > 1 && n.starts_with('0')) {
-        return None;
-    }
-    let n = n.parse::<usize>().ok()?;
+    let n = index(n)?;
     let shelf = SHELVES.lock().ok()?.get(token)?.upgrade()?;
     Some((shelf, n))
+}
+
+/// A picture's number as an address spells it: digits only, no sign and no
+/// leading zero, so each picture has one spelling (`+0` and `00` would each
+/// be decoded apart, for one charge: Gemini, Daybreak 236 review).
+pub fn index(n: &str) -> Option<usize> {
+    let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (digits && (n == "0" || !n.starts_with('0')))
+        .then(|| n.parse().ok())
+        .flatten()
 }
 
 /// Runs `job` on the one thread that makes pictures fit (the app's decodes
@@ -237,8 +268,50 @@ pub fn later(job: impl FnOnce() + Send + 'static) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A stand-in for the app's bounder: a PNG's signature is "made" (its
+    /// bytes after `made:`), 8000 pixels square if it says `big`, one pixel
+    /// otherwise; anything else is refused.
+    pub(crate) fn stand_in_bounder() {
+        set_bounder(|bytes: Vec<u8>| {
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(Refused::Failed);
+            }
+            let side = if bytes.windows(3).any(|w| w == b"big") {
+                8000
+            } else {
+                1
+            };
+            let png = [b"made:".as_slice(), &bytes].concat();
+            Ok(Bounded::new(png, (side, side), ()))
+        });
+    }
+
+    #[test]
+    fn a_page_holds_only_so_much_of_the_budget() {
+        stand_in_bounder();
+        let shelf = Shelf::new();
+        let big = b"\x89PNG\r\n\x1a\nbig".to_vec();
+        let first = shelf.bound("https://x/a.png", &big).unwrap();
+        assert!(first.cost() < MAX_HELD_BYTES && 2 * first.cost() > MAX_HELD_BYTES);
+        // The same picture at its address again is the one already held.
+        assert!(Arc::ptr_eq(
+            &first,
+            &shelf.bound("https://x/a.png", &big).unwrap()
+        ));
+        // At another address it's decoded again, so charged again: no room.
+        assert_eq!(
+            shelf.bound("https://x/a.png?2", &big).err(),
+            Some(Refused::Busy)
+        );
+        let small = b"\x89PNG\r\n\x1a\nsmall".to_vec();
+        assert!(shelf.bound("https://x/b.png", &small).is_ok());
+        assert_eq!(shelf.held(), 2);
+        // Another page has room of its own.
+        assert!(Shelf::new().bound("https://x/a.png", &big).is_ok());
+    }
 
     #[test]
     fn a_shelf_answers_only_its_own_numbers_while_its_page_is_open() {

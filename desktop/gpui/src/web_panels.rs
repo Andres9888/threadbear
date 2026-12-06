@@ -789,7 +789,7 @@ pub(crate) fn local_page(
     cx: &mut App,
 ) -> AnyElement {
     sealed_page(
-        &format!("preview:{opened}:{}:{real}", scripts_for.unwrap_or("")),
+        &preview_key(real, scripts_for, opened),
         real,
         scripts_for,
         false,
@@ -936,6 +936,23 @@ pub(crate) fn transcript_mark(transcript: Option<EntityId>) -> AnyElement {
     .absolute()
     .size_0()
     .into_any_element()
+}
+
+fn preview_key(real: &str, scripts_for: Option<&str>, opened: u64) -> String {
+    format!("preview:{opened}:{}:{real}", scripts_for.unwrap_or(""))
+}
+
+/// Whether `other` is an earlier opening of the local page `key` opens (the
+/// same file, opened before or with its scripts the other way): once this
+/// one's made it can't be shown again, so it doesn't wait in the pool with
+/// what it holds of the app's picture budget (Gemini, Daybreak 238 review).
+fn earlier_preview(key: &str, other: &str) -> bool {
+    let file = |k: &str| {
+        k.strip_prefix("preview:")
+            .and_then(|k| k.splitn(3, ':').nth(2))
+            .map(str::to_owned)
+    };
+    other != key && file(key).is_some() && file(key) == file(other)
 }
 
 fn live_key(real: &str, digest: &str, run: u64) -> String {
@@ -1101,6 +1118,15 @@ fn sealed_page(
                 // After this frame, as a panel's page is made.
                 cx.defer(move |cx| {
                     panels.update(cx, |p, cx| {
+                        let earlier: Vec<String> = p
+                            .pages
+                            .iter()
+                            .map(|k| k.key.clone())
+                            .filter(|k| earlier_preview(&key, k))
+                            .collect();
+                        for gone in earlier {
+                            p.forget(&gone);
+                        }
                         p.make(key, url, PanelKind::Preview(preview), parent, cx)
                     })
                 });
@@ -2653,6 +2679,25 @@ fn dump_page(key: &str, cx: &App) -> Value {
     };
     let p = panels.read(cx);
     page_dump(key, p.pages.iter().find(|k| k.key == key), frame_now())
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::{earlier_preview, preview_key};
+
+    #[test]
+    fn opening_a_local_page_again_lets_go_of_its_earlier_openings() {
+        let now = preview_key("/r/a:b.html", Some("d1"), 3);
+        assert!(earlier_preview(&now, &preview_key("/r/a:b.html", None, 2)));
+        assert!(earlier_preview(
+            &now,
+            &preview_key("/r/a:b.html", Some("d1"), 1)
+        ));
+        assert!(!earlier_preview(&now, &now));
+        assert!(!earlier_preview(&now, &preview_key("/r/a.html", None, 2)));
+        assert!(!earlier_preview(&now, "live:2:d1:/r/a:b.html"));
+        assert!(!earlier_preview(&now, "/r/a:b.html"));
+    }
 }
 
 #[cfg(test)]
