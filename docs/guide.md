@@ -2483,6 +2483,7 @@ key:
 - Show Scheduled: `showScheduled`, ⌘2
 - Show Projects: `showProjects`, ⌘3
 - Show Librarian: `showLibrarian`, ⌘4
+- Show Recipes: `showRecipes`, ⌘5
 - Show Hibernating: `showHibernating`, no key
 - Show Archived: `showArchived`, no key
 - Settings: `settings`, ⌘,

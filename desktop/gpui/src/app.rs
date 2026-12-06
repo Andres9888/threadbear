@@ -49,6 +49,8 @@ pub struct Threadbear {
     /// (pane_cache.rs).
     pub(crate) kept: crate::pane_cache::PaneCache,
     pub(crate) search: Entity<InputState>,
+    /// Last placeholder pushed into `search`, so changing shortcuts.json updates it.
+    pub(crate) shown_search_placeholder: SharedString,
     /// The sections folded away under their headings, by key.
     pub(crate) folded: HashSet<&'static str>,
     /// The runner's accounts, pools and defaults, from its `hello`, for the
@@ -428,7 +430,9 @@ impl Threadbear {
         crate::terminal::install(&cx.entity(), cx);
         // A key with ⌘ held puts the keys shown beside the buttons away.
         crate::key_hints::install(cx.entity().downgrade(), cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search threads (⌘P)"));
+        let initial_search_placeholder: SharedString = "Search threads (⌘P)".into();
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(initial_search_placeholder.clone()));
         // The filter is worked out at render, so a change only needs a redraw.
         let searching = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -590,6 +594,7 @@ impl Threadbear {
             pane_events: None,
             kept: Default::default(),
             search,
+            shown_search_placeholder: initial_search_placeholder,
             archive: Default::default(),
             coordinators: Default::default(),
             sign_in_modal: None,
@@ -3086,6 +3091,13 @@ impl Render for Threadbear {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.menus_stale) {
             self.sync_menus(cx);
+        }
+        let search_placeholder: SharedString = self.search_placeholder().into();
+        if self.shown_search_placeholder != search_placeholder {
+            self.shown_search_placeholder = search_placeholder.clone();
+            self.search.update(cx, |s, cx| {
+                s.set_placeholder(search_placeholder, window, cx)
+            });
         }
         // Whether a review opens beside its thread (review_window/pane.rs):
         // said here, as the message box can't ask the app mid-draw.

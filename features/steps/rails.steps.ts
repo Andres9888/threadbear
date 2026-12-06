@@ -3,7 +3,7 @@ import { Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-const shortcut: Record<string, string> = { Threads: '⌘1', Scheduled: '⌘2', Projects: '⌘3', Librarian: '⌘4' };
+const shortcut: Record<string, string> = { Threads: '⌘1', Scheduled: '⌘2', Projects: '⌘3', Librarian: '⌘4', Recipes: '⌘5' };
 
 When('I click {string} in the activity bar', async function (this: ThreadbearWorld, title: string) {
   // Scheduled, Projects and Librarian are only there once the runner has

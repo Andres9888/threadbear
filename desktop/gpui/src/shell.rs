@@ -419,6 +419,7 @@ actions!(
         ShowScheduled,
         ShowProjects,
         ShowLibrarian,
+        ShowRecipes,
         ShowHibernating,
         ShowArchived,
         OpenSettings,
@@ -555,6 +556,7 @@ commands!(
         ShowLibrarian,
         Some(ShortcutCommand::ShowLibrarian)
     ),
+    (ShowRecipes, ShowRecipes, Some(ShortcutCommand::ShowRecipes)),
     (
         ShowHibernating,
         ShowHibernating,
@@ -1197,6 +1199,7 @@ impl Threadbear {
             | Command::ShowScheduled
             | Command::ShowProjects
             | Command::ShowLibrarian
+            | Command::ShowRecipes
             | Command::ShowHibernating
             | Command::ShowArchived => {
                 self.unfold_threads(cx);
@@ -1204,6 +1207,10 @@ impl Threadbear {
                     Command::ShowScheduled => self.set_mode(SidebarMode::Scheduled, cx),
                     Command::ShowProjects => self.set_mode(SidebarMode::Projects, cx),
                     Command::ShowLibrarian => self.set_mode(SidebarMode::Librarian, cx),
+                    Command::ShowRecipes => {
+                        let page = self.recipes.open.clone();
+                        self.show_recipes(page, cx);
+                    }
                     Command::ShowHibernating => self.show_folded_section("hibernating", cx),
                     Command::ShowArchived => self.show_folded_section("archived", cx),
                     _ => self.set_mode(SidebarMode::Inbox, cx),
@@ -2084,6 +2091,7 @@ impl Threadbear {
                         .enabled(self.schedules_supported),
                     item("Show Projects", Command::ShowProjects).enabled(self.projects_supported),
                     item("Show Librarian", Command::ShowLibrarian).enabled(self.projects_supported),
+                    item("Show Recipes", Command::ShowRecipes),
                     Separator,
                     item("Show Hibernating", Command::ShowHibernating),
                     item("Show Archived", Command::ShowArchived),
@@ -2561,6 +2569,7 @@ impl Threadbear {
             (None, None) => self.render_new_page(window, cx),
         };
         let toasts = self.render_toasts(window, cx);
+        let hud = self.render_key_hints_hud(cx);
         div()
             .relative()
             .size_full()
@@ -2571,6 +2580,7 @@ impl Threadbear {
                     .child(div().flex_1().min_h_0().child(main)),
             )
             .child(toasts)
+            .children(hud)
     }
 
     fn render_pane_placeholder(&mut self, panel: &str, cx: &mut Context<Self>) -> impl IntoElement {
