@@ -28,7 +28,10 @@ function hooked(folder: string, extra: Record<string, unknown> = {}): { settings
 
 const sha = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' }).toString();
+// Disable auto maintenance/gc: a commit can spawn it detached and write
+// .git/objects after a look-ahead snapshot on a busy machine.
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-C', cwd, ...args], { stdio: 'pipe' }).toString();
 
 test('settings with nothing that runs a command ask nothing; hooks, a status line, a key helper, env or an .mcp.json server do', () => {
   const home = tmpDir();
