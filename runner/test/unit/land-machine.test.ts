@@ -248,29 +248,70 @@ test('a dead carried entry that already failed is dropped when its branch commit
   assert.equal(readEntry(common, old.id), undefined, 'stale failed carried entry was dropped');
 });
 
-test('a failure on main does not increment carriedFails or evict a carried entry', async () => {
+test('a failure on main does not increment carriedFails or evict a carried entry across halved retries', async () => {
   const { main } = makeRepo();
   const common = path.join(main, '.git');
   const a = makeBranch(main, 'a0000000');
   const b = makeBranch(main, 'b0000000');
+  const c = makeBranch(main, 'c0000000');
   commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
   commit(b.path, { 'b.txt': 'b\n' }, 'Add b');
+  commit(c.path, { 'c.txt': 'c\n' }, 'Add c');
   const base = sh(main, 'git rev-parse main');
   const bCommit = sh(b.path, 'git rev-parse HEAD');
+  const cCommit = sh(c.path, 'git rev-parse HEAD');
 
   // Check fails on main and every branch with --only naming unit tests.
   const failingOnMain =
     'if [ -n "${THREADBEAR_CHECK_ONLY:-}" ]; then echo \'FAIL  unit tests  1s\'; echo \'To run only what failed again: --only "unit tests"\'; echo \'--only ran: "unit tests"\'; exit 1; fi; ' +
     'echo \'FAIL  unit tests  1s\'; echo \'To run only what failed again: --only "unit tests"\'; exit 1';
 
-  // Dead carried entry already at 1 failure; a failure on main must NOT push it to CARRIED_MAX_FAILS (2) and drop it.
-  const carried = joinQueue(common, { branch: b.branch, path: b.path, base, commit: bCommit, check: failingOnMain, checkFrom: '' });
-  writeEntry(common, { ...carried, pid: 2 ** 22 + 12345, inCheckAt: Date.now() - 1000, carriedFails: 1 });
+  // Two companions: b is dead carried at 1 failure, c is also carried at 0
+  // failures so round 1 has [a, b, c] (halves to limit 2 -> round 2 has [a, b],
+  // skipping repeat findBroken via `looked` while still failing on main).
+  const carriedB = joinQueue(common, { branch: b.branch, path: b.path, base, commit: bCommit, check: failingOnMain, checkFrom: '' });
+  writeEntry(common, { ...carriedB, pid: 2 ** 22 + 12345, inCheckAt: Date.now() - 2000, carriedFails: 1 });
+  const carriedC = joinQueue(common, { branch: c.branch, path: c.path, base, commit: cCommit, check: failingOnMain, checkFrom: '' });
+  writeEntry(common, { ...carriedC, pid: 2 ** 22 + 12346, inCheckAt: Date.now() - 1000 });
 
   const cap = capture();
   const code = await land({ ...a, check: failingOnMain }, cap.opts);
   assert.equal(code, 1);
-  const after = readEntry(common, carried.id);
-  assert.ok(after, 'carried entry must stay queued when main itself fails');
-  assert.equal(after.carriedFails, 1, 'carriedFails must not increment on a failure on main');
+  const after = readEntry(common, carriedB.id);
+  assert.ok(after, 'carried entry must stay queued across halved retries when main itself fails');
+  assert.equal(after.carriedFails, 1, 'carriedFails must not increment on a repeat failure on main');
+});
+
+test('a timed-out check whose wrapper exits early still kills its reparented background worker', { skip: process.platform === 'win32' }, async () => {
+  const { root, main } = makeRepo();
+  const a = makeBranch(main, 'a0000000');
+  commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
+  const pidFile = path.join(root, 'worker.pid');
+  const before = { ...landLimits };
+  Object.assign(landLimits, { checkMaxMs: 500, checkWallMaxMs: 5_000 });
+  try {
+    // Wrapper spawns a background worker that inherits stdout and ignores TERM,
+    // then the wrapper exits immediately (reparenting the worker).
+    const cmd = `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & exit 0`;
+    const cap = capture();
+    const code = await land({ ...a, check: cmd }, cap.opts);
+    assert.equal(code, 1);
+    assert.match(cap.err.join('\n'), /The check timed out/);
+    const workerPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(workerPid) && workerPid > 0);
+    // Worker must be dead shortly after SIGKILL fires.
+    let alive = true;
+    for (let i = 0; i < 60; i++) {
+      try {
+        process.kill(workerPid, 0);
+      } catch {
+        alive = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(alive, false, `reparented worker pid ${workerPid} should have been killed`);
+  } finally {
+    Object.assign(landLimits, before);
+  }
 });

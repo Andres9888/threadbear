@@ -552,17 +552,20 @@ watched() {
       done
       ping_start="$(date +%s)"
       if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
+        ping_ok=1
+      else
+        ping_ok=0
+      fi
+      ping_end="$(date +%s)"
+      if [ $((ping_end - ping_start)) -gt $((PING_SECS + 35)) ]; then
+        credit_sleep "$ping_start" "$ping_end"
+        misses=0
+      elif [ "$ping_ok" = 1 ]; then
         misses=0
       else
-        ping_end="$(date +%s)"
-        if [ $((ping_end - ping_start)) -gt $((PING_SECS + 35)) ]; then
-          credit_sleep "$ping_start" "$ping_end"
-          misses=0
-        else
-          misses=$((misses + 1))
-        fi
+        misses=$((misses + 1))
       fi
-      prev="$(date +%s)"
+      prev="$ping_end"
       [ "$misses" -lt "$PING_MISSES" ] || { kill_tree "$pid"; exit 1; }
     done
   ) &

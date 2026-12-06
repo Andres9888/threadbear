@@ -6,7 +6,7 @@
 // the thread; tb (cli.ts) runs land.
 //
 // Everything here runs real git. Nothing ever pushes.
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 // The checks a teardown runs on (worktreeFolderNow) read through patch
@@ -3140,6 +3140,10 @@ async function landLocked(
   // own failure in another step (Codex's review, 18 Nov), and only a run on
   // main says that's what it is.
   const looked = new Set<string>();
+  // Parts already proven to fail on main itself so later halved retries that
+  // skip findBroken (`looked`) still know main caused the failure and never
+  // evict unrelated carried landings (Codex review, 6 Dec 2026).
+  const mainFailedParts = new Set<string>();
   // Once findBroken has seen main fail some of what failed by itself: then
   // a fix may be its repair, so this holder's later halvings leave the
   // fixes riding free, as before 18 Nov.
@@ -3470,7 +3474,7 @@ async function landLocked(
         const parts = said ? lookedFor(said) : [];
         const only = parts.some((k) => !looked.has(k)) ? said : undefined;
         runState = moveLandRun(runState, { kind: 'check_failed', hasGroup: true, canIsolate: Boolean(only) }, runLimits());
-        let mainCausedFailure = false;
+        let mainCausedFailure = parts.length > 0 && parts.every((k) => mainFailedParts.has(k) || mainFailedParts.has(k.split('=')[0]));
         let clearedIds: Set<string> | undefined;
         if (only) {
           for (const k of parts) looked.add(k);
@@ -3486,8 +3490,14 @@ async function landLocked(
             ...(opts.mergeDriver ? { mergeDriver: stripWeaveLog(opts.mergeDriver) } : {}),
           });
           const found = typeof result === 'object' ? result : undefined;
-          if (result === 'main fails it') mainCausedFailure = true;
-          if (found) clearedIds = found.passed;
+          if (result === 'main fails it') {
+            mainCausedFailure = true;
+            for (const k of parts) mainFailedParts.add(k);
+          }
+          if (found) {
+            clearedIds = found.passed;
+            for (const stepName of found.mainFailed) mainFailedParts.add(stepName);
+          }
           // Main fails some of what failed by itself: a fix may be its
           // repair, so fixes ride in every group again, outside the limit,
           // as on 13 Nov. Otherwise what failed is in the landings, fixes
@@ -3971,57 +3981,54 @@ export const CHECK_HOSTS_UNAVAILABLE = 69;
 // Mac. EX_NOHOST.
 export const CHECK_HOSTS_OFFLINE = 68;
 
-function listDescendantPids(rootPid: number): number[] {
-  if (process.platform === 'win32') return [rootPid];
-  try {
-    const out = execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8', timeout: 3_000 });
-    const children = new Map<number, number[]>();
-    for (const line of out.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-      if (!m) continue;
-      const pid = Number(m[1]);
-      const ppid = Number(m[2]);
-      let list = children.get(ppid);
-      if (!list) {
-        list = [];
-        children.set(ppid, list);
-      }
-      list.push(pid);
-    }
-    const found: number[] = [];
-    const stack = [rootPid];
-    const seen = new Set<number>();
-    while (stack.length) {
-      const p = stack.pop()!;
-      if (seen.has(p)) continue;
-      seen.add(p);
-      found.push(p);
-      for (const c of children.get(p) ?? []) stack.push(c);
-    }
-    return found;
-  } catch {
-    return [rootPid];
-  }
-}
+// Guard wrapper for Unix checks run in their own detached process group:
+//   - Keeps the check and any reparented background workers in one process
+//     group (`-child.pid`) so timeout SIGTERM/SIGKILL reaches them all and
+//     cannot hit a reused PID while any group member holds stdout/stderr open.
+//   - Watches fd 3 from the parent Node process so if the landing process or
+//     its process group dies (even SIGKILL), EOF on fd 3 kills the detached
+//     check group within 1 s instead of letting it outlive the landing lock.
+const UNIX_CHECK_GUARD = `
+"$@" 3<&- &
+kid=$!
+(
+  r=""
+  trap '[ -z "$r" ] || kill "$r" 2>/dev/null; exit 0' TERM
+  cat <&3 >/dev/null 2>&1 &
+  r=$!
+  wait "$r"
+  rc_r=$?
+  [ "$rc_r" -eq 0 ] || exit 0
+  trap '' TERM
+  kill -TERM -$$ 2>/dev/null
+  sleep 1
+  kill -KILL -$$ 2>/dev/null
+) >/dev/null 2>&1 &
+watcher=$!
+exec 3<&-
+wait "$kid"
+rc=$?
+kill "$watcher" 2>/dev/null
+wait "$watcher" 2>/dev/null
+exit "$rc"
+`;
 
-const activeCheckPids = new Set<number>();
+const activeCheckGroups = new Set<number>();
 let checkExitHookRegistered = false;
 
-function registerCheckPid(pid: number): void {
-  activeCheckPids.add(pid);
+function registerCheckGroup(pgid: number): void {
+  activeCheckGroups.add(pgid);
   if (!checkExitHookRegistered) {
     checkExitHookRegistered = true;
     process.once('exit', () => {
-      for (const p of activeCheckPids) {
-        for (const target of listDescendantPids(p)) {
-          try {
-            process.kill(target, 'SIGKILL');
-          } catch {
-            // Gone already.
-          }
+      for (const p of activeCheckGroups) {
+        try {
+          process.kill(-p, 'SIGKILL');
+        } catch {
+          // Gone already.
         }
       }
-      activeCheckPids.clear();
+      activeCheckGroups.clear();
     });
   }
 }
@@ -4060,18 +4067,22 @@ function runCheck(
     env.THREADBEAR_CHECK_FIRST = '1';
     if (!extraEnv.THREADBEAR_CHECK_MAX_SECS && extraEnv.THREADBEAR_CHECK_ONLY) delete env.THREADBEAR_CHECK_MAX_SECS;
     const bounded = limitMs !== undefined && limitMs > 0;
-    // Stay in the landing's own process group (never detached) so killing the
-    // landing's process group kills the check with it (Codex review, 6 Dec
-    // 2026). On timeout, snapshot the full descendant tree before SIGTERM so
-    // children that ignore SIGTERM and get reparented are still SIGKILLed.
-    const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    if (child.pid) registerCheckPid(child.pid);
+    const unixGuarded = bounded && process.platform !== 'win32';
+    const child = unixGuarded
+      ? spawn('/bin/sh', ['-c', UNIX_CHECK_GUARD, 'tb-check-guard', bin, ...args], {
+          cwd,
+          env,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+        })
+      : spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], ...(bounded ? { detached: true } : {}) });
+    const guardPipe = unixGuarded ? (child.stdio[3] as NodeJS.WritableStream | null) : null;
+    if (unixGuarded && child.pid) registerCheckGroup(child.pid);
     let stopped = false;
-    let stopTree: number[] = [];
     let timers: NodeJS.Timeout[] = [];
     let poll: NodeJS.Timeout | undefined;
     let finished = false;
-    const signalTree = (s: NodeJS.Signals): void => {
+    const signalGroup = (s: NodeJS.Signals): void => {
       try {
         if (!child.pid) return;
         if (process.platform === 'win32') {
@@ -4081,26 +4092,24 @@ function runCheck(
           child.kill(s);
           return;
         }
-        const targets = new Set<number>([...stopTree, ...listDescendantPids(child.pid)]);
-        stopTree = [...targets];
-        for (const p of targets) {
-          try {
-            process.kill(p, s);
-          } catch {
-            // Gone already.
-          }
-        }
+        process.kill(-child.pid, s);
       } catch {
         // Gone already.
       }
     };
-    // `closed`: the run's own process has just ended. Past its limit,
-    // whatever is left of its snapshotted tree goes at that moment.
+    // `closed`: the run's own process has just ended and its pipes closed.
+    // Past its limit, whatever is left of its process group goes at that moment
+    // before timers are cleared (Codex's reviews).
     const done = (r: { ok: boolean; code?: number; text: string }, closed = false): void => {
       if (finished) return;
       finished = true;
-      if (child.pid) activeCheckPids.delete(child.pid);
-      if (closed && stopped) signalTree('SIGKILL');
+      if (unixGuarded && child.pid) activeCheckGroups.delete(child.pid);
+      if (closed && stopped) signalGroup('SIGKILL');
+      try {
+        guardPipe?.end();
+      } catch {
+        // Already closed.
+      }
       if (poll) clearInterval(poll);
       poll = undefined;
       for (const t of timers) clearTimeout(t);
@@ -4117,11 +4126,10 @@ function runCheck(
           clearInterval(poll);
           poll = undefined;
         }
-        if (child.pid) stopTree = listDescendantPids(child.pid);
-        signalTree('SIGTERM');
-        timers.push(setTimeout(() => signalTree('SIGKILL'), 5_000));
-        // Something of it may have kept the pipes open: the landing lock isn't
-        // held for that.
+        signalGroup('SIGTERM');
+        timers.push(setTimeout(() => signalGroup('SIGKILL'), 5_000));
+        // Something of it may have left the group and kept the pipes open:
+        // the landing lock isn't held for that.
         timers.push(setTimeout(() => done({ ok: false, text: `${text}\nStopped: it had run for ${Math.round(limitMs / 1000)} s.` }), 15_000));
       };
       poll = setInterval(() => {
@@ -4131,8 +4139,8 @@ function runCheck(
         }
       }, tickMs);
     }
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
+    child.stdout?.on('data', take);
+    child.stderr?.on('data', take);
     child.on('error', (e) => done({ ok: false, text: `${text}\n${e.message}` }));
     child.on('close', (code) => done({ ok: code === 0 && !stopped, code: code ?? undefined, text }, true));
   });
