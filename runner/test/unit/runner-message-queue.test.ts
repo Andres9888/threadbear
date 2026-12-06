@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
-import { scheduledMessageId } from '../../src/runner.ts';
+import { scheduledMessageId, SAVE_RETRY_MS } from '../../src/runner.ts';
 import { checkOutcome } from '../../src/schedule-check.ts';
 
 function running() {
@@ -640,4 +640,33 @@ test('a deleted schedule\'s reminder that comes in late (a handover, a lost repl
   const turns = s.sent.length;
   h.runner.sendScheduled(thread.id, sameReport(), 's1', 't9', h.clock.now(), true);
   assert.equal(s.sent.length, turns);
+});
+
+// A full disk failed a queued message's start, the app said "Couldn't start a
+// message", and nothing tried it again until Mike sent it again: each resend
+// queued one more copy, and every copy ran once there was room (thread
+// f8eaa195, 6 Dec 2026).
+test('a message whose start fails on a full disk goes once, by itself, however often it is resent', async () => {
+  const { h, thread, s } = running();
+  h.runner.send(thread.id, 'Clean up the worktrees', [], { queue: true });
+  const emit = h.runner.emit.bind(h.runner);
+  let full = true;
+  h.runner.emit = ((st, body, turnId) => {
+    if (full && body.type === 'user.message') throw new Error('ENOSPC: no space left on device, write');
+    return emit(st, body, turnId);
+  }) as typeof h.runner.emit;
+  s.result();
+  await tick(8);
+  const notice = h.notes.filter(n => n.method === 'runner.notice').at(-1) as { params: { message: string } } | undefined;
+  assert.match(notice?.params.message ?? '', /kept/);
+  h.runner.send(thread.id, 'Clean up the worktrees');
+  h.runner.send(thread.id, 'Clean up the worktrees');
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 1);
+  full = false;
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+  s.result();
+  await tick(8);
+  assert.equal(s.sent.filter(m => m.text.includes('Clean up the worktrees')).length, 1);
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 0);
 });

@@ -527,13 +527,17 @@ export type Runtime = {
   // one comes (holdForToken). Messages wait in the queue meanwhile.
   holds?: Set<TurnHold>;
   // kickQueue couldn't start what's at the front of the queue (a receipt or
-  // the turn's first event couldn't be written): nothing retries it by
-  // itself, so the thread isn't "starting" (queueStarts). Cleared only as
+  // the turn's first event couldn't be written): only queueRetry tries it
+  // again, so the thread isn't "starting" (queueStarts). Cleared only as
   // the next turn opens (startTurn), so a nested kickQueue's failure, set
   // after that, stays; and removing the failed message without a kick
   // (unqueue, dropScheduled) leaves it set, keeping the thread in the Inbox
   // (OpenCode's review, 1 Dec 2026).
   queueFailed?: true;
+  // Tries a queue that failed to start again (retryQueueSoon). Before it,
+  // only the next send did, so Mike resending the words that "couldn't
+  // start" ran them twice (thread f8eaa195, 6 Dec 2026).
+  queueRetry?: TimerHandle;
   // A restored worktree's setup running (setUpRestored): a writer a
   // stopping save waits for.
   restoreSetup?: Promise<void>;
@@ -2966,6 +2970,16 @@ export class Runner {
       // (kickQueue starts it here if background work is holding the thread).
       // One of Mike's held back only by a cold compaction goes into the turn
       // once it has compacted (runner/cold-compact.ts).
+      // The same words again while a start keeps failing (a full disk) are
+      // Mike retrying the message the error named, which is still kept: not
+      // a second copy to run after it (thread f8eaa195, 6 Dec 2026).
+      const same = rt.queueFailed && fromMike(text, opts) && !msg.answers && !msg.images.length && !msg.videos
+        ? rec.queue.find((q) => !isAutomaticInput(q) && q.text === msg.text && !q.answers && !q.images.length && !q.videos)
+        : undefined;
+      if (same) {
+        this.kickQueue(st);
+        return same.turnId;
+      }
       if (rt.turn?.precompact && !opts.queue) this.noteQueuedMeanwhile(st, msg);
       if (rec.queue[0]?.waitForRoom === 'message' && fromMike(text, opts)) rec.queue[0].waitForRoom = 'reset';
       rec.queue.push(msg);
@@ -6412,9 +6426,10 @@ export class Runner {
     } catch (e) {
       // Keep the queue intact and let other threads' wake/idle handling
       // continue even when a receipt cannot be saved (e.g. a full disk).
-      this.log.error('could not prepare queued messages', { threadId: st.rec.id, error: String(e) });
+      if (!st.rt.queueFailed) this.log.error('could not prepare queued messages', { threadId: st.rec.id, error: String(e) });
       st.rt.queueFailed = true;
       this.markDirty(st);
+      this.retryQueueSoon(st);
       return false;
     }
     if (st.rt.turn) return false;
@@ -6478,12 +6493,27 @@ export class Runner {
       return true;
     } catch (e) {
       st.rec.queue.unshift(next);
+      // Said once, not at every retry: the retries are every few seconds
+      // while the disk is full, and this reaches Sentry.
+      if (!st.rt.queueFailed) {
+        this.log.error('could not start a queued message', { threadId: st.rec.id, error: String(e) });
+        this.notice('error', `Couldn't start a message in "${st.rec.title}": ${(e as Error).message}. It's kept, and goes by itself once it can.`);
+      }
       st.rt.queueFailed = true;
       this.markDirty(st);
-      this.log.error('could not start a queued message', { threadId: st.rec.id, error: String(e) });
-      this.notice('error', `Couldn't start a message in "${st.rec.title}": ${(e as Error).message}`);
+      this.retryQueueSoon(st);
       return false;
     }
+  }
+
+  private retryQueueSoon(st: ThreadState): void {
+    if (st.rt.queueRetry || this.stopping) return;
+    st.rt.queueRetry = this.clock.setTimeout(() => {
+      st.rt.queueRetry = undefined;
+      if (this.stopping || st.rt.deleted || st.rt.turn) return;
+      // A snoozed or archived thread keeps its queue until it comes back.
+      if (this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+    }, SAVE_RETRY_MS);
   }
 
   // A schedule's ceiling (set by main.ts from the scheduler), for a reminder
