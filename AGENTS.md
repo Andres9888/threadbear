@@ -135,6 +135,11 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
   busy; try it with a temporary sleep after the click (docs/gpui-port.md, "Animations").
 - Screenshots: the app window only (by window id), deleted when done unless for a PR;
   dark mode for anything others see unless Mike asks (`--appearance dark`, `--dark`).
+- Cross-platform UI snapshot cache: `.stories/` in the main checkout holds dark and light
+  screenshots of core screens across Mac, iPhone, Android, and Web (refreshed nightly when
+  a platform's folder changes). Run `node scripts/stories/capture.mjs --status` (works from
+  worktrees too) to check freshness and get shot paths before editing or comparing UI across
+  platforms (`shared/stories/README.md`).
 - A UI idea that moves or is felt (an animation, a drag, a gesture): mock it and show Mike
   a short clip in motion before building it (show_options for several), not words.
 - Building a design Mike picked: before landing, put a shot of the build beside the
