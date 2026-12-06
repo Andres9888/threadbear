@@ -664,6 +664,8 @@ export class CodexSession implements AgentSession {
   // or with turn/steer in flight), mapped to how many end_turn calls were
   // refused for each (capped at UNREAD_REFUSALS, like ClaudeSession).
   private notDelivered = new Map<UserInput, number>();
+  // What Stop dropped from a turn ended by closing the process (turnCompleted).
+  private droppedAtExit: string[] = [];
   // The input a turn is starting with, until Codex answers its turn/start:
   // it may wait for the folder's skills first (Codex's fifth review).
   private starting?: UserInput;
@@ -1654,6 +1656,8 @@ export class CodexSession implements AgentSession {
       // The runner's turn ends with the session (as interrupted, since Stop
       // was pressed), and the next message resumes in a fresh process.
       this.deps.log.warn('could not stop a command after an interrupt; ending the codex process', { threadId: this.opts.threadId });
+      // Its result isn't sent: the exit names what Stop dropped instead.
+      this.droppedAtExit = turn.dropped;
       this.state = 'closing';
       await this.finish();
       return;
@@ -1872,7 +1876,7 @@ export class CodexSession implements AgentSession {
     // Codex may have taken it (turn/started, even a finished turn, can come
     // before the answer: Codex's reviews), and replaying it would be worse.
     const starting = this.starting?.id;
-    const unreceived = [...new Set([...this.unstarted(), ...(this.turn?.dropped ?? [])])].filter((id) => id !== starting);
+    const unreceived = [...new Set([...this.unstarted(), ...(this.turn?.dropped ?? this.droppedAtExit)])].filter((id) => id !== starting);
     this.endTurnWindow();
     this.endSessionWindow();
     this.state = 'closed';

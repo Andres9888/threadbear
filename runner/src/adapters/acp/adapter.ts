@@ -1390,13 +1390,22 @@ export class AcpSession implements AgentSession {
       const childOpen = this.normalizer.openChildTools(childId);
       // A tool its frames show is read from them, with their time, not again
       // from opencode.db's name, whose earlier time would win (Codex's review).
-      const framed = new Set(childOpen.flatMap((t) => [t.name, t.title]).flatMap((n) => {
-        const own = typeof n === 'string' ? n.trim() : '';
-        return own ? [(own.startsWith(`${entry.description}: `) ? own.slice(entry.description.length + 2) : own).trim().toLowerCase()] : [];
-      }));
+      // One opencode.db entry per framed call of that name: a second call of
+      // the same name only it lists still counts (Codex's third review).
+      const framed = new Map<string, number>();
+      for (const t of childOpen) {
+        const own = (t.name ?? '').trim();
+        const bare = (own.startsWith(`${entry.description}: `) ? own.slice(entry.description.length + 2) : own).trim().toLowerCase();
+        if (bare) framed.set(bare, (framed.get(bare) ?? 0) + 1);
+      }
       for (const name of entry.activeTools ?? []) {
         const lower = name.trim().toLowerCase();
-        if (LOCAL_FAST_TOOL_NAMES.has(lower) || framed.has(lower)) continue;
+        if (LOCAL_FAST_TOOL_NAMES.has(lower)) continue;
+        const left = framed.get(lower) ?? 0;
+        if (left > 0) {
+          framed.set(lower, left - 1);
+          continue;
+        }
         if (hasTrackedChild && SUBAGENT_WRAPPER_TOOL_NAME.test(lower)) continue;
         // No frame says when: from when it was first seen, or its busy spell began if earlier.
         busy.push({ shell: SHELL_TOOL_NAME.test(lower), since: Math.min(entry.firstSeenAt, entry.busySince ?? Infinity), label: label(name.trim(), entry.description) });
