@@ -437,14 +437,16 @@ MAX_SECS="${THREADBEAR_CHECK_MAX_SECS:-10800}"
 DEADLINE=$(( $(date +%s) + MAX_SECS ))
 # Shared across watched() subshells, take_copylock and split_run (including
 # split halves) so laptop sleep shifts survive from one remote command to the
-# next (Codex review, 6 Dec 2026).
-deadline_owned=0
+# next (Codex review, 6 Dec 2026). Kept inside a private 0700 temp directory
+# so atomic .tmp writes never touch a shared TMPDIR directly.
+deadline_dir=""
+deadline_file=""
 if [ -n "${THREADBEAR_CHECK_DEADLINE_FILE:-}" ] && [ -f "$THREADBEAR_CHECK_DEADLINE_FILE" ]; then
   deadline_file="$THREADBEAR_CHECK_DEADLINE_FILE"
 else
-  deadline_file="$(mktemp "${TMPDIR:-/tmp}/tb-check-deadline.XXXXXX" 2>/dev/null || true)"
-  if [ -n "$deadline_file" ]; then
-    deadline_owned=1
+  deadline_dir="$(mktemp -d 2>/dev/null || true)"
+  if [ -n "$deadline_dir" ]; then
+    deadline_file="$deadline_dir/deadline"
     printf '%s\n' "$DEADLINE" >"$deadline_file"
   fi
 fi
@@ -1005,7 +1007,7 @@ finish() {
   drop_copylock
   [ -z "$sentinels" ] || rm -rf "$sentinels"
   [ -z "$split_dir" ] || rm -rf "$split_dir"
-  [ "$deadline_owned" = 1 ] && [ -n "$deadline_file" ] && rm -f "$deadline_file" "$deadline_file".*.tmp
+  [ -z "$deadline_dir" ] || rm -rf "$deadline_dir"
 }
 trap finish EXIT
 # A signal stops everything this started, the ssh to the check host among
