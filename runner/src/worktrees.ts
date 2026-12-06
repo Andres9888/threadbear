@@ -6,7 +6,7 @@
 // the thread; tb (cli.ts) runs land.
 //
 // Everything here runs real git. Nothing ever pushes.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 // The checks a teardown runs on (worktreeFolderNow) read through patch
@@ -3425,6 +3425,8 @@ async function landLocked(
         const parts = said ? lookedFor(said) : [];
         const only = parts.some((k) => !looked.has(k)) ? said : undefined;
         runState = moveLandRun(runState, { kind: 'check_failed', hasGroup: true, canIsolate: Boolean(only) }, runLimits());
+        let mainCausedFailure = false;
+        let clearedIds: Set<string> | undefined;
         if (only) {
           for (const k of parts) looked.add(k);
           out('Running only what failed on each of them by itself, to find which broke it.');
@@ -3439,6 +3441,8 @@ async function landLocked(
             ...(opts.mergeDriver ? { mergeDriver: stripWeaveLog(opts.mergeDriver) } : {}),
           });
           const found = typeof result === 'object' ? result : undefined;
+          if (result === 'main fails it') mainCausedFailure = true;
+          if (found) clearedIds = found.passed;
           // Main fails some of what failed by itself: a fix may be its
           // repair, so fixes ride in every group again, outside the limit,
           // as on 13 Nov. Otherwise what failed is in the landings, fixes
@@ -3495,16 +3499,19 @@ async function landLocked(
           }
           runState = moveLandRun(runState, { kind: 'halve_retry' }, runLimits());
         }
-        // Record a failed group check against dead carried members only now
-        // that findBroken did not explain/clear the failure (never tentatively
-        // inside halveGroup, where a concurrent waiting() could delete an entry
-        // before unhalve() restores it).
-        for (const g of group) {
-          const now = readEntry(common, g.entry.id);
-          if (!now) continue;
-          const move = moveLandEntry(now, { kind: 'record_carried_fail' }, { ownerAlive: isPidAlive(now.pid), inRunning: false });
-          if (move.action === 'drop') leaveQueue(common, g.entry.id);
-          else if (move.action === 'write') writeEntry(common, move.entry);
+        // Record a failed group check against dead carried members only when
+        // main itself was not what failed and findBroken did not already clear
+        // that member (never tentatively inside halveGroup, where a concurrent
+        // waiting() could delete an entry before unhalve() restores it).
+        if (!mainCausedFailure) {
+          for (const g of group) {
+            if (clearedIds?.has(g.entry.id)) continue;
+            const now = readEntry(common, g.entry.id);
+            if (!now) continue;
+            const move = moveLandEntry(now, { kind: 'record_carried_fail' }, { ownerAlive: isPidAlive(now.pid), inRunning: false });
+            if (move.action === 'drop') leaveQueue(common, g.entry.id);
+            else if (move.action === 'write') writeEntry(common, move.entry);
+          }
         }
         // Fixes come along outside the limit, so once it's down to this one
         // and those, they're left out next, to see whose it is.
@@ -3822,8 +3829,9 @@ async function pushMain(a: {
         ...(r.ok && intact ? { intact: true } : {}),
       });
       if (r.ok && !intact) return gave(`the check changed files or HEAD in ${dir} as it ran, so it didn't check the merge itself`);
-      // The hosts' trouble, not the merge's: the next landing tries again,
-      // rather than the merge being put off for hours as a failed one is.
+      // The hosts' trouble (or timeout), not the merge's: the next landing
+      // tries again, rather than putting off the merge for six hours.
+      if (r.stopped) return notPushed(`the check on the merge timed out. The next landing tries again.`);
       if (r.code === CHECK_HOSTS_UNAVAILABLE || r.code === CHECK_HOSTS_OFFLINE) return notPushed(`no check host could run the check on the merge. The next landing tries again.`);
       if (!r.ok) {
         const tail = r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES).join('\n').slice(-8000);
@@ -3918,6 +3926,61 @@ export const CHECK_HOSTS_UNAVAILABLE = 69;
 // Mac. EX_NOHOST.
 export const CHECK_HOSTS_OFFLINE = 68;
 
+function listDescendantPids(rootPid: number): number[] {
+  if (process.platform === 'win32') return [rootPid];
+  try {
+    const out = execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8', timeout: 3_000 });
+    const children = new Map<number, number[]>();
+    for (const line of out.split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const ppid = Number(m[2]);
+      let list = children.get(ppid);
+      if (!list) {
+        list = [];
+        children.set(ppid, list);
+      }
+      list.push(pid);
+    }
+    const found: number[] = [];
+    const stack = [rootPid];
+    const seen = new Set<number>();
+    while (stack.length) {
+      const p = stack.pop()!;
+      if (seen.has(p)) continue;
+      seen.add(p);
+      found.push(p);
+      for (const c of children.get(p) ?? []) stack.push(c);
+    }
+    return found;
+  } catch {
+    return [rootPid];
+  }
+}
+
+const activeCheckPids = new Set<number>();
+let checkExitHookRegistered = false;
+
+function registerCheckPid(pid: number): void {
+  activeCheckPids.add(pid);
+  if (!checkExitHookRegistered) {
+    checkExitHookRegistered = true;
+    process.once('exit', () => {
+      for (const p of activeCheckPids) {
+        for (const target of listDescendantPids(p)) {
+          try {
+            process.kill(target, 'SIGKILL');
+          } catch {
+            // Gone already.
+          }
+        }
+      }
+      activeCheckPids.clear();
+    });
+  }
+}
+
 function runCheck(
   command: string,
   cwd: string,
@@ -3952,29 +4015,18 @@ function runCheck(
     env.THREADBEAR_CHECK_FIRST = '1';
     if (!extraEnv.THREADBEAR_CHECK_MAX_SECS && extraEnv.THREADBEAR_CHECK_ONLY) delete env.THREADBEAR_CHECK_MAX_SECS;
     const bounded = limitMs !== undefined && limitMs > 0;
-    // A group of its own when it has a limit, so the ssh and whatever else
-    // it started go with it.
-    const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], ...(bounded ? { detached: true } : {}) });
+    // Stay in the landing's own process group (never detached) so killing the
+    // landing's process group kills the check with it (Codex review, 6 Dec
+    // 2026). On timeout, snapshot the full descendant tree before SIGTERM so
+    // children that ignore SIGTERM and get reparented are still SIGKILLed.
+    const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (child.pid) registerCheckPid(child.pid);
     let stopped = false;
+    let stopTree: number[] = [];
     let timers: NodeJS.Timeout[] = [];
     let poll: NodeJS.Timeout | undefined;
     let finished = false;
-    // `closed`: the run's own process has just ended. Past its limit,
-    // whatever is left of its group goes at that moment: the shell ending on
-    // SIGTERM says nothing about a child of it that ignored it, and the timer
-    // that would have killed it is cleared here. Only then, and only once:
-    // later the group's id may be some other group's (Codex's reviews, 17 Nov).
-    const done = (r: { ok: boolean; code?: number; text: string }, closed = false): void => {
-      if (finished) return;
-      finished = true;
-      if (closed && stopped) signal('SIGKILL');
-      if (poll) clearInterval(poll);
-      poll = undefined;
-      for (const t of timers) clearTimeout(t);
-      timers = [];
-      resolve({ ...r, durationMs: Date.now() - started, ...(stopped ? { stopped: true } : {}) });
-    };
-    const signal = (s: NodeJS.Signals): void => {
+    const signalTree = (s: NodeJS.Signals): void => {
       try {
         if (!child.pid) return;
         if (process.platform === 'win32') {
@@ -3982,12 +4034,33 @@ function runCheck(
             spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => {});
           }
           child.kill(s);
-        } else {
-          process.kill(-child.pid, s);
+          return;
+        }
+        const targets = new Set<number>([...stopTree, ...listDescendantPids(child.pid)]);
+        stopTree = [...targets];
+        for (const p of targets) {
+          try {
+            process.kill(p, s);
+          } catch {
+            // Gone already.
+          }
         }
       } catch {
         // Gone already.
       }
+    };
+    // `closed`: the run's own process has just ended. Past its limit,
+    // whatever is left of its snapshotted tree goes at that moment.
+    const done = (r: { ok: boolean; code?: number; text: string }, closed = false): void => {
+      if (finished) return;
+      finished = true;
+      if (child.pid) activeCheckPids.delete(child.pid);
+      if (closed && stopped) signalTree('SIGKILL');
+      if (poll) clearInterval(poll);
+      poll = undefined;
+      for (const t of timers) clearTimeout(t);
+      timers = [];
+      resolve({ ...r, durationMs: Date.now() - started, ...(stopped ? { stopped: true } : {}) });
     };
     if (bounded) {
       const tickMs = Math.min(SLEEP_TICK_MS, Math.max(50, Math.floor(limitMs / 4)));
@@ -3999,10 +4072,11 @@ function runCheck(
           clearInterval(poll);
           poll = undefined;
         }
-        signal('SIGTERM');
-        timers.push(setTimeout(() => signal('SIGKILL'), 5_000));
-        // Something of it may have left the group and kept the pipes open:
-        // the landing lock isn't held for that.
+        if (child.pid) stopTree = listDescendantPids(child.pid);
+        signalTree('SIGTERM');
+        timers.push(setTimeout(() => signalTree('SIGKILL'), 5_000));
+        // Something of it may have kept the pipes open: the landing lock isn't
+        // held for that.
         timers.push(setTimeout(() => done({ ok: false, text: `${text}\nStopped: it had run for ${Math.round(limitMs / 1000)} s.` }), 15_000));
       };
       poll = setInterval(() => {

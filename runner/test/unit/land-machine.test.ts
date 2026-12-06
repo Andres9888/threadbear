@@ -247,3 +247,30 @@ test('a dead carried entry that already failed is dropped when its branch commit
   assert.ok(!fs.existsSync(path.join(main, 'b.txt')), 'old broken commit of b was not stacked');
   assert.equal(readEntry(common, old.id), undefined, 'stale failed carried entry was dropped');
 });
+
+test('a failure on main does not increment carriedFails or evict a carried entry', async () => {
+  const { main } = makeRepo();
+  const common = path.join(main, '.git');
+  const a = makeBranch(main, 'a0000000');
+  const b = makeBranch(main, 'b0000000');
+  commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
+  commit(b.path, { 'b.txt': 'b\n' }, 'Add b');
+  const base = sh(main, 'git rev-parse main');
+  const bCommit = sh(b.path, 'git rev-parse HEAD');
+
+  // Check fails on main and every branch with --only naming unit tests.
+  const failingOnMain =
+    'if [ -n "${THREADBEAR_CHECK_ONLY:-}" ]; then echo \'FAIL  unit tests  1s\'; echo \'To run only what failed again: --only "unit tests"\'; echo \'--only ran: "unit tests"\'; exit 1; fi; ' +
+    'echo \'FAIL  unit tests  1s\'; echo \'To run only what failed again: --only "unit tests"\'; exit 1';
+
+  // Dead carried entry already at 1 failure; a failure on main must NOT push it to CARRIED_MAX_FAILS (2) and drop it.
+  const carried = joinQueue(common, { branch: b.branch, path: b.path, base, commit: bCommit, check: failingOnMain, checkFrom: '' });
+  writeEntry(common, { ...carried, pid: 2 ** 22 + 12345, inCheckAt: Date.now() - 1000, carriedFails: 1 });
+
+  const cap = capture();
+  const code = await land({ ...a, check: failingOnMain }, cap.opts);
+  assert.equal(code, 1);
+  const after = readEntry(common, carried.id);
+  assert.ok(after, 'carried entry must stay queued when main itself fails');
+  assert.equal(after.carriedFails, 1, 'carriedFails must not increment on a failure on main');
+});

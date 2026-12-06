@@ -437,8 +437,9 @@ MAX_SECS="${THREADBEAR_CHECK_MAX_SECS:-10800}"
 DEADLINE=$(( $(date +%s) + MAX_SECS ))
 # Shared across watched() subshells, take_copylock and split_run (including
 # split halves) so laptop sleep shifts survive from one remote command to the
-# next (Codex review, 6 Dec 2026). Kept inside a private 0700 temp directory
-# so atomic .tmp writes never touch a shared TMPDIR directly.
+# next without double-crediting concurrent halves (Codex review, 6 Dec 2026).
+# Stored as "<base_deadline> <credited_end> <total_shift>" inside a private
+# 0700 temp directory and updated under a lock file.
 deadline_dir=""
 deadline_file=""
 if [ -n "${THREADBEAR_CHECK_DEADLINE_FILE:-}" ] && [ -f "$THREADBEAR_CHECK_DEADLINE_FILE" ]; then
@@ -447,20 +448,40 @@ else
   deadline_dir="$(mktemp -d 2>/dev/null || true)"
   if [ -n "$deadline_dir" ]; then
     deadline_file="$deadline_dir/deadline"
-    printf '%s\n' "$DEADLINE" >"$deadline_file"
+    printf '%s %s 0\n' "$DEADLINE" "$(date +%s)" >"$deadline_file"
   fi
 fi
 read_deadline() {
-  local d=""
-  [ -n "$deadline_file" ] && [ -f "$deadline_file" ] && d="$(cat "$deadline_file" 2>/dev/null)"
-  case "$d" in ""|*[!0123456789]*) printf '%s' "$DEADLINE" ;; *) printf '%s' "$d" ;; esac
+  local base="" credited="" shift=""
+  [ -n "$deadline_file" ] && [ -f "$deadline_file" ] && read -r base credited shift <"$deadline_file" 2>/dev/null
+  case "$base:$shift" in
+    *[!0123456789:]*|:*|*:) printf '%s' "$DEADLINE" ;;
+    *) printf '%s' $((base + shift)) ;;
+  esac
 }
-write_deadline() {
-  [ -n "$deadline_file" ] || return 0
-  local cur
-  cur="$(read_deadline)"
-  [ "$1" -gt "$cur" ] 2>/dev/null || return 0
-  printf '%s\n' "$1" >"$deadline_file.$$.tmp" 2>/dev/null && mv -f "$deadline_file.$$.tmp" "$deadline_file" 2>/dev/null || rm -f "$deadline_file.$$.tmp"
+credit_sleep() {
+  local prev="$1" now="$2"
+  [ -n "$deadline_file" ] && [ -f "$deadline_file" ] || return 0
+  [ "$now" -gt "$prev" ] 2>/dev/null || return 0
+  local lockf_path="${deadline_file%/*}/lock"
+  local updater='
+    df="$1"; prev="$2"; now="$3"
+    read -r base credited shift <"$df" 2>/dev/null || exit 0
+    case "$base:$credited:$shift" in *[!0123456789:]*) exit 0 ;; esac
+    start="$prev"
+    [ "$credited" -gt "$start" ] && start="$credited"
+    add=$((now - start))
+    [ "$add" -gt 0 ] || exit 0
+    printf "%s %s %s\n" "$base" "$now" "$((shift + add))" >"$df.$$.tmp" 2>/dev/null \
+      && mv -f "$df.$$.tmp" "$df" 2>/dev/null || rm -f "$df.$$.tmp"
+  '
+  if command -v flock >/dev/null 2>&1; then
+    flock "$lockf_path" /bin/sh -c "$updater" sh "$deadline_file" "$prev" "$now" 2>/dev/null || true
+  elif [ -x /usr/bin/lockf ]; then
+    /usr/bin/lockf -k "$lockf_path" /bin/sh -c "$updater" sh "$deadline_file" "$prev" "$now" 2>/dev/null || true
+  else
+    /bin/sh -c "$updater" sh "$deadline_file" "$prev" "$now" 2>/dev/null || true
+  fi
 }
 PING=(ssh -o BatchMode=yes -o ConnectTimeout=20 -o ControlMaster=no -o ControlPath=none)
 
@@ -515,20 +536,18 @@ watched() {
   (
     misses=0
     prev="$(date +%s)"
-    local_deadline="$(read_deadline)"
     while :; do
       for _ in $(seq 1 $((PING_SECS * 5))); do
         kill -0 "$pid" 2>/dev/null || exit 0
         now="$(date +%s)"
         if [ $((now - prev)) -gt 15 ]; then
-          # Machine slept (e.g. lid closed while traveling): advance deadline
-          # by the sleep gap and reset ping misses so Wi-Fi has time to return.
-          local_deadline=$((local_deadline + now - prev))
-          write_deadline "$local_deadline"
+          # Machine slept (e.g. lid closed while traveling): credit only the
+          # non-overlapping sleep gap and reset ping misses for Wi-Fi wake.
+          credit_sleep "$prev" "$now"
           misses=0
         fi
         prev="$now"
-        [ "$now" -lt "$local_deadline" ] || { kill_tree "$pid"; exit 2; }
+        [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
       ping_start="$(date +%s)"
@@ -537,8 +556,7 @@ watched() {
       else
         ping_end="$(date +%s)"
         if [ $((ping_end - ping_start)) -gt $((PING_SECS + 35)) ]; then
-          local_deadline=$((local_deadline + ping_end - ping_start))
-          write_deadline "$local_deadline"
+          credit_sleep "$ping_start" "$ping_end"
           misses=0
         else
           misses=$((misses + 1))
@@ -978,7 +996,7 @@ take_copylock() {
   until [ -e "$ready" ] || ! kill -0 "$holder" 2>/dev/null; do
     cl_now="$(date +%s)"
     if [ $((cl_now - cl_prev)) -gt 15 ]; then
-      write_deadline $(( $(read_deadline) + cl_now - cl_prev ))
+      credit_sleep "$cl_prev" "$cl_now"
     fi
     cl_prev="$cl_now"
     if [ "$cl_now" -ge "$(read_deadline)" ]; then kill_tree "$holder"; wait "$holder" 2>/dev/null; holder="" release=""; over_time busy; fi
