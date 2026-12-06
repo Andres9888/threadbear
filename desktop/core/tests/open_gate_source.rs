@@ -592,6 +592,21 @@ fn link_files_open_through_the_link_check() {
         "{button}"
     );
     assert!(!button.contains("open_file_in_app("), "{button}");
+    // And a folder panel's Open in Finder, where a link's folder or `.app`
+    // previews (Gemini's review).
+    let folders = std::fs::read_to_string(src.join("folders.rs")).unwrap();
+    let button = folders
+        .split("\"Open in Finder\".to_owned(),")
+        .nth(1)
+        .unwrap()
+        .split("Some(row.into_any_element())")
+        .next()
+        .unwrap();
+    assert!(
+        button.contains("crate::open_gate::open_link_file("),
+        "{button}"
+    );
+    assert!(!button.contains("open_file_in_app("), "{button}");
     // A Highlights link row's `file:` URL too (Codex's review).
     let highlights = std::fs::read_to_string(src.join("highlights.rs"))
         .unwrap()
