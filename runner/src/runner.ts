@@ -3749,7 +3749,7 @@ export class Runner {
       },
       requestApproval: (req) => this.requestApproval(st, gen, req),
       requestQuestion: (req) => this.requestQuestion(st, gen, req),
-      exited: (err) => this.onExited(st, gen, err),
+      exited: (err, unreceived) => this.onExited(st, gen, err, unreceived),
     };
     rt.cliVersion = undefined;
     rt.sessionProvider = rec.provider;
@@ -5086,7 +5086,7 @@ export class Runner {
 
   // ------------------------------------------------- the network dropping
 
-  onExited(st: ThreadState, gen: number, err?: Error): void {
+  onExited(st: ThreadState, gen: number, err?: Error, unreceived?: string[]): void {
     const { rec, rt } = st;
     // An older CLI's exit is stale: nothing moves. Else the session goes,
     // and it says whether it was asked to stop.
@@ -5267,6 +5267,7 @@ export class Runner {
           }
         }
       }
+      this.saveUnreadAtExit(st, unreceived);
       this.failTurn(st, err?.message || 'The CLI stopped unexpectedly.', err instanceof SessionUsageLimitError ? 'usageLimit' : undefined);
     } else {
       if (unread.length && !this.nudgeUnreadShells(st, unread.length, ended.filter((t) => unread.includes(t.id)))) {
@@ -6181,6 +6182,18 @@ export class Runner {
     }
     if (requeuedInputs.length) this.emit(st, { type: 'system.note', text: 'Queued an unread message again after the CLI interrupted its delivery.' }, turn.turnId);
     this.markDirty(st);
+  }
+
+  // A CLI gone mid-turn by itself (a crash, an ACP stall stop): what it
+  // never read is saved for the next message, as after Stop, rather than
+  // lost (6 Dec 2026). The adapter names what it never sent on; a CLI that
+  // says which it took (Claude's receipts) leaves the rest unread.
+  saveUnreadAtExit(st: ThreadState, unreceived?: string[]): void {
+    const turn = st.rt.turn;
+    if (!turn || turn.interruptRequested) return;
+    const unread = new Set(unreceived);
+    if (turn.deliveryKnown) for (const id of turn.messages) if (!turn.startedMessages?.has(id)) unread.add(id);
+    if (unread.size) this.saveInterruptedMessages(st, { outcome: 'failed', durationMs: 0, unreceived: [...unread] }, true);
   }
 
   settleInterruptedMessages(st: ThreadState): void {

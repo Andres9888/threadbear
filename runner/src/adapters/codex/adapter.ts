@@ -1867,6 +1867,8 @@ export class CodexSession implements AgentSession {
   private exited(error?: Error, failedStart = false): void {
     if (this.exitedCalled) return;
     this.exitedCalled = true;
+    // Messages it never took, saved for the next one (SessionSink.exited).
+    const unreceived = this.unstarted();
     this.endTurnWindow();
     this.endSessionWindow();
     this.state = 'closed';
@@ -1887,7 +1889,7 @@ export class CodexSession implements AgentSession {
       if (tail && !error.message.includes(tail)) error = new Error(`${error.message}\n${tail}`);
     }
     this.resolveExit();
-    this.sink.exited(error);
+    this.sink.exited(error, unreceived.length ? unreceived : undefined);
   }
 
   // For tests and E: the binary this session's process runs.
