@@ -522,7 +522,8 @@ fn checked_files_open_by_reference_not_by_path() {
     )
     .unwrap()
     .replace("\r\n", "\n");
-    let open_file = fn_body(&gate, "pub(crate) fn open_file(");
+    // Both open_file and open_link_file hand their verdict to open_decided.
+    let open_file = fn_body(&gate, "fn open_decided(");
     assert!(
         !open_file.contains("system_open("),
         "open_file opens without open_checked:\n{open_file}"
@@ -577,4 +578,20 @@ fn link_files_open_through_the_link_check() {
     assert!(!link.contains("open_file(&path"), "{link}");
     let checked = fn_body(&gate, "pub(crate) fn open_link_file(");
     assert!(checked.contains("policy::decide_link_file("), "{checked}");
+    // A Highlights link row's `file:` URL too (Codex's review).
+    let highlights = std::fs::read_to_string(src.join("highlights.rs"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let menu = highlights
+        .split("pub(crate) fn link_menu(")
+        .nth(1)
+        .unwrap()
+        .split("\n    }\n")
+        .next()
+        .unwrap();
+    assert!(menu.contains("MenuAction::OpenLinkFile { path }"), "{menu}");
+    assert!(!menu.contains("MenuAction::OpenFile"), "{menu}");
+    assert!(highlights.contains(
+        "MenuAction::OpenLinkFile { path } => {\n                crate::open_gate::open_link_file("
+    ));
 }

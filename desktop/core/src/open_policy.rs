@@ -73,11 +73,17 @@ fn hides(c: char) -> bool {
 }
 
 /// A character that shows as nothing in a file's name, though it isn't one
-/// `hides_text` looks for: the blank fillers (Hangul's, Braille's empty
-/// pattern) and the combining grapheme joiner. A run of them reads as a gap
-/// that could push a name's real ending out of sight.
+/// `hides_text` looks for: Unicode's other default ignorables (the blank
+/// fillers, the combining grapheme joiner, Khmer's silent vowels, variation
+/// selectors) and Braille's empty pattern. A run of them reads as a gap that
+/// could push a name's real ending out of sight, or sits unseen in a name
+/// that then reads as another's (Codex's review of the Daybreak 235 fix).
+/// Spaces aren't among them: they show as what they are, and the Mac's own
+/// screenshots have a narrow no-break one (U+202F) before "PM".
 fn blank(c: char) -> bool {
-    matches!(c as u32, 0x34F | 0x115F | 0x1160 | 0x2800 | 0x3164 | 0xFFA0)
+    matches!(c as u32,
+        0x34F | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x2800 | 0x3164 | 0xFFA0
+        | 0x180B..=0x180F | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
 }
 
 /// Whether a file's name or path has a character `visible` would spell out.
@@ -1501,7 +1507,15 @@ pub fn decide_link_file(
     let (FileVerdict::Open { look, .. } | FileVerdict::Ask { look, .. }) = &verdict else {
         return verdict;
     };
-    match unshowable(&look.resolved.to_string_lossy()) {
+    // A name that isn't Unicode would be shown with a stand-in (U+FFFD),
+    // like another file's that has that character (Codex's review).
+    let Some(resolved) = look.resolved.to_str() else {
+        return FileVerdict::Refuse(format!(
+            "{} has a name that can't be shown as it is, so Threadbear doesn't open it from a link.",
+            visible(&look.resolved.to_string_lossy()),
+        ));
+    };
+    match unshowable(resolved) {
         Some(why) => FileVerdict::Refuse(why),
         None => verdict,
     }
@@ -1515,8 +1529,8 @@ fn unshowable(path: &str) -> Option<String> {
     } else {
         visible(name)
     };
-    if hides_in_name(path) {
-        return Some(format!("{name} has a character in its name or folder that hides or reorders text, so Threadbear doesn't open it from a link: what it showed might not be what opened."));
+    if hides_in_name(path) || path.contains('\u{FFFD}') {
+        return Some(format!("{name} has a character in its name or folder that hides, reorders or stands in for text, so Threadbear doesn't open it from a link: what it showed might not be what opened."));
     }
     if path.encode_utf16().count() > MAX_LINK_PATH {
         return Some(format!(
@@ -4113,8 +4127,11 @@ mod tests {
             "line\nbreak.command",
             "tab\tbed.command",
             "gap\u{3164}\u{3164}.command",
+            "notes\u{17B4}.command",
+            "pick\u{FE0F}.command",
+            "stand\u{FFFD}in.command",
         ];
-        for name in names {
+        for (i, name) in names.into_iter().enumerate() {
             let real = s.file(name, "echo hi");
             let path = real.to_string_lossy().into_owned();
             // Not refused anywhere else: Mike's own browsing still asks.
@@ -4126,7 +4143,7 @@ mod tests {
                 "{name:?}"
             );
             assert!(
-                matches!(decide_link_file(&path, Origin::ThisMac, &none), FileVerdict::Refuse(why) if why.contains("hides or reorders") && !hides_in_name(&why)),
+                matches!(decide_link_file(&path, Origin::ThisMac, &none), FileVerdict::Refuse(why) if why.contains("hides, reorders") && !hides_in_name(&why)),
                 "{name:?}"
             );
             // Through Terminal: its path is the file, and the gate refuses it.
@@ -4145,7 +4162,7 @@ mod tests {
                 "{name:?}"
             );
             // A plain name that's a symlink to it: the real file is checked.
-            let plain = s.path(&format!("plain-{}.md", name.len()));
+            let plain = s.path(&format!("plain-{i}.md"));
             std::os::unix::fs::symlink(&real, &plain).unwrap();
             assert!(
                 matches!(
@@ -4155,7 +4172,7 @@ mod tests {
                 "{name:?}"
             );
             // And one in a folder whose name hides text.
-            let folder = s.path(&format!("in{}", name.len()));
+            let folder = s.path(&format!("in{i}"));
             fs::create_dir_all(&folder).unwrap();
             let inside = s.file(
                 &format!(
@@ -4181,11 +4198,22 @@ mod tests {
             decide_link_file(&script.to_string_lossy(), Origin::ThisMac, &none),
             FileVerdict::Ask { .. }
         ));
-        let doc = s.file("café notes.md", "x");
-        assert!(matches!(
-            decide_link_file(&doc.to_string_lossy(), Origin::ThisMac, &none),
-            FileVerdict::Open { .. }
-        ));
+        // Accents, CJK, emoji and the Mac's own screenshot names still open.
+        for name in [
+            "café notes.md",
+            "日本語 メモ.md",
+            "\u{1F680} launch.md",
+            "Screenshot 2026-12-07 at 1.32.06\u{202F}PM.png",
+        ] {
+            let doc = s.file(name, "x");
+            assert!(
+                matches!(
+                    decide_link_file(&doc.to_string_lossy(), Origin::ThisMac, &none),
+                    FileVerdict::Open { .. }
+                ),
+                "{name:?}"
+            );
+        }
         // Too long to show whole is refused too.
         let long = format!("/{}", "a/".repeat(MAX_LINK_PATH / 2 + 1));
         assert!(
@@ -4279,5 +4307,34 @@ mod tests {
         }
         assert_eq!(visible("a\u{202E}b\tc"), "a[U+202E]b[U+0009]c");
         assert_eq!(visible("café 日本"), "café 日本");
+    }
+
+    /// A real file whose name isn't Unicode (Linux allows any bytes) would be
+    /// shown with U+FFFD standing in, like another file's: refused from a
+    /// link, through a plain-named symlink too (Codex's review of the
+    /// Daybreak 235 fix). A Mac's disk refuses such a name, so it's skipped.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_name_that_isnt_unicode_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let s = Scratch::new("not-unicode");
+        let real = s.0.join(std::ffi::OsStr::from_bytes(b"run\xff.command"));
+        if fs::write(&real, "x").is_err() {
+            return;
+        }
+        let plain = s.path("plain.command");
+        std::os::unix::fs::symlink(&real, &plain).unwrap();
+        assert!(matches!(
+            decide_link_file(&plain.to_string_lossy(), Origin::ThisMac, &none),
+            FileVerdict::Refuse(_)
+        ));
+        assert_eq!(
+            link_kind("file:///tmp/run%FF.command"),
+            LinkKind::File("/tmp/run\u{FFFD}.command".into())
+        );
+        assert!(matches!(
+            decide_link_file("/tmp/run\u{FFFD}.command", Origin::ThisMac, &none),
+            FileVerdict::Refuse(_)
+        ));
     }
 }
