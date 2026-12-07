@@ -35,12 +35,14 @@ import {
   artifactAccessResolveResult,
   artifactChange,
   artifactDataRequest,
+  artifactDataReadResponse,
   artifactDataResponse,
   artifactManageResult,
   artifactTableSpec,
   artifactVisibility,
   consumeViewTicket,
   consumeViewTicketAndMintDataToken,
+  countArtifactRead as countArtifactDataRead,
   issueViewTicket,
   listPendingArtifactAccessRequests,
   manageArtifact as manageHostedArtifact,
@@ -132,9 +134,16 @@ export const consumeArtifactViewWithData = internalMutation({
 });
 
 export const artifactDataHttpRead = internalQuery({
-  args: { slug: v.string(), token: v.optional(v.string()), req: artifactDataRequest },
-  returns: artifactDataResponse,
-  handler: (ctx, { slug, token, req }) => readArtifactDataHttp(ctx, { slug, token, req }),
+  args: { slug: v.string(), token: v.optional(v.string()), source: v.optional(v.string()), req: artifactDataRequest },
+  returns: artifactDataReadResponse,
+  handler: (ctx, { slug, token, source, req }) => readArtifactDataHttp(ctx, { slug, token, source, req }),
+});
+
+// One read in READ_SAMPLE through the data URL, counted for all of them.
+export const countArtifactRead = internalMutation({
+  args: { slug: v.string(), source: v.optional(v.string()), counted: v.union(v.literal('owner'), v.literal('visitor')) },
+  returns: v.null(),
+  handler: (ctx, args) => countArtifactDataRead(ctx, args),
 });
 
 export const artifactDataHttp = internalMutation({
