@@ -186,6 +186,7 @@ import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompac
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
 import { placeBucket, placeOf, type PlaceEvent } from './place.ts';
+import { reachedApi } from './net-wait.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
 import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
 import type { Coordinators, CoordinatorView } from './coordinators.ts';
@@ -403,6 +404,9 @@ export type Turn = {
   // wakeToCheck), so how it ends says whether Mike is needed (completeTurn).
   wakeCheck?: true;
   cliStarted?: boolean; // the CLI is running a turn for it (not just an approval)
+  // A turn the CLI opened by itself while it was being released, ended
+  // with it: not a Stop, so a wait for the network stays (net-wait.ts).
+  released?: boolean;
   interruptTimer?: TimerHandle;
   // Ids of the messages the CLI has yet to answer for this turn: the one
   // that started it (none for a turn the CLI started itself), then any
@@ -1785,8 +1789,7 @@ export class Runner {
       // and not carryOnStopped's, which a clean stop's stopTurn asks for.
       // That one ran outside the registry's run, and its result went nowhere
       // (Codex's review, 26 Nov 2026).
-      delete rec.waitingForNetwork;
-      delete rec.netCarryOn;
+      this.netWait(st, { kind: 'reset' });
       delete rec.stoppedMidTurn;
       // Nor tellStoppedWork's message: the carry-on says to check what's done.
       delete rec.stoppedWork;
@@ -3305,8 +3308,7 @@ export class Runner {
     // Likewise a wait for the network: a message from Mike goes now, and
     // if the line's still down it fails and the wait starts over. A turn
     // that isn't the runner's carry-on ends that outage's count.
-    delete rec.waitingForNetwork;
-    if (rec.netCarryOn && rec.netCarryOn.turnId !== msg.turnId) delete rec.netCarryOn;
+    this.netWait(st, { kind: 'turnStarted', turnId: msg.turnId });
     if (!scheduledStart) this.beforeTurn(st);
     // A subagent's card can still be open (docs/protocol/needs-you.md, "A subagent's card").
     rec.status = runningSession(rt) ? (rt.approvals.size ? 'waiting' : 'running') : 'starting';
@@ -4545,8 +4547,10 @@ export class Runner {
       this.signIn?.noteWorked(ranOn);
     }
     // A turn the CLI opened by itself during a wait (a background job
-    // ended) that got through ends the wait: the agent has carried on.
-    if (!netLost && rec.waitingForNetwork) delete rec.waitingForNetwork;
+    // ended) that got through ends the wait: the agent has carried on. One
+    // that never reached the API doesn't (net-wait.ts): on 7 Dec 2026 a
+    // 5 ms, no-token "completed" turn ended the wait and the thread stopped.
+    if (!netLost) this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, reached: reachedApi(r), stopped: outcome === 'interrupted' });
     // The agent asked for its own thread to be archived (end_turn's
     // archive, which Mike asked it for). It can't archive itself mid-turn,
     // as that stops the CLI, so it happens here, once the turn is over.
@@ -5025,6 +5029,10 @@ export class Runner {
     if (!interrupted) this.emit(st, { type: 'error', message }, turn.turnId);
     if (auth) this.signIn?.noteRefused(rt.sessionAccountId ?? rec.accountId, refusalHoldMs(message));
     if (network) this.noteNetworkDisruption();
+    // A CLI that died, or a turn someone stopped, during a wait for the
+    // network: Stop ends the wait; a crash, or a released CLI's own turn
+    // killed on its way out, never reached the API and leaves it (net-wait.ts).
+    else this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, reached: false, stopped: interrupted && !turn.released });
     const body: EventBody = {
       type: 'turn.completed',
       turnId: turn.turnId,
@@ -5181,6 +5189,7 @@ export class Runner {
       // shutting down ends with it.
       if (rt.turn?.auto) {
         rt.turn.interruptRequested = true;
+        rt.turn.released = true;
         this.failTurn(st, 'The session was released.');
       }
       this.markDirty(st);
