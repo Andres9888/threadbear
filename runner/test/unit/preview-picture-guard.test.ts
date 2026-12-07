@@ -41,7 +41,7 @@ function realm(href: string) {
   const timers: { run: () => void; ms: number }[] = [];
   // The realm's own URL, so what the guard does to it stays there.
   class PageURL extends URL {
-    static revokeObjectURL(url: string) {
+    static override revokeObjectURL(url: string) {
       revoked.push(url);
     }
   }
