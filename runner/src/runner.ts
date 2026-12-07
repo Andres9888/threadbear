@@ -4414,13 +4414,14 @@ export class Runner {
     // Before turn.completed goes out, so what reads it (a coordinator's
     // reports) sees the wait still on for a turn like that. One that lost
     // the line waits from afterTurn (onNetworkLost).
+    const waitedBefore = Boolean(rec.waitingForNetwork);
     if (!(outcome === 'failed' && r.errorKind === 'network')) {
       const errorKind = r.errorKind === 'usageLimit' || r.errorKind === 'auth' ? r.errorKind : undefined;
       this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, outcome, reached: reachedApi(r), stopped: turn.interruptRequested && !turn.released, ...(errorKind ? { errorKind } : {}) });
     }
-    // Ended but not done: a turn that never reached the API, with the wait
-    // still on. It answered nothing it was sent.
-    const noReach = outcome === 'completed' && Boolean(rec.waitingForNetwork);
+    // Ended but not done: a turn during a wait that never reached the API
+    // (Stop may have ended the wait). It answered nothing it was sent.
+    const noReach = outcome === 'completed' && waitedBefore && !reachedApi(r);
     // The CLI resumed at the cut an edit asked for and has written a turn
     // after it, which is the conversation's end from now on. Kept until
     // then, so a CLI that died first cuts again on the next start.

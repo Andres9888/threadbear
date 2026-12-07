@@ -1839,7 +1839,9 @@ export class Coordinators {
       const end = this.turnEnd(row.threadId, report.sentAs, report.at);
       if (end.end === 'completed') { this.dropReport(row, report); this.cutOff.delete(report.id); continue; }
       if (end.end !== 'failed' && end.end !== 'interrupted') continue;
-      if (st?.rec.waitingForNetwork) { retry = true; continue; }
+      // Mid-outage, or the runner's carry-on still to finish: an earlier
+      // turn that never reached the API isn't delivery.
+      if (st && (st.rec.waitingForNetwork || st.rec.netCarryOn)) { retry = true; continue; }
       if (end.seq !== undefined && this.completedAfter(row.threadId, end.seq)) { this.dropReport(row, report); this.cutOff.delete(report.id); continue; }
       // Found cut off by a restart or a pause: sent again even when it has
       // to wait first, rather than read as someone's stop later.

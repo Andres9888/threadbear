@@ -52,10 +52,11 @@ export const networkPart = {
       if (fx.kind === 'note') this.emit(st, { type: 'system.note', text: fx.note === 'lost' ? NET_LOST_NOTE : NET_GAVE_UP_NOTE });
     }
     if (move.changed) this.markDirty(st);
-    // A new or continued outage: the next probe comes in 5 s. A turn that
+    // A new outage: the next probe comes in 5 s. One going on keeps the
+    // probe already due. A turn that
     // ended still waiting keeps the probe already due, so CLI wakes coming
     // often can't keep putting every thread's probe off.
-    if (move.state.kind === 'waiting' && e.kind === 'lost') this.armNetTimer(true);
+    if (move.state.kind === 'waiting' && e.kind === 'lost') this.armNetTimer(was !== 'waiting');
     else if (move.state.kind === 'waiting' && e.kind === 'turnEnded') this.armNetTimer();
     // Over without a carry-on: a helper's result held for the wait goes to
     // its coordinator now (settleHelperPending waits while a wait is on).
