@@ -32,24 +32,29 @@ trap cleanup EXIT
 # in this step for 107 minutes and left nothing to say which part).
 say() { echo "$(date '+%H:%M:%S') $*" >&2; }
 
-# The build, in remote.sh's folder on this host with the same Rust, in a
-# target of its own ("parity") that trim-remote-cache.sh looks after with the
-# others: it gives back room when the disk is short and refuses (exit 3)
-# when there still isn't enough to build. A target that's been trimmed
-# builds from nothing, which takes a while.
+# The build, with remote.sh's Rust on this host, into a target beside the
+# run's copy of the repo (~/.cache/threadbear-parity/gpui-target), on the home
+# disk. Not in remote.sh's folder: on Tinker Desk that's a volume on the
+# external SSD, where macOS holds a Desk Runner process's hard links for a
+# Removable Volumes prompt that can't draw behind the locked screen, and rustc
+# hard-links every crate it compiles (8 Dec: the build sat 20 minutes in
+# linkat). There, too, other runs' trims deleted it every day, so each night
+# built from cold. Here nothing else touches it; it starts again past 20 GiB.
 base="$HOME/.cache/threadbear-check/gpui"
-mkdir -p "$base"
-say "trimming the build folders"
-(cd "$base" && bash "$ROOT/desktop/scripts/trim-remote-cache.sh" parity) >&2 || { echo "not enough disk to build the GPUI app here" >&2; exit 1; }
 if [ -x "$base/cargo/bin/cargo" ]; then
   export CARGO_HOME="$base/cargo" RUSTUP_HOME="$base/rustup"
   export PATH="$CARGO_HOME/bin:$PATH"
 elif [ -x "$HOME/.cargo/bin/cargo" ]; then
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
-export CARGO_TARGET_DIR="$base/target-parity" CARGO_HTTP_MULTIPLEXING=false CARGO_NET_RETRY=10
-# In use for the whole run, so the trim another run starts leaves it alone.
-( while kill -0 $$ 2>/dev/null; do touch "$CARGO_TARGET_DIR/.in-use" 2>/dev/null || true; sleep 60; done ) >/dev/null 2>&1 </dev/null &
+export CARGO_TARGET_DIR="$ROOT/../gpui-target" CARGO_HTTP_MULTIPLEXING=false CARGO_NET_RETRY=10
+mkdir -p "$CARGO_TARGET_DIR"
+if [ "$(du -sk "$CARGO_TARGET_DIR" | awk '{print $1}')" -gt $((20 * 1048576)) ]; then
+  say "the build folder is past 20 GiB, so starting it again"
+  rm -rf "$CARGO_TARGET_DIR" && mkdir -p "$CARGO_TARGET_DIR"
+fi
+free_gib=$(df -Pk "$CARGO_TARGET_DIR" | awk 'NR==2 {print int($4 / 1048576)}')
+[ "$free_gib" -ge 10 ] || { echo "only ${free_gib} GiB free on $(df -P "$CARGO_TARGET_DIR" | awk 'NR==2 {print $6}'), too little to build the GPUI app" >&2; exit 1; }
 say "building the GPUI app$([ -d "$CARGO_TARGET_DIR/debug" ] || echo ', from cold')"
 (cd "$ROOT/desktop" && /usr/sbin/taskpolicy -b cargo build -p threadbear-gpui --features automation) > "$OUT/mac-build.log" 2>&1 \
   || { echo "the GPUI app didn't build:" >&2; tail -30 "$OUT/mac-build.log" >&2; exit 1; }
