@@ -2718,7 +2718,9 @@ yourself: it works once, for ten minutes, and whoever scans it first can run
 your agents. To pair a phone that's paired already, Unpair it in its Settings
 first. The same tab lists each paired phone and browser with
 when it was paired and until when (90 days), and Revoke signs one out and
-stops its notifications; Settings > Unpair this phone on the iPhone forgets it from that side. The
+stops its notifications. Anything it sent that a runner hasn't picked up yet
+(a message for a Mac that's asleep, say) is dropped then too, and shows as
+failed, as it is once a phone's or browser's sign-in runs out; Settings > Unpair this phone on the iPhone forgets it from that side. The
 terminal command setup used to print still works too:
 
     swift ios/scripts/pair-qr.swift --prod --url <your deployment URL>
