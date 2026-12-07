@@ -206,7 +206,7 @@ test('sharedUsage reads usageReadings once filled, and they follow every account
   assert.equal((await s.ctx.db.query('usageReadings').collect()).length, 0);
 
   await call(s.ctx, sync.upsertAccounts, { key: OWNER, runnerId: LAPTOP, accounts: [account('claude-main', MINE, real)], removed: [] });
-  const readings = (await s.ctx.db.query('usageReadings').collect()) as Reading[];
+  const readings = (await s.ctx.db.query('usageReadings').collect()) as unknown as Reading[];
   assert.deepEqual(readings.map((r) => [r.runnerId, r.accountId]).sort(), [[MINI, 'claude-1'], ['desk00000001', 'claude-2'], [LAPTOP, 'claude-main']]);
   assert.equal(JSON.stringify(readings).includes('xxxx'), false, 'no model lists');
 
@@ -224,5 +224,5 @@ test('sharedUsage reads usageReadings once filled, and they follow every account
   assert.deepEqual(await owner(), [], 'a removed login takes its reading');
   await call(s.ctx, sync.setAccounts, { key: OWNER, runnerId: 'desk00000001', accounts: [account('claude-3', OTHER, real), { id: 'codex-1', provider: 'codex', title: 'Codex' }] });
   assert.deepEqual(await owner(), [['desk00000001', OTHER, 60]], 'setAccounts replaces the runner\'s readings; one with no reading has none');
-  assert.equal(((await s.ctx.db.query('usageReadings').collect()) as Reading[]).filter((r) => r.runnerId === 'desk00000001').length, 1);
+  assert.equal(((await s.ctx.db.query('usageReadings').collect()) as unknown as Reading[]).filter((r) => r.runnerId === 'desk00000001').length, 1);
 });
