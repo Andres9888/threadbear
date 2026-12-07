@@ -154,13 +154,26 @@ struct CardEntry {
 const CARD_PICTURES: &str = "__threadbear_picture/";
 
 /// Stills made fit for WebKit, by option and shot, each with its room in
-/// the books (fit_picture::for_browser), kept while the review is open.
-/// The stills made for WebKit, by option and shot, with the file each was
-/// made from. One map for the review window's whole life, shared by each
-/// revision's `ServeData`, so a still made while the review changed is kept
-/// with the rest (Gemini's third review).
-type MadeStills =
-    Arc<Mutex<HashMap<(usize, usize), (PathBuf, Arc<crate::fit_picture::ForBrowser>)>>>;
+/// the books (fit_picture::for_browser) and the file it was made from, kept
+/// while the review is open. One for the review window's whole life, shared
+/// by each revision's `ServeData`, with the files the latest revision names
+/// beside them, so a still made while the review changed is kept only if
+/// it's still the one shown there (Gemini's third and fourth reviews).
+type MadeStills = Arc<Mutex<Made>>;
+
+#[derive(Default)]
+struct Made {
+    /// The file each still's address names now.
+    current: HashMap<(usize, usize), PathBuf>,
+    stills: HashMap<(usize, usize), (PathBuf, Arc<crate::fit_picture::ForBrowser>)>,
+}
+
+fn made_stills(current: &HashMap<(usize, usize), PathBuf>) -> MadeStills {
+    Arc::new(Mutex::new(Made {
+        current: current.clone(),
+        stills: HashMap::new(),
+    }))
+}
 
 struct ServeData {
     document: Document,
@@ -757,8 +770,9 @@ fn still_for_webkit(
     key: (usize, usize),
     path: &Path,
 ) -> Option<Arc<crate::fit_picture::ForBrowser>> {
-    let mine = |made: &HashMap<_, (PathBuf, Arc<_>)>| {
-        made.get(&key)
+    let mine = |made: &Made| {
+        made.stills
+            .get(&key)
             .filter(|(from, _)| from == path)
             .map(|(_, still)| Arc::clone(still))
     };
@@ -768,21 +782,27 @@ fn still_for_webkit(
     let read = || crate::rows::markdown::checked_picture_bytes(path).ok();
     let still = Arc::new(crate::fit_picture::for_browser(read).ok()?);
     let mut made = made.lock().ok()?;
-    // Made twice at once: the first kept. One made from another file (the
-    // shot changed meanwhile) gives way.
+    // Made twice at once: the first kept.
     if let Some(first) = mine(&made) {
         return Some(first);
     }
-    made.insert(key, (path.to_path_buf(), still.clone()));
+    // The review changed while it was made, and its address names another
+    // file now (or none): not kept, nor handed over to be shown unheld.
+    if made.current.get(&key).map(PathBuf::as_path) != Some(path) {
+        return None;
+    }
+    made.stills.insert(key, (path.to_path_buf(), still.clone()));
     Some(still)
 }
 
 /// The stills made for WebKit go on into `new`, the review's next revision:
-/// the same map, less the ones whose file `new` no longer names there.
+/// the same ones, less those whose file `new` no longer names there.
 fn carry_made_stills(old: &ServeData, new: &mut ServeData) {
     new.made = old.made.clone();
     if let Ok(mut made) = new.made.lock() {
-        made.retain(|key, (from, _)| new.stills.get(key) == Some(from));
+        made.current = new.stills.clone();
+        let Made { current, stills } = &mut *made;
+        stills.retain(|key, (from, _)| current.get(key) == Some(from));
     }
 }
 
@@ -843,8 +863,8 @@ fn build_serve_data(
         ServeData {
             document,
             session_token: session_token.to_owned(),
+            made: made_stills(&stills),
             stills,
-            made: MadeStills::default(),
             media,
             cards,
         },
@@ -1414,7 +1434,9 @@ mod tests {
         header.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0]);
         std::fs::write(&bomb, &header).expect("write");
 
-        let made = super::MadeStills::default();
+        let named: std::collections::HashMap<_, _> =
+            [((0, 0), shot.clone()), ((0, 1), bomb.clone())].into();
+        let made = super::made_stills(&named);
         let still = super::still_for_webkit(&made, (0, 0), &shot).expect("made");
         assert!(still.png.starts_with(b"\x89PNG"), "a PNG the app made");
         assert_ne!(still.png, bytes, "not the file as it came");
@@ -1447,46 +1469,51 @@ mod tests {
                 .save(path)
                 .expect("png");
         }
-        let data = |stills: Vec<((usize, usize), &std::path::Path)>| super::ServeData {
-            document: super::Document::Board,
-            session_token: "t".into(),
-            stills: stills
+        let data = |stills: Vec<((usize, usize), &std::path::Path)>| {
+            let stills: std::collections::HashMap<_, _> = stills
                 .into_iter()
                 .map(|(k, p)| (k, p.to_path_buf()))
-                .collect(),
-            made: super::MadeStills::default(),
-            media: Default::default(),
-            cards: Default::default(),
+                .collect();
+            super::ServeData {
+                document: super::Document::Board,
+                session_token: "t".into(),
+                made: super::made_stills(&stills),
+                stills,
+                media: Default::default(),
+                cards: Default::default(),
+            }
         };
-        let old = data(vec![((0, 0), &a), ((0, 1), &a)]);
+        let old = data(vec![((0, 0), &a), ((0, 1), &a), ((0, 2), &a)]);
         let kept = super::still_for_webkit(&old.made, (0, 0), &a).expect("made");
         super::still_for_webkit(&old.made, (0, 1), &a).expect("made");
-        let mut new = data(vec![((0, 0), &a), ((0, 1), &b)]);
+        let mut new = data(vec![((0, 0), &a), ((0, 1), &b), ((0, 2), &a)]);
         super::carry_made_stills(&old, &mut new);
         {
             let made = new.made.lock().unwrap();
             assert!(
-                std::sync::Arc::ptr_eq(&made[&(0, 0)].1, &kept),
+                std::sync::Arc::ptr_eq(&made.stills[&(0, 0)].1, &kept),
                 "the same file's still"
             );
             assert!(
-                !made.contains_key(&(0, 1)),
+                !made.stills.contains_key(&(0, 1)),
                 "its file changed: made again when asked"
             );
         }
-        // One the last revision was still making when this one came lands
-        // where this one keeps its stills...
+        // One the last revision was still making when this one came, of the
+        // file this one shows there too, lands where this one keeps them...
         let late = super::still_for_webkit(&old.made, (0, 2), &a).expect("made");
         assert!(std::sync::Arc::ptr_eq(
-            &new.made.lock().unwrap()[&(0, 2)].1,
+            &new.made.lock().unwrap().stills[&(0, 2)].1,
             &late
         ));
-        // ...and one made from the old file gives way to the new file's.
-        super::still_for_webkit(&old.made, (0, 1), &a).expect("made");
+        // ...but one of a file it no longer shows is neither kept nor handed
+        // over, before or after the new file's is made.
+        assert!(super::still_for_webkit(&old.made, (0, 1), &a).is_none());
         let fresh = super::still_for_webkit(&new.made, (0, 1), &b).expect("made");
+        assert!(super::still_for_webkit(&old.made, (0, 1), &a).is_none());
         let made = new.made.lock().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&made[&(0, 1)].1, &fresh));
-        assert_eq!(made[&(0, 1)].0, b);
+        assert!(std::sync::Arc::ptr_eq(&made.stills[&(0, 1)].1, &fresh));
+        assert_eq!(made.stills[&(0, 1)].0, b);
     }
 
     // A review's html card is an agent's page too: its pictures come only

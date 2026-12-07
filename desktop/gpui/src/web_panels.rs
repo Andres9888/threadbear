@@ -557,7 +557,10 @@ impl WebPanels {
         parent: *mut c_void,
         cx: &mut Context<Self>,
     ) {
-        self.making.remove(&key);
+        // No longer wanted since it was asked for (its local page closed).
+        if !self.making.remove(&key) {
+            return;
+        }
         if self.page(&key).is_some() {
             return;
         }
@@ -961,6 +964,8 @@ fn preview_file(key: &str) -> Option<&str> {
 pub(crate) fn close_local_pages(real: &str, cx: &mut App) {
     let Some(panels) = panels(cx) else { return };
     panels.update(cx, |p, _| {
+        // One asked for this frame isn't made after all.
+        p.making.retain(|k| preview_file(k) != Some(real));
         let gone: Vec<String> = p
             .pages
             .iter()

@@ -99,19 +99,28 @@ test('a page can\'t decode a Blob it made, in its frames or in any worker it sta
   // A module's own imports would run before the guard: it's imported after.
   run('new Worker("blob:https://abc.preview.threadbear.invalid/worker-2", { type: "module" })');
   const module = await firstScript(page.made.at(-1)!.url);
-  assert.ok(module.endsWith('import("blob:https://abc.preview.threadbear.invalid/worker-2");'), module.slice(-120));
+  assert.ok(module.endsWith('await import("blob:https://abc.preview.threadbear.invalid/worker-2");'), module.slice(-120));
   assert.ok(!/\bimport\s*["']/.test(module.slice(module.length - 200)), 'no static import, hoisted before the guard');
 
   // Its script is read later than Chromium would have, so a page that lets
   // go of the address straight away (Vite's inline workers) has it let go
   // a minute later; any other address goes at once.
+  const before = page.timers.length;
   run('URL.revokeObjectURL("blob:https://abc.preview.threadbear.invalid/worker-1")');
   run('URL.revokeObjectURL("blob:https://abc.preview.threadbear.invalid/other")');
   assert.deepEqual(page.revoked, ['blob:https://abc.preview.threadbear.invalid/other']);
-  assert.equal(page.timers.length, 1);
-  assert.ok(page.timers[0]!.ms >= 30_000);
-  page.timers[0]!.run();
+  assert.equal(page.timers.length, before + 1);
+  assert.ok(page.timers.at(-1)!.ms >= 30_000);
+  page.timers.at(-1)!.run();
   assert.deepEqual(page.revoked.at(-1), 'blob:https://abc.preview.threadbear.invalid/worker-1');
+  // And each first script's own address goes in time.
+  for (const timer of page.timers.slice(0, before)) timer.run();
+  for (const one of page.made) assert.ok(page.revoked.includes(one.url), one.url);
+
+  // A type that says one thing when checked and another when used still
+  // has the guard first.
+  run('let reads = 0; new Worker("blob:https://abc.preview.threadbear.invalid/worker-4", { get type() { return reads++ ? "module" : "classic"; } })');
+  assert.ok((await firstScript(page.made.at(-1)!.url)).startsWith('(function pictureGuard()'));
 
   // Nor is the real constructor in reach: not as Worker, not from its
   // prototype, and SharedWorker goes the same way.

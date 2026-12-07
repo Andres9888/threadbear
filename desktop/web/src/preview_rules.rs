@@ -316,9 +316,12 @@ pub const CLIPBOARD_GUARD: &str = r#"(() => {
         const module = options !== null && typeof options === 'object' && options.type === 'module';
         // A module's own imports would run before this guard: it's imported
         // once the guard has run, as a classic script is.
-        const boot = source + (module ? 'import(' + quote(href) + ');' : 'importScripts(' + quote(href) + ');');
+        // Awaited, so the worker's first messages wait for its own script's
+        // listener, as they would have.
+        const boot = source + (module ? 'await import(' + quote(href) + ');' : 'importScripts(' + quote(href) + ');');
         const first = reflect(objectAddress, Address, [new MadeBlob(onePart(boot), { type: 'text/javascript' })]);
         reflect(add, started, [href]);
+        if (forget) reflect(later, g, [() => reflect(forget, Address, [first]), 60000]);
         return construct(Real, [first, options], new.target === Guarded ? Real : new.target);
       };
       Guarded.prototype = Real.prototype;
