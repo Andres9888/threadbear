@@ -146,10 +146,32 @@ trap 'stop_opencode; [ -z "$pid" ] || kill -TERM -- "-$pid" 2>/dev/null; [ -z "$
 # first mkdir. Run first, so a held night waits with the reason in night.log
 # and summary.json instead. The probe is left behind if it's held: it finishes
 # when the prompt is answered, and the next check takes it away.
+#
+# A mkdir isn't always what's held, though. From 7 Dec 13:45 a Removable
+# Volumes request of colima's (Poddle's tests) went unanswered until someone
+# allowed it at 05:56 the next morning; the probe passed before every round,
+# remote.sh copied and rsynced as usual, and then the build's own processes
+# (the rustup cargo on that disk, bash) slept in the approval wait, so all 5
+# rounds hung 47 minutes, stress ones in "Compiling threadbear-gpui", with
+# nothing in their logs to say why. The kernel says it, about every 5 s for
+# each process kept waiting ("(Sandbox) watchdog expired for approval entry
+# <n> (kTCCService<what>, pid <pid>)"), and there were none at all in the
+# day before. So a process kept waiting over a minute for Removable Volumes
+# approval in the last 3 minutes holds the night too, and a round whose own
+# process waits (below) is stopped as held rather than left to its 47.
 probe="$HOME/.cache/threadbear-check/gpui/.nightly-probe"
 probe_pid=""
+# Why the last volume_held said held, for night.log and held.jsonl.
+held_why=""
 volume_held() {
   [ -d "${probe%/*}" ] || return 1
+  local waits
+  waits="$(approval_waits 3 | awk '$2 == "SystemPolicyRemovableVolumes" && $4 - $3 >= 60')"
+  if [ -n "$waits" ]; then
+    held_why="macOS has kept $(printf '%s\n' "$waits" | wc -l | tr -d ' ') process(es) waiting over a minute for Removable Volumes approval ($(printf '%s\n' "$waits" | describe_waits | paste -sd ';' - | sed 's/;/; /g'))"
+    return 0
+  fi
+  held_why="making a folder in the check folder is held up"
   # A probe still held from the last check: no second one queued behind it.
   if [ -n "$probe_pid" ] && kill -0 "$probe_pid" 2>/dev/null; then return 0; fi
   # All of it in the background, the rmdirs too, as any of them can be held.
@@ -167,6 +189,85 @@ volume_held() {
   [ "$rc" = 0 ] || say "couldn't make a folder in the check folder (mkdir exit $rc)"
   return 1
 }
+# The processes macOS kept waiting for a privacy approval in the last <minutes>,
+# from those kernel lines: "<pid> <service> <first> <last>" a line, the times
+# in seconds of the day (past midnight, more than 86400). NIGHTLY_FUZZ_APPROVAL_LOG,
+# a file of such lines, stands in for the log, for a try.
+approval_waits() {
+  { if [ -n "${NIGHTLY_FUZZ_APPROVAL_LOG:-}" ]; then cat "$NIGHTLY_FUZZ_APPROVAL_LOG"
+    else /usr/bin/log show --last "${1:-3}m" --style compact --predicate 'eventMessage BEGINSWITH "watchdog expired for approval entry"' 2>/dev/null; fi; } |
+    sed -nE 's/^[0-9-]+ ([0-9]+):([0-9]+):([0-9]+)[.0-9]* .*approval entry [0-9]+ \(kTCCService([A-Za-z]+), pid ([0-9]+)\).*/\5 \4 \1 \2 \3/p' |
+    awk '{ t = $3 * 3600 + $4 * 60 + $5; k = $1 " " $2
+           if (k in b && t < b[k]) t += 86400
+           if (!(k in a)) { a[k] = t; order[++n] = k }
+           b[k] = t }
+         END { for (i = 1; i <= n; i++) print order[i], a[order[i]], b[order[i]] }'
+}
+# approval_waits lines in, a line each out: the process, what it waits for and how long.
+describe_waits() {
+  local wpid service first last cmd
+  while read -r wpid service first last; do
+    cmd="$(ps -o command= -p "$wpid" 2>/dev/null | cut -c1-120)"
+    echo "pid $wpid ${cmd:-(gone now)} has waited $(( (last - first) / 60 )) min $(( (last - first) % 60 )) s for $service"
+  done
+}
+# <seconds> <command...>: the command, stopped by an alarm after that long
+# (macOS has no timeout). For a look at the check volume, which can be held.
+limited() { perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or exit 127' "$@"; }
+# The round's processes: its own group, and the run Desk Runner started for
+# it, which leads groups of its own (scripts/perf-lock.pl --desk), found by
+# its run's name (run-<key>-<pid>-<n>, in each of its command lines), so the
+# pidfile on the check volume isn't read; then everything under those.
+round_pids() {
+  local snap tag
+  snap="$(ps -A -o pid=,ppid=,pgid=,command=)"
+  tag="$(printf '%s\n' "$snap" | awk -v g="$pid" '$3 == g && /perf-lock\.pl/ && / --desk / { if (match($0, /run-[0-9a-f]+-[0-9]+-[0-9]+\.pid/)) { print substr($0, RSTART, RLENGTH - 4); exit } }')"
+  printf '%s\n' "$snap" | awk -v g="$pid" -v tag="${tag:-}" '
+    { p[$1] = $2; grp[$1] = $3; ids[NR] = $1
+      if ($3 == g) keep[$1] = 1
+      else if (tag != "" && index($0, tag)) { keep[$1] = 1; if ($1 == $3) lead[$3] = 1 } }
+    END {
+      # A group a tagged process leads keeps what was left of it (orphans
+      # handed to launchd); never the group of Desk Runner itself, which none leads.
+      for (i = 1; i <= NR; i++) if (grp[ids[i]] in lead) keep[ids[i]] = 1
+      do { more = 0; for (i = 1; i <= NR; i++) { x = ids[i]; if (!(x in keep) && (p[x] in keep)) { keep[x] = 1; more = 1 } } } while (more)
+      for (x in keep) print x
+    }'
+}
+# What a round is doing and waiting for, into its log: its processes, any of
+# them macOS keeps waiting for an approval (and anything else it keeps waiting
+# for Removable Volumes), and who holds the host's locks and build folders.
+round_report() {
+  local pids waits f hpid since label
+  pids="$(round_pids | paste -sd, -)"
+  echo "--- $1 ($(date +%H:%M:%S)): the round's processes (state U is stuck in the kernel), then what holds it up"
+  [ -z "$pids" ] || ps -o pid=,ppid=,pgid=,stat=,etime=,%cpu=,command= -p "$pids" | cut -c1-300
+  waits="$(approval_waits 3 | awk -v pids=",$pids," 'index(pids, "," $1 ",") || ($2 == "SystemPolicyRemovableVolumes" && $4 - $3 >= 60)')"
+  if [ -n "$waits" ]; then
+    echo "macOS is keeping these waiting for a privacy approval, which nobody at Tinker Desk's screen can give:"
+    printf '%s\n' "$waits" | describe_waits | sed 's/^/  /'
+    f="$(waiting_prompt | LC_ALL=C tr -d '\000-\037')"
+    echo "  the prompt waiting on the screen: ${f:-none found in the tccd log}"
+  else
+    echo "nothing waiting for a macOS privacy approval"
+  fi
+  # The host lock's holder notes (scripts/perf-lock.pl), on the home disk.
+  for f in "$HOME/.cache/threadbear-perf.lock.holder" "$HOME"/.cache/threadbear-perf.lock.holder.build-*; do
+    [ -f "$f" ] || continue
+    { read -r hpid; read -r since; read -r label; } <"$f" || true
+    case "$hpid$since" in ""|*[!0-9]*) echo "host lock (${f##*/}): a note with no holder in it"; continue ;; esac
+    echo "host lock (${f##*/}): perf-lock pid $hpid for $(( ($(now) - since) / 60 )) min, $(kill -0 "$hpid" 2>/dev/null && echo running || echo "gone, its cleanup stopping what it left"): $label"
+  done
+  # The locks on the check volume: every process with one open (holder or
+  # waiter), looked at with a limit as the volume can be held.
+  for f in "$HOME/.cache/threadbear-check/gpui"/shared-*.lock "$HOME/.cache/threadbear-check/gpui/perf-slot.lock" "$HOME/.cache/threadbear-check/gate" "$HOME/.cache/threadbear-check/lock" "$HOME/.cache/threadbear-perf.lock"; do
+    [ -e "$f" ] || continue
+    hpid="$(limited 10 lsof -t "$f" 2>/dev/null | paste -sd, -)"
+    [ -n "$hpid" ] || { echo "${f#"$HOME/"}: open in nothing"; continue; }
+    echo "${f#"$HOME/"}: open in"
+    ps -o pid=,stat=,etime=,command= -p "$hpid" | cut -c1-200 | sed 's/^/  /'
+  done
+}
 # The prompt waiting, from tccd's log: the newest one tccd showed that it
 # hasn't had an answer for, with the program asking and for what.
 waiting_prompt() {
@@ -181,6 +282,15 @@ waiting_prompt() {
   done
 }
 held_since=0
+# note_held <why> [round log]: says the night is held, and why, in night.log
+# and held.jsonl (summary.json's held list), with the prompt waiting.
+note_held() {
+  local prompt why
+  prompt="$(waiting_prompt | LC_ALL=C tr -d '\000-\037"\\')"
+  why="$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037"\\')"
+  say "$1: a macOS privacy prompt is waiting on Tinker Desk's screen (${prompt:-none found in the tccd log}). Rounds wait until it's answered."
+  printf '{"at":%d,"why":"%s","prompt":"%s","log":"%s"}\n' "$(now)" "$why" "$prompt" "${2:-}" >>"$out/held.jsonl"
+}
 
 # NIGHTLY_FUZZ_START=3 starts the rotation at the monkey, for a try.
 n=${NIGHTLY_FUZZ_START:-0}; stress_n=0; agent_n=0; busy_waits=0; fast_fails=0
@@ -189,9 +299,7 @@ while [ "$(now)" -lt "$stop" ]; do
   if volume_held; then
     if [ "$held_since" = 0 ]; then
       held_since=$(now)
-      prompt="$(waiting_prompt | LC_ALL=C tr -d '\000-\037"\\')"
-      say "making a folder in the check folder is held up: a macOS privacy prompt is waiting on Tinker Desk's screen (${prompt:-none found in the tccd log}). Rounds wait until it's answered."
-      printf '{"at":%d,"prompt":"%s"}\n' "$held_since" "$prompt" >>"$out/held.jsonl"
+      note_held "$held_why"
     fi
     sleep 300; continue
   fi
@@ -239,17 +347,45 @@ while [ "$(now)" -lt "$stop" ]; do
   THREADBEAR_REMOTE_TRACE=1 bash "$root/desktop/scripts/remote.sh" local --desk $try -- "${cmd[@]}" >"$dir.log" 2>&1 </dev/null &
   pid=$!
   set +m
+  # Once a minute it looks at what the round is waiting for. One of its own
+  # processes kept waiting two minutes for a macOS privacy approval stops it
+  # as held (7 Dec: no one answers those at night, and the rest of the round
+  # sleeps behind them), and the night waits as above. A round whose log has
+  # said nothing for 10 minutes gets what it's doing and waiting for (its
+  # processes, the host lock's holder, who has the build folders' locks)
+  # written into its log, and again every 10 minutes it stays quiet, so a
+  # wait never again takes a round with nothing to say why.
+  next_look=$(( started + 60 )); quiet_since=$started; last_report=0; own_size=""; round_held=""
   while kill -0 "$pid" 2>/dev/null; do
-    if [ $(( $(now) - started )) -ge "$cap" ]; then
+    t=$(now)
+    if [ $(( t - started )) -ge "$cap" ]; then
       say "round $n: $kind still going after $(( cap / 60 )) min: stopping it (hung)"
       # Where it sticks, in its log before it's stopped: each process of the
       # round with its state (U is stuck in the kernel, as 18 Nov's mkdir was)
       # and what it was running; remote.sh's timed lines above say the step.
-      { echo "--- hung: the round's processes as it was stopped"
-        ps -A -o pid=,pgid=,ppid=,stat=,etime=,command= | awk -v g="$pid" '$2 == g'
-      } >>"$dir.log" 2>&1 || true
+      round_report "hung, as it was stopped" >>"$dir.log" 2>&1 || true
       kill -TERM -- "-$pid" 2>/dev/null; sleep 30; kill -KILL -- "-$pid" 2>/dev/null
       break
+    fi
+    if [ "$t" -ge "$next_look" ]; then
+      next_look=$(( t + 60 ))
+      mine="$(round_pids | paste -sd, -)"
+      round_held="$(approval_waits 3 | awk -v pids=",$mine," 'index(pids, "," $1 ",") && $4 - $3 >= 120' | describe_waits | head -3 | paste -sd ';' - | sed 's/;/; /g')"
+      if [ -n "$round_held" ]; then
+        say "round $n: $kind held: $round_held. Stopping it."
+        round_report "held by a macOS privacy approval, as it was stopped" >>"$dir.log" 2>&1 || true
+        kill -TERM -- "-$pid" 2>/dev/null; sleep 30; kill -KILL -- "-$pid" 2>/dev/null
+        break
+      fi
+      # Its own reports aren't news from the round.
+      size="$(stat -f %z "$dir.log" 2>/dev/null || echo 0)"
+      [ "$size" = "$own_size" ] || quiet_since=$t
+      own_size=$size
+      if [ $(( t - quiet_since )) -ge 600 ] && [ $(( t - last_report )) -ge 600 ]; then
+        last_report=$t
+        round_report "nothing new from the round for $(( (t - quiet_since) / 60 )) min" >>"$dir.log" 2>&1 || true
+        own_size="$(stat -f %z "$dir.log" 2>/dev/null || echo 0)"
+      fi
     fi
     sleep 15
   done
@@ -259,6 +395,15 @@ while [ "$(now)" -lt "$stop" ]; do
     # Someone else's turn: give it back and try again shortly.
     rm -f "$dir.log"; busy_waits=$((busy_waits + 1))
     sleep 180; continue
+  fi
+  if [ -n "$round_held" ]; then
+    # Not a round: its log kept beside the round that runs in its place, and
+    # the night waits (above) until macOS stops keeping anything waiting.
+    held_log="$dir.held-$(date +%H%M).log"
+    mv "$dir.log" "$held_log" 2>/dev/null || held_log="$dir.log"
+    held_since=$(now)
+    note_held "round $n ($kind) was held, $round_held" "$held_log"
+    sleep 300; continue
   fi
   say "round $n: $kind ended $rc after $(( ($(now) - started) / 60 )) min"
   # A round that fails at once is a broken setup, not a finding: three in a
