@@ -996,6 +996,9 @@ pub(crate) fn close_live_pages(keep: Option<(&str, &str, u64)>, cx: &mut App) {
     let Some(panels) = panels(cx) else { return };
     let keep = keep.map(|(real, digest, run)| live_key(real, digest, run));
     panels.update(cx, |p, _| {
+        // Nor is one asked for this frame made after all (Gemini's fifth review).
+        p.making
+            .retain(|k| !k.starts_with("live:") || Some(k) == keep.as_ref());
         let gone: Vec<String> = p
             .pages
             .iter()
@@ -1141,6 +1144,10 @@ fn sealed_page(
                 // After this frame, as a panel's page is made.
                 cx.defer(move |cx| {
                     panels.update(cx, |p, cx| {
+                        // Closed since it was asked for: nothing made, nothing let go.
+                        if !p.making.contains(&key) {
+                            return;
+                        }
                         let earlier: Vec<String> = p
                             .pages
                             .iter()
