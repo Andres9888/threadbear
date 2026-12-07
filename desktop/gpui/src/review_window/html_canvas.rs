@@ -155,7 +155,12 @@ const CARD_PICTURES: &str = "__threadbear_picture/";
 
 /// Stills made fit for WebKit, by option and shot, each with its room in
 /// the books (fit_picture::for_browser), kept while the review is open.
-type MadeStills = Arc<Mutex<HashMap<(usize, usize), Arc<crate::fit_picture::ForBrowser>>>>;
+/// The stills made for WebKit, by option and shot, with the file each was
+/// made from. One map for the review window's whole life, shared by each
+/// revision's `ServeData`, so a still made while the review changed is kept
+/// with the rest (Gemini's third review).
+type MadeStills =
+    Arc<Mutex<HashMap<(usize, usize), (PathBuf, Arc<crate::fit_picture::ForBrowser>)>>>;
 
 struct ServeData {
     document: Document,
@@ -752,25 +757,32 @@ fn still_for_webkit(
     key: (usize, usize),
     path: &Path,
 ) -> Option<Arc<crate::fit_picture::ForBrowser>> {
-    if let Some(still) = made.lock().ok()?.get(&key) {
-        return Some(still.clone());
+    let mine = |made: &HashMap<_, (PathBuf, Arc<_>)>| {
+        made.get(&key)
+            .filter(|(from, _)| from == path)
+            .map(|(_, still)| Arc::clone(still))
+    };
+    if let Some(still) = mine(&*made.lock().ok()?) {
+        return Some(still);
     }
     let read = || crate::rows::markdown::checked_picture_bytes(path).ok();
     let still = Arc::new(crate::fit_picture::for_browser(read).ok()?);
     let mut made = made.lock().ok()?;
-    Some(made.entry(key).or_insert(still).clone())
+    // Made twice at once: the first kept. One made from another file (the
+    // shot changed meanwhile) gives way.
+    if let Some(first) = mine(&made) {
+        return Some(first);
+    }
+    made.insert(key, (path.to_path_buf(), still.clone()));
+    Some(still)
 }
 
-/// `old`'s stills made for WebKit carried into `new`, for the ones whose
-/// file is the same.
-fn keep_made_stills(old: &ServeData, new: &ServeData) {
-    let (Ok(old_made), Ok(mut new_made)) = (old.made.lock(), new.made.lock()) else {
-        return;
-    };
-    for (key, still) in old_made.iter() {
-        if old.stills.get(key).is_some() && old.stills.get(key) == new.stills.get(key) {
-            new_made.insert(*key, still.clone());
-        }
+/// The stills made for WebKit go on into `new`, the review's next revision:
+/// the same map, less the ones whose file `new` no longer names there.
+fn carry_made_stills(old: &ServeData, new: &mut ServeData) {
+    new.made = old.made.clone();
+    if let Ok(mut made) = new.made.lock() {
+        made.retain(|key, (from, _)| new.stills.get(key) == Some(from));
     }
 }
 
@@ -1077,15 +1089,15 @@ impl HtmlCanvas {
             Document::Pane => pane_key(review),
         };
         if next_key != self.review_key {
-            let (serve_data, card_urls) =
+            let (mut serve_data, card_urls) =
                 build_serve_data(self.document, &self.session_token, review);
             if let Ok(mut reg) = REGISTRY.lock() {
                 // The stills WebKit already has stay held in the books while
                 // their addresses still name the same files (a pick or a mark
                 // is a new revision, and WebKit keeps what it decoded: Gemini,
-                // Daybreak 236 review).
+                // Daybreak 236 review), and one still being made goes there too.
                 if let Some(old) = reg.get(&self.instance_id) {
-                    keep_made_stills(old, &serve_data);
+                    carry_made_stills(old, &mut serve_data);
                 }
                 reg.insert(self.instance_id, Arc::new(serve_data));
             }
@@ -1422,9 +1434,10 @@ mod tests {
         assert!(serve.contains("still_for_webkit(") && !serve.contains("serve_file_with_range"));
     }
 
-    // Gemini's review: a new revision of the review kept the stills made
+    // Gemini's reviews: a new revision of the review kept the stills made
     // for the last one only while WebKit still showed them, so each held
-    // twice. A still whose file is the same carries over; a changed one doesn't.
+    // twice, and one being made as the review changed was let go once made.
+    // A still whose file is the same carries over; a changed one doesn't.
     #[test]
     fn a_new_revision_keeps_the_stills_made_for_the_last() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1448,17 +1461,32 @@ mod tests {
         let old = data(vec![((0, 0), &a), ((0, 1), &a)]);
         let kept = super::still_for_webkit(&old.made, (0, 0), &a).expect("made");
         super::still_for_webkit(&old.made, (0, 1), &a).expect("made");
-        let new = data(vec![((0, 0), &a), ((0, 1), &b)]);
-        super::keep_made_stills(&old, &new);
+        let mut new = data(vec![((0, 0), &a), ((0, 1), &b)]);
+        super::carry_made_stills(&old, &mut new);
+        {
+            let made = new.made.lock().unwrap();
+            assert!(
+                std::sync::Arc::ptr_eq(&made[&(0, 0)].1, &kept),
+                "the same file's still"
+            );
+            assert!(
+                !made.contains_key(&(0, 1)),
+                "its file changed: made again when asked"
+            );
+        }
+        // One the last revision was still making when this one came lands
+        // where this one keeps its stills...
+        let late = super::still_for_webkit(&old.made, (0, 2), &a).expect("made");
+        assert!(std::sync::Arc::ptr_eq(
+            &new.made.lock().unwrap()[&(0, 2)].1,
+            &late
+        ));
+        // ...and one made from the old file gives way to the new file's.
+        super::still_for_webkit(&old.made, (0, 1), &a).expect("made");
+        let fresh = super::still_for_webkit(&new.made, (0, 1), &b).expect("made");
         let made = new.made.lock().unwrap();
-        assert!(
-            std::sync::Arc::ptr_eq(&made[&(0, 0)], &kept),
-            "the same file's still"
-        );
-        assert!(
-            !made.contains_key(&(0, 1)),
-            "its file changed: made again when asked"
-        );
+        assert!(std::sync::Arc::ptr_eq(&made[&(0, 1)].1, &fresh));
+        assert_eq!(made[&(0, 1)].0, b);
     }
 
     // A review's html card is an agent's page too: its pictures come only

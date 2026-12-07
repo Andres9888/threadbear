@@ -947,12 +947,30 @@ fn preview_key(real: &str, scripts_for: Option<&str>, opened: u64) -> String {
 /// one's made it can't be shown again, so it doesn't wait in the pool with
 /// what it holds of the app's picture budget (Gemini, Daybreak 238 review).
 fn earlier_preview(key: &str, other: &str) -> bool {
-    let file = |k: &str| {
-        k.strip_prefix("preview:")
-            .and_then(|k| k.splitn(3, ':').nth(2))
-            .map(str::to_owned)
-    };
-    other != key && file(key).is_some() && file(key) == file(other)
+    other != key && preview_file(key).is_some() && preview_file(key) == preview_file(other)
+}
+
+/// The file a local page's key opens.
+fn preview_file(key: &str) -> Option<&str> {
+    key.strip_prefix("preview:")?.splitn(3, ':').nth(2)
+}
+
+/// Closes every opening of the local page `real` (its file panel closed):
+/// none waits in the pool, holding its share of the app's picture budget
+/// (Gemini's third review, Daybreak 238).
+pub(crate) fn close_local_pages(real: &str, cx: &mut App) {
+    let Some(panels) = panels(cx) else { return };
+    panels.update(cx, |p, _| {
+        let gone: Vec<String> = p
+            .pages
+            .iter()
+            .map(|k| k.key.clone())
+            .filter(|k| preview_file(k) == Some(real))
+            .collect();
+        for key in gone {
+            p.forget(&key);
+        }
+    });
 }
 
 fn live_key(real: &str, digest: &str, run: u64) -> String {
@@ -2697,6 +2715,8 @@ mod preview_tests {
         assert!(!earlier_preview(&now, &preview_key("/r/a.html", None, 2)));
         assert!(!earlier_preview(&now, "live:2:d1:/r/a:b.html"));
         assert!(!earlier_preview(&now, "/r/a:b.html"));
+        assert_eq!(super::preview_file(&now), Some("/r/a:b.html"));
+        assert_eq!(super::preview_file("live:2:d1:/r/a.html"), None);
     }
 }
 

@@ -94,9 +94,12 @@ test('review refuses a compressed picture over 64 million pixels', () => {
   fs.mkdirSync(path.join(now, 'reviews', rid), {recursive: true});
   fs.writeFileSync(path.join(now, 'reviews', rid, 'bomb.png'), bomb);
   fs.writeFileSync(path.join(now, 'reviews', rid, 'edge.png'), ok);
+  // A WebP whose size isn't where it's read from: refused, not let through unmeasured.
+  const unsized = Buffer.concat([Buffer.from('RIFF'), Buffer.from([30, 0, 0, 0]), Buffer.from('WEBPJUNK'), Buffer.alloc(22)]);
+  fs.writeFileSync(path.join(now, 'reviews', rid, 'unsized.webp'), unsized);
   const theirs = (f: string) => ({path: `/home/someone/.threadbear/threads/${id}/media/reviews/${rid}/${f}`, mediaType: 'image/png'});
   const moved = fitReview({id: rid, title: 'T', status: 'pending', revision: 1, createdAt: 'c', updatedAt: 'c', draft: {notes: {}},
-    options: [{id: 'bomb', title: 'Bomb', image: theirs('bomb.png')}, {id: 'edge', title: 'Edge', image: theirs('edge.png')}]}, {threadId: id, now, final: now})!;
+    options: [{id: 'bomb', title: 'Bomb', image: theirs('bomb.png')}, {id: 'edge', title: 'Edge', image: theirs('edge.png')}, {id: 'unsized', title: 'Unsized', image: {...theirs('unsized.webp'), mediaType: 'image/webp', width: 10, height: 10}}]}, {threadId: id, now, final: now})!;
   assert.deepEqual(moved.options.map(o => o.id), ['edge']);
 });
 

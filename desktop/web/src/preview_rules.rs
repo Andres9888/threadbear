@@ -264,16 +264,69 @@ pub const CLIPBOARD_GUARD: &str = r#"(() => {
   // No decoding a Blob a script made (Daybreak 238): pictures reach
   // Chromium only as the app made them. The brand check is Blob's own
   // getter, so another frame's Blob or a lying toStringTag doesn't pass.
-  try { delete globalThis.ImageDecoder; } catch (_) {}
-  try { Object.defineProperty(globalThis, 'ImageDecoder', { value: undefined, writable: false, configurable: false }); } catch (_) {}
-  const bitmap = globalThis.createImageBitmap, sizeOf = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get, reflect = Reflect.apply;
-  const isBlob = (x) => { try { reflect(sizeOf, x, []); return true; } catch (_) { return false; } };
-  if (bitmap) {
-    try { Object.defineProperty(globalThis, 'createImageBitmap', { value: function (source) {
-      if (isBlob(source)) return Promise.reject(new TypeError('Not available to this page.'));
-      return reflect(bitmap, this, arguments);
-    }, writable: false, configurable: false }); } catch (_) {}
-  }
+  // A worker the page starts (a live page's, which three.js uses) runs this
+  // same guard before its own code, and so does any worker it starts in
+  // turn: its script is loaded by a first one that guards it, then imports
+  // it (the scanner's verify of Daybreak 238).
+  (function pictureGuard() {
+    const g = globalThis, define = Object.defineProperty, reflect = Reflect.apply, construct = Reflect.construct;
+    try { delete g.ImageDecoder; } catch (_) {}
+    try { define(g, 'ImageDecoder', { value: undefined, writable: false, configurable: false }); } catch (_) {}
+    const bitmap = g.createImageBitmap, sizeOf = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get;
+    const isBlob = (x) => { try { reflect(sizeOf, x, []); return true; } catch (_) { return false; } };
+    if (bitmap) {
+      try { define(g, 'createImageBitmap', { value: function (source) {
+        if (isBlob(source)) return Promise.reject(new TypeError('Not available to this page.'));
+        return reflect(bitmap, this, arguments);
+      }, writable: false, configurable: false }); } catch (_) {}
+    }
+    const source = '(' + reflect(Function.prototype.toString, pictureGuard, []) + ')();';
+    const MadeBlob = g.Blob, Address = g.URL, objectAddress = Address && Address.createObjectURL;
+    const where = g.location && g.location.href, quote = JSON.stringify, text = String, iterator = Symbol.iterator;
+    // The first script as one part, by an iterator of its own: the page's
+    // can't swap what Blob reads in.
+    const onePart = (boot) => {
+      const parts = [boot];
+      define(parts, iterator, { value: () => {
+        let given = false;
+        return { next: () => given ? { value: undefined, done: true } : (given = true, { value: boot, done: false }) };
+      } });
+      return parts;
+    };
+    // The worker's own script is read once the guard has run, later than
+    // Chromium would have: a page that lets go of its address straight
+    // after starting the worker (as Vite's inline workers do) has it let go
+    // a minute later instead.
+    const forget = Address && Address.revokeObjectURL, later = g.setTimeout, started = new Set();
+    const add = Set.prototype.add, has = Set.prototype.has, drop = Set.prototype.delete;
+    if (forget) {
+      try { define(Address, 'revokeObjectURL', { value: function (url) {
+        const href = text(url);
+        if (!reflect(has, started, [href])) return reflect(forget, Address, [href]);
+        reflect(drop, started, [href]);
+        reflect(later, g, [() => reflect(forget, Address, [href]), 60000]);
+      }, writable: false, configurable: false }); } catch (_) {}
+    }
+    for (const name of ['Worker', 'SharedWorker']) {
+      const Real = g[name];
+      if (typeof Real !== 'function') continue;
+      const Guarded = function (url, options) {
+        if (!new.target) throw new TypeError("Failed to construct '" + name + "': Please use the 'new' operator.");
+        const href = new Address(text(url), where).href;
+        const module = options !== null && typeof options === 'object' && options.type === 'module';
+        // A module's own imports would run before this guard: it's imported
+        // once the guard has run, as a classic script is.
+        const boot = source + (module ? 'import(' + quote(href) + ');' : 'importScripts(' + quote(href) + ');');
+        const first = reflect(objectAddress, Address, [new MadeBlob(onePart(boot), { type: 'text/javascript' })]);
+        reflect(add, started, [href]);
+        return construct(Real, [first, options], new.target === Guarded ? Real : new.target);
+      };
+      Guarded.prototype = Real.prototype;
+      // Nor the real one from a worker's own constructor.
+      try { define(Real.prototype, 'constructor', { value: Guarded, writable: false, configurable: false }); } catch (_) {}
+      try { define(g, name, { value: Guarded, writable: false, configurable: false }); } catch (_) {}
+    }
+  })();
   // No print dialog over the app (the second review of live pages, 19 Nov).
   try { Object.defineProperty(globalThis, 'print', { value: () => {}, writable: false, configurable: false }); } catch (_) {}
   const exec = Document.prototype.execCommand;
@@ -450,7 +503,12 @@ mod tests {
         assert!(!may_browse("DATA:image/svg+xml,<svg/>", &off, false));
         assert!(!may_browse("blob:https://x/1", &off, false));
         assert!(may_browse("data:text/html,<p>x", &off, false));
-        for decodes in ["ImageDecoder", "createImageBitmap", "isBlob(source)"] {
+        for decodes in [
+            "ImageDecoder",
+            "createImageBitmap",
+            "isBlob(source)",
+            "'Worker', 'SharedWorker'",
+        ] {
             assert!(CLIPBOARD_GUARD.contains(decodes), "{decodes}");
         }
         // A picture file is one the app makes fit before Chromium has it.
