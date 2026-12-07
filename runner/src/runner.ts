@@ -2071,6 +2071,8 @@ export class Runner {
     rec.status = 'stopped';
     if (turn.interruptRequested) delete rec.stoppedMidTurn;
     else rec.stoppedMidTurn = { turnId: turn.turnId, at: this.isoNow() };
+    // Stopped before the runner did: a wait for the network ends with it.
+    if (turn.interruptRequested) this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, outcome: 'interrupted', reached: false, stopped: true });
     rec.lastActivityAt = this.isoNow();
     this.markDirty(st);
   }
@@ -4405,6 +4407,20 @@ export class Runner {
       turnCost = round6(turnCost);
     }
     const outcome = turn.interruptRequested && r.outcome !== 'completed' ? 'interrupted' : r.outcome;
+    // A turn the CLI opened by itself during a wait (a background job
+    // ended) that got through ends the wait: the agent has carried on. One
+    // that never reached the API doesn't (net-wait.ts): on 7 Dec 2026 a
+    // 5 ms, no-token "completed" turn ended the wait and the thread stopped.
+    // Before turn.completed goes out, so what reads it (a coordinator's
+    // reports) sees the wait still on for a turn like that. One that lost
+    // the line waits from afterTurn (onNetworkLost).
+    if (!(outcome === 'failed' && r.errorKind === 'network')) {
+      const errorKind = r.errorKind === 'usageLimit' || r.errorKind === 'auth' ? r.errorKind : undefined;
+      this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, outcome, reached: reachedApi(r), stopped: turn.interruptRequested && !turn.released, ...(errorKind ? { errorKind } : {}) });
+    }
+    // Ended but not done: a turn that never reached the API, with the wait
+    // still on. It answered nothing it was sent.
+    const noReach = outcome === 'completed' && Boolean(rec.waitingForNetwork);
     // The CLI resumed at the cut an edit asked for and has written a turn
     // after it, which is the conversation's end from now on. Kept until
     // then, so a CLI that died first cuts again on the next start.
@@ -4481,7 +4497,7 @@ export class Runner {
         this.markDirty(st);
       }
       const ledger = rec.labReview;
-      if (ledger && ledger.delivered === ledger.rounds && ledger.answered !== ledger.rounds) {
+      if (ledger && !noReach && ledger.delivered === ledger.rounds && ledger.answered !== ledger.rounds) {
         applyAnswers(ledger, turn.endTurn);
         ledger.fixLines = (ledger.fixLines ?? 0) + changeLines(this.turnChange(st, turn.turnId));
         // Fixes in the last round there is, or that outgrew the change
@@ -4548,14 +4564,6 @@ export class Runner {
     else if (outcome === 'completed' && !turn.local) {
       rt.authRefused?.clear();
       this.signIn?.noteWorked(ranOn);
-    }
-    // A turn the CLI opened by itself during a wait (a background job
-    // ended) that got through ends the wait: the agent has carried on. One
-    // that never reached the API doesn't (net-wait.ts): on 7 Dec 2026 a
-    // 5 ms, no-token "completed" turn ended the wait and the thread stopped.
-    if (!netLost) {
-      const errorKind = r.errorKind === 'usageLimit' || r.errorKind === 'auth' ? r.errorKind : undefined;
-      this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, outcome, reached: reachedApi(r), stopped: turn.interruptRequested && !turn.released, ...(errorKind ? { errorKind } : {}) });
     }
     // Still in an outage: losing the line now, or a turn that never reached
     // the API with the wait still on. What finishes a thread's work (a
@@ -4635,7 +4643,9 @@ export class Runner {
       else {
         // A queued update can be waiting on the folder check. Keep this
         // result until the queued input starts or is withheld.
-        rt.helperPending = { outcome, text: turn.lastText || r.error || '', turnId: turn.turnId };
+        rt.helperPending = noReach
+          ? { outcome: 'failed', text: "Couldn't reach the API.", turnId: turn.turnId }
+          : { outcome, text: turn.lastText || r.error || '', turnId: turn.turnId };
         this.settleHelperPending(st);
       }
       return;

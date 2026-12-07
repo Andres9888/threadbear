@@ -424,3 +424,21 @@ test('a CLI aborting its own turn as it closes leaves the wait', async () => {
   await tick();
   assert.equal(s.sent.at(-1)?.text, CARRY_ON_NETWORK);
 });
+
+test('Stop the CLI never answered before the runner stopped still ends the wait', async () => {
+  const h = netHarness();
+  const { thread } = h.runner.create({ text: 'x' });
+  const s = h.adapter.last;
+  s.init();
+  lose(s);
+  await tick();
+  s.out({ kind: 'cliTurn', note: 'Background command "tb land" completed' });
+  h.runner.interrupt(thread.id, { byMike: true });
+  await h.runner.shutdown();
+  const h2 = h.again();
+  assert.equal(h2.store.load(thread.id)!.waitingForNetwork, undefined);
+  h2.net.up = true;
+  h2.clock.advance(120_000);
+  await tick();
+  assert.equal(runnerMessages(h2, thread.id).length, 0);
+});
