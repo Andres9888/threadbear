@@ -3132,6 +3132,9 @@ export class Runner {
     const turn = rt.turn!;
     const event = this.emit(st, { ...userMessage(msg), ...(queued ? { sentAs: msg.turnId } : {}) }, turn.turnId);
     this.markOlderInputs(st, msg, queued?.olderInputs);
+    // A message into a running turn (one the CLI opened during a wait)
+    // ends a wait for the network as one starting a turn does.
+    this.netWait(st, { kind: 'turnStarted', turnId: msg.turnId });
     (turn.inputs ??= new Map()).set(msg.turnId, event.seq);
     if (msg.ceiling !== undefined) (turn.ceilings ??= new Map()).set(msg.turnId, msg.ceiling);
     this.noteTurnCeiling(st, msg.ceiling);
@@ -4550,7 +4553,15 @@ export class Runner {
     // ended) that got through ends the wait: the agent has carried on. One
     // that never reached the API doesn't (net-wait.ts): on 7 Dec 2026 a
     // 5 ms, no-token "completed" turn ended the wait and the thread stopped.
-    if (!netLost) this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, reached: reachedApi(r), stopped: outcome === 'interrupted' });
+    if (!netLost) {
+      const errorKind = r.errorKind === 'usageLimit' || r.errorKind === 'auth' ? r.errorKind : undefined;
+      this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, outcome, reached: reachedApi(r), stopped: turn.interruptRequested && !turn.released, ...(errorKind ? { errorKind } : {}) });
+    }
+    // Still in an outage: losing the line now, or a turn that never reached
+    // the API with the wait still on. What finishes a thread's work (a
+    // review's findings, a scheduled run, a held start) waits for the
+    // carry-on, as it does for a turn that lost the line.
+    const netHeld = Boolean(netLost || rec.waitingForNetwork);
     // The agent asked for its own thread to be archived (end_turn's
     // archive, which Mike asked it for). It can't archive itself mid-turn,
     // as that stops the CLI, so it happens here, once the turn is over.
@@ -4604,7 +4615,7 @@ export class Runner {
     // Not one waiting on threads of its own, or hibernating for something,
     // as it asked: it finishes when its next turn does. One that failed is
     // released after endTurn (releaseFailedReview).
-    const reviewEnded = !turn.local && outcome === 'completed' && this.awaitedReview(rec) &&
+    const reviewEnded = !turn.local && outcome === 'completed' && !netHeld && this.awaitedReview(rec) &&
       !waitForFromTool(turn.endTurn) && !snoozeFromTool(turn.endTurn) && !runsFromTool(turn.endTurn);
     const done = (reviewEnded || (outcome === 'completed' && said?.needs === 'nothing' && !archive && !forApp &&
       !snoozeFromTool(turn.endTurn) && !waitForFromTool(turn.endTurn) && !runsFromTool(turn.endTurn))) && !rec.queue.length &&
@@ -4642,7 +4653,7 @@ export class Runner {
     // Reports its starter is holding may go now; at once if this one failed
     // or was stopped (one moving login or waiting for the network carries
     // on by itself). runner/nested.ts.
-    if (rec.startedBy?.kind === 'thread' && !rec.detached) this.settleHeldSoon(rec.startedBy.threadId, outcome !== 'completed' && !limitHit && !netLost && !movedOff);
+    if (rec.startedBy?.kind === 'thread' && !rec.detached) this.settleHeldSoon(rec.startedBy.threadId, outcome !== 'completed' && !limitHit && !netHeld && !movedOff);
     // A code change gets another lab's review before it counts as done
     // (runner/lab-review.ts, unless Settings turns it off): the thread waits on
     // the review, so anything waiting on it hears once it's been fixed.
@@ -4660,7 +4671,7 @@ export class Runner {
     let reviewDelivered = false;
     if (outcome === 'interrupted' && this.hasPendingReview(rec)) {
       rt.reviewPausedByStop = true;
-    } else if (this.hasPendingReview(rec) && !rt.turn && !rec.queue.length && !archive && !this.stopping && !limitHit && !netLost && !movedOff) {
+    } else if (this.hasPendingReview(rec) && !rt.turn && !rec.queue.length && !archive && !this.stopping && !limitHit && !netHeld && !movedOff) {
       reviewDelivered = this.reconcilePendingReview(st);
     }
     const owed = outcome === 'completed' && !turn.local ? rec.labReviewOwed : undefined;
@@ -4683,11 +4694,11 @@ export class Runner {
     // A failed review that won't carry on by itself on another login (a
     // pool move) or once the network is back: a pinned login at its limit
     // would sleep until it resets, and a refused one until Mike signs in.
-    if (outcome === 'failed' && !turn.local && !netLost && rec.accountId === loginBefore) this.releaseFailedReview(st, r.error, turn.lastText, !!limitHit);
+    if (outcome === 'failed' && !turn.local && !netHeld && rec.accountId === loginBefore) this.releaseFailedReview(st, r.error, turn.lastText, !!limitHit);
     // Safety net: an untouched automatic Review: thread whose parent moved on,
     // archived or was deleted (e.g. across a runner handover) never strands in
     // the inbox. Reviews Mike stopped, took over, or held by authority are kept.
-    if (!wasAwaitedReview && !turn.local && !rt.turn && !rec.queue.length && !this.stopping && outcome !== 'interrupted' && !limitHit && !netLost && !movedOff && this.reviewUntouched(st) && !this.awaitedReview(rec)) {
+    if (!wasAwaitedReview && !turn.local && !rt.turn && !rec.queue.length && !this.stopping && outcome !== 'interrupted' && !limitHit && !netHeld && !movedOff && this.reviewUntouched(st) && !this.awaitedReview(rec)) {
       this.update({ threadId: rec.id, archived: true, archivedBy: 'threadbear', why: 'the thread it was reviewing moved on' });
     }
     // However the turn ended: a look that read the thread while it ran, and
@@ -4708,7 +4719,7 @@ export class Runner {
     // finds nothing can't archive a question this one left for Mike.
     if (rec.unarchivedBySchedule) {
       const by = rec.unarchivedBySchedule.by;
-      const goingOn = !!limitHit || !!netLost || movedOff || (outcome === 'completed' && said?.needs === 'nothing');
+      const goingOn = !!limitHit || netHeld || movedOff || (outcome === 'completed' && said?.needs === 'nothing');
       const keepForVisual = outcome === 'completed' && Boolean(turnVisualOrPinWhy(this, st, ev.seq, turn.lastText ?? ''));
       if (!goingOn || keepForVisual || rec.archivedAt || activeCoordinator) this.park(st, { kind: 'scheduleRunEnded' });
       else if (!nextQueued && finished && !review && !this.hasPendingReview(rec) && !rec.labReviewOwed && !this.stopping) {
@@ -4774,7 +4785,7 @@ export class Runner {
     const checkOwed = rec.wakeNews?.check;
     // Nor after a turn Mike's own message was in (he's there, and it would
     // only mark what he has just read: Gemini's review, 23 Nov 2026).
-    if ((turn.wakeCheck || (checkOwed !== undefined && !rec.queue.some((q) => q.turnId === checkOwed))) && !turn.byMike && !limitHit && !netLost && !movedOff) {
+    if ((turn.wakeCheck || (checkOwed !== undefined && !rec.queue.some((q) => q.turnId === checkOwed))) && !turn.byMike && !limitHit && !netHeld && !movedOff) {
       const mark = (later: boolean) => {
         if (rt.deleted || rec.archivedAt || this.bucket(rec) !== 'inbox') return;
         // Since the helper's check: a new turn, Mike has looked, or it's
@@ -4938,11 +4949,12 @@ export class Runner {
     rt.turn = undefined;
     this.syncRestrictedWindow(st);
     // Its agent got to the end of a turn: what it was sent, it has read.
-    // Not a turn the runner answered or held itself, which ran no agent.
+    // Not while a wait for the network holds (a no-token turn the CLI
+    // opened, net-wait.ts): the carry-on still goes under it. Not a turn the runner answered or held itself, which ran no agent.
     // Nor housekeeping (/compact, /status), which isn't work on them. New
     // work ends it once the model has started on it, however it ends: a
     // CLI that failed to start never had it (Codex's last review).
-    if (finished && !finished.local && !finished.housekeeping && (outcome === 'completed' || (finished.clearsCarry && finished.modelOutput))) delete rec.carryCeiling;
+    if (finished && !finished.local && !finished.housekeeping && (outcome === 'completed' || (finished.clearsCarry && finished.modelOutput)) && !rec.waitingForNetwork) delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself
@@ -5030,9 +5042,9 @@ export class Runner {
     if (auth) this.signIn?.noteRefused(rt.sessionAccountId ?? rec.accountId, refusalHoldMs(message));
     if (network) this.noteNetworkDisruption();
     // A CLI that died, or a turn someone stopped, during a wait for the
-    // network: Stop ends the wait; a crash, or a released CLI's own turn
-    // killed on its way out, never reached the API and leaves it (net-wait.ts).
-    else this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, reached: false, stopped: interrupted && !turn.released });
+    // network: Stop, a limit or a refused login end the wait; a crash, or a
+    // released CLI's own turn killed on its way out, leaves it (net-wait.ts).
+    else this.netWait(st, { kind: 'turnEnded', turnId: turn.turnId, outcome: interrupted ? 'interrupted' : 'failed', reached: false, stopped: interrupted && !turn.released, crashed: !interrupted && !limit && !auth, ...(limit ? { errorKind: 'usageLimit' as const } : auth ? { errorKind: 'auth' as const } : {}) });
     const body: EventBody = {
       type: 'turn.completed',
       turnId: turn.turnId,

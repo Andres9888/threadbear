@@ -46,14 +46,19 @@ export const networkPart = {
   // thread waits. The carry-on, when the move asks for one, is the
   // caller's (endNetWait).
   netWait(this: Runner, st: ThreadState, e: NetWaitEvent): NetWaitMove {
+    const was = st.rec.waitingForNetwork ? 'waiting' : 'other';
     const move = moveNetWaitRecord(st.rec, e);
     for (const fx of move.effects) {
       if (fx.kind === 'note') this.emit(st, { type: 'system.note', text: fx.note === 'lost' ? NET_LOST_NOTE : NET_GAVE_UP_NOTE });
     }
-    if (move.changed) {
-      this.markDirty(st);
-      if (move.state.kind === 'waiting' && e.kind === 'lost') this.armNetTimer(true);
-    }
+    if (move.changed) this.markDirty(st);
+    // A new or continued outage, or a turn that ended still waiting (one
+    // the CLI opened that probes may have backed off behind): the next
+    // probe comes in 5 s.
+    if (move.state.kind === 'waiting' && (e.kind === 'lost' || e.kind === 'turnEnded')) this.armNetTimer(true);
+    // Over without a carry-on: a helper's result held for the wait goes to
+    // its coordinator now (settleHelperPending waits while a wait is on).
+    if (was === 'waiting' && move.state.kind === 'none' && !move.effects.some((fx) => fx.kind === 'carryOn') && !st.rt.turn) this.settleHelperPending(st);
     return move;
   },
 
@@ -103,7 +108,7 @@ export const networkPart = {
       const now = this.clock.now();
       const waiting: ThreadState[] = [];
       for (const st of this.threads.values()) {
-        if (!st.rec.waitingForNetwork) continue;
+        if (!st.rec.waitingForNetwork || st.rt.deleted) continue;
         if (this.netWait(st, { kind: 'tick', now }).state.kind !== 'waiting') continue;
         waiting.push(st);
       }
@@ -133,12 +138,13 @@ export const networkPart = {
   // its end says whether it got through (net-wait.ts, turnEnded).
   endNetWait(this: Runner, st: ThreadState): void {
     const { rec, rt } = st;
-    if (!rec.waitingForNetwork) return;
+    if (!rec.waitingForNetwork || rt.deleted) return;
     if (this.refusing) return; // a restart is coming; the next runner carries on
     const move = this.netWait(st, {
       kind: 'up',
       now: this.clock.now(),
-      busy: Boolean(rt.turn),
+      // An edit rewinding the session sends its own message once it's done.
+      busy: Boolean(rt.turn || rt.editing),
       movedOn: Boolean(rt.deleted || rec.queue.length || rec.interruptedMessages?.length || this.bucket(rec) !== 'inbox'),
       // A coordinator's helper carries on only for a run its coordinator still
       // has going: after a pause or restart the coordinator reconciles it.

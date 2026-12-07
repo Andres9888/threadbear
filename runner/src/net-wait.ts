@@ -26,16 +26,19 @@
 //               opened by itself during the wait); else a new one, with a
 //               note. `canWait` false (snoozed, archived, a message queued
 //               or saved to go next): no wait, as what's next goes anyway.
-//   turnStarted a message's turn (Runner.startTurn): Mike's, another
+//   turnStarted a message's turn (Runner.startTurn, or steered into a
+//               running one, Runner.steer): Mike's, another
 //               thread's or the runner's own. Any but the carry-on's ends
 //               the wait: it goes now, and if the line is still down it
 //               fails and a new wait starts.
 //   turnEnded   a turn ended without losing the line (completeTurn, and
 //               failTurn for a CLI that died or was stopped). One that
-//               reached the API, or that someone stopped (Mike, an archive,
-//               a move), ends the wait; one that never reached it (no
-//               tokens, or a released CLI's own turn killed on its way
-//               out) leaves it, so the probe still carries the thread on.
+//               reached the API, that someone stopped (Mike, an archive,
+//               a move), or that failed some other way (a limit, the login,
+//               an error the API sent) ends the wait; one that never reached
+//               it (a no-token "completed", a CLI aborting or killed on its
+//               way out, a CLI that died) leaves it, so the probe still
+//               carries the thread on.
 //   up          a probe reached the API (Runner.endNetWait). Idle: carry on
 //               (the `carryOn` effect; the caller sends it, then
 //               `carriedOn`). A turn running: wait on, as that turn's end
@@ -61,7 +64,11 @@ export type NetWait =
 export type NetWaitEvent =
   | { kind: 'lost'; turnId: string; now: number; canWait: boolean }
   | { kind: 'turnStarted'; turnId: string }
-  | { kind: 'turnEnded'; turnId: string; reached: boolean; stopped: boolean }
+  // outcome as the turn ended; reached: it reached the model (reachedApi);
+  // stopped: someone asked it to stop (Mike, an archive, a move), not a
+  // released CLI taking it down on its way out; crashed: the CLI died
+  // without saying how the turn went; errorKind: a failure's kind.
+  | { kind: 'turnEnded'; turnId: string; outcome: 'completed' | 'interrupted' | 'failed'; reached: boolean; stopped: boolean; crashed?: boolean; errorKind?: 'usageLimit' | 'auth' }
   | { kind: 'up'; now: number; busy: boolean; movedOn: boolean; helperDone: boolean }
   | { kind: 'carriedOn'; turnId: string; since: string; tries: number }
   | { kind: 'tick'; now: number }
@@ -101,7 +108,7 @@ export function moveNetWait(s: NetWait, e: NetWaitEvent): NetWaitMove {
       if (s.kind === 'carrying' && s.turnId !== e.turnId) return { state: NONE, effects: [] };
       return stay;
     case 'turnEnded':
-      if (s.kind === 'waiting') return e.reached || e.stopped ? { state: NONE, effects: [] } : stay;
+      if (s.kind === 'waiting') return endsWait(e) ? { state: NONE, effects: [] } : stay;
       if (s.kind === 'carrying' && s.turnId === e.turnId) return { state: NONE, effects: [] };
       return stay;
     case 'up':
@@ -120,6 +127,18 @@ export function moveNetWait(s: NetWait, e: NetWaitEvent): NetWaitMove {
     case 'reset':
       return { state: NONE, effects: [] };
   }
+}
+
+// Whether a turn that ended during a wait without losing the line ends it.
+// Completed: only if it reached the model (the agent carried on) or someone
+// stopped it. Interrupted: only if someone stopped it, not a CLI aborting
+// its own turn as it closed. Failed: a limit or a refused login has its own
+// handling, and the API answering with an error is an answer, so those end
+// it; a CLI that died without a word leaves it, as before.
+function endsWait(e: Extract<NetWaitEvent, { kind: 'turnEnded' }>): boolean {
+  if (e.outcome === 'completed') return e.reached || e.stopped;
+  if (e.outcome === 'interrupted') return e.stopped;
+  return !e.crashed || e.errorKind !== undefined;
 }
 
 // The record's fields as a NetWait. Both set (never written by this module,

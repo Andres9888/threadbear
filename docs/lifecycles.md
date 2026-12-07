@@ -211,9 +211,12 @@ fields (`waitingForNetwork`, `netCarryOn`, kept as they were) read by
 them by hand, and two holes stopped threads dead on plane wifi (thread
 96dea95b): a turn the Claude CLI opened by itself right after the lost one
 came back "completed" in 5 ms with no tokens and was taken as the agent
-carrying on (now only a turn that reached the API, or one someone stopped,
-ends the wait), and a probe finding the API back while such a turn ran ended
-the wait before that turn said how it went (now the wait stays until it does).
+carrying on (now a turn ends the wait only if it reached the API, someone
+stopped it, or it failed some other way, such as a limit), and a probe finding
+the API back while such a turn ran ended the wait before that turn said how it
+went (now the wait stays until it does). While a wait holds, what finishes a
+thread's work (a review's findings, a scheduled run going back to the archive,
+the carry ceiling) waits for the carry-on, as it does for a turn that lost the line.
 
 ```mermaid
 stateDiagram-v2

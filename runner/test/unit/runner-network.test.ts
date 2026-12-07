@@ -353,3 +353,74 @@ test("Stop on the CLI's own turn during a wait ends the wait", async () => {
   await tick();
   assert.equal(runnerMessages(h, thread.id).length, 0);
 });
+
+test('Stop racing a no-token "completed" from the CLI still ends the wait', async () => {
+  const h = netHarness();
+  const { thread } = h.runner.create({ text: 'x' });
+  const s = h.adapter.last;
+  s.init();
+  lose(s);
+  await tick();
+  s.out({ kind: 'cliTurn', note: 'Background command "tb land" completed' });
+  h.runner.interrupt(thread.id, { byMike: true });
+  s.result('completed', undefined, undefined, NO_TOKENS);
+  await tick();
+  assert.equal(h.store.load(thread.id)!.waitingForNetwork, undefined);
+  h.net.up = true;
+  h.clock.advance(120_000);
+  await tick();
+  assert.equal(runnerMessages(h, thread.id).length, 0);
+});
+
+test('a limit hit in a turn the CLI opens during the wait ends it: no network carry-on into the limit', async () => {
+  const h = netHarness();
+  const { thread } = h.runner.create({ text: 'x' });
+  const s = h.adapter.last;
+  s.init();
+  lose(s);
+  await tick();
+  s.out({ kind: 'cliTurn', note: 'Background command "tb land" completed' });
+  s.result('failed', undefined, "You've hit your usage limit", { errorKind: 'usageLimit', ...NO_TOKENS });
+  await tick();
+  assert.equal(h.store.load(thread.id)!.waitingForNetwork, undefined);
+  h.net.up = true;
+  h.clock.advance(120_000);
+  await tick();
+  assert.ok(!runnerMessages(h, thread.id).some((m) => m.text === CARRY_ON_NETWORK));
+});
+
+test("a message steered into the CLI's own turn during a wait ends the wait", async () => {
+  const h = netHarness();
+  const { thread } = h.runner.create({ text: 'x' });
+  const s = h.adapter.last;
+  s.init();
+  lose(s);
+  await tick();
+  s.out({ kind: 'cliTurn', note: 'Background command "tb land" completed' });
+  h.runner.send(thread.id, 'what happened?');
+  await tick();
+  assert.equal(s.sent.at(-1)?.text, 'what happened?', 'steered into the running turn');
+  assert.equal(h.store.load(thread.id)!.waitingForNetwork, undefined);
+  s.result('completed', undefined, undefined, NO_TOKENS);
+  h.net.up = true;
+  h.clock.advance(120_000);
+  await tick();
+  assert.equal(runnerMessages(h, thread.id).length, 0);
+});
+
+test('a CLI aborting its own turn as it closes leaves the wait', async () => {
+  const h = netHarness();
+  const { thread } = h.runner.create({ text: 'x' });
+  const s = h.adapter.last;
+  s.init();
+  lose(s);
+  await tick();
+  s.out({ kind: 'cliTurn', note: 'Background command "tb land" completed' });
+  s.result('interrupted');
+  await tick();
+  assert.ok(h.store.load(thread.id)!.waitingForNetwork);
+  h.net.up = true;
+  h.clock.advance(5_000);
+  await tick();
+  assert.equal(s.sent.at(-1)?.text, CARRY_ON_NETWORK);
+});
