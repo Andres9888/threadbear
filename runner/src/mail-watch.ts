@@ -537,14 +537,27 @@ export class MailWatch {
           const batchDecisions: MailDecision[] = [];
           for (const email of batch) {
             const a = answer.get(email.id);
-            const d = a
-              ? await this.apply(email, a, threads, decisions, settings, s, out, hasDigest)
-              : ({ email: decisionEmail(email), outcome: 'ignored', actions: [] } satisfies MailDecision);
+            const before = out.woke + out.passed + out.held + out.acted + out.piled;
+            let d: MailDecision;
+            try {
+              d = a
+                ? await this.apply(email, a, threads, decisions, settings, s, out, hasDigest)
+                : ({ email: decisionEmail(email), outcome: 'ignored', actions: [] } satisfies MailDecision);
+            } catch (e) {
+              this.checking = undefined;
+              if (e instanceof GaveUp || this.gaveUp) throw e;
+              this.d.log.warn('email watch: failed to handle email', { emailId: email.id, error: String((e as Error)?.message ?? e).slice(0, 300) });
+              if (out.woke + out.passed + out.held + out.acted + out.piled > before) {
+                s.seen.push(email.id);
+                this.write(s);
+              }
+              continue;
+            }
             batchDecisions.push(d);
             loggedDecisions.push({ id: d.email.id, outcome: d.outcome, actions: d.actions, ...(d.why ? { why: d.why } : {}) });
             s.seen.push(email.id);
+            this.write(s);
           }
-          this.write(s);
           await this.markDecisions(settings, batchDecisions);
           this.carryOn();
         }

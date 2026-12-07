@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::project_tasks::{
-    decode_list, grouped, thread_live, ProjectTask, State, Status, ThreadLive,
+    decode_list, grouped, merge_loaded_tasks, thread_live, ProjectTask, State, Status, ThreadLive,
 };
 
 /// One task's pre-change snapshot for a reversible resolve/drop Undo.
@@ -57,6 +57,8 @@ pub(crate) struct TasksState {
     pub(crate) last_undo: Option<TaskUndo>,
     next_undo: u64,
     generation: u64,
+    list_generation: u64,
+    updated_during_load: HashSet<String>,
     next_pending: u64,
 }
 
@@ -115,27 +117,34 @@ impl Threadbear {
         if !self.connected() {
             return;
         }
-        self.tasks.generation += 1;
-        let generation = self.tasks.generation;
+        self.tasks.list_generation += 1;
+        self.tasks.updated_during_load.clear();
+        let generation = self.tasks.list_generation;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let result = call(client, "tasks.list", json!({})).await;
             this.update(cx, |this, cx| {
-                if this.tasks.generation != generation {
+                if this.tasks.list_generation != generation {
                     return;
                 }
+                let updated = std::mem::take(&mut this.tasks.updated_during_load);
                 match result {
                     Ok(value) => {
-                        this.tasks.on = value["on"].as_bool() == Some(true);
+                        let on = value["on"].as_bool() == Some(true);
+                        this.tasks.on = on || !updated.is_empty();
+                        this.tasks.generation += 1;
                         let mut by_project: HashMap<String, Vec<ProjectTask>> = HashMap::new();
                         for t in decode_list(&value["tasks"]) {
                             by_project.entry(t.project_id.clone()).or_default().push(t);
                         }
-                        this.tasks.by_project = by_project;
+                        this.tasks.by_project =
+                            merge_loaded_tasks(&this.tasks.by_project, by_project, &updated);
                     }
                     Err(_) => {
-                        this.tasks.on = false;
-                        this.tasks.by_project.clear();
+                        if updated.is_empty() {
+                            this.tasks.on = false;
+                            this.tasks.by_project.clear();
+                        }
                     }
                 }
                 cx.notify();
@@ -152,6 +161,7 @@ impl Threadbear {
         };
         self.tasks.on = true;
         self.tasks.generation += 1;
+        self.tasks.updated_during_load.insert(project_id.to_owned());
         let mut list = decode_list(&params["tasks"]);
         // Keep ones made here that the runner hasn't answered for yet.
         if let Some(old) = self.tasks.by_project.get(project_id) {
@@ -175,6 +185,9 @@ impl Threadbear {
     }
 
     fn replace_task(&mut self, task: ProjectTask) {
+        self.tasks
+            .updated_during_load
+            .insert(task.project_id.clone());
         let list = self
             .tasks
             .by_project
@@ -190,6 +203,9 @@ impl Threadbear {
     /// already stored (so an earlier RPC reply cannot regress a newer
     /// `tasks.updated` notification).
     fn replace_task_if_newer(&mut self, task: ProjectTask) {
+        self.tasks
+            .updated_during_load
+            .insert(task.project_id.clone());
         let list = self
             .tasks
             .by_project

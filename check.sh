@@ -898,8 +898,10 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   fi
 fi
 runner_unit_tests
-if [ "$QUICK" = 0 ]; then
-  if needed '^runner/(scripts/|launch\.mjs$|launcher/|test/deploy/)'; then
+if [ "$RUNNER_ONLY" = 0 ] && in_part "runner deploy tests"; then
+  if [ "$(uname -s)" != Darwin ]; then
+    printf 'skip  %-20s (%s)\n' "runner deploy tests" "macOS only: uses plutil and codesign"
+  elif needed '^runner/(scripts/[^/]*\.(mjs|sh)$|launch\.mjs$|launcher/|test/deploy/|src/(safe-git|rpc-auth|convex-admin|secure-url|platform|system-tools)\.ts$)'; then
     step "runner deploy tests" "$ROOT/runner" bash test/deploy/run.sh
   else
     skip "runner deploy tests" "nothing they cover changed"
