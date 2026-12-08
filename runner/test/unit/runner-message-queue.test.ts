@@ -724,3 +724,27 @@ test('a queued message whose start fails retries by itself, notifies once, and d
   assert.equal(s.sent.filter((m) => m.text.includes('Clean up the worktrees')).length, 1);
   assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 0);
 });
+
+test('an owner resend while start fails does not deduplicate against an outside message with the same text', async () => {
+  const { h, thread, s } = running();
+  h.runner.send(thread.id, 'Approve transfer', [], { queue: true, outside: 'email' });
+  const emit = h.runner.emit.bind(h.runner);
+  let full = true;
+  h.runner.emit = ((st, body, turnId) => {
+    if (full && body.type === 'user.message') throw new Error('ENOSPC: no space left on device, write');
+    return emit(st, body, turnId);
+  }) as typeof h.runner.emit;
+  s.result();
+  await tick(8);
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 1);
+  // Owner sending the exact same text must queue as an owner message, not reuse the outside entry.
+  const ownerSend = h.runner.send(thread.id, 'Approve transfer');
+  const q = h.runner.mustGet(thread.id).rec.queue;
+  assert.equal(q.length, 2);
+  assert.equal(q[1].turnId, ownerSend.turnId);
+  assert.equal(q[1].byOwner, true);
+  assert.equal(q[0].outside, 'email');
+  full = false;
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+});

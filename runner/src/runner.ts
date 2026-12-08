@@ -3021,8 +3021,19 @@ export class Runner {
       // Identical plain-text resends while a start keeps failing (e.g. a full
       // disk) retry the message already kept in the queue instead of adding a
       // duplicate copy to run later.
-      const same = rt.queueFailed && fromMike(text, opts) && !msg.answers && !msg.images.length && !msg.videos
-        ? rec.queue.find((q) => !isAutomaticInput(q) && q.text === msg.text && !q.answers && !q.images.length && !q.videos)
+      const same = rt.queueFailed && mikeWrote && !msg.answers && !msg.images.length && !msg.videos?.length && !msg.editOf
+        ? rec.queue.find((q) =>
+            !isAutomaticInput(q) &&
+            fromMike(q.text, q) &&
+            q.text === msg.text &&
+            !q.answers &&
+            !q.images.length &&
+            !q.videos?.length &&
+            !q.editOf &&
+            !q.waitForRoom &&
+            Boolean(q.byOwner) === Boolean(msg.byOwner) &&
+            q.ceiling === msg.ceiling,
+          )
         : undefined;
       if (same) {
         this.kickQueue(st);
