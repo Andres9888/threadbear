@@ -292,7 +292,7 @@ round_report() {
 report_into() {
   # Each line marked, so nothing that reads the round's log for what the
   # round said (the free model's limits, below) takes a pid in it for news.
-  { round_report "$2" 2>&1 | sed 's/^/watch| /'; } >>"$1" </dev/null &
+  { round_report "$2" 2>&1 | sed -l 's/^/watch| /'; } >>"$1" </dev/null &
   local rp=$! i=0
   while kill -0 "$rp" 2>/dev/null; do
     if [ "$i" -ge 120 ]; then
@@ -324,7 +324,8 @@ held_since=0
 held_round_until=0
 # round_said <pattern>: whether the round's folder or log says it, leaving
 # out the watch's own reports in the log.
-round_said() { grep -rqsE "$1" "$dir" || grep -v '^watch| ' "$dir.log" 2>/dev/null | grep -qE "$1"; }
+# Counted, not grep -q, which under pipefail can end the first grep early.
+round_said() { grep -rqsE "$1" "$dir" || [ "$(grep -v '^watch| ' "$dir.log" 2>/dev/null | grep -cE "$1")" -gt 0 ]; }
 # note_held <why> [round log]: says the night is held, and why, in night.log
 # and held.jsonl (summary.json's held list), with the prompt waiting.
 note_held() {
