@@ -24,7 +24,7 @@ import { isThreadIdShape } from './thread-id.ts';
 import { TOKEN_FILE } from './year-token.ts';
 import { git, realpath } from './worktrees.ts';
 import { credentialUrlProblem } from './secure-url.ts';
-import { untrustedGitEnv } from './safe-git.ts';
+import { gitProgram, untrustedGitEnv } from './safe-git.ts';
 import { openSave, restoreSave, SAVE_MAX_BYTES } from './box-save.ts';
 import type { Logger } from './log.ts';
 import type { Baseline } from './box-procs.ts';
@@ -321,7 +321,7 @@ export function setGitCredentialHelper(home: string, o: { userHome?: string; nod
     ['credential.https://github.com.helper', helper],
     ['credential.https://github.com.useHttpPath', 'true'],
   ] as const) {
-    execFileSync('git', ['config', '--global', '--replace-all', key, value], { cwd: userHome, env, stdio: 'pipe' });
+    execFileSync(gitProgram(), ['config', '--global', '--replace-all', key, value], { cwd: userHome, env, stdio: 'pipe' });
   }
 }
 
