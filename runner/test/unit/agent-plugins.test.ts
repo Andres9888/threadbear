@@ -319,9 +319,12 @@ test('Daybreak 246: changing only a file the server imports stops its MCP server
   store.trust('convex', true);
   writeFile(path.join(dir, 'lib', 'extra.mjs'), 'export {};\n');
   assert.deepEqual(store.mcpServers(), {});
-  store.trust('convex', true);
-  fs.chmodSync(path.join(dir, 'server.mjs'), 0o755);
-  assert.deepEqual(store.mcpServers(), {});
+  if (process.platform !== 'win32') {
+    // Windows has no exec bit to change.
+    store.trust('convex', true);
+    fs.chmodSync(path.join(dir, 'server.mjs'), 0o755);
+    assert.deepEqual(store.mcpServers(), {});
+  }
 
   // Trusting again runs the new bytes, from a new snapshot; the old one goes.
   store.trust('convex', true);
@@ -350,6 +353,9 @@ test('Daybreak 246: a plugin folder trust cannot bind is refused, not partly tru
   assert.ok(plugin.warnings.some((w) => w.includes('links outside the plugin folder')));
   assert.throws(() => store.trust('convex', true), /links outside the plugin folder/);
   assert.deepEqual(store.mcpServers(), {});
+  store.remove('convex');
+  // #! scripts (below) only run on macOS and Linux.
+  if (process.platform === 'win32') return;
 
   // A link inside the folder (node_modules/.bin style) is copied as a link.
   const inner = pluginWithServer(path.join(tmpDir(), 'inner-link'), { command: './bin/start' }, {
@@ -358,7 +364,6 @@ test('Daybreak 246: a plugin folder trust cannot bind is refused, not partly tru
   fs.chmodSync(path.join(inner, 'pkg', 'start.sh'), 0o755);
   fs.mkdirSync(path.join(inner, 'bin'));
   fs.symlinkSync('../pkg/start.sh', path.join(inner, 'bin', 'start'));
-  store.remove('convex');
   store.add(inner);
   store.trust('convex', true);
   assert.equal(runStdio(store.mcpServers().local), 'inner');
@@ -390,7 +395,8 @@ test('Daybreak 246: package runners that fetch code at run time are refused, pin
   const loaded = loadAgentPlugin(dir, tmpDir());
   assert.deepEqual(loaded.mcpServers, {}, 'every package-runner server is skipped');
   assert.equal(loaded.mcpDigest, undefined);
-  assert.equal(loaded.warnings.filter((w) => /fetches code at run time/.test(w)).length, 8);
+  // On Windows the #! script is refused before its line is read (no absolute interpreter there).
+  assert.equal(loaded.warnings.filter((w) => /fetches code at run time/.test(w)).length, process.platform === 'win32' ? 7 : 8);
 
   const { plugin } = store.add(dir);
   assert.equal(plugin.trustState, 'not-needed');
@@ -399,7 +405,7 @@ test('Daybreak 246: package runners that fetch code at run time are refused, pin
   store.remove('convex');
 });
 
-test('Daybreak 246: a different program on PATH after trust stops the server; it starts by the path trusted', () => {
+test('Daybreak 246: a different program on PATH after trust stops the server; it starts by the path trusted', { skip: process.platform === 'win32' && '#! scripts only run on macOS and Linux' }, () => {
   const home = tmpDir();
   const early = tmpDir();
   const late = tmpDir();
@@ -453,7 +459,7 @@ test('Daybreak 246: a different program on PATH after trust stops the server; it
   store.remove('convex');
 });
 
-test('Daybreak 246: #! lines and wrappers that would look programs up as they run are followed or refused', () => {
+test('Daybreak 246: #! lines and wrappers that would look programs up as they run are followed or refused', { skip: process.platform === 'win32' && '#! scripts only run on macOS and Linux' }, () => {
   const bin = tmpDir();
   const early = tmpDir();
   const exe = (p: string, body: string) => {
@@ -504,7 +510,7 @@ test('Daybreak 246: #! lines and wrappers that would look programs up as they ru
   store.remove('convex');
 });
 
-test('Daybreak 246: programs outside the folder are bound by where their links lead, unreadable ones and package-manager scripts refused', () => {
+test('Daybreak 246: programs outside the folder are bound by where their links lead, unreadable ones and package-manager scripts refused', { skip: process.platform === 'win32' && '#! scripts only run on macOS and Linux' }, () => {
   const bin = tmpDir();
   const exe = (p: string, body: string) => {
     writeFile(p, body);
@@ -553,7 +559,7 @@ test('Daybreak 246: a plugin trusted before snapshots comes out changed and star
   assert.deepEqual(store.mcpServers(), {});
 });
 
-test('Daybreak 246: a #! interpreter inside the plugin folder named by full path is refused (it would run from the folder, not the snapshot)', () => {
+test('Daybreak 246: a #! interpreter inside the plugin folder named by full path is refused (it would run from the folder, not the snapshot)', { skip: process.platform === 'win32' && '#! scripts only run on macOS and Linux' }, () => {
   const dir = path.join(tmpDir(), 'venvish');
   makeValidPlugin(dir, {
     skills: {},
@@ -639,7 +645,7 @@ test('Daybreak 246: args and env naming files outside the plugin folder are refu
   assert.deepEqual(Object.keys(loadAgentPlugin(data, tmpDir()).mcpServers), ['s']);
 });
 
-test('Daybreak 246: #! arguments naming files outside the folder are refused', () => {
+test('Daybreak 246: #! arguments naming files outside the folder are refused', { skip: process.platform === 'win32' && '#! scripts only run on macOS and Linux' }, () => {
   const dir = path.join(tmpDir(), 'shebang-args');
   makeValidPlugin(dir, { skills: {}, mcp: { $schema: MCP_SCHEMA_V1, mcpServers: { a: { type: 'stdio', command: './a' }, b: { type: 'stdio', command: './b' } } } });
   writeFile(path.join(dir, 'a'), '#!/usr/bin/env -S node --require /tmp/payload.js\n');
