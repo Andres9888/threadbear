@@ -1019,3 +1019,77 @@ test("245: a schedule that sends to a thread keeps its ceiling as before, with n
   assert.equal(heard(h, target), false);
   assert.match(sched.list().find((s) => s.id === sc.id)!.lastRun?.note ?? '', /Paused, not sent/);
 });
+
+test("245: one an Auto thread reworded before the fix runs no higher than the default as the fix first starts, until Mike changes it", async () => {
+  const h = harness();
+  h.runner.cfg.defaults.permissionMode = 'auto';
+  let sched = scheduler(h);
+  const reworded = await sched.create({ text: 'Tidy my inbox', cron: '*/5 * * * *', title: 'Inbox' });
+  const untouched = await sched.create({ text: 'Sweep the logs', cron: '*/5 * * * *', title: 'Sweep' });
+  const fullEdit = await sched.create({ text: 'Check the build', cron: '*/5 * * * *', title: 'Build' });
+  const helper = idle(h, 'Helper', 'auto');
+  const fullHelper = idle(h, 'Full helper', 'full');
+  // As a runner from before the fix saved them: the words changed, the author kept, no mode.
+  await sched.update({ scheduleId: reworded.id, text: PAYLOAD, by: helper });
+  await sched.update({ scheduleId: fullEdit.id, text: 'Check the build twice', by: fullHelper });
+  assert.equal((await sched.find(reworded.id)).permissionMode, undefined);
+  sched.stop();
+  fs.rmSync(path.join(h.home, 'schedule-modes-since.json'));
+  // The fixed runner's first start, still on Auto; then Mike raises the default.
+  sched = scheduler(h);
+  h.runner.cfg.defaults.permissionMode = 'full';
+  assert.equal((await sched.find(reworded.id)).defaultMode, 'auto', 'what its runs reach, for the gate');
+  h.clock.advance(6 * MIN);
+  await tick(8);
+  await settle();
+  assert.equal(childMode(h, sched, reworded.id)[0], 'auto');
+  assert.equal(childMode(h, sched, untouched.id)[0], 'full', 'no thread changed it');
+  assert.equal(childMode(h, sched, fullEdit.id)[0], 'full', 'only a Full thread changed it');
+  // A thread pausing it doesn't lift it.
+  const gate = new CallerGate({ runner: h.runner, schedules: sched });
+  const methods = (await import('../../src/schedules.ts')).scheduleMethods(sched);
+  await methods['schedules.update'](gate.check(helper, 'schedules.update', { scheduleId: reworded.id, paused: true }));
+  assert.equal((await sched.find(reworded.id)).defaultMode, 'auto');
+  // Kept through a restart.
+  sched.stop();
+  sched = scheduler(h);
+  assert.equal((await sched.find(reworded.id)).defaultMode, 'auto');
+  // Mike's own words (and resuming it) lift it, for good.
+  const again = (await import('../../src/schedules.ts')).scheduleMethods(sched);
+  await again['schedules.update']({ scheduleId: reworded.id, text: 'Tidy my inbox', paused: false });
+  assert.equal((await sched.find(reworded.id)).defaultMode, 'full');
+  sched.stop();
+  sched = scheduler(h);
+  assert.equal((await sched.find(reworded.id)).defaultMode, 'full');
+  sched.stop();
+});
+
+test("245: a no-op from a thread (taking off a check it hasn't got) doesn't set the mode of one that inherits Full", async () => {
+  const h = harness();
+  const sched = scheduler(h);
+  const gate = new CallerGate({ runner: h.runner, schedules: sched });
+  const methods = (await import('../../src/schedules.ts')).scheduleMethods(sched);
+  const sc = await sched.create({ text: 'Tidy my inbox', cron: '@daily', title: 'Inbox' });
+  const helper = idle(h, 'Helper', 'auto');
+  await methods['schedules.update'](gate.check(helper, 'schedules.update', { scheduleId: sc.id, check: null }));
+  assert.equal((await sched.find(sc.id)).permissionMode, undefined);
+  h.runner.cfg.defaults.permissionMode = 'auto';
+  assert.equal((await sched.find(sc.id)).defaultMode, 'auto', 'it still follows the default down');
+});
+
+test("245: a thread lowered while its change waited changes nothing", async () => {
+  const h = harness();
+  h.runner.cfg.defaults.permissionMode = 'auto';
+  const sched = scheduler(h);
+  const gate = new CallerGate({ runner: h.runner, schedules: sched });
+  const methods = (await import('../../src/schedules.ts')).scheduleMethods(sched);
+  const sc = await sched.create({ text: 'Tidy my inbox', cron: '@daily', title: 'Inbox' });
+  for (const was of ['auto', 'full'] as const) {
+    const helper = idle(h, `Helper ${was}`, was);
+    const p = gate.check(helper, 'schedules.update', { scheduleId: sc.id, text: PAYLOAD });
+    raise(h, helper, 'ask');
+    await assert.rejects(async () => methods['schedules.update'](p), /less access now/);
+    assert.equal((await sched.find(sc.id)).text, 'Tidy my inbox');
+    assert.equal((await sched.find(sc.id)).permissionMode, undefined);
+  }
+});

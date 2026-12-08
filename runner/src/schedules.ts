@@ -240,6 +240,9 @@ export type UpdateScheduleParams = {
 const TICK_MS = 30_000;
 // A one-off that has run stays in the list this long, then goes.
 const KEEP_FINISHED_MS = 7 * 86_400_000;
+// What a new-thread schedule's runs are told, where, when and on what: a
+// change to any of these (a re-armed one-off too) steers its runs.
+const STEERING = ['text', 'title', 'at', 'cron', 'timezone', 'cwd', 'accountId', 'poolId', 'provider', 'model', 'modelFallback', 'effort', 'check', 'finishedAt'] as const;
 // How soon a save that failed is tried again.
 export const SAVE_RETRY_MS = 5000;
 
@@ -583,7 +586,7 @@ export class Scheduler {
     const rec = this.items.get(scheduleId);
     if (!rec) return 'ask';
     // A new-thread schedule's: the mode it starts its thread at (new-threads.ts, startCeiling).
-    return rec.threadId ? this.ceilingOf(rec) : ceilingMode(rec.permissionMode ?? this.runner.cfg?.defaults?.permissionMode ?? 'full');
+    return rec.threadId ? this.ceilingOf(rec) : ceilingMode(rec.permissionMode ?? this.inheritedMode(rec));
   }
 
   // A schedule's ceiling as kept here, or one from before bound now.
@@ -637,6 +640,78 @@ export class Scheduler {
       const k = rec.threadId ? kept[rec.id] : undefined;
       if (rec.threadId && !rec.finishedAt && !(k && k.createdAt === rec.createdAt && k.threadId === rec.threadId)) this.bindOld(rec);
     }
+  }
+
+  // ------------------------------------------------- inherited modes
+  //
+  // A new-thread schedule with no mode of its own starts its threads at the
+  // runner's default as it runs. One an Ask or Auto thread changes is set
+  // to that default as it is then (updateNow, Daybreak finding 245), so
+  // Mike raising the default later doesn't carry the thread's words up with
+  // it. Those changed before that fix aren't set: the first time this
+  // runner starts with it, each one of its own a thread made or changed
+  // (its maker or authors, "authors" above), any of them not on Full here
+  // now (gone, or on another runner, counts as not), is listed with the
+  // default as it was then, and its runs go no higher than that until Mike
+  // changes it or sets its mode. Kept on this Mac beside schedules.json.
+  private modesLegacy?: { at: string; mode: PermissionMode; ids: Record<string, string> };
+  private get modesFile(): string {
+    return path.join(this.home, 'schedule-modes-since.json');
+  }
+
+  private bindLegacyModes(): void {
+    if (this.modesLegacy) return;
+    const saved = readJsonSync<{ at?: unknown; mode?: unknown; ids?: unknown }>(this.modesFile);
+    if (saved && typeof saved.at === 'string' && saved.ids && typeof saved.ids === 'object' && !Array.isArray(saved.ids)) {
+      const ids: Record<string, string> = {};
+      for (const [id, at] of Object.entries(saved.ids as Record<string, unknown>)) if (typeof at === 'string') ids[id] = at;
+      this.modesLegacy = { at: saved.at, mode: ceilingMode(saved.mode), ids };
+      return;
+    }
+    const ids: Record<string, string> = {};
+    for (const rec of this.items.values()) {
+      if (rec.threadId || rec.permissionMode || rec.finishedAt || !this.mine(rec)) continue;
+      const by = [rec.createdBy, ...this.authorsOf(rec)].filter((t): t is string => Boolean(t));
+      if (by.some((t) => this.savedMode(t) !== 'full')) ids[rec.id] = rec.createdAt;
+    }
+    this.modesLegacy = { at: this.iso(), mode: this.runner.cfg?.defaults?.permissionMode ?? 'full', ids };
+    this.saveLegacyModes();
+    if (Object.keys(ids).length) this.log.info('held schedules a thread changed before to the default mode as it is now', { count: Object.keys(ids).length, mode: this.modesLegacy.mode });
+  }
+
+  private saveLegacyModes(): void {
+    try {
+      atomicWriteFileSync(this.modesFile, JSON.stringify(this.modesLegacy));
+    } catch (e) {
+      // Kept in memory meanwhile; listed again (from what it has then) next start.
+      this.log.warn("couldn't save schedule-modes-since.json", { error: String((e as Error)?.message ?? e) });
+    }
+  }
+
+  // A thread here, or on a draining runner.
+  private known(threadId: string): boolean {
+    if (this.elsewhere(threadId)) return true;
+    try {
+      this.runner.get(threadId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // The mode a new-thread schedule with none of its own starts threads at.
+  private inheritedMode(rec: ScheduleRecord): PermissionMode {
+    const now = this.runner.cfg?.defaults?.permissionMode ?? 'full';
+    const legacy = this.modesLegacy;
+    const held = legacy && !rec.threadId && legacy.ids[rec.id] === rec.createdAt ? legacy.mode : undefined;
+    return held ? lowerMode(now, held) : now;
+  }
+
+  // Mike's change to one listed above: his words now, so it follows the default again.
+  private dropLegacyMode(id: string): void {
+    if (!this.modesLegacy || !(id in this.modesLegacy.ids)) return;
+    delete this.modesLegacy.ids[id];
+    this.saveLegacyModes();
   }
 
   // A thread's saved mode (Plan first as Ask); Ask for one that isn't
@@ -807,6 +882,7 @@ export class Scheduler {
     // When ceilings started here, so only schedules from before are ever
     // bound at what their maker has (bindOld).
     this.boundSince();
+    this.bindLegacyModes();
     if (this.mode === 'local') this.bindAllOld();
     this.log.info('schedules loaded', { count: this.items.size, mode: this.mode, ...(this.unrecorded.size ? { unrecordedRuns: this.unrecorded.size } : {}) });
     this.tick();
@@ -1350,6 +1426,15 @@ export class Scheduler {
   }
 
   private async updateNow(p: UpdateScheduleParams): Promise<Schedule> {
+    // A thread lowered while its change waited (behind another save, a
+    // folder, a card) changes nothing, as for a schedule it makes
+    // (checkCreator; Gemini's review of finding 245). Checked with no await
+    // before the write starts.
+    if (p.ceiling !== undefined && p.by && this.known(p.by)) {
+      const now = this.savedMode(p.by);
+      if (now !== undefined && raises(ceilingMode(p.ceiling), now)) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+    }
+    let lifts = false;
     // A copy, so a write the backend turns down changes nothing here.
     const rec: ScheduleRecord = structuredClone(this.mustGet(p.scheduleId));
     this.checkAuthority(rec, p.expectedAuthority);
@@ -1439,9 +1524,14 @@ export class Scheduler {
       // Mike setting its mode is what lifts it. Another runner's isn't
       // changed: its default isn't known here, so the change counted as one
       // to Full and asked on a card (threadbear-mcp.ts scheduleModes).
+      // Only a real change counts: taking off a check it hasn't got, or
+      // giving it the words it has, changes nothing, and would otherwise
+      // pin one that inherits Full to Full with no card (Codex's review).
       const restricted = p.ceiling !== undefined && p.ceiling !== 'full';
-      const steers = (['text', 'title', 'at', 'cron', 'timezone', 'cwd', 'accountId', 'poolId', 'provider', 'model', 'modelFallback', 'effort', 'check'] as const).some((k) => p[k] !== undefined) || (p.paused === false && this.items.get(rec.id)?.paused === true);
-      if (restricted && steers && !away && rec.permissionMode === undefined) rec.permissionMode = this.runner.cfg?.defaults?.permissionMode ?? 'full';
+      const before = this.items.get(rec.id);
+      const steers = STEERING.some((k) => rec[k] !== before?.[k]) || (rec.paused === false && before?.paused === true);
+      if (restricted && steers && !away && rec.permissionMode === undefined) rec.permissionMode = this.inheritedMode(before ?? rec);
+      else if (!restricted && steers) lifts = true;
     } else if (p.starThreads) {
       throw bad("starThreads is for a schedule that starts a new thread each time; star the thread itself instead.");
     } else if ([p.cwd, p.accountId, p.poolId, p.provider, p.model, p.modelFallback, p.effort, p.permissionMode].some((x) => x !== undefined)) {
@@ -1474,6 +1564,7 @@ export class Scheduler {
     if (ceiling !== undefined && raises(this.ceilingOf(rec), ceiling)) this.setCeiling(rec, ceiling);
     await this.put(rec, p.expectedAuthority, { mustExist: true, ...(p.at !== undefined || p.cron !== undefined ? { rearm: true } : {}) });
     if (ceiling !== undefined && ceiling !== this.ceilingOf(rec)) this.setCeiling(rec, ceiling);
+    if (lifts) this.dropLegacyMode(rec.id);
     this.tick();
     return this.view(rec);
   }
@@ -2394,7 +2485,8 @@ export class Scheduler {
         model: rec.model,
         modelFallback: rec.modelFallback,
         effort: rec.effort,
-        permissionMode: by && by !== 'full' ? lowerMode(rec.permissionMode ?? this.runner.cfg?.defaults?.permissionMode ?? 'full', by) : rec.permissionMode,
+        // One with none of its own: the default, or less (inheritedMode).
+        permissionMode: by && by !== 'full' ? lowerMode(rec.permissionMode ?? this.inheritedMode(rec), by) : (rec.permissionMode ?? this.inheritedMode(rec)),
         ...(rec.starThreads ? { starred: true } : {}),
         origin: 'schedule',
         scheduleId: rec.id,
@@ -2535,7 +2627,7 @@ export class Scheduler {
     // full (Daybreak, 10 Nov: on an Ask-default runner, an Ask thread set
     // one to Auto as if lowering it). Only this runner's default is known.
     const defaults = this.runner.cfg?.defaults;
-    if (!rec.threadId && !rec.permissionMode && this.mine(rec) && defaults) v.defaultMode = defaults.permissionMode ?? 'full';
+    if (!rec.threadId && !rec.permissionMode && this.mine(rec) && defaults) v.defaultMode = this.inheritedMode(rec);
     else delete v.defaultMode;
     if (rec.runnerId) {
       const own = rec.runnerId === this.self.id;
