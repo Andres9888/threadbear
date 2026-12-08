@@ -300,6 +300,11 @@ export const threadFields = {
 // (archived). A starred thread that's snoozed stays in "inbox", as Starred
 // is at the top of the phone's inbox.
 // A following runner's failed update to main, in its heartbeat (API 91).
+// A runner's own screen (API 132, experiment runnerScreens): state one of
+// off, starting, needs-permission, on, failed; needs of screen and input;
+// message at most 200 bytes; host a DNS name (sync.ts screenOf checks them).
+export const screenKept = v.object({ state: v.string(), needs: v.optional(v.array(v.string())), message: v.optional(v.string()), host: v.optional(v.string()) });
+
 export const updateFailedValidator = v.object({
   kind: v.union(v.literal('build'), v.literal('backend')),
   commit: v.string(),
@@ -425,6 +430,9 @@ export const appSchema = defineSchema({
     // runner/src/fix-update.ts): the main Mac's runner starts the fix thread
     // there, rather than this runner asking it to on a card.
     updateFailed: v.optional(updateFailedValidator),
+    // Its own screen (API 132, experiment runnerScreens; runner/src/screen.ts),
+    // as its heartbeat last said, cut to fit (sync.ts screenOf).
+    screen: v.optional(screenKept),
     // Its active schedules have been copied to scheduleWakes (API 45), once.
     wakesSeeded: v.optional(v.boolean()),
     // How a Mac app reaches this runner to open one of its threads (API 12):

@@ -605,4 +605,10 @@
 // 131: optional Linear-style task metadata on projectTasks (`list`, `priority`,
 //    `kind`, `links`). Runners strip these fields when writing to backends
 //    before 131 and preserve them locally across snapshots.
-export const API_VERSION = 131;
+// 132: runner screens (experiment runnerScreens, runner/src/screen.ts):
+//    sync:heartbeat takes an optional `screen` ({ state, needs?, message?,
+//    host? }, checked and cut to fit, never refused), kept on the runners row
+//    and returned by sync:runnersList and sync:otherRunnersList;
+//    relay:queueCommand's `call` takes `screen.set` ({ on }) and
+//    `screen.token` ({ key }, a raw X25519 public key in base64).
+export const API_VERSION = 132;

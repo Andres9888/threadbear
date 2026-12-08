@@ -19,6 +19,7 @@ import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { screenUrl } from '../../src/runner-screens.ts';
+import type { ScreenInfo } from '../../src/screen.ts';
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -1159,7 +1160,7 @@ test('agents schedule messages to their own thread by default', async () => {
 
 // The backend's schedules table as convex/sync.ts keeps it: a row per
 // schedule, claims that lapse, and every change sent to each subscriber.
-function fakeBackend(clock: { now(): number }, runners: { id: string; name: string; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean }[] = []) {
+function fakeBackend(clock: { now(): number }, runners: { id: string; name: string; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: ScreenInfo }[] = []) {
   const rows = new Map<string, StoredSchedule & { claim?: { holder: string; until: number } }>();
   const subs = new Set<(rows: StoredSchedule[]) => void>();
   const calls: string[] = [];
@@ -1841,6 +1842,43 @@ test('runners.list gives each runner\'s version, start and whether it\'s updatin
   assert.equal(other!.release, 'r-abc');
   assert.equal(other!.startedAt, '2026-11-05T01:00:00.000Z');
   assert.equal(other!.draining, true);
+  laptop.stop();
+});
+
+// Runner screens, step 2 (screen.ts): each runner's own screen, this Mac's
+// from its manager and another's from its heartbeat (or a fresher answer).
+test("runners.list carries each runner's own screen, only with runnerScreens on", async () => {
+  const h = makeHarness();
+  const mini = { ...MINI, screen: { state: 'needs-permission' as const, needs: ['screen' as const], host: 'mac-mini.example.ts.net' } };
+  const b = fakeBackend(h.clock, [LAPTOP, mini]);
+  const home = path.join(h.home, 'laptop');
+  fs.mkdirSync(home, { recursive: true });
+  const seen: string[] = [];
+  const laptop = new Scheduler({
+    runner: h.runner,
+    home,
+    clock: h.clock,
+    log: nullLogger,
+    zone: () => 'UTC',
+    self: LAPTOP,
+    syncOn: true,
+    screens: {
+      self: () => ({ state: 'on', host: 'laptop.example.ts.net' }),
+      other: (id, sent) => {
+        seen.push(id);
+        return sent;
+      },
+    },
+  });
+  laptop.start();
+  await laptop.attach(b.for('laptop', LAPTOP.id));
+  assert.deepEqual((await laptop.runners()).map((r) => r.screen), [undefined, undefined], 'off: none');
+  assert.deepEqual(seen, []);
+  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { runnerScreens: true } }));
+  const [self, other] = await laptop.runners();
+  assert.deepEqual(self!.screen, { state: 'on', host: 'laptop.example.ts.net' });
+  assert.deepEqual(other!.screen, { state: 'needs-permission', needs: ['screen'], host: 'mac-mini.example.ts.net' });
+  assert.deepEqual(seen, [MINI.id]);
   laptop.stop();
 });
 

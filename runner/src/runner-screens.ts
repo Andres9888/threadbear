@@ -4,6 +4,8 @@
 // `screenUrl`, so the app's Runners panel can offer to open it in the
 // browser. Nothing here starts, reaches or checks the screen itself, and
 // nothing goes to the backend: the addresses stay in this Mac's runner.json.
+// A hand-written address wins over the screen Threadbear sets up on a
+// runner (screen.ts), which runners.list carries as `screen`.
 //
 //   "screens": { "studio": "https://studio.example.ts.net:6901/" }
 //
@@ -13,6 +15,12 @@ import { peekRunnerJson } from './config.ts';
 import { experimentOn } from './experiments.ts';
 
 const SCREENS_EXPERIMENT = 'runnerScreens';
+
+// Whether runners.list carries screens at all: the hand-written addresses
+// here, and the screens Threadbear sets up (screen.ts).
+export function screensOn(home: string): boolean {
+  return experimentOn(home, SCREENS_EXPERIMENT);
+}
 
 // A web address the app may open, or undefined.
 export function screenUrl(raw: unknown): string | undefined {

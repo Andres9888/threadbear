@@ -2691,6 +2691,22 @@ export class Relay {
     return key;
   }
 
+  /**
+   * Runner screens (screen.ts): the Runners panel's Screen switch for
+   * another runner, and its password sealed to this runner's key with
+   * where the screen is. Both are `call`s the backend lets only the owner
+   * key queue; the password never goes in the clear.
+   */
+  async screenSet(runnerId: string, on: boolean): Promise<unknown> {
+    const done = await this.command(runnerId, undefined, 'call', { method: 'screen.set', params: { on } }, { done: true, ms: CALL_MS });
+    return done.result;
+  }
+
+  async screenToken(runnerId: string, key: string): Promise<unknown> {
+    const done = await this.command(runnerId, undefined, 'call', { method: 'screen.token', params: { key } }, { done: true, ms: CALL_MS });
+    return done.result;
+  }
+
   async shareLogins(runnerId: string, logins: { email: string; box: string }[]): Promise<unknown> {
     const done = await this.command(runnerId, undefined, 'call', { method: 'logins.share', params: { logins } }, { done: true, ms: CALL_MS, anyway: true });
     return done.result;

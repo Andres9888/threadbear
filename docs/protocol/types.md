@@ -725,7 +725,27 @@ type RunnerInfo = {
                         // screen (a Voxl stream, say) from the answering
                         // runner's runner.json `screens`, by name or id.
                         // Only https, or http on loopback; the app opens it
-                        // in the browser and never fetches it itself
+                        // in the browser and never fetches it itself.
+                        // Wins over `screen` when both are there
+  screen?: RunnerScreen // experiment runnerScreens: the screen Threadbear
+                        // sets up on that Mac (runner/src/screen.ts). Only
+                        // while the answering runner has the experiment
+                        // on, and only for a runner that can have one (a
+                        // Mac, on a runner and backend new enough, API 132)
+}
+
+// A runner's own screen (experiment runnerScreens): Voxl on that Mac behind
+// `tailscale serve`, set up by runner/src/screen.ts.
+type RunnerScreen = {
+  state: "off" | "starting" | "needs-permission" | "on" | "failed"
+  // What macOS hasn't allowed yet. "screen" (Screen Recording) makes the
+  // state needs-permission; "input" (Accessibility) alone leaves it "on",
+  // view only: clicks and keys are ignored.
+  needs?: ("screen" | "input")[]
+  message?: string      // failed: why, one short sentence
+  host?: string         // its tailnet name (MagicDNS, no trailing dot), once
+                        // known: where the screen is, and what screen.approve's
+                        // thread reaches over VNC and ssh
 }
 
 // The runner's settings, as the Settings window shows them. Everything here

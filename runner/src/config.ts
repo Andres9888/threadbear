@@ -286,6 +286,9 @@ export type RunnerJson = {
   // Runner screens (experiment runnerScreens, runner-screens.ts): a web
   // address for a runner's screen, by its name or id, for the Runners panel.
   screens?: Record<string, string>;
+  // This Mac's own screen (experiment runnerScreens, screen.ts): the Runners
+  // panel's Screen switch, and the port it's served on (6901 if left out).
+  screen?: { on?: boolean; port?: number };
   // The gateway, when it isn't the `connectors` MCP server in
   // ~/.claude.json; url "" or enabled: false turns the panel's polling off.
   connectors?: { url?: string; enabled?: boolean };

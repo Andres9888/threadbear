@@ -11,7 +11,8 @@
 // its own file up once, keeps a live copy of the whole table (and a copy on
 // disk for when the backend can't be reached), and sends only its own,
 // each run taken with a claim first so it's sent once.
-import { withScreens } from './runner-screens.ts';
+import { screensOn, withScreens } from './runner-screens.ts';
+import type { ScreenInfo } from './screen.ts';
 import { CheckRefused, type CheckCard } from './patch-trust.ts';
 import { type KeptCheck, CHECK_TIMEOUT_MS, checkLimitMs, checkOutcome, checkRunningElsewhere, checksRunningElsewhere, clearCheckRunning, dropKeptCheck, HELD_EXTRA, HELD_SKIP, heldToldAbout, keepCheck, markCheckRunning, MAX_CHECK_CHARS, MAX_CHECK_TIMEOUT_SECS, noteHeldTold, readKeptCheck, runCheck, type CheckResult } from './schedule-check.ts';
 import { forbiddenText } from './sync.ts';
@@ -57,7 +58,7 @@ export type StoredSchedule = ScheduleRecord & { runnerId: string; whenText: stri
 // answers with (docs/protocol.md, RunnerInfo).
 // version, release, startedAt and draining are what each runner's heartbeat
 // last said (sync.ts), for the app's Runners panel.
-export type BackendRunner = { id: string; name: string; lastSeenAt?: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean };
+export type BackendRunner = { id: string; name: string; lastSeenAt?: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: ScreenInfo };
 export type RunnerInfo = {
   id: string;
   name: string;
@@ -71,6 +72,8 @@ export type RunnerInfo = {
   draining?: boolean;
   // Its screen's web address, from this runner's runner.json (runner-screens.ts).
   screenUrl?: string;
+  // The screen Threadbear sets up on it (screen.ts), with runnerScreens on.
+  screen?: ScreenInfo;
 };
 // This runner, as runners.list has it first.
 type SelfRunner = { id: string; name: string; icon?: string; version?: string; release?: string; startedAt?: string };
@@ -269,6 +272,7 @@ export class Scheduler {
   private unlisten?: () => void;
   // This runner, as the backend knows it (sync.runnerId and its name).
   private self: SelfRunner;
+  private screens?: { self(): ScreenInfo | undefined; other(runnerId: string, sent: ScreenInfo | undefined, lastSeenAt?: number): ScreenInfo | undefined };
   // Whether this runner has a backend to attach to at all (sync is on).
   // Without one a backend copy on disk is taken back as the runner's own.
   private syncOn: boolean;
@@ -371,7 +375,11 @@ export class Scheduler {
     refuse?: string;
     // Where a move of the thread has got to (moves.ts MoveState), while it's moving from here.
     moving?: (threadId: string) => string | undefined;
+    // Runner screens (screen.ts): this Mac's, and another's as its
+    // heartbeat said it (or fresher), for runners.list.
+    screens?: { self(): ScreenInfo | undefined; other(runnerId: string, sent: ScreenInfo | undefined, lastSeenAt?: number): ScreenInfo | undefined };
   }) {
+    this.screens = deps.screens;
     this.refuse = deps.refuse;
     this.runner = deps.runner;
     this.home = deps.home;
@@ -1073,7 +1081,10 @@ export class Scheduler {
   /** runners.list: this runner first, then the backend's others by name. */
   async runners(): Promise<RunnerInfo[]> {
     const { id, name, icon, version, release, startedAt } = this.self;
-    const me: RunnerInfo = { id, name, ...(icon ? { icon } : {}), online: true, self: true, ...(version ? { version } : {}), ...(release ? { release } : {}), ...(startedAt ? { startedAt } : {}) };
+    // A runner's screen only with the experiment on here (runner-screens.ts).
+    const screens = this.screens && screensOn(this.home) ? this.screens : undefined;
+    const myScreen = screens?.self();
+    const me: RunnerInfo = { id, name, ...(icon ? { icon } : {}), online: true, self: true, ...(version ? { version } : {}), ...(release ? { release } : {}), ...(startedAt ? { startedAt } : {}), ...(myScreen ? { screen: myScreen } : {}) };
     if (!this.backend) return withScreens(this.home, [me]);
     const now = this.clock.now();
     // Only the main key lists every runner (docs/protocol/keys.md, "Runner keys"):
@@ -1088,18 +1099,22 @@ export class Scheduler {
     for (const r of all) this.learn(r);
     const others = all
       .filter((r) => r.id !== this.self.id && r.lastSeenAt !== undefined && now - r.lastSeenAt < FORGET_MS)
-      .map((r) => ({
-        id: r.id,
-        name: r.name,
-        ...(r.icon ? { icon: r.icon } : {}),
-        online: r.lastSeenAt !== undefined && now - r.lastSeenAt < ONLINE_MS,
-        ...(r.lastSeenAt !== undefined ? { lastSeenAt: new Date(r.lastSeenAt).toISOString() } : {}),
-        self: false,
-        ...(r.version ? { version: r.version } : {}),
-        ...(r.release ? { release: r.release } : {}),
-        ...(r.startedAt ? { startedAt: r.startedAt } : {}),
-        ...(r.draining ? { draining: true } : {}),
-      }))
+      .map((r) => {
+        const screen = screens?.other(r.id, r.screen, r.lastSeenAt);
+        return {
+          id: r.id,
+          name: r.name,
+          ...(r.icon ? { icon: r.icon } : {}),
+          online: r.lastSeenAt !== undefined && now - r.lastSeenAt < ONLINE_MS,
+          ...(r.lastSeenAt !== undefined ? { lastSeenAt: new Date(r.lastSeenAt).toISOString() } : {}),
+          self: false,
+          ...(r.version ? { version: r.version } : {}),
+          ...(r.release ? { release: r.release } : {}),
+          ...(r.startedAt ? { startedAt: r.startedAt } : {}),
+          ...(r.draining ? { draining: true } : {}),
+          ...(screen ? { screen } : {}),
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
     return withScreens(this.home, [me, ...others]);
   }

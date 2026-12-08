@@ -280,7 +280,13 @@ type Kind = (typeof KINDS)[number];
 // this Mac's Claude logins (docs/protocol/settings.md, "This Mac's logins
 // on another runner"): that runner's public sealing key, then each login
 // sealed to it. Only ciphertext is held, and only until it's finished.
-export const CALLS = new Set(['files.list', 'moves.describe', 'moves.preview', 'requests.confirmStart', 'accounts.yearToken', 'accounts.useReset', 'logins.sealKey', 'logins.share']);
+// screen.set and screen.token (API 132) are the Runners panel's Screen
+// switch and its open button for another runner (experiment runnerScreens,
+// docs/protocol/runners.md "A runner's screen"): a switch, and the caller's
+// public sealing key, which the screen's password comes back sealed to.
+export const CALLS = new Set(['files.list', 'moves.describe', 'moves.preview', 'requests.confirmStart', 'accounts.yearToken', 'accounts.useReset', 'logins.sealKey', 'logins.share', 'screen.set', 'screen.token']);
+// A raw X25519 public key in base64: 32 bytes.
+const SEAL_KEY = /^[A-Za-z0-9+/]{43}=$/;
 // A logins.share's shape: an email and a sealed box (base64) each.
 const SHARED_LOGINS_MAX = 20;
 const SHARED_BOX_MAX = 2800;
@@ -409,6 +415,14 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         out = { method: a.method, params: { accountId: p.accountId } };
       } else if (a.method === 'logins.sealKey') {
         out = { method: a.method, params: {} };
+      } else if (a.method === 'screen.set') {
+        const p = (a.params && typeof a.params === 'object' ? a.params : {}) as Record<string, unknown>;
+        if (typeof p.on !== 'boolean') throw bad('screen.set needs on: true or false');
+        out = { method: a.method, params: { on: p.on } };
+      } else if (a.method === 'screen.token') {
+        const p = (a.params && typeof a.params === 'object' ? a.params : {}) as Record<string, unknown>;
+        if (typeof p.key !== 'string' || !SEAL_KEY.test(p.key)) throw bad('screen.token needs a raw X25519 key in base64');
+        out = { method: a.method, params: { key: p.key } };
       } else if (a.method === 'logins.share') {
         const p = (a.params && typeof a.params === 'object' ? a.params : {}) as Record<string, unknown>;
         if (!Array.isArray(p.logins) || p.logins.length > SHARED_LOGINS_MAX) throw bad(`logins.share takes a list of at most ${SHARED_LOGINS_MAX} logins`);

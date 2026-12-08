@@ -178,6 +178,15 @@ all meet. So:
   update to main (cut to fit from a runner key, dropped from a box's), which
   the main key reads the same way and fixes on the main Mac
   (docs/dev-tools.md).
+- Since API 132 it also takes `screen`, `{ state, needs?, message?, host? }`,
+  the runner's own screen (experiment runnerScreens, runner/src/screen.ts;
+  docs/protocol/types.md, `RunnerScreen`): a state it doesn't know drops the
+  whole field, `needs` keeps only `screen` and `input`, `message` is cut to
+  200 bytes and `host` kept only as a DNS name of at most 253 bytes. Never
+  refused, like the rest of a runner key's heartbeat. `sync:runnersList` and
+  `sync:otherRunnersList` return it, and `relay:queueCommand` takes the
+  `screen.set` and `screen.token` calls (docs/protocol/runners.md, "A
+  runner's screen").
 - `convex/version.ts` has `API_VERSION`, returned by `sync:heartbeat` and
   `phone:me`. Bump it when a client starts relying on something new, along
   with `BACKEND_API_VERSION` in `runner/src/sync.ts` (a unit test keeps them

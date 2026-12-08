@@ -608,6 +608,40 @@ output cannot renew image work. Rejected oversized output imports no images.
   deleted, the folder moved to `accounts/.removed/`), and never one you
   signed in there yourself. Only your main Mac's key can send these, and the
   runner checks so again.
+- **This Mac's screen, if you switch it on** (the `runnerScreens`
+  experiment, off unless you turn it on; `runner/src/screen.ts`): the Screen
+  switch on a runner in the Runners panel (for another Mac, asked of its
+  runner through your Convex backend, only with your main Mac's key, which
+  that runner checks again) saves `screen: { on, port? }` in that Mac's
+  `runner.json`, and its runner then, on an Apple silicon Mac only:
+  downloads Voxl (a remote screen, github.com/tembo/voxl) from a release of
+  Mike's repo on GitHub and uses it only if its SHA-256 matches the one
+  pinned in `screen.ts` (the tarball is unpacked under `<data dir>/screen/`
+  and deleted after); puts it in `~/Applications/Threadbear Screen.app`,
+  signed with your first Apple Development identity or ad hoc (`security
+  find-identity`, `codesign`), replaced only for a new Voxl version; makes
+  the screen's password once, `<data dir>/screen/password` (only you can
+  read it); writes `~/Library/LaunchAgents/com.mikerosoft.threadbear.screen.plist`
+  and loads it with `launchctl bootstrap` (launchd runs Voxl, on
+  `127.0.0.1:6901` or the port you set, reading the password from that file,
+  so it's on no command line), Voxl writing to
+  `~/Library/Logs/Threadbear/screen.log` (trimmed past 1 MB, and read about
+  once a minute for its state); and runs `tailscale status --json` (for this
+  Mac's tailnet name) and `tailscale serve --bg --https=6901
+  http://127.0.0.1:6901`, so the screen is on your tailnet only, over HTTPS.
+  Voxl shows and drives this Mac's screen to whoever has the password; macOS
+  asks you once to allow it Screen Recording and Accessibility. Its state
+  (and this Mac's tailnet name) goes in the heartbeat to your Convex
+  deployment. Opening it from your main Mac, that Mac's runner seals the
+  password to your main Mac runner's key (X25519, HKDF-SHA256, AES-256-GCM)
+  and sends it through the backend, which holds only the sealed bytes; your
+  main Mac keeps it in memory and opens the address with it in your browser.
+  For another Mac, Allow starts a thread on your main Mac that asks you for
+  that Mac's login password (ask_secret) and turns the permissions on over
+  ssh and a VNC connection to it (Screen Sharing must be on there). Switched
+  off: `launchctl bootout`, the plist deleted, and `tailscale serve
+  --https=6901 off` (only when that port serves the screen); the app and
+  the password stay, so macOS's permission does too.
 - **A cloud token for virtual runners, if you make one** (the
   `virtualRunners` experiment, off unless you turn it on;
   `runner/src/virtual-runners.ts`, `runner/src/cloud-token-helper.py`): Make
@@ -1270,6 +1304,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 | Your update build hosts, over ssh | yours | Only from the installed GPUI app, when `runner.json` has `updateBuildHosts` and main's `desktop/` has changed: a copy of your main's files to build it from, rsynced to `~/.cache/threadbear-check/gpui` on the first one that's a Mac and answers, and the two built binaries copied back (`desktop/scripts/stage-update.sh`) |
 | threadbear.mikecann.app | Mike (the What's new page) | Only in a fork, while one of Mike's releases is waiting: at each release check (every 6 hours) the runner reads `/changelog.json` (about 20 KB, 15-second timeout, nothing sent with it), and the GPUI app then downloads the pictures of the cards its Updates panel shows (at most 4 MB each, public addresses only), once each while it runs. Nothing from it is run or merged. |
 | GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; every minute while any PR's auto-fix wand is on (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at watched PRs; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
+| github.com/mikecann/threadbear releases | Mike | Only with the `runnerScreens` experiment on and a Mac's Screen switched on (`runner/src/screen.ts`): that Mac downloads the pinned Voxl tarball (`voxl/<version>` release, which GitHub redirects to its own file storage) once per Voxl version, and checks its SHA-256 before using it |
 | index.crates.io | crates.io (Rust's package registry) | With the daily CEF check above, the installed Mac runner reads `/3/c/cef`, the list of published releases of cef-rs (CEF's Rust bindings), so the warning can say whether a newer CEF can be moved to yet. It sends nothing else and keeps only the newest version in `<home>/runner/web-runtime-check.json`. |
 | cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. From the GPUI app, only when you press Install web runtime: one download of the pinned build (141 MB), which nothing is sent with. Threadbear will publish its own signed copy later. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |
 | downloads.claude.ai, registry.npmjs.org, github.com/openai/codex | Anthropic, npm, OpenAI | CLI version checks and installs (Codex's archives come from its GitHub releases, checked against pins in the runner first); `npm ci` |
