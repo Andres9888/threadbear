@@ -48,13 +48,27 @@ Then('the project page has no Tasks', async function (this: ThreadbearWorld) {
   });
 });
 
+// Mac CI's small screen leaves a task row below the fold, where it isn't
+// drawn: scroll the project page down a bit at a time until the row's label
+// shows, giving back the labels seen then.
+async function rowInView(world: ThreadbearWorld, title: string): Promise<Label[]> {
+  await world.until(`"${title}" in Tasks`, (d) => tasks(d)?.groups.some((g) => g.rows.includes(title)));
+  const deadline = Date.now() + 15_000;
+  for (let tries = 0; ; tries++) {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as Label[];
+    if (labels.some((l) => l.label === title)) return labels;
+    if (Date.now() > deadline) throw new Error(`Never saw the task "${title}" drawn`);
+    if (tries >= 2) await world.app.do({ cmd: 'project', scrollBy: 150 });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+}
+
 // The circle is a control of its own, its tip saying what it does; it sits
 // on the same line as its row, whose label is the task's title.
 When('I tick the task {string}', async function (this: ThreadbearWorld, title: string) {
-  await this.until(`"${title}" in Tasks`, (d) => tasks(d)?.groups.some((g) => g.rows.includes(title)));
   const deadline = Date.now() + 15_000;
   for (;;) {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    const labels = await rowInView(this, title);
     const ticks = labels.filter((l) => l.label === 'Mark it done' || l.label === 'Mark it settled');
     const tick = labels
       .filter((l) => l.label === title)
@@ -116,7 +130,7 @@ Then('the project\'s Tasks view mode is {string}', async function (this: Threadb
 });
 
 When('I open the task drawer for {string}', async function (this: ThreadbearWorld, title: string) {
-  await this.until(`"${title}" in Tasks`, (d) => tasks(d)?.groups.some((g) => g.rows.includes(title)));
+  await rowInView(this, title);
   await this.app.do({ cmd: 'click', title });
 });
 
