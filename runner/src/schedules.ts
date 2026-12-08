@@ -1430,6 +1430,18 @@ export class Scheduler {
       if (p.permissionMode !== undefined) rec.permissionMode = p.permissionMode;
       if (p.starThreads === true) rec.starThreads = true;
       else if (p.starThreads === false) delete rec.starThreads;
+      // One that takes the runner's default, changed by a thread with less
+      // than Mike's access (what it sends, where, when, on what, or that it
+      // runs again): set to the mode it has now, as one that thread made
+      // would be (rpc-gate.ts, scheduleCreate), so Mike raising the default
+      // later doesn't carry that thread's words up to Full with it (Daybreak
+      // finding 245). Kept in the row, so a handover or the backend keeps it.
+      // Mike setting its mode is what lifts it. Another runner's isn't
+      // changed: its default isn't known here, so the change counted as one
+      // to Full and asked on a card (threadbear-mcp.ts scheduleModes).
+      const restricted = p.ceiling !== undefined && p.ceiling !== 'full';
+      const steers = (['text', 'title', 'at', 'cron', 'timezone', 'cwd', 'accountId', 'poolId', 'provider', 'model', 'modelFallback', 'effort', 'check'] as const).some((k) => p[k] !== undefined) || (p.paused === false && this.items.get(rec.id)?.paused === true);
+      if (restricted && steers && !away && rec.permissionMode === undefined) rec.permissionMode = this.runner.cfg?.defaults?.permissionMode ?? 'full';
     } else if (p.starThreads) {
       throw bad("starThreads is for a schedule that starts a new thread each time; star the thread itself instead.");
     } else if ([p.cwd, p.accountId, p.poolId, p.provider, p.model, p.modelFallback, p.effort, p.permissionMode].some((x) => x !== undefined)) {
