@@ -8,7 +8,8 @@ import type { ThreadbearWorld } from '../support/world.ts';
 // experiment off, else its open count and each group, a folded one with no
 // rows. Highlights' project brief lists them among its `questions`.
 type TaskGroup = { heading: string; count: number; folded: boolean; rows: string[] };
-type Tasks = { open: number; groups: TaskGroup[] };
+type SelectedTask = { id: string; number: number; title: string; list?: string | null; priority?: string | null; kind?: string | null; state: string };
+type Tasks = { open: number; groups: TaskGroup[]; listFilter?: string | null; viewMode?: string; selected?: SelectedTask | null };
 type WithTasks = Dump & { project?: { title: string; tasks?: Tasks | null } | null };
 
 const tasks = (d: Dump) => (d as WithTasks).project?.tasks;
@@ -107,5 +108,28 @@ When('I expand the project brief item {string}', async function (this: Threadbea
 When('I resolve the expanded question with {string}', async function (this: ThreadbearWorld, answer: string) {
   await this.app.do({ cmd: 'click', tip: 'Optional resolution note; press Return to resolve' });
   await this.app.do({ cmd: 'type', here: true, text: answer });
+  await this.app.do({ cmd: 'return' });
+});
+
+Then('the project\'s Tasks view mode is {string}', async function (this: ThreadbearWorld, mode: string) {
+  await this.until(`Tasks view mode "${mode}"`, (d) => tasks(d)?.viewMode === mode);
+});
+
+When('I open the task drawer for {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" in Tasks`, (d) => tasks(d)?.groups.some((g) => g.rows.includes(title)));
+  await this.app.do({ cmd: 'click', title });
+});
+
+Then('the selected task in Tasks is {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`selected task "${title}"`, (d) => tasks(d)?.selected?.title === title);
+});
+
+Then('no task is selected in Tasks', async function (this: ThreadbearWorld) {
+  await this.until('no task selected', (d) => Boolean(tasks(d) && !tasks(d)?.selected));
+});
+
+When('I add the subtask {string} in the task drawer', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'click', tip: 'Add a subtask: type it and press Return' });
+  await this.app.do({ cmd: 'type', here: true, text: title });
   await this.app.do({ cmd: 'return' });
 });
