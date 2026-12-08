@@ -1750,7 +1750,8 @@ claude.ai to approve it (not on Windows, where you run it in a terminal
 and paste what it prints), Paste a token takes one you made, and Use this
 Mac's token appears when that login already has a year-long token here.
 The message waits and goes once it's set. If Claude later refuses the
-token, the same card comes back.
+token, the same card comes back. A private GitHub repo needs one thing set
+up first: see "Private repos on a virtual runner" below.
 
 With more than one runner, Runners (the rack icon near the bottom of the
 left-hand rail) opens a panel with each one: whether it's online and for
@@ -1802,6 +1803,39 @@ Mac arrives asking before tools run, even if it had Full access or Auto
 there. Agents can do the same with `move_thread` and a `runner`, and
 `tb move <thread> --to <machine>` (`--preview` to see where it would go).
 Moves are started from your first Mac and need Threadbear's backend.
+
+### Private repos on a virtual runner
+
+A cloud machine clones a public GitHub repo with nothing set up. For a
+private one, your backend needs a GitHub App of your own that can read it.
+The machine then gets a token that can only read that one repo, for an
+hour at a time, and can't push: to push its work, move the thread to your
+Mac. To make the App:
+
+1. Open https://github.com/settings/apps/new.
+2. Give it a name, and any homepage URL (your repo's address is fine).
+3. Under Webhook, untick Active.
+4. Under Repository permissions, set Contents to Read-only. Leave the rest.
+5. Under "Where can this GitHub App be installed?", pick Only on this
+   account, then press Create GitHub App.
+6. Note the App ID at the top of its page.
+7. Under Private keys, press Generate a private key. A `.pem` file
+   downloads.
+8. Press Install App in the left-hand list, pick your account, choose Only
+   select repositories, pick the repos your threads use, and press Install.
+9. In your Threadbear checkout, set both on your backend:
+
+   ```sh
+   npx convex env set GITHUB_APP_ID 123456
+   npx convex env set GITHUB_APP_PRIVATE_KEY "$(cat ~/Downloads/your-app.private-key.pem)"
+   ```
+
+   Then delete the `.pem` file. To add a repo later, open
+   https://github.com/settings/installations, press Configure beside the
+   App and add it there.
+
+If a clone still fails, the thread says why: the App isn't installed on that
+repo, or one of the two settings is missing.
 
 ## Accounts, pools and Usage
 <!-- slug: accounts -->

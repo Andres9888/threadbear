@@ -109,6 +109,21 @@ SHA-256 (`boxKeyHash`).
   figures. A new thread from a box goes through `fileRequest`, which asks
   Mike with a card, as from any runner key. An upload URL it asks for
   dies when its key is replaced.
+- **Its repo's git token.** `boxes:gitToken({ key })` (an action, box key
+  only: the owner key and runner keys are refused as `forbidden`) returns
+  `{ username, password, expiresAt }`: `x-access-token`, a GitHub App
+  installation token that can read the contents of one repo and nothing
+  else, and when GitHub says it expires (milliseconds, about an hour on).
+  The repo is the `origin` on the box's row, fixed by the owner at start,
+  never anything the box sends. Errors are a `ConvexError` with `kind`:
+  `notGithub` (the origin isn't `https://github.com/<owner>/<repo>`),
+  `notConfigured` (`GITHUB_APP_ID` or `GITHUB_APP_PRIVATE_KEY` isn't set on
+  the deployment; the message says which), `notInstalled` (the App isn't
+  installed on that repo; the message names the repo and
+  https://github.com/settings/installations), `github` (any other refusal
+  from GitHub, with its HTTP status). Nothing is stored: each call mints a
+  new token. The box's runner asks for it through a git credential helper
+  (Box mode, "The thread's folder"). Read-only: a box can't push with it.
 - **When it stops working.** The box's state machine (`convex/boxMachine.ts`)
   clears the hash when the box is lost (the provider says so, in any state,
   waking included; five minutes with no heartbeat only marks it unreachable
@@ -140,7 +155,8 @@ A box key may call:
 `pendingCommands`, `takeCommand`, `finishCommand`, `fileRequest`,
 `runnerRequest`, `closeRequest`, `moves`, `move`, `moveInfo`, `moveReady`,
 `moveFrozen`, `moveChunkUrl`, `movePacked`, `moveChunks`, `moveClaim`,
-`moveDone`, `moveFailed`, `boxSaved`, `tokenRefused`, `boxCloudToken`
+`moveDone`, `moveFailed`, `boxSaved`, `tokenRefused`, `boxCloudToken`,
+`gitToken`
 <!-- /box-calls -->
 
 ### Box mode
@@ -179,7 +195,16 @@ the machine stops.
   uses `box.json` rather than exchange again.
 - **The thread's folder.** The repo is cloned (`origin`, https or ssh
   only) into `THREADBEAR_BOX_WORK` (default `~/work`) under its own name,
-  on `baseBranch`. With no save, that's all: the thread's `create` command
+  on `baseBranch`. Before the clone, every start sets a git credential
+  helper for `https://github.com` in the box user's own `~/.gitconfig`
+  (`credential.https://github.com.helper` and `useHttpPath true`, through
+  `git config --global`): `runner/src/box-git-credential.ts`, run by the
+  runner's own Node. For a `get` of `https://github.com/<the box's own
+  repo>` (`.git` or not, any case) it asks `boxes:gitToken` and gives git
+  the token; it answers nothing for any other host or repo, and ignores
+  `store` and `erase`. It never writes or logs the token. A refusal is its
+  first line on stderr, which is what a failed clone then says. So a
+  private repo clones and fetches; a public one never asks. With no save, that's all: the thread's `create` command
   makes the thread under the id the backend named, in `subfolder`, on
   claude-main, and its first turn makes a worktree as a new thread in that
   repo would, its patch trusted as the runner's own checkout is. With a

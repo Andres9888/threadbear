@@ -223,9 +223,33 @@ end says what moved and why.
     from what the box later writes. A git credential helper in the box asks
     for a token with its box key; a Convex action mints a GitHub App
     installation token limited to that repo and returns it, and it's never
-    written to disk. The `cloud/**` push limit is a ruleset per repo
-    (personal accounts have no account-wide rulesets), so only repos with
-    that ruleset can be used from a box. At first that's threadbear.
+    written to disk.
+
+    **Built (7 Dec 2026), read-only.** `boxes:gitToken` (`convex/boxes.ts`,
+    `convex/githubApp.ts`; docs/protocol/boxes.md, "Its repo's git token")
+    signs the App's JWT with `GITHUB_APP_PRIVATE_KEY`, finds the App's
+    installation on the row's repo and mints a token narrowed to that repo
+    and `contents: read`, about an hour long. The box's runner points git's
+    credential helper for https://github.com at
+    `runner/src/box-git-credential.ts` in its own `~/.gitconfig`, which
+    answers only a `get` of its own repo. So a private repo clones and
+    fetches; a public one never asks. Setting the App up is in
+    docs/guide.md, "Private repos on a virtual runner".
+
+    **Why no push yet.** A write token could push to `main`. The plan was a
+    `cloud/**` ruleset per repo, but on GitHub Free a private repo has no
+    rulesets and no branch protection, so nothing on GitHub's side would
+    stop it. Writing should instead go through Convex, which picks a
+    `cloud/` ref itself and pushes, or hands out a token only for that.
+    Until then the box's work leaves it the way it does today: in its
+    save, or by moving the thread to the Mac, where it's pushed as any
+    thread's work is.
+
+    Follow-ups, not built: a cap on how many tokens one box can mint in a
+    window (today each `get` mints one, which GitHub's own rate limit
+    bounds); an owner-side check when a thread starts on a private repo,
+    so a missing App or installation shows before the box boots rather than
+    as a failed clone; and push, as above.
 12. **Limits, money and lost boxes.** Each virtual runner has `maxBoxes`
     (awake at once, default 5), `maxAwakeHours` per box per day (default
     8; past it the box is saved and slept, even with a dev server running)
@@ -1022,7 +1046,8 @@ Not built yet, in about the order they're needed:
   image.
 - TODO a save bigger than one upload, 10 MB, in chunks, as a move's are;
   and the save's push of the branch and `refs/threadbear/save` (decision
-  7), with GitHub tokens (decision 11).
+  7), which needs GitHub write access (decision 11: tokens are read-only
+  so far).
 - TODO a lost box's taken command put back to pending once (decision 12).
 - TODO starting and waking from the phone (`startThread` takes the owner
   key only), and archiving a sleeping box's thread without waking it.
@@ -1070,7 +1095,9 @@ Not built yet, in about the order they're needed:
 4. **The GPUI app**: the Runs-on entry, Starting/Asleep/Waking on rows,
    the Settings section. Then the phone.
 5. **Move to** and from a virtual runner, GitHub tokens from Convex,
-   limits and costs in Settings.
+   limits and costs in Settings. Read-only GitHub tokens are built
+   (decision 11): a box clones and fetches a private repo. Push, a per-box
+   mint cap and an owner-side check before start are not.
 
 Everything here goes through the cross-lab review in Mike's global instructions before
 it's called done.

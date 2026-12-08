@@ -30,6 +30,7 @@ import type * as commandMachine from "../commandMachine.js";
 import type * as commandStates from "../commandStates.js";
 import type * as crons from "../crons.js";
 import type * as devices from "../devices.js";
+import type * as githubApp from "../githubApp.js";
 import type * as http from "../http.js";
 import type * as httpJson from "../httpJson.js";
 import type * as lib from "../lib.js";
@@ -99,6 +100,7 @@ declare const fullApi: ApiFromModules<{
   commandStates: typeof commandStates;
   crons: typeof crons;
   devices: typeof devices;
+  githubApp: typeof githubApp;
   http: typeof http;
   httpJson: typeof httpJson;
   lib: typeof lib;

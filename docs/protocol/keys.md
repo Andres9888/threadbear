@@ -528,6 +528,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `cloudTokens` | owner only | which logins have a cloud token, when each was made and set, and its `state` (`valid`; `dead` only on old rows) (API 94); never the token |
 | `tokenRefused` | its own | a box's key only: its login's cloud token was refused by a turn (API 94, Box mode) |
 | `boxCloudToken` | its own | a box's key only: its login's cloud token while it's valid, for a box waiting after a refusal (API 94, Box mode) |
+| `gitToken` | its own | a box's key only: a read-only GitHub token for the repo on its box row (Boxes, "Its repo's git token") |
 | `mintBootToken` | owner only | a boot token for a thread's booting box: returned once, only its hash kept, 10 minutes |
 | `archiveBox` | owner only | the thread's box goes to `destroying`, and its key stops working |
 | `deleteThread` | owner only | an archived thread on a virtual runner is deleted: its save, any kept box, its rows and its runner go at once (API 119) |

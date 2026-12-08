@@ -24,6 +24,7 @@ import { checkRunnerId, forbidden, MACHINE_ID, runnerAuth, sha256, withoutCreden
 import { commandArgs } from './relay';
 import { isPinnedImage, PROVIDERS } from './boxProviders/types';
 import { followMainImage } from './boxImage';
+import { appCredentials, githubRepo, installationToken } from './githubApp';
 import { FLY_SUSPEND_MAX_MB } from './boxProviders/fly';
 import { PUT_AWAY, UNSTARTED, WAKES_FROM } from './boxHooks';
 import { MOVE_GOING } from './moves';
@@ -269,6 +270,39 @@ export const boxTokenFor = internalMutation({
     const grant = await tokenGrant(ctx, row, token);
     if (!grant || grant.keyHash !== row.boxKeyHash || grant.grantState.kind !== 'issued' || !grant.sealedToken) return null;
     return { login: row.login, sealed: grant.sealedToken, setAt: grant.grantState.setAt };
+  },
+});
+
+// ------------------------------------------------------------ its repo's git token (decision 11)
+
+/**
+ * A read-only GitHub token for the box's own repo (docs/protocol/boxes.md,
+ * "Its repo's git token"), for its git credential helper. A box's key only.
+ * The repo is the row's, fixed by the owner at start, never the caller's.
+ */
+export const gitToken = action({
+  args: { key: v.string() },
+  returns: v.object({ username: v.string(), password: v.string(), expiresAt: v.number() }),
+  handler: async (ctx, { key }): Promise<{ username: string; password: string; expiresAt: number }> => {
+    await actionAuth(ctx, key, 'gitToken', { housekeeping: true });
+    const origin: string | null = await ctx.runQuery(internal.boxes.boxRepoFor, { key });
+    if (origin === null) throw new ConvexError({ kind: 'notFound', message: 'no box for that thread' });
+    const repo = githubRepo(origin);
+    if (!repo) throw new ConvexError({ kind: 'notGithub', message: `${origin} isn't a repo on github.com over https, so there's no GitHub token for it.` });
+    const { appId, pem } = appCredentials(process.env);
+    const got = await installationToken(fetch, appId, pem, repo, Math.floor(Date.now() / 1000));
+    return { username: 'x-access-token', password: got.token, expiresAt: got.expiresAt };
+  },
+});
+
+export const boxRepoFor = internalQuery({
+  args: { key: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { key }) => {
+    const caller = await runnerAuth(ctx, key, 'gitToken', { housekeeping: true });
+    if (caller.owner || !caller.box) throw forbidden("get a box's git token: only the box's own key can");
+    const row = await ctx.db.query('boxes').withIndex('by_threadId', (q) => q.eq('threadId', caller.box!.threadId)).unique();
+    return row ? row.repo.origin : null;
   },
 });
 

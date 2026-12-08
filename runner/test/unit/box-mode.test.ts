@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { localClone, originRepo, sh } from '../helpers/box-git.ts';
 import { SaveHold } from '../../src/box-save.ts';
 import { BoxTokenWatch } from '../../src/box-token.ts';
@@ -25,7 +25,8 @@ import { paths } from '../../src/config.ts';
 import { load } from '../helpers/convex-memory.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { CrossRunner } from '../../src/cross-runner.ts';
-import { BOX_NO_SCHEDULES, BOOT_ENV, BoxBootRefused, BoxFolderBroken, markSetUp, setBaseline, setSaveHold, MACHINE_ID_ENV, bootBox, boxFile, enterBoxEnv, exchangeBoot, prepareBoxFolder, readBoxBoot, readBoxSecrets, repoFolderName, writeBoxSecrets, type ActionPost, type BoxSecrets, type Cloner } from '../../src/box-mode.ts';
+import { asksForOwnRepo, runHelper } from '../../src/box-git-credential.ts';
+import { BOX_NO_SCHEDULES, BOOT_ENV, BoxBootRefused, BoxFolderBroken, GIT_CREDENTIAL_HELPER, markSetUp, setGitCredentialHelper, setBaseline, setSaveHold, MACHINE_ID_ENV, bootBox, boxFile, enterBoxEnv, exchangeBoot, prepareBoxFolder, readBoxBoot, readBoxSecrets, repoFolderName, writeBoxSecrets, type ActionPost, type BoxSecrets, type Cloner } from '../../src/box-mode.ts';
 
 // The backend's gate for a box key (convex/runnerAccess.ts BOX_CALLS, run by
 // lib.ts runnerAuth): a box-mode sync here may call nothing else, so a call
@@ -1245,4 +1246,126 @@ test("a refused turn keeps the refused token's version on the record, unreported
   const again = makeHarness(home, {}, { boxThread: THREAD });
   assert.equal(again.runner.threads.get(THREAD)!.rec.waitingForToken?.reported, true);
   assert.equal(again.runner.threads.get(THREAD)!.rec.waitingForToken?.refusedSetAt, 1234);
+});
+
+// Its repo's git token (docs/protocol/boxes.md, Box mode, "The thread's
+// folder"): git asks box-git-credential.ts for https://github.com, and only
+// a `get` of the box's own repo is answered.
+test('the git credential helper answers a get for the box repo alone', () => {
+  const origin = 'https://github.com/mikecann/threadbear.git';
+  const ask = (fields: string) => `${fields}\n\n`;
+  const own = ask('protocol=https\nhost=github.com\npath=mikecann/threadbear.git');
+  assert.equal(asksForOwnRepo('get', own, origin), true);
+  assert.equal(asksForOwnRepo('get', ask('protocol=https\nhost=GitHub.com\npath=MikeCann/ThreadBear'), origin), true, 'no .git, any case');
+  assert.equal(asksForOwnRepo('get', own, 'https://github.com/mikecann/threadbear'), true, 'an origin without .git');
+  for (const op of ['store', 'erase', 'GET', '']) assert.equal(asksForOwnRepo(op, own, origin), false, op);
+  for (const fields of [
+    'protocol=https\nhost=github.com\npath=mikecann/other.git',
+    'protocol=https\nhost=github.com\npath=someone/threadbear.git',
+    'protocol=https\nhost=github.com\npath=mikecann/threadbear/extra',
+    'protocol=https\nhost=github.com',
+    'protocol=https\nhost=gitlab.com\npath=mikecann/threadbear.git',
+    'protocol=https\nhost=github.com.evil.example\npath=mikecann/threadbear.git',
+    'protocol=https\nhost=github.com:8443\npath=mikecann/threadbear.git',
+    'protocol=http\nhost=github.com\npath=mikecann/threadbear.git',
+    '\nprotocol=https\nhost=github.com\npath=mikecann/threadbear.git',
+  ]) {
+    assert.equal(asksForOwnRepo('get', ask(fields), origin), false, fields);
+  }
+  for (const bad of ['https://gitlab.com/mikecann/threadbear.git', 'https://x@github.com/mikecann/threadbear.git', 'https://github.com:443/mikecann/threadbear', 'git@github.com:mikecann/threadbear.git', 'not a url']) {
+    assert.equal(asksForOwnRepo('get', own, bad), false, bad);
+  }
+});
+
+function helperBox(syncUrl: string): { home: string; key: string } {
+  const home = tmpDir();
+  const key = `tbb_${'a'.repeat(64)}`;
+  writeBoxSecrets(home, { version: 1, bootHash: 'h', syncUrl, boxKey: key, runnerId: 'box0thread01', threadId: 'box-thread-1', threadKey: 'k', repo: { origin: 'https://github.com/mikecann/threadbear.git', subfolder: '', baseBranch: 'main' }, save: null });
+  return { home, key };
+}
+
+test("the helper asks the backend with the box's key and gives git the token; a refusal is its first stderr line", async () => {
+  const { home, key } = helperBox('https://example.convex.cloud');
+  const posted: unknown[] = [];
+  const stdin = 'protocol=https\nhost=github.com\npath=mikecann/threadbear.git\n\n';
+  const post = () => async (kind: string, fn: string, args: Record<string, unknown>) => {
+    posted.push([kind, fn, args]);
+    return { username: 'x-access-token', password: 'ghs_TOKEN', expiresAt: Date.parse('2027-01-15T09:00:00Z') };
+  };
+  assert.deepEqual(await runHelper({ argv: [boxFile(home), 'get'], stdin, post }), { code: 0, stdout: 'username=x-access-token\npassword=ghs_TOKEN\npassword_expiry_utc=1800003600\n', stderr: '' });
+  assert.deepEqual(posted, [['action', 'boxes:gitToken', { key }]]);
+  posted.length = 0;
+  for (const argv of [[boxFile(home), 'store'], [boxFile(home), 'erase'], [boxFile(home)]]) assert.deepEqual(await runHelper({ argv, stdin, post }), { code: 0, stdout: '', stderr: '' });
+  assert.deepEqual(await runHelper({ argv: [boxFile(home), 'get'], stdin: stdin.replace('threadbear', 'other'), post }), { code: 0, stdout: '', stderr: '' });
+  assert.deepEqual(posted, []);
+  const refused = () => async () => {
+    throw new Error("The GitHub App isn't installed on mikecann/threadbear. Add the repo to its installation at https://github.com/settings/installations.");
+  };
+  const r = await runHelper({ argv: [boxFile(home), 'get'], stdin, post: refused });
+  assert.equal(r.code, 1);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr, "Threadbear couldn't get a GitHub token for this box's repo: The GitHub App isn't installed on mikecann/threadbear. Add the repo to its installation at https://github.com/settings/installations.\n");
+  const lost = await runHelper({ argv: [path.join(home, 'nowhere.json'), 'get'], stdin, post });
+  assert.equal(lost.code, 1);
+  assert.match(lost.stderr, /^Threadbear couldn't get a GitHub token for this box's repo: ENOENT/);
+});
+
+// Real git, the real helper process and a fake backend on this machine.
+test("box mode's git config sends github.com's asks to the helper, set once however often it starts", async () => {
+  const answers: { status: number; body: unknown }[] = [];
+  const posted: unknown[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      posted.push([req.url, JSON.parse(body)]);
+      const a = answers.shift() ?? { status: 500, body: {} };
+      res.writeHead(a.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(a.body));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const { home, key } = helperBox(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    const userHome = tmpDir();
+    // Apple's git has a keychain helper of its own: an empty helper first clears it, as a test mustn't read the keychain.
+    fs.writeFileSync(path.join(userHome, '.gitconfig'), '[credential]\n\thelper =\n[user]\n\tname = kept\n');
+    setGitCredentialHelper(home, { userHome });
+    setGitCredentialHelper(home, { userHome });
+    const config = (k: string) => execFileSync('git', ['config', '--file', path.join(userHome, '.gitconfig'), '--get-all', k], { encoding: 'utf8' }).trim().split('\n');
+    assert.deepEqual(config('credential.https://github.com.helper'), [`!'${process.execPath}' '${GIT_CREDENTIAL_HELPER}' '${boxFile(home)}'`]);
+    assert.deepEqual(config('credential.https://github.com.usehttppath'), ['true']);
+    assert.deepEqual(config('user.name'), ['kept']);
+
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: userHome, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+    delete env.XDG_CONFIG_HOME;
+    delete env.GIT_CONFIG_GLOBAL;
+    const fill = (url: string) =>
+      new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+        const p = spawn('git', ['credential', 'fill'], { env, cwd: userHome });
+        let out = '';
+        let err = '';
+        p.stdout.on('data', (c) => (out += c));
+        p.stderr.on('data', (c) => (err += c));
+        p.on('close', (code) => resolve({ code, out, err }));
+        p.stdin.end(`url=${url}\n\n`);
+      });
+    answers.push({ status: 200, body: { status: 'success', value: { username: 'x-access-token', password: 'ghs_FROM_BACKEND', expiresAt: Date.parse('2027-01-15T09:00:00Z') } } });
+    const got = await fill('https://github.com/MikeCann/threadbear.git');
+    assert.equal(got.code, 0, got.err);
+    assert.match(got.out, /^username=x-access-token$/m);
+    assert.match(got.out, /^password=ghs_FROM_BACKEND$/m);
+    assert.deepEqual(posted, [['/api/action', { path: 'boxes:gitToken', args: { key }, format: 'json' }]]);
+
+    posted.length = 0;
+    const other = await fill('https://github.com/mikecann/other.git');
+    assert.notEqual(other.code, 0);
+    assert.deepEqual(posted, [], 'another repo never reaches the backend');
+
+    answers.push({ status: 400, body: { status: 'error', errorMessage: 'Server Error', errorData: { kind: 'notConfigured', message: 'GITHUB_APP_ID must be set on this deployment.' } } });
+    const refused = await fill('https://github.com/mikecann/threadbear');
+    assert.notEqual(refused.code, 0);
+    assert.equal(refused.err.split('\n')[0], "Threadbear couldn't get a GitHub token for this box's repo: GITHUB_APP_ID must be set on this deployment.");
+  } finally {
+    server.close();
+  }
 });
