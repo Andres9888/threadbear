@@ -1225,8 +1225,7 @@ export class Runner {
         // (CodexAdapter.readLimits): counted as a refused turn is.
         refused: (account, error, since) => {
           if (!this.signIn || account.provider !== 'codex' || !isCodexAuthError(error)) return false;
-          this.signIn.noteRefused(account.id, refusalHoldMs(error), since);
-          return true;
+          return this.signIn.noteRefused(account.id, refusalHoldMs(error), since);
         },
       });
       this.limitRecheck.start();

@@ -606,3 +606,18 @@ test("a refused read that comes back after a turn's reading landed doesn't sign 
   assert.equal(refusals, 0);
   r.stop();
 });
+
+test("a refusal the runner didn't record (a sign-in since the read started) still gets the quick retry", async () => {
+  const accounts = [codex('codex-1', { week: 0, blocked: true })];
+  const clock = new FakeClock(T0);
+  let reads = 0;
+  const adapter = { provider: 'codex', readLimits: async () => (reads++, Promise.reject(new Error('CodexRpcError: 401 Unauthorized'))) } as unknown as AgentAdapter;
+  const r = new LimitRecheck({ clock, log: nullLogger, accounts: () => accounts, adapters: { codex: adapter }, record: () => {}, refused: () => false });
+  r.start();
+  clock.advance(FIRST_RECHECK_MS);
+  await settle();
+  clock.advance(FAILED_RETRY_MS);
+  await settle();
+  assert.equal(reads, 2);
+  r.stop();
+});

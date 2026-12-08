@@ -375,9 +375,9 @@ test('a Codex refusal from a request that started before the latest sign-in is i
   fs.utimesSync(authFile, new Date(NOW - 10_000), new Date(NOW - 10_000));
   const codexMain: Account = { id: 'codex-main', provider: 'codex', title: 'Codex · main', configDir: root };
   const state = new SignInState({ claudePath: '/bin/claude', accounts: () => [codexMain], env: () => ({}), clock, log: nullLogger, exec: async () => '{}' });
-  state.noteRefused('codex-main', undefined, NOW - 20_000);
+  assert.equal(state.noteRefused('codex-main', undefined, NOW - 20_000), false);
   assert.equal(state.view(codexMain).signedOut, undefined, 'signed in after the read started');
-  state.noteRefused('codex-main', undefined, NOW - 5_000);
+  assert.equal(state.noteRefused('codex-main', undefined, NOW - 5_000), true);
   assert.equal(state.view(codexMain).signedOut, true, 'the sign-in is older than the read');
   state.stop();
   fs.rmSync(root, { recursive: true, force: true });

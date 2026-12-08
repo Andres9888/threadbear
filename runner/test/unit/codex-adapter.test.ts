@@ -21,6 +21,7 @@ import { nullLogger } from '../../src/log.ts';
 import type { Account } from '../../src/protocol.ts';
 import { FakeCodex } from '../helpers/fake-app-server.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
+import { ACCESS_OFF_HOLD_MS, refusalHoldMs } from '../../src/sign-in-state.ts';
 import { CODEX_END_TURN_NUDGE } from '../../src/needs.ts';
 
 const dirs: string[] = [];
@@ -1092,8 +1093,8 @@ test('readLimits refreshes an expired token and reads again; a refresh that fail
   assert.equal(l?.windows[0]?.remainingPercent, 95);
   assert.ok(conn.sent('account/read').some((m) => (m.params as { refreshToken?: boolean } | undefined)?.refreshToken === true), 'asked Codex to refresh the token');
 
-  // A spent refresh token: the refresh is refused too, and the read fails
-  // with Codex's 401 once more only.
+  // A spent refresh token: the refresh's own error comes back, which says
+  // so (a day's hold, refusalHoldMs), and no second read.
   const isRefresh = (m: { params?: unknown }) => (m.params as { refreshToken?: boolean } | null | undefined)?.refreshToken === true;
   const q = adapter.readLimits(account);
   const c2 = await f.next();
@@ -1101,10 +1102,19 @@ test('readLimits refreshes an expired token and reads again; a refresh that fail
   c2.auto.delete('account/read');
   await c2.init();
   c2.fail((await c2.request('account/rateLimits/read')).id, -32603, EXPIRED);
-  c2.fail(((await c2.next((m) => m.method === 'account/read' && isRefresh(m))) as { id: number }).id, -32603, 'refresh_token_reused: please log out and sign in again');
-  c2.fail((await c2.request('account/rateLimits/read')).id, -32603, EXPIRED);
-  await assert.rejects(q, /401 Unauthorized/);
-  assert.equal(c2.sent('account/rateLimits/read').length, 2);
+  c2.fail(((await c2.next((m) => m.method === 'account/read' && isRefresh(m))) as { id: number }).id, -32603, 'Your refresh token was already used. Please log out and sign in again.');
+  await assert.rejects(q, (e: Error) => refusalHoldMs(String(e)) === ACCESS_OFF_HOLD_MS);
+  assert.equal(c2.sent('account/rateLimits/read').length, 1);
+
+  // Refreshed, but refused again: the second read's 401.
+  const t = adapter.readLimits(account);
+  const c5 = await f.next();
+  c5.auto.delete('account/rateLimits/read');
+  await c5.init();
+  c5.fail((await c5.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  c5.fail((await c5.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  await assert.rejects(t, /401 Unauthorized/);
+  assert.equal(c5.sent('account/rateLimits/read').length, 2);
 
   // A refresh that fails for another reason (offline) says nothing about the
   // sign-in: its own error comes back, not the 401, and no second read.
