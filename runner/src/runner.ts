@@ -436,10 +436,11 @@ export type Turn = {
   clearsCarry?: boolean;
   // A slash command that only tends the session (/compact, /status).
   housekeeping?: boolean;
-  // Mike raised the thread to Full while it ran, and then (actedAtFull) its
-  // model answered with the CLI at Full: its end ends carryCeiling too
-  // (runner/ceiling.ts, raiseEndsCarry).
+  // Mike raised the thread to Full while it ran; the tool calls its agent
+  // made after the CLI took Full; and (actedAtFull) one of them ran: its
+  // end ends carryCeiling too (runner/ceiling.ts, raiseEndsCarry).
   raisedFull?: true;
+  fullCalls?: Set<string>;
   actedAtFull?: true;
   deliveryKnown?: boolean;
   startedMessages?: Set<string>;
@@ -3886,7 +3887,7 @@ export class Runner {
     if (rt.turn?.dispatched && !rt.closing && !rt.turn.foreignOutput && ((o.kind === 'delta' && o.delta.text.length > 0) ||
       (o.kind === 'event' && ['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'image'].includes(o.event.type)))) {
       rt.turn.modelOutput = true;
-      if (rt.turn.raisedFull && rt.session?.fullNow?.()) rt.turn.actedAtFull = true;
+      if (rt.turn.raisedFull && o.kind === 'event') this.noteFullWork(st, o.event);
     }
     switch (o.kind) {
       case 'messageState': {
@@ -6621,8 +6622,11 @@ export class Runner {
     // restored separately from the coordinator's registry.
     const queue = st.rec.queue.filter((msg) => !msg.helperRunId || this.coordinators?.helperRunActive(st.rec.id, msg.helperRunId));
     if (queue.length !== st.rec.queue.length) {
+      const dropped = st.rec.queue.filter((msg) => !queue.includes(msg));
       st.rec.queue = queue;
       this.markDirty(st);
+      // A network carry-on among them: no turn runs for it (net-wait.ts).
+      for (const msg of dropped) this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     }
     try {
       this.prepareQueue(st);

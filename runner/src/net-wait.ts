@@ -46,9 +46,11 @@
 //               a message waiting, snoozed or archived) or a coordinator's
 //               helper whose run is over: the wait just ends.
 //   carriedOn   the runner's carry-on was sent, as turnId.
-//   withheld    a message was held back as it left the queue (raised above
-//               its ceiling meanwhile, runner/ceiling.ts): if it was the
-//               carry-on, no turn will run for it, so the wait ends.
+//   withheld    a queued message was held back or dropped as it left the
+//               queue (raised above its ceiling meanwhile, runner/ceiling.ts;
+//               outside content on a Codex thread, runner/outside.ts; a
+//               helper's run over): if it was the carry-on, no turn will run
+//               for it, so the wait ends.
 //   tick        a probe round: a wait older than NET_WAIT_MAX_MS ends with
 //               a note.
 //   reset       the runner carries the thread on some other way (a

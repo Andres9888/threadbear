@@ -97,36 +97,49 @@ export const ceilingPart = {
   },
 
   // Mike raised `st` to Full while a turn ran (`held`, what its agent gets
-  // now; `was`, what it had): the turn is marked, and its model answering
-  // once the CLI has Full in effect (Session.fullNow, checked in onOutput)
-  // marks it as having acted at Full. Anything below Full meanwhile (a
-  // lower, an outside hold) takes both marks off. Not a session on its way
-  // out (another folder or login in the same call), a turn the runner
-  // answered itself, a compaction, or a coordinator's helper, which goes by
-  // its run's ceiling.
+  // now; `was`, what it had): the turn is marked, and a tool call its agent
+  // makes once the CLI has Full in effect (Session.fullNow), and that runs,
+  // marks it as having acted at Full (noteFullWork). Anything below Full
+  // meanwhile (a lower, an outside hold) takes the marks off. Not a session
+  // on its way out (another folder or login in the same call), a turn the
+  // runner answered itself, a compaction (its message still to go), or a
+  // coordinator's helper, which goes by its run's ceiling.
   noteRaiseMidTurn(this: Runner, st: ThreadState, held: PermissionMode, was: PermissionMode, leaving: boolean): void {
     const turn = st.rt.turn;
     if (!turn) return;
     if (held !== 'full') {
       delete turn.raisedFull;
+      delete turn.fullCalls;
       delete turn.actedAtFull;
       return;
     }
-    if (!raises(held, was) || leaving || turn.local || turn.housekeeping || turn.helperRunId || st.rec.coordinatorHelperFor) return;
+    if (!raises(held, was) || leaving || turn.local || turn.housekeeping || turn.precompact || turn.helperRunId || st.rec.coordinatorHelperFor) return;
     turn.raisedFull = true;
+  },
+
+  // Evidence its agent acted at Full after the raise: a tool call it made
+  // with Full in effect, then that call's result coming back ok. Not output
+  // from before (text an ACP agent flushes as its turn fails, a call made
+  // at the old mode finishing later, a refused call shown at the end), nor
+  // a compaction's.
+  noteFullWork(this: Runner, st: ThreadState, e: { type: string; itemId?: string; ok?: boolean }): void {
+    const turn = st.rt.turn;
+    if (!turn?.raisedFull || turn.actedAtFull || turn.precompact || !e.itemId || !st.rt.session?.fullNow?.()) return;
+    if (e.type === 'tool.call') (turn.fullCalls ??= new Set()).add(e.itemId);
+    else if (e.type === 'tool.result' && e.ok === true && turn.fullCalls?.has(e.itemId)) turn.actedAtFull = true;
   },
 
   // Whether a turn that ended ends the carry ceiling because Mike raised it
   // to Full mid-turn: its agent acted at Full on the words it held, so a
   // carry-on resuming it gives them nothing new (thread 60a6fb86, 7 Dec
   // 2026: a schedule's Auto thread raised to Full mid-turn lost the line two
-  // hours on, and the network carry-on was held at Auto for good). Only if
-  // the model answered after the CLI took Full (a raise it refused, or a
-  // Codex turn whose sandbox stays as it started, never counts), the turn
-  // wasn't stopped (Mike, an archive, a mode switch that failed), and the
-  // thread is still Full. A raise while idle never counts: a carry-on would
-  // be the first time those words run at Full. Words its CLI hadn't started
-  // on refused the raise (checkRaiseOverCeiling); queued and saved stopped
+  // hours on, and the network carry-on was held at Auto for good). Only with
+  // that evidence (noteFullWork: a raise the CLI didn't take, or a Codex
+  // turn whose sandbox stays as it started, never counts), the turn not
+  // stopped (Mike, an archive, a mode switch that failed), and the thread
+  // still Full. A raise while idle never counts: a carry-on would be the
+  // first time those words run at Full. Words its CLI hadn't started on
+  // refused the raise (checkRaiseOverCeiling); queued and saved stopped
   // messages keep their own ceilings.
   raiseEndsCarry(this: Runner, st: ThreadState, turn: Turn, outcome: TurnOutcome | undefined): boolean {
     return Boolean(turn.raisedFull && turn.actedAtFull) && outcome !== 'interrupted' && this.modeOf(st.rec) === 'full';
@@ -229,10 +242,11 @@ export const ceilingPart = {
   // A message about to be handed to `st`'s agent whose ceiling it's above
   // now: held back, with a note saying what it was.
   withholdMessage(this: Runner, st: ThreadState, q: Pick<QueuedSend, 'text' | 'origin' | 'scheduleId' | 'seq' | 'helperRunId'> & { turnId?: string }): void {
-    // The runner's network carry-on, held as it left the queue: the wait
-    // carrying it ends (net-wait.ts, withheld).
-    if (q.turnId) this.netWait(st, { kind: 'withheld', turnId: q.turnId });
     if (q.helperRunId) this.coordinators?.helperUpdateWithheld(st.rec.id, q.helperRunId);
+    // The runner's network carry-on, held as it left the queue: the wait
+    // carrying it ends (net-wait.ts, withheld). After the helper's run is
+    // told why, so a result held for the wait doesn't end it first.
+    if (q.turnId) this.netWait(st, { kind: 'withheld', turnId: q.turnId });
     // Queued again after its first showing never reached the agent: that
     // row is kept out of what an agent is told the thread said too.
     if (q.seq !== undefined) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), q.seq])];

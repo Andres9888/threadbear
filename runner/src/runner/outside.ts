@@ -82,6 +82,8 @@ export const outsidePart = {
     const then = msg.outside ? 'Its agent reads it with your next message.' : 'Send a message here to carry on.';
     this.withhold(st, 'outside content came for a Codex thread', `${what} wasn't passed to this thread's agent by itself: it carries something from outside (an email), and Codex runs tools like email without asking. ${then}`);
     if (msg.helperRunId) this.coordinators?.helperUpdateWithheld(rec.id, msg.helperRunId);
+    // The runner's network carry-on: no turn runs for it (net-wait.ts).
+    this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     if (msg.seq !== undefined) rec.withheldSeqs = [...new Set([...(rec.withheldSeqs ?? []), msg.seq])];
     if (msg.outside) {
       const held = (rec.heldMail ??= []);

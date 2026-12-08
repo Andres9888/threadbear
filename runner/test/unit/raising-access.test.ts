@@ -1416,17 +1416,20 @@ for (const raised of [true, false]) test(`finding 224, third review: the runner'
 // Thread 60a6fb86 (7 Dec 2026): a new-thread schedule's Auto thread, raised
 // to Full by Mike while its agent was working, lost the line two hours on;
 // the network carry-on was held at Auto, and the thread sat there under a
-// card saying it would carry on by itself. A turn whose model answered with
-// the CLI at Full after a raise mid-turn ends the carry ceiling as it ends
-// (runner/ceiling.ts, raiseEndsCarry). Not a raise while idle, one the
-// model never answered after, one the CLI didn't take (a Codex turn keeps
-// its sandbox), one lowered again before the CLI took it, or a turn
-// stopped. And a held carry-on leaves no network wait behind.
-type ChildCase = 'midTurn' | 'idle' | 'noAnswerAfter' | 'notTaken' | 'lowered' | 'stopped';
+// card saying it would carry on by itself. A turn whose agent ran a tool
+// call made with the CLI at Full after a raise mid-turn ends the carry
+// ceiling as it ends (runner/ceiling.ts, raiseEndsCarry). Not a raise while
+// idle, one with only text after it, a call from before it finishing, one
+// the CLI didn't take (a Codex turn keeps its sandbox), one lowered again
+// before the CLI took it, or a turn stopped. And a held carry-on leaves no
+// network wait behind.
+type ChildCase = 'midTurn' | 'idle' | 'noAnswerAfter' | 'textOnly' | 'oldCall' | 'notTaken' | 'lowered' | 'stopped';
 const childCases: Record<ChildCase, string> = {
-  midTurn: 'mid-turn, its model answering at Full, is carried on',
+  midTurn: 'mid-turn, its agent running a tool at Full, is carried on',
   idle: 'while idle has the carry-on held',
   noAnswerAfter: "mid-turn, its model not answering after, has the carry-on held",
+  textOnly: 'mid-turn, its model only writing text after, has the carry-on held',
+  oldCall: 'mid-turn, only a call made before it finishing after, has the carry-on held',
   notTaken: "mid-turn, with the CLI not taking Full, has the carry-on held",
   lowered: 'and lowered again before its CLI took it, then raised while idle, has the carry-on held',
   stopped: 'mid-turn, then stopped, keeps the carry ceiling',
@@ -1446,11 +1449,19 @@ for (const when of Object.keys(childCases) as ChildCase[]) test(`thread 60a6fb86
   // doesn't take it mid-turn (Codex's sandbox) never says so.
   if (when !== 'notTaken') (session as unknown as { fullNow: () => boolean }).fullNow = () => session.modes.at(-1) === 'full';
   session.text('m1', 'Looking at the forks');
+  const call = (id: string) => session.out({ kind: 'event', event: { type: 'tool.call', itemId: id, name: 'Bash', kind: 'command', title: 'gh api forks', input: { command: 'gh api forks' } } });
+  const ran = (id: string) => session.out({ kind: 'event', event: { type: 'tool.result', itemId: id, ok: true, text: '[]', truncated: false, images: [] } });
+  if (when === 'oldCall') call('c0');
   if (when !== 'idle') {
     s.h.runner.update({ threadId: child.id, permissionMode: 'full' });
     if (when === 'lowered') s.h.runner.update({ threadId: child.id, permissionMode: 'auto' });
     await tick();
-    if (when !== 'noAnswerAfter') session.text('m2', 'Still on it');
+    if (when === 'textOnly') session.text('m2', 'Still on it');
+    else if (when === 'oldCall') ran('c0');
+    else if (when !== 'noAnswerAfter') {
+      call('c1');
+      ran('c1');
+    }
   }
   if (when === 'stopped') {
     s.h.runner.interrupt(child.id);

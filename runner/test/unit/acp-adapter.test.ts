@@ -4606,3 +4606,20 @@ test('Runner + ACP stall watchdog: an offline or post-sleep OpenCode stall enter
     await registry.killAll(200);
   }
 });
+
+// Session.fullNow (runner/ceiling.ts, raiseEndsCarry): Cursor is at Full
+// only once it's in its agent mode, never after a switch it let go.
+test('fullNow: Cursor is at Full only once it is in its agent mode', async () => {
+  const r = rig({ mode: 'ask', env: { FAKE_ACP_NAME: 'Cursor' }, agent: ACP_AGENTS.cursor });
+  const s = r.start() as unknown as AcpSession;
+  await ready(r, s);
+  assert.equal(s.fullNow(), false);
+  await s.setPermissionMode('full');
+  assert.equal(s.fullNow(), true);
+  await s.setPermissionMode('ask');
+  assert.equal(s.fullNow(), false);
+  const stuck = rig({ mode: 'full', env: { FAKE_ACP_NAME: 'Cursor', FAKE_ACP_NO_SET_MODE: '1' }, agent: ACP_AGENTS.cursor });
+  const t = stuck.start() as unknown as AcpSession;
+  await ready(stuck, t);
+  assert.equal(t.fullNow(), false, 'a switch to its agent mode that failed on Full was let go');
+});
