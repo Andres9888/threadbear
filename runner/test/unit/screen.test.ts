@@ -360,6 +360,15 @@ test('an older relayed switch than the newest applied changes nothing', () =>
     assert.equal(JSON.parse(fs.readFileSync(path.join(m.home, 'runner.json'), 'utf8')).screen.on, false);
   }));
 
+test("a switch on this Mac outranks a relayed one sent before it and delivered after", () =>
+  withMac({}, async (m) => {
+    await m.manager.set(true);
+    await m.settle();
+    await m.manager.set(false);
+    assert.deepEqual(await m.manager.set(true, m.clock.now() - 1000), { state: 'off' });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(m.home, 'runner.json'), 'utf8')).screen.on, false);
+  }));
+
 test('a changed screen.port waits for off and on', () =>
   withMac({}, async (m) => {
     await m.manager.set(true);
@@ -502,6 +511,19 @@ test("another runner's screen password comes sealed to this runner's key, opens 
     // The experiment off: none of it.
     fs.writeFileSync(path.join(main.home, 'runner.json'), JSON.stringify({}));
     await assert.rejects(main.rpc.open({ runnerId: 'r-studio' }), /experiment/);
+  }));
+
+test("a heartbeat without a port takes the port the runner gives with its sign-in", () =>
+  withMac({}, async (target) => {
+    await target.manager.set(true);
+    await target.settle();
+    await target.listen();
+    const main = mainMac(target, { tokenAnswer: (key) => ({ ...target.manager.token(key, 'r-studio'), port: 7000 }) });
+    main.state.listed = { name: 'studio', screen: { state: 'on', host: 'studio.example.ts.net' } } as typeof main.state.listed;
+    const { url } = await main.rpc.open({ runnerId: 'r-studio' });
+    assert.match(url, /^https:\/\/studio\.example\.ts\.net:7000\/\?token=/);
+    await main.rpc.open({ runnerId: 'r-studio' });
+    assert.equal(main.state.asked, 1, 'kept, not asked again');
   }));
 
 test("a runner's sign-in for somewhere other than its heartbeat's host and port isn't used", () =>

@@ -529,15 +529,14 @@ export class ScreenManager {
    * screen.set here: saves the switch; on answers starting at once and sets
    * up behind, off cancels any setup under way and takes it down. A relayed
    * one older than the newest applied (`sentAt`, its createdAt) changes
-   * nothing and answers how it is.
+   * nothing and answers how it is. One from this Mac counts as sent now, so
+   * a relayed one queued before it and delivered after can't undo it.
    */
   async set(on: boolean, sentAt?: number): Promise<ScreenInfo> {
     if (!this.supported) throw new Error('Only a Mac can share its screen.');
-    if (sentAt !== undefined) {
-      const newest = this.kept().setAt;
-      if (newest !== undefined && sentAt < newest) return this.info() ?? { state: 'off' };
-      this.keep({ setAt: sentAt });
-    }
+    const newest = this.kept().setAt;
+    if (sentAt !== undefined && newest !== undefined && sentAt < newest) return this.info() ?? { state: 'off' };
+    this.keep({ setAt: sentAt ?? this.deps.clock.now() });
     const json = readRunnerJson(this.deps.home);
     json.screen = { ...(json.screen ?? {}), on };
     writeRunnerJson(this.deps.home, json);
@@ -1074,7 +1073,7 @@ export class ScreenRpc {
   private forgetUnlessOn(runnerId: string, sent: ScreenInfo | undefined): void {
     const kept = this.passwords.get(runnerId);
     if (!kept) return;
-    if (sent?.state !== 'on' || sent.host?.toLowerCase() !== kept.host.toLowerCase() || (sent.port ?? SCREEN_PORT) !== kept.port || this.deps.clock.now() - kept.at > PASSWORD_KEEP_MS) this.passwords.delete(runnerId);
+    if (sent?.state !== 'on' || sent.host?.toLowerCase() !== kept.host.toLowerCase() || (sent.port !== undefined && sent.port !== kept.port) || this.deps.clock.now() - kept.at > PASSWORD_KEEP_MS) this.passwords.delete(runnerId);
   }
 
   private on(): void {
@@ -1145,13 +1144,16 @@ export class ScreenRpc {
     this.forgetUnlessOn(id, r.screen);
     if (r.screen?.state !== 'on') throw new RpcError(ErrorCode.other, `${name}'s screen isn't on.`);
     const host = await this.peerHost(r.name, r.screen.host);
-    const port = r.screen.port ?? SCREEN_PORT;
+    // An older backend or runner leaves the port out of the heartbeat: then
+    // the one the runner gives with its sign-in, on the host checked above.
+    const said = r.screen.port;
     const kept = this.passwords.get(id);
     if (kept) return { url: screenUrl(kept.host, kept.port, kept.password) };
     const done = (await this.deps.relay.token(id, this.deps.sealKey())) as { box?: unknown; host?: unknown; port?: unknown } | undefined;
     if (typeof done?.box !== 'string') throw new RpcError(ErrorCode.other, `${name} didn't give its screen's sign-in.`);
     // Only where its heartbeat says the screen is.
-    if (typeof done.host !== 'string' || done.host.toLowerCase() !== host.toLowerCase() || done.port !== port) {
+    const port = said ?? done.port;
+    if (typeof done.host !== 'string' || done.host.toLowerCase() !== host.toLowerCase() || done.port !== port || !isPort(port)) {
       throw new RpcError(ErrorCode.other, `${name} gave its screen's sign-in for somewhere else than its screen, so it wasn't used.`);
     }
     let password: string;
