@@ -164,13 +164,13 @@ probe_pid=""
 # Why the last volume_held said held, for night.log and held.jsonl.
 held_why=""
 volume_held() {
-  [ -d "${probe%/*}" ] || return 1
   local waits
   waits="$(approval_waits 3 | still_waiting 60 SystemPolicyRemovableVolumes)"
   if [ -n "$waits" ]; then
     held_why="macOS has kept $(printf '%s\n' "$waits" | wc -l | tr -d ' ') process(es) waiting over a minute for Removable Volumes approval ($(printf '%s\n' "$waits" | describe_waits | paste -sd ';' - | sed 's/;/; /g'))"
     return 0
   fi
+  [ -d "${probe%/*}" ] || return 1
   held_why="making a folder in the check folder is held up"
   # A probe still held from the last check: no second one queued behind it.
   if [ -n "$probe_pid" ] && kill -0 "$probe_pid" 2>/dev/null; then return 0; fi
@@ -204,11 +204,13 @@ approval_waits() {
            b[k] = t }
          END { for (i = 1; i <= n; i++) print order[i], a[order[i]], b[order[i]] }'
 }
-# still_waiting <seconds> [service]: the approval_waits lines of processes
-# waiting that long (for that service), and still waiting: the kernel named
-# them in the last 30 s, so one whose prompt was answered meanwhile doesn't count.
+# still_waiting <seconds> [service] [HH:MM:SS]: the approval_waits lines of
+# processes waiting that long (for that service), and still waiting: the
+# kernel named them in the 30 s before that time (now, or when the log was
+# read, as log show can take half a minute on a busy host), so one whose
+# prompt was answered meanwhile doesn't count.
 still_waiting() {
-  awk -v min="$1" -v svc="${2:-}" -v now="$(date +%H:%M:%S)" '
+  awk -v min="$1" -v svc="${2:-}" -v now="${3:-$(date +%H:%M:%S)}" '
     BEGIN { split(now, h, ":"); now = h[1] * 3600 + h[2] * 60 + h[3] }
     { t = now; if (t < $3 - 43200) t += 86400
       if ((svc == "" || $2 == svc) && $4 - $3 >= min && t - $4 <= 30) print }'
@@ -284,16 +286,18 @@ round_report() {
   done
 }
 # report_into <log> <title>: round_report appended to the round's log, given
-# 60 s: anything that touches the check volume (a glob of its lock files,
+# 120 s: anything that touches the check volume (a glob of its lock files,
 # lsof) can sleep in the same approval wait as the round, and the watch
 # mustn't. One that doesn't finish is left, and says so.
 report_into() {
-  round_report "$2" >>"$1" 2>&1 </dev/null &
+  # Each line marked, so nothing that reads the round's log for what the
+  # round said (the free model's limits, below) takes a pid in it for news.
+  { round_report "$2" 2>&1 | sed 's/^/watch| /'; } >>"$1" </dev/null &
   local rp=$! i=0
   while kill -0 "$rp" 2>/dev/null; do
-    if [ "$i" -ge 60 ]; then
+    if [ "$i" -ge 120 ]; then
       kill -KILL "$rp" 2>/dev/null
-      echo "--- (the report above stopped after 60 s: something it looked at, probably on the check volume, was held)" >>"$1"
+      echo "watch| --- (the report above stopped after 120 s: something it looked at, probably on the check volume, was held)" >>"$1"
       return 0
     fi
     sleep 1; i=$((i + 1))
@@ -304,7 +308,7 @@ report_into() {
 # hasn't had an answer for, with the program asking and for what.
 waiting_prompt() {
   local lines line id
-  lines="$(limited 60 /usr/bin/log show --last 2d --style compact --predicate 'process == "tccd" AND (eventMessage CONTAINS "AUTHREQ_PROMPTING" OR eventMessage CONTAINS "AUTHREQ_RESULT")' 2>/dev/null)"
+  lines="$(limited 40 /usr/bin/log show --last 2d --style compact --predicate 'process == "tccd" AND (eventMessage CONTAINS "AUTHREQ_PROMPTING" OR eventMessage CONTAINS "AUTHREQ_RESULT")' 2>/dev/null)"
   printf '%s\n' "$lines" | grep AUTHREQ_PROMPTING | tail -r | while IFS= read -r line; do
     id="$(printf '%s\n' "$line" | sed -nE 's/.*msgID=([0-9.]+),.*/\1/p')"
     [ -n "$id" ] || continue
@@ -318,6 +322,9 @@ held_since=0
 # wait any more: the prompt can still be on the screen with the process that
 # asked gone, and a round would only be held again.
 held_round_until=0
+# round_said <pattern>: whether the round's folder or log says it, leaving
+# out the watch's own reports in the log.
+round_said() { grep -rqsE "$1" "$dir" || grep -v '^watch| ' "$dir.log" 2>/dev/null | grep -qE "$1"; }
 # note_held <why> [round log]: says the night is held, and why, in night.log
 # and held.jsonl (summary.json's held list), with the prompt waiting.
 note_held() {
@@ -331,7 +338,7 @@ note_held() {
 }
 
 # NIGHTLY_FUZZ_START=3 starts the rotation at the monkey, for a try.
-n=${NIGHTLY_FUZZ_START:-0}; stress_n=0; agent_n=0; busy_waits=0; fast_fails=0
+n=${NIGHTLY_FUZZ_START:-0}; stress_n=0; agent_n=0; busy_waits=0; fast_fails=0; held_rounds=0
 while [ "$(now)" -lt "$stop" ]; do
   if poddle_busy; then say "Poddle's tests are on: waiting"; sleep 300; continue; fi
   if volume_held; then
@@ -382,8 +389,11 @@ while [ "$(now)" -lt "$stop" ]; do
   # is its minutes plus a build (25 at most so far), so 40 over is a hang.
   # set -m gives the round its own process group, so the stop reaches all of it.
   cap=$(( (round_min + 40) * 60 ))
+  # Appended to, by the round and by the watch's reports alike: a round
+  # writing at its own offset would write over a report put in after it.
+  : >"$dir.log"
   set -m
-  THREADBEAR_REMOTE_TRACE=1 bash "$root/desktop/scripts/remote.sh" local --desk $try -- "${cmd[@]}" >"$dir.log" 2>&1 </dev/null &
+  THREADBEAR_REMOTE_TRACE=1 bash "$root/desktop/scripts/remote.sh" local --desk $try -- "${cmd[@]}" >>"$dir.log" 2>&1 </dev/null &
   pid=$!
   set +m
   # Once a minute it looks at what the round is waiting for. One of its own
@@ -409,12 +419,12 @@ while [ "$(now)" -lt "$stop" ]; do
     if [ "$t" -ge "$next_look" ]; then
       next_look=$(( t + 60 ))
       mine="$(round_pids | paste -sd, -)"
-      waits="$(approval_waits 6)"
+      read_at="$(date +%H:%M:%S)"; waits="$(approval_waits 6)"
       # Its own, found by round_pids; or anything kept waiting 5 minutes for
       # the volume, which catches what round_pids can't see (dev-app.ts's app
       # supervisor leaves the tree once the app is up).
-      round_held="$({ printf '%s\n' "$waits" | still_waiting 120 | awk -v pids=",$mine," 'index(pids, "," $1 ",")'
-        printf '%s\n' "$waits" | still_waiting 300 SystemPolicyRemovableVolumes; } | sort -u | describe_waits | head -3 | paste -sd ';' - | sed 's/;/; /g')"
+      round_held="$({ printf '%s\n' "$waits" | still_waiting 120 "" "$read_at" | awk -v pids=",$mine," 'index(pids, "," $1 ",")'
+        printf '%s\n' "$waits" | still_waiting 300 SystemPolicyRemovableVolumes "$read_at"; } | sort -u | describe_waits | head -3 | paste -sd ';' - | sed 's/;/; /g')"
       if [ -n "$round_held" ]; then
         say "round $n: $kind held: $round_held. Stopping it."
         report_into "$dir.log" "held by a macOS privacy approval, as it was stopped"
@@ -445,11 +455,12 @@ while [ "$(now)" -lt "$stop" ]; do
     # it uses up its number, so the next one has a folder of its own and the
     # rotation moves on even if each try of one tool gets held. The night
     # waits (above) until macOS stops keeping anything waiting.
-    held_log="$dir.held.log"
+    held_log="$dir.held-$(date +%H%M%S).log"
     mv "$dir.log" "$held_log" 2>/dev/null || held_log="$dir.log"
     held_since=$(now)
     note_held "round $n ($kind) was held, $round_held" "$held_log"
-    n=$((n + 1)); held_round_until=$(( $(now) + 900 ))
+    [ "$kind" != agent ] || stop_opencode
+    n=$((n + 1)); held_rounds=$((held_rounds + 1)); held_round_until=$(( $(now) + 900 ))
     sleep 300; continue
   fi
   say "round $n: $kind ended $rc after $(( ($(now) - started) / 60 )) min"
@@ -470,12 +481,12 @@ while [ "$(now)" -lt "$stop" ]; do
       agent_n=$((agent_n + 2))
       stop_opencode
       # The free tier saying no: an hour of the other two instead.
-      if grep -rqsE 'ModelDeprecated|has been deprecated|[Mm]odel not found' "$dir" "$dir.log"; then
+      if round_said 'ModelDeprecated|has been deprecated|[Mm]odel not found'; then
         say "${models[$model_i]} is gone: trying the next free model"; model_i=$((model_i + 1))
-      elif grep -rqsE 'FreeUsageLimit|rate.?limit|429' "$dir" "$dir.log"; then agent_backoff_until=$(( $(now) + 3600 )); say "free model limited: an hour without it"; fi ;;
+      elif round_said 'FreeUsageLimit|rate.?limit|429'; then agent_backoff_until=$(( $(now) + 3600 )); say "free model limited: an hour without it"; fi ;;
   esac
   n=$((n + 1))
   "$NODE" "$root/scripts/nightly-fuzz-summary.mjs" "$out" "$busy_waits" || say "summary failed"
 done
 "$NODE" "$root/scripts/nightly-fuzz-summary.mjs" "$out" "$busy_waits" --done || say "summary failed"
-say "night over: $(( n - ${NIGHTLY_FUZZ_START:-0} )) rounds, $busy_waits waits for a busy host"
+say "night over: $(( n - ${NIGHTLY_FUZZ_START:-0} - held_rounds )) rounds, $held_rounds held, $busy_waits waits for a busy host"
