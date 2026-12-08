@@ -4629,8 +4629,11 @@ test('fullNow: Cursor is at Full only once it is in its agent mode', async () =>
   await u.setPermissionMode('full');
   assert.equal(u.fullNow(), true);
   const down = u.setPermissionMode('ask');
-  const up = u.setPermissionMode('full');
+  // Its switch to ask is with the agent now (slow to answer).
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(u.fullNow(), false);
+  const up = u.setPermissionMode('full');
+  assert.equal(u.fullNow(), false, 'back to Full while the switch away is still going');
   await Promise.all([down, up]);
   assert.equal(u.fullNow(), true);
 });

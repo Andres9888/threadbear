@@ -102,7 +102,8 @@ export const ceilingPart = {
   // on at Full (noteFullSeen). Anything below Full meanwhile (a lower, an
   // outside hold) takes the marks off. Not an agent's raise (`notMike`, as
   // update_thread from another thread), nor with a session on its way out
-  // (another folder or login in the same call: also `notMike`), a turn the
+  // (another folder or login in the same call: also `notMike`; picked in
+  // another, raiseEndsCarry sees the handoff), a turn the
   // runner answered itself, a compaction (its message still to go), or a
   // coordinator's helper, which goes by its run's ceiling.
   noteRaiseMidTurn(this: Runner, st: ThreadState, held: PermissionMode, was: PermissionMode, notMike: boolean): void {
@@ -139,7 +140,9 @@ export const ceilingPart = {
   // refused the raise (checkRaiseOverCeiling); queued and saved stopped
   // messages keep their own ceilings.
   raiseEndsCarry(this: Runner, st: ThreadState, turn: Turn, outcome: TurnOutcome | undefined): boolean {
-    return Boolean(turn.raisedFull && turn.fullSeen) && outcome !== 'interrupted' && this.modeOf(st.rec) === 'full';
+    // Not with a handoff waiting (another folder or login, picked before or
+    // after the raise): the next turn is a fresh session told the thread.
+    return Boolean(turn.raisedFull && turn.fullSeen) && outcome !== 'interrupted' && this.modeOf(st.rec) === 'full' && !st.rec.handoff;
   },
 
   noteInterruptedCeiling(this: Runner, st: ThreadState, seq: number, ceiling: PermissionMode | undefined): void {

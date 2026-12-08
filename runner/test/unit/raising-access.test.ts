@@ -1423,12 +1423,13 @@ for (const raised of [true, false]) test(`finding 224, third review: the runner'
 // take (a Codex turn keeps its sandbox), one lowered again before the CLI
 // took it, an agent's raise, or a turn stopped. And a held carry-on leaves
 // no network wait behind.
-type ChildCase = 'midTurn' | 'idle' | 'noAnswerAfter' | 'notTaken' | 'lowered' | 'byAgent' | 'stopped';
+type ChildCase = 'midTurn' | 'idle' | 'noAnswerAfter' | 'notTaken' | 'lowered' | 'byAgent' | 'handoff' | 'stopped';
 const childCases: Record<ChildCase, string> = {
   midTurn: 'mid-turn, its model going on at Full, is carried on',
   idle: 'while idle has the carry-on held',
   noAnswerAfter: "mid-turn, its model not going on after, has the carry-on held",
   byAgent: "mid-turn by another thread's agent has the carry-on held",
+  handoff: 'mid-turn, with another login picked before, has the carry-on held',
   notTaken: "mid-turn, with the CLI not taking Full, has the carry-on held",
   lowered: 'and lowered again before its CLI took it, then raised while idle, has the carry-on held',
   stopped: 'mid-turn, then stopped, keeps the carry ceiling',
@@ -1446,12 +1447,19 @@ for (const when of Object.keys(childCases) as ChildCase[]) test(`thread 60a6fb86
   const session = s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)!;
   // Full is in effect once the CLI took it (Session.fullNow); a CLI that
   // doesn't take it mid-turn (Codex's sandbox) never says so.
-  if (when !== 'notTaken') (session as unknown as { fullNow: () => boolean }).fullNow = () => session.modes.at(-1) === 'full';
+  // The CLI acks Full only when `taken` (lowered: not before it's lowered).
+  let taken = when !== 'notTaken' && when !== 'lowered';
+  (session as unknown as { fullNow: () => boolean }).fullNow = () => taken && session.modes.at(-1) === 'full';
   session.text('m1', 'Looking at the forks');
+  if (when === 'handoff') st.rec.handoff = { fromCwd: st.rec.cwd, fromAccountId: st.rec.accountId };
   if (when !== 'idle') {
     s.h.runner.update({ threadId: child.id, permissionMode: 'full', ...(when === 'byAgent' ? { byAgent: true } : {}) });
-    if (when === 'lowered') s.h.runner.update({ threadId: child.id, permissionMode: 'auto' });
     await tick();
+    if (when === 'lowered') {
+      session.text('m1b', 'Output while the switch is still going');
+      s.h.runner.update({ threadId: child.id, permissionMode: 'auto' });
+      taken = true;
+    }
     if (when !== 'noAnswerAfter') session.text('m2', 'Still on it');
   }
   if (when === 'stopped') {
