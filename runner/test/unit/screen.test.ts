@@ -59,7 +59,7 @@ test('the LaunchAgent runs Voxl through a fixed /bin/sh line, every value a --fl
   assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/Users\/me\/Library\/Logs\/Threadbear\/screen\.log<\/string>/);
 });
 
-test('the sh line really refuses to start Voxl without a password, and a title can\'t become an option', async () => {
+test('the sh line really refuses to start Voxl without a password, and a title can\'t become an option', { skip: process.platform === 'win32' && 'no /bin/sh on Windows' }, async () => {
   const { execFileSync } = await import('node:child_process');
   const dir = tmpDir('tb-screen-sh-');
   try {
@@ -84,8 +84,9 @@ test('the sh line really refuses to start Voxl without a password, and a title c
 });
 
 test('the screen password is kept where threads are kept out', () => {
-  const m = new ScreenManager({ home: '/data', platform: 'darwin', name: () => 'x', clock: new FakeClock(), log: nullLogger });
-  assert.ok(protectedRunnerPaths('/data').secrets.some((p) => m.passwordFile.startsWith(p + path.sep)), m.passwordFile);
+  const home = path.resolve('/data');
+  const m = new ScreenManager({ home, platform: 'darwin', name: () => 'x', clock: new FakeClock(), log: nullLogger });
+  assert.ok(protectedRunnerPaths(home).secrets.some((p) => m.passwordFile.startsWith(p + path.sep)), m.passwordFile);
 });
 
 test('tailscale serve status: ours only when every handler proxies to us, a Funnel never', () => {
@@ -218,7 +219,7 @@ test('switched on, it sets the screen up once and goes on the tailnet only once 
     // The password: secrets/, 0600, and known to the scrubber.
     const secret = fs.readFileSync(m.pw, 'utf8').trim();
     assert.match(secret, /^[A-Za-z0-9_-]{32}$/);
-    assert.equal(fs.statSync(m.pw).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(m.pw).mode & 0o777, 0o600);
     assert.deepEqual(m.known, [secret]);
     assert.ok(fs.readFileSync(m.plist, 'utf8').includes(`<string>${m.pw}</string>`));
     assert.ok(m.ran(`/bin/launchctl bootstrap gui/501 ${m.plist}`));
