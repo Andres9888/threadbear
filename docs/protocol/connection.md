@@ -424,6 +424,7 @@ is done, so a client that waits for it can send big frames straight after.
 | `github.prFiles` | `{ url }` | `{ files, filesError?, filesCut? }`: a PR's files alone, as in `PrView` |
 | `github.prStates` | `{ urls: string[] }` | `{ states: { [url]: "open" \| "draft" \| "merged" \| "closed" } }`. A link it couldn't place is left out |
 | `github.prStatus` | `{ urls: string[] }` | `{ prs: { [url]: PrStatus } }` (see Pull requests), for Highlights' Pull requests. A PR GitHub doesn't give is left out |
+| `github.repoPrs` | `{ folders: string[], state?: "open" \| "all", force?: boolean }` | `{ prs: RepoPr[], repos: string[], error?: string }` (see Pull requests), open (or all) PRs across each GitHub repo found in `folders`, cached 45 s |
 | `prWatch.set` | `{ threadId, urls: string[], on: boolean }` | `{ watched: string[] }` (every PR watched now, any thread). A PR's auto-fix wand, for that thread (see Pull requests). A thread on Auto may set it for itself; for another thread it needs Full access |
 | `prWatch.list` | `{}` | `{ watches: { url, threadId, since: string; sentAt?, error?: string }[] }` |
 | `github.prAct` | `{ url, action, method?, body? }` | `{}` once GitHub has it, or gh's own error. `action` is `merge` (with `method` `rebase`, `squash` or `merge`), `close`, `reopen`, `comment` (`body`), `approve` (`body?`), `requestChanges` (`body`) or `ready` (a draft marked ready for review; a runner from before 1 Dec 2026 answers it with an error) |

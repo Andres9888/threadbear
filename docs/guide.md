@@ -1462,24 +1462,30 @@ it out for good.
 When a project update needs your approval, its details show the current
 project name and ID alongside the proposed changes.
 
-With the Project tasks experiment on, every project keeps its own list of
-tasks and open questions. Its page shows a Linear-style Tasks view with a
-**List** table and **Board** columns, list filter pills (such as Backlog,
-Milestone 1, Ideas) and search. Each row shows its status circle, kind, title,
-number, list, status, live thread run pill, priority and owner, with subtasks
-nested under their parent. Type in New task and press Return to add one (into
-the active list filter if one is selected), click a task's circle to tick it off
-(or back on), click its run pill to jump straight to its thread, or click any
-row to open the slide-over detail drawer on the right to edit its title, list,
-type, status, priority, owner, due date, links, description, resolution note or
-subtasks, or start a linked thread. Use Up/Down to step between tasks and Escape
-to close the drawer. Agents add and move them as they work, and open
-questions about where a project goes next fill in by themselves as you talk
-them through in its threads, then tick themselves off once you've answered.
-They're kept in your Convex deployment, so the phone and the website have
-the same list; on a project's page on the website you can add one in New task
-and tick them off too. (They replaced the Notion task boards projects could show
-until December 2026.)
+With the Project tasks experiment on, the Projects sidebar puts **Watch Tower**
+at the top (a live Board or List view across every project showing Running,
+Needs you and Waiting items, with a toggle back to the project Cards grid), and
+expanding any project reveals its **Threads**, **Pull Requests** (read from its
+GitHub repos via `gh`, clicking one opens the normal PR tab), its task **Lists**
+(such as Backlog, Milestone 1, Ideas) and **Brief** when coordinated. Clicking
+the project row itself opens its coordinator chat (or its Brief when it doesn't
+have a coordinator yet). Every project keeps its own list of tasks and open
+questions. Its Tasks view shows a Linear-style **List** table and **Board**
+columns, list filter pills and search. Each row shows its status circle, kind,
+title, number, list, status, live thread run pill, priority and owner, with
+subtasks nested under their parent. Type in New task and press Return to add
+one (into the active list filter if one is selected), click a task's circle to
+tick it off (or back on), click its run pill to jump straight to its thread, or
+click any row to open the slide-over detail drawer on the right to edit its
+title, list, type, status, priority, owner, due date, links, description,
+resolution note or subtasks, or start a linked thread. Use Up/Down to step
+between tasks and Escape to close the drawer. Agents add and move them as they
+work, and open questions about where a project goes next fill in by themselves
+as you talk them through in its threads, then tick themselves off once you've
+answered. They're kept in your Convex deployment, so the phone and the website
+have the same list; on a project's page on the website you can add one in New
+task and tick them off too. (They replaced the Notion task boards projects
+could show until December 2026.)
 
 A Notion card mentioned in a message shows as a chip with its title; click
 it to open the card.

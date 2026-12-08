@@ -95,3 +95,24 @@ Feature: A project's own tasks and open questions
     Then the project's Tasks say 6 open
     When I press the control "Close task details (Esc)"
     Then no task is selected in Tasks
+
+  @projects.tasks
+  Scenario: Expanding a project in the sidebar opens Threads, Pull Requests and task lists, and Watch Tower tracks active work
+    When I show the Projects page
+    Then Watch Tower is in "watchTower" mode
+    And Watch Tower shows "Make uploads resume after a crash" under "needsYou"
+    When I press the control "Show Watch Tower as a list"
+    Then Watch Tower view is "list"
+    When I press the control "Show Watch Tower as columns"
+    Then Watch Tower view is "board"
+    When I press the control "Show Threadbear's threads"
+    And I press the control "Open Threadbear's Milestone 1 tasks"
+    Then the project page "Threadbear" is open
+    And the project's subview is "tasks"
+    And the project's Tasks say 3 open
+    When I press the control "Open Threadbear's Pull Requests"
+    Then the project's subview is "pullRequests"
+    And the project's Pull Requests list "Fewer approvals when a fork brings in a release"
+    When I press the control "Open Watch Tower across all projects"
+    Then no project page is open
+    And Watch Tower is in "watchTower" mode

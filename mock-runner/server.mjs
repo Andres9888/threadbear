@@ -2333,6 +2333,46 @@ async function dispatch(client, method, p) {
       return { files: mockPr.files };
     case 'github.prStates':
       return { states: Object.fromEntries((p.urls ?? []).filter((u) => String(u).startsWith(MOCK_PR_URL)).map((u) => [u, mockPr.state])) };
+    case 'github.repoPrs': {
+      const folders = Array.isArray(p.folders) ? p.folders : [];
+      if (!folders.length) return { prs: [], repos: [] };
+      const all = [
+        {
+          url: MOCK_PR_URL,
+          owner: mockPr.owner,
+          repo: mockPr.repo,
+          number: mockPr.number,
+          title: mockPr.title,
+          author: mockPr.author,
+          state: mockPr.state,
+          head: mockPr.head,
+          base: mockPr.base,
+          additions: mockPr.additions,
+          deletions: mockPr.deletions,
+          review: mockPr.review,
+          ci: 'passed',
+          updatedAt: iso(),
+        },
+        {
+          url: `https://github.com/${mockPr.owner}/${mockPr.repo}/pull/${mockPr.number - 1}`,
+          owner: mockPr.owner,
+          repo: mockPr.repo,
+          number: mockPr.number - 1,
+          title: 'Add Watch Tower board across projects',
+          author: 'mikecann',
+          state: 'merged',
+          head: 'feat/watch-tower',
+          base: 'main',
+          additions: 214,
+          deletions: 19,
+          review: 'approved',
+          ci: 'passed',
+          updatedAt: iso(-3600_000),
+        },
+      ];
+      const prs = p.state === 'all' ? all : all.filter((x) => x.state === 'open' || x.state === 'draft');
+      return { prs, repos: [`${mockPr.owner}/${mockPr.repo}`] };
+    }
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));
       if (p.action === 'close') mockPr.state = 'closed';

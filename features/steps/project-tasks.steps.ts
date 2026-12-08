@@ -10,7 +10,11 @@ import type { ThreadbearWorld } from '../support/world.ts';
 type TaskGroup = { heading: string; count: number; folded: boolean; rows: string[] };
 type SelectedTask = { id: string; number: number; title: string; list?: string | null; priority?: string | null; kind?: string | null; state: string };
 type Tasks = { open: number; groups: TaskGroup[]; listFilter?: string | null; viewMode?: string; selected?: SelectedTask | null };
-type WithTasks = Dump & { project?: { title: string; tasks?: Tasks | null } | null };
+type WatchTowerDump = { mode: string; view: string; running: string[]; needsYou: string[]; waiting: string[] };
+type WithTasks = Dump & {
+  project?: { title: string; subview?: string; tasks?: Tasks | null; prs?: string[] | null } | null;
+  watchTower?: WatchTowerDump | null;
+};
 
 const tasks = (d: Dump) => (d as WithTasks).project?.tasks;
 const group = (d: Dump, heading: string) => tasks(d)?.groups.find((g) => g.heading === heading);
@@ -146,4 +150,28 @@ When('I add the subtask {string} in the task drawer', async function (this: Thre
   await this.app.do({ cmd: 'click', tip: 'Add a subtask: type it and press Return' });
   await this.app.do({ cmd: 'type', here: true, text: title });
   await this.app.do({ cmd: 'return' });
+});
+
+Then('Watch Tower is in {string} mode', async function (this: ThreadbearWorld, mode: string) {
+  await this.until(`Watch Tower in "${mode}" mode`, (d) => (d as WithTasks).watchTower?.mode === mode);
+});
+
+Then('Watch Tower view is {string}', async function (this: ThreadbearWorld, view: string) {
+  await this.until(`Watch Tower view "${view}"`, (d) => (d as WithTasks).watchTower?.view === view);
+});
+
+Then('Watch Tower shows {string} under {string}', async function (this: ThreadbearWorld, title: string, col: string) {
+  await this.until(`Watch Tower "${title}" under "${col}"`, (d) => {
+    const wt = (d as WithTasks).watchTower;
+    const list = col === 'running' ? wt?.running : col === 'waiting' ? wt?.waiting : wt?.needsYou;
+    return Boolean(list?.includes(title));
+  });
+});
+
+Then('the project\'s subview is {string}', async function (this: ThreadbearWorld, subview: string) {
+  await this.until(`project subview "${subview}"`, (d) => (d as WithTasks).project?.subview === subview);
+});
+
+Then('the project\'s Pull Requests list {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`PR "${title}" listed`, (d) => Boolean((d as WithTasks).project?.prs?.includes(title)));
 });

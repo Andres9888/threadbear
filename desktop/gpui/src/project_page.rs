@@ -5,7 +5,7 @@
 // state and notes with Edit, in a box with Save and Cancel. Archive, parts,
 // merge and delete are in the bar's ... menu.
 use crate::app::Threadbear;
-use crate::projects::{project_icon, ProjectAction};
+use crate::projects::{project_icon, ProjectAction, ProjectSubView};
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::spinner::Spinner;
 use crate::style::{self, px};
@@ -33,8 +33,25 @@ impl Threadbear {
         let Some(project) = self.open_project().cloned() else {
             return div().into_any_element();
         };
-        if let Some(coordinator) = self.coordinator_for_project(&project.id).cloned() {
-            return self.render_coordinator_home(&project, &coordinator, window, cx);
+        match self.projects.subview {
+            ProjectSubView::PullRequests => return self.render_project_prs_view(&project, cx),
+            ProjectSubView::Tasks(_) if self.project_tasks_on() => {
+                return self.render_project_tasks_workspace(&project.id, window, cx);
+            }
+            ProjectSubView::Threads => {
+                let threads: Vec<ThreadSummary> =
+                    rules::threads_in(&project.id, self.threads.values().map(|t| &**t))
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                return self.render_project_threads_view(&project, &threads, cx);
+            }
+            ProjectSubView::Home => {
+                if let Some(coordinator) = self.coordinator_for_project(&project.id).cloned() {
+                    return self.render_coordinator_home(&project, &coordinator, window, cx);
+                }
+            }
+            ProjectSubView::Brief | ProjectSubView::Tasks(_) => {}
         }
         let threads: Vec<ThreadSummary> =
             rules::threads_in(&project.id, self.threads.values().map(|t| &**t))
@@ -72,6 +89,51 @@ impl Threadbear {
             }))
             .child(div().flex_1().min_w_0().h_full().child(scroller))
             .children(drawer)
+            .into_any_element()
+    }
+
+    /// Full-width Threads view opened from a project's sidebar sub-tree.
+    fn render_project_threads_view(
+        &mut self,
+        project: &Project,
+        threads: &[ThreadSummary],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list = self.render_threads_section(project, threads, cx);
+        div()
+            .id(SharedString::from(format!(
+                "project-threads-{}",
+                project.id
+            )))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.projects.threads_scroll)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(960.))
+                    .mx_auto()
+                    .px(px(28.))
+                    .py(px(22.))
+                    .gap(px(14.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(10.))
+                            .pb(px(10.))
+                            .border_b_1()
+                            .border_color(style::hairline(cx))
+                            .child(project_icon(Some(project), "", 22., cx))
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_semibold()
+                                    .child(format!("{} · Threads", project.title)),
+                            ),
+                    )
+                    .child(list),
+            )
             .into_any_element()
     }
 

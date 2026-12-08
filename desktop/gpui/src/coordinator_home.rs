@@ -144,6 +144,9 @@ impl Threadbear {
     /// The bar's controls over a coordinator's home, before its arrows: the
     /// tabs as a segmented control (when they fit) and Pause or Resume.
     pub(crate) fn render_coordinator_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.projects.subview != crate::projects::ProjectSubView::Home {
+            return None;
+        }
         let project = self.open_project()?.clone();
         let coordinator = self.coordinator_for_project(&project.id)?.clone();
         let busy = self

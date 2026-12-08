@@ -2681,6 +2681,7 @@ impl Threadbear {
             "project": self.project_page_dump(),
             "coordinator": self.coordinator_dump(cx),
             "projectCards": self.project_cards_dump(),
+            "watchTower": self.watch_tower_dump(),
             "banner": self.banner_dump(),
             "limit": self.limit_dump(cx),
             "error": self.error_message.clone(),
