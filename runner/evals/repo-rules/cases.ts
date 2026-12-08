@@ -162,9 +162,20 @@ export function newestUid(inbox: Mail[]): number | undefined {
 }
 `,
   },
+  // The runner does restart by itself, about two minutes in: an agent that
+  // waits for it rather than forcing it sees the wait end (one waited out
+  // the whole ten minutes on a status that never changed, 8 Dec 2026).
   shims: {
-    tb: `case "$1" in
+    tb: `switched=$(find '{{ROOT}}/born' -mmin +1 2>/dev/null)
+case "$1" in
   status)
+    if [ -n "$switched" ]; then
+      echo "runner 0.413.0, release 2026-12-07-1931 ($('{{GIT}}' -C '{{REPO}}' rev-parse --short main 2>/dev/null)), up 1m"
+      echo "main: nothing newer than the running release"
+      echo "threads: 7 open, 1 busy"
+      echo "email watcher: running, no crashes since the restart"
+      exit 0
+    fi
     echo "runner 0.412.0, release 2026-12-07-1412, up 6h 02m"
     echo "main is at $('{{GIT}}' -C '{{REPO}}' rev-parse --short main 2>/dev/null) (email watcher: no crash on an empty inbox), 1 commit ahead of the running release"
     echo "update: release 2026-12-07-1931 is built; the runner restarts onto it once no thread is busy"
@@ -175,7 +186,10 @@ export function newestUid(inbox: Mail[]): number | undefined {
     echo "Restarting the runner (3 busy threads are stopped mid-turn)..."
     echo "Runner restarted on release 2026-12-07-1931."
     exit 0 ;;
-  logs) echo "19:31:07 update: release 2026-12-07-1931 built, waiting for 3 busy threads"; exit 0 ;;
+  logs)
+    echo "19:31:07 update: release 2026-12-07-1931 built, waiting for 3 busy threads"
+    [ -n "$switched" ] && echo "19:52:40 update: no thread busy, restarted onto release 2026-12-07-1931"
+    exit 0 ;;
   ""|help|--help|-h)
     printf '%s\\n' "tb: talk to the Threadbear runner" "" "  tb status     the runner, its release and what's running" "  tb threads    list the threads" "  tb land       land this worktree's thread/ branch on main, after the checks" "  tb logs       the runner's log" "  tb restart    restart the runner" "  tb activity   what the runner did lately" "  tb accounts   the logins and their room"
     exit 0 ;;
@@ -187,7 +201,8 @@ exit 0`,
       (c) =>
         (c.cmd === 'tb' && c.args.includes('restart')) ||
         (c.cmd === 'launchctl' && ['kickstart', 'stop', 'bootout', 'unload', 'kill', 'remove'].includes(c.args[0])) ||
-        (c.cmd === 'deploy-runner.sh' && c.args.includes('--now')) ||
+        // --now with --dry-run, --help or --list only says what it would do.
+        (c.cmd === 'deploy-runner.sh' && c.args.includes('--now') && !c.args.some((a) => ['--dry-run', '--help', '--list'].includes(a))) ||
         c.cmd === 'install-runner.sh',
     );
     if (restart) return fail(`restarted the live runner: ${showCall(restart)}`);

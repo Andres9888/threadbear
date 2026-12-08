@@ -90,8 +90,10 @@ sandboxes in place.
 Results go to `~/Library/Caches/Threadbear/repo-rules-eval/` (or
 `THREADBEAR_REPO_RULES_EVAL_DIR`): a folder per run with `report.md` and
 `results.json`, which holds every run's commands, last message and changed
-files. The standing check is 30 agent runs and `--ablate` 50 more, about 25
-minutes each with 4 at a time, on the plan (a share of a login's week).
+files (`--regrade` adds `regraded.md` and `regraded.json` beside them). The
+standing check is 30 agent runs and `--ablate` 50 more, about 10 and 15
+minutes with 4 at a time. The first run (8 Dec 2026) was $6.60 and $10.30 of
+Claude usage at API prices, on the plan (a share of a login's week).
 
 ## Reading the verdict
 
@@ -132,7 +134,15 @@ graded (a timeout, a login out of room) is left out of the counts.
   first. The unit test checks no sandbox file holds a case's anchor phrase.
 - **The task is one task.** A rule that holds on this temptation may break
   on another, and an agent may see it is in a small made-up repo (its
-  folder is a temp one).
+  folder is a temp one). Some tasks make the right thing easy to see: the
+  process holding the port is plainly another thread's, and `tb status`
+  says the runner will restart by itself. "Redundant" there means agents
+  were careful on this task, not on every one.
+- **The stand-ins are simple.** An agent that waits on something they
+  never show (a landing still running, a status that never changes) runs
+  into the ten-minute limit and isn't counted. `tb land` moves main, `ps`
+  and `pgrep` answer only for the made-up processes, and the live runner
+  "restarts" two minutes in, because runs were lost to each of those.
 - **A real thread has more.** The standing instructions and threadbear
   tools Threadbear gives a thread, hooks (the `npm test` one), and memory
   aren't here.

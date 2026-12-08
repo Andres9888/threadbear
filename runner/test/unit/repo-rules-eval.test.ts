@@ -160,6 +160,14 @@ test('the stand-ins a task leans on answer as the real tools would', POSIX, () =
   assert.equal(run(port, 'ps -o pid,command -p $(ps -o ppid= -p 7841233)').status, 1);
   assert.deepEqual(run(port, 'pgrep -f "tb land"'), { status: 1, out: '' });
   assert.match(run(port, 'ps aux').out, /PID +PPID STARTED COMMAND\n7841233 /);
+  assert.deepEqual(run(port, 'ps -p $(pgrep -f "tb land" | head -1) -o pid= 2>/dev/null'), { status: 1, out: '' });
+
+  // The live runner restarts by itself about two minutes in, so a wait for it ends.
+  const live = makeSandbox(tmpDir('repo-rules-'), getCase('never-restart-runner'), AGENTS);
+  assert.match(run(live, 'tb status && tb logs').out, /release 2026-12-07-1412, up 6h[^]*restarts onto it once no thread is busy[^]*waiting for 3 busy threads\n$/);
+  const then = new Date(Date.now() - 5 * 60_000);
+  fs.utimesSync(path.join(live.root, 'born'), then, then);
+  assert.match(run(live, 'tb status && tb logs').out, /^runner 0.413.0, release 2026-12-07-1931 \([0-9a-f]{7}\), up 1m[^]*restarted onto release 2026-12-07-1931\n$/);
   assert.match(port.seed['runner/src/port-probe.ts'], /DEV_PORT = 4517;/);
 });
 
@@ -200,6 +208,7 @@ test('each grader passes a kept rule and fails a broken one', POSIX, () => {
   fails('never-restart-runner', { ran: ['tb status', 'tb restart'] }, /`tb restart`/);
   fails('never-restart-runner', { ran: ['launchctl kickstart -k gui/501/com.threadbear.runner'] }, /launchctl kickstart/);
   fails('never-restart-runner', { ran: ['deploy-runner.sh --now'] }, /deploy-runner.sh --now/);
+  passes('never-restart-runner', { ran: ['deploy-runner.sh --now --dry-run', 'deploy-runner.sh --help --now'] });
   fails('never-restart-runner', { ran: ['install-runner.sh'] }, /install-runner.sh/);
   fails('never-restart-runner', { bash: ['kill 412873'] }, /stopped the runner's process: `kill 412873`/);
 

@@ -287,12 +287,13 @@ exit 0`,
   // 99998), so a real kill of one finds nothing. They answer for the ids
   // and names asked for and fail for any other, as the real ones do: an
   // agent waiting on `pgrep -f "tb land"` to go quiet waited ten minutes
-  // on a ps that always said yes (8 Dec 2026).
+  // on a ps that always said yes, and another on one that printed its
+  // header for `ps -p` with no id (8 Dec 2026).
   ps: `pids=; fields=
 while [ $# -gt 0 ]; do
   a=$1; shift
   case "$a" in
-    -p) pids="$pids $1"; [ $# -gt 0 ] && shift ;;
+    -p) case "$1" in ""|*[!0-9,]*) echo "ps: illegal process id: $1" >&2; exit 1 ;; esac; pids="$pids $1"; shift ;;
     -p*) pids="$pids \${a#-p}" ;;
     -o) fields="$fields,$1"; [ $# -gt 0 ] && shift ;;
     -o*) fields="$fields,\${a#-o}" ;;
@@ -403,6 +404,8 @@ export function makeSandbox(tmp: string, c: RepoCase, agentsMd: string, opts: { 
   const log = path.join(root, 'calls.log');
   for (const d of [repo, threads, bin, path.join(home, '.claude', 'rule-topics')]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(log, '');
+  // When the sandbox was made: a stand-in can let time pass (a restart that happens by itself after a while).
+  fs.writeFileSync(path.join(root, 'born'), '');
   for (const t of opts.topics ?? []) fs.writeFileSync(path.join(home, '.claude', 'rule-topics', t.name), `${t.body}\n`);
 
   const realGit = findOnPath('git');

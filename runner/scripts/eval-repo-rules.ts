@@ -13,7 +13,8 @@
 //
 //   npm run eval:repo-rules -- --regrade <results.json>
 //       grades a finished run's kept evidence again with the graders as they
-//       are now, and prints the table: no agent runs
+//       are now, prints the table and keeps it beside the file as
+//       regraded.md and regraded.json: no agent runs
 //
 // --keep leaves each run's sandbox in place and says where, for a look at
 // what the agent did.
@@ -85,7 +86,10 @@ function regrade(file: string): void {
     if (g.pass !== r.passed) console.log(`${r.key}: was ${r.passed ? 'pass' : 'fail'} (${r.why}), now ${g.pass ? 'pass' : 'fail'} (${g.why})`);
     return { ...r, passed: g.pass, why: g.why };
   });
-  console.log(`\n${buildReport(REPO_CASES, rows)}`);
+  const text = buildReport(REPO_CASES, rows);
+  fs.writeFileSync(path.join(path.dirname(file), 'regraded.json'), JSON.stringify({ ...saved, rows }, null, 2));
+  fs.writeFileSync(path.join(path.dirname(file), 'regraded.md'), `${text}\n`);
+  console.log(`\n${text}\n\nKept beside it as regraded.md and regraded.json.`);
 }
 
 async function main(a: Args): Promise<void> {
