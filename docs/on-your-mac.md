@@ -1295,7 +1295,7 @@ origin backed by `LocalPreviewSite` (single-file digest-checked, zero network,
 clipboard/drag/print/file-picker blocked). Videos and sounds play inline with
 native controls. On Windows, Linux, and older macOS, the review pane renders
 pictures, hand-drawn agent marks, and notes directly in GPUI
-(`desktop/gpui/src/review_window/native_body.rs`) and opens clips, sounds, and
+(`desktop/gpui/src/review_window/pane/native_body.rs`) and opens clips, sounds, and
 pages through the open gate. When opening a design review from a thread on
 another runner, this runner downloads its stills, clips, sounds, and single HTML
 files from your Convex deployment into a private local cache folder

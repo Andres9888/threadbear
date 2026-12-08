@@ -1,7 +1,7 @@
 // Design reviews (`show_options`, docs/protocol/events.md): opened beside the
 // thread in its own right-hand pane (`pane.rs`). On macOS 14+ the option view
 // runs in the sealed WKWebView (`html_canvas.rs`); on Windows, Linux and older
-// macOS it renders directly in GPUI (`native_body.rs`). Threads on other
+// macOS it renders directly in GPUI (`pane/native_body.rs`). Threads on other
 // runners load and answer reviews through Convex (`relay.ts`).
 //
 // Ways in: the review card's button and option tiles (`rows/cards.rs`), a
@@ -27,7 +27,6 @@ use threadbear_core::review::{self as rules, DraftCache, SharedDraftCache};
 
 #[cfg(target_os = "macos")]
 mod html_canvas;
-mod native_body;
 mod pane;
 pub(crate) use pane::{
     edit_page_command, is_open as review_pane_is_open, panel_thread as review_panel_thread,
