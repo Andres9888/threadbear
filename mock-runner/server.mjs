@@ -468,6 +468,16 @@ let yearTokenFlow;
 // mac-mini's switch, and its send held by mock.holdShares until
 // mock.releaseShares, so the spinner can be looked at.
 let loginShare;
+// Experiment runnerScreens (RunnerInfo.screen): each runner's shared screen.
+// This Mac's is off; mac-mini's waits for macOS's permission (and keeps its
+// hand-written screenUrl, which wins). screen.set answers starting and stays
+// there until mock.screen moves it on, as Voxl's download takes a while.
+const runnerScreens = new Map([
+  ['runner_mock', { state: 'off' }],
+  ['runner_mini', { state: 'needs-permission', needs: ['screen', 'input'], host: 'mac-mini.example.ts.net' }],
+]);
+// The demo thread screen.approve answers as the one it started.
+const SCREEN_APPROVE_THREAD = 'demo_settings_tabs';
 let shareHold;
 // Files on mac-mini's Mac that its threads name (docs/protocol/runners.md, "Other
 // runners' threads"): the picture is a real PNG, the rest text. None of
@@ -2200,9 +2210,39 @@ async function dispatch(client, method, p) {
             : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000),
               // Experiment runnerScreens: its screen's address, from runner.json.
               ...(r.name === 'mac-mini' ? { screenUrl: 'https://mac-mini.example.ts.net:6901/' } : {}) }),
+          ...(runnerScreens.has(r.id) ? { screen: runnerScreens.get(r.id) } : {}),
         })).concat(MORE_RUNNERS.map((r) => ({ id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: false,
           version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-3 * 3_600_000) }))),
       };
+    // Experiment runnerScreens (docs/protocol/types.md RunnerInfo.screen).
+    case 'screen.set': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
+      if (typeof p.on !== 'boolean') throw rpcError(-32602, 'on must be true or false');
+      const screen = p.on ? { state: 'starting' } : { state: 'off' };
+      runnerScreens.set(p.runnerId, screen);
+      return { screen };
+    }
+    case 'screen.open': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      const screen = runnerScreens.get(p.runnerId);
+      if (screen?.state !== 'on') throw rpcError(-32602, "That runner's screen isn't on.");
+      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
+      return { url: `https://${screen.host ?? `${name}.example.ts.net`}:6901/?token=mock-screen-password` };
+    }
+    case 'screen.approve': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
+      if (p.runnerId === SELF_RUNNER.id) return { opened: 'settings' };
+      return { threadId: SCREEN_APPROVE_THREAD };
+    }
+    case 'mock.screen': {
+      // A runner's screen as its next heartbeat would say: { runnerId, state, needs?, host? }.
+      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, `No screen for ${p.runnerId}`);
+      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
+      runnerScreens.set(p.runnerId, { state: p.state, ...(p.needs ? { needs: p.needs } : {}), host: p.host ?? `${name}.example.ts.net` });
+      return { ok: true };
+    }
     case 'runners.stats': {
       // Each runner's machine figures, a little different each ask.
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);

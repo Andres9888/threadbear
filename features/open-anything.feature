@@ -58,6 +58,20 @@ Feature: Open Anything
     Then the app opened "https://mac-mini.example.ts.net:6901/"
     And the Open Anything box is down
 
+  # One whose own shared screen is up opens it signed in, from the address
+  # its runner answers (screen.open).
+  @nav.openanything
+  Scenario: A runner's own shared screen opens from the box
+    Given laptop's screen is on
+    When I open the Runners panel
+    And I open laptop's details in the Runners panel
+    Then the Runners panel shows "Share its screen: on" under "laptop"
+    When I press "k" with "cmd"
+    And I type "laptop's screen" in the Open Anything box
+    Then the box's pick is "laptop's screen"
+    When I press Return in the Open Anything box
+    Then the app opened "https://laptop.example.ts.net:6901/?token=mock-screen-password"
+
   @nav.openanything
   Scenario: A panel opens where it's from, with its button lit
     When I press "k" with "cmd"

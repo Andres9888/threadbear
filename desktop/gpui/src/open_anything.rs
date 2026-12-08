@@ -312,9 +312,10 @@ impl Threadbear {
         if self.remote.all_runners.len() > 1 {
             pages.push(entry(Page::Runners, "Runners", None));
         }
-        // Each runner's screen, where it has one (experiment runnerScreens).
+        // Each runner's screen, where it has one: a hand-written address, or
+        // its own shared screen, up (experiment runnerScreens).
         for r in &self.remote.all_runners {
-            if r.screen_url.is_some() {
+            if threadbear_core::runners::has_screen(r) {
                 pages.push(entry(
                     Page::Screen(r.id.clone()),
                     &format!("{}'s screen", r.name),
@@ -425,18 +426,7 @@ impl Threadbear {
             Page::Updates => return self.show_activity_panel(shell::UPDATES, cx),
             Page::Connectors => return self.show_activity_panel(shell::CONNECTORS, cx),
             Page::Runners => return self.show_activity_panel(shell::RUNNERS, cx),
-            Page::Screen(id) => {
-                let url = self
-                    .remote
-                    .all_runners
-                    .iter()
-                    .find(|r| r.id == id)
-                    .and_then(|r| r.screen_url.clone());
-                if let Some(url) = url {
-                    crate::open_gate::open_web(&url, cx);
-                }
-                return;
-            }
+            Page::Screen(id) => return self.open_runner_screen(&id, cx),
         };
         self.run_command(command, window, cx);
     }
