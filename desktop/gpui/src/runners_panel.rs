@@ -438,15 +438,11 @@ impl Threadbear {
         });
     }
 
-    /// A runner's screen in the browser, from its icon or ⌘K: the
-    /// hand-written address as it is, else its own, signed in, from
-    /// `screen.open`. One ask at a time.
+    /// A runner's screen in the browser, from its icon or ⌘K, signed in,
+    /// from `screen.open`: a hand-written address too, as `runners.list`
+    /// gives it without its sign-in. One ask at a time.
     pub(crate) fn open_runner_screen(&mut self, runner: &str, cx: &mut Context<Self>) {
-        let Some(r) = self.remote.all_runners.iter().find(|r| r.id == runner) else {
-            return;
-        };
-        if let Some(url) = &r.screen_url {
-            crate::open_gate::open_web(url, cx);
+        if !self.remote.all_runners.iter().any(|r| r.id == runner) {
             return;
         }
         if !self.runners_panel.screen_opening.insert(runner.to_owned()) {

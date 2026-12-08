@@ -55,7 +55,7 @@ Feature: Open Anything
     And I type "screen" in the Open Anything box
     Then the box's pick is "mac-mini's screen"
     When I press Return in the Open Anything box
-    Then the app opened "https://mac-mini.example.ts.net:6901/"
+    Then the app opened "https://mac-mini.example.ts.net:6901/?token=handwritten"
     And the Open Anything box is down
 
   # One whose own shared screen is up opens it signed in, from the address

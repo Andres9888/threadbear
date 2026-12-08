@@ -615,33 +615,48 @@ output cannot renew image work. Rejected oversized output imports no images.
   that runner checks again) saves `screen: { on, port? }` in that Mac's
   `runner.json`, and its runner then, on an Apple silicon Mac only:
   downloads Voxl (a remote screen, github.com/tembo/voxl) from a release of
-  Mike's repo on GitHub and uses it only if its SHA-256 matches the one
-  pinned in `screen.ts` (the tarball is unpacked under `<data dir>/screen/`
-  and deleted after); puts it in `~/Applications/Threadbear Screen.app`,
-  signed with your first Apple Development identity or ad hoc (`security
-  find-identity`, `codesign`), replaced only for a new Voxl version; makes
-  the screen's password once, `<data dir>/screen/password` (only you can
-  read it); writes `~/Library/LaunchAgents/com.mikerosoft.threadbear.screen.plist`
-  and loads it with `launchctl bootstrap` (launchd runs Voxl, on
-  `127.0.0.1:6901` or the port you set, reading the password from that file,
-  so it's on no command line), Voxl writing to
-  `~/Library/Logs/Threadbear/screen.log` (trimmed past 1 MB, and read about
-  once a minute for its state); and runs `tailscale status --json` (for this
-  Mac's tailnet name) and `tailscale serve --bg --https=6901
+  Mike's repo on GitHub (2 minutes and 200 MB at most) and uses it only if
+  the tarball's SHA-256 and that of the `voxl` in it match the ones pinned in
+  `screen.ts` (the tarball is unpacked under `<data dir>/screen/` and
+  deleted after); puts it in `~/Applications/Threadbear Screen.app`, signed
+  with your first Apple Development identity or ad hoc (`security
+  find-identity`, `codesign`), and keeps the signed binary's SHA-256 in
+  `<data dir>/secrets/screen-voxl.sha256`: it's made again for a new Voxl
+  version, or whenever the installed binary isn't that one (looked at about
+  once a minute); makes the screen's password once,
+  `<data dir>/secrets/screen-password` (only you can read it, and no thread:
+  it's with the runner's other secrets, which the scrubber takes out of
+  everything sent); writes
+  `~/Library/LaunchAgents/com.mikerosoft.threadbear.screen.plist` and loads
+  it with `launchctl bootstrap` (launchd runs Voxl, on `127.0.0.1:6901` or
+  the port you set, reading the password from that file, so it's on no
+  command line, and not starting it at all without one), Voxl writing to
+  `~/Library/Logs/Threadbear/screen.log` (trimmed past 1 MB, and followed
+  about once a minute for its state; where it got to is kept, with the port
+  it was set up on and the newest switch from your main Mac, in
+  `<data dir>/screen/state.json`); and runs `tailscale status --json` (for
+  this Mac's tailnet name), `tailscale serve status --json`, and, once Voxl
+  says it's listening, `tailscale serve --bg --https=6901
   http://127.0.0.1:6901`, so the screen is on your tailnet only, over HTTPS.
+  It won't set up on a port Tailscale Funnel or anything else already has.
   Voxl shows and drives this Mac's screen to whoever has the password; macOS
   asks you once to allow it Screen Recording and Accessibility. Its state
   (and this Mac's tailnet name) goes in the heartbeat to your Convex
   deployment. Opening it from your main Mac, that Mac's runner seals the
   password to your main Mac runner's key (X25519, HKDF-SHA256, AES-256-GCM)
   and sends it through the backend, which holds only the sealed bytes; your
-  main Mac keeps it in memory and opens the address with it in your browser.
+  main Mac keeps it in memory (10 minutes at most) and opens the address
+  with it in your browser, only at a host its own `tailscale status` lists
+  as a peer. Only the runner on the real data folder does any of this, never
+  a dev runner or a box.
   For another Mac, Allow starts a thread on your main Mac that asks you for
   that Mac's login password (ask_secret) and turns the permissions on over
   ssh and a VNC connection to it (Screen Sharing must be on there). Switched
   off: `launchctl bootout`, the plist deleted, and `tailscale serve
-  --https=6901 off` (only when that port serves the screen); the app and
-  the password stay, so macOS's permission does too.
+  --https=6901 off` (only when that port serves the screen, never a
+  Funnel's); if either won't go it says so and tries again, and a runner
+  started with the switch off takes down whatever is left. The app and the
+  password stay, so macOS's permission does too.
 - **A cloud token for virtual runners, if you make one** (the
   `virtualRunners` experiment, off unless you turn it on;
   `runner/src/virtual-runners.ts`, `runner/src/cloud-token-helper.py`): Make

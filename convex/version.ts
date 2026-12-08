@@ -611,4 +611,6 @@
 //    and returned by sync:runnersList and sync:otherRunnersList;
 //    relay:queueCommand's `call` takes `screen.set` ({ on }) and
 //    `screen.token` ({ key }, a raw X25519 public key in base64).
-export const API_VERSION = 132;
+// 133: the heartbeat's `screen` takes `port` (1 to 65535, else left out),
+//    the port the screen is served on, so the main Mac opens it only there.
+export const API_VERSION = 133;

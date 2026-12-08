@@ -182,7 +182,8 @@ all meet. So:
   the runner's own screen (experiment runnerScreens, runner/src/screen.ts;
   docs/protocol/types.md, `RunnerScreen`): a state it doesn't know drops the
   whole field, `needs` keeps only `screen` and `input`, `message` is cut to
-  200 bytes and `host` kept only as a DNS name of at most 253 bytes. Never
+  200 bytes, `host` kept only as a DNS name of at most 253 bytes and (from
+  API 133) `port` only as a whole number from 1 to 65535. Never
   refused, like the rest of a runner key's heartbeat. `sync:runnersList` and
   `sync:otherRunnersList` return it, and `relay:queueCommand` takes the
   `screen.set` and `screen.token` calls (docs/protocol/runners.md, "A

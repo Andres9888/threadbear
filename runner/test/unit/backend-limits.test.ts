@@ -1058,8 +1058,11 @@ test("a runner's screen is kept in the app's shape, cut to fit, and gone once it
   assert.deepEqual(await others(), kept);
   assert.deepEqual(await listed(), kept);
   // Not a host: left out; a state it doesn't know: the whole screen.
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'evil host/../' + 'a'.repeat(300) } } });
+  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'evil host/../' + 'a'.repeat(300), port: 70000 } } });
   assert.deepEqual(await others(), { state: 'on' });
+  // API 133: the port it's served on.
+  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'mac-mini.example.ts.net', port: 6901 } } });
+  assert.deepEqual(await others(), { state: 'on', host: 'mac-mini.example.ts.net', port: 6901 });
   await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'sideways' } } });
   assert.equal(await others(), undefined);
   await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'mac-mini.example.ts.net' } } });

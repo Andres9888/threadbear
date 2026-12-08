@@ -88,6 +88,7 @@ import { usageStatsMethods } from './usage-stats.ts';
 import { Relay } from './relay.ts';
 import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } from './login-share.ts';
 import { openScreenRecordingPane, ScreenManager, ScreenRpc } from './screen.ts';
+import { handWrittenScreen } from './runner-screens.ts';
 import { VirtualRunners } from './virtual-runners.ts';
 import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
@@ -825,14 +826,17 @@ async function main(): Promise<void> {
   // The kind of Mac this is, for its icon in lists (machine.ts).
   const runnerIcon = cfg.sync.icon ?? (await machineIcon(paths.run(cfg.home)));
   bootStep('machine');
-  // This Mac's own screen (experiment runnerScreens, screen.ts): never a
-  // box's, nor a copy of the real data's (its LaunchAgent is the real one's).
+  // This Mac's own screen (experiment runnerScreens, screen.ts): only the
+  // runner on the real data folder's, never a box's, a copy of the real
+  // data's or a dev runner's (the LaunchAgent, the app and the port are the
+  // Mac's, and the live runner's).
   let screenChanged = (): void => {};
   const screen = new ScreenManager({
     home: cfg.home,
-    off: Boolean(box || copyOfReal),
+    off: Boolean(box || copyOfReal) || cfg.home !== defaultHome(),
     name: () => cfg.sync.name ?? defaultRunnerName(),
     onChange: () => screenChanged(),
+    known: (value) => scrubber.known.add(value),
     clock: realClock,
     log,
   });
@@ -1244,7 +1248,7 @@ async function main(): Promise<void> {
       // A box's login is its cloud token, so not there.
       ...(box ? {} : { loginsSealKey: () => runner.secrets.publicKey(), loginsShare: (logins: { email: unknown; box: unknown }[], sentAt: number) => takeSharedLogins(logins, sentAt) }),
       // The main Mac's Screen switch and open button for this Mac (screen.ts).
-      ...(screen.supported ? { screenSet: (on: boolean) => screen.set(on), screenToken: (key: string) => screen.token(key, syncRunnerId) } : {}),
+      ...(screen.supported ? { screenSet: (on: boolean, sentAt: number) => screen.set(on, sentAt), screenToken: (key: string) => screen.token(key, syncRunnerId) } : {}),
       // A box's one thread, under its own id, in its clone, on its one login.
       ...(box
         ? {
@@ -2077,8 +2081,11 @@ async function main(): Promise<void> {
     },
     relay: { set: (id, on) => relay.screenSet(id, on), token: (id, key) => relay.screenToken(id, key) },
     runner: async (id) => (await scheduler.runners()).find((r) => r.id === id),
+    handWritten: (r) => handWrittenScreen(cfg.home, r),
+    peers: () => screen.tailnetPeers(),
     sealKey: () => runner.secrets.publicKey(),
     openBox: (sealed, info) => runner.secrets.openBytes(sealed, info),
+    known: (value) => scrubber.known.add(value),
     startThread: (p) => startOwnThread(runner, p, undefined),
     openSettings: () => openScreenRecordingPane(),
     clock: realClock,

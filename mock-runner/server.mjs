@@ -470,12 +470,15 @@ let yearTokenFlow;
 let loginShare;
 // Experiment runnerScreens (RunnerInfo.screen): each runner's shared screen.
 // This Mac's is off; mac-mini's waits for macOS's permission (and keeps its
-// hand-written screenUrl, which wins). screen.set answers starting and stays
+// hand-written address, which wins: runners.list gives it without its
+// sign-in, screen.open whole). screen.set answers starting and stays
 // there until mock.screen moves it on, as Voxl's download takes a while.
 const runnerScreens = new Map([
   ['runner_mock', { state: 'off' }],
   ['runner_mini', { state: 'needs-permission', needs: ['screen', 'input'], host: 'mac-mini.example.ts.net' }],
 ]);
+// mac-mini's hand-written screen address, as this Mac's runner.json has it.
+const MINI_SCREEN_URL = 'https://mac-mini.example.ts.net:6901/?token=handwritten';
 // The demo thread screen.approve answers as the one it started.
 const SCREEN_APPROVE_THREAD = 'demo_settings_tabs';
 let shareHold;
@@ -2209,7 +2212,7 @@ async function dispatch(client, method, p) {
             ? { version: '0.1.0+20261105T064853Z-c4d90ca', release: '20261105T064853Z-c4d90ca', startedAt: iso(-16 * 60_000) }
             : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000),
               // Experiment runnerScreens: its screen's address, from runner.json.
-              ...(r.name === 'mac-mini' ? { screenUrl: 'https://mac-mini.example.ts.net:6901/' } : {}) }),
+              ...(r.name === 'mac-mini' ? { screenUrl: MINI_SCREEN_URL.split('?')[0] } : {}) }),
           ...(runnerScreens.has(r.id) ? { screen: runnerScreens.get(r.id) } : {}),
         })).concat(MORE_RUNNERS.map((r) => ({ id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: false,
           version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-3 * 3_600_000) }))),
@@ -2225,6 +2228,7 @@ async function dispatch(client, method, p) {
     }
     case 'screen.open': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (runners.find((r) => r.id === p.runnerId)?.name === 'mac-mini') return { url: MINI_SCREEN_URL };
       const screen = runnerScreens.get(p.runnerId);
       if (screen?.state !== 'on') throw rpcError(-32602, "That runner's screen isn't on.");
       const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;

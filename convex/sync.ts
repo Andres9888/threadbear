@@ -1839,12 +1839,13 @@ const SCREEN_STATES = ['off', 'starting', 'needs-permission', 'on', 'failed'] as
 type ScreenState = (typeof SCREEN_STATES)[number];
 const screenSent = screenKept;
 const DNS_NAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
-export function screenOf(raw: { state: string; needs?: string[]; message?: string; host?: string }): { state: ScreenState; needs?: ('screen' | 'input')[]; message?: string; host?: string } | undefined {
+export function screenOf(raw: { state: string; needs?: string[]; message?: string; host?: string; port?: number }): { state: ScreenState; needs?: ('screen' | 'input')[]; message?: string; host?: string; port?: number } | undefined {
   if (!SCREEN_STATES.includes(raw.state as ScreenState)) return undefined;
   const needs = [...new Set((raw.needs ?? []).filter((n): n is 'screen' | 'input' => n === 'screen' || n === 'input'))];
   const message = raw.message ? cutBytes(raw.message, 200) : '';
   const host = raw.host && DNS_NAME.test(raw.host) ? raw.host : undefined;
-  return { state: raw.state as ScreenState, ...(needs.length ? { needs } : {}), ...(message ? { message } : {}), ...(host ? { host } : {}) };
+  const port = typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536 ? raw.port : undefined;
+  return { state: raw.state as ScreenState, ...(needs.length ? { needs } : {}), ...(message ? { message } : {}), ...(host ? { host } : {}), ...(port !== undefined ? { port } : {}) };
 }
 
 export const heartbeat = mutation({

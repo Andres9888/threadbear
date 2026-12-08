@@ -10,7 +10,9 @@
 //   "screens": { "studio": "https://studio.example.ts.net:6901/" }
 //
 // Keyed by a runner's name (any case) or id. Only https addresses, or http
-// on this Mac's own loopback, are passed on.
+// on this Mac's own loopback, are passed on, and without their query or
+// fragment (a sign-in like Voxl's `?token=`): screen.open (screen.ts) gives
+// the app the whole address, and no thread may call it.
 import { peekRunnerJson } from './config.ts';
 import { experimentOn } from './experiments.ts';
 
@@ -37,19 +39,42 @@ export function screenUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
-// Each runner with the screen address runner.json gives it, while the
-// experiment is on; the list as it was otherwise.
-export function withScreens<T extends { id: string; name: string }>(home: string, runners: T[]): (T & { screenUrl?: string })[] {
-  if (!experimentOn(home, SCREENS_EXPERIMENT)) return runners;
-  const screens = peekRunnerJson(home).screens;
-  if (!screens || typeof screens !== 'object' || Array.isArray(screens)) return runners;
+// The addresses runner.json gives, by name (lower case) or id, whole.
+function written(home: string): Map<string, string> {
   const byKey = new Map<string, string>();
+  const screens = peekRunnerJson(home).screens;
+  if (!screens || typeof screens !== 'object' || Array.isArray(screens)) return byKey;
   for (const [key, value] of Object.entries(screens)) {
     const url = screenUrl(value);
     if (url) byKey.set(key.trim().toLowerCase(), url);
   }
+  return byKey;
+}
+
+/** The hand-written address for a runner, whole (its sign-in too): only screen.open hands it out. */
+export function handWrittenScreen(home: string, runner: { id: string; name: string }): string | undefined {
+  if (!screensOn(home)) return undefined;
+  const byKey = written(home);
+  return byKey.get(runner.id.toLowerCase()) ?? (runner.name.trim() ? byKey.get(runner.name.trim().toLowerCase()) : undefined);
+}
+
+// An address without its query or fragment: a sign-in (`?token=`) stays
+// out of runners.list, which any thread may read.
+function withoutSignIn(url: string): string {
+  const u = new URL(url);
+  u.search = '';
+  u.hash = '';
+  return u.href;
+}
+
+// Each runner with the screen address runner.json gives it (without its
+// sign-in), while the experiment is on; the list as it was otherwise.
+export function withScreens<T extends { id: string; name: string }>(home: string, runners: T[]): (T & { screenUrl?: string })[] {
+  if (!screensOn(home)) return runners;
+  const byKey = written(home);
+  if (!byKey.size) return runners;
   return runners.map((r) => {
     const url = byKey.get(r.id.toLowerCase()) ?? byKey.get(r.name.trim().toLowerCase());
-    return url ? { ...r, screenUrl: url } : r;
+    return url ? { ...r, screenUrl: withoutSignIn(url) } : r;
   });
 }

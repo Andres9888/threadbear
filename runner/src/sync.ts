@@ -179,7 +179,7 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 132;
+export const BACKEND_API_VERSION = 133;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
 export const PROJECT_TASK_METADATA_API_VERSION = 131;
 // API 130: usagePools entries carry optional `folderKept: true` for pools tied
@@ -233,6 +233,8 @@ const SHARE_STALE_MS = 5 * 60_000;
 // Runner screens (experiment runnerScreens, screen.ts): the heartbeat's
 // `screen`, and the screen.set and screen.token calls.
 export const SCREEN_API_VERSION = 132;
+// The heartbeat's screen carries the port it's served on (screen.ts).
+export const SCREEN_PORT_API_VERSION = 133;
 // A screen call older than this is refused, like a logins one.
 const SCREEN_STALE_MS = 5 * 60_000;
 // From this one sync:removeThreads takes the runner's id and leaves a row
@@ -913,7 +915,9 @@ export type CommandHost = {
   // The Runners panel's Screen switch and open button on the main Mac, for
   // this runner (screen.ts): its new state, and its password sealed to the
   // main Mac's key with where the screen is. Absent where there's no screen.
-  screenSet?: (on: boolean) => Promise<unknown>;
+  // A screen.set older than the newest applied (sentAt, its createdAt)
+  // changes nothing (screen.ts).
+  screenSet?: (on: boolean, sentAt: number) => Promise<unknown>;
   screenToken?: (key: string) => unknown;
   // The phone's Reviews sheet (API 86).
   listReviews?: (threadId: string) => unknown;
@@ -5686,7 +5690,9 @@ export class ConvexSync {
       return {};
     }
     if (!screen) return {};
-    return { screen: screen.message ? { ...screen, message: this.scrubber.safeText(screen.message).slice(0, 200) } : screen };
+    const { port, ...rest } = screen;
+    const sent = (this.backendApiVersion ?? 0) >= SCREEN_PORT_API_VERSION && port !== undefined ? { ...rest, port } : rest;
+    return { screen: sent.message ? { ...sent, message: this.scrubber.safeText(sent.message).slice(0, 200) } : sent };
   }
 
   /** A heartbeat now, as something it carries has changed (screen.ts). */
@@ -6628,7 +6634,7 @@ export class ConvexSync {
           if (a.method === 'screen.set') {
             if (!host.screenSet) throw new Error("This runner can't share its screen.");
             if (typeof params.on !== 'boolean') throw new Error('on: true or false');
-            return { result: { screen: await host.screenSet(params.on) } };
+            return { result: { screen: await host.screenSet(params.on, c.createdAt) } };
           }
           if (!host.screenToken) throw new Error("This runner can't share its screen.");
           if (typeof params.key !== 'string') throw new Error('Which key?');

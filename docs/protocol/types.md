@@ -724,9 +724,11 @@ type RunnerInfo = {
   screenUrl?: string    // experiment runnerScreens: a web address for its
                         // screen (a Voxl stream, say) from the answering
                         // runner's runner.json `screens`, by name or id.
-                        // Only https, or http on loopback; the app opens it
-                        // in the browser and never fetches it itself.
-                        // Wins over `screen` when both are there
+                        // Only https, or http on loopback, and without its
+                        // query or fragment (a sign-in like `?token=` stays
+                        // out of a list any thread may read): screen.open
+                        // gives the app the whole address. Wins over `screen`
+                        // when both are there
   screen?: RunnerScreen // experiment runnerScreens: the screen Threadbear
                         // sets up on that Mac (runner/src/screen.ts). Only
                         // while the answering runner has the experiment
@@ -745,7 +747,13 @@ type RunnerScreen = {
   message?: string      // failed: why, one short sentence
   host?: string         // its tailnet name (MagicDNS, no trailing dot), once
                         // known: where the screen is, and what screen.approve's
-                        // thread reaches over VNC and ssh
+                        // thread reaches over VNC and ssh. Another runner's
+                        // is used only when the main Mac's own Tailscale
+                        // lists it as a peer
+  port?: number         // the port it's served on there, once known (from a
+                        // backend of API 133; 6901 when left out). A changed
+                        // screen.port in runner.json takes effect at the next
+                        // off and on
 }
 
 // The runner's settings, as the Settings window shows them. Everything here

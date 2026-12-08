@@ -18,7 +18,7 @@ import { dropScheduled, scheduleRouter, scheduledSendMethods, sendScheduled } fr
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
-import { screenUrl } from '../../src/runner-screens.ts';
+import { handWrittenScreen, screenUrl } from '../../src/runner-screens.ts';
 import type { ScreenInfo } from '../../src/screen.ts';
 
 const MIN = 60_000;
@@ -1894,8 +1894,11 @@ test('runners.list gives a runner the screen address runner.json lists for it, o
   assert.deepEqual((await laptop.runners()).map((r) => r.screenUrl), [undefined, undefined], 'off: nothing passed on');
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ screens, experiments: { runnerScreens: true } }));
   const [self, other] = await laptop.runners();
-  assert.equal(other!.screenUrl, 'https://mac-mini.example.ts.net:6901/?token=abc', 'by name, any case');
+  // Without its sign-in: any thread may read runners.list. screen.open gives it whole.
+  assert.equal(other!.screenUrl, 'https://mac-mini.example.ts.net:6901/', 'by name, any case');
   assert.equal(self!.screenUrl, undefined, 'only a web address is passed on');
+  assert.equal(handWrittenScreen(home, { id: MINI.id, name: 'mac-mini' }), 'https://mac-mini.example.ts.net:6901/?token=abc');
+  assert.equal(handWrittenScreen(home, { id: 'r-other', name: '' }), undefined);
   laptop.stop();
 });
 

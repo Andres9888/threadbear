@@ -33,12 +33,14 @@ Feature: The Runners panel
 
   # Experiment runnerScreens: a runner given a screen address in runner.json
   # (the mock gives mac-mini one) has a screen icon that opens it in the
-  # browser, without opening or closing the runner's details.
+  # browser, without opening or closing the runner's details. The address
+  # comes whole, sign-in and all, from screen.open: runners.list leaves the
+  # sign-in out, as threads can read it.
   @runners.panel
   Scenario: A runner's screen icon opens its screen in the browser
     When I open the Runners panel
     And I press "Open mac-mini's screen in your browser" in the Runners panel
-    Then the app opened "https://mac-mini.example.ts.net:6901/"
+    Then the app opened "https://mac-mini.example.ts.net:6901/?token=handwritten"
     And the Runners panel shows no figures under "mac-mini"
 
   # Experiment runnerScreens: a runner shares its own screen from its card.

@@ -302,8 +302,9 @@ export const threadFields = {
 // A following runner's failed update to main, in its heartbeat (API 91).
 // A runner's own screen (API 132, experiment runnerScreens): state one of
 // off, starting, needs-permission, on, failed; needs of screen and input;
-// message at most 200 bytes; host a DNS name (sync.ts screenOf checks them).
-export const screenKept = v.object({ state: v.string(), needs: v.optional(v.array(v.string())), message: v.optional(v.string()), host: v.optional(v.string()) });
+// message at most 200 bytes; host a DNS name; port (API 133) 1 to 65535
+// (sync.ts screenOf checks them).
+export const screenKept = v.object({ state: v.string(), needs: v.optional(v.array(v.string())), message: v.optional(v.string()), host: v.optional(v.string()), port: v.optional(v.number()) });
 
 export const updateFailedValidator = v.object({
   kind: v.union(v.literal('build'), v.literal('backend')),
