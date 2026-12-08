@@ -288,3 +288,65 @@ test("a box's lists read only its own row, whatever its runner id holds", async 
   assert.deepEqual(await call(s.ctx, sync.sharedThreads, { key: s.boxKey, runnerId: BOX_RUNNER }), []);
   assert.ok(s.bytesRead() < 64 * 1024, `read ${s.bytesRead()}`);
 });
+
+// Its repo's git token (decision 11; docs/protocol/boxes.md, "Its repo's git
+// token"). GitHub is a fake fetch: the repo the token is for is the one
+// in the URL it asks GitHub about.
+async function withGithub<T>(f: (asked: string[]) => Promise<T>, env: Record<string, string | undefined> = { GITHUB_APP_ID: '123456', GITHUB_APP_PRIVATE_KEY: APP_KEY }): Promise<T> {
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  const saved = { GITHUB_APP_ID: process.env.GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY: process.env.GITHUB_APP_PRIVATE_KEY };
+  for (const [k, val] of Object.entries(env)) if (val === undefined) delete process.env[k];
+  else process.env[k] = val;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(url);
+    if (url.endsWith('/installation')) return new Response(JSON.stringify({ id: 99 }), { status: 200 });
+    return new Response(JSON.stringify({ token: `ghs_for_${asked[0]!.split('/')[5]}`, expires_at: '2027-01-15T09:00:00Z' }), { status: 201 });
+  }) as typeof fetch;
+  try {
+    return await f(asked);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [k, val] of Object.entries(saved)) if (val === undefined) delete process.env[k];
+    else process.env[k] = val;
+  }
+}
+const APP_KEY = (await import('node:crypto')).generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }) as string;
+
+test("a box's git token is for the repo on its own row, and only its own key gets one", async () => {
+  const s = await setup();
+  await call(s.a, boxes.newBox, { serviceId: s.serviceId, threadId: 'box-thread-2', runnerId: 'box0other002', login: 'me@example.com', repo: { origin: 'https://github.com/someone/Else.git', subfolder: '', baseBranch: 'main' } });
+  const other = await s.boot('box-thread-2');
+  await withGithub(async (asked) => {
+    assert.deepEqual(await call(s.a, boxes.gitToken, { key: s.boxKey }), { username: 'x-access-token', password: 'ghs_for_threadbear', expiresAt: Date.parse('2027-01-15T09:00:00Z') });
+    assert.equal(asked[0], 'https://api.github.com/repos/mikecann/threadbear/installation');
+    asked.length = 0;
+    assert.equal((await call(s.a, boxes.gitToken, { key: other.boxKey })).password, 'ghs_for_Else');
+    assert.equal(asked[0], 'https://api.github.com/repos/someone/Else/installation');
+    asked.length = 0;
+    // The repo is never the caller's to name: the action takes nothing but the key.
+    await assert.rejects(call(s.a, boxes.gitToken, { key: s.boxKey, origin: 'https://github.com/someone/Else' }), /not in the validator/);
+    assert.deepEqual(asked, []);
+    assert.equal(await outcome(call(s.a, boxes.gitToken, { key: OWNER })), 'forbidden');
+    assert.equal(await outcome(call(s.a, boxes.gitToken, { key: MINI_KEY })), 'forbidden');
+    assert.equal(await outcome(call(s.a, boxes.gitToken, { key: `tbb_${'0'.repeat(64)}` })), 'auth');
+    assert.deepEqual(asked, [], 'GitHub never asked for a refused key');
+  });
+});
+
+test("a box's git token: a repo not on GitHub, and a deployment with no App, say so", async () => {
+  const s = await setup();
+  await call(s.a, boxes.newBox, { serviceId: s.serviceId, threadId: 'box-thread-3', runnerId: 'box0other003', login: 'me@example.com', repo: { origin: 'https://gitlab.com/a/b.git', subfolder: '', baseBranch: 'main' } });
+  const gitlab = await s.boot('box-thread-3');
+  await withGithub(async (asked) => {
+    assert.equal(await outcome(call(s.a, boxes.gitToken, { key: gitlab.boxKey })), 'notGithub');
+    assert.deepEqual(asked, []);
+  });
+  await withGithub(
+    async (asked) => {
+      await assert.rejects(call(s.a, boxes.gitToken, { key: s.boxKey }), (e: { data?: { kind?: string; message?: string } }) => e.data?.kind === 'notConfigured' && /^GITHUB_APP_PRIVATE_KEY must be set/.test(e.data.message ?? ''));
+      assert.deepEqual(asked, []);
+    },
+    { GITHUB_APP_ID: '1', GITHUB_APP_PRIVATE_KEY: undefined },
+  );
+});

@@ -596,4 +596,7 @@
 // for anything new: phone:cancel refuses another token's send, and
 // phone:registerDevice, setNotifications and setViewing another token's phone
 // (registerDevice moves one with its pushKey).
+// Note: boxes:gitToken (7 Dec 2026) came with no bump: only a box's own git
+// credential helper calls it, against the backend that started the box, and
+// an older backend's refusal only fails a private repo's clone, saying why.
 export const API_VERSION = 129;

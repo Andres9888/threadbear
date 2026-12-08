@@ -331,6 +331,8 @@ export const ACCESS: Record<string, Access> = {
   // A box's own login's token (API 94): refused by a turn, and fetched again once set.
   tokenRefused: 'own',
   boxCloudToken: 'own',
+  // A box's read-only GitHub token for its own repo (decision 11).
+  gitToken: 'own',
   mintBootToken: 'owner',
   archiveBox: 'owner',
   // Deleting an archived thread on a virtual runner, from the Mac app.
@@ -629,6 +631,7 @@ export const BOX_CALLS: ReadonlySet<string> = new Set([
   'boxSaved',
   'tokenRefused',
   'boxCloudToken',
+  'gitToken',
 ]);
 
 /**
