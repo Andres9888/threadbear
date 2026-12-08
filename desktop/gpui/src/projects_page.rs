@@ -262,8 +262,11 @@ impl Threadbear {
                     "Show active runs across all projects",
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.projects.home_mode = ProjectsHomeMode::WatchTower;
-                    cx.notify();
+                    if this.projects.home_mode != ProjectsHomeMode::WatchTower {
+                        this.projects.home_mode = ProjectsHomeMode::WatchTower;
+                        this.note_navigation();
+                        cx.notify();
+                    }
                 })),
             )
             .child(
@@ -288,8 +291,11 @@ impl Threadbear {
                     "Show the grid of project cards",
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.projects.home_mode = ProjectsHomeMode::Cards;
-                    cx.notify();
+                    if this.projects.home_mode != ProjectsHomeMode::Cards {
+                        this.projects.home_mode = ProjectsHomeMode::Cards;
+                        this.note_navigation();
+                        cx.notify();
+                    }
                 })),
             )
             .into_any_element()

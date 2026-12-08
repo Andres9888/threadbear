@@ -116,3 +116,25 @@ Feature: A project's own tasks and open questions
     When I press the control "Open Watch Tower across all projects"
     Then no project page is open
     And Watch Tower is in "watchTower" mode
+
+  @nav.history @projects.tasks
+  Scenario: Back steps cleanly through project subviews, Watch Tower and back out to the previous thread
+    When I open the thread "Make uploads resume after a crash"
+    And I show the Projects page
+    And I press the control "Open Threadbear"
+    Then the project page "Threadbear" is open
+    And the project's subview is "home"
+    When I press the control "Open Threadbear's Milestone 1 tasks"
+    Then the project's subview is "tasks"
+    When I press the control "Open Threadbear's Pull Requests"
+    Then the project's subview is "pullRequests"
+    When I press the mouse's "back" button
+    Then the project's subview is "tasks"
+    When I press the mouse's "back" button
+    Then the project's subview is "home"
+    When I press the mouse's "back" button
+    Then no project page is open
+    And Watch Tower is in "watchTower" mode
+    When I press the mouse's "back" button
+    Then no project page is open
+    And the open thread is "Make uploads resume after a crash"

@@ -709,7 +709,7 @@ impl Threadbear {
                                 .gap(px(7.))
                                 .pl(px(7.))
                                 .pr(px(TRAILING))
-                                .py(px(4.5))
+                                .py(px(4.))
                                 .rounded(px(CORNER))
                                 .when(active, |s| s.bg(p.selected))
                                 .when(!active, |s| s.hover(move |s| s.bg(hover))),
@@ -726,6 +726,7 @@ impl Threadbear {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(style::size::SIDEBAR_PREVIEW))
+                                .line_height(px(16.))
                                 .text_color(if active { p.fg } else { p.secondary })
                                 .when(active, |s| s.font_medium())
                                 .child(label.to_owned()),
@@ -903,9 +904,9 @@ impl Threadbear {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(style::size::SIDEBAR_HEADING))
-                .line_height(px(16.))
-                .font_semibold()
+                .text_size(px(style::size::SIDEBAR_TITLE))
+                .line_height(px(17.))
+                .when(open, |s| s.font_medium())
                 .text_color(title_color)
                 .child(project.title.clone()),
         )

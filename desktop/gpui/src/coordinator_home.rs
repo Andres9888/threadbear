@@ -29,8 +29,17 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.selected.as_deref() != Some(coordinator.thread_id.as_str()) || self.pane.is_none() {
+            // Opening the coordinator's backing thread during render is internal
+            // setup for the project page, not a navigation step: recording it
+            // would push a duplicate entry with `project: None` and trap Back
+            // inside the coordinated project.
+            let was = self.restoring_place;
+            self.restoring_place = true;
             self.open(coordinator.thread_id.clone(), window, cx);
             self.projects.open = Some(project.id.clone());
+            self.restoring_place = was;
+            let now = self.place();
+            self.history.settle_current(now);
         }
         // The tabs sit in the bar beside Pause and the arrows (`render_coordinator_bar`)
         // and drop to a row of their own here only when the panel's too narrow
