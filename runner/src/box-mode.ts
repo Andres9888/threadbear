@@ -302,8 +302,6 @@ export function setSaveHold(home: string, state: 'saving' | 'settled' | undefine
   writeBoxSecrets(home, state ? { ...rest, saveHold: state } : rest);
 }
 
-// The repo's folder name, from its origin ("threadbear" from
-// https://github.com/mikecann/threadbear.git).
 export const GIT_CREDENTIAL_HELPER = path.join(import.meta.dirname, 'box-git-credential.ts');
 const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
@@ -327,6 +325,8 @@ export function setGitCredentialHelper(home: string, o: { userHome?: string; nod
   }
 }
 
+// The repo's folder name, from its origin ("threadbear" from
+// https://github.com/mikecann/threadbear.git).
 export function repoFolderName(origin: string): string {
   const last = origin.replace(/[?#].*$/, '').replace(/\/+$/, '').split(/[/:]/).pop() ?? '';
   const name = last.replace(/\.git$/, '');
