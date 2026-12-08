@@ -1073,6 +1073,46 @@ test('models() asks a short-lived process for model/list without hidden models',
   assert.deepEqual(codexModelChoices([{ id: 'gpt-reserve', hidden: true }, null, { id: '' }]), []);
 });
 
+// THREADBEAR-3T (8 Dec 2026): Codex's usage read doesn't renew an expired
+// access token (a turn would), and a login held out of room runs no turns, so
+// every recheck got a 401. Ask Codex to refresh it and read once more.
+const EXPIRED = 'failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; body={"error":{"message":"Your authentication token has expired. Please try refreshing it.","code":"token_expired"}}';
+
+test('readLimits refreshes an expired token and reads again; a refresh that fails leaves the 401', async () => {
+  const f = await fake();
+  const adapter = new CodexAdapter({ codexBinary: () => f.bin, registry: new ProcessRegistry(tmp(), nullLogger), log: nullLogger, normalizer: spyNormalizer().factory });
+  const p = adapter.readLimits(account);
+  const conn = await f.next();
+  const answer = conn.auto.get('account/rateLimits/read')!;
+  conn.auto.delete('account/rateLimits/read');
+  await conn.init();
+  conn.fail((await conn.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  await conn.request('account/rateLimits/read').then((req) => conn.respond(req.id, answer(null, {})));
+  const l = await p;
+  assert.equal(l?.windows[0]?.remainingPercent, 95);
+  assert.ok(conn.sent('account/read').some((m) => (m.params as { refreshToken?: boolean } | undefined)?.refreshToken === true), 'asked Codex to refresh the token');
+
+  // A spent refresh token: the read still fails with Codex's 401, once more only.
+  const q = adapter.readLimits(account);
+  const c2 = await f.next();
+  c2.auto.delete('account/rateLimits/read');
+  await c2.init();
+  c2.fail((await c2.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  c2.fail((await c2.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  await assert.rejects(q, /401 Unauthorized/);
+  assert.equal(c2.sent('account/rateLimits/read').length, 2);
+
+  // Any other failure isn't retried.
+  const r = adapter.readLimits(account);
+  const c3 = await f.next();
+  c3.auto.delete('account/rateLimits/read');
+  await c3.init();
+  c3.fail((await c3.request('account/rateLimits/read')).id, -32603, 'failed to fetch codex rate limits: 503 Service Unavailable');
+  await assert.rejects(r, /503/);
+  assert.equal(c3.sent('account/rateLimits/read').length, 1);
+  assert.ok(!c3.sent('account/read').some((m) => (m.params as { refreshToken?: boolean } | undefined)?.refreshToken));
+});
+
 test('archive() archives in a short-lived process and closes it', async () => {
   const f = await fake();
   const adapter = new CodexAdapter({ codexBinary: () => f.bin, registry: new ProcessRegistry(tmp(), nullLogger), log: nullLogger, normalizer: spyNormalizer().factory });

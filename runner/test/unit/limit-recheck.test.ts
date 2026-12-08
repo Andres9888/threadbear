@@ -540,3 +540,48 @@ test('refreshNow reads eligible logins in parallel, respects soft vs force coold
   await r.refreshNow({ force: true });
   assert.deepEqual(reads, ['codex-stale', 'codex-fresh', 'codex-stale', 'codex-fresh']);
 });
+
+// THREADBEAR-3T (8 Dec 2026): codex-1's sign-in ran out while it was held out
+// of room, so no turn noticed. Every recheck warned "couldn't read a login's
+// limits again" with Codex's 401, and the login still showed as signed in.
+test("a read refused for the login's sign-in counts it signed out, with no warning and no quick retry", async () => {
+  const accounts = [codex('codex-1', { week: 0, blocked: true }), codex('codex-main', { week: 0 })];
+  const clock = new FakeClock(T0);
+  const reads: string[] = [];
+  const warned: string[] = [];
+  const refused: { id: string; error: string }[] = [];
+  const err = 'CodexRpcError: failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized';
+  const adapter = {
+    provider: 'codex',
+    readLimits: async (a: Account) => {
+      reads.push(a.id);
+      throw new Error(a.id === 'codex-1' ? err : 'app-server went away');
+    },
+  } as unknown as AgentAdapter;
+  const log = { ...nullLogger, warn: (msg: string, f?: { accountId?: string }) => warned.push(`${f?.accountId}: ${msg}`) };
+  const r = new LimitRecheck({
+    clock,
+    log,
+    accounts: () => accounts,
+    adapters: { codex: adapter },
+    record: () => {},
+    // The runner's: Codex's own sign-in errors (isCodexAuthError).
+    refused: (a, error) => {
+      if (!error.includes('401')) return false;
+      refused.push({ id: a.id, error });
+      return true;
+    },
+  });
+  r.start();
+  clock.advance(FIRST_RECHECK_MS);
+  await settle();
+  assert.deepEqual(reads, ['codex-1', 'codex-main']);
+  assert.deepEqual(refused.map((x) => x.id), ['codex-1']);
+  assert.match(refused[0]!.error, /401 Unauthorized/);
+  assert.deepEqual(warned, ["codex-main: couldn't read a login's limits again"], 'only the other failure warns');
+  // No two-minute retry for the refused one; the other still gets its own.
+  clock.advance(FAILED_RETRY_MS);
+  await settle();
+  assert.deepEqual(reads, ['codex-1', 'codex-main', 'codex-main']);
+  r.stop();
+});
