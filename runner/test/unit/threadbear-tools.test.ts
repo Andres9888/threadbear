@@ -17,6 +17,7 @@ import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.
 import { toolTitle } from '../../src/tools.ts';
 import { ThreadRouter } from '../../src/handover.ts';
 import { startedHeader } from '../../src/cross-runner.ts';
+import { makePng } from '../helpers/png.ts';
 import { FAR_REPORT, farReportText } from '../../src/far-reports.ts';
 
 function start(h: ReturnType<typeof makeHarness>, text = 'Fix the tests', extra: Record<string, unknown> = {}) {
@@ -1813,6 +1814,29 @@ test('end_turn asks once about an ask pointing at another thread with no link, a
   assert.deepEqual(toPhoneAsk({ action: 'x', links: [{ title: 'Open its thread', url: `thread:${app.id}` }, { title: 'File', url: '/tmp/a.png' }] }).links, [{ title: 'Open its thread', url: `thread:${app.id}` }]);
 });
 
+// An ask's review:<id> link names one of this thread's own reviews. On 8 Dec
+// an agent linked review:latest: the button showed and the app said "Review
+// not found: latest". Refused here, naming the ids there are.
+test('end_turn refuses a review link that is not one of this thread\'s reviews', async () => {
+  const h = makeHarness();
+  const { thread, s } = start(h);
+  const shot = path.join(h.home, 'a.png');
+  fs.writeFileSync(shot, makePng(20, 20));
+  const { review } = h.runner.createReview(thread.id, { title: 'Today layouts', options: [{ id: 'A', title: 'Number first', path: shot }, { id: 'B', title: 'Rings', path: shot }] });
+  s.text('m1', 'Three layouts are up.');
+  const call = tools(h, thread.id, undefined, () => true).call;
+  const card = (url: string) => ({ asks: [{ question: 'Which Today layout?', links: [{ title: 'Compare them', url }] }] });
+  toolCall(s, 'e1', END_TURN, card('review:latest'));
+  const refused = await call('end_turn', card('review:latest'));
+  assert.equal(refused.error, true);
+  assert.match(refused.text, /^Not ended: review:latest isn't one of this thread's reviews/);
+  assert.match(refused.text, new RegExp(`review:${review.id}`));
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: false, text: refused.text, truncated: false, images: [] } });
+  toolCall(s, 'e2', END_TURN, card(`review:${review.id}`));
+  const fine = await call('end_turn', card(`review:${review.id}`));
+  assert.equal(fine.error, false, fine.text);
+});
+
 test('end_turn asks once when a thread another started passed its work to a thread still open (b54f1d46, 4 Dec)', async () => {
   // The Omi sweep sent its bugs and cost numbers to the thread moving
   // Earshot onto Modal, then asked Mike that thread's question itself.
@@ -2140,9 +2164,12 @@ test('end_turn asks once for a card with answers to be read as the user will, in
     const rev = makeHarness();
     const r = start(rev);
     r.s.text('m1', 'Two mockups ready.');
+    const shot = path.join(rev.home, 'a.png');
+    fs.writeFileSync(shot, makePng(20, 20));
+    const { review } = rev.runner.createReview(r.thread.id, { title: 'Layouts', options: [{ id: 'A', title: 'A', path: shot }, { id: 'B', title: 'B', path: shot }] });
     const reviewCard = oneReply
-      ? { asks: [{ question: 'Which layout?', options: [{ label: 'A' }, { label: 'B' }], links: [{ title: 'Compare them', url: 'review:abc-123' }] }] }
-      : { summary: ['Two mockups ready.'], asks: [{ action: 'Which layout?', why: 'Compare them.', options: ['A', 'B'], links: [{ title: 'Compare them', url: 'review:abc-123' }] }] };
+      ? { asks: [{ question: 'Which layout?', options: [{ label: 'A' }, { label: 'B' }], links: [{ title: 'Compare them', url: `review:${review.id}` }] }] }
+      : { summary: ['Two mockups ready.'], asks: [{ action: 'Which layout?', why: 'Compare them.', options: ['A', 'B'], links: [{ title: 'Compare them', url: `review:${review.id}` }] }] };
     toolCall(r.s, 'e1', END_TURN, reviewCard);
     const revOk = await endTurnOf(rev, r.thread.id, oneReply)(reviewCard);
     assert.equal(revOk.error, false, revOk.text);

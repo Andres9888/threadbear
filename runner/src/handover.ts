@@ -1168,6 +1168,11 @@ export class ThreadRouter implements ThreadControl {
     return e ? e.call('reviews.create', {threadId, ...input}) : this.runner.createReview(threadId, input);
   }
 
+  async listReviews(threadId: string): Promise<ReturnType<Runner['listReviews']>> {
+    const e = this.away(threadId);
+    return e ? e.call('reviews.list', {threadId}) : this.runner.listReviews(threadId);
+  }
+
   // Only a thread's own agent makes its buttons, from its CLI on the
   // runner that has the thread, so this never goes elsewhere either.
   createButton(threadId: string, input: Parameters<Runner['createButton']>[1]): ReturnType<Runner['createButton']> {

@@ -68,6 +68,7 @@ type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => i
 export type ThreadControl = {
   hello: Runner['hello'];
   createReview?: (...args: Parameters<Runner['createReview']>) => Aw<ReturnType<Runner['createReview']>>;
+  listReviews?: (...args: Parameters<Runner['listReviews']>) => Aw<ReturnType<Runner['listReviews']>>;
   createButton?: (...args: Parameters<Runner['createButton']>) => Aw<ReturnType<Runner['createButton']>>;
   folderPanel?: (...args: Parameters<Runner['folderPanel']>) => ReturnType<Runner['folderPanel']>;
   pin?: (...args: Parameters<Runner['pin']>) => Aw<ReturnType<Runner['pin']>>;
@@ -719,6 +720,20 @@ export function buildThreadbearTools(
       if (whole === m[1]) continue;
       throw new Error(`Not ended: an ask link needs the whole thread id. Use thread:${whole} for ${link.url}, and call end_turn again.`);
     }
+  };
+
+  // An ask's review:<id> links, each one of this thread's own reviews: the
+  // app opens it by that id, and on 8 Dec an agent's review:latest showed a
+  // button that only said "Review not found: latest". Refused here, naming
+  // the ids there are.
+  const checkReviewLinks = async (asks: { links?: { url: string }[] }[]): Promise<void> => {
+    const urls = asks.flatMap((a) => a.links ?? []).map((l) => l.url).filter((u) => /^review:/i.test(u));
+    if (!urls.length || !control.listReviews) return;
+    const { reviews } = await control.listReviews(selfId);
+    const bad = urls.find((u) => !reviews.some((r) => r.id === u.slice('review:'.length)));
+    if (!bad) return;
+    const known = reviews.slice(-3).reverse().map((r) => `review:${r.id} (${r.title})`);
+    throw new Error(`Not ended: ${bad} isn't one of this thread's reviews. ${known.length ? `Link one of these, newest first: ${known.join(', ')}` : 'This thread has none: leave the link out'}, and call end_turn again.`);
   };
 
   // This runner's threads only: the tools that change a thread's settings,
@@ -2130,6 +2145,7 @@ export function buildThreadbearTools(
           throw new Error(tryFirstNudge());
         }
         if (needs === 'you') await checkThreadLinks(asks);
+        if (needs === 'you') await checkReviewLinks(asks);
         if (needs === 'you' && hasDeadEnd(asks) && !alreadyNoted('deadEnd', events, deadEndNudged(events))) {
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks));
@@ -2283,6 +2299,7 @@ export function buildThreadbearTools(
           throw new Error(tryFirstNudge());
         }
         if (needs === 'you') await checkThreadLinks(asks ?? []);
+        if (needs === 'you') await checkReviewLinks(asks ?? []);
         if (needs === 'you' && hasDeadEnd(asks ?? []) && !alreadyNoted('deadEnd', events, deadEndNudged(events))) {
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks ?? []));

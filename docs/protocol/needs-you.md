@@ -46,7 +46,9 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   to three) are where to go to do it or judge it, `{ title, url }`: a web
   page (`http(s)://`), a file or folder on Mike's Mac (`file://`, an
   absolute or `~` path), or `review:<id>`, one of the thread's design
-  reviews (the id `show_options` returned, letters, digits and dashes), or
+  reviews (the id `show_options` returned, letters, digits and dashes;
+  end_turn refuses one that isn't, such as `review:latest`, naming the
+  thread's newest ids), or
   `thread:<id>` (a whole id); anything else is dropped. The app shows a
   picture, PDF, text file or page in the pane, opens a review's window as
   its card does, and opens anything else (a
