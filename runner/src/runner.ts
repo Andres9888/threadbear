@@ -3299,7 +3299,7 @@ export class Runner {
     // A retry after a partial append (e.g. user.message wrote before ENOSPC
     // failed turn.started or a later note) reuses the original rows for this
     // turnId rather than duplicating them in the transcript.
-    const recent = rec.lastSeq > 0 ? this.store.log(rec.id).read(Math.max(1, rec.lastSeq - 32), rec.lastSeq) : [];
+    const recent = rt.queueFailed && rec.lastSeq > 0 ? this.store.log(rec.id).read(Math.max(1, rec.lastSeq - 32), rec.lastSeq) : [];
     const existingMessage = recent.find(e => e.type === 'user.message' && e.turnId === msg.turnId);
     const reviewMessage = msg.reviewId ? (existingMessage ?? this.store.log(rec.id).read(1, rec.lastSeq).find(e => e.type === 'user.message' && e.reviewId === msg.reviewId && e.turnId === msg.turnId)) : undefined;
     const scheduledMessage = msg.scheduledSince !== undefined ? this.scheduledMessage(st, msg.turnId, msg.scheduledSince) : undefined;
