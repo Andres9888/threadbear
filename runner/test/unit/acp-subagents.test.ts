@@ -179,6 +179,42 @@ function makeRig(o: {
   };
 }
 
+test('opening an OpenCode DB loads node:sqlite lazily and suppresses only its ExperimentalWarning', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const subagents = path.join(import.meta.dirname, '..', '..', 'src', 'adapters', 'acp', 'opencode-subagents.ts');
+  const tally = path.join(import.meta.dirname, '..', '..', 'src', 'token-tally.ts');
+  const helper = path.join(import.meta.dirname, '..', '..', 'src', 'sqlite.ts');
+  // 1. Importing opencode-subagents and token-tally does not trigger sqlite load or warning.
+  const eagerCheck = `
+    const orig = process.emitWarning;
+    let sqliteWarned = false;
+    process.emitWarning = function(w, ...r) {
+      const msg = typeof w === "string" ? w : w.message;
+      if (/SQLite/.test(msg)) sqliteWarned = true;
+      return orig.call(this, w, ...r);
+    };
+    await import(${JSON.stringify(subagents)});
+    await import(${JSON.stringify(tally)});
+    if (sqliteWarned) process.exit(9);
+  `;
+  const r0 = spawnSync(process.execPath, ['--input-type=module', '-e', eagerCheck], { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
+  assert.equal(r0.status, 0, r0.stderr);
+  assert.doesNotMatch(r0.stderr, /SQLite/);
+
+  // 2. openSqlite works, suppresses SQLite ExperimentalWarning, and preserves other warnings.
+  const openCheck = `
+    const { openSqlite } = await import(${JSON.stringify(helper)});
+    const db = openSqlite(":memory:");
+    db.prepare("SELECT 1").get();
+    db.close();
+    process.emitWarning("other", "ExperimentalWarning");
+  `;
+  const r1 = spawnSync(process.execPath, ['--input-type=module', '-e', openCheck], { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.doesNotMatch(r1.stderr, /SQLite/);
+  assert.match(r1.stderr, /ExperimentalWarning: other/);
+});
+
 test('OpenCode sub-agent keeps thread in Running, populates Highlights subagents, survives idleMs, and transitions cleanly on wake', async () => {
   const clock = new FakeClock();
   const state = new Map<string, OpencodeSubagentSnapshot>([
