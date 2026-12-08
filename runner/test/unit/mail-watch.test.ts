@@ -540,6 +540,7 @@ test('mailWatch: a throwing apply in a batch still saves earlier emails as seen 
   const woke: string[] = [];
   const started: string[] = [];
   const warned: string[] = [];
+  const marked: MailDecision[][] = [];
   let failSecond = true;
   const w = new MailWatch({
     home,
@@ -548,8 +549,11 @@ test('mailWatch: a throwing apply in a batch still saves earlier emails as seen 
     log: { ...quietLog, warn: (m: string) => void warned.push(m) } as unknown as Logger,
     timeZone: 'Australia/Perth',
     looks: () => true,
-    settings: () => ({ command: 'fetch', decisions: [path.join(userHome, 'MEMORY.md')] }),
+    settings: () => ({ command: 'fetch', markCommand: 'mark', decisions: [path.join(userHome, 'MEMORY.md')] }),
     run: async () => JSON.stringify([e1, e2, e3, e4]),
+    mark: async (_cmd, decisions) => {
+      marked.push(decisions);
+    },
     generate: async (p): Promise<ModelResult<string>> => {
       if (p.strong) return { ok: true, value: JSON.stringify({ ok: true, why: 'covered' }), model: 'opus' };
       return {
@@ -584,7 +588,13 @@ test('mailWatch: a throwing apply in a batch still saves earlier emails as seen 
   assert.equal(woke.length, 1);
   // b1, b3 and b4 (which already woke PARKED) are persisted as seen; b2 threw before any side effect so stays unseen to retry.
   assert.deepEqual(w.read().seen, ['b1', 'b3', 'b4']);
+  // b4's failed act after waking PARKED is piled for the owner and reported to markCommand.
+  assert.deepEqual(w.read().pile.map((p) => [p.email.id, p.action]), [['b4', 'Fourth act']]);
+  const b4Marked = marked[0]?.find((d) => d.email.id === 'b4');
+  assert.equal(b4Marked?.outcome, 'handled');
+  assert.deepEqual(b4Marked?.actions, ['woke', 'piled']);
   assert.match(warned.join('\n'), /failed to handle email/);
+  assert.match(warned.join('\n'), /failed to act on email/);
 
   // Next look retries only b2 and does not re-act on b1, b3 or re-wake b4.
   failSecond = false;

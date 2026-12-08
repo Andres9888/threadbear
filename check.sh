@@ -17,7 +17,8 @@
 #
 #   (no options)  runner typecheck, unit tests and deploy tests, then the
 #                 desktop app's Rust tests and build (desktop/)
-#   --quick       runner typecheck and unit tests, plus
+#   --quick       runner typecheck and unit tests, macOS runner deploy tests
+#                 when deploy/launcher files changed, plus
 #                 the desktop app's core and client tests when
 #                 desktop/ changed, the public site's build (site/)
 #                 when it or the guide changed, and the GPUI specs'
@@ -53,9 +54,12 @@
 # their own, one at a time, and a pass then counts: the step's line lists
 # the tests that needed it (runner_unit_tests, below, says why).
 #
-# The deploy tests (a few minutes) only run when something they cover
-# changed from main: runner/scripts/, launch.mjs, the launcher or the tests
-# themselves. The iPhone app's ThreadbearKit
+# The deploy tests (a few minutes, macOS only) run in --quick too whenever
+# something they cover changed from main: runner/scripts/*.{mjs,sh},
+# launch.mjs, the launcher, the tests themselves, or the runner/src modules
+# those scripts import (convex-admin, platform, rpc-auth, safe-git,
+# secure-url, startup-env, system-tools, trusted-fs). They stay out of
+# --runner so self-update checks can still run on a Linux host. The iPhone app's ThreadbearKit
 # tests run with any of the options when ios/ or shared/cases changed
 # (IOS_NEEDS, below), --quick included, so
 # `tb land` runs them (MicTapTests guards a crash the phone hit twice).
@@ -901,7 +905,7 @@ runner_unit_tests
 if [ "$RUNNER_ONLY" = 0 ] && in_part "runner deploy tests"; then
   if [ "$(uname -s)" != Darwin ]; then
     printf 'skip  %-20s (%s)\n' "runner deploy tests" "macOS only: uses plutil and codesign"
-  elif needed '^runner/(scripts/[^/]*\.(mjs|sh)$|launch\.mjs$|launcher/|test/deploy/|src/(safe-git|rpc-auth|convex-admin|secure-url|platform|system-tools)\.ts$)'; then
+  elif needed '^runner/(scripts/[^/]*\.(mjs|sh)$|launch\.mjs$|launcher/|test/deploy/|src/(convex-admin|platform|rpc-auth|safe-git|secure-url|startup-env|system-tools|trusted-fs)\.ts$)'; then
     step "runner deploy tests" "$ROOT/runner" bash test/deploy/run.sh
   else
     skip "runner deploy tests" "nothing they cover changed"

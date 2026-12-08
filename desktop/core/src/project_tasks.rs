@@ -188,12 +188,14 @@ pub fn decode_list(value: &Value) -> Vec<ProjectTask> {
 
 /// Merges a `tasks.list` reply into the current per-project map without
 /// clobbering any project that already received a newer `tasks.updated`
-/// notification while `tasks.list` was in flight, and keeping optimistic
-/// `pending:` tasks created locally in the meantime.
+/// notification while `tasks.list` was in flight, preserving optimistic
+/// `pending:` creates and single-task optimistic edits (when the loaded row
+/// isn't strictly newer).
 pub fn merge_loaded_tasks(
     current: &std::collections::HashMap<String, Vec<ProjectTask>>,
     mut loaded: std::collections::HashMap<String, Vec<ProjectTask>>,
     updated_projects: &std::collections::HashSet<String>,
+    optimistic_tasks: &std::collections::HashMap<String, ProjectTask>,
 ) -> std::collections::HashMap<String, Vec<ProjectTask>> {
     for project_id in updated_projects {
         match current.get(project_id) {
@@ -219,6 +221,16 @@ pub fn merge_loaded_tasks(
                 .entry(project_id.clone())
                 .or_default()
                 .extend(pending);
+        }
+    }
+    for opt in optimistic_tasks.values() {
+        if updated_projects.contains(&opt.project_id) {
+            continue;
+        }
+        if let Some(list) = loaded.get_mut(&opt.project_id) {
+            if let Some(slot) = list.iter_mut().find(|t| t.id == opt.id && t.rev <= opt.rev) {
+                *slot = opt.clone();
+            }
         }
     }
     loaded
@@ -474,8 +486,15 @@ mod tests {
             ("p_c".into(), vec![mk("p_c", "t_c", 1, "Project C")]),
         ]);
         let updated = HashSet::from(["p_a".to_owned(), "p_cleared".to_owned()]);
+        let mut opt_c = mk("p_c", "t_c", 1, "Project C");
+        opt_c.state = State::Done;
+        let mut opt_stale = mk("p_b", "t_b", 1, "Stale optimistic B");
+        opt_stale.state = State::Done;
+        let mut loaded = loaded;
+        loaded.get_mut("p_b").unwrap()[0].rev = 2; // server moved ahead on another device
+        let optimistic = HashMap::from([("t_c".to_owned(), opt_c), ("t_b".to_owned(), opt_stale)]);
 
-        let merged = merge_loaded_tasks(&current, loaded, &updated);
+        let merged = merge_loaded_tasks(&current, loaded, &updated, &optimistic);
         assert_eq!(
             merged["p_a"]
                 .iter()
@@ -484,19 +503,13 @@ mod tests {
             vec!["t_a_new"]
         );
         assert!(merged["p_cleared"].is_empty());
-        assert_eq!(
-            merged["p_b"]
-                .iter()
-                .map(|t| t.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["t_b"]
-        );
+        assert_eq!(merged["p_b"][0].state, State::Todo); // newer server rev 2 wins over rev 1 optimistic
         assert_eq!(
             merged["p_c"]
                 .iter()
-                .map(|t| t.id.as_str())
+                .map(|t| (t.id.as_str(), t.state))
                 .collect::<Vec<_>>(),
-            vec!["t_c", "pending:1"]
+            vec![("t_c", State::Done), ("pending:1", State::Todo)]
         );
     }
 }
