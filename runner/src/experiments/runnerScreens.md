@@ -12,7 +12,7 @@ reminder: b28ac48b
 Each runner you've given a screen address gets a screen icon in the Runners panel, beside its build. Clicking it opens that address in your browser: a remote screen you already run on that machine, such as a [Voxl](https://github.com/tembo/voxl) stream behind `tailscale serve`. Threadbear doesn't start, reach or check the screen itself. Addresses go in this Mac's `runner.json`, keyed by the runner's name or id:
 
 ```json
-"screens": { "Tinker Desk": "https://tinker-desk.example.ts.net:6901/" }
+"screens": { "studio": "https://studio.example.ts.net:6901/" }
 ```
 
 Only https addresses, or http on this Mac (`localhost`, `127.0.0.1`), are used. An address can carry the screen's sign-in (Voxl's `?token=`); it stays in this Mac's `runner.json` and the browser's history, and never goes to the backend.

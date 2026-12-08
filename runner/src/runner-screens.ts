@@ -5,7 +5,7 @@
 // browser. Nothing here starts, reaches or checks the screen itself, and
 // nothing goes to the backend: the addresses stay in this Mac's runner.json.
 //
-//   "screens": { "Tinker Desk": "https://tinker-desk.example.ts.net:6901/" }
+//   "screens": { "studio": "https://studio.example.ts.net:6901/" }
 //
 // Keyed by a runner's name (any case) or id. Only https addresses, or http
 // on this Mac's own loopback, are passed on.
