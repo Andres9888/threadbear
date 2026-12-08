@@ -686,7 +686,7 @@ fn step(
                 None => None,
             };
             // Appearance's Font by its saved name ("system", "serif", "mono",
-            // "allo", "dyslexic"), for comparing shots of each without the menu.
+            // "allo", "opendyslexic"), for comparing shots of each without the menu.
             if let Some(name) = cmd["font"].as_str() {
                 let font = crate::style::Font::ALL
                     .into_iter()
