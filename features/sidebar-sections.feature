@@ -75,6 +75,18 @@ Feature: Section headings in the sidebar
     When I open the Inbox's group menu
     Then the group menu ticks "Folder" and nothing else
 
+  # Mike, 8 Dec: groups start folded, and a shift-click opens or folds them all.
+  @sidebar.sort
+  Scenario: Inbox groups start folded and shift-click opens them all
+    When I group the Inbox by folder
+    Then every Inbox group is folded
+    When I click the "misc" group
+    Then only the "misc" group is open
+    When I shift-click the "photo-sync" group
+    Then every Inbox group is open
+    When I shift-click the "misc" group
+    Then every Inbox group is folded
+
   @sidebar.sections
   Scenario: A quiet thread with a check-in booked waits under Hibernating
     Given the "Inbox" section lists "Add dark mode to the dashboard"

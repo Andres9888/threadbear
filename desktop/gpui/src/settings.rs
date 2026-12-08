@@ -56,9 +56,10 @@ pub struct Saved {
     pub inbox_order: Option<String>,
     /// `inboxGroup`: `InboxGroup`'s name. None groups nothing.
     pub inbox_group: Option<String>,
-    /// `collapsedInboxGroups`: the Inbox's groups folded away, by group
-    /// ("project:<id>", "folder:<path>", "machine:<runner>").
-    pub collapsed_inbox_groups: Option<Vec<String>>,
+    /// `expandedInboxGroups`: the Inbox's groups opened up, by group
+    /// ("project:<id>", "folder:<path>", "machine:<runner>"); the rest
+    /// start folded.
+    pub expanded_inbox_groups: Option<Vec<String>>,
     /// `appearance`: "system", "light" or "dark" (`AppAppearance`).
     pub appearance: Option<String>,
     /// Appearance's accent, `style::Accent`'s name. None is the system's.

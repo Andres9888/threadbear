@@ -602,9 +602,9 @@ impl Threadbear {
         let mut sidebar = crate::sidebar::SidebarState::new(cx);
         sidebar.order = settings.inbox_order();
         sidebar.group = settings.inbox_group();
-        sidebar.folded_groups = settings
+        sidebar.open_groups = settings
             .saved
-            .collapsed_inbox_groups
+            .expanded_inbox_groups
             .iter()
             .flatten()
             .cloned()

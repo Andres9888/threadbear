@@ -1119,9 +1119,9 @@ impl Threadbear {
         self.settings.set_section_order(&self.sidebar.section_order);
         self.settings.set_inbox_order(self.sidebar.order);
         self.settings.set_inbox_group(self.sidebar.group);
-        let mut folded: Vec<String> = self.sidebar.folded_groups.iter().cloned().collect();
-        folded.sort();
-        self.settings.saved.collapsed_inbox_groups = (!folded.is_empty()).then_some(folded);
+        let mut open: Vec<String> = self.sidebar.open_groups.iter().cloned().collect();
+        open.sort();
+        self.settings.saved.expanded_inbox_groups = (!open.is_empty()).then_some(open);
         self.save_settings_soon(cx);
     }
 

@@ -72,6 +72,26 @@ Then('the Inbox has a {string} group', async function (this: ThreadbearWorld, ti
   await this.until(`a ${title} group`, (d) => d.sidebar.group === 'folder' && (d.sidebar.groups ?? []).some((g) => g.title === title));
 });
 
+Then('every Inbox group is folded', async function (this: ThreadbearWorld) {
+  await this.until('every group folded', (d) => (d.sidebar.groups ?? []).length > 0 && (d.sidebar.groups ?? []).every((g) => g.folded));
+});
+
+Then('every Inbox group is open', async function (this: ThreadbearWorld) {
+  await this.until('every group open', (d) => (d.sidebar.groups ?? []).length > 0 && (d.sidebar.groups ?? []).every((g) => !g.folded));
+});
+
+Then('only the {string} group is open', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`only ${title} open`, (d) => (d.sidebar.groups ?? []).every((g) => g.folded === (g.title !== title)));
+});
+
+When('I click the {string} group', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'inbox-group', toggle: title });
+});
+
+When('I shift-click the {string} group', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'inbox-group', toggle: title, all: true });
+});
+
 When('I open the Inbox\'s group menu', async function (this: ThreadbearWorld) {
   const said = await this.app.do({ cmd: 'realMenu', tipPrefix: 'Group', ticks: true });
   const at = said.indexOf('[');

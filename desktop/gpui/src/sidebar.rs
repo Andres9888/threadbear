@@ -516,10 +516,11 @@ pub(crate) enum MenuAction {
 /// The sidebar's own state; the app holds one of these (`Threadbear::sidebar`).
 pub(crate) struct SidebarState {
     pub(crate) order: InboxOrder,
-    /// What the Inbox's rows are grouped by, and the groups folded away
-    /// (`InboxGroup`, keyed as `group_fold_key` makes them).
+    /// What the Inbox's rows are grouped by, and the groups opened up
+    /// (`InboxGroup`, keyed as `group_fold_key` makes them): a group starts
+    /// folded, as Mike asked on 8 Dec.
     pub(crate) group: InboxGroup,
-    pub(crate) folded_groups: HashSet<String>,
+    pub(crate) open_groups: HashSet<String>,
     /// Section headings' order in the Threads sidebar, persisted in settings.
     pub(crate) section_order: Vec<&'static str>,
     /// The row under the pointer.
@@ -673,7 +674,7 @@ impl SidebarState {
         SidebarState {
             order: InboxOrder::default(),
             group: InboxGroup::default(),
-            folded_groups: HashSet::new(),
+            open_groups: HashSet::new(),
             section_order: threadbear_core::section_drag::DEFAULT_SECTION_ORDER.to_vec(),
             hovered: None,
             hover_override: None,
@@ -3221,12 +3222,35 @@ impl Threadbear {
         format!("{}:{}", self.sidebar.group.name(), span.key)
     }
 
+    /// Opens or folds an Inbox group, or with `all` every group the way
+    /// this one goes.
+    fn toggle_inbox_group(&mut self, fold_key: &str, all: bool, cx: &mut Context<Self>) {
+        let open = !self.sidebar.open_groups.contains(fold_key);
+        let keys: Vec<String> = if all {
+            self.shown_inbox_groups(cx, now_ms())
+                .iter()
+                .map(|s| self.group_fold_key(s))
+                .collect()
+        } else {
+            vec![fold_key.to_owned()]
+        };
+        for key in keys {
+            if open {
+                self.sidebar.open_groups.insert(key);
+            } else {
+                self.sidebar.open_groups.remove(&key);
+            }
+        }
+        self.sidebar_settings_changed(cx);
+        cx.notify();
+    }
+
     /// Whether the Inbox row at `index` is in a group folded away.
     fn in_folded_group(&self, groups: &[GroupSpan], index: usize) -> bool {
         groups
             .iter()
             .find(|s| s.contains(index))
-            .is_some_and(|s| self.sidebar.folded_groups.contains(&self.group_fold_key(s)))
+            .is_some_and(|s| !self.sidebar.open_groups.contains(&self.group_fold_key(s)))
     }
 
     /// A group's heading inside the Inbox: a chevron, its project's icon (or
@@ -3240,7 +3264,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fold_key = self.group_fold_key(span);
-        let folded = self.sidebar.folded_groups.contains(&fold_key);
+        let folded = !self.sidebar.open_groups.contains(&fold_key);
         let size = 16.;
         let icon_el = match self.sidebar.group {
             InboxGroup::Project if !span.key.is_empty() => {
@@ -3264,10 +3288,14 @@ impl Threadbear {
                 .skip(span.start)
                 .take(span.len)
                 .any(|t| t.wants_you());
-        let tip = match self.sidebar.group {
+        let name = match self.sidebar.group {
             InboxGroup::Folder if !span.key.is_empty() => span.key.clone(),
             _ => span.title.clone(),
         };
+        let tip = format!(
+            "{} {name}. Shift-click for every group",
+            if folded { "Show" } else { "Fold" }
+        );
         let (fg, secondary, faint) = (p.fg, p.secondary, p.faint);
         let dot = style::needs_you(cx);
         tipped!(
@@ -3283,22 +3311,28 @@ impl Threadbear {
             ElementId::Name(format!("inbox-group-{fold_key}").into()),
             tip
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if !this.sidebar.folded_groups.remove(&fold_key) {
-                this.sidebar.folded_groups.insert(fold_key.clone());
-            }
-            this.sidebar_settings_changed(cx);
-            cx.notify();
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            // Shift, ⌘ or ⌥ opens or folds every group the same way.
+            let mods = ev.modifiers();
+            let all = mods.shift || mods.alt || mods.secondary(cx);
+            this.toggle_inbox_group(&fold_key, all, cx);
         }))
-        .child(div().w(px(8.)).flex_none().child(icon(
-            if folded {
-                "chevron.right"
-            } else {
-                "chevron.down"
-            },
-            8.,
-            faint,
-        )))
+        .child(
+            div()
+                .w(px(14.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(icon(
+                    if folded {
+                        "chevron.right"
+                    } else {
+                        "chevron.down"
+                    },
+                    12.,
+                    faint,
+                )),
+        )
         .child(
             div()
                 .relative()
@@ -4325,7 +4359,7 @@ impl Threadbear {
         let groups: Vec<Value> = self
             .shown_inbox_groups(cx, now)
             .iter()
-            .map(|g| json!({ "title": g.title, "count": g.len, "folded": self.sidebar.folded_groups.contains(&self.group_fold_key(g)) }))
+            .map(|g| json!({ "title": g.title, "count": g.len, "folded": !self.sidebar.open_groups.contains(&self.group_fold_key(g)) }))
             .collect();
         json!({ "mode": "inbox", "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key() })
     }
@@ -5143,6 +5177,23 @@ pub(crate) fn automation(
                 t.sidebar.archive_limit += rows::ARCHIVE_STEP;
                 cx.notify();
             });
+            Ok(json!("ok"))
+        }
+        // `toggle`: a group's title, clicked open or shut; `all` as a
+        // shift-click, for every group.
+        "inbox-group" if cmd["toggle"].is_string() => {
+            let title = cmd["toggle"].as_str().unwrap_or_default();
+            let all = cmd["all"].as_bool() == Some(true);
+            app.update(cx, |t, cx| {
+                let key = t
+                    .shown_inbox_groups(cx, now_ms())
+                    .iter()
+                    .find(|s| s.title == title)
+                    .map(|s| t.group_fold_key(s))
+                    .ok_or_else(|| format!("no Inbox group called {title:?}"))?;
+                t.toggle_inbox_group(&key, all, cx);
+                Ok::<_, String>(())
+            })?;
             Ok(json!("ok"))
         }
         "inbox-group" => {
