@@ -1020,7 +1020,7 @@ test("245: a schedule that sends to a thread keeps its ceiling as before, with n
   assert.match(sched.list().find((s) => s.id === sc.id)!.lastRun?.note ?? '', /Paused, not sent/);
 });
 
-test("245: one an Auto thread reworded before the fix runs no higher than the default as the fix first starts, until Mike changes it", async () => {
+test("245: one an Auto thread reworded before the fix runs no higher than the default as the fix first starts, until Mike sets its mode", async () => {
   const h = harness();
   h.runner.cfg.defaults.permissionMode = 'auto';
   let sched = scheduler(h);
@@ -1055,16 +1055,13 @@ test("245: one an Auto thread reworded before the fix runs no higher than the de
   sched.stop();
   sched = scheduler(h);
   assert.equal((await sched.find(reworded.id)).defaultMode, 'auto');
-  // Mike resuming it, or giving it a new time, keeps the thread's words: still held.
+  // Mike resuming it, a new time, even new words of his: a title or folder the thread set could stay, so still held.
   const again = (await import('../../src/schedules.ts')).scheduleMethods(sched);
-  await again['schedules.update']({ scheduleId: reworded.id, paused: false, cron: '*/10 * * * *', title: 'Inbox again' });
+  await again['schedules.update']({ scheduleId: reworded.id, paused: false, cron: '*/10 * * * *', text: 'Tidy my inbox' });
   assert.equal((await sched.find(reworded.id)).defaultMode, 'auto');
-  // His own words lift it, for good.
-  await again['schedules.update']({ scheduleId: reworded.id, text: 'Tidy my inbox' });
-  assert.equal((await sched.find(reworded.id)).defaultMode, 'full');
-  sched.stop();
-  sched = scheduler(h);
-  assert.equal((await sched.find(reworded.id)).defaultMode, 'full');
+  // Setting its mode lifts it.
+  await again['schedules.update']({ scheduleId: reworded.id, permissionMode: 'full' });
+  assert.equal((await sched.find(reworded.id)).permissionMode, 'full');
   sched.stop();
 });
 

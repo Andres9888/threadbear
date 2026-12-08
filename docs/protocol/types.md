@@ -669,8 +669,7 @@ type Schedule = {
                         // that thread's words up; only setting it lifts it.
                         // One a thread changed before that (8 Dec 2026) runs
                         // no higher than the default as the runner first
-                        // started with it, until Mike gives it new text or
-                        // sets its mode
+                        // started with it, until Mike sets its mode
                         // (schedule-modes-since.json; defaultMode says so)
   starThreads?: boolean // each thread it starts begins starred (Starred,
                         // above the Inbox). New-thread ones only

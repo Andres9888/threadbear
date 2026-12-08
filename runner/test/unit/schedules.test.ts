@@ -2912,6 +2912,8 @@ test("245: one that takes the default, made or changed by a thread before the fi
   await b.for('mac-mini', MINI.id).save(row as never);
   const sched = backendScheduler(h);
   h.clock.advance(1000);
+  // Paused from another Mac after this runner started, before its first snapshot: still listed.
+  await b.for('mac-mini', MINI.id).save({ ...row, paused: true, updatedAt: new Date(h.clock.now()).toISOString() } as never);
   await sched.attach(b.for('primary', LAPTOP.id));
   await tick(8);
   h.runner.cfg.defaults.permissionMode = 'full';

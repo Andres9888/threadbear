@@ -650,12 +650,13 @@ export class Scheduler {
   // Mike raising the default later doesn't carry the thread's words up with
   // it. Those changed before that fix aren't set, so the first time this
   // runner starts with it, it notes when and the default then; each of its
-  // own last changed before that, that a thread made or changed (its maker
-  // or authors, "authors" above) any of which isn't on Full here (gone, or
-  // on another runner, counts as not), is listed, at start and as the
+  // own made before that, that a thread made or changed (its maker or
+  // authors, "authors" above) any of which isn't on Full here (gone, or on
+  // another runner, counts as not), is listed, at start and as the
   // backend's rows come (one only there, or the copy lost), and its runs go
-  // no higher than that default until Mike gives it words of his own or
-  // sets its mode. Kept on this Mac beside schedules.json.
+  // no higher than that default until Mike sets its mode. Not his new words:
+  // a title or folder the thread set would stay (Gemini's third review).
+  // Kept on this Mac beside schedules.json.
   private modesLegacy?: { at: string; mode: PermissionMode; ids: Record<string, string> };
   private get modesFile(): string {
     return path.join(this.home, 'schedule-modes-since.json');
@@ -679,7 +680,7 @@ export class Scheduler {
     const since = Date.parse(legacy.at);
     let added = 0;
     for (const rec of this.items.values()) {
-      if (rec.threadId || rec.permissionMode || legacy.ids[rec.id] === rec.createdAt || !this.mine(rec) || !(Date.parse(rec.updatedAt) < since)) continue;
+      if (rec.threadId || rec.permissionMode || legacy.ids[rec.id] === rec.createdAt || !this.mine(rec) || !(Date.parse(rec.createdAt) < since)) continue;
       const by = [rec.createdBy, ...this.authorsOf(rec)].filter((t): t is string => Boolean(t));
       if (!by.some((t) => this.savedMode(t) !== 'full')) continue;
       legacy.ids[rec.id] = rec.createdAt;
@@ -705,13 +706,6 @@ export class Scheduler {
     const legacy = this.modesLegacy;
     const held = legacy && !rec.threadId && legacy.ids[rec.id] === rec.createdAt ? legacy.mode : undefined;
     return held ? lowerMode(now, held) : now;
-  }
-
-  // Mike's change to one listed above: his words now, so it follows the default again.
-  private dropLegacyMode(id: string): void {
-    if (!this.modesLegacy || !(id in this.modesLegacy.ids)) return;
-    delete this.modesLegacy.ids[id];
-    this.saveLegacyModes();
   }
 
   // A thread's saved mode (Plan first as Ask); Ask for one that isn't
@@ -1433,7 +1427,6 @@ export class Scheduler {
     // before the write starts.
     // One gone, or on a draining runner that doesn't say, counts as Ask.
     if (p.ceiling !== undefined && p.by && raises(ceilingMode(p.ceiling), this.savedMode(p.by) ?? 'ask')) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
-    let lifts = false;
     // A copy, so a write the backend turns down changes nothing here.
     const rec: ScheduleRecord = structuredClone(this.mustGet(p.scheduleId));
     this.checkAuthority(rec, p.expectedAuthority);
@@ -1530,9 +1523,6 @@ export class Scheduler {
       const before = this.items.get(rec.id);
       const steers = STEERING.some((k) => rec[k] !== before?.[k]) || (rec.paused === false && before?.paused === true);
       if (restricted && steers && !away && rec.permissionMode === undefined) rec.permissionMode = this.inheritedMode(before ?? rec);
-      // Only Mike's own new words lift a listed one ("inherited modes"):
-      // resuming it, a new time or model, keep the thread's words.
-      else if (!restricted && rec.text !== before?.text) lifts = true;
     } else if (p.starThreads) {
       throw bad("starThreads is for a schedule that starts a new thread each time; star the thread itself instead.");
     } else if ([p.cwd, p.accountId, p.poolId, p.provider, p.model, p.modelFallback, p.effort, p.permissionMode].some((x) => x !== undefined)) {
@@ -1565,7 +1555,6 @@ export class Scheduler {
     if (ceiling !== undefined && raises(this.ceilingOf(rec), ceiling)) this.setCeiling(rec, ceiling);
     await this.put(rec, p.expectedAuthority, { mustExist: true, ...(p.at !== undefined || p.cron !== undefined ? { rearm: true } : {}) });
     if (ceiling !== undefined && ceiling !== this.ceilingOf(rec)) this.setCeiling(rec, ceiling);
-    if (lifts) this.dropLegacyMode(rec.id);
     this.tick();
     return this.view(rec);
   }
