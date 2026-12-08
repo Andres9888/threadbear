@@ -2477,7 +2477,7 @@ export class AcpSession implements AgentSession {
   // switch that fails on Full is let go (setAgentMode): Full only once it's
   // in the mode Full calls for, with no switch still going (Session.fullNow).
   fullNow(): boolean {
-    if (this.state === 'closed' || this.state === 'closing' || this.effectiveMode() !== 'full' || this.modesSettling > 0) return false;
+    if ((this.state !== 'turn' && this.state !== 'ready') || this.effectiveMode() !== 'full' || this.modesSettling > 0) return false;
     const want = this.deps.agent.modeFor('full');
     return (['plan', 'ask', 'auto'] as const).every((m) => this.deps.agent.modeFor(m) === want) || want === this.currentMode;
   }

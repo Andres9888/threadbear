@@ -1518,9 +1518,12 @@ test('fullNow says Full only once the CLI took it with the sandbox off', async (
   state.sandboxWaiters.shift()?.();
   await again;
   const pendingFull = session.setPermissionMode('full');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(state.sandboxWaiters.length, 1, 'the raise is with the CLI');
   const lower = session.setPermissionMode('auto');
   await new Promise((r) => setImmediate(r));
   assert.equal(s.fullNow(), false);
+  state.holdSandbox = false;
   while (state.sandboxWaiters.length) state.sandboxWaiters.shift()!();
   await Promise.all([pendingFull, lower]);
   assert.equal(s.fullNow(), false);
