@@ -110,3 +110,21 @@ Then('the wide table scrolls sideways to show its trailing column without starti
     assert.ok(surfaceAfter.x < surfaceXBeforeSwipe - 50, `expected table to scroll left (Surface ${surfaceXBeforeSwipe} -> ${surfaceAfter.x})`);
   }
 });
+let surfaceXBeforeMiddleDrag: number | undefined;
+When('I hold the middle mouse button over the wide table and drag right', async function (this: ThreadbearWorld) {
+  const drawn = await lines(this);
+  const cell = drawn.find(l => l.text.trim() === 'Offline');
+  assert.ok(cell, `expected the Offline header in view to drag from in ${JSON.stringify(drawn)}`);
+  surfaceXBeforeMiddleDrag = drawn.find(l => l.text.trim() === 'Surface')?.x;
+  const x = Math.round(cell.x + cell.w / 2);
+  const y = Math.round(cell.y + cell.h / 2);
+  okValue(await this.app.do({cmd: 'point', button: 'middle', x, y, toX: x + 400, toY: y}));
+});
+Then('the wide table scrolls back to show its first column', async function (this: ThreadbearWorld) {
+  const drawn = await lines(this);
+  const surface = drawn.find(l => l.text.trim() === 'Surface');
+  assert.ok(surface && surface.w >= 30, `expected the Surface column back in view after a middle drag in ${JSON.stringify(drawn)}`);
+  if (surfaceXBeforeMiddleDrag !== undefined) {
+    assert.ok(surface.x > surfaceXBeforeMiddleDrag + 50, `expected the table to scroll right (Surface ${surfaceXBeforeMiddleDrag} -> ${surface.x})`);
+  }
+});

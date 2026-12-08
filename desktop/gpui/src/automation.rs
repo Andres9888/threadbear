@@ -466,7 +466,9 @@ async fn run(
                 crate::thread::scripted_input(|| {
                     let x = cmd["toX"].as_f64().or(cmd["x"].as_f64()).unwrap_or(0.);
                     let y = cmd["toY"].as_f64().or(cmd["y"].as_f64()).unwrap_or(0.);
-                    window.pointer_up(point(px(x as f32), px(y as f32)), MouseButton::Left, cx);
+                    let button =
+                        crate::automation_compat::point_button(cmd).unwrap_or(MouseButton::Left);
+                    window.pointer_up(point(px(x as f32), px(y as f32)), button, cx);
                     window.render_frame(cx);
                 })
             })

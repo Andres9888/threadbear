@@ -404,8 +404,9 @@ Short tables in replies stay aligned with the prose and as wide as their words
 need. Wide tables, wide Mermaid diagrams, and wide or expanded HTML pages grow
 symmetrically past the reading column when the window has room, and wide tables
 scroll sideways inside the reply on narrower panes (with a visible horizontal
-scrollbar, edge fades, two-finger trackpad swipes, and Shift-scroll) so words
-don't snap mid-word. List items have space between their lines.
+scrollbar, edge fades, two-finger trackpad swipes, Shift-scroll, and dragging
+with the middle mouse button held) so words don't snap mid-word. List items
+have space between their lines.
 
 Inside a thread, rest the pointer on a link for a moment, in a reply or on a
 Needs you card's buttons, to see where it goes: a picture of the file, or
