@@ -994,11 +994,13 @@ test("a thread that changes a schedule's words, folder or timing is named in the
   assert.equal(gate.check('t_full', 'schedules.update', { scheduleId: mikes.id, text: 'x', by: 'someone-else' }).by, 't_full');
   assert.equal(gate.check('t_full', 'schedules.create', { text: 'x', cron: '@daily', createdBy: 'someone-else' }).createdBy, 't_full');
   const m = scheduleMethods(sched);
-  await m['schedules.update']({ scheduleId: mikes.id, title: 'Brief', by: 't_rpc' });
-  assert.deepEqual(sched.editedBy(mikes.id), [thread.id, 't_rpc']);
+  // A thread that's here (one gone counts as Ask, lowered since its call was allowed).
+  const tRpc = h.runner.create({ text: 'Full thread', accountId: 'claude-3', permissionMode: 'full' }).thread.id;
+  await m['schedules.update']({ scheduleId: mikes.id, title: 'Brief', by: tRpc });
+  assert.deepEqual(sched.editedBy(mikes.id), [thread.id, tRpc]);
   // Changing only its check counts: what the check prints goes into each run's message.
   await sched.update({ scheduleId: mikes.id, check: 'printf hi', by: 't_check' });
-  assert.deepEqual(sched.editedBy(mikes.id), [thread.id, 't_rpc', 't_check']);
+  assert.deepEqual(sched.editedBy(mikes.id), [thread.id, tRpc, 't_check']);
   sched.stop();
 });
 
@@ -2896,5 +2898,25 @@ test("245: another runner's schedule that takes its default is left taking it, t
   // This runner's own: kept at the Auto it has, in the backend's row too.
   await sched.update(gate.check(helper.id, 'schedules.update', { scheduleId: here.id, text: 'Reworded' }) as never);
   assert.equal(b.rows.get(here.id)!.permissionMode, 'auto');
+  sched.stop();
+});
+
+test("245: one that takes the default, made or changed by a thread before the fix, is held to the default then even if only the backend has it", async () => {
+  const h = makeHarness();
+  h.runner.cfg.defaults.permissionMode = 'auto';
+  const b = fakeBackend(h.clock, [LAPTOP, MINI]);
+  const maker = h.runner.create({ text: 'Maker', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  const old = new Date(h.clock.now() - 86_400_000).toISOString();
+  // Saved before the fix (no mode set) and never in this runner's copy.
+  const row = { id: 'only-in-backend', title: 'Inbox', text: 'SECURITY_POC', cron: '@daily', paused: false, runs: 0, createdAt: old, updatedAt: old, createdBy: maker.id, runnerId: LAPTOP.id, whenText: 'Every day', nextRunAt: new Date(h.clock.now() + 3_600_000).toISOString() };
+  await b.for('mac-mini', MINI.id).save(row as never);
+  const sched = backendScheduler(h);
+  h.clock.advance(1000);
+  await sched.attach(b.for('primary', LAPTOP.id));
+  await tick(8);
+  h.runner.cfg.defaults.permissionMode = 'full';
+  assert.equal(sched.find('only-in-backend').defaultMode, 'auto');
+  const kept = JSON.parse(fs.readFileSync(path.join(h.home, 'schedule-modes-since.json'), 'utf8'));
+  assert.deepEqual([kept.mode, kept.ids['only-in-backend']], ['auto', old]);
   sched.stop();
 });

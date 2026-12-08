@@ -1035,6 +1035,7 @@ test("245: one an Auto thread reworded before the fix runs no higher than the de
   assert.equal((await sched.find(reworded.id)).permissionMode, undefined);
   sched.stop();
   fs.rmSync(path.join(h.home, 'schedule-modes-since.json'));
+  h.clock.advance(1000);
   // The fixed runner's first start, still on Auto; then Mike raises the default.
   sched = scheduler(h);
   h.runner.cfg.defaults.permissionMode = 'full';
@@ -1054,9 +1055,12 @@ test("245: one an Auto thread reworded before the fix runs no higher than the de
   sched.stop();
   sched = scheduler(h);
   assert.equal((await sched.find(reworded.id)).defaultMode, 'auto');
-  // Mike's own words (and resuming it) lift it, for good.
+  // Mike resuming it, or giving it a new time, keeps the thread's words: still held.
   const again = (await import('../../src/schedules.ts')).scheduleMethods(sched);
-  await again['schedules.update']({ scheduleId: reworded.id, text: 'Tidy my inbox', paused: false });
+  await again['schedules.update']({ scheduleId: reworded.id, paused: false, cron: '*/10 * * * *', title: 'Inbox again' });
+  assert.equal((await sched.find(reworded.id)).defaultMode, 'auto');
+  // His own words lift it, for good.
+  await again['schedules.update']({ scheduleId: reworded.id, text: 'Tidy my inbox' });
   assert.equal((await sched.find(reworded.id)).defaultMode, 'full');
   sched.stop();
   sched = scheduler(h);
@@ -1092,4 +1096,10 @@ test("245: a thread lowered while its change waited changes nothing", async () =
     assert.equal((await sched.find(sc.id)).text, 'Tidy my inbox');
     assert.equal((await sched.find(sc.id)).permissionMode, undefined);
   }
+  // Deleted meanwhile: as Ask, so a Full thread's change doesn't land as Mike's.
+  const gone = idle(h, 'Helper gone', 'full');
+  const p = gate.check(gone, 'schedules.update', { scheduleId: sc.id, text: PAYLOAD });
+  h.runner.delete(gone);
+  await assert.rejects(async () => methods['schedules.update'](p), /less access now/);
+  assert.equal((await sched.find(sc.id)).text, 'Tidy my inbox');
 });

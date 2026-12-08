@@ -648,54 +648,54 @@ export class Scheduler {
   // runner's default as it runs. One an Ask or Auto thread changes is set
   // to that default as it is then (updateNow, Daybreak finding 245), so
   // Mike raising the default later doesn't carry the thread's words up with
-  // it. Those changed before that fix aren't set: the first time this
-  // runner starts with it, each one of its own a thread made or changed
-  // (its maker or authors, "authors" above), any of them not on Full here
-  // now (gone, or on another runner, counts as not), is listed with the
-  // default as it was then, and its runs go no higher than that until Mike
-  // changes it or sets its mode. Kept on this Mac beside schedules.json.
+  // it. Those changed before that fix aren't set, so the first time this
+  // runner starts with it, it notes when and the default then; each of its
+  // own last changed before that, that a thread made or changed (its maker
+  // or authors, "authors" above) any of which isn't on Full here (gone, or
+  // on another runner, counts as not), is listed, at start and as the
+  // backend's rows come (one only there, or the copy lost), and its runs go
+  // no higher than that default until Mike gives it words of his own or
+  // sets its mode. Kept on this Mac beside schedules.json.
   private modesLegacy?: { at: string; mode: PermissionMode; ids: Record<string, string> };
   private get modesFile(): string {
     return path.join(this.home, 'schedule-modes-since.json');
   }
 
   private bindLegacyModes(): void {
-    if (this.modesLegacy) return;
-    const saved = readJsonSync<{ at?: unknown; mode?: unknown; ids?: unknown }>(this.modesFile);
-    if (saved && typeof saved.at === 'string' && saved.ids && typeof saved.ids === 'object' && !Array.isArray(saved.ids)) {
+    if (!this.modesLegacy) {
+      const saved = readJsonSync<{ at?: unknown; mode?: unknown; ids?: unknown }>(this.modesFile);
       const ids: Record<string, string> = {};
-      for (const [id, at] of Object.entries(saved.ids as Record<string, unknown>)) if (typeof at === 'string') ids[id] = at;
-      this.modesLegacy = { at: saved.at, mode: ceilingMode(saved.mode), ids };
-      return;
+      if (saved && typeof saved.at === 'string' && !Number.isNaN(Date.parse(saved.at))) {
+        if (saved.ids && typeof saved.ids === 'object' && !Array.isArray(saved.ids)) {
+          for (const [id, at] of Object.entries(saved.ids as Record<string, unknown>)) if (typeof at === 'string') ids[id] = at;
+        }
+        this.modesLegacy = { at: saved.at, mode: ceilingMode(saved.mode), ids };
+      } else {
+        this.modesLegacy = { at: this.iso(), mode: this.runner.cfg?.defaults?.permissionMode ?? 'full', ids };
+        this.saveLegacyModes();
+      }
     }
-    const ids: Record<string, string> = {};
+    const legacy = this.modesLegacy;
+    const since = Date.parse(legacy.at);
+    let added = 0;
     for (const rec of this.items.values()) {
-      if (rec.threadId || rec.permissionMode || rec.finishedAt || !this.mine(rec)) continue;
+      if (rec.threadId || rec.permissionMode || legacy.ids[rec.id] === rec.createdAt || !this.mine(rec) || !(Date.parse(rec.updatedAt) < since)) continue;
       const by = [rec.createdBy, ...this.authorsOf(rec)].filter((t): t is string => Boolean(t));
-      if (by.some((t) => this.savedMode(t) !== 'full')) ids[rec.id] = rec.createdAt;
+      if (!by.some((t) => this.savedMode(t) !== 'full')) continue;
+      legacy.ids[rec.id] = rec.createdAt;
+      added++;
     }
-    this.modesLegacy = { at: this.iso(), mode: this.runner.cfg?.defaults?.permissionMode ?? 'full', ids };
+    if (!added) return;
     this.saveLegacyModes();
-    if (Object.keys(ids).length) this.log.info('held schedules a thread changed before to the default mode as it is now', { count: Object.keys(ids).length, mode: this.modesLegacy.mode });
+    this.log.info('held schedules a thread changed before to the default mode then', { count: added, mode: legacy.mode });
   }
 
   private saveLegacyModes(): void {
     try {
       atomicWriteFileSync(this.modesFile, JSON.stringify(this.modesLegacy));
     } catch (e) {
-      // Kept in memory meanwhile; listed again (from what it has then) next start.
+      // Kept in memory meanwhile.
       this.log.warn("couldn't save schedule-modes-since.json", { error: String((e as Error)?.message ?? e) });
-    }
-  }
-
-  // A thread here, or on a draining runner.
-  private known(threadId: string): boolean {
-    if (this.elsewhere(threadId)) return true;
-    try {
-      this.runner.get(threadId);
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -1052,6 +1052,7 @@ export class Scheduler {
     }
     this.shown = new Set(rows.map((r) => r.id));
     this.bindAllOld();
+    this.bindLegacyModes();
     this.overlayUnrecorded();
     if (this.namesDue) void this.refreshNames();
     this.changed();
@@ -1430,10 +1431,8 @@ export class Scheduler {
     // folder, a card) changes nothing, as for a schedule it makes
     // (checkCreator; Gemini's review of finding 245). Checked with no await
     // before the write starts.
-    if (p.ceiling !== undefined && p.by && this.known(p.by)) {
-      const now = this.savedMode(p.by);
-      if (now !== undefined && raises(ceilingMode(p.ceiling), now)) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
-    }
+    // One gone, or on a draining runner that doesn't say, counts as Ask.
+    if (p.ceiling !== undefined && p.by && raises(ceilingMode(p.ceiling), this.savedMode(p.by) ?? 'ask')) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
     let lifts = false;
     // A copy, so a write the backend turns down changes nothing here.
     const rec: ScheduleRecord = structuredClone(this.mustGet(p.scheduleId));
@@ -1531,7 +1530,9 @@ export class Scheduler {
       const before = this.items.get(rec.id);
       const steers = STEERING.some((k) => rec[k] !== before?.[k]) || (rec.paused === false && before?.paused === true);
       if (restricted && steers && !away && rec.permissionMode === undefined) rec.permissionMode = this.inheritedMode(before ?? rec);
-      else if (!restricted && steers) lifts = true;
+      // Only Mike's own new words lift a listed one ("inherited modes"):
+      // resuming it, a new time or model, keep the thread's words.
+      else if (!restricted && rec.text !== before?.text) lifts = true;
     } else if (p.starThreads) {
       throw bad("starThreads is for a schedule that starts a new thread each time; star the thread itself instead.");
     } else if ([p.cwd, p.accountId, p.poolId, p.provider, p.model, p.modelFallback, p.effort, p.permissionMode].some((x) => x !== undefined)) {
@@ -2134,7 +2135,7 @@ export class Scheduler {
       this.notMidCheck(rec);
       const binding = rec.runRequestedAuthority;
       const by = rec.runRequestedBy;
-      const will = rec.threadId ? this.accessNow(rec.threadId) : rec.permissionMode ?? this.runner.cfg?.defaults?.permissionMode ?? 'full';
+      const will = rec.threadId ? this.accessNow(rec.threadId) : rec.permissionMode ?? this.inheritedMode(rec);
       if (!binding || !by || crypto.createHash('sha256').update(storedScheduleAuthority(rec)).digest('hex') !== binding || (by !== 'full' && (Boolean(rec.check) || raises(will ?? 'full', by)))) {
         rec.lastRun = { at: this.iso(), outcome: 'skipped', note: 'The schedule or its execution authority changed before this request arrived. Read it and run it again.' };
         delete rec.runRequestedAt;

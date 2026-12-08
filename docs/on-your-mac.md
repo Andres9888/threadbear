@@ -287,9 +287,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   the most access that thread may have when a run reaches it (never sent
   to your backend), `schedule-ceilings-since`, when this Mac first
   kept them, `schedule-modes-since.json`, the new-thread schedules here
-  that take the default mode and that a thread changed before 8 Dec 2026,
-  with the default as this Mac first saw them (ids and times; their runs
-  go no higher than that until you change one), `schedule-activating.json`, a thread's new schedules saved
+  that take the default mode and that a thread made or changed before
+  8 Dec 2026, with when this Mac first kept them and the default then (ids
+  and times; their runs go no higher than that until you give one new
+  words or set its mode), `schedule-activating.json`, a thread's new schedules saved
   to the backend whose thread hasn't been checked again yet (ids, that
   thread and the mode it had; gone within seconds), and
   `run/error-exits.json`, when the runner last restarted itself after an
