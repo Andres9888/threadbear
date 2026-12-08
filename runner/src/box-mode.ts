@@ -12,7 +12,9 @@
 // limit that matters is the backend's (box keys, convex/runnerAccess.ts).
 // What it turns off is listed in boxEnv and main.ts's `box` checks.
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { paths } from './config.ts';
 import { atomicWriteFileSync, isDirectory } from './fsutil.ts';
@@ -22,6 +24,7 @@ import { isThreadIdShape } from './thread-id.ts';
 import { TOKEN_FILE } from './year-token.ts';
 import { git, realpath } from './worktrees.ts';
 import { credentialUrlProblem } from './secure-url.ts';
+import { untrustedGitEnv } from './safe-git.ts';
 import { openSave, restoreSave, SAVE_MAX_BYTES } from './box-save.ts';
 import type { Logger } from './log.ts';
 import type { Baseline } from './box-procs.ts';
@@ -301,6 +304,29 @@ export function setSaveHold(home: string, state: 'saving' | 'settled' | undefine
 
 // The repo's folder name, from its origin ("threadbear" from
 // https://github.com/mikecann/threadbear.git).
+export const GIT_CREDENTIAL_HELPER = path.join(import.meta.dirname, 'box-git-credential.ts');
+const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The box user's own git config (`~/.gitconfig`, which untrustedGit's
+ * network commands still read) sends https://github.com's credential asks
+ * to box-git-credential.ts, with the repo's path, so a private repo clones
+ * and fetches on a token for that repo alone. Every start sets it again,
+ * replacing what was there.
+ */
+export function setGitCredentialHelper(home: string, o: { userHome?: string; node?: string } = {}): void {
+  const helper = `!${shQuote(o.node ?? process.execPath)} ${shQuote(GIT_CREDENTIAL_HELPER)} ${shQuote(boxFile(home))}`;
+  const userHome = o.userHome ?? os.homedir();
+  const env: NodeJS.ProcessEnv = { ...untrustedGitEnv(), HOME: userHome };
+  delete env.XDG_CONFIG_HOME;
+  for (const [key, value] of [
+    ['credential.https://github.com.helper', helper],
+    ['credential.https://github.com.useHttpPath', 'true'],
+  ] as const) {
+    execFileSync('git', ['config', '--global', '--replace-all', key, value], { cwd: userHome, env, stdio: 'pipe' });
+  }
+}
+
 export function repoFolderName(origin: string): string {
   const last = origin.replace(/[?#].*$/, '').replace(/\/+$/, '').split(/[/:]/).pop() ?? '';
   const name = last.replace(/\.git$/, '');
