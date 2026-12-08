@@ -494,6 +494,10 @@ you click. Right-click the empty space under the list to open the folder in
 Finder or copy its path. It works for folders on your other Macs too, though only this
 Mac's pictures have thumbnails.
 
+A file open in the pane has the same path along its bottom, ending with the file's
+folder. Click a folder in it and the tab shows that folder with the file picked; the back
+arrow takes you back to the file. If that folder already has a tab, it comes to the front instead.
+
 On a Mac, Office and iWork documents in the pane show a read-only Quick Look
 thumbnail. Videos and sound files (WAV, MP3, M4A, AIFF, CAF, FLAC, AAC) have
 playback controls, and PDFs can be read and scrolled.
