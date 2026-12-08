@@ -113,8 +113,14 @@ async function connect(home: string, port: number) {
       await new Promise((r) => setTimeout(r, 50));
       return { c, hello, notices };
     } catch (e) {
+      let code = c?.closeInfo?.code;
+      if (code === undefined && c && e instanceof Error && /^connection not open \(state [23]\)/.test(e.message)) {
+        const closed = await Promise.race([c.waitClosed(), new Promise<undefined>((r) => setTimeout(() => r(undefined), 500))]);
+        code = closed?.code;
+      }
       c?.close();
-      if (Date.now() > end || !(e instanceof Error && /\b4503\b/.test(e.message))) throw e;
+      const is4503 = code === 4503 || (e instanceof Error && /\b4503\b/.test(e.message));
+      if (Date.now() > end || !is4503) throw e;
     }
   }
 }

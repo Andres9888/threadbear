@@ -748,3 +748,68 @@ test('an owner resend while start fails does not deduplicate against an outside 
   h.clock.advance(SAVE_RETRY_MS);
   await tick(8);
 });
+
+test('a retry after partial append (user.message wrote, turn.started failed) does not duplicate user.message', async () => {
+  const { h, thread, s } = running();
+  const sent = h.runner.send(thread.id, 'Retry once', [], { queue: true });
+  const emit = h.runner.emit.bind(h.runner);
+  let failStarted = true;
+  h.runner.emit = ((st, body, turnId) => {
+    if (failStarted && body.type === 'turn.started' && turnId === sent.turnId) throw new Error('ENOSPC');
+    return emit(st, body, turnId);
+  }) as typeof h.runner.emit;
+  s.result();
+  await tick(8);
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 1);
+  failStarted = false;
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+  s.result();
+  await tick(8);
+  const rows = h.events(thread.id).filter((e) => e.type === 'user.message' && e.turnId === sent.turnId);
+  assert.equal(rows.length, 1, 'original user.message row is reused instead of duplicated');
+});
+
+test('sending A, B, A while start fails keeps all three instead of dropping the second A', async () => {
+  const { h, thread, s } = running();
+  h.runner.send(thread.id, 'A', [], { queue: true });
+  const emit = h.runner.emit.bind(h.runner);
+  let full = true;
+  h.runner.emit = ((st, body, turnId) => {
+    if (full && body.type === 'user.message') throw new Error('ENOSPC');
+    return emit(st, body, turnId);
+  }) as typeof h.runner.emit;
+  s.result();
+  await tick(8);
+  h.runner.send(thread.id, 'B');
+  h.runner.send(thread.id, 'A');
+  assert.deepEqual(h.runner.mustGet(thread.id).rec.queue.map((q) => q.text), ['A', 'B', 'A']);
+  full = false;
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+});
+
+test('outside content whose hold note fails to write still detaches the live Full-access CLI before retry', async () => {
+  const h = makeHarness();
+  const { thread } = h.runner.create({ text: 'Measure', accountId: 'claude-3', permissionMode: 'full' });
+  const s = h.adapter.last;
+  s.init();
+  h.runner.send(thread.id, 'External email body', [], { queue: true, outside: 'email' });
+  const emit = h.runner.emit.bind(h.runner);
+  let failOutsideNote = true;
+  h.runner.emit = ((st, body, turnId) => {
+    if (failOutsideNote && body.type === 'system.note' && 'outside' in body && body.outside) throw new Error('ENOSPC');
+    return emit(st, body, turnId);
+  }) as typeof h.runner.emit;
+  s.result();
+  await tick(8);
+  // First attempt failed on the outside note, but the Full-access CLI must already be marked to leave.
+  assert.equal(h.runner.mustGet(thread.id).rec.outside?.source, 'email');
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 1);
+  const fullSession = s;
+  failOutsideNote = false;
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+  // Outside message must NOT be sent to the original Full-access session.
+  assert.equal(fullSession.sent.some((m) => m.text.includes('External email body')), false);
+});

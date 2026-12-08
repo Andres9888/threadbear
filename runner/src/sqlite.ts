@@ -19,7 +19,7 @@ function loadSqlite(): SqliteModule {
     const text = typeof warning === 'string' ? warning : warning.message;
     const kind = typeof rest[0] === 'string' ? rest[0] : (rest[0] as { type?: unknown } | undefined)?.type;
     const name = typeof warning === 'string' ? kind : warning.name;
-    if ((name === 'ExperimentalWarning' || kind === 'ExperimentalWarning') && /SQLite/.test(text)) return;
+    if ((name === 'ExperimentalWarning' || kind === 'ExperimentalWarning') && /^SQLite is an experimental feature\b/.test(text)) return;
     return (originalEmit as (...args: unknown[]) => void).call(this, warning, ...rest);
   } as typeof process.emitWarning;
   try {

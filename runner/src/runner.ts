@@ -3021,19 +3021,19 @@ export class Runner {
       // Identical plain-text resends while a start keeps failing (e.g. a full
       // disk) retry the message already kept in the queue instead of adding a
       // duplicate copy to run later.
-      const same = rt.queueFailed && mikeWrote && !msg.answers && !msg.images.length && !msg.videos?.length && !msg.editOf
-        ? rec.queue.find((q) =>
-            !isAutomaticInput(q) &&
-            fromMike(q.text, q) &&
-            q.text === msg.text &&
-            !q.answers &&
-            !q.images.length &&
-            !q.videos?.length &&
-            !q.editOf &&
-            !q.waitForRoom &&
-            Boolean(q.byOwner) === Boolean(msg.byOwner) &&
-            q.ceiling === msg.ceiling,
-          )
+      const lastQueued = rec.queue.at(-1);
+      const same = rt.queueFailed && !opts.queue && mikeWrote && !msg.answers && !msg.images.length && !msg.videos?.length && !msg.editOf && lastQueued &&
+        !isAutomaticInput(lastQueued) &&
+        fromMike(lastQueued.text, lastQueued) &&
+        lastQueued.text === msg.text &&
+        !lastQueued.answers &&
+        !lastQueued.images.length &&
+        !lastQueued.videos?.length &&
+        !lastQueued.editOf &&
+        !lastQueued.waitForRoom &&
+        Boolean(lastQueued.byOwner) === Boolean(msg.byOwner) &&
+        lastQueued.ceiling === msg.ceiling
+        ? lastQueued
         : undefined;
       if (same) {
         this.kickQueue(st);
@@ -3275,7 +3275,12 @@ export class Runner {
       const wait = this.beforeTurn(st, true);
       if (wait) {
         rec.queue.unshift({ ...msg, waitForRoom: 'reset', scheduledSince: msg.scheduledSince ?? 0 });
-        this.startWait(st, wait, 'The schedule is waiting for a login with room.');
+        try {
+          this.startWait(st, wait, 'The schedule is waiting for a login with room.');
+        } catch (e) {
+          rec.queue.shift();
+          throw e;
+        }
         return;
       }
     }
@@ -3291,13 +3296,17 @@ export class Runner {
     // New work (a review's answer comes this way without sendTo).
     rt.reviewPausedByStop = undefined;
     delete rec.finished;
-    // A review can be replayed after a failed turn.started append. Its
-    // stable message ID keeps the original user row rather than duplicating it.
-    const reviewMessage = msg.reviewId ? this.store.log(rec.id).read(1, rec.lastSeq).find(e => e.type === 'user.message' && e.reviewId === msg.reviewId && e.turnId === msg.turnId) : undefined;
+    // A retry after a partial append (e.g. user.message wrote before ENOSPC
+    // failed turn.started or a later note) reuses the original rows for this
+    // turnId rather than duplicating them in the transcript.
+    const recent = rec.lastSeq > 0 ? this.store.log(rec.id).read(Math.max(1, rec.lastSeq - 32), rec.lastSeq) : [];
+    const existingMessage = recent.find(e => e.type === 'user.message' && e.turnId === msg.turnId);
+    const reviewMessage = msg.reviewId ? (existingMessage ?? this.store.log(rec.id).read(1, rec.lastSeq).find(e => e.type === 'user.message' && e.reviewId === msg.reviewId && e.turnId === msg.turnId)) : undefined;
     const scheduledMessage = msg.scheduledSince !== undefined ? this.scheduledMessage(st, msg.turnId, msg.scheduledSince) : undefined;
-    const messageSeq = reviewMessage?.seq ?? scheduledMessage?.seq ?? this.emit(st, userMessage(msg), msg.turnId).seq;
+    const messageSeq = existingMessage?.seq ?? reviewMessage?.seq ?? scheduledMessage?.seq ?? this.emit(st, userMessage(msg), msg.turnId).seq;
+    const existingStarted = recent.some(e => e.type === 'turn.started' && e.turnId === msg.turnId);
     try {
-      this.emit(st, { type: 'turn.started', turnId: msg.turnId }, msg.turnId);
+      if (!existingStarted) this.emit(st, { type: 'turn.started', turnId: msg.turnId }, msg.turnId);
       this.noteHelperStart(st, msg.turnId);
     } catch (e) {
       this.markDirty(st);
@@ -3353,7 +3362,13 @@ export class Runner {
     // if the line's still down it fails and the wait starts over. A turn
     // that isn't the runner's carry-on ends that outage's count.
     this.netWait(st, { kind: 'turnStarted', turnId: msg.turnId });
-    if (!scheduledStart) this.beforeTurn(st);
+    try {
+      if (!scheduledStart) this.beforeTurn(st);
+    } catch (e) {
+      rt.turn = undefined;
+      this.markDirty(st);
+      throw e;
+    }
     // A subagent's card can still be open (docs/protocol/needs-you.md, "A subagent's card").
     rec.status = runningSession(rt) ? (rt.approvals.size ? 'waiting' : 'running') : 'starting';
     this.markDirty(st);
@@ -6657,15 +6672,15 @@ export class Runner {
       const legacy = this.legacyCeiling(next);
       if (legacy !== undefined) next.ceiling = legacy;
     }
-    if (!this.underCeiling(st, next.ceiling)) {
-      this.withholdMessage(st, next);
-      return this.kickQueue(st);
-    }
-    if (this.outsideOnCodex(st, next)) {
-      this.holdForOwner(st, next);
-      return this.kickQueue(st);
-    }
     try {
+      if (!this.underCeiling(st, next.ceiling)) {
+        this.withholdMessage(st, next);
+        return this.kickQueue(st);
+      }
+      if (this.outsideOnCodex(st, next)) {
+        this.holdForOwner(st, next);
+        return this.kickQueue(st);
+      }
       this.startTurn(st, next, live);
       return true;
     } catch (e) {
