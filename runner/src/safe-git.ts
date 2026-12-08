@@ -233,9 +233,11 @@ const LOCAL_KEYS = [
 // in the commands untrustedGit runs goes through too, unless its name says
 // it names a program or moves a transfer. Any other section still fails
 // closed (pager.*, sendemail.*, web.*, a tool's own section). GitButler's
-// section is the exception: git itself never reads gitbutler.*, and GitButler
-// keeps its project's target metadata there in every repo it manages.
-const PASSIVE_SECTIONS = /^(advice|am|apply|blame|branch|checkout|color|column|commit|core|diff|feature|fetch|format|gc|gitbutler|gui|help|i18n|index|init|interactive|lfs|log|maintenance|merge|notes|pack|pretty|pull|push|rebase|remote|repack|rerere|status|submodule|tag|transfer|user|worktree)\./;
+// and CodeRabbit's sections are the exceptions: git itself never reads
+// gitbutler.* or coderabbit.*, GitButler keeps its project's target metadata
+// there in every repo it manages, and CodeRabbit's CLI writes its base branch
+// into each repo it reviews.
+const PASSIVE_SECTIONS = /^(advice|am|apply|blame|branch|checkout|coderabbit|color|column|commit|core|diff|feature|fetch|format|gc|gitbutler|gui|help|i18n|index|init|interactive|lfs|log|maintenance|merge|notes|pack|pretty|pull|push|rebase|remote|repack|rerere|status|submodule|tag|transfer|user|worktree)\./;
 const NAMES_A_PROGRAM = /(command|cmd|program|helper|hook|proxy|exec|vcs|bundleuri|filter)$/;
 function localKeyOk(key: string): boolean {
   // A merge driver's recursive one picks another way to merge (binary,
