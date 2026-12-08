@@ -2393,7 +2393,15 @@ impl SidePane {
             .filter(|m| m.owner.as_deref() == Some(panel_id))
             .map(|m| (m.position, m.view.clone()));
         if let Some(edit) = open.edit.as_ref().filter(|_| editing) {
+            // Code and plain text open here, being worked on, so the path
+            // bar is here too. Going to a folder closes this panel, which
+            // saves what was typed (`drop_file_panel`).
             let body = self.render_edit(&panel_key, edit, cx);
+            let path_bar = self.file_path_bar(&panel_key, path, meta.remote, p, window, cx);
+            let column = v_flex()
+                .size_full()
+                .child(div().flex_1().min_h_0().child(body))
+                .children(path_bar);
             return self
                 .file_keys(
                     div()
@@ -2401,7 +2409,18 @@ impl SidePane {
                         .relative()
                         .size_full()
                         .track_focus(&focus)
-                        .child(body),
+                        .child(column)
+                        .when_some(menu, |s, (position, view)| {
+                            s.child(
+                                deferred(
+                                    anchored()
+                                        .position(position)
+                                        .snap_to_window_with_margin(px(8.))
+                                        .child(div().occlude().child(view)),
+                                )
+                                .with_priority(1),
+                            )
+                        }),
                     &panel_key,
                     cx,
                 )
