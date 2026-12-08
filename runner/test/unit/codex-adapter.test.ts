@@ -1092,15 +1092,31 @@ test('readLimits refreshes an expired token and reads again; a refresh that fail
   assert.equal(l?.windows[0]?.remainingPercent, 95);
   assert.ok(conn.sent('account/read').some((m) => (m.params as { refreshToken?: boolean } | undefined)?.refreshToken === true), 'asked Codex to refresh the token');
 
-  // A spent refresh token: the read still fails with Codex's 401, once more only.
+  // A spent refresh token: the refresh is refused too, and the read fails
+  // with Codex's 401 once more only.
+  const isRefresh = (m: { params?: unknown }) => (m.params as { refreshToken?: boolean } | null | undefined)?.refreshToken === true;
   const q = adapter.readLimits(account);
   const c2 = await f.next();
   c2.auto.delete('account/rateLimits/read');
+  c2.auto.delete('account/read');
   await c2.init();
   c2.fail((await c2.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  c2.fail(((await c2.next((m) => m.method === 'account/read' && isRefresh(m))) as { id: number }).id, -32603, 'refresh_token_reused: please log out and sign in again');
   c2.fail((await c2.request('account/rateLimits/read')).id, -32603, EXPIRED);
   await assert.rejects(q, /401 Unauthorized/);
   assert.equal(c2.sent('account/rateLimits/read').length, 2);
+
+  // A refresh that fails for another reason (offline) says nothing about the
+  // sign-in: its own error comes back, not the 401, and no second read.
+  const s = adapter.readLimits(account);
+  const c4 = await f.next();
+  c4.auto.delete('account/rateLimits/read');
+  c4.auto.delete('account/read');
+  await c4.init();
+  c4.fail((await c4.request('account/rateLimits/read')).id, -32603, EXPIRED);
+  c4.fail(((await c4.next((m) => m.method === 'account/read' && isRefresh(m))) as { id: number }).id, -32603, 'error sending request for url (https://auth.openai.com/oauth/token)');
+  await assert.rejects(s, (e: Error) => /error sending request/.test(String(e)) && !/401/.test(String(e)));
+  assert.equal(c4.sent('account/rateLimits/read').length, 1);
 
   // Any other failure isn't retried.
   const r = adapter.readLimits(account);

@@ -1223,9 +1223,9 @@ export class Runner {
       this.limitRecheck = new LimitRecheck({ clock: this.clock, log: this.log, accounts: () => this.safeAccounts(), adapters: this.adapters, record: (id, r) => this.recordReading(usage, id, r), dry: (id) => (this.ranDry.get(id) ?? 0) > this.clock.now(),
         // Codex refused the read for its sign-in, after trying to renew it
         // (CodexAdapter.readLimits): counted as a refused turn is.
-        refused: (account, error) => {
+        refused: (account, error, since) => {
           if (!this.signIn || account.provider !== 'codex' || !isCodexAuthError(error)) return false;
-          this.signIn.noteRefused(account.id, refusalHoldMs(error));
+          this.signIn.noteRefused(account.id, refusalHoldMs(error), since);
           return true;
         },
       });

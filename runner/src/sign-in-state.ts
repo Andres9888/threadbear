@@ -265,11 +265,14 @@ export class SignInState {
   // out now (for holdMs, REFUSAL_HOLD_MS when not given), and for Claude the
   // CLI is asked again for its end date. For Codex, auth.json's mtimeMs is
   // recorded (never read) so `codex login` clears the refusal automatically.
-  noteRefused(accountId: string, holdMs?: number): void {
+  // since: when the refused request started (a limits read); a Codex sign-in
+  // written after then is newer than the refusal, which doesn't count.
+  noteRefused(accountId: string, holdMs?: number, since?: number): void {
     const account = this.o.accounts().find((a) => a.id === accountId);
     const before = account ? JSON.stringify(this.view(account)) : '';
     const endsAt = account ? this.reading(account)?.endsAt : this.readings.get(accountId)?.endsAt;
     const authMtime = account?.provider === 'codex' ? this.codexAuthMtime(account) : undefined;
+    if (since !== undefined && authMtime !== undefined && authMtime > since) return;
     // Only allow a longer-than-default hold on a Codex login when auth.json is
     // present to detect re-login immediately; Keychain logins keep REFUSAL_HOLD_MS.
     const effectiveHold = account?.provider === 'codex' && authMtime === undefined && holdMs && holdMs > REFUSAL_HOLD_MS ? REFUSAL_HOLD_MS : holdMs;

@@ -585,3 +585,24 @@ test("a read refused for the login's sign-in counts it signed out, with no warni
   assert.deepEqual(reads, ['codex-1', 'codex-main', 'codex-main']);
   r.stop();
 });
+
+test("a refused read that comes back after a turn's reading landed doesn't sign the login out", async () => {
+  const accounts = [codex('codex-1', { week: 0, blocked: true })];
+  let fail!: () => void;
+  const { clock, r } = (() => {
+    const clock = new FakeClock(T0);
+    const adapter = { provider: 'codex', readLimits: () => new Promise((_, rej) => (fail = () => rej(new Error('CodexRpcError: 401 Unauthorized')))) } as unknown as AgentAdapter;
+    const r = new LimitRecheck({ clock, log: nullLogger, accounts: () => accounts, adapters: { codex: adapter }, record: () => {}, refused: () => (refusals++, true) });
+    return { clock, r };
+  })();
+  let refusals = 0;
+  r.start();
+  clock.advance(FIRST_RECHECK_MS);
+  await settle();
+  // A turn on it worked meanwhile, and recorded its reading.
+  accounts[0] = { ...accounts[0]!, usage: { ...accounts[0]!.usage!, readAt: new Date(clock.now()).toISOString() } };
+  fail();
+  await settle();
+  assert.equal(refusals, 0);
+  r.stop();
+});

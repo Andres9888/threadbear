@@ -338,12 +338,17 @@ export class CodexAdapter implements AgentAdapter {
         const read = () => p.request<GetAccountRateLimitsResponse>('account/rateLimits/read', null);
         // An expired access token: this read doesn't renew it (a turn does),
         // and a login held out of room runs no turns (THREADBEAR-3T), so ask
-        // Codex to refresh it and read once more. If the refresh can't, the
-        // second read's 401 reaches limit-recheck, which counts it signed out.
+        // Codex to refresh it and read once more. Refused again, the second
+        // read's 401 reaches limit-recheck, which counts it signed out. A
+        // refresh that failed for any other reason (offline, an older Codex)
+        // says nothing about the sign-in: its own error is thrown instead, a
+        // failed read like any other.
         const readRenewing = () =>
           read().catch(async (e: unknown) => {
             if (!isCodexAuthError(String(e))) throw e;
-            await p.request('account/read', { refreshToken: true }).catch(() => null);
+            await p.request('account/read', { refreshToken: true }).catch((r: unknown) => {
+              if (!isCodexAuthError(String(r))) throw r;
+            });
             return read();
           });
         try {
