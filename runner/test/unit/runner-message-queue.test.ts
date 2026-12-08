@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
-import { scheduledMessageId } from '../../src/runner.ts';
+import { scheduledMessageId, SAVE_RETRY_MS } from '../../src/runner.ts';
 import { checkOutcome } from '../../src/schedule-check.ts';
 
 function running() {
@@ -691,4 +691,36 @@ test('a stopped turn whose CLI exits naming a message it dropped saves it', asyn
   const st = h.runner.mustGet(thread.id);
   assert.equal(st.rec.interruptedMessages?.length, 1);
   assert.ok(!h.events(thread.id).some((e) => e.type === 'error'), 'a Stop shows no error');
+});
+
+test('a queued message whose start fails retries by itself, notifies once, and does not queue duplicate resends', async () => {
+  const { h, thread, s } = running();
+  const first = h.runner.send(thread.id, 'Clean up the worktrees', [], { queue: true });
+  const emit = h.runner.emit.bind(h.runner);
+  let full = true;
+  h.runner.emit = ((st, body, turnId) => {
+    if (full && body.type === 'user.message') throw new Error('ENOSPC: no space left on device, write');
+    return emit(st, body, turnId);
+  }) as typeof h.runner.emit;
+  s.result();
+  await tick(8);
+  const notices = () => h.notes.filter((n) => n.method === 'runner.notice') as Array<{ params: { message: string } }>;
+  assert.equal(notices().length, 1);
+  assert.match(notices()[0].params.message, /kept/);
+  // Resending the same words while start keeps failing returns the queued turnId and adds no duplicate.
+  assert.equal(h.runner.send(thread.id, 'Clean up the worktrees').turnId, first.turnId);
+  assert.equal(h.runner.send(thread.id, 'Clean up the worktrees').turnId, first.turnId);
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 1);
+  // A retry while still full does not spam another notice.
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+  assert.equal(notices().length, 1);
+  // Once space returns, the next retry starts the message once.
+  full = false;
+  h.clock.advance(SAVE_RETRY_MS);
+  await tick(8);
+  s.result();
+  await tick(8);
+  assert.equal(s.sent.filter((m) => m.text.includes('Clean up the worktrees')).length, 1);
+  assert.equal(h.runner.mustGet(thread.id).rec.queue.length, 0);
 });

@@ -550,13 +550,19 @@ export type Runtime = {
   // one comes (holdForToken). Messages wait in the queue meanwhile.
   holds?: Set<TurnHold>;
   // kickQueue couldn't start what's at the front of the queue (a receipt or
-  // the turn's first event couldn't be written): nothing retries it by
-  // itself, so the thread isn't "starting" (queueStarts). Cleared only as
+  // the turn's first event couldn't be written): only queueRetry tries it
+  // again, so the thread isn't "starting" (queueStarts). Cleared only as
   // the next turn opens (startTurn), so a nested kickQueue's failure, set
   // after that, stays; and removing the failed message without a kick
   // (unqueue, dropScheduled) leaves it set, keeping the thread in the Inbox
   // (OpenCode's review, 1 Dec 2026).
   queueFailed?: true;
+  // Already sent the failed-start notice for the current outage, so periodic
+  // retries do not spam notices or Sentry.
+  queueNoticed?: true;
+  // Retries a queue whose start failed (retryQueueSoon) so a transient write
+  // failure like ENOSPC recovers on its own without manual resends.
+  queueRetry?: TimerHandle;
   // A restored worktree's setup running (setUpRestored): a writer a
   // stopping save waits for.
   restoreSetup?: Promise<void>;
@@ -1947,6 +1953,8 @@ export class Runner {
       rt.deltaTimer?.cancel();
       rt.ciTimer?.cancel();
       rt.wakeTimer?.cancel();
+      rt.queueRetry?.cancel();
+      rt.queueRetry = undefined;
       rt.turn?.interruptTimer?.cancel();
       this.cli(st, { kind: 'drop', forget: false });
       this.store.forget(st.rec.id);
@@ -1959,6 +1967,8 @@ export class Runner {
     rt.idleTimer?.cancel();
     rt.deltaTimer?.cancel();
     rt.ciTimer?.cancel();
+    rt.queueRetry?.cancel();
+    rt.queueRetry = undefined;
     // A shell its last turn ended waiting on has ended and the CLI is still
     // to wake for it (a 90 s grace on OpenCode), or the runner's nudge for
     // one waits in the queue, which recovery would clear: stopping loses
@@ -3008,6 +3018,16 @@ export class Runner {
       // (kickQueue starts it here if background work is holding the thread).
       // One of Mike's held back only by a cold compaction goes into the turn
       // once it has compacted (runner/cold-compact.ts).
+      // Identical plain-text resends while a start keeps failing (e.g. a full
+      // disk) retry the message already kept in the queue instead of adding a
+      // duplicate copy to run later.
+      const same = rt.queueFailed && fromMike(text, opts) && !msg.answers && !msg.images.length && !msg.videos
+        ? rec.queue.find((q) => !isAutomaticInput(q) && q.text === msg.text && !q.answers && !q.images.length && !q.videos)
+        : undefined;
+      if (same) {
+        this.kickQueue(st);
+        return same.turnId;
+      }
       if (rt.turn?.precompact && !opts.queue) this.noteQueuedMeanwhile(st, msg);
       if (rec.queue[0]?.waitForRoom === 'message' && fromMike(text, opts)) rec.queue[0].waitForRoom = 'reset';
       rec.queue.push(msg);
@@ -3276,7 +3296,10 @@ export class Runner {
     delete rec.quietWake;
     rt.idleTimer?.cancel();
     rt.idleTimer = undefined;
+    rt.queueRetry?.cancel();
+    rt.queueRetry = undefined;
     rt.queueFailed = undefined;
+    rt.queueNoticed = undefined;
     // Mike's own message lifts outside content's hold as it reaches the
     // agent; outside content with nobody watching starts the turn held back
     // (runner/outside.ts).
@@ -5949,6 +5972,8 @@ export class Runner {
     rt.deltaTimer?.cancel();
     rt.ciTimer?.cancel();
     rt.wakeTimer?.cancel();
+    rt.queueRetry?.cancel();
+    rt.queueRetry = undefined;
     rt.turn?.interruptTimer?.cancel();
     // A new generation makes everything the old CLI still reports (output,
     // approvals, its exit) go nowhere; the CLI is forgotten and stopped.
@@ -6457,6 +6482,10 @@ export class Runner {
     const removed = st.rec.queue[i];
     if (removed.waitForRoom) this.emit(st, { type: 'system.note', text: 'Removed the scheduled prompt from the queue.', supersededReminder: turnId });
     st.rec.queue.splice(i, 1);
+    if (st.rec.queue.length === 0) {
+      st.rt.queueRetry?.cancel();
+      st.rt.queueRetry = undefined;
+    }
     this.markDirty(st);
     if (removed.waitForRoom) this.releaseDeferredQueue(st);
     if (!st.rt.turn && st.rec.queue.length === 0 && st.rec.pendingReview?.every((w) => w.done)) this.reconcilePendingReview(st);
@@ -6491,6 +6520,10 @@ export class Runner {
     } finally {
       if (receipted.size) {
         st.rec.queue = st.rec.queue.filter((q) => !receipted.has(q));
+        if (st.rec.queue.length === 0) {
+          st.rt.queueRetry?.cancel();
+          st.rt.queueRetry = undefined;
+        }
         this.markDirty(st);
         if ([...receipted].some(q => q.waitForRoom)) this.releaseDeferredQueue(st);
       }
@@ -6559,9 +6592,10 @@ export class Runner {
     } catch (e) {
       // Keep the queue intact and let other threads' wake/idle handling
       // continue even when a receipt cannot be saved (e.g. a full disk).
-      this.log.error('could not prepare queued messages', { threadId: st.rec.id, error: String(e) });
+      if (!st.rt.queueFailed) this.log.error('could not prepare queued messages', { threadId: st.rec.id, error: String(e) });
       st.rt.queueFailed = true;
       this.markDirty(st);
+      this.retryQueueSoon(st);
       return false;
     }
     if (st.rt.turn) return false;
@@ -6625,12 +6659,27 @@ export class Runner {
       return true;
     } catch (e) {
       st.rec.queue.unshift(next);
+      // Report once per outage, not on every periodic retry (this reaches Sentry).
+      if (!st.rt.queueNoticed) {
+        st.rt.queueNoticed = true;
+        this.log.error('could not start a queued message', { threadId: st.rec.id, error: String(e) });
+        this.notice('error', `Couldn't start a message in "${st.rec.title}": ${(e as Error).message}. It's kept, and goes by itself once it can.`);
+      }
       st.rt.queueFailed = true;
       this.markDirty(st);
-      this.log.error('could not start a queued message', { threadId: st.rec.id, error: String(e) });
-      this.notice('error', `Couldn't start a message in "${st.rec.title}": ${(e as Error).message}`);
+      this.retryQueueSoon(st);
       return false;
     }
+  }
+
+  private retryQueueSoon(st: ThreadState): void {
+    if (st.rt.queueRetry || this.stopping) return;
+    st.rt.queueRetry = this.clock.setTimeout(() => {
+      st.rt.queueRetry = undefined;
+      if (this.stopping || st.rt.deleted || st.rt.turn) return;
+      // A snoozed or archived thread keeps its queue until it comes back.
+      if (this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+    }, SAVE_RETRY_MS);
   }
 
   // A schedule's ceiling (set by main.ts from the scheduler), for a reminder
