@@ -36,7 +36,12 @@ instead, so it isn't counted). The arrows at the end of its heading
 sort it newest first or oldest first instead, which is handy for working
 through a long inbox from the bottom up. Whatever the order, a thread that's
 stopped mid-turn on a card for you (a password, a question, a permission)
-stays at the top, as the card closes if nobody answers it. ⌥⌘↓ (Go > Next Inbox Thread)
+stays at the top, as the card closes if nobody answers it. The icon left
+of the arrows groups the Inbox by project, folder or machine (machine once
+you have more than one): each group sits where its first thread would, so
+the group with the most urgent thread still leads, and clicking a group's
+name folds it. A thread in two projects goes under its first. Threads in no
+project go last, unless one of them needs you. ⌥⌘↓ (Go > Next Inbox Thread)
 opens the thread below the open one in the Inbox, or the Inbox's first if
 the open one is somewhere else; past the last one, a note says you're
 caught up. Once you've clicked the list, the up and down arrows move through

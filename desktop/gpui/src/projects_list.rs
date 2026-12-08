@@ -123,7 +123,7 @@ impl Item {
 
 /// The thread as its row under `heading` shows it: that project left out of
 /// its tile and its place line, as the heading says it already.
-fn under(t: &ThreadSummary, heading: &str) -> ThreadSummary {
+pub(crate) fn under(t: &ThreadSummary, heading: &str) -> ThreadSummary {
     let mut t = t.clone();
     if let Some(projects) = t.projects.as_mut() {
         projects.retain(|m| m.id != heading);

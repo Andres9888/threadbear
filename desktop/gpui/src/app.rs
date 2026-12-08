@@ -601,6 +601,14 @@ impl Threadbear {
 
         let mut sidebar = crate::sidebar::SidebarState::new(cx);
         sidebar.order = settings.inbox_order();
+        sidebar.group = settings.inbox_group();
+        sidebar.folded_groups = settings
+            .saved
+            .collapsed_inbox_groups
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
         sidebar.section_order = settings.section_order();
         let scheduled = crate::scheduled::ScheduledState::new(
             settings.saved.collapsed_schedule_sections.as_deref(),
@@ -2949,6 +2957,7 @@ impl Threadbear {
                 && c.outbox == outbox
                 && c.query == query
                 && c.order == self.sidebar.order
+                && c.group == self.sidebar.group
                 && c.section_order == self.sidebar.section_order
                 && c.wakes == wakes
                 && c.nested == nested
@@ -2984,10 +2993,40 @@ impl Threadbear {
             None => inbox::sections_ordered(shown, now, self.sidebar.order, &wakes),
         };
         let _ = coordinators_on;
-        let sections = Rc::new(threadbear_core::section_drag::reorder_sections(
-            sections,
-            &self.sidebar.section_order,
-        ));
+        let mut sections =
+            threadbear_core::section_drag::reorder_sections(sections, &self.sidebar.section_order);
+        // The Inbox's rows gathered into groups (not while searching: a search
+        // lists what it found), so the arrow keys walk them as drawn.
+        let mut groups = Vec::new();
+        if query.is_empty() && self.sidebar.group != inbox::InboxGroup::None {
+            if let Some(section) = sections.iter_mut().find(|s| s.key == "inbox") {
+                let urgent =
+                    |t: &Arc<ThreadSummary>| match nesting.as_ref().and_then(|n| n.group(&t.id)) {
+                        Some(g) => g.needs_you > 0 || g.card,
+                        None => t.wants_you(),
+                    };
+                let (rows, spans) = match self.sidebar.group {
+                    inbox::InboxGroup::Project => inbox::group_rows(
+                        std::mem::take(&mut section.rows),
+                        inbox::project_group,
+                        urgent,
+                    ),
+                    inbox::InboxGroup::Folder => inbox::group_rows(
+                        std::mem::take(&mut section.rows),
+                        inbox::folder_group,
+                        urgent,
+                    ),
+                    _ => inbox::group_rows(
+                        std::mem::take(&mut section.rows),
+                        |t| self.machine_group(t),
+                        urgent,
+                    ),
+                };
+                section.rows = rows;
+                groups = spans;
+            }
+        }
+        let sections = Rc::new(sections);
         // Until the next snooze runs out, when a thread moves out of
         // Hibernating; nothing else in the sorting goes by the clock.
         let until = self
@@ -3003,6 +3042,8 @@ impl Threadbear {
             outbox,
             query,
             order: self.sidebar.order,
+            group: self.sidebar.group,
+            groups: Rc::new(groups),
             section_order: self.sidebar.section_order.clone(),
             wakes,
             nested,
@@ -3013,6 +3054,28 @@ impl Threadbear {
             nesting,
         });
         sections
+    }
+
+    /// The Inbox's groups, as the sections were last worked out: none while
+    /// it isn't grouped or a search is showing.
+    pub(crate) fn shown_inbox_groups(&self, cx: &App, now: i64) -> Rc<Vec<inbox::GroupSpan>> {
+        self.shown_sections(cx, now);
+        self.sections_cache
+            .borrow()
+            .as_ref()
+            .map(|c| c.groups.clone())
+            .unwrap_or_default()
+    }
+
+    /// A thread's machine group: the runner it's on, this Mac's by name.
+    fn machine_group(&self, t: &ThreadSummary) -> (String, String) {
+        let title = self
+            .runner_label(t)
+            .unwrap_or_else(|| "This Mac".to_owned());
+        (
+            t.runner_id.clone().unwrap_or_else(|| "self".to_owned()),
+            title,
+        )
     }
 
     /// Which threads nest under which, as the sections were last worked out:
@@ -3396,6 +3459,9 @@ struct SectionsCache {
     outbox: u64,
     query: String,
     order: inbox::InboxOrder,
+    group: inbox::InboxGroup,
+    /// The Inbox's groups over its rows, in `sections`.
+    groups: Rc<Vec<inbox::GroupSpan>>,
     section_order: Vec<&'static str>,
     wakes: HashMap<String, inbox::Wake>,
     /// The clock it was worked out at, and when it next needs to be again.

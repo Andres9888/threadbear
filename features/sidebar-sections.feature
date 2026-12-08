@@ -64,6 +64,17 @@ Feature: Section headings in the sidebar
     When I open the Inbox's sort menu
     Then the sort menu ticks "Oldest first" and nothing else
 
+  # Mike, 8 Dec: a group button left of the sort one, its own icon, and a
+  # small heading on each menu saying which it is.
+  @sidebar.sort
+  Scenario: The Inbox can be grouped by folder
+    When I open the Inbox's group menu
+    Then the group menu ticks "None" and nothing else
+    When I group the Inbox by folder
+    Then the Inbox has a "misc" group
+    When I open the Inbox's group menu
+    Then the group menu ticks "Folder" and nothing else
+
   @sidebar.sections
   Scenario: A quiet thread with a check-in booked waits under Hibernating
     Given the "Inbox" section lists "Add dark mode to the dashboard"
