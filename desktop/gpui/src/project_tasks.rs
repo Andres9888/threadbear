@@ -114,8 +114,10 @@ pub(crate) struct TasksState {
     pub(crate) done_open: HashSet<String>,
     /// Legacy inline expanded field (kept for clearing on resolve/drop).
     pub(crate) expanded: Option<String>,
-    /// Selected task per project, shown in the right-hand slide-over drawer.
+    /// Selected task per project, opened in the right dock (`shell::TASK_DETAIL`).
     pub(crate) selected: HashMap<String, String>,
+    /// The `(project_id, task_id)` currently showing in `shell::TASK_DETAIL`.
+    pub(crate) active_drawer: Option<(String, String)>,
     /// Active list filter pill per project (`None` = All).
     pub(crate) list_filter: HashMap<String, String>,
     /// Active view mode (List vs Board) per project.
@@ -558,7 +560,7 @@ impl Threadbear {
             .get(&task.project_id)
             .is_some_and(|id| id == &task.id)
         {
-            self.tasks.selected.remove(&task.project_id);
+            self.select_project_task(&task.project_id, None, cx);
         }
         self.tasks.generation += 1;
         let expected_gen = self.tasks.generation;
@@ -956,10 +958,24 @@ impl Threadbear {
         let changed = self.tasks.selected.get(project_id).cloned() != task_id;
         match task_id {
             Some(id) => {
-                self.tasks.selected.insert(project_id.to_owned(), id);
+                self.tasks
+                    .selected
+                    .insert(project_id.to_owned(), id.clone());
+                self.tasks.active_drawer = Some((project_id.to_owned(), id));
+                self.dock_thread_tab(crate::shell::TASK_DETAIL, None, cx);
             }
             None => {
                 self.tasks.selected.remove(project_id);
+                if self
+                    .tasks
+                    .active_drawer
+                    .as_ref()
+                    .is_some_and(|(p, _)| p == project_id)
+                {
+                    self.tasks.active_drawer = None;
+                }
+                self.dock
+                    .update(cx, |m, cx| m.close(crate::shell::TASK_DETAIL, cx));
             }
         }
         if changed {
@@ -976,6 +992,11 @@ impl Threadbear {
     pub(crate) fn selected_project_task(&self, project_id: &str) -> Option<ProjectTask> {
         let id = self.tasks.selected.get(project_id)?;
         self.task_for(project_id, id)
+    }
+
+    pub(crate) fn active_task_detail(&self) -> Option<ProjectTask> {
+        let (pid, tid) = self.tasks.active_drawer.as_ref()?;
+        self.task_for(pid, tid)
     }
 
     pub(crate) fn has_active_task_editor(&self) -> bool {
@@ -1363,9 +1384,8 @@ impl Threadbear {
         input
     }
 
-    /// Full-height Linear Tasks workspace (used by the coordinator Tasks tab):
-    /// scrollable Linear table/board on the left + right-hand slide-over Task
-    /// Detail Drawer when a task is selected.
+    /// Full-height Linear Tasks workspace; clicking any task opens the Task
+    /// inspector tab in the right dock beside Highlights (`shell::TASK_DETAIL`).
     pub(crate) fn render_project_tasks_workspace(
         &mut self,
         project_id: &str,
@@ -1373,9 +1393,8 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body = self.render_project_tasks_section(project_id, window, cx);
-        let drawer = self.render_project_task_drawer(project_id, window, cx);
         let key_pid = project_id.to_owned();
-        h_flex()
+        div()
             .id(SharedString::from(format!("project-tasks-ws-{project_id}")))
             .size_full()
             .overflow_hidden()
@@ -1387,16 +1406,13 @@ impl Threadbear {
                     .id(SharedString::from(format!(
                         "project-tasks-scroll-{project_id}"
                     )))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.tasks.workspace_scroll)
                     .px(px(28.))
                     .py(px(22.))
                     .child(body),
             )
-            .children(drawer)
             .into_any_element()
     }
 
@@ -1516,7 +1532,9 @@ impl Threadbear {
                 .into_any_element();
         }
 
-        let compact = self.tasks.selected.contains_key(project_id);
+        // Task details now open in the right dock sidebar (`shell::TASK_DETAIL`),
+        // so the table keeps full width at all times.
+        let compact = false;
         match view_mode {
             TaskViewMode::List => {
                 section = section.child(self.render_task_table_header(compact, cx));

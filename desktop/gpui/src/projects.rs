@@ -90,6 +90,8 @@ pub(crate) struct ProjectsState {
     pub(crate) prs_scroll: ScrollHandle,
     pub(crate) prs_generation: u64,
     pub(crate) threads_scroll: ScrollHandle,
+    /// How many archived threads are shown on a project's Threads view (0 = folded).
+    pub(crate) threads_archived_shown: HashMap<String, usize>,
     /// The Projects page's search box, made the first time the page draws
     /// (it needs the window), and kept so backing out of a project finds the
     /// same results (`projectSearchQuery`).

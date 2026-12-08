@@ -18,7 +18,6 @@ use threadbear_core::project_tasks::{
     lists_in, subtasks_of, Owner, Priority, ProjectTask, State, TaskLink, ThreadLive, WorkKind,
 };
 
-const DRAWER_WIDTH: f32 = 348.;
 const LIST_PRESETS: [&str; 4] = ["Backlog", "Milestone 1", "Milestone 2", "Ideas"];
 
 impl Threadbear {
@@ -575,16 +574,33 @@ impl Threadbear {
         Some(
             v_flex()
                 .id("project-task-drawer")
-                .flex_none()
-                .w(px(DRAWER_WIDTH))
-                .h_full()
-                .bg(style::card_background(cx))
-                .border_l_1()
-                .border_color(style::card_border(cx))
+                .size_full()
+                .bg(cx.theme().background)
                 .child(top_bar)
                 .child(body)
                 .into_any_element(),
         )
+    }
+
+    /// Dock panel entry point for `shell::TASK_DETAIL` in the right sidebar.
+    pub(crate) fn render_task_detail_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((pid, _)) = self.tasks.active_drawer.clone() else {
+            return div()
+                .size_full()
+                .bg(cx.theme().background)
+                .into_any_element();
+        };
+        self.render_project_task_drawer(&pid, window, cx)
+            .unwrap_or_else(|| {
+                div()
+                    .size_full()
+                    .bg(cx.theme().background)
+                    .into_any_element()
+            })
     }
 
     fn render_drawer_title(&mut self, task: &ProjectTask, cx: &mut Context<Self>) -> AnyElement {

@@ -45,8 +45,9 @@ impl Threadbear {
         // and drop to a row of their own here only when the panel's too narrow
         // for them beside the title (Mike, 26 Nov: the old header, title again,
         // status and tabs, took about 176px over the conversation).
-        let tabs =
-            (!self.coordinator_tabs_in_bar()).then(|| self.coordinator_tabs(coordinator, cx));
+        // When `projectTasks` is on, the Projects sidebar sub-tree replaces these tabs.
+        let tabs = (!self.project_tasks_on() && !self.coordinator_tabs_in_bar())
+            .then(|| self.coordinator_tabs(coordinator, cx));
         let body = match self.coordinators.tab {
             Tab::Conversation => self.pane.as_ref().map_or_else(
                 || {
@@ -164,8 +165,7 @@ impl Threadbear {
             .contains(&format!("pause:{}", project.id));
         let paused = coordinator.state == State::Paused;
         let pause = coordinator.clone();
-        let tabs = self
-            .coordinator_tabs_in_bar()
+        let tabs = (!self.project_tasks_on() && self.coordinator_tabs_in_bar())
             .then(|| self.coordinator_segments(&coordinator, cx));
         Some(
             h_flex()

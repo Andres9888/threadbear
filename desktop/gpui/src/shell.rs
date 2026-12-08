@@ -30,6 +30,8 @@ pub(crate) const PATCHES: &str = "threadbear.patches";
 pub(crate) const BROWSER: &str = crate::agent_browser::BROWSER;
 pub(crate) const USAGE: &str = "threadbear.usage";
 pub(crate) const TERMINAL: &str = "threadbear.terminal";
+/// Selected project task inspector opened in the right-hand dock beside Highlights.
+pub(crate) const TASK_DETAIL: &str = "threadbear.task";
 /// The activity bar's other panels (activity_panels.rs), open until Mike
 /// closes them.
 pub(crate) const UPDATES: &str = "threadbear.updates";
@@ -393,6 +395,7 @@ fn panel_symbol(panel: &str) -> Option<&'static str> {
         RUNNERS => "server.rack",
         SETUP => "checklist",
         TERMINAL => "terminal",
+        TASK_DETAIL => "checklist",
         HIGHLIGHTS => "pin",
         FILES => "folder",
         BROWSER => "globe",
@@ -701,6 +704,10 @@ impl Threadbear {
             RUNNERS => "Runners".into(),
             SETUP => "Finish setting up".into(),
             TERMINAL => "Terminal".into(),
+            TASK_DETAIL => self
+                .active_task_detail()
+                .map(|t| format!("Task #{}", t.number))
+                .unwrap_or_else(|| "Task".into()),
             HIGHLIGHTS => "Highlights".into(),
             FILES => "Files".into(),
             BROWSER => "Browser".into(),
@@ -750,7 +757,15 @@ impl Threadbear {
     pub(crate) fn is_pane_section(panel: &str) -> bool {
         !matches!(
             panel,
-            THREADS | MAIN | USAGE | UPDATES | CONNECTORS | RUNNERS | SETUP | TERMINAL
+            THREADS
+                | MAIN
+                | USAGE
+                | UPDATES
+                | CONNECTORS
+                | RUNNERS
+                | SETUP
+                | TERMINAL
+                | TASK_DETAIL
         ) && crate::thread_panels::pinned_thread(panel).is_none()
             && crate::pinned_panels::pinned(panel).is_none()
             && threadbear_core::pull_requests::panel_url(panel).is_none()
@@ -780,6 +795,9 @@ impl Threadbear {
         // in a saved layout by a quit has nothing to show.
         if let Some(thread) = crate::review_window::review_panel_thread(panel) {
             return crate::review_window::review_pane_is_open(thread, cx);
+        }
+        if panel == TASK_DETAIL {
+            return self.active_task_detail().is_some();
         }
         // GitHub PR, file and folder panels are always available while open in the dock.
         if threadbear_core::pull_requests::panel_url(panel).is_some()
@@ -1014,6 +1032,7 @@ impl Threadbear {
         for panel in self.thread_panels.thread_tabs.keys() {
             saved.close(panel);
         }
+        saved.close(TASK_DETAIL);
         self.restore_review_widths(&mut saved, cx);
         saved
     }
@@ -1027,6 +1046,14 @@ impl Threadbear {
         self.thread_panels_layout_changed(&layout, cx);
         self.thread_tabs_layout_changed(&layout, cx);
         self.review_panels_layout_changed(&layout, cx);
+        if !self.thread_panels.switching_context
+            && self.tasks.active_drawer.is_some()
+            && !layout.contains(TASK_DETAIL)
+        {
+            if let Some((pid, _)) = self.tasks.active_drawer.take() {
+                self.tasks.selected.remove(&pid);
+            }
+        }
         self.settings.saved.dock_layout =
             serde_json::to_value(self.layout_for_save(&layout, cx)).ok();
         self.save_settings_soon(cx);
@@ -2558,6 +2585,8 @@ impl Threadbear {
             // ghost is the empty panel: the shell's view is drawn in one place.
             TERMINAL if ghost => div().size_full().into_any_element(),
             TERMINAL => crate::terminal::panel_view(cx),
+            TASK_DETAIL if ghost => div().size_full().into_any_element(),
+            TASK_DETAIL => self.render_task_detail_panel(window, cx),
             // A thread in a panel of its own (thread_panels.rs).
             _ if crate::thread_panels::pinned_thread(panel).is_some() => {
                 self.thread_panel_view(panel, ghost, window, cx)
