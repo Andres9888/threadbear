@@ -657,6 +657,21 @@ test('init reports the session and the version of the CLI running it', () => {
   assert.ok(!n.handle({ type: 'system', subtype: 'init', session_id: 's1', model: 'x' }).some((o) => o.kind === 'cliVersion'));
 });
 
+// A CLI that refused a resume (its worktree couldn't be checked, 7 Dec 2026)
+// answers with an error result and no init. It ran: that's no failed start,
+// so the "failed to start twice" warning mustn't blame its version.
+test('a result before any init says the CLI got going', () => {
+  const n = new ClaudeNormalizer(ctx());
+  const out = n.handle({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Error: could not verify worktree /w for this resume', duration_ms: 3 });
+  assert.deepEqual(out.map((o) => o.kind), ['result', 'cliVersion']);
+  assert.deepEqual(out[1], { kind: 'cliVersion' });
+  // Once is enough, and never after an init.
+  assert.ok(!n.handle({ type: 'result', subtype: 'success', is_error: false, duration_ms: 3 }).some((o) => o.kind === 'cliVersion'));
+  const m = new ClaudeNormalizer(ctx());
+  m.handle({ type: 'system', subtype: 'init', session_id: 's1', model: 'x', claude_code_version: '2.1.339' });
+  assert.ok(!m.handle({ type: 'result', subtype: 'success', is_error: false, duration_ms: 3 }).some((o) => o.kind === 'cliVersion'));
+});
+
 // Opus 5.5 (with summarised thinking) at times sends its reply as a
 // thinking block whose signature says "narration", in the very slot a text
 // block would take, and never a text block after it. Shown as reasoning,
