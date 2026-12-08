@@ -4622,4 +4622,15 @@ test('fullNow: Cursor is at Full only once it is in its agent mode', async () =>
   const t = stuck.start() as unknown as AcpSession;
   await ready(stuck, t);
   assert.equal(t.fullNow(), false, 'a switch to its agent mode that failed on Full was let go');
+  // A switch still going: not yet, even back to a mode it was in.
+  const slow = rig({ mode: 'ask', env: { FAKE_ACP_NAME: 'Cursor', FAKE_ACP_SLOW_SET: '60' }, agent: ACP_AGENTS.cursor });
+  const u = slow.start() as unknown as AcpSession;
+  await ready(slow, u);
+  await u.setPermissionMode('full');
+  assert.equal(u.fullNow(), true);
+  const down = u.setPermissionMode('ask');
+  const up = u.setPermissionMode('full');
+  assert.equal(u.fullNow(), false);
+  await Promise.all([down, up]);
+  assert.equal(u.fullNow(), true);
 });

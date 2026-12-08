@@ -436,12 +436,11 @@ export type Turn = {
   clearsCarry?: boolean;
   // A slash command that only tends the session (/compact, /status).
   housekeeping?: boolean;
-  // Mike raised the thread to Full while it ran; the tool calls its agent
-  // made after the CLI took Full; and (actedAtFull) one of them ran: its
-  // end ends carryCeiling too (runner/ceiling.ts, raiseEndsCarry).
+  // Mike raised the thread to Full while it ran, and then (fullSeen) its
+  // model went on with the CLI at Full: its end ends carryCeiling too
+  // (runner/ceiling.ts, raiseEndsCarry).
   raisedFull?: true;
-  fullCalls?: Set<string>;
-  actedAtFull?: true;
+  fullSeen?: true;
   deliveryKnown?: boolean;
   startedMessages?: Set<string>;
   cancelledMessages?: Set<string>;
@@ -578,6 +577,9 @@ export type Runtime = {
   spare?: Spare;
   generation: number;
   closing?: Promise<void>;
+  // The last message that started or joined a turn here (net-wait's
+  // turnStarted): a network carry-on never seen to is one no turn ran for.
+  netStartedTurn?: string;
   releasedGen?: number; // generation of the session being released on purpose
   resumed: boolean; // the live session was started with resume
   retriedFresh: boolean;
@@ -3887,7 +3889,7 @@ export class Runner {
     if (rt.turn?.dispatched && !rt.closing && !rt.turn.foreignOutput && ((o.kind === 'delta' && o.delta.text.length > 0) ||
       (o.kind === 'event' && ['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'image'].includes(o.event.type)))) {
       rt.turn.modelOutput = true;
-      if (rt.turn.raisedFull && o.kind === 'event') this.noteFullWork(st, o.event);
+      if (rt.turn.raisedFull) this.noteFullSeen(st);
     }
     switch (o.kind) {
       case 'messageState': {
@@ -5774,7 +5776,7 @@ export class Runner {
       if (rt.turn) rt.turn.access = moreAccess(rt.turn.access, held);
       // Raised to Full mid-turn: whether its agent then acts at Full
       // decides the carry ceiling as it ends (runner/ceiling.ts).
-      this.noteRaiseMidTurn(st, held, wasHeld, release);
+      this.noteRaiseMidTurn(st, held, wasHeld, release || Boolean(params.byAgent));
       // Out of Full with the folder's untrusted permission rules loaded:
       // they stop applying now, even to a turn the CLI starts by itself,
       // and the next message gets a CLI without them.
@@ -6641,6 +6643,13 @@ export class Runner {
     }
     if (st.rt.turn) return false;
     if (st.rec.queue.length === 0) {
+      // Idle with nothing queued: a network carry-on the wait still carries
+      // that never started a turn here went some way that ran none (held
+      // back, dropped, an edit clearing the queue), so the wait ends
+      // (net-wait.ts, withheld). One whose turn ran is that turn's to end,
+      // as it lost the line again or not.
+      const carrying = st.rec.netCarryOn?.turnId;
+      if (carrying && carrying !== st.rt.netStartedTurn) this.netWait(st, { kind: 'withheld', turnId: carrying });
       this.settleHelperPending(st);
       return false;
     }

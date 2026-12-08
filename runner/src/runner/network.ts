@@ -47,6 +47,7 @@ export const networkPart = {
   // caller's (endNetWait).
   netWait(this: Runner, st: ThreadState, e: NetWaitEvent): NetWaitMove {
     const was = st.rec.waitingForNetwork ? 'waiting' : 'other';
+    if (e.kind === 'turnStarted') st.rt.netStartedTurn = e.turnId;
     const move = moveNetWaitRecord(st.rec, e);
     for (const fx of move.effects) {
       if (fx.kind === 'note') this.emit(st, { type: 'system.note', text: fx.note === 'lost' ? NET_LOST_NOTE : NET_GAVE_UP_NOTE });

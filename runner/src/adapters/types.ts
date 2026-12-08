@@ -325,8 +325,9 @@ export interface AgentSession {
   // Whether Full is in effect for what its agent does now, in the turn it's
   // running: the CLI took the mode (a Claude CLI once the change is acked,
   // an ACP agent once it's in its Full session mode). None on a CLI whose
-  // turn keeps what it started with (Codex's sandbox). For a raise to Full
-  // mid-turn ending the carry ceiling (runner/ceiling.ts, raiseEndsCarry).
+  // turn keeps what it started with (Codex's sandbox). False while a switch
+  // is still going. For a raise to Full mid-turn ending the carry ceiling
+  // (runner/ceiling.ts, raiseEndsCarry).
   fullNow?(): boolean;
   // Moves the session to another folder from its next turn, in the same
   // native session. Only on adapters with movesFolders.
