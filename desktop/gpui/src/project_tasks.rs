@@ -1516,9 +1516,10 @@ impl Threadbear {
                 .into_any_element();
         }
 
+        let compact = self.tasks.selected.contains_key(project_id);
         match view_mode {
             TaskViewMode::List => {
-                section = section.child(self.render_task_table_header(cx));
+                section = section.child(self.render_task_table_header(compact, cx));
                 for (status, rows) in owned_groups {
                     let folded = matches!(status, Status::Done | Status::Dropped) && !done_open;
                     section = section.child(self.render_task_group_heading(
@@ -1532,7 +1533,8 @@ impl Threadbear {
                         continue;
                     }
                     for (task, depth, row_status) in rows {
-                        section = section.child(self.render_task_row(&task, depth, row_status, cx));
+                        section = section
+                            .child(self.render_task_row(&task, depth, row_status, compact, cx));
                     }
                 }
             }
@@ -1768,9 +1770,9 @@ impl Threadbear {
         bar.into_any_element()
     }
 
-    fn render_task_table_header(&self, cx: &App) -> AnyElement {
+    fn render_task_table_header(&self, compact: bool, cx: &App) -> AnyElement {
         let faint = style::faint_text(cx);
-        h_flex()
+        let mut row = h_flex()
             .w_full()
             .gap(px(8.))
             .items_center()
@@ -1780,14 +1782,30 @@ impl Threadbear {
             .border_color(style::hairline(cx))
             .text_size(px(style::size::SMALL))
             .text_color(faint)
-            .child(div().flex_1().min_w_0().child("Task"))
-            .child(div().flex_none().w(px(92.)).child("List"))
-            .child(div().flex_none().w(px(88.)).child("Status"))
-            .child(div().flex_none().w(px(110.)).child("Runs"))
-            .child(div().flex_none().w(px(28.)).child("Pri"))
-            .child(div().flex_none().w(px(64.)).child("Owner"))
-            .child(div().flex_none().w(px(20.)))
-            .into_any_element()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .whitespace_nowrap()
+                    .child("Task"),
+            );
+        if !compact {
+            row = row
+                .child(div().flex_none().w(px(78.)).child("List"))
+                .child(div().flex_none().w(px(76.)).child("Status"));
+        }
+        row = row
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(if compact { 82. } else { 92. }))
+                    .child("Runs"),
+            )
+            .child(div().flex_none().w(px(24.)).child("Pri"));
+        if !compact {
+            row = row.child(div().flex_none().w(px(56.)).child("Owner"));
+        }
+        row.child(div().flex_none().w(px(20.))).into_any_element()
     }
 
     fn render_task_board(
@@ -1952,7 +1970,16 @@ impl Threadbear {
             board = board.child(col);
         }
 
-        let mut wrap = v_flex().w_full().gap(px(8.)).child(board);
+        let mut wrap = v_flex().w_full().gap(px(8.)).child(
+            div()
+                .id(SharedString::from(format!(
+                    "task-board-scroll-{project_id}"
+                )))
+                .w_full()
+                .overflow_x_scroll()
+                .pb(px(4.))
+                .child(board),
+        );
         if done_count > 0 {
             let pid = project_id.to_owned();
             wrap = wrap.child(
@@ -2147,6 +2174,7 @@ impl Threadbear {
         task: &ProjectTask,
         depth: usize,
         status: Status,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pending = task.id.starts_with("pending:");
@@ -2216,7 +2244,7 @@ impl Threadbear {
         };
 
         let (list_cell, status_cell, run_cell, pri_cell, owner_cell) =
-            self.render_task_row_meta(task, status, cx);
+            self.render_task_row_meta(task, status, compact, cx);
 
         let mut row = h_flex()
             .id(SharedString::from(format!("task-row-{}", task.id)))
@@ -2241,7 +2269,7 @@ impl Threadbear {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(100.))
                     .truncate()
                     .text_size(px(style::size::LABEL))
                     .when(closed, |s| s.text_color(faint).line_through())
@@ -2257,12 +2285,14 @@ impl Threadbear {
                     } else {
                         format!("#{}", task.number)
                     }),
-            )
-            .child(list_cell)
-            .child(status_cell)
-            .child(run_cell)
-            .child(pri_cell)
-            .child(owner_cell);
+            );
+        if !compact {
+            row = row.child(list_cell).child(status_cell);
+        }
+        row = row.child(run_cell).child(pri_cell);
+        if !compact {
+            row = row.child(owner_cell);
+        }
 
         if !pending && !closed {
             row = row.child(
@@ -2314,6 +2344,7 @@ impl Threadbear {
         &self,
         task: &ProjectTask,
         status: Status,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement, AnyElement, AnyElement, AnyElement) {
         let faint = style::faint_text(cx);
@@ -2321,13 +2352,14 @@ impl Threadbear {
         let hover = style::hover_fill(cx);
         let run_badge = self.task_run_badge(task);
         let owner = task.owner.as_ref().map(|o| o.label().to_owned());
+        let run_w = if compact { 82. } else { 92. };
 
         let list_cell: AnyElement = match task.list.as_deref() {
             Some(list_name) => {
                 let ring = list_color(list_name, cx);
                 h_flex()
                     .flex_none()
-                    .w(px(92.))
+                    .w(px(78.))
                     .gap(px(5.))
                     .items_center()
                     .child(
@@ -2350,7 +2382,7 @@ impl Threadbear {
             }
             None => div()
                 .flex_none()
-                .w(px(92.))
+                .w(px(78.))
                 .text_size(px(style::size::SMALL))
                 .text_color(faint)
                 .child("—")
@@ -2359,7 +2391,7 @@ impl Threadbear {
 
         let status_cell = h_flex()
             .flex_none()
-            .w(px(88.))
+            .w(px(76.))
             .gap(px(5.))
             .items_center()
             .child(
@@ -2392,13 +2424,13 @@ impl Threadbear {
                 };
                 div()
                     .flex_none()
-                    .w(px(110.))
+                    .w(px(run_w))
                     .child(
                         crate::highlights::tipped(
                             h_flex()
                                 .id(SharedString::from(format!("task-run-{}", task.id)))
                                 .role(Role::Button)
-                                .max_w(px(108.))
+                                .max_w(px(run_w - 2.))
                                 .gap(px(4.))
                                 .items_center()
                                 .px(px(6.))
@@ -2429,7 +2461,7 @@ impl Threadbear {
             }
             None => div()
                 .flex_none()
-                .w(px(110.))
+                .w(px(run_w))
                 .text_size(px(style::size::SMALL))
                 .text_color(faint)
                 .child("—")
@@ -2439,7 +2471,7 @@ impl Threadbear {
         let pri_cell: AnyElement = match task.priority {
             Some(p) => div()
                 .flex_none()
-                .w(px(28.))
+                .w(px(24.))
                 .flex()
                 .items_center()
                 .child(
@@ -2450,7 +2482,7 @@ impl Threadbear {
                 .into_any_element(),
             None => div()
                 .flex_none()
-                .w(px(28.))
+                .w(px(24.))
                 .text_size(px(style::size::SMALL))
                 .text_color(faint)
                 .child("—")
@@ -2459,7 +2491,7 @@ impl Threadbear {
 
         let owner_cell = div()
             .flex_none()
-            .w(px(64.))
+            .w(px(56.))
             .truncate()
             .text_size(px(style::size::SMALL))
             .text_color(faint)

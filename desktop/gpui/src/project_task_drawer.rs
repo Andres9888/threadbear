@@ -696,7 +696,7 @@ impl Threadbear {
                         .text_color(secondary)
                         .child(label),
                 )
-                .child(div().flex_1().min_w_0().child(value))
+                .child(h_flex().flex_1().min_w_0().items_center().child(value))
         };
 
         v_flex()
