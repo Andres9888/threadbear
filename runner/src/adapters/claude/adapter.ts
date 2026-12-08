@@ -1316,6 +1316,13 @@ class ClaudeSession implements AgentSession {
     return [...this.notStarted.keys()];
   }
 
+  // Full is only taken as the mode once the CLI acked it, its sandbox off
+  // first (setPermissionMode), so a raise it refused or one a lower
+  // overtook never reads as Full here (Session.fullNow).
+  fullNow(): boolean {
+    return !this.exited && this.mode === 'full';
+  }
+
   // Whether a message was sent that the agent can't have read: the call
   // end_turn is handling was written before the CLI handed it over. Not
   // known on a CLI that sends no lifecycle frames (before 2.1.310).

@@ -15,9 +15,9 @@
 // the queue (kickQueue), so a message that waited behind a busy turn while
 // Mike raised the thread is held too. Each method's `this` is the Runner;
 // runner.ts puts them on its prototype.
-import type { Runner, ThreadState } from '../runner.ts';
+import type { Runner, ThreadState, Turn } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import type { PermissionMode } from '../protocol.ts';
+import type { PermissionMode, TurnOutcome } from '../protocol.ts';
 import type { QueuedSend } from '../store.ts';
 import { above, CEILING_REFUSED, ceilingMode, higherMode, lowerMode, raises, type Authority } from '../access.ts';
 export { CEILING_REFUSED, ceilingMode, higherMode, lowerMode };
@@ -94,6 +94,42 @@ export const ceilingPart = {
     const rec = st.rec;
     rec.carryCeiling = rec.carryCeiling !== undefined ? lowerMode(ceilingMode(rec.carryCeiling), ceilingMode(ceiling)) : ceilingMode(ceiling);
     this.markDirty(st);
+  },
+
+  // Mike raised `st` to Full while a turn ran (`held`, what its agent gets
+  // now; `was`, what it had): the turn is marked, and its model answering
+  // once the CLI has Full in effect (Session.fullNow, checked in onOutput)
+  // marks it as having acted at Full. Anything below Full meanwhile (a
+  // lower, an outside hold) takes both marks off. Not a session on its way
+  // out (another folder or login in the same call), a turn the runner
+  // answered itself, a compaction, or a coordinator's helper, which goes by
+  // its run's ceiling.
+  noteRaiseMidTurn(this: Runner, st: ThreadState, held: PermissionMode, was: PermissionMode, leaving: boolean): void {
+    const turn = st.rt.turn;
+    if (!turn) return;
+    if (held !== 'full') {
+      delete turn.raisedFull;
+      delete turn.actedAtFull;
+      return;
+    }
+    if (!raises(held, was) || leaving || turn.local || turn.housekeeping || turn.helperRunId || st.rec.coordinatorHelperFor) return;
+    turn.raisedFull = true;
+  },
+
+  // Whether a turn that ended ends the carry ceiling because Mike raised it
+  // to Full mid-turn: its agent acted at Full on the words it held, so a
+  // carry-on resuming it gives them nothing new (thread 60a6fb86, 7 Dec
+  // 2026: a schedule's Auto thread raised to Full mid-turn lost the line two
+  // hours on, and the network carry-on was held at Auto for good). Only if
+  // the model answered after the CLI took Full (a raise it refused, or a
+  // Codex turn whose sandbox stays as it started, never counts), the turn
+  // wasn't stopped (Mike, an archive, a mode switch that failed), and the
+  // thread is still Full. A raise while idle never counts: a carry-on would
+  // be the first time those words run at Full. Words its CLI hadn't started
+  // on refused the raise (checkRaiseOverCeiling); queued and saved stopped
+  // messages keep their own ceilings.
+  raiseEndsCarry(this: Runner, st: ThreadState, turn: Turn, outcome: TurnOutcome | undefined): boolean {
+    return Boolean(turn.raisedFull && turn.actedAtFull) && outcome !== 'interrupted' && this.modeOf(st.rec) === 'full';
   },
 
   noteInterruptedCeiling(this: Runner, st: ThreadState, seq: number, ceiling: PermissionMode | undefined): void {
@@ -192,7 +228,10 @@ export const ceilingPart = {
 
   // A message about to be handed to `st`'s agent whose ceiling it's above
   // now: held back, with a note saying what it was.
-  withholdMessage(this: Runner, st: ThreadState, q: Pick<QueuedSend, 'text' | 'origin' | 'scheduleId' | 'seq' | 'helperRunId'>): void {
+  withholdMessage(this: Runner, st: ThreadState, q: Pick<QueuedSend, 'text' | 'origin' | 'scheduleId' | 'seq' | 'helperRunId'> & { turnId?: string }): void {
+    // The runner's network carry-on, held as it left the queue: the wait
+    // carrying it ends (net-wait.ts, withheld).
+    if (q.turnId) this.netWait(st, { kind: 'withheld', turnId: q.turnId });
     if (q.helperRunId) this.coordinators?.helperUpdateWithheld(st.rec.id, q.helperRunId);
     // Queued again after its first showing never reached the agent: that
     // row is kept out of what an agent is told the thread said too.

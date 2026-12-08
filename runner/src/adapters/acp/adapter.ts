@@ -2467,6 +2467,17 @@ export class AcpSession implements AgentSession {
     return ids;
   }
 
+  // Its requests read the mode as they're asked. An agent with session
+  // modes that differ by thread mode (Cursor's agent over its read-only ask,
+  // OpenCode's build over plan) holds the old one till it's switched, and a
+  // switch that fails on Full is let go (setAgentMode): Full only once it's
+  // in the mode Full calls for (Session.fullNow).
+  fullNow(): boolean {
+    if (this.state === 'closed' || this.state === 'closing' || this.effectiveMode() !== 'full') return false;
+    const want = this.deps.agent.modeFor('full');
+    return (['plan', 'ask', 'auto'] as const).every((m) => this.deps.agent.modeFor(m) === want) || want === this.currentMode;
+  }
+
   unreadMessage(): boolean {
     let unread = false;
     for (const input of this.held) {

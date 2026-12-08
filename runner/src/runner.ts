@@ -436,6 +436,11 @@ export type Turn = {
   clearsCarry?: boolean;
   // A slash command that only tends the session (/compact, /status).
   housekeeping?: boolean;
+  // Mike raised the thread to Full while it ran, and then (actedAtFull) its
+  // model answered with the CLI at Full: its end ends carryCeiling too
+  // (runner/ceiling.ts, raiseEndsCarry).
+  raisedFull?: true;
+  actedAtFull?: true;
   deliveryKnown?: boolean;
   startedMessages?: Set<string>;
   cancelledMessages?: Set<string>;
@@ -3881,6 +3886,7 @@ export class Runner {
     if (rt.turn?.dispatched && !rt.closing && !rt.turn.foreignOutput && ((o.kind === 'delta' && o.delta.text.length > 0) ||
       (o.kind === 'event' && ['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'image'].includes(o.event.type)))) {
       rt.turn.modelOutput = true;
+      if (rt.turn.raisedFull && rt.session?.fullNow?.()) rt.turn.actedAtFull = true;
     }
     switch (o.kind) {
       case 'messageState': {
@@ -5018,7 +5024,9 @@ export class Runner {
     // Nor housekeeping (/compact, /status), which isn't work on them. New
     // work ends it once the model has started on it, however it ends: a
     // CLI that failed to start never had it (Codex's last review).
-    if (finished && !finished.local && !finished.housekeeping && (outcome === 'completed' || (finished.clearsCarry && finished.modelOutput)) && !rec.waitingForNetwork) delete rec.carryCeiling;
+    // A raise to Full mid-turn that its agent acted on ends it too
+    // (runner/ceiling.ts, raiseEndsCarry).
+    if (finished && !finished.local && !finished.housekeeping && (outcome === 'completed' || (finished.clearsCarry && finished.modelOutput) || this.raiseEndsCarry(st, finished, outcome)) && !rec.waitingForNetwork) delete rec.carryCeiling;
     // The turn may have added a patch file or a convex/ folder.
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself
@@ -5763,6 +5771,9 @@ export class Runner {
       // Claude CLI takes a raise now, and a lowered Codex turn carries on
       // as it started.
       if (rt.turn) rt.turn.access = moreAccess(rt.turn.access, held);
+      // Raised to Full mid-turn: whether its agent then acts at Full
+      // decides the carry ceiling as it ends (runner/ceiling.ts).
+      this.noteRaiseMidTurn(st, held, wasHeld, release);
       // Out of Full with the folder's untrusted permission rules loaded:
       // they stop applying now, even to a turn the CLI starts by itself,
       // and the next message gets a CLI without them.

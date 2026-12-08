@@ -60,7 +60,8 @@ export const networkPart = {
     else if (move.state.kind === 'waiting' && e.kind === 'turnEnded') this.armNetTimer();
     // Over without a carry-on: a helper's result held for the wait goes to
     // its coordinator now (settleHelperPending waits while a wait is on).
-    if (was === 'waiting' && move.state.kind === 'none' && !move.effects.some((fx) => fx.kind === 'carryOn') && !st.rt.turn) this.settleHelperPending(st);
+    // Or the carry-on held back as it left the queue (withheld).
+    if (((was === 'waiting' && !move.effects.some((fx) => fx.kind === 'carryOn')) || (e.kind === 'withheld' && move.changed)) && move.state.kind === 'none' && !st.rt.turn) this.settleHelperPending(st);
     return move;
   },
 
@@ -156,6 +157,15 @@ export const networkPart = {
     if (!carry) return;
     try {
       const turnId = this.sendTo(st, CARRY_ON_NETWORK, [], { origin: 'runner', queue: true, wakeReason: 'The connection came back', ...this.carryOnCeiling(st) });
+      // Held back instead (raised above its ceiling since, or outside
+      // content holding the thread): no turn runs to end a wait carrying
+      // it, which would keep a coordinator's reports to it waiting, so the
+      // wait just ends, and a helper's result held for it goes on.
+      if (rt.turn?.turnId !== turnId && !rt.turn?.messages.includes(turnId) && !rec.queue.some((q) => q.turnId === turnId)) {
+        this.log.info('the carry-on after the network came back was held back', { threadId: rec.id });
+        if (!rt.turn) this.settleHelperPending(st);
+        return;
+      }
       this.netWait(st, { kind: 'carriedOn', turnId, since: carry.since, tries: carry.tries + 1 });
       this.log.info('carried on after the network came back', { threadId: rec.id, tries: carry.tries + 1 });
     } catch (e) {
