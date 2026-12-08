@@ -491,9 +491,11 @@ return or relaunch, while dragging one into another split or a window of its
 own keeps it open across threads.
 
 A link to a folder opens a folder panel that works like a Finder
-window (a link to an app, such as `/Applications/Bearmail.app`, launches it instead). Double-click a folder to go in, or a file to open it in its own tab,
-and the back arrow takes you back to where you were. Press the space bar to open the
-picked file in the pane, or use the path along the bottom to go up. ⌘↑ goes up too, and ⌘⇧.
+window (a link to an app, such as `/Applications/Bearmail.app`, launches it instead). Double-click a folder to go in, or a file to open it in its own tab.
+Press the space bar to open the picked file in the pane, or use the path along the bottom
+to go up. Its back and forward arrows take you back to where you were and on again, and
+after going up, the folders you came from stay in faint grey after the one you're in, to
+click to go back down. ⌘↑ goes up too, and ⌘⇧.
 shows hidden files. The button in the bar, or Show as in the right-click menu, swaps the list for
 icons, with thumbnails of pictures, and the list sorts by whichever column
 you click. Right-click the empty space under the list to open the folder in
@@ -501,8 +503,9 @@ Finder or copy its path. It works for folders on your other Macs too, though onl
 Mac's pictures have thumbnails.
 
 A file open in the pane has the same path along its bottom, ending with the file's
-folder. Click a folder in it and the tab shows that folder with the file picked; the back
-arrow takes you back to the file. If that folder already has a tab, it comes to the front instead.
+folder. Click a folder in it and the tab shows that folder with the file picked, and the
+file in faint grey at the end of the path; the back arrow takes you back to the file. If
+that folder already has a tab, it comes to the front instead.
 
 On a Mac, Office and iWork documents in the pane show a read-only Quick Look
 thumbnail. Videos and sound files (WAV, MP3, M4A, AIFF, CAF, FLAC, AAC) have

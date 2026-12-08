@@ -55,6 +55,27 @@ Feature: A folder in the side pane
     When I press Back in the pane
     Then the file "docs/copy-review.md" is open as a normal panel beside Highlights
 
+  # Mike, 8 Dec 2026: up from a file, the path bar should still show where
+  # it came from, faint, to go back down; and Back and Forward live on it.
+  @folder.pathbar
+  Scenario: The path bar keeps a grey trail back down, and goes Back and Forward
+    When I open the thread "Rebuild the three landing pages"
+    And I click the highlight "copy-review.md"
+    Then the pane is showing the file "docs/copy-review.md"
+    When I click "site" in the file's path bar
+    Then the folder "site" is open as a normal panel beside Highlights
+    And the path bar's grey trail reads "docs > copy-review.md"
+    When I click "docs" in the folder's path bar
+    Then the path bar's grey trail reads "copy-review.md"
+    When I press Back on the path bar
+    Then the path bar's grey trail reads "docs > copy-review.md"
+    When I press Forward on the path bar
+    Then the path bar's grey trail reads "copy-review.md"
+    When I click "copy-review.md" in the folder's path bar
+    Then the file "docs/copy-review.md" is open as a normal panel beside Highlights
+    When I press Back on the path bar
+    Then the folder "docs" is open as a normal panel beside Highlights
+
   # Code opens ready to type in, drawn apart from read-only files, and the
   # path bar first shipped on the read-only ones only (Mike, 8 Dec 2026).
   @folder.pathbar
