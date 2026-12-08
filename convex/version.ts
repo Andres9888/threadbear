@@ -589,6 +589,9 @@
 //    `/a/<slug>/access-status`, sync:artifactAccessRequests,
 //    sync:resolveArtifactAccessRequest, phone:artifactAccessRequests,
 //    phone:resolveArtifactAccessRequest).
+// 130: usagePools entries carry optional `folderKept: true` when a pool is
+//    tied to specific folders, so phones skip them as defaults and don't
+//    remember them in synced `lastPicker.poolId`.
 // Note: Pocket and Quick Ask were removed without bumping API_VERSION;
 // `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
 // legacy stubs for older mobile clients.
@@ -599,4 +602,4 @@
 // Note: boxes:gitToken (7 Dec 2026) came with no bump: only a box's own git
 // credential helper calls it, against the backend that started the box, and
 // an older backend's refusal only fails a private repo's clone, saying why.
-export const API_VERSION = 129;
+export const API_VERSION = 130;

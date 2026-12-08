@@ -1673,6 +1673,8 @@ mod font_tests {
         for font in Font::ALL {
             assert_eq!(Font::from_name(font.name()), font);
         }
+        assert_eq!(Font::from_name("opendyslexic"), Font::OpenDyslexic);
+        assert_eq!(Font::OpenDyslexic.title(), "OpenDyslexic 3");
     }
 }
 

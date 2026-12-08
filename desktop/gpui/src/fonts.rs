@@ -7,9 +7,9 @@
 //! italics in replies. Not the variable font: GPUI can't set its roundness
 //! axis, and the static files are a fifth of its size.
 //!
-//! OpenDyslexic 3 (https://antijingoist.itch.io/opendyslexic, OFL 1.1,
-//! licence in fonts/opendyslexic): letters with weighted bottoms, made for
-//! readers with dyslexia. Regular and bold; it has no italics.
+//! OpenDyslexic 3 (https://opendyslexic.org, OFL 1.1, licence in
+//! fonts/opendyslexic): weighted-bottom letters designed for readers with
+//! dyslexia. Regular and bold only; version 3 has no italics.
 //!
 //! Caveat (https://github.com/googlefonts/caveat, OFL 1.1, licence in
 //! fonts/caveat), bold: the agent's handwritten notes on a review's pictures

@@ -1,4 +1,4 @@
-OpenDyslexic 3 (release candidate), from https://antijingoist.itch.io/opendyslexic
-by Abbie Gonzalez. SIL Open Font License 1.1, see OFL.txt (copied from the
-earlier 0.91 release; the 3 download carries no licence file of its own).
-Regular and Bold only: it has no italics.
+OpenDyslexic 3 (Regular and Bold) by Abbie Gonzalez, from
+https://opendyslexic.org (official TTFs from github.com/antijingoist/open-dyslexic;
+SIL Open Font License 1.1 from github.com/antijingoist/opendyslexic, see OFL.txt).
+Regular and Bold only: version 3 has no italic faces.
