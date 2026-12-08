@@ -257,15 +257,26 @@ impl Threadbear {
         }
     }
 
-    /// The project's page in the main panel (`openProjectPage`). The sidebar
-    /// stays where it is.
+    /// The project's page in the main panel (`openProjectPage`). With the
+    /// workspace sidebar on (`projectTasks`), opening a project also expands
+    /// its sub-tree (and collapses the previously open project so long lists
+    /// stay tidy).
     pub(crate) fn open_project_page(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.project(id).is_none() {
             return;
         }
-        if self.projects.open.as_deref() != Some(id) {
+        let prev = self.projects.open.clone();
+        if prev.as_deref() != Some(id) {
             self.projects.editing = None;
             self.refresh_task_board(id, cx);
+            if self.project_tasks_on() {
+                if let Some(old_id) = prev {
+                    self.projects.expanded.remove(&old_id);
+                }
+            }
+        }
+        if self.project_tasks_on() {
+            self.projects.expanded.insert(id.to_owned());
         }
         self.projects.open = Some(id.to_owned());
         self.projects.subview = ProjectSubView::Home;
@@ -285,9 +296,18 @@ impl Threadbear {
         if self.project(id).is_none() {
             return;
         }
-        if self.projects.open.as_deref() != Some(id) {
+        let prev = self.projects.open.clone();
+        if prev.as_deref() != Some(id) {
             self.projects.editing = None;
             self.refresh_task_board(id, cx);
+            if self.project_tasks_on() {
+                if let Some(old_id) = prev {
+                    self.projects.expanded.remove(&old_id);
+                }
+            }
+        }
+        if self.project_tasks_on() {
+            self.projects.expanded.insert(id.to_owned());
         }
         match &subview {
             ProjectSubView::Tasks(Some(list)) => {
