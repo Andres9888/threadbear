@@ -4158,6 +4158,10 @@ export class Runner {
         }
         break;
       }
+      case 'promptModel':
+        // What the agent really runs this turn on (deliver's guess before).
+        rt.ranWith = { model: o.model };
+        break;
       case 'cliVersion': {
         if (o.version) rt.cliVersion = o.version;
         // Started on the version an update wants: nothing to move.
@@ -5100,6 +5104,9 @@ export class Runner {
     // completeTurn applies the requested wait before older queued inputs
     // can start another turn. The inputs remain durable for a later wake.
     if (!holdQueue) this.afterTurn(st, limitHit, netLost, signedOut, limitMessage);
+    // What the turn ran on was for its own limit: a wait worked out later
+    // (endWait) goes by the thread's model now.
+    if (!rt.turn) rt.ranWith = undefined;
   }
 
   // A turn that ended without a result from the CLI (spawn failure, crash).

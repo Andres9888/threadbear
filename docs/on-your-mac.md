@@ -1206,7 +1206,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   thread's folder, and `mcp_config.json` in `.agents/`, `.agent/`,
   `_agents/` and `_agent/` in the thread's folder and each folder above it
   up to its git repository's top, a linked folder's too (each other tool's
-  copy is in the folder), each read where it is. A repository's plugins
+  copy is in the folder), each read where it is; such a folder that's a
+  link isn't gone into and counts as naming it. A repository's plugins
   there (a `plugins` folder or a `plugins.json`) aren't followed: any there
   counts as naming it, so in that repository Threadbear's own tools ask in
   Gemini threads. Your own `config/plugins.json` is followed to the plugin

@@ -549,9 +549,11 @@ function inGeminiSignIn(file: string, home: string): boolean {
 // where they are (a link there counts as naming anything).
 const MAX_CONFIG_FILES = 512;
 const MAX_CONFIG_BYTES = 4 << 20;
-export type ConfigScan = { home: string; files: number; bytes: number; over: boolean; cache: Map<string, string | null | undefined>; direct: Set<string> };
+// `refused`: paths that count as naming anything without being looked at
+// (a link where a repository's folder should be).
+export type ConfigScan = { home: string; files: number; bytes: number; over: boolean; cache: Map<string, string | null | undefined>; direct: Set<string>; refused: Set<string> };
 export function newConfigScan(home: string = os.homedir()): ConfigScan {
-  return { home, files: 0, bytes: 0, over: false, cache: new Map(), direct: new Set() };
+  return { home, files: 0, bytes: 0, over: false, cache: new Map(), direct: new Set(), refused: new Set() };
 }
 
 // A config file's text, read safely: at its real place, without following
@@ -561,7 +563,7 @@ export function newConfigScan(home: string = os.homedir()): ConfigScan {
 // anything else, which counts as naming anything, as does the scan going
 // over its budget (scan.over).
 export function readScannedConfig(file: string, scan: ConfigScan): string | null | undefined {
-  if (scan.over) return null;
+  if (scan.over || scan.refused.has(file)) return null;
   if (scan.direct.has(file)) {
     try {
       if (fs.lstatSync(file).isSymbolicLink()) return null;
@@ -775,14 +777,34 @@ const ANTIGRAVITY: AcpAgent = {
     // A repository's: only its mcp_config.json files, each read where it
     // is. Its plugins (a plugins folder or plugins.json) aren't followed:
     // any there counts as naming anything, so Threadbear's own tools ask.
+    // Each folder is looked at itself before anything in it: one that's a
+    // link (to anywhere, a network share included) isn't gone into and
+    // counts as naming anything.
     const direct = (f: string) => {
       scan.direct.add(f);
       files.push(f);
     };
-    direct(path.join(cwd, '.gemini', 'settings.json'));
+    const refuse = (p: string) => {
+      scan.refused.add(p);
+      files.push(p);
+    };
+    const folder = (root: string): boolean => {
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(root);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') refuse(root);
+        return false;
+      }
+      if (st.isSymbolicLink()) refuse(root);
+      return st.isDirectory();
+    };
+    if (folder(path.join(cwd, '.gemini'))) direct(path.join(cwd, '.gemini', 'settings.json'));
     for (const dir of workspaceAncestors(cwd)) {
       for (const dotDir of AGY_WORKSPACE_ROOTS) {
         const root = path.join(dir, dotDir);
+        if (!folder(root)) continue;
         direct(path.join(root, 'mcp_config.json'));
         if (['plugins', 'plugins.json'].some((n) => lexists(path.join(root, n)))) files.push(root);
       }

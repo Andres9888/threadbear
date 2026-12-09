@@ -585,21 +585,46 @@ export const poolsPart = {
     let windows = reading.windows;
     for (const [group, hold] of holds) {
       const own = antigravityGroupWindows(account, group);
+      const was = hold.until;
       const ends = own.filter((w) => w.remainingPercent < MIN_ROOM_PERCENT).map((w) => Date.parse(w.resetsAt ?? '')).filter(Number.isFinite);
       if (ends.length) {
         hold.until = Math.max(...ends);
         hold.window = { ...hold.window, resetsAt: new Date(hold.until).toISOString() };
       }
       const room = own.length ? Math.min(...own.map((w) => w.remainingPercent)) : undefined;
+      // A reading that shows it out is its room from now on (as dryRoom),
+      // so the next one with more counts it back, reset named or not.
+      if (room !== undefined && room < MIN_ROOM_PERCENT) hold.room = Math.min(hold.room, room);
       if (hold.until <= now || (room !== undefined && room > hold.room)) {
         holds.delete(group);
+        this.shortenOwnWaits(accountId, group, now);
         continue;
       }
+      if (hold.until < was) this.shortenOwnWaits(accountId, group, hold.until);
       const at = windows.findIndex((w) => w.kind === hold.window.kind && w.title === hold.window.title);
       windows = at >= 0 ? windows.map((w, i) => (i === at ? { ...w, remainingPercent: 0, resetsAt: hold.window.resetsAt } : w)) : [...windows, hold.window];
     }
     if (!holds.size) this.groupDry.delete(accountId);
     return windows === reading.windows ? reading : { ...reading, windows };
+  },
+
+  // Pinned threads waiting on this login for this `agy` group: a wait
+  // longer than `at` (the group's hold ending earlier, or now, back) ends
+  // then, when endWait looks again (armRoomTimer, which recordReading runs).
+  shortenOwnWaits(this: Runner, accountId: string, group: AntigravityModelGroup, at: number): void {
+    const account = this.safeAccounts().find((a) => a.id === accountId);
+    if (!account) return;
+    const now = this.clock.now();
+    for (const st of this.threads.values()) {
+      const { rec } = st;
+      const w = rec.waitingForRoom;
+      if (!w || rec.accountId !== accountId || this.poolById(rec.poolId)) continue;
+      if (antigravityModelGroup(account, this.turnModel(rec, account, now)) !== group) continue;
+      const until = at + (at > now ? WAIT_SLACK_MS : 0);
+      if (Date.parse(w.until) <= until) continue;
+      rec.waitingForRoom = { ...w, until: new Date(until).toISOString() };
+      this.markDirty(st);
+    }
   },
 
   // A login a turn or small job found at its limit counts as blocked until its

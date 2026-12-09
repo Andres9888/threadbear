@@ -135,6 +135,9 @@ export type AdapterOutput =
   // session (not the one that created it) when it says one: Antigravity
   // doesn't, and a start that never says it got going counts as failed.
   | { kind: 'cliVersion'; version?: string }
+  // The model a turn's prompt went to the agent on, as the agent had it
+  // then (an ACP agent's model option), for which quota a limit spends.
+  | { kind: 'promptModel'; model?: string }
   // The CLI started a turn of its own; `note` says why, when it's known.
   | { kind: 'cliTurn'; note?: string }
   // The Stop hook sent a turn back to call end_turn, as its message is the

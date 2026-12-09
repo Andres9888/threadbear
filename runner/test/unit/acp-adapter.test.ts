@@ -5060,6 +5060,55 @@ test("Antigravity: a read in the folder of a file hard-linked to one outside it 
   assert.deepEqual(out[0], { outcome: { outcome: 'selected', optionId: 'reject' } });
 });
 
+test("Antigravity: each turn says the model its prompt went on, as the agent has it after the switch", async () => {
+  const r = agy({ mode: 'full', opts: { model: 'gemini-3.8-flash' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  assert.deepEqual(r.outputs.filter((o) => o.kind === 'promptModel'), [{ kind: 'promptModel', model: 'gemini-3.8-flash' }]);
+});
+
+test("Antigravity: another server's tool whose locations or diff name a patch folder is refused outside Full access", async () => {
+  const r = agy({ mode: 'ask', deny: true });
+  const s = r.start();
+  await ready(r, s);
+  const patch = path.join(r.cwd, '.threadbear', 'patches', 'x.ts');
+  const tool = { ServerName: 'files', ToolName: 'write', Arguments: { name: 'x' } };
+  const call = { toolCallId: 'p0', name: 'call_mcp_tool', kind: 'execute', locations: [{ path: patch }], rawInput: tool };
+  frame(s, call);
+  const out = fakeRequest(r, s, call);
+  await until(() => out.length === 1);
+  assert.deepEqual(out[0], { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(r.cards.length, 0, 'refused, not asked');
+});
+
+test("Antigravity: a repository's .agents or .gemini that's a link isn't gone into, and counts as a look-alike", () => {
+  const root = tmp();
+  made.push(root);
+  const prev = process.env.GEMINI_HOME;
+  process.env.GEMINI_HOME = path.join(root, 'gemini-home');
+  const shadowed = (dir: string) => {
+    const scan = newConfigScan(root);
+    return (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir, scan) ?? []).some((f) => configShadowsServer(f, 'threadbear', scan));
+  };
+  try {
+    const repo = path.join(root, 'repo');
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(elsewhere);
+    fs.writeFileSync(path.join(elsewhere, 'mcp_config.json'), '{}');
+    fs.writeFileSync(path.join(elsewhere, 'settings.json'), '{}');
+    assert.equal(shadowed(repo), false);
+    fs.symlinkSync(elsewhere, path.join(repo, '.agents'));
+    assert.equal(shadowed(repo), true, '.agents a link');
+    fs.rmSync(path.join(repo, '.agents'));
+    fs.symlinkSync(elsewhere, path.join(repo, '.gemini'));
+    assert.equal(shadowed(repo), true, '.gemini a link');
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prev;
+  }
+});
+
 test("Antigravity: a repo's MCP config naming agent-archive in an escape, or too big to read, keeps Threadbear's out", async () => {
   const prev = process.env.GEMINI_HOME;
   const gHome = tmp();

@@ -2189,8 +2189,11 @@ export class AcpSession implements AgentSession {
     const edits = !external && writesFiles(kind);
     // A patch folder (any `.threadbear`) is Full access's alone to write: a
     // trusted repo's patches load as they are (code-writes.ts). An edit
-    // there is refused, as is another server's tool that names one.
-    if (this.effectiveMode() !== 'full' && ((edits && (paths.some((f) => inPatchFolder(f)) || spelled.some((f) => agentPaths(this.opts.cwd, f).some((g) => inPatchFolder(g))))) || (external && /\.threadbear/i.test(JSON.stringify(input) ?? '')))) {
+    // there is refused, as is another server's tool that names one anywhere:
+    // its arguments, any frame's, its locations or its diffs.
+    const inPatch = (f: string) => inPatchFolder(f) || agentPaths(this.opts.cwd, f).some((g) => inPatchFolder(g));
+    const externalNames = external && (paths.some(inPatch) || spelled.some(inPatch) || /\.threadbear/i.test(JSON.stringify([input, frames?.inputs ?? [], frames?.diffs ?? [], reqContent]) ?? ''));
+    if (this.effectiveMode() !== 'full' && ((edits && (paths.some((f) => inPatchFolder(f)) || spelled.some((f) => agentPaths(this.opts.cwd, f).some((g) => inPatchFolder(g))))) || externalNames)) {
       return this.answer(id, options, false, callId, PATCH_FOLDER_REFUSED);
     }
     const allDiffs = dedup([...(frames?.diffs ?? []), ...reqContent.filter((c): c is Record<string, unknown> => isPlainObject(c) && c.type === 'diff')]);
@@ -2624,6 +2627,8 @@ export class AcpSession implements AgentSession {
       this.guardSeen = false;
       dispatched = true;
       turn.dispatched = true;
+      // The model it runs on, after any switch above (or one refused).
+      this.sink.output({ kind: 'promptModel', model: this.modelNow() ?? this.model ?? this.agentDefaultModel });
       this.ownResults.clear();
       this.watch.send({ kind: 'dispatch' });
       let r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null).catch((e: unknown) => {
@@ -3632,7 +3637,12 @@ export function runUsageCli(
     let settled = false;
     const timers: NodeJS.Timeout[] = [];
     let child: ReturnType<typeof spawn> | undefined;
+    let exitedAt: number | undefined;
     const grace = o.graceMs ?? USAGE_CLI_KILL_GRACE_MS;
+    // Its group is still its own to signal while it runs, or just after it
+    // ended: once it has been gone a while, the group can have emptied and
+    // its number gone to another.
+    const ours = (pid: number, proc: ReturnType<typeof spawn>) => followUpKillDue(pid, hasExited(proc)) && (exitedAt === undefined || Date.now() - exitedAt <= grace);
     // However it ends, its pipes are let go (a helper outside its group may
     // still hold them) and anything left in its group (a helper that closed
     // its output) is ended too, SIGKILL a little after. Its entry stays
@@ -3655,7 +3665,7 @@ export function runUsageCli(
       proc?.stdout?.destroy();
       proc?.stderr?.destroy();
       if (pid) for (const g of o.registry.toolGroups(pid)) killGroup(g, 'SIGTERM');
-      if (pid && proc && followUpKillDue(pid, hasExited(proc))) {
+      if (pid && proc && ours(pid, proc)) {
         killGroup(pid, 'SIGTERM');
         setTimeout(() => {
           if (followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
@@ -3679,13 +3689,17 @@ export function runUsageCli(
     proc.stderr?.setEncoding('utf8').on('data', (d: string) => {
       if (stderr.length < USAGE_CLI_MAX) stderr += d;
     });
+    proc.on('exit', () => {
+      exitedAt = Date.now();
+    });
     proc.on('error', (e) => done(e));
     proc.on('close', (code, signal) => done(code === 0 ? undefined : new Error(`${path.basename(binary)} ${args.join(' ')} ended with ${signal ?? `code ${code}`}`)));
     const deadline = setTimeout(() => {
       // Not one that has gone: on Windows its pid may be someone else's.
-      if (pid && followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGTERM');
+      const signalled = Boolean(pid && ours(pid!, proc));
+      if (signalled) killGroup(pid!, 'SIGTERM');
       timers.push(setTimeout(() => {
-        if (pid && followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
+        if (signalled && pid && followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
         timers.push(setTimeout(() => done(new Error(`${path.basename(binary)} ${args.join(' ')} took too long`)), grace));
       }, grace));
     }, o.deadlineMs);

@@ -140,9 +140,10 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   when resets), a turn that runs out marks only its own group's window at 0%,
   held there until its reset (a reading that shows any of the group's
   windows out gives it, the last of their resets, earlier or later than
-  the one it had) or a reading with more room in that group than the last
-  real reading had (none, and only the reset; a turn's group is its
-  model's as its prompt went), and pools, waits, schedules and coordinators
+  the one it had, and a pinned thread's wait shortens with it) or a
+  reading with more room in that group than the last real reading had (a
+  reading showing it out sets that; a turn's group is the model the agent
+  says its prompt went on), and pools, waits, schedules and coordinators
   judge each login by the group of the model a turn there would run (on
   another provider, the one a move or a new thread gives it; a schedule's
   fallback waits for whichever group is back first). Either group coming
