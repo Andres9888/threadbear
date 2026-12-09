@@ -366,9 +366,10 @@ function isAntigravityBinary(file: string): boolean {
 
 // An agent's config file as text: undefined when it isn't there, null when
 // it is but isn't a plain file of at most 1 MB (a named pipe in a repo would
-// hold the runner up), which callers count as naming anything.
-export function readAgentConfig(file: string): string | null | undefined {
-  const buf = readRegular(file, 1 << 20);
+// hold the runner up), which callers count as naming anything. noFollow:
+// a link there counts as null too.
+export function readAgentConfig(file: string, opts: { noFollow?: boolean } = {}): string | null | undefined {
+  const buf = readRegular(file, 1 << 20, opts);
   if (buf) return buf.toString('utf8');
   try {
     fs.statSync(file);
@@ -450,24 +451,39 @@ const ANTIGRAVITY_READ_KEYS: ReadonlyMap<string, 'string' | 'number'> = new Map(
 
 const AGY_WORKSPACE_ROOTS = ['.agents', '.agent', '_agents', '_agent'] as const;
 const MAX_PLUGINS_JSON_DEPTH = 8;
-// How many plugin folders and manifests one look may name, all told: a repo's
-// plugins.json naming thousands would hold the runner up.
+// How many plugin folders and manifests one look may name, all told, and how
+// many manifests it may be sent to, repeats included: a repo's plugins.json
+// naming thousands would hold the runner up. Past either, it counts as naming
+// anything.
 const MAX_MANIFEST_PATHS = 64;
+const MAX_MANIFEST_VISITS = 64;
 
 // Each plugin's mcp_config.json under a `plugins/` root. A folder that's there
-// but can't be listed is returned itself, which configShadowsServer counts
-// as naming anything.
+// but can't be listed, or holds more than MAX_MANIFEST_PATHS entries (listing
+// stops there), is returned itself, which configShadowsServer counts as
+// naming anything.
 function pluginMcpConfigs(pluginsDir: string): string[] {
-  let entries: fs.Dirent[];
+  let dir: fs.Dir;
   try {
-    entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
+    dir = fs.opendirSync(pluginsDir);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
     return [pluginsDir];
   }
-  if (entries.length > MAX_MANIFEST_PATHS) return [pluginsDir];
-  return entries.filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => path.join(pluginsDir, e.name, 'mcp_config.json'));
+  const out: string[] = [];
+  try {
+    for (let n = 0; ; n++) {
+      const e = dir.readSync();
+      if (!e) return out;
+      if (n >= MAX_MANIFEST_PATHS) return [pluginsDir];
+      if (e.isDirectory() || e.isSymbolicLink()) out.push(path.join(pluginsDir, e.name, 'mcp_config.json'));
+    }
+  } catch {
+    return [pluginsDir];
+  } finally {
+    dir.closeSync();
+  }
 }
 
 // The folder and each one above it up to its git repository's top, both as
@@ -503,34 +519,54 @@ function manifestPaths(raw: string, bases: string[], home: string): string[] | n
   return all.every((x) => isLocalPath(x)) ? [...new Set(all)] : null;
 }
 
+type ManifestScan = { manifests: Set<string>; paths: Set<string>; visits: number };
+const PLUGINS_JSON = /plugins[\w.-]*\.json$/i;
+
+// Whether a real path is in a folder Antigravity keeps its sign-in in.
+function inGeminiSignIn(real: string, home: string): boolean {
+  return ['antigravity-acp', 'antigravity-cli'].some((d) => {
+    let dir = path.join(geminiHome(home), d);
+    try {
+      dir = fs.realpathSync(dir);
+    } catch {
+      // As given.
+    }
+    const rel = path.relative(dir.toLowerCase(), real.toLowerCase());
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+}
+
 // Follows agy's plugins.json (`entries` and `inherits`) to the plugin
-// mcp_config.json files it names. Anything it can't follow for certain (a
-// manifest that doesn't read or parse, nests too deep, names too much, names
-// a network path, or inherits from a file not named like a plugins manifest,
-// which might be a sign-in file) gives a path that counts as naming
-// anything, so a look-alike server still asks.
+// mcp_config.json files it names. Anything it can't follow for certain gives
+// a path that counts as naming anything, so a look-alike server still asks:
+// a manifest that doesn't read or parse, nests too deep, names too much or is
+// sent to too often, names a network path, or is (or links to) a file not
+// named like a plugins manifest or one in Antigravity's sign-in folders.
+// Those are checked on the file's real place before it's opened, and it's
+// opened there without following a link, so a sign-in file is never read.
 function pluginsJsonMcpConfigs(
   filePath: string,
   bases: string[],
   home: string,
-  seen: { manifests: Set<string>; paths: Set<string> } = { manifests: new Set(), paths: new Set() },
+  seen: ManifestScan = { manifests: new Set(), paths: new Set(), visits: 0 },
   depth = 0,
 ): string[] {
   const failClosed = () => [path.dirname(filePath)];
-  if (depth > MAX_PLUGINS_JSON_DEPTH || seen.paths.size > MAX_MANIFEST_PATHS) return failClosed();
-  if (depth > 0 && !/plugins[\w.-]*\.json$/i.test(path.basename(filePath))) return failClosed();
-  const raw = readAgentConfig(filePath);
+  if (++seen.visits > MAX_MANIFEST_VISITS || depth > MAX_PLUGINS_JSON_DEPTH) return failClosed();
+  let real: string;
+  try {
+    real = fs.realpathSync(filePath);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? [] : failClosed();
+  }
+  if (seen.manifests.has(real)) return [];
+  seen.manifests.add(real);
+  if (!PLUGINS_JSON.test(path.basename(filePath)) || !PLUGINS_JSON.test(path.basename(real)) || inGeminiSignIn(real, home)) return failClosed();
+  const raw = readAgentConfig(real, { noFollow: true });
   if (raw === undefined) return [];
   if (raw === null) return [filePath];
   if (!raw.trim()) return [];
-  let key = path.resolve(filePath);
-  try {
-    key = fs.realpathSync(filePath);
-  } catch {
-    // As given.
-  }
-  if (seen.manifests.has(key)) return [];
-  seen.manifests.add(key);
   let doc: unknown;
   try {
     doc = JSON.parse(raw);
@@ -547,24 +583,34 @@ function pluginsJsonMcpConfigs(
   const entries = list(doc.entries);
   const inherits = list(doc.inherits);
   if (!entries || !inherits) return failClosed();
+  // Each place named once, however often it's named; too many in all fails.
+  const name = (p: string): boolean => {
+    if (seen.paths.has(p)) return false;
+    seen.paths.add(p);
+    return true;
+  };
   for (const rec of entries) {
     const dirs = manifestPaths(rec.path as string, bases, home);
     if (!dirs) return failClosed();
+    const only = rec.include_only;
+    if (only !== undefined && (!Array.isArray(only) || only.length > MAX_MANIFEST_PATHS)) return failClosed();
     for (const dir of dirs) {
-      if (seen.paths.has(dir)) continue;
-      seen.paths.add(dir);
-      if (seen.paths.size > MAX_MANIFEST_PATHS) return failClosed();
-      out.push(path.join(dir, 'mcp_config.json'), ...pluginMcpConfigs(dir));
-      if (Array.isArray(rec.include_only)) {
-        for (const sub of rec.include_only.slice(0, MAX_MANIFEST_PATHS)) if (typeof sub === 'string' && sub.trim()) out.push(path.join(dir, sub.trim(), 'mcp_config.json'));
+      if (name(dir)) out.push(path.join(dir, 'mcp_config.json'), ...pluginMcpConfigs(dir));
+      for (const sub of only ?? []) {
+        if (typeof sub !== 'string') return failClosed();
+        if (!sub.trim()) continue;
+        const file = path.join(dir, sub.trim(), 'mcp_config.json');
+        if (name(file)) out.push(file);
       }
+      if (seen.paths.size > MAX_MANIFEST_PATHS) return failClosed();
     }
   }
   for (const rec of inherits) {
     const files = manifestPaths(rec.path as string, bases, home);
     if (!files) return failClosed();
     for (const file of files) {
-      seen.paths.add(file);
+      name(file);
+      if (seen.paths.size > MAX_MANIFEST_PATHS || seen.visits >= MAX_MANIFEST_VISITS) return failClosed();
       out.push(...pluginsJsonMcpConfigs(file, [path.dirname(file), ...bases.slice(1)], home, seen, depth + 1));
     }
   }
@@ -613,7 +659,9 @@ const ANTIGRAVITY: AcpAgent = {
     const found = [
       checked(path.join(home, '.local', 'bin', 'agy')),
       process.platform === 'darwin' ? checked(onPath('agy', pathEnv)) : undefined,
-      checked(onPath('agy_acp_server.par', pathEnv)),
+      // A .par on the PATH that's really an `agy` isn't taken (off a Mac
+      // that would be any file of that name).
+      ((f) => (f && !isAntigravityCli(f) ? f : undefined))(checked(onPath('agy_acp_server.par', pathEnv))),
     ].filter((f): f is string => f !== undefined);
     return firstSignedIn(found, (f) => ANTIGRAVITY.loggedIn(home, f));
   },
@@ -673,7 +721,9 @@ const ANTIGRAVITY: AcpAgent = {
   },
   // An MCP tool's request says its server and tool in _meta.mcp (1.4.5), or in
   // call_mcp_tool's rawInput ({ ServerName, ToolName }) on `agy acp` (1.5.x).
-  // Both, and they disagree: neither is believed.
+  // Both, and they disagree: neither is believed. A frame named
+  // call_mcp_tool without a whole wrapper isn't believed either, whatever
+  // its _meta says.
   mcpToolName(call) {
     const raw = (call as { _meta?: unknown })._meta;
     const m = isPlainObject(raw) ? raw : {};
@@ -681,6 +731,7 @@ const ANTIGRAVITY: AcpAgent = {
     const meta = m.is_mcp_tool_call === true && typeof mcp?.server === 'string' && typeof mcp.tool === 'string' && mcp.server.trim() && mcp.tool.trim() ? `${mcp.server}__${mcp.tool}` : undefined;
     const c = antigravityMcpCall(call);
     const wrapped = c ? `${c.server}__${c.tool}` : undefined;
+    if (!c && call.name === 'call_mcp_tool') return undefined;
     return meta && wrapped && meta !== wrapped ? undefined : meta ?? wrapped;
   },
 };

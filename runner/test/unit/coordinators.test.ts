@@ -2456,6 +2456,31 @@ test('a turn finishing on a draining runner’s spawned thread reaches the coord
   c.stop();
 });
 
+test("adding a Claude coordinator on agy whose Claude and GPT group is out says when that group is back", () => {
+  const home = tmpDir();
+  const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger });
+  const clock = new FakeClock();
+  const at = (h: number) => new Date(clock.now() + h * 3600_000).toISOString();
+  const agy: Account = {
+    id: 'antigravity-main', provider: 'antigravity', title: 'Gemini', configDir: '/tmp/agy', defaultModel: 'gemini-4-neon',
+    models: [{ id: 'gemini-4-neon', model: 'gemini-4-neon', title: 'Gemini 4 Neon' }, { id: 'claude-sonnet-5-5', model: 'claude-sonnet-5-5', title: 'Sonnet 5.5' }],
+    usage: { readAt: at(0), source: 'live', windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 80, resetsAt: at(120) },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 80, resetsAt: at(4) },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: at(144) },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: at(2) },
+    ] },
+  };
+  const h = makeHarness(home, { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, { projects, accounts: new FakeAccounts([agy]), adapters: { antigravity: new FakeAdapter('antigravity') }, clock });
+  const c = new Coordinators({ home, host: h.runner, projects, clock: h.clock, enabled: () => true, log: nullLogger });
+  h.runner.coordinators = c;
+  projects.start(h.runner);
+  c.start();
+  const project = projects.create({ title: 'Pantry', goals: 'Keep food fresh', by: 'mike' });
+  assert.throws(() => c.create({ projectId: project.id, poolId: 'agy', model: 'claude-sonnet-5-5' }), /has room until/);
+  c.stop();
+});
+
 test('adding a coordinator when every login for its chosen provider in the pool is out says when one is back, before making a thread', () => {
   const home = tmpDir();
   const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger });

@@ -386,6 +386,9 @@ export type UseResetOutcome = 'reset' | 'nothingToReset' | 'noCredit' | 'already
 export type UseResetResult = { outcome: UseResetOutcome; limits?: Extract<AdapterOutput, { kind: 'limits' }> };
 
 export const MODEL_LIST_TIMEOUT_MS = 25_000;
+// After a model list that couldn't be read, how long before it's tried
+// again (Runner.rescanAccounts).
+export const MODEL_LIST_RETRY_MS = 5 * 60_000;
 
 export interface AgentAdapter {
   readonly provider: Provider;
@@ -393,6 +396,9 @@ export interface AgentAdapter {
   // What the account's CLI offers as models, without starting a turn.
   // Optional: a provider without a picker leaves it out.
   models?(account: Account, signal?: AbortSignal): Promise<ModelChoice[]>;
+  // Which install its turns and model list come from now (an ACP agent's
+  // binary): when it changes, the runner reads the list again.
+  binaryKey?(): string | undefined;
   // Codex: spends one of the login's usage-limit resets (Mike's click on
   // the limit box, never by itself) and reads its limits after.
   useReset?(account: Account): Promise<UseResetResult>;

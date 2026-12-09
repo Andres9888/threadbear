@@ -138,10 +138,15 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   for its own models (`viewForModel` in `runner/src/runner/models.ts`): the
   login is `blocked` only when every group is out (until the first that says
   when resets), a turn that runs out marks only its own group's window at 0%,
-  held there until its reset or a reading with more room in that group than
-  it had then, and pools, waits and schedules judge each login by the group
-  of the model a turn there would run (on another provider, the one a move
-  gives it). Either group coming back counts a login a turn ran dry back.
+  held there until its reset (a later one a reading names stands) or a
+  reading with more room in that group than the last real reading had
+  (none, and only the reset), and pools, waits, schedules and coordinators
+  judge each login by the group of the model a turn there would run (on
+  another provider, the one a move or a new thread gives it; a schedule's
+  fallback waits for whichever group is back first). Either group coming
+  back counts a login a turn ran dry back. A model list that couldn't be
+  read is tried again 5 minutes on, and read again when the install
+  changes (an `agy` signed in where a `.par` ran).
   Remaining fractions are rounded down. `plan` is session/new's `_meta.antigravity.tier.name`
   ("Google AI Ultra"), sent only with a reading (for `agy`, the one its last
   model list saw). An answer that doesn't read, or no Gemini group (or two),

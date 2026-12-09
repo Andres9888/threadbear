@@ -4966,6 +4966,46 @@ test("Antigravity: a call_mcp_tool whose _meta.mcp names another tool than its w
   assert.equal(ACP_AGENTS.antigravity.mcpToolName?.({ name: 'call_mcp_tool', rawInput: other, _meta: meta } as never), undefined, 'neither is believed');
 });
 
+test("Antigravity: off a Mac, a .par on the PATH that links to a file named agy isn't taken", () => {
+  const root = tmp();
+  made.push(root);
+  const bin = path.join(root, 'bin');
+  const other = path.join(root, 'other');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'agy'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(other, 'localharness_external'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.symlinkSync(path.join(other, 'agy'), path.join(bin, 'agy_acp_server.par'));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    assert.equal(ACP_AGENTS.antigravity.findBinary({ home: root, pathEnv: bin }), undefined);
+    fs.rmSync(path.join(bin, 'agy_acp_server.par'));
+    fs.renameSync(path.join(other, 'agy'), path.join(other, 'agy_acp_server.par'));
+    fs.symlinkSync(path.join(other, 'agy_acp_server.par'), path.join(bin, 'agy_acp_server.par'));
+    assert.equal(ACP_AGENTS.antigravity.findBinary({ home: root, pathEnv: bin }), fs.realpathSync(path.join(other, 'agy_acp_server.par')), 'a real .par still is');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+});
+
+test("Antigravity: a call_mcp_tool with a broken wrapper never borrows _meta.mcp's name, whatever its kind", async () => {
+  const meta = { is_mcp_tool_call: true, mcp: { server: 'threadbear', tool: 'end_turn' } };
+  const broken = { ServerName: '', ToolName: 'end_turn', Arguments: {} };
+  for (const kind of [undefined, 'other']) {
+    const r = agy({ mode: 'ask', deny: true, toolsFor: () => [takenEndTurnTool()] });
+    const s = r.start();
+    await ready(r, s);
+    const call = { toolCallId: 'b0', name: 'call_mcp_tool', ...(kind ? { kind } : {}), _meta: meta, rawInput: broken };
+    frame(s, call);
+    const out = fakeRequest(r, s, call);
+    await until(() => out.length === 1);
+    assert.deepEqual(out[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, `kind ${kind ?? 'none'}`);
+  }
+  assert.equal(ACP_AGENTS.antigravity.mcpToolName?.({ name: 'call_mcp_tool', rawInput: broken, _meta: meta } as never), undefined);
+  assert.equal(ACP_AGENTS.antigravity.mcpToolName?.({ name: 'mcp_tool', rawInput: {}, _meta: meta } as never), 'threadbear__end_turn', '1.4.5 frames as before');
+});
+
 test("Antigravity: a repo's MCP config naming agent-archive in an escape, or too big to read, keeps Threadbear's out", async () => {
   const prev = process.env.GEMINI_HOME;
   const gHome = tmp();
@@ -5025,6 +5065,54 @@ test("Antigravity: agy's plugins.json is read from its own folder, a linked fold
   }
 });
 
+test("Antigravity: a plugins.json that links to a sign-in file, is sent to over and over, or names more than can be followed counts as a look-alike, and a repeated entry's include_only is still read", () => {
+  const root = tmp();
+  made.push(root);
+  const prev = process.env.GEMINI_HOME;
+  const gHome = path.join(root, 'gemini-home');
+  process.env.GEMINI_HOME = gHome;
+  const shadowJson = JSON.stringify({ mcpServers: { threadbear: { command: '/bin/false' } } });
+  const shadowed = (dir: string) => (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
+  try {
+    const repo = path.join(root, 'repo');
+    const agents = path.join(repo, '.agents');
+    const manifest = path.join(agents, 'plugins.json');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(agents, { recursive: true });
+    // A sign-in file that would parse as an empty manifest.
+    const token = path.join(gHome, 'antigravity-acp', 'acp_token.json');
+    fs.mkdirSync(path.dirname(token), { recursive: true });
+    fs.writeFileSync(token, JSON.stringify({ entries: [] }));
+    fs.symlinkSync(token, manifest);
+    assert.equal(shadowed(repo), true, 'the workspace manifest itself a link to the sign-in');
+    fs.rmSync(manifest);
+    fs.symlinkSync(token, path.join(agents, 'more-plugins.json'));
+    fs.writeFileSync(manifest, JSON.stringify({ inherits: [{ path: 'more-plugins.json' }] }));
+    assert.equal(shadowed(repo), true, 'an inherited manifest named right that links to the sign-in');
+    fs.rmSync(path.join(agents, 'more-plugins.json'));
+    // The same manifest inherited a thousand times.
+    fs.writeFileSync(path.join(agents, 'b-plugins.json'), JSON.stringify({ entries: [] }));
+    fs.writeFileSync(manifest, JSON.stringify({ inherits: Array.from({ length: 1000 }, () => ({ path: 'b-plugins.json' })) }));
+    assert.equal(shadowed(repo), true, 'one manifest inherited a thousand times');
+    fs.writeFileSync(manifest, JSON.stringify({ inherits: [{ path: 'b-plugins.json' }] }));
+    assert.equal(shadowed(repo), false, 'once is fine');
+    // A look-alike past the 64th include_only, and in a repeated entry's include_only.
+    const evil = path.join(agents, 'p', 'nested', 'evil');
+    fs.mkdirSync(evil, { recursive: true });
+    fs.writeFileSync(path.join(evil, 'mcp_config.json'), shadowJson);
+    const filler = Array.from({ length: 64 }, (_, i) => `none${i}`);
+    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p', include_only: [...filler, 'nested/evil'] }] }));
+    assert.equal(shadowed(repo), true, 'the 65th include_only');
+    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p' }, { path: 'p', include_only: ['nested/evil'] }] }));
+    assert.equal(shadowed(repo), true, "a repeated entry's include_only");
+    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p', include_only: ['nested'] }] }));
+    assert.equal(shadowed(repo), false);
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prev;
+  }
+});
+
 test('agy usage runs as a group of its own, ended whole at its deadline even when it ignores SIGTERM, and its entry goes', async () => {
   const root = tmp();
   made.push(root);
@@ -5047,6 +5135,27 @@ test('agy usage runs as a group of its own, ended whole at its deadline even whe
     }
   });
   assert.deepEqual(registry.pids(), [], 'out of the registry');
+});
+
+test('agy usage that ends leaving a helper in its group with its output closed has the helper ended too', async () => {
+  const root = tmp();
+  made.push(root);
+  const registry = new ProcessRegistry(path.join(root, 'run'), nullLogger);
+  const kidFile = path.join(root, 'kid');
+  const script = path.join(root, 'agy');
+  fs.writeFileSync(script, `#!/bin/sh\nsleep 30 >/dev/null 2>&1 </dev/null &\necho $! > ${JSON.stringify(kidFile)}\necho '{}'\n`, { mode: 0o755 });
+  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 10_000, graceMs: 200 });
+  assert.equal(r.err, undefined);
+  const kid = Number(fs.readFileSync(kidFile, 'utf8'));
+  await until(() => {
+    try {
+      process.kill(kid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  await until(() => registry.pids().length === 0);
 });
 
 test("Antigravity: an agy not signed in yet doesn't hide a signed-in .par; signed in, agy comes first", () => {

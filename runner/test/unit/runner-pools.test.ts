@@ -2696,3 +2696,97 @@ test("a schedule on agy whose default model's group is out runs a model from the
   const out = { ...agyLogin, usage: { ...agyLogin.usage!, windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 0, claude5: 100 }) } };
   assert.equal(h.runner.scheduleFallbackModel(out, START), null, 'both out: nothing to run');
 });
+
+// ---- agy's two quota groups: the second lab's second review (8 Dec 2026)
+
+test("a second refusal while agy's group is held doesn't lower the room the hold waits for, so the same stale reading doesn't let it back", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const before = { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 2 }), full: true, blocked: false, aside: agyAside };
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: { 'antigravity-main': before } });
+  const { thread: one } = h.runner.create({ text: 'go', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  const first = adapter.last;
+  const { thread: two } = h.runner.create({ text: 'go too', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  const second = adapter.last;
+  first.init();
+  limit(first);
+  await tick();
+  second.init();
+  limit(second);
+  await tick();
+  const claude5 = () => h.login('antigravity-main').usage?.windows.find((w) => w.title === '5-hour Claude and GPT')?.remainingPercent;
+  h.runner.recordReading(h.store, 'antigravity-main', before);
+  assert.equal(claude5(), 0, 'the same 2% again: still out');
+  assert.ok(h.runner.get(one.id).waitingForRoom);
+  assert.ok(h.runner.get(two.id).waitingForRoom);
+});
+
+test("an agy group that runs out before any reading is held until its reset, and the reset Google then names stands over the guessed one", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: {} });
+  h.runner.create({ text: 'go', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  adapter.last.init();
+  limit(adapter.last);
+  await tick();
+  const claude5 = () => h.login('antigravity-main').usage?.windows.find((w) => w.title === '5-hour Claude and GPT');
+  // A stale reading, the first there is, still showing 2%, its reset 2 hours off.
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 2 }), full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5()?.remainingPercent, 0, 'no room known from before: only the reset lets it back');
+  assert.equal(claude5()?.resetsAt, new Date(START + 2 * HOUR).toISOString(), "Google's reset, not 30 minutes");
+});
+
+test("a new thread naming no model is judged on agy by the default it will run: a Claude default with room is picked though Gemini is out", () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon', usage: { readAt: new Date(START).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 100 }) } };
+  const claude: Account = { ...listedLogin('claude-main', 'claude', [modelChoice('claude-sonnet-5-5')]), defaultModel: 'claude-sonnet-5-5', usage: room(90) };
+  const h = poolHarness({ accounts: [agyLogin, claude], pools: [{ id: 'main', title: 'Main', accountIds: ['antigravity-main', 'claude-main'] }], adapters: { antigravity: new FakeAdapter('antigravity'), claude: new FakeAdapter('claude') } });
+  h.cfg.defaults.models = { antigravity: 'claude-sonnet-5-5' };
+  assert.equal(h.runner.create({ text: 'go', poolId: 'main' }).thread.accountId, 'antigravity-main');
+});
+
+test("a schedule naming a Gemini model on a lone agy login whose Gemini is out runs its Claude group now, not after Gemini's reset", () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon', usage: { readAt: new Date(START).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 80, claude5: 80 }) } };
+  const h = poolHarness({ accounts: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: new FakeAdapter('antigravity') } });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'agy', model: 'gemini-4-neon', modelFallback: true });
+  const t = h.runner.get(thread.id);
+  assert.equal(t.model, 'claude-sonnet-5-5');
+  assert.equal(t.waitingForRoom, undefined);
+});
+
+test("a schedule's fallback with both of agy's groups out waits for whichever comes back first", () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon', usage: { readAt: new Date(START).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 0, claude5In: HOUR }) } };
+  const h = poolHarness({ accounts: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: new FakeAdapter('antigravity') } });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'agy', model: 'gemini-4-neon', modelFallback: true });
+  const rec = h.runner.threads.get(thread.id)!.rec;
+  const wait = h.runner.poolRoomWait(rec, h.runner.poolById('agy')!);
+  assert.equal(wait.waitUntil, new Date(START + HOUR + MIN).toISOString(), "Claude's hour, not Gemini's five days");
+});
+
+test("a thread whose login is signed out moves to agy by the group of the default it will run there", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon', usage: { readAt: new Date(START).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 100 }) } };
+  const claude: Account = { ...listedLogin('claude-main', 'claude', [modelChoice('claude-sonnet-5-5')]), defaultModel: 'claude-sonnet-5-5', usage: room(90) };
+  const claudeAdapter = new FakeAdapter('claude');
+  const h = poolHarness({ accounts: [claude, agyLogin], pools: [{ id: 'main', title: 'Main', accountIds: ['claude-main', 'antigravity-main'] }], adapters: { antigravity: new FakeAdapter('antigravity'), claude: claudeAdapter } });
+  h.cfg.defaults.models = { antigravity: 'claude-sonnet-5-5' };
+  const { thread } = h.runner.create({ text: 'go', poolId: 'main' });
+  assert.equal(thread.accountId, 'claude-main');
+  claudeAdapter.last.init();
+  claudeAdapter.last.result('failed', undefined, 'Sign in required', { errorKind: 'auth' });
+  await tick();
+  assert.equal(h.runner.get(thread.id).accountId, 'antigravity-main');
+});
+
+test("a move to agy whose configured default it doesn't offer is judged by the model it will really run", async () => {
+  // A retired Claude id as agy's default: the move runs Gemini, which is out.
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon', usage: { readAt: new Date(START).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 100 }) } };
+  const claude: Account = { ...listedLogin('claude-main', 'claude', [modelChoice('claude-sonnet-5-5')]), defaultModel: 'claude-sonnet-5-5', usage: room(90) };
+  const claudeAdapter = new FakeAdapter('claude');
+  const h = poolHarness({ accounts: [claude, agyLogin], pools: [{ id: 'main', title: 'Main', accountIds: ['claude-main', 'antigravity-main'] }], adapters: { antigravity: new FakeAdapter('antigravity'), claude: claudeAdapter } });
+  h.cfg.defaults.models = { antigravity: 'claude-sonnet-4-5' };
+  const { thread } = h.runner.create({ text: 'go', poolId: 'main' });
+  h.setUsage('claude-main', room(0, 60));
+  claudeAdapter.last.init();
+  limit(claudeAdapter.last);
+  await tick();
+  assert.equal(h.runner.get(thread.id).accountId, 'claude-main', 'not moved into Gemini, which is out');
+});

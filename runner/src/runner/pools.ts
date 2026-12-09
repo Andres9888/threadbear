@@ -54,7 +54,8 @@ function antigravityGroupLimit(account: Account, model: string | undefined, now:
   const resetsAt = resetIn !== undefined
     ? new Date(now + resetIn).toISOString()
     : Number.isFinite(targetEnd) && targetEnd > now ? target.resetsAt! : new Date(now + UNKNOWN_WAIT_MS).toISOString();
-  const room = windows.length ? Math.min(...windows.map(effective)) : 0;
+  // The room it had, from the reading: none, and only the reset ends the hold.
+  const room = windows.length ? Math.min(...windows.map(effective)) : Infinity;
   return { group, window: { kind: target.kind, title: target.title, remainingPercent: 0, resetsAt }, room };
 }
 
@@ -279,9 +280,12 @@ export const poolsPart = {
     const mainProviders = poolProviders(pool, accounts.filter((a) => !isBackup(pool, a)));
     const provider = !p.modelFallback && hint && providers.includes(hint) ? hint : mainProviders[0] ?? providers[0];
     const fallback = p.modelFallback ? accounts.filter((a) => this.scheduleFallbackModel(a, now) !== null) : accounts;
-    let accountId = pickInPool(pool, fallback, { provider, prefer, now });
+    // Each as the model a new thread there runs sees it (an `agy` login by
+    // that model's group).
+    const seen = fallback.map((a) => viewForModel(a, this.newThreadModel(a, now, Boolean(p.modelFallback))));
+    let accountId = pickInPool(pool, seen, { provider, prefer, now });
     if (!accountId && (p.modelFallback || !(p.model && hint === provider))) {
-      const next = nextLogin(pool, fallback, { accountId: '', provider }, now);
+      const next = nextLogin(pool, seen, { accountId: '', provider }, now);
       if (!('waitUntil' in next)) accountId = next.accountId;
     }
     // If there is nothing to fall back to yet, keep the preferred model
@@ -318,7 +322,16 @@ export const poolsPart = {
       const model = rec.model ?? account.defaultModel;
       if (!rec.modelFallback || !model || !exhaustedModelWindow(account, model, now)) return model;
     }
-    return (rec.modelFallback ? this.scheduleFallbackModel(account, now) ?? undefined : this.defaultModelFor(account.provider)) ?? account.defaultModel;
+    return this.newThreadModel(account, now, Boolean(rec.modelFallback));
+  },
+
+  // The model a thread new to this login runs there (a new thread naming
+  // none, or moveLogin): the schedule's fallback, else the runner's default
+  // for the provider, either dropped for the login's own when the login
+  // doesn't offer it (checkSettings).
+  newThreadModel(this: Runner, account: Account, now: number, fallback: boolean): string | undefined {
+    const model = fallback ? this.scheduleFallbackModel(account, now) ?? undefined : this.defaultModelFor(account.provider);
+    return (model && this.modelFits(account, model) ? model : undefined) ?? account.defaultModel;
   },
 
   // The logins as this thread's turns on each would see them (viewForModel),
@@ -383,10 +396,14 @@ export const poolsPart = {
     let accountId: string | undefined;
     for (const account of poolAccounts(pool, accounts)) {
       if (account.signedOut || account.planEnded) continue;
-      const seen = viewForModel(account, this.turnModel(rec, account, now));
-      const generalReset = loginOk(seen) ? now : backAt(seen, now, this.dryUntil(account.id));
-      if (generalReset === undefined) continue;
-      let reset = generalReset;
+      // A schedule's fallback can run either of an `agy` login's groups: the
+      // first back counts.
+      const models = rec.modelFallback && antigravityRunsBothGroups(account)
+        ? [...new Map((account.models ?? []).map((m) => [antigravityModelGroup(account, m.id), m.id])).values()]
+        : [this.turnModel(rec, account, now)];
+      const backs = models.map((m) => viewForModel(account, m)).map((seen) => (loginOk(seen) ? now : backAt(seen, now, this.dryUntil(account.id)))).filter((t): t is number => t !== undefined);
+      if (!backs.length) continue;
+      let reset = Math.min(...backs);
       if (!hasModel(account, reset)) {
         const resets = (account.usage?.windows ?? [])
           .filter((w) => isExhaustedModelWindow(w, reset))
@@ -517,7 +534,8 @@ export const poolsPart = {
     refused.add(rec.accountId);
     const signedIn = accounts.map((a) => (refused.has(a.id) ? { ...a, signedOut: true } : a));
     const eligible = this.poolTurnAccounts(rec, pool, signedIn);
-    const next = nextLogin(pool, eligible, rec, this.clock.now(), (id) => this.dryUntil(id));
+    const now = this.clock.now();
+    const next = nextLogin(pool, this.modelViews(rec, eligible, now), rec, now, (id) => this.dryUntil(id));
     if ('waitUntil' in next) {
       if (rec.modelFallback && rec.carryOnAtReset !== false && poolAccounts(pool, signedIn).some((a) => !a.signedOut && !a.planEnded)) {
         this.startWait(st, this.poolRoomWait(rec, pool, signedIn), `${was.title} is signed out and the pool's other available logins are out of room.`);
@@ -532,16 +550,21 @@ export const poolsPart = {
   // until its reset or a reading with more room in that group than it had
   // when it ran out (holdAntigravityGroups), as markRanDry holds a login: the
   // next reading, taken moments later, can still show the room it refused.
+  // A refusal while it's held keeps the hold's room (the 0% the window shows
+  // then is the hold's own), and its end only moves later.
   recordAntigravityGroupDry(this: Runner, accountId: string, dry: { group: AntigravityModelGroup; window: UsageWindow; room: number }): void {
-    const until = Date.parse(dry.window.resetsAt ?? '');
+    let window = dry.window;
+    const until = Date.parse(window.resetsAt ?? '');
     if (Number.isFinite(until)) {
       const holds = this.groupDry.get(accountId) ?? new Map();
       const prev = holds.get(dry.group);
-      holds.set(dry.group, { window: dry.window, until: Math.max(until, prev && prev.until > this.clock.now() ? prev.until : 0), room: prev && prev.until > this.clock.now() ? Math.min(prev.room, dry.room) : dry.room });
+      const held = prev && prev.until > this.clock.now() ? prev : undefined;
+      if (held && held.until > until) window = { ...window, resetsAt: held.window.resetsAt };
+      holds.set(dry.group, { window, until: Math.max(until, held?.until ?? 0), room: held?.room ?? dry.room });
       this.groupDry.set(accountId, holds);
     }
     try {
-      this.usage?.record(accountId, { windows: [dry.window] });
+      this.usage?.record(accountId, { windows: [window] });
     } catch (e) {
       this.log.warn('could not record an Antigravity group usage limit', { accountId, error: String(e) });
     }
@@ -563,7 +586,14 @@ export const poolsPart = {
         holds.delete(group);
         continue;
       }
+      // A later reset the reading names (Google's own, where the hold's was
+      // a guess) stands, and the hold lasts to it.
       const at = windows.findIndex((w) => w.kind === hold.window.kind && w.title === hold.window.title);
+      const named = at >= 0 ? Date.parse(windows[at].resetsAt ?? '') : NaN;
+      if (Number.isFinite(named) && named > hold.until) {
+        hold.until = named;
+        hold.window = { ...hold.window, resetsAt: windows[at].resetsAt };
+      }
       windows = at >= 0 ? windows.map((w, i) => (i === at ? { ...w, remainingPercent: 0, resetsAt: hold.window.resetsAt } : w)) : [...windows, hold.window];
     }
     if (!holds.size) this.groupDry.delete(accountId);

@@ -68,7 +68,7 @@ import type {
   ToolApprovalAnswer,
   TurnResult,
 } from './adapters/types.ts';
-import { MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
+import { MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
 import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
@@ -1101,6 +1101,10 @@ export class Runner {
   unvouchedSettled = false;
   // Accounts whose CLI has been asked for its models (or is being asked).
   probed = new Set<string>();
+  // Per login, the install its model list was read from (binaryKey), and
+  // when a list that couldn't be read is tried again (rescanAccounts).
+  private probedWith = new Map<string, string | undefined>();
+  private probeRetryAt = new Map<string, number>();
   private modelProbes = new Map<string, Promise<void>>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1394,6 +1398,8 @@ export class Runner {
     const adapter = this.adapters[account.provider];
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
+    this.probedWith.set(account.id, adapter?.binaryKey?.());
+    this.probeRetryAt.delete(account.id);
 
     const probe = Promise.resolve().then(async () => {
       if (this.stopping) {
@@ -1414,6 +1420,9 @@ export class Runner {
         this.learnAccount(account.id, { models: list });
       } catch (e) {
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
+        // Tried again later, not left unknown for good.
+        this.probed.delete(account.id);
+        this.probeRetryAt.set(account.id, this.clock.now() + MODEL_LIST_RETRY_MS);
       } finally {
         timer?.cancel();
         this.modelProbes.delete(account.id);
@@ -1612,8 +1621,13 @@ export class Runner {
     }
     const list = listed ?? [];
     if (listed) this.renewTokens(listed);
-    const fresh = new Set(list.filter((a) => !this.probed.has(a.id)).map((a) => a.id));
-    if (fresh.size) void this.probeModels((a) => fresh.has(a.id));
+    // New logins, ones whose list couldn't be read once it's time to try
+    // again, and ones whose install changed (an `agy` signed in where a
+    // .par ran, which offers other models) are read.
+    const now = this.clock.now();
+    const moved = (a: Account) => this.probedWith.has(a.id) && this.adapters[a.provider]?.binaryKey?.() !== this.probedWith.get(a.id);
+    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a)).map((a) => a.id));
+    if (fresh.size) void this.probeModels((a) => fresh.has(a.id), true);
     if (accountsKey(list) !== this.accountsShown) this.accountsChanged();
   }
 

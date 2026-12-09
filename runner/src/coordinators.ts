@@ -653,9 +653,10 @@ export class Coordinators {
     // cleanly before creating a coordinator whose first turn would fail (25 Nov).
     const pool = !p.accountId && draft.poolId ? this.deps.host.poolById(draft.poolId) : undefined;
     if (pool && !modelLoginOk(draft.account, draft.rec.model ?? draft.account.defaultModel)) {
+      const now = this.deps.clock.now();
       const same = this.deps.host.usableAccounts().filter((a) => a.provider === draft.account.provider);
-      const back = roomWait(pool, same, this.deps.clock.now());
-      throw bad(`No ${providerName(draft.account.provider)} login in ${pool.title} has room${back.accountId ? ` until ${resetTime(back.waitUntil, this.deps.clock.now())}` : ' just now'}. Add the coordinator then, or pick another model or pool.`);
+      const back = roomWait(pool, this.deps.host.modelViews(draft.rec, same, now), now, (id) => this.deps.host.dryUntil(id));
+      throw bad(`No ${providerName(draft.account.provider)} login in ${pool.title} has room${back.accountId ? ` until ${resetTime(back.waitUntil, now)}` : ' just now'}. Add the coordinator then, or pick another model or pool.`);
     }
     const { st } = this.deps.host.makeThread(params);
     const row: Coordinator = { projectId: project.id, threadId: st.rec.id, state: 'active', charter: handed?.charter ?? INITIAL_CHARTER, interests: [], tasks: (handed?.tasks ?? []).map((t) => ({ id: crypto.randomUUID(), ...t, state: 'todo' as const })), questions: [], loops: [], workItems: [], retiredLoops: [], events: [], seen: [], updatedAt: this.now() };

@@ -357,6 +357,10 @@ export class AcpAdapter implements AgentAdapter {
     return { ...env, ...threadEnv, ...this.deps.agent.env({ binary }) };
   }
 
+  binaryKey(): string | undefined {
+    return this.deps.binary();
+  }
+
   private binary(): string {
     const name = providerName(this.provider);
     const bin = this.deps.binary();
@@ -472,7 +476,7 @@ export class AcpAdapter implements AgentAdapter {
   private async cliUsageNow(account: Account, binary: string, cli: { args: string[]; read(stdout: string, plan?: string): Limits | undefined }): Promise<Limits | null> {
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(this.env(account, binary))) if (v !== undefined) env[k] = v;
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-acp-'));
+    const cwd = jobFolder();
     let r: { stdout: string; stderr: string; err?: Error };
     try {
       r = await runUsageCli(binary, cli.args, { cwd, env, registry: this.deps.registry, deadlineMs: LIMITS_DEADLINE_MS });
@@ -516,7 +520,7 @@ export class AcpAdapter implements AgentAdapter {
     o.signal?.throwIfAborted();
     const { deps } = this;
     const bin = this.binary();
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-acp-'));
+    const cwd = jobFolder();
     let p: AcpProcess;
     try {
       p = new AcpProcess({ binary: bin, args: deps.agent.args({ dataDir: deps.dataDir, binary: bin, ...(o.noTools ? { noTools: true } : {}) }), env: this.env(account, bin), cwd, registry: deps.registry, log: deps.log, label, timings: deps.timings });
@@ -1940,7 +1944,10 @@ export class AcpSession implements AgentSession {
     // `agy acp` (1.5.x) calls every MCP tool `call_mcp_tool`, of kind
     // "execute": that kind passes only when every named frame is that, and
     // (above) every acting frame named the same server and tool.
+    // A call named call_mcp_tool any of whose acting frames lacked a whole
+    // wrapper passes as no kind.
     const agyWrapped = this.deps.agent.provider === 'antigravity' && Boolean(frames && frames.names.size === 1 && frames.names.has('call_mcp_tool') && frames.agyCalls === frames.acting);
+    if (this.deps.agent.provider === 'antigravity' && frames?.names.has('call_mcp_tool') && !agyWrapped) return false;
     return Boolean(frames && frames.ids.size === 1 && frames.ids.has(mcpName) && frames.named.get(mcpName) === frames.acting &&
       frames.kinds.size <= 1 && ![...frames.kinds].some((k) => (!agyWrapped && k === 'execute') || writesFiles(k)));
   }
@@ -3536,23 +3543,33 @@ function isMcpFrame(u: unknown): boolean {
   return u._meta.is_mcp_tool_call === true || isPlainObject(u._meta.mcp);
 }
 
-// A folder a session of an agent with ownSessionFolder opens in, named for
-// the runner's pid. Ones left by a runner that's gone (a crash) are swept
-// first.
+// A folder a session of an agent with ownSessionFolder opens in, and one a
+// small job (a usage read, a model list) runs in, each named for the runner's
+// pid. Ones left by a runner that's gone (a crash) are swept first.
 const SESSION_PREFIX = 'threadbear-acp-session-';
-function sessionFolder(): string {
-  const tmp = os.tmpdir();
+const JOB_PREFIX = 'threadbear-acp-job-';
+function sweepFolders(tmp: string): void {
   try {
     for (const name of fs.readdirSync(tmp)) {
-      if (!name.startsWith(SESSION_PREFIX)) continue;
-      const pid = Number(/^(\d+)-/.exec(name.slice(SESSION_PREFIX.length))?.[1]);
+      const prefix = [SESSION_PREFIX, JOB_PREFIX].find((p) => name.startsWith(p));
+      if (!prefix) continue;
+      const pid = Number(/^(\d+)-/.exec(name.slice(prefix.length))?.[1]);
       if (!pid || pid === process.pid || pidAlive(pid)) continue;
       removeQuietly(path.join(tmp, name));
     }
   } catch {
     // An unreadable temp folder only means nothing is swept.
   }
+}
+function sessionFolder(): string {
+  const tmp = os.tmpdir();
+  sweepFolders(tmp);
   return fs.mkdtempSync(path.join(tmp, `${SESSION_PREFIX}${process.pid}-`));
+}
+function jobFolder(): string {
+  const tmp = os.tmpdir();
+  sweepFolders(tmp);
+  return fs.mkdtempSync(path.join(tmp, `${JOB_PREFIX}${process.pid}-`));
 }
 
 function pidAlive(pid: number): boolean {
@@ -3595,11 +3612,22 @@ export function runUsageCli(
     let settled = false;
     const timers: NodeJS.Timeout[] = [];
     let child: ReturnType<typeof spawn> | undefined;
+    const grace = o.graceMs ?? USAGE_CLI_KILL_GRACE_MS;
+    // However it ends, anything left in its group (a helper that closed its
+    // output) is ended too, SIGKILL a little after, and the entry goes then.
     const done = (err?: Error) => {
       if (settled) return;
       settled = true;
       for (const t of timers) clearTimeout(t);
-      if (child?.pid) o.registry.remove(child.pid);
+      const pid = child?.pid;
+      const proc = child;
+      if (pid && proc && followUpKillDue(pid, hasExited(proc))) {
+        killGroup(pid, 'SIGTERM');
+        setTimeout(() => {
+          if (followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
+          o.registry.remove(pid);
+        }, grace).unref();
+      } else if (pid) o.registry.remove(pid);
       resolve({ stdout, stderr, ...(err ? { err } : {}) });
     };
     try {
@@ -3619,7 +3647,6 @@ export function runUsageCli(
     });
     proc.on('error', (e) => done(e));
     proc.on('close', (code, signal) => done(code === 0 ? undefined : new Error(`${path.basename(binary)} ${args.join(' ')} ended with ${signal ?? `code ${code}`}`)));
-    const grace = o.graceMs ?? USAGE_CLI_KILL_GRACE_MS;
     const deadline = setTimeout(() => {
       if (pid) killGroup(pid, 'SIGTERM');
       timers.push(setTimeout(() => {
