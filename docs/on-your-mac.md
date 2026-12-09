@@ -413,9 +413,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   Another landing waits; exiting, including a crash, releases the lock.
   Beside it, `threadbear-land-times.log` records how long each landing's
   check took (branch, commit, step times, no output), cut back at 1 MiB.
-  Once it has landed, for each `package-lock.json` the landing changed
-  whose `node_modules` in the main checkout another worktree links to, and
-  which is behind that lock (`runner/src/main-installs.ts`), it runs `npm
+  Once it has landed, for each `package-lock.json` whose `node_modules` in
+  the main checkout another worktree links to, and which is behind that
+  lock (whether this landing moved it or an unvouched sync did) (`runner/src/main-installs.ts`), it runs `npm
   ci` of main's commit, when `runner/landed-main.json` vouches for it, in
   `runner/npm-builds/` in the data dir, from that commit's package.json,
   lock, `.npmrc` and tarballs alone (read with git and checked against

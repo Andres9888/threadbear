@@ -1758,7 +1758,9 @@ export function verifyGitObjectsSync(dir: string, roots: readonly string[] = ['H
 
 // A byte read used as executable formatter configuration must prove its
 // complete commit/tree path, not just trust cat-file's object filename.
-export async function verifiedGitBlob(dir: string, spec: string): Promise<Buffer | undefined> {
+// `strict`: a path the verified tree lists whose object can't be read throws,
+// rather than reading as absent (a deleted blob mustn't pass for no file).
+export async function verifiedGitBlob(dir: string, spec: string, opts: { strict?: boolean } = {}): Promise<Buffer | undefined> {
   const colon = spec.indexOf(':');
   if (colon < 1) throw new Error('A verified blob needs an object and path.');
   const parts = spec.slice(colon + 1).split('/');
@@ -1798,9 +1800,12 @@ export async function verifiedGitBlob(dir: string, spec: string): Promise<Buffer
     }
     if (!found) return undefined;
     id = found.id;
-    if (index === parts.length - 1) return found.dir ? undefined : read('blob', id);
-    if (!found.dir) return undefined;
-    tree = await read('tree', id);
+    if (index === parts.length - 1 && found.dir) return undefined;
+    if (index < parts.length - 1 && !found.dir) return undefined;
+    const data = await read(found.dir ? 'tree' : 'blob', id);
+    if (!data && opts.strict) throw new Error(`${spec} is listed but its object ${id} can't be read.`);
+    if (index === parts.length - 1) return data;
+    tree = data;
   }
   return undefined;
 }

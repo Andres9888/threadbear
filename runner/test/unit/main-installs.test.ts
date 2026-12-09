@@ -150,6 +150,19 @@ test("a vouched commit's files are read through its hashes: a forged object in .
   assert.deepEqual(t.runs(), []);
 });
 
+test("a file the commit lists but whose object is gone is refused, not taken for no file", async () => {
+  const t = installed();
+  write(t.dir, { '.npmrc': 'git=./evil.sh\n' });
+  sh(t.main, 'git add -f runner/.npmrc && git commit -qm npmrc');
+  t.moveLock();
+  const id = sh(t.main, 'git rev-parse HEAD:runner/.npmrc');
+  fs.rmSync(path.join(t.main, '.git', 'objects', id.slice(0, 2), id.slice(2)), { force: true });
+  const said: string[] = [];
+  assert.equal(await t.refresh({}, said), false);
+  assert.match(said.join('\n'), /is listed but its object .* can't be read/);
+  assert.deepEqual(t.runs(), []);
+});
+
 test('a failed install is tried again; one npm leaves short of the lock is not', async () => {
   const t = installed();
   t.moveLock();

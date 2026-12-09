@@ -113,10 +113,11 @@ export function hasInstall(dir: string): boolean {
 
 // Whether npm would install an optional package here (its os, cpu, and on
 // Linux its libc).
-const LIBC = process.platform === 'linux' ? ((process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime ? 'glibc' : 'musl') : undefined;
+let libc: string | undefined | null = null;
+const LIBC = (): string | undefined => (libc !== null ? libc : (libc = process.platform === 'linux' ? ((process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime ? 'glibc' : 'musl') : undefined));
 const fits = (e: Entry): boolean => {
   const ok = (list: string[] | undefined, v: string | undefined) => !list?.length || v === undefined || list.includes(v) || (list.every((x) => x.startsWith('!')) && !list.includes(`!${v}`));
-  return ok(e.os, process.platform) && ok(e.cpu, process.arch) && ok(e.libc, LIBC);
+  return ok(e.os, process.platform) && ok(e.cpu, process.arch) && ok(e.libc, LIBC());
 };
 
 // Where npm's record of what it installed differs from the lock, or
@@ -182,7 +183,7 @@ async function trackedLockDirs(main: string): Promise<string[]> {
 
 const realOf = (p: string): string | undefined => {
   try {
-    return fs.realpathSync(p);
+    return fs.realpathSync.native(p);
   } catch {
     return undefined;
   }
@@ -270,9 +271,10 @@ function buildRoot(main: string, home: string): string {
   return root;
 }
 
-// What one commit has at `rel`, read through its hashes, or undefined.
+// What one commit has at `rel`, read through its hashes, or undefined when
+// the commit hasn't it. Throws when it lists the file but can't read it.
 async function blob(main: string, commit: string, rel: string): Promise<Buffer | undefined> {
-  return verifiedGitBlob(main, `${commit}:${rel}`);
+  return verifiedGitBlob(main, `${commit}:${rel}`, { strict: true });
 }
 
 // The folder `dir` of the checkout `main`, rebuilt from `commit` in a folder
@@ -306,6 +308,8 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
   }
   if (!expectDir || !expectDir.startsWith((realOf(main) ?? main) + path.sep) && expectDir !== realOf(main)) return 'the folder is outside the main checkout';
   const build = fs.mkdtempSync(path.join(root, 'build-'));
+  let keepBuild = false;
+  let cwdMoved: string | undefined;
   try {
     fs.writeFileSync(path.join(build, 'package.json'), pkgBytes);
     fs.writeFileSync(path.join(build, 'package-lock.json'), lockBytes);
@@ -342,12 +346,16 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
     const fresh = path.join(build, 'node_modules');
     fs.mkdirSync(fresh, { recursive: true });
     writeStamp(fresh, hashOf(lockBytes));
-    // Two renames, back to back: the old one aside, the new one in. The
-    // folder is asked again first: one swapped for a link meanwhile would
-    // have them land wherever that points.
-    const target = path.join(dir, 'node_modules');
+    // Two renames, back to back: the old one aside, the new one in. Done
+    // from inside the folder, by a name relative to it: a folder above it
+    // (the checkout threads can write) swapped for a link from here on can't
+    // send them anywhere else. It's asked first that it's still the folder.
+    const back = process.cwd();
+    process.chdir(dir);
+    cwdMoved = back;
+    const target = 'node_modules';
     const old = path.join(build, 'old-node_modules');
-    if (realOf(dir) !== expectDir || !fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return 'the folder moved while npm ran';
+    if (realOf('.') !== expectDir || !fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return 'the folder moved while npm ran';
     try {
       fs.renameSync(target, old);
     } catch (e) {
@@ -360,17 +368,21 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
         fs.renameSync(old, target);
       } catch {
         // Kept where it can be put back by hand, not removed with the build.
-        const kept = path.join(dir, `node_modules.threadbear-old-${process.pid}`);
+        const kept = `node_modules.threadbear-old-${process.pid}`;
         try {
           fs.renameSync(old, kept);
-        } catch { /* left in the build folder below */ }
-        return `couldn't move the new node_modules in (${(e as Error).message}), nor the old one back: it's at ${kept}`;
+        } catch {
+          keepBuild = true;
+          return `couldn't move the new node_modules in (${(e as Error).message}), nor the old one back: it's at ${old}`;
+        }
+        return `couldn't move the new node_modules in (${(e as Error).message}), nor the old one back: it's at ${path.join(dir, kept)}`;
       }
       return `couldn't move the new node_modules in: ${(e as Error).message}`;
     }
     return undefined;
   } finally {
-    fs.rmSync(build, { recursive: true, force: true });
+    if (cwdMoved) process.chdir(cwdMoved);
+    if (!keepBuild) fs.rmSync(build, { recursive: true, force: true });
   }
 }
 
@@ -393,8 +405,9 @@ async function refreshLocked(main: string, dirs: string[], workMs: number, home:
     });
   }
   const root = buildRoot(main, home);
-  // Builds a killed refresh left behind.
-  for (const f of fs.readdirSync(root)) if (f.startsWith('build-')) fs.rmSync(path.join(root, f), { recursive: true, force: true });
+  // Builds a killed refresh left behind, but not one holding an old
+  // node_modules a failed swap couldn't put back.
+  for (const f of fs.readdirSync(root)) if (f.startsWith('build-') && !fs.existsSync(path.join(root, f, 'old-node_modules'))) fs.rmSync(path.join(root, f), { recursive: true, force: true });
   let ok = true;
   for (const dir of dirs) {
     if (stopping.stopped || Date.now() >= endAt) return false;
@@ -448,7 +461,7 @@ export async function refreshMainInstalls(main: string, opts: RefreshOptions = {
   }
   const child = [process.execPath, SELF, '--locked', String(workMs), home, main, ...dirs];
   const waitS = String(Math.ceil(waitMs / 1000));
-  const cmd = process.platform === 'darwin' ? ['/usr/bin/lockf', '-k', '-t', waitS, lockFile, ...child] : ['flock', '-x', '-w', waitS, lockFile, ...child];
+  const cmd = process.platform === 'darwin' ? ['/usr/bin/lockf', '-k', '-t', waitS, lockFile, ...child] : ['flock', '-x', '-o', '-w', waitS, lockFile, ...child];
   const env = { ...process.env, ...(opts.npm ? { THREADBEAR_NPM: opts.npm } : {}) };
   // The child keeps to workMs once it has the lock; this is the backstop.
   const r = await run(cmd, main, env, waitMs + workMs + 60_000, { onLine: log, group: true }).done;

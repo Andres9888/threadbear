@@ -632,18 +632,16 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     ...(onLocked ? { onLocked } : {}),
     ...(mergeDriver ? { mergeDriver } : {}),
   });
-  // Main moved, maybe a package-lock.json with it: the main checkout's
-  // install of each one this moved catches up, where worktrees link to it
-  // (main-installs.ts). Never a reason to fail the landing.
+  // Main moved: each install in the main checkout that worktrees link to
+  // catches up to its package-lock.json where it's behind (main-installs.ts),
+  // whether this landing moved the lock or something before it did (a sync
+  // with GitHub's main no landing vouched for). Looking costs a hash of each
+  // lock. Never a reason to fail the landing.
   const after = before && code === 0 ? await mainAt() : undefined;
   if (before && after && after !== before) {
-    const moved = await untrustedGit(target.mainCheckout, ['diff', '--name-only', '-z', before, after, '--', ':(glob)**/package-lock.json']);
-    const dirs = moved.ok ? moved.stdout.split('\0').filter(Boolean).map((f) => path.dirname(f)) : [];
-    if (dirs.length) {
-      await refreshMainInstalls(target.mainCheckout, { dirs, onlyLinked: true, home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
-        console.log(`Landed, but the main checkout's node_modules couldn't be brought up to its lock: ${(e as Error).message}`);
-      });
-    }
+    await refreshMainInstalls(target.mainCheckout, { onlyLinked: true, home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
+      console.log(`Landed, but the main checkout's node_modules couldn't be brought up to its lock: ${(e as Error).message}`);
+    });
   }
   return code;
 }
