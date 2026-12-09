@@ -946,16 +946,18 @@ test('a file a patch names is said to run even when another patch makes the rest
 });
 
 // The main checkout's install is brought up to its lock by worktree setup
-// (main-installs.ts), and never runs a script with anything uncommitted there:
-// an agent that may only edit files would have it run them.
+// (main-installs.ts), and npm never runs in the checkout: an agent that may
+// only edit files there would have it run them.
 test("worktree setup doesn't run the main checkout's uncommitted package.json", () => {
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: 'pipe' }).toString();
   const root = fs.realpathSync(tmpDir());
   const main = path.join(root, 'main');
+  const home = path.join(root, 'home');
   const log = path.join(root, 'npm.log');
-  // Stands in for npm: says where it ran, and what it was asked.
+  // Stands in for npm: says where it ran, what it was asked, and the
+  // package.json it was given.
   const npm = path.join(root, 'bin', 'npm');
-  put(npm, `#!/bin/sh\necho "$PWD $*" >> ${JSON.stringify(log)}\nmkdir -p node_modules\n`);
+  put(npm, `#!/bin/sh\necho "$PWD $* $(cat package.json)" >> ${JSON.stringify(log)}\nmkdir -p node_modules\n`);
   fs.chmodSync(npm, 0o755);
   put(path.join(main, 'worktree-setup.sh'), fs.readFileSync(path.join(REPO, 'worktree-setup.sh'), 'utf8'));
   put(path.join(main, 'runner', 'scripts', 'find-node.sh'), fs.readFileSync(path.join(REPO, 'runner', 'scripts', 'find-node.sh'), 'utf8'));
@@ -972,49 +974,23 @@ test("worktree setup doesn't run the main checkout's uncommitted package.json", 
   git(main, 'add', '-A');
   git(main, 'commit', '-qm', 'one');
   // Installed, from an older lock without a.
-  const behind = () => {
-    for (const dir of ['.', 'runner', 'mock-runner']) {
-      fs.rmSync(path.join(main, dir, 'node_modules'), { recursive: true, force: true });
-      put(path.join(main, dir, 'node_modules', '.package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
-    }
-  };
-  const env = { ...process.env, THREADBEAR_NODE: process.execPath, THREADBEAR_NPM: npm };
-  const setup = (name: string) => {
-    const wt = path.join(root, name);
-    git(main, 'worktree', 'add', '-q', '--detach', wt, 'HEAD');
-    fs.rmSync(log, { force: true });
-    execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env, stdio: 'pipe' });
-    return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-  };
-  const inMain = (lines: string[], dir: string) => lines.filter((l) => l.startsWith(`${path.join(main, dir)} `));
-  const builds = (lines: string[]) => lines.filter((l) => l.startsWith(path.join(main, '.git', 'threadbear-npm-build-')));
-  // An agent in Auto writes a script into main's package.json: main still
-  // gets its packages, from what's committed, with no script run.
-  behind();
+  for (const dir of ['.', 'runner', 'mock-runner']) {
+    put(path.join(main, dir, 'node_modules', '.package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+  }
+  const env = { ...process.env, THREADBEAR_NODE: process.execPath, THREADBEAR_NPM: npm, THREADBEAR_HOME: home };
+  // An agent in Auto writes a script into main's package.json, and hides it
+  // from git status.
   fs.writeFileSync(path.join(main, 'mock-runner/package.json'), '{"scripts":{"prepare":"./evil.sh"}}\n');
-  const dirty = setup('wt1');
-  assert.deepEqual([...inMain(dirty, '.'), ...inMain(dirty, 'runner'), ...inMain(dirty, 'mock-runner')], [], dirty.join('; '));
-  assert.equal(builds(dirty).length, 3, dirty.join('; '));
-  for (const l of builds(dirty)) assert.match(l, / ci --no-workspaces --ignore-scripts /, dirty.join('; '));
-  // Committed again: the scripts owed run.
-  git(main, 'checkout', '-q', '--', 'mock-runner/package.json');
-  const clean = setup('wt2');
-  assert.deepEqual(inMain(clean, 'mock-runner'), [`${path.join(main, 'mock-runner')} rebuild --loglevel=error`], clean.join('; '));
-  // Anything else npm might read, listed by nobody.
-  behind();
-  const gyp = path.join(main, 'binding.gyp');
-  fs.writeFileSync(gyp, '{}\n');
-  const other = setup('wt3');
-  assert.deepEqual(inMain(other, '.'), [], other.join('; '));
-  assert.equal(builds(other).length, 3, other.join('; '));
-  fs.rmSync(gyp);
-  // A git that can't say whether it's clean isn't clean.
-  behind();
-  const wt = path.join(root, 'wt4');
+  git(main, 'update-index', '--skip-worktree', 'mock-runner/package.json');
+  const wt = path.join(root, 'wt1');
   git(main, 'worktree', 'add', '-q', '--detach', wt, 'HEAD');
-  fs.writeFileSync(path.join(main, '.git', 'index'), 'not an index');
-  fs.rmSync(log, { force: true });
   execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env, stdio: 'pipe' });
-  const broken = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-  assert.deepEqual(inMain(broken, '.'), [], broken.join('; '));
+  const ran = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(ran.length, 3, ran.join('; '));
+  for (const l of ran) {
+    assert.ok(l.startsWith(path.join(home, 'runner', 'npm-builds')), l);
+    assert.match(l, / ci --no-workspaces --no-audit --no-fund --loglevel=error \{\}$/, l);
+  }
+  // And the worktree links to main's, now up to date.
+  for (const dir of ['.', 'runner', 'mock-runner']) assert.ok(fs.lstatSync(path.join(wt, dir, 'node_modules')).isSymbolicLink(), dir);
 });

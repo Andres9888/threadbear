@@ -34,11 +34,11 @@ MAIN="$(git -C "$ROOT" worktree list --porcelain | awk '
 ')"
 
 # Brings the main checkout's install in `$1` up to its package-lock.json
-# when it's behind (runner/src/main-installs.ts: with uncommitted changes
-# there, it installs without running any scripts). tb land and
-# scripts/sync-main.sh do the same after moving main; this covers anything
-# else that moved it (a git pull by hand). A failure here gives this
-# worktree an install of its own instead.
+# when it's behind (runner/src/main-installs.ts: npm ci of main's commit in
+# the runner's data dir, swapped in; npm never runs in the checkout). tb
+# land and scripts/sync-main.sh do the same after moving main; this covers
+# anything else that moved it (a git pull by hand). A failure here gives
+# this worktree an install of its own instead.
 refresh_main() {
   THREADBEAR_NPM="$NPM" "$NODE" "$ROOT/runner/src/main-installs.ts" "$MAIN" "$1"
 }
@@ -51,6 +51,8 @@ real() { (cd "$1" 2>/dev/null && pwd -P); }
 for dir in . runner mock-runner; do
   here="$ROOT/$dir"
   there="${MAIN:+$MAIN/$dir}"
+  # A link to a folder that's gone (main's install removed) goes.
+  if [ -L "$here/node_modules" ] && [ ! -e "$here/node_modules" ]; then rm "$here/node_modules"; fi
   linked="$( [ -L "$here/node_modules" ] && real "$here/node_modules" || true)"
   if [ -n "$linked" ] && [ -n "$there" ] && [ "$linked" = "$(real "$there/node_modules")" ]; then
     # Linked before main moved on: the link is the same, what it points at

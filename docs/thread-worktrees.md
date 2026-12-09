@@ -80,15 +80,14 @@ the link goes), then `npm ci` there.
 
 So the main checkout's installs follow main: after `tb land` (for each
 lock it changed) and `scripts/sync-main.sh` move it, and when a worktree is
-set up or borrowed, each one behind its `package-lock.json` gets an `npm
-install` there (`runner/src/main-installs.ts`; `node
-runner/src/main-installs.ts <main>` does it by hand). With anything
-uncommitted in the main checkout it builds one from what's committed alone
-(`npm ci --ignore-scripts` in a folder of its own, swapped in), so no file
-an agent edited there reaches npm, and `npm rebuild` runs the scripts once
-it's clean. On 8 Dec a landing added a package, an uncommitted doc in the
-main checkout stopped the only refresh there was, and typecheck and lint
-broke in every worktree.
+set up or borrowed, each one behind its `package-lock.json` is rebuilt
+(`runner/src/main-installs.ts`; `node runner/src/main-installs.ts <main>`
+does it by hand): `npm ci` of main's commit in the runner's data dir, from
+what that commit has alone, renamed in. npm never runs in the checkout, so
+nothing uncommitted there (or hidden from git status) reaches it, and
+uncommitted changes don't stop it. On 8 Dec a landing added a package, an
+uncommitted doc in the main checkout stopped the only refresh there was,
+and typecheck and lint broke in every worktree.
 
 ## Landing
 

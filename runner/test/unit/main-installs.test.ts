@@ -11,6 +11,10 @@ import { tmpDir } from '../helpers/tmp.ts';
 
 const lock = (packages: Record<string, object>) => JSON.stringify({ name: 'proj', lockfileVersion: 3, packages: { '': { name: 'proj' }, ...packages } }, null, 2);
 
+// Builds go in the runner's data dir: this test's own.
+process.env.THREADBEAR_HOME = tmpDir('tb-home-');
+const builds = path.join(process.env.THREADBEAR_HOME, 'runner', 'npm-builds');
+
 // A main checkout with runner/ installed from its lock, and an npm that
 // installs by copying the lock to npm's record of it, noting where it ran
 // and with what, and keeping copies of what it was given to read.
@@ -18,7 +22,7 @@ function installed(pkg: object = { name: 'runner' }) {
   const { root, main } = makeRepo();
   commit(main, { 'runner/package.json': JSON.stringify(pkg), 'runner/package-lock.json': lock({ 'node_modules/a': { version: '1.0.0' } }) }, 'lock');
   const dir = path.join(main, 'runner');
-  write(dir, { 'node_modules/.package-lock.json': lock({ 'node_modules/a': { version: '1.0.0' } }) });
+  write(dir, { 'node_modules/.package-lock.json': lock({ 'node_modules/a': { version: '1.0.0' } }), 'node_modules/a/index.js': '' });
   const bin = tmpDir('tb-npm-');
   const npm = path.join(bin, 'npm');
   fs.writeFileSync(npm, `#!/bin/sh
@@ -35,7 +39,8 @@ exit 0
   const runs = () => (fs.existsSync(path.join(root, 'npm-runs')) ? fs.readFileSync(path.join(root, 'npm-runs'), 'utf8').split('\n').filter(Boolean) : []);
   const moveLock = (v = '2.0.0', extra: Record<string, object> = {}) => commit(main, { 'runner/package-lock.json': lock({ 'node_modules/a': { version: '1.0.0' }, 'node_modules/b': { version: v }, ...extra }) }, `b ${v}`);
   const refresh = (o: Parameters<typeof refreshMainInstalls>[1] = {}, said: string[] = []) => refreshMainInstalls(main, { npm, log: (l) => said.push(l), ...o });
-  return { root, main, dir, runs, moveLock, refresh };
+  const seen = (f: string) => fs.readFileSync(path.join(dir, 'node_modules', f), 'utf8');
+  return { root, main, dir, runs, moveLock, refresh, seen };
 }
 
 test('a package-lock.json that moved on main leaves no install behind it', async () => {
@@ -45,84 +50,71 @@ test('a package-lock.json that moved on main leaves no install behind it', async
   assert.equal(await t.refresh(), true);
   assert.deepEqual(t.runs(), []);
   t.moveLock();
-  assert.equal(behindLock(t.dir)?.need, 'install');
+  assert.match(behindLock(t.dir) ?? '', /b isn't installed/);
   const said: string[] = [];
   assert.equal(await t.refresh({}, said), true, said.join('\n'));
-  assert.deepEqual(t.runs(), [`${t.dir} install --no-save --no-audit --no-fund --loglevel=error`], 'in place, scripts and all, with the checkout clean');
-  assert.match(said.join('\n'), /runner: the main checkout's node_modules is behind its lock/);
+  assert.equal(t.runs().length, 1);
+  const [where, ...args] = t.runs()[0].split(' ');
+  // Never in the checkout: a folder of the runner's data dir, gone after.
+  assert.ok(where.startsWith(fs.realpathSync(builds)) || where.startsWith(builds), where);
+  assert.deepEqual(args, ['ci', '--no-workspaces', '--no-audit', '--no-fund', '--loglevel=error']);
+  assert.equal(fs.existsSync(where), false);
+  assert.equal(fs.existsSync(path.join(t.dir, 'node_modules/a/index.js')), false, 'the old node_modules went');
+  assert.match(said.join('\n'), /runner: the main checkout's node_modules is behind its lock .*swapped in/);
   assert.equal(behindLock(t.dir), undefined);
   // Caught up: the next one is a look, no install.
   assert.equal(await t.refresh(), true);
   assert.equal(t.runs().length, 1);
 });
 
-test("with uncommitted changes, npm gets only what's committed, runs no scripts, and they run once it's clean", async () => {
+test("npm gets only the commit's files, whatever the checkout has, or git says about it", async () => {
   const t = installed();
   t.moveLock();
-  // Mike's doc, as on 8 Dec; an agent's install script; an ignored .npmrc
-  // naming a program.
+  // Mike's doc, as on 8 Dec; an agent's install script, hidden from git
+  // status; an ignored .npmrc naming a program; an ignored shrinkwrap.
   write(t.main, { 'README.md': 'being edited\n' });
-  write(t.dir, { 'package.json': JSON.stringify({ name: 'runner', scripts: { postinstall: 'touch pwned' } }), '.npmrc': 'git=./evil.sh\n' });
-  sh(t.main, 'echo runner/.npmrc >> .git/info/exclude');
+  sh(t.main, 'git update-index --skip-worktree runner/package.json && printf "runner/.npmrc\\nrunner/npm-shrinkwrap.json\\n" >> .git/info/exclude');
+  write(t.dir, { 'package.json': JSON.stringify({ name: 'runner', scripts: { postinstall: 'touch pwned' } }), '.npmrc': 'git=./evil.sh\n', 'npm-shrinkwrap.json': '{}' });
   const said: string[] = [];
   assert.equal(await t.refresh({}, said), true, said.join('\n'));
-  assert.equal(t.runs().length, 1);
-  const [where, ...args] = t.runs()[0].split(' ');
-  assert.ok(where.startsWith(path.join(t.main, '.git', 'threadbear-npm-build-')), where);
-  assert.deepEqual(args, ['ci', '--no-workspaces', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.dir, 'node_modules/seen-package.json'), 'utf8')), { name: 'runner' });
+  assert.deepEqual(JSON.parse(t.seen('seen-package.json')), { name: 'runner' });
   assert.equal(fs.existsSync(path.join(t.dir, 'node_modules/seen-npmrc')), false);
-  assert.equal(fs.existsSync(where), false, 'the build folder goes');
-  assert.match(said.join('\n'), /npm ci of what's committed, without install scripts/);
-  assert.equal(behindLock(t.dir)?.need, 'scripts');
-  // Still dirty: nothing more to do.
+  // A committed .npmrc does come.
+  sh(t.main, 'git update-index --no-skip-worktree runner/package.json && git checkout -q -- runner/package.json && rm runner/.npmrc runner/npm-shrinkwrap.json');
+  write(t.dir, { '.npmrc': 'fund=false\n' });
+  sh(t.main, 'git add -f runner/.npmrc && git commit -qm npmrc');
+  t.moveLock('3.0.0');
   assert.equal(await t.refresh(), true);
-  assert.equal(t.runs().length, 1);
-  // Clean, but the ignored .npmrc is still there: not yet.
-  sh(t.main, 'git checkout -q -- .');
-  assert.equal(await t.refresh(), true);
-  assert.equal(t.runs().length, 1);
-  fs.rmSync(path.join(t.dir, '.npmrc'));
-  assert.equal(await t.refresh(), true);
-  assert.deepEqual(t.runs().slice(1), [`${t.dir} rebuild --loglevel=error`]);
-  assert.equal(behindLock(t.dir), undefined);
+  assert.equal(t.seen('seen-npmrc'), 'fund=false\n');
 });
 
-test('a committed tarball the lock installs comes from HEAD, not the disk', async () => {
+test('a committed tarball the lock installs comes from the commit, not the disk', async () => {
   const t = installed();
   commit(t.main, { 'runner/vendor/x.tgz': 'committed' }, 'tarball');
   t.moveLock('2.0.0', { 'node_modules/x': { version: '1.0.0', resolved: 'file:vendor/x.tgz' } });
   write(t.dir, { 'vendor/x.tgz': 'swapped' });
   const said: string[] = [];
   assert.equal(await t.refresh({}, said), true, said.join('\n'));
-  assert.equal(fs.readFileSync(path.join(t.dir, 'node_modules/seen-x.tgz'), 'utf8'), 'committed');
+  assert.equal(t.seen('seen-x.tgz'), 'committed');
 });
 
-test("untracked files and submodules count as uncommitted; a lock with uncommitted changes, or one linking a folder, isn't installed then", async () => {
-  const t = installed();
-  t.moveLock();
-  write(t.main, { 'runner/binding.gyp': '{}\n' });
-  await t.refresh();
-  assert.match(t.runs()[0], / ci --no-workspaces --ignore-scripts/);
-  fs.rmSync(path.join(t.main, 'runner/binding.gyp'));
-  t.moveLock('3.0.0');
-  commit(t.main, { '.gitmodules': '' }, 'modules');
-  await t.refresh();
-  assert.match(t.runs()[1], / ci --no-workspaces --ignore-scripts/);
-  sh(t.main, 'git rm -q .gitmodules && git commit -qm "no modules"');
-  // Mike editing the lock itself: left alone.
-  t.moveLock('4.0.0');
-  write(t.dir, { 'package-lock.json': lock({ 'node_modules/b': { version: '5.0.0' } }) });
-  const said: string[] = [];
-  assert.equal(await t.refresh({}, said), false);
-  assert.match(said.join('\n'), /package-lock\.json has uncommitted changes/);
-  sh(t.main, 'git checkout -q -- runner/package-lock.json');
-  t.moveLock('6.0.0', { 'node_modules/y': { resolved: 'y', link: true }, y: { version: '1.0.0' } });
-  write(t.main, { 'README.md': 'being edited\n' });
-  const linked: string[] = [];
-  assert.equal(await t.refresh({}, linked), false);
-  assert.match(linked.join('\n'), /links a folder of the checkout/);
-  assert.equal(t.runs().length, 2);
+test("what can't be built apart from the checkout is left, and said", async () => {
+  const cases: [string, (t: ReturnType<typeof installed>) => void, RegExp][] = [
+    ['a lock being edited', (t) => write(t.dir, { 'package-lock.json': lock({ 'node_modules/b': { version: '5.0.0' } }) }), /package-lock\.json has uncommitted changes/],
+    ['install scripts of its own', (t) => commit(t.main, { 'runner/package.json': JSON.stringify({ name: 'runner', scripts: { postdependencies: 'node x.js' } }) }, 'scripts'), /runs postdependencies on install/],
+    ['a binding.gyp', (t) => commit(t.main, { 'runner/binding.gyp': '{}' }, 'gyp'), /binding\.gyp/],
+    ['a linked folder', (t) => t.moveLock('6.0.0', { 'node_modules/y': { resolved: 'y', link: true }, y: { version: '1.0.0' } }), /links a folder of the checkout/],
+  ];
+  for (const [what, make, says] of cases) {
+    const t = installed();
+    t.moveLock();
+    make(t);
+    const said: string[] = [];
+    assert.equal(await t.refresh({}, said), false, what);
+    assert.match(said.join('\n'), says, what);
+    assert.deepEqual(t.runs(), [], what);
+    assert.ok(fs.existsSync(path.join(t.dir, 'node_modules/a/index.js')), `${what}: the old install stays`);
+  }
 });
 
 test('a failed install is tried again; one npm leaves short of the lock is not', async () => {
@@ -131,14 +123,28 @@ test('a failed install is tried again; one npm leaves short of the lock is not',
   fs.writeFileSync(path.join(t.root, 'fail'), '');
   const said: string[] = [];
   assert.equal(await t.refresh({}, said), false);
-  assert.match(said.join('\n'), /npm install in .* failed/);
+  assert.match(said.join('\n'), /npm ci failed/);
+  assert.ok(fs.existsSync(path.join(t.dir, 'node_modules/a/index.js')), 'the old install stays');
   fs.rmSync(path.join(t.root, 'fail'));
   // npm that leaves b out (omit=dev, say): stamped, so not installed again.
   const npm = path.join(t.root, 'short-npm');
-  fs.writeFileSync(npm, `#!/bin/sh\necho "$*" >> '${t.root}/short-runs'\n`, { mode: 0o755 });
+  fs.writeFileSync(npm, `#!/bin/sh\necho "$*" >> '${t.root}/short-runs'\nmkdir -p node_modules\necho '{"packages":{}}' > node_modules/.package-lock.json\n`, { mode: 0o755 });
   assert.equal(await t.refresh({ npm }), true);
   assert.equal(await t.refresh({ npm }), true);
   assert.equal(fs.readFileSync(path.join(t.root, 'short-runs'), 'utf8').trim().split('\n').length, 1);
+});
+
+test('npm run in the main checkout since the stamp is looked at again', async () => {
+  const t = installed();
+  t.moveLock();
+  await t.refresh();
+  assert.equal(behindLock(t.dir), undefined);
+  // Someone's npm i of something else there: its record moves on.
+  const record = path.join(t.dir, 'node_modules/.package-lock.json');
+  fs.writeFileSync(record, lock({ 'node_modules/a': { version: '1.0.0' }, 'node_modules/b': { version: '9.9.9' } }));
+  const later = new Date(Date.now() + 5_000);
+  fs.utimesSync(record, later, later);
+  assert.match(behindLock(t.dir) ?? '', /b is 9\.9\.9, the lock says 2\.0\.0/);
 });
 
 test('two refreshes at once install once: the second looks again once it has the lock', async () => {
@@ -147,6 +153,18 @@ test('two refreshes at once install once: the second looks again once it has the
   fs.writeFileSync(path.join(t.root, 'slow'), '');
   const both = await Promise.all([t.refresh(), t.refresh()]);
   assert.deepEqual(both, [true, true]);
+  assert.equal(t.runs().length, 1);
+});
+
+test("after a landing, only an install a worktree links to (other repos don't share theirs)", async () => {
+  const t = installed();
+  t.moveLock();
+  assert.equal(await t.refresh({ onlyLinked: true }), true);
+  assert.deepEqual(t.runs(), []);
+  const wt = path.join(t.root, 'wt');
+  sh(t.main, `git worktree add -q --detach '${wt}'`);
+  fs.symlinkSync(path.join(t.dir, 'node_modules'), path.join(wt, 'runner', 'node_modules'));
+  assert.equal(await t.refresh({ onlyLinked: true }), true);
   assert.equal(t.runs().length, 1);
 });
 
@@ -159,7 +177,8 @@ test("npm's record: a missing, different or dropped package is behind, a skipped
     if (got) write(dir, { 'node_modules/.package-lock.json': lock(got) });
     return recordBehind(dir);
   };
-  assert.equal(at({ 'node_modules/a': { version: '1' }, 'node_modules/@x/darwin-x64': { version: '1', optional: true } }, { 'node_modules/a': { version: '1' } }), undefined);
+  assert.equal(at({ 'node_modules/a': { version: '1' }, 'node_modules/@x/other': { version: '1', optional: true, os: [process.platform === 'aix' ? 'sunos' : 'aix'] } }, { 'node_modules/a': { version: '1' } }), undefined);
+  assert.match(at({ 'node_modules/@x/here': { version: '1', optional: true, os: [process.platform], cpu: [process.arch] } }, {}) ?? '', /@x\/here isn't installed/);
   assert.match(at({ 'node_modules/a': { version: '2' } }, { 'node_modules/a': { version: '1' } }) ?? '', /a is 1, the lock says 2/);
   assert.match(at({ 'node_modules/a': { version: '1', integrity: 'sha512-new' } }, { 'node_modules/a': { version: '1', integrity: 'sha512-old' } }) ?? '', /^a is/);
   assert.match(at({ 'packages/ui/node_modules/a': { version: '2' } }, { 'packages/ui/node_modules/a': { version: '1' } }) ?? '', /^a is 1/);

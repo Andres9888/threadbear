@@ -414,19 +414,18 @@ output cannot renew image work. Rejected oversized output imports no images.
   Beside it, `threadbear-land-times.log` records how long each landing's
   check took (branch, commit, step times, no output), cut back at 1 MiB.
   Once it has landed, for each `package-lock.json` the landing changed
-  whose folder in the main checkout has an npm install of its own (a
-  `node_modules` folder npm made, not a link), it brings that install up to
-  the lock when it's behind (`runner/src/main-installs.ts`), one at a time
-  under a lock on `threadbear-npm-install.lock` in the repo's common git
-  directory, and writes `node_modules/.threadbear-installed.json` (the
-  lock's hash). With everything in the checkout committed, that's `npm
-  install --no-save` there, install scripts and all. Otherwise it's `npm ci
-  --ignore-scripts` in a `threadbear-npm-build-*` folder in that git
-  directory, from the committed package.json, lock, `.npmrc` and local
-  tarballs alone, swapped in and the folder removed, and `npm rebuild` runs
-  the scripts once the checkout is clean. pnpm, yarn and bun installs are
-  left alone. `scripts/sync-main.sh` and this repo's `worktree-setup.sh` do
-  the same.
+  whose `node_modules` in the main checkout another worktree links to, and
+  which is behind that lock (`runner/src/main-installs.ts`), it runs `npm
+  ci` of main's commit in `runner/npm-builds/` in the data dir, from that
+  commit's package.json, lock, `.npmrc` and tarballs alone (read with git),
+  renames the result over the main checkout's `node_modules` and removes
+  the old one. npm never runs in the checkout itself. One at a time per
+  checkout, under a lock file beside its build folder. It writes
+  `node_modules/.threadbear-installed.json` (the lock's hash). A folder
+  whose package.json has install scripts of its own, a binding.gyp, a
+  shrinkwrap or linked folders is left alone, with a line saying so; so are
+  pnpm, yarn and bun installs, and Windows. `scripts/sync-main.sh` and this
+  repo's `worktree-setup.sh` do the same.
   In a repo with a GitHub workflow marked `# tb land: hold while red`
   (in this one, every workflow but `mac-release.yml`), it runs your `gh` to ask GitHub how that
   workflow's last runs on main went, when the landing changes files it
