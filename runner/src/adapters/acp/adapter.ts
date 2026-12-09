@@ -36,7 +36,8 @@ import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgen
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
-import { AcpNormalizer, absolutePath, antigravityMcpCall, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
+import { AcpNormalizer, absolutePath, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
+import { antigravityMcpCall } from './agy-mcp-call.ts';
 import { ACP_LOCAL_TOOL_STALL_MS, ACP_LOOK_MS, ACP_NET_CHECK_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_SLEEP_GRACE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, stallText, TurnWatch, UNSOLICITED_TOOL_STALL_MS, type Wait, type WatchFacts, type WatchOut, type WatchTimings } from './turn-watch.ts';
 import { defaultOpencodeDb, isOpencodeSubagentIdle, probeOpencodeSubagents, subagentStatusFromOutcome, type IdleGate, type OpencodeSubagentProbe } from './opencode-subagents.ts';
 

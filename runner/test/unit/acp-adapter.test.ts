@@ -11,7 +11,7 @@ import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
 import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, newConfigScan, opencodeEnv } from '../../src/adapters/acp/agents.ts';
-import { antigravityMcpCall } from '../../src/adapters/acp/normalize.ts';
+import { antigravityMcpCall } from '../../src/adapters/acp/agy-mcp-call.ts';
 import { isAgyAuthError } from '../../src/adapters/acp/agy-usage.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
 import { AcpMcpServer } from '../../src/adapters/acp/mcp-http.ts';

@@ -9,6 +9,7 @@ import { displayPath, truncateInput } from '../../tools.ts';
 import { firstLineSafely } from '../../safe-cut.ts';
 import { isCodeModeVisualCall } from '../../visual-tool.ts';
 import { isPlainObject } from './plain-object.ts';
+import { antigravityMcpCall } from './agy-mcp-call.ts';
 import { agentPath } from '../../code-writes.ts';
 import { truncateResultText, type NormalizerContext } from '../context.ts';
 import type { AdapterOutput } from '../types.ts';
@@ -205,17 +206,6 @@ function namedFiles(call: AcpToolCall): string[] {
 
 function hasAbsoluteFiles(files: string[]): boolean {
   return files.length > 0 && files.every((p) => path.isAbsolute(p));
-}
-
-// `agy acp` (1.5.x) wraps an MCP tool call as `call_mcp_tool`, its server and
-// tool in rawInput ({ ServerName, ToolName, Arguments }), with no _meta.mcp.
-// Only for Antigravity: another agent's tool of that name is its own.
-export function antigravityMcpCall(call: unknown): { server: string; tool: string; args?: Record<string, unknown> } | undefined {
-  if (!isPlainObject(call) || call.name !== 'call_mcp_tool') return undefined;
-  if (isPlainObject(call._meta) && call._meta.is_mcp_tool_call === false) return undefined;
-  const r = call.rawInput;
-  if (!isPlainObject(r) || typeof r.ServerName !== 'string' || !r.ServerName.trim() || typeof r.ToolName !== 'string' || !r.ToolName.trim()) return undefined;
-  return { server: r.ServerName, tool: r.ToolName, ...(isPlainObject(r.Arguments) ? { args: r.Arguments } : {}) };
 }
 
 export function requestPaths(call: AcpToolCall): string[] {
