@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness, tmpDir } from '../helpers/fakes.ts';
 import { land, overwrittenFiles, preflightLand } from '../../src/worktrees.ts';
+import { behindLock } from '../../src/main-installs.ts';
 import { isInsideMacSandbox } from '../../src/sandbox-ready.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { RpcServer } from '../../src/rpc.ts';
@@ -169,6 +170,29 @@ test('tb land refuses a check patch that cannot load after rebasing', async () =
   assert.equal(result.code, 1, result.out);
   assert.match(result.out, /Couldn't read the repo's patches for its check/);
   assert.equal(sh(main, 'git rev-parse main'), before);
+});
+
+// Worktrees link node_modules to the main checkout's, so one a landing's
+// package-lock.json left behind broke typecheck in all of them (8 Dec). A
+// real npm, offline: the new package is a folder in the repo.
+test("tb land brings the main checkout's node_modules up to a package-lock.json it moved", async () => {
+  const { root, main } = makeRepo(PATCH(`{ check: "true" }`));
+  const empty = { name: 'proj', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'proj', version: '1.0.0' } } };
+  commit(main, { 'package.json': JSON.stringify({ name: 'proj', version: '1.0.0' }), 'package-lock.json': JSON.stringify(empty) }, 'npm');
+  write(main, { 'node_modules/.package-lock.json': JSON.stringify(empty) });
+  // Mike's uncommitted doc in the main checkout, as on 8 Dec, doesn't stop it.
+  write(main, { 'README.md': 'being edited\n' });
+  const t = makeBranch(main);
+  commit(t.path, {
+    'x/package.json': JSON.stringify({ name: 'x', version: '1.0.0' }),
+    'package.json': JSON.stringify({ name: 'proj', version: '1.0.0', dependencies: { x: 'file:./x' } }),
+    'package-lock.json': JSON.stringify({ ...empty, packages: { '': { ...empty.packages[''], dependencies: { x: 'file:./x' } }, 'node_modules/x': { resolved: 'x', link: true }, x: { version: '1.0.0' } } }),
+  }, 'Add x');
+  const result = await runTb(['land'], t.path, { THREADBEAR_HOME: path.join(root, 'no-runner'), THREADBEAR_THREAD_ID: undefined });
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /behind its lock \(x isn't installed\); npm install there/);
+  assert.equal(fs.realpathSync(path.join(main, 'node_modules', 'x')), path.join(main, 'x'));
+  assert.equal(behindLock(main), undefined);
 });
 
 test('land refuses untracked inputs created during validation', async () => {

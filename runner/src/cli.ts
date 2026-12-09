@@ -24,6 +24,7 @@ import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { experimentOn } from './experiments.ts';
 import { findWeaveDriver } from './weave-merge.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
+import { refreshMainInstalls } from './main-installs.ts';
 import { gateCacheDir, gh } from './land-gate.ts';
 import { sayRedOnLanding, sendParams, watchRed, type FixThreads } from './red-watch.ts';
 import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-detach.ts';
@@ -597,7 +598,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
   const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
   const sealedRoot = expectCommit ? path.join(cfg.home, 'runner', 'land-check') : undefined;
-  return land(target, {
+  const code = await land(target, {
     dryRun,
     home: cfg.home,
     checkFrom,
@@ -626,6 +627,15 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     ...(onLocked ? { onLocked } : {}),
     ...(mergeDriver ? { mergeDriver } : {}),
   });
+  // Main moved, maybe its package-lock.json with it: the main checkout's
+  // node_modules, which worktrees link to, catches up (main-installs.ts).
+  // Only where it's behind, and never a reason to fail the landing.
+  if (code === 0 && !dryRun) {
+    await refreshMainInstalls(target.mainCheckout, { log: (line) => console.log(line) }).catch((e: unknown) => {
+      console.log(`Landed, but the main checkout's node_modules couldn't be checked against its lock: ${(e as Error).message}`);
+    });
+  }
+  return code;
 }
 
 // `tb updates approve <commit>` (owner-only, from a terminal): vouches for the
