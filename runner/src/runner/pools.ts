@@ -7,7 +7,7 @@ import type { RunnerPart } from './part.ts';
 import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
-import { accountRoom, resetTime, type UsageReading } from '../usage.ts';
+import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
 import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, loginOk, nextLogin, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
 import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, selectHistory } from '../handoff-history.ts';
@@ -437,7 +437,7 @@ export const poolsPart = {
     if (ranOn !== rec.accountId) {
       const old = this.usableAccounts().find((a) => a.id === ranOn);
       if (old) {
-        const oldModel = st.rt.sessionModel ?? rec.model ?? old.defaultModel;
+        const oldModel = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? st.rt.sessionModel ?? old.defaultModel;
         const groupDry = antigravityGroupLimit(old, oldModel, this.clock.now(), limitMessage);
         if (groupDry) this.recordAntigravityGroupDry(old.id, groupDry);
         else this.markRanDry(old, limitMessage);
@@ -457,7 +457,8 @@ export const poolsPart = {
       // Grok review thread (pinned) found grok-main out of its balance (a
       // 402 while its reading showed room) and the next review went to it
       // again, all afternoon (4 Dec 2026).
-      const model = rec.model ?? st.rt.sessionModel ?? own?.defaultModel;
+      // The model the turn ran on, not one picked since.
+      const model = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? st.rt.sessionModel ?? own?.defaultModel;
       const now = this.clock.now();
       const agyGroupDry = own ? antigravityGroupLimit(own, model, now, limitMessage) : undefined;
       if (own && agyGroupDry) {
@@ -476,7 +477,7 @@ export const poolsPart = {
     }
     const now = this.clock.now();
     const was = own;
-    const model = rec.model ?? st.rt.sessionModel ?? was?.defaultModel;
+    const model = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? st.rt.sessionModel ?? was?.defaultModel;
     const agyGroupDry = was ? antigravityGroupLimit(was, model, now, limitMessage) : undefined;
     if (was && agyGroupDry) this.recordAntigravityGroupDry(was.id, agyGroupDry);
     const modelLimit = agyGroupDry?.window ?? (rec.modelFallback && model && was && loginOk(was) ? exhaustedModelWindow(was, model, now) : undefined);
@@ -572,7 +573,9 @@ export const poolsPart = {
 
   // A reading of an `agy` login, with each group a turn ran out of still at
   // 0% (recordAntigravityGroupDry) unless the reading has more room in it now
-  // than then, or its reset has passed.
+  // than then, or its reset has passed. A reading that says the held window
+  // is out gives the hold its end, earlier or later than the one it had
+  // (Google's, where that was a guess); one showing room leaves it.
   holdAntigravityGroups(this: Runner, accountId: string, reading: UsageReading): UsageReading {
     const holds = this.groupDry.get(accountId);
     if (!holds?.size) return reading;
@@ -580,19 +583,17 @@ export const poolsPart = {
     const account: Account = { id: accountId, provider: 'antigravity', title: '', configDir: '', usage: { readAt: new Date(now).toISOString(), source: 'live', windows: reading.windows } };
     let windows = reading.windows;
     for (const [group, hold] of holds) {
+      const at = windows.findIndex((w) => w.kind === hold.window.kind && w.title === hold.window.title);
+      const named = at >= 0 && windows[at].remainingPercent < MIN_ROOM_PERCENT ? Date.parse(windows[at].resetsAt ?? '') : NaN;
+      if (Number.isFinite(named)) {
+        hold.until = named;
+        hold.window = { ...hold.window, resetsAt: windows[at].resetsAt };
+      }
       const own = antigravityGroupWindows(account, group);
       const room = own.length ? Math.min(...own.map((w) => w.remainingPercent)) : undefined;
       if (hold.until <= now || (room !== undefined && room > hold.room)) {
         holds.delete(group);
         continue;
-      }
-      // A later reset the reading names (Google's own, where the hold's was
-      // a guess) stands, and the hold lasts to it.
-      const at = windows.findIndex((w) => w.kind === hold.window.kind && w.title === hold.window.title);
-      const named = at >= 0 ? Date.parse(windows[at].resetsAt ?? '') : NaN;
-      if (Number.isFinite(named) && named > hold.until) {
-        hold.until = named;
-        hold.window = { ...hold.window, resetsAt: windows[at].resetsAt };
       }
       windows = at >= 0 ? windows.map((w, i) => (i === at ? { ...w, remainingPercent: 0, resetsAt: hold.window.resetsAt } : w)) : [...windows, hold.window];
     }
@@ -784,8 +785,9 @@ export const poolsPart = {
     const now = this.clock.now();
     const accounts = this.usableAccounts();
     const current = accounts.find((a) => a.id === rec.accountId);
-    // A pinned thread waits on its own login and nothing else.
-    const threadModel = rec.model ?? current?.defaultModel;
+    // A pinned thread waits on its own login and nothing else. Its login is
+    // judged by the model its next turn there runs (a schedule's fallback).
+    const threadModel = current ? this.turnModel(rec, current, now) : rec.model;
     if (!pool) {
       if (current && !modelLoginOk(current, threadModel)) {
         this.waitForOwnLogin(st, 'is still at its limit.');

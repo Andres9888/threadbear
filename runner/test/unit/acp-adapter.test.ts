@@ -10,7 +10,7 @@ import path from 'node:path';
 import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, runUsageCli, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
-import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
+import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, newConfigScan, opencodeEnv } from '../../src/adapters/acp/agents.ts';
 import { antigravityMcpCall } from '../../src/adapters/acp/normalize.ts';
 import { isAgyAuthError } from '../../src/adapters/acp/agy-usage.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
@@ -5006,6 +5006,24 @@ test("Antigravity: a call_mcp_tool with a broken wrapper never borrows _meta.mcp
   assert.equal(ACP_AGENTS.antigravity.mcpToolName?.({ name: 'mcp_tool', rawInput: {}, _meta: meta } as never), 'threadbear__end_turn', '1.4.5 frames as before');
 });
 
+test("Antigravity: a call_mcp_tool frame with no wrapper that says it's a read in the folder still asks", async () => {
+  const r = agy({ mode: 'ask', deny: true });
+  const s = r.start();
+  await ready(r, s);
+  const file = path.join(r.cwd, 'notes.txt');
+  fs.writeFileSync(file, 'hi');
+  const call = { toolCallId: 'r0', name: 'call_mcp_tool', kind: 'read', rawInput: { AbsolutePath: file } };
+  frame(s, call);
+  const out = fakeRequest(r, s, call);
+  await until(() => out.length === 1);
+  assert.deepEqual(out[0], { outcome: { outcome: 'selected', optionId: 'reject' } });
+  const plain = { toolCallId: 'r1', name: 'view_file', kind: 'read', rawInput: { AbsolutePath: file } };
+  frame(s, plain);
+  const ok = fakeRequest(r, s, plain);
+  await until(() => ok.length === 1);
+  assert.deepEqual(ok[0], { outcome: { outcome: 'selected', optionId: 'once' } }, 'its own read goes ahead');
+});
+
 test("Antigravity: a repo's MCP config naming agent-archive in an escape, or too big to read, keeps Threadbear's out", async () => {
   const prev = process.env.GEMINI_HOME;
   const gHome = tmp();
@@ -5113,6 +5131,47 @@ test("Antigravity: a plugins.json that links to a sign-in file, is sent to over 
   }
 });
 
+test("Antigravity: every MCP config file a look reads counts against one budget, and a plugin's config that links into the sign-in folder counts as a look-alike", () => {
+  const root = tmp();
+  made.push(root);
+  const prev = process.env.GEMINI_HOME;
+  const gHome = path.join(root, 'gemini-home');
+  process.env.GEMINI_HOME = gHome;
+  const shadowed = (dir: string) => {
+    const scan = newConfigScan(root);
+    return (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir, scan) ?? []).some((f) => configShadowsServer(f, 'threadbear', scan));
+  };
+  try {
+    const repo = path.join(root, 'repo');
+    const agents = path.join(repo, '.agents');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(gHome, 'antigravity-acp'), { recursive: true });
+    fs.writeFileSync(path.join(gHome, 'antigravity-acp', 'settings.json'), '{}');
+    const token = path.join(gHome, 'antigravity-acp', 'acp_token.json');
+    fs.writeFileSync(token, '{}');
+    fs.mkdirSync(path.join(agents, 'plugins', 'x'), { recursive: true });
+    assert.equal(shadowed(repo), false, 'its own settings.json in the sign-in folder is read as usual');
+    fs.symlinkSync(token, path.join(agents, 'plugins', 'x', 'mcp_config.json'));
+    assert.equal(shadowed(repo), true, 'a link to the sign-in');
+    fs.rmSync(path.join(agents, 'plugins'), { recursive: true });
+    // 40 plugin folders of 20 plugins each: 800 configs, none naming it.
+    const entries = Array.from({ length: 40 }, (_, i) => ({ path: `p${i}` }));
+    for (const { path: p } of entries) {
+      for (let j = 0; j < 20; j++) {
+        fs.mkdirSync(path.join(agents, p, `q${j}`), { recursive: true });
+        fs.writeFileSync(path.join(agents, p, `q${j}`, 'mcp_config.json'), '{}');
+      }
+    }
+    fs.writeFileSync(path.join(agents, 'plugins.json'), JSON.stringify({ entries }));
+    assert.equal(shadowed(repo), true, 'too many configs to read');
+    fs.writeFileSync(path.join(agents, 'plugins.json'), JSON.stringify({ entries: entries.slice(0, 2) }));
+    assert.equal(shadowed(repo), false);
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prev;
+  }
+});
+
 test('agy usage runs as a group of its own, ended whole at its deadline even when it ignores SIGTERM, and its entry goes', async () => {
   const root = tmp();
   made.push(root);
@@ -5156,6 +5215,49 @@ test('agy usage that ends leaving a helper in its group with its output closed h
     }
   });
   await until(() => registry.pids().length === 0);
+});
+
+test('agy usage lets go of its output at its deadline, though a helper outside its group still holds it', async () => {
+  const root = tmp();
+  made.push(root);
+  const registry = new ProcessRegistry(path.join(root, 'run'), nullLogger);
+  const kidFile = path.join(root, 'kid');
+  const script = path.join(root, 'agy');
+  // A helper in a session of its own that keeps writing to the output it was given.
+  fs.writeFileSync(script, `#!/bin/sh\nperl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close $f; $| = 1; for (1..300) { print "x\\n"; select(undef, undef, undef, 0.1) }' ${JSON.stringify(kidFile)} &\nwait\n`, { mode: 0o755 });
+  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 300, graceMs: 200 });
+  assert.ok(r.err);
+  await until(() => fs.existsSync(kidFile) && fs.readFileSync(kidFile, 'utf8') !== '');
+  const kid = Number(fs.readFileSync(kidFile, 'utf8'));
+  try {
+    // With nobody reading, its next write ends it (SIGPIPE).
+    await until(() => {
+      try {
+        process.kill(kid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 5_000);
+  } finally {
+    try {
+      process.kill(kid, 'SIGKILL');
+    } catch {
+      // Gone.
+    }
+  }
+});
+
+test("an ACP adapter's install key changes when its binary is updated in place", () => {
+  const root = tmp();
+  made.push(root);
+  const bin = path.join(root, 'agy');
+  fs.writeFileSync(bin, '#!/bin/sh\necho 1.5.25\n', { mode: 0o755 });
+  const acp = new AcpAdapter({ agent: ACP_AGENTS.antigravity, binary: () => bin, registry: new ProcessRegistry(path.join(root, 'run'), nullLogger), log: nullLogger });
+  const before = acp.binaryKey();
+  fs.writeFileSync(path.join(root, 'next'), '#!/bin/sh\necho 1.5.27 with more\n', { mode: 0o755 });
+  fs.renameSync(path.join(root, 'next'), bin);
+  assert.notEqual(acp.binaryKey(), before);
 });
 
 test("Antigravity: an agy not signed in yet doesn't hide a signed-in .par; signed in, agy comes first", () => {

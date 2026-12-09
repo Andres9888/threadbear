@@ -2721,7 +2721,7 @@ test("a second refusal while agy's group is held doesn't lower the room the hold
   assert.ok(h.runner.get(two.id).waitingForRoom);
 });
 
-test("an agy group that runs out before any reading is held until its reset, and the reset Google then names stands over the guessed one", async () => {
+test("an agy group that runs out before any reading is held until its reset, and the reset Google then names for it stands over the guessed one", async () => {
   const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
   const adapter = new FakeAdapter('antigravity');
   const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: {} });
@@ -2730,10 +2730,28 @@ test("an agy group that runs out before any reading is held until its reset, and
   limit(adapter.last);
   await tick();
   const claude5 = () => h.login('antigravity-main').usage?.windows.find((w) => w.title === '5-hour Claude and GPT');
-  // A stale reading, the first there is, still showing 2%, its reset 2 hours off.
+  // A stale reading, the first there is, still showing 2%.
   h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 2 }), full: true, blocked: false, aside: agyAside });
   assert.equal(claude5()?.remainingPercent, 0, 'no room known from before: only the reset lets it back');
+  // Google says it's out, until 2 hours on.
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 0 }), full: true, blocked: false, aside: agyAside });
   assert.equal(claude5()?.resetsAt, new Date(START + 2 * HOUR).toISOString(), "Google's reset, not 30 minutes");
+});
+
+test("a guessed agy group hold ends at an earlier reset Google names, and a reading after it lets the group back", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: {} });
+  h.runner.create({ text: 'go', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  adapter.last.init();
+  limit(adapter.last);
+  await tick();
+  const claude5 = () => h.login('antigravity-main').usage?.windows.find((w) => w.title === '5-hour Claude and GPT');
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 0, claude5In: 5 * MIN }), full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5()?.resetsAt, new Date(START + 5 * MIN).toISOString(), 'five minutes, not the guessed 30');
+  h.clock.advance(6 * MIN);
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 100, claude5In: 5 * HOUR }), full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5()?.remainingPercent, 100, 'back after the reset');
 });
 
 test("a new thread naming no model is judged on agy by the default it will run: a Claude default with room is picked though Gemini is out", () => {
@@ -2789,4 +2807,36 @@ test("a move to agy whose configured default it doesn't offer is judged by the m
   limit(claudeAdapter.last);
   await tick();
   assert.equal(h.runner.get(thread.id).accountId, 'claude-main', 'not moved into Gemini, which is out');
+});
+
+// ---- agy: the second lab's third review (8 Dec 2026)
+
+test("a schedule's fallback waiting on a lone agy login with both groups out runs when its Claude group comes back, not 30 minutes on and on", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon', usage: { readAt: new Date(START).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 0, claude5In: HOUR }) } };
+  const adapter = new FakeAdapter('antigravity');
+  const h = poolHarness({ accounts: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter } });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'agy', model: 'gemini-4-neon', modelFallback: true });
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + HOUR + MIN).toISOString());
+  // The reading after Claude's reset.
+  h.setUsage('antigravity-main', { readAt: new Date(START + HOUR).toISOString(), source: 'live', windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 100 }) });
+  h.clock.advance(HOUR + MIN);
+  await tick();
+  await tick();
+  const t = h.runner.get(thread.id);
+  assert.equal(t.waitingForRoom, undefined, 'not waiting again');
+  assert.equal(t.model, 'claude-sonnet-5-5');
+});
+
+test("an agy turn that hits its limit after the model was changed mid-turn holds the group of the model it ran", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: { 'antigravity-main': { windows: agyWindows({ gemW: 80, gem5: 3, claudeW: 100, claude5: 80 }), full: true, blocked: false, aside: agyAside } } });
+  const { thread } = h.runner.create({ text: 'go', poolId: 'agy', model: 'gemini-4-neon' });
+  adapter.last.init();
+  h.runner.update({ threadId: thread.id, model: 'claude-sonnet-5-5' });
+  limit(adapter.last);
+  await tick();
+  const pct = (title: string) => h.login('antigravity-main').usage?.windows.find((w) => w.title === title)?.remainingPercent;
+  assert.equal(pct('5-hour'), 0, "Gemini's group, which the turn ran on");
+  assert.equal(pct('5-hour Claude and GPT'), 80, "Claude's untouched");
 });

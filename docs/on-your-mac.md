@@ -1212,7 +1212,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   can't follow for certain (a network path, more than that, a file, or a
   link to one, not named like a manifest or in Antigravity's sign-in
   folders) isn't opened and counts as naming it, as does a config that
-  isn't a plain file. Agent Archive's name is looked for the same way.
+  isn't a plain file, links into those folders or is on a network path, and
+  any look that reads more than 512 files or 4 MB in all. Each file is
+  read once, at its real place. Agent Archive's name is looked for the same way.
   OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's

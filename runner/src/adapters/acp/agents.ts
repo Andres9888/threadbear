@@ -76,7 +76,9 @@ export type AcpAgent = {
   // Where the agent's own MCP servers can be set up, its user config and
   // the folder's: one that names a runner server (agent-archive) could stand
   // in for it, so the runner's isn't given or trusted there.
-  mcpConfigFiles?(home: string, cwd: string): string[];
+  // Its files are read through scan (readScannedConfig), the one the
+  // caller then checks them with.
+  mcpConfigFiles?(home: string, cwd: string, scan?: ConfigScan): string[];
   // Its calls to the runner's MCP servers go ahead unasked (Agent Archive's
   // reads): only where a server's name can't be taken over by something the
   // runner doesn't check. Not Grok: an agent profile (GROK_AGENT and the
@@ -519,21 +521,63 @@ function manifestPaths(raw: string, bases: string[], home: string): string[] | n
   return all.every((x) => isLocalPath(x)) ? [...new Set(all)] : null;
 }
 
-type ManifestScan = { manifests: Set<string>; paths: Set<string>; visits: number };
+type ManifestScan = { manifests: Set<string>; paths: Set<string>; visits: number; scan: ConfigScan };
 const PLUGINS_JSON = /plugins[\w.-]*\.json$/i;
 
-// Whether a real path is in a folder Antigravity keeps its sign-in in.
-function inGeminiSignIn(real: string, home: string): boolean {
+// Whether a path is in a folder Antigravity keeps its sign-in in, as given
+// or as the disk has it.
+function inGeminiSignIn(file: string, home: string): boolean {
   return ['antigravity-acp', 'antigravity-cli'].some((d) => {
-    let dir = path.join(geminiHome(home), d);
+    const given = path.join(geminiHome(home), d);
+    let real = given;
     try {
-      dir = fs.realpathSync(dir);
+      real = fs.realpathSync(given);
     } catch {
       // As given.
     }
-    const rel = path.relative(dir.toLowerCase(), real.toLowerCase());
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    return [given, real].some((dir) => {
+      const rel = path.relative(dir.toLowerCase(), file.toLowerCase());
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    });
   });
+}
+
+// One look through an agent's MCP configs (a session's start): every file
+// it reads, manifests and configs alike, goes through scan.read, which
+// counts them all against one budget and reads each real file once.
+const MAX_CONFIG_FILES = 512;
+const MAX_CONFIG_BYTES = 4 << 20;
+export type ConfigScan = { home: string; files: number; bytes: number; over: boolean; cache: Map<string, string | null | undefined> };
+export function newConfigScan(home: string = os.homedir()): ConfigScan {
+  return { home, files: 0, bytes: 0, over: false, cache: new Map() };
+}
+
+// A config file's text, read safely: at its real place, without following
+// a link there, and only if that place is local and isn't in Antigravity's
+// sign-in folders when the path given wasn't (a link into them). Undefined
+// when it isn't there; null for anything else, which counts as naming
+// anything, as does the scan going over its budget (scan.over).
+export function readScannedConfig(file: string, scan: ConfigScan): string | null | undefined {
+  if (scan.over || ++scan.files > MAX_CONFIG_FILES) {
+    scan.over = true;
+    return null;
+  }
+  let real: string;
+  try {
+    real = fs.realpathSync(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : null;
+  }
+  if (scan.cache.has(real)) return scan.cache.get(real);
+  let raw: string | null | undefined = null;
+  if (isLocalPath(real) && (!inGeminiSignIn(real, scan.home) || inGeminiSignIn(path.resolve(file), scan.home))) raw = readAgentConfig(real, { noFollow: true });
+  if (typeof raw === 'string' && (scan.bytes += raw.length) > MAX_CONFIG_BYTES) {
+    scan.over = true;
+    raw = null;
+  }
+  scan.cache.set(real, raw);
+  return raw;
 }
 
 // Follows agy's plugins.json (`entries` and `inherits`) to the plugin
@@ -548,7 +592,7 @@ function pluginsJsonMcpConfigs(
   filePath: string,
   bases: string[],
   home: string,
-  seen: ManifestScan = { manifests: new Set(), paths: new Set(), visits: 0 },
+  seen: ManifestScan,
   depth = 0,
 ): string[] {
   const failClosed = () => [path.dirname(filePath)];
@@ -563,7 +607,7 @@ function pluginsJsonMcpConfigs(
   if (seen.manifests.has(real)) return [];
   seen.manifests.add(real);
   if (!PLUGINS_JSON.test(path.basename(filePath)) || !PLUGINS_JSON.test(path.basename(real)) || inGeminiSignIn(real, home)) return failClosed();
-  const raw = readAgentConfig(real, { noFollow: true });
+  const raw = readScannedConfig(real, seen.scan);
   if (raw === undefined) return [];
   if (raw === null) return [filePath];
   if (!raw.trim()) return [];
@@ -692,13 +736,14 @@ const ANTIGRAVITY: AcpAgent = {
   readsInFolderGoAhead: ANTIGRAVITY_READ_KEYS,
   takesMcpServers: true,
   trustsRunnerMcp: true,
-  mcpConfigFiles: (home, cwd) => {
+  mcpConfigFiles: (home, cwd, scan = newConfigScan(home)) => {
+    const manifests = (file: string, bases: string[]) => pluginsJsonMcpConfigs(file, bases, home, { manifests: new Set(), paths: new Set(), visits: 0, scan });
     const gHome = geminiHome(home);
     const config = path.join(gHome, 'config');
     const files: string[] = [
       path.join(config, 'mcp_config.json'),
       ...pluginMcpConfigs(path.join(config, 'plugins')),
-      ...pluginsJsonMcpConfigs(path.join(config, 'plugins.json'), [config, gHome], home),
+      ...manifests(path.join(config, 'plugins.json'), [config, gHome]),
       path.join(gHome, 'antigravity', 'mcp_config.json'),
       path.join(gHome, 'antigravity-acp', 'settings.json'),
       path.join(gHome, 'settings.json'),
@@ -709,7 +754,7 @@ const ANTIGRAVITY: AcpAgent = {
     for (const dir of ancestors) {
       for (const dotDir of AGY_WORKSPACE_ROOTS) {
         const root = path.join(dir, dotDir);
-        files.push(path.join(root, 'mcp_config.json'), ...pluginMcpConfigs(path.join(root, 'plugins')), ...pluginsJsonMcpConfigs(path.join(root, 'plugins.json'), [root, dir, ...tops], home));
+        files.push(path.join(root, 'mcp_config.json'), ...pluginMcpConfigs(path.join(root, 'plugins')), ...manifests(path.join(root, 'plugins.json'), [root, dir, ...tops]));
       }
     }
     return [...new Set(files)];

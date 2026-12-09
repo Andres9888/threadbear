@@ -397,7 +397,8 @@ export interface AgentAdapter {
   // Optional: a provider without a picker leaves it out.
   models?(account: Account, signal?: AbortSignal): Promise<ModelChoice[]>;
   // Which install its turns and model list come from now (an ACP agent's
-  // binary): when it changes, the runner reads the list again.
+  // binary, with the file's identity, as one can update in place): when it
+  // changes, the runner reads the list again.
   binaryKey?(): string | undefined;
   // Codex: spends one of the login's usage-limit resets (Mike's click on
   // the limit box, never by itself) and reads its limits after.

@@ -31,7 +31,7 @@ import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionToo
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
 import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
-import { antigravityMcpSchemaDir, readAgentConfig, type AcpAgent } from './agents.ts';
+import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
@@ -357,8 +357,16 @@ export class AcpAdapter implements AgentAdapter {
     return { ...env, ...threadEnv, ...this.deps.agent.env({ binary }) };
   }
 
+  // The install and the file's identity: `agy` updates itself in place.
   binaryKey(): string | undefined {
-    return this.deps.binary();
+    const bin = this.deps.binary();
+    if (!bin) return undefined;
+    try {
+      const st = fs.statSync(bin);
+      return `${bin}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return bin;
+    }
   }
 
   private binary(): string {
@@ -906,8 +914,10 @@ export class AcpSession implements AgentSession {
     const defs = deps.toolsFor?.(opts.threadId) ?? [];
     let mcpServers: unknown[] = [];
     // The agent's own MCP configs, found once (Antigravity's walk the repo).
+    // All read through one scan: one budget, each file read once.
     let files: string[] | undefined;
-    const configFiles = (): string[] => (files ??= deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []);
+    const scan = newConfigScan(os.homedir());
+    const configFiles = (): string[] => (files ??= deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd, scan) ?? []);
     if (defs.length && this.init.agentCapabilities?.mcpCapabilities?.http) {
       this.mcpOwnsEndTurn = defs.some((d) => d.name === END_TURN_TOOL);
       this.mcp = new AcpMcpServer(defs, {
@@ -945,7 +955,7 @@ export class AcpSession implements AgentSession {
       const url = await this.mcp.listen();
       mcpServers = [{ type: 'http', name: 'threadbear', url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }];
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
-      this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear'));
+      this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear', scan));
     }
     if (deps.agent.takesMcpServers) {
       const coordinator = opts.coordinator?.role === 'coordinator';
@@ -954,7 +964,7 @@ export class AcpSession implements AgentSession {
         // answer instead, so ours isn't added, nor its calls trusted.
         // The same check as threadbear's: escapes read, and one it can't
         // read names it (an Agent Archive look-alike's tools would go ahead).
-        if (configFiles().some((f) => configShadowsServer(f, name))) {
+        if (configFiles().some((f) => configShadowsServer(f, name, scan))) {
           deps.log.warn('acp: not adding a runner MCP server the agent config already names', { threadId: opts.threadId, name });
           continue;
         }
@@ -1637,6 +1647,8 @@ export class AcpSession implements AgentSession {
     const frames = typeof call.toolCallId === 'string' && call.toolCallId !== '' ? this.callFrames.get(call.toolCallId) : undefined;
     // Its history is needed: every frame must have been a read.
     if (!frames || frames.mcp || isMcpFrame(call) || [...frames.kinds].some((k) => k !== 'read')) return false;
+    // Nor one named as agy names MCP calls, wrapper or not.
+    if (frames.names.has('call_mcp_tool') || call.name === 'call_mcp_tool') return false;
     const plain = (o: Record<string, unknown>) => Object.entries(o).every(([k, v]) => keys.has(k) && typeof v === keys.get(k) && v !== '');
     // Its own arguments, and every argument list earlier frames carried.
     if (!plain(raw) || !frames.inputs.every(plain)) return false;
@@ -3613,19 +3625,30 @@ export function runUsageCli(
     const timers: NodeJS.Timeout[] = [];
     let child: ReturnType<typeof spawn> | undefined;
     const grace = o.graceMs ?? USAGE_CLI_KILL_GRACE_MS;
-    // However it ends, anything left in its group (a helper that closed its
-    // output) is ended too, SIGKILL a little after, and the entry goes then.
+    // However it ends, its pipes are let go (a helper outside its group may
+    // still hold them) and anything left in its group (a helper that closed
+    // its output) is ended too, SIGKILL a little after. Its entry stays
+    // while the group is there, so a runner stopping meanwhile ends it.
+    const release = (pid: number, proc: ReturnType<typeof spawn>, tries: number) => {
+      if (followUpKillDue(pid, hasExited(proc)) && tries > 0) {
+        setTimeout(() => release(pid, proc, tries - 1), grace).unref();
+        return;
+      }
+      o.registry.remove(pid);
+    };
     const done = (err?: Error) => {
       if (settled) return;
       settled = true;
       for (const t of timers) clearTimeout(t);
       const pid = child?.pid;
       const proc = child;
+      proc?.stdout?.destroy();
+      proc?.stderr?.destroy();
       if (pid && proc && followUpKillDue(pid, hasExited(proc))) {
         killGroup(pid, 'SIGTERM');
         setTimeout(() => {
           if (followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
-          o.registry.remove(pid);
+          release(pid, proc, 10);
         }, grace).unref();
       } else if (pid) o.registry.remove(pid);
       resolve({ stdout, stderr, ...(err ? { err } : {}) });
@@ -3772,9 +3795,11 @@ function hasServerNameInJson(value: unknown, target: string, depth = 0): boolean
 // Whether an agent's MCP config file defines (or might define) a server with
 // the given name. Parses JSON/JSONC so Unicode-escaped keys like
 // `"thre\u0061dbear"` are caught, and fails closed if an existing config file
-// cannot be read or parsed.
-export function configShadowsServer(filePath: string, serverName: string): boolean {
-  const raw = readAgentConfig(filePath);
+// cannot be read or parsed. Read through scan (readScannedConfig): past its
+// budget, everything counts as naming it.
+export function configShadowsServer(filePath: string, serverName: string, scan: ConfigScan = newConfigScan()): boolean {
+  if (scan.over) return true;
+  const raw = readScannedConfig(filePath, scan);
   if (raw === undefined) return false;
   if (raw === null) return true;
   // An empty file names nothing (agy leaves ~/.gemini/config/mcp_config.json so).

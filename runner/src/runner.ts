@@ -600,6 +600,9 @@ export type Runtime = {
   // a reading it gives is that login's, not the record's new one.
   sessionAccountId?: string;
   sessionModel?: string; // reported by this CLI, even if its account has no known default
+  // The thread's model as its latest turn started: a change mid-turn applies
+  // from the next one, so a limit that turn hits is this model's.
+  ranWith?: { model?: string };
   // Logins refused as signed out during this thread's current failover chain,
   // preventing bounce loops even when SignInState isn't wired up.
   authRefused?: Set<string>;
@@ -3367,6 +3370,7 @@ export class Runner {
     // isn't Mike's starts held back as they reach the agent.
     else if (!msg.byOwner && rec.heldMail?.length && rec.provider === 'claude' && !msg.text.trimStart().startsWith('/')) this.markOutside(st, 'email', msg.turnId);
     rt.turn = { turnId: msg.turnId, startedAt: this.clock.now(), interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: this.modeOf(rec) };
+    rt.ranWith = { model: rec.model };
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
     if (msg.outside || rec.outside) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
@@ -4439,6 +4443,7 @@ export class Runner {
     // emitting turn.started (which calls markDirty -> queueHandoverCheck): a
     // draining runner must never see a gap with neither wakeTimer nor rt.turn.
     rt.turn = { turnId, startedAt: this.clock.now(), interruptRequested: false, auto: true, messages: [], edited: new Set(), access: this.modeOf(rec), ...(rec.outside ? { hadOutside: rec.outside.source } : {}) };
+    rt.ranWith = { model: rec.model };
     try {
       this.emit(st, wokeBy.length ? { type: 'turn.started', turnId, wokeBy } : { type: 'turn.started', turnId }, turnId);
     } catch (e) {
@@ -5236,7 +5241,9 @@ export class Runner {
     const current = accounts.find((a) => a.id === rec.accountId);
     const inPool = pool.accountIds.includes(rec.accountId);
     const now = this.clock.now();
-    const threadModel = rec.model ?? current?.defaultModel;
+    // By the model its turn here runs (a schedule's fallback, which the
+    // move below switches it to).
+    const threadModel = current ? this.turnModel(rec, current, now) : rec.model;
     if (current && eligible.includes(current) && inPool && modelLoginOk(current, threadModel)) {
       if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
       return;
