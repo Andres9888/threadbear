@@ -370,7 +370,7 @@ function isAntigravityBinary(file: string): boolean {
 // it is but isn't a plain file of at most 1 MB (a named pipe in a repo would
 // hold the runner up), which callers count as naming anything. noFollow:
 // a link there counts as null too.
-export function readAgentConfig(file: string, opts: { noFollow?: boolean; oneLink?: boolean } = {}): string | null | undefined {
+function readAgentConfig(file: string, opts: { noFollow?: boolean; oneLink?: boolean } = {}): string | null | undefined {
   const buf = readRegular(file, 1 << 20, opts);
   if (buf) return buf.toString('utf8');
   try {

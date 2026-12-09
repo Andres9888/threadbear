@@ -2998,7 +2998,9 @@ test("a pinned agy thread's wait worked out with no turn running goes by its log
   const st = h.runner.threads.get(thread.id)!;
   assert.equal(st.rt.ranWith, undefined, 'no turn');
   st.rt.sessionModel = 'gemini-4-neon';
-  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 0, claudeW: 100, claude5: 0 }), full: true, blocked: true, aside: agyAside });
+  // As agy-usage reads both groups out: blocked until the first group's back.
+  const out = agyWindows({ gemW: 80, gem5: 0, claudeW: 100, claude5: 0 });
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: out, full: true, blocked: true, blockedUntil: START + 2 * HOUR, aside: out.map((w) => w.title) });
   h.runner.waitForOwnLogin(st, 'is at its limit.');
   assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 2 * HOUR + MIN).toISOString(), "Claude's two hours, not Gemini's four");
 });

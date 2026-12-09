@@ -4,7 +4,7 @@
 import type { Account, EffortLevel, ModelChoice, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { stripModelSuffix } from '../accounts.ts';
-import { accountRoom, MIN_ROOM_PERCENT } from '../usage.ts';
+import { MIN_ROOM_PERCENT } from '../usage.ts';
 import { loginOk } from '../pools.ts';
 
 // Routing can stop before creating a thread so the caller can wait for
@@ -109,14 +109,6 @@ export function viewForModel(account: Account, model: string | undefined): Accou
   return { ...account, usage: { ...account.usage, windows } };
 }
 
-// Whether Antigravity's other group has room now, so a limit a turn hit in
-// `group` is that group's alone rather than the login's.
-export function antigravityOtherGroupRunnable(account: Account, group: AntigravityModelGroup, now: number): boolean {
-  if (!antigravityRunsBothGroups(account)) return false;
-  const windows = antigravityGroupWindows(account, group === 'gemini' ? 'claude_gpt' : 'gemini');
-  return windows.length > 0 && windows.every((w) => !windowExhaustedAt(w, now));
-}
-
 // A reading's room on a login running both groups: the better group's, so
 // either coming back counts the login back.
 export function antigravityBestGroupRoom(windows: UsageWindow[]): number | undefined {
@@ -124,11 +116,6 @@ export function antigravityBestGroupRoom(windows: UsageWindow[]): number | undef
   const claude = windows.filter((w) => /^(?:weekly|5-hour)\s+claude\b/i.test(w.title));
   if (!gemini.length || !claude.length) return undefined;
   return Math.max(Math.min(...gemini.map((w) => w.remainingPercent)), Math.min(...claude.map((w) => w.remainingPercent)));
-}
-
-// A login's room for a turn on `model` (viewForModel).
-export function accountRoomForModel(account: Account, model: string | undefined): number | undefined {
-  return accountRoom(viewForModel(account, model));
 }
 
 // Claude reports these separate weekly quotas by family, not by picker ID;
