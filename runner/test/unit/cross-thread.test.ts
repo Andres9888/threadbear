@@ -11,6 +11,7 @@ import { Librarian, KEYWORDS_SYSTEM, SETTLE_MS } from '../../src/librarian.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { toMessageDoc } from '../../src/sync.ts';
 import { latestMessages } from '../../src/runner/card-review.ts';
+import { threadsMikeLinked } from '../../src/needs.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
@@ -508,6 +509,12 @@ test('cross-thread security regressions: empty Opus summary, outsideAt, moved pr
   assert.notEqual(targetSt.rt.turn?.byMike, true, "the turn a key's send starts isn't his");
   assert.notEqual(latestMessages(s.h.runner, targetSt).mike, 'Unsigned send via thread key');
   await s.finish(target.id, 'Replied.');
+  // The copies of that check elsewhere read the mark too: it can't be
+  // edited as his, and a thread it links isn't one he pointed the agent to.
+  const keyed = s.h.events(target.id).findLast((e) => e.type === 'user.message' && e.text === 'Unsigned send via thread key');
+  await assert.rejects(async () => s.h.runner.editMessage(target.id, keyed.seq, 'Edited', []), /Only your own messages/);
+  assert.deepEqual(threadsMikeLinked([{ ...keyed, text: 'See [it](thread:11111111-2222-3333-4444-555555555555)' }]), []);
+  assert.deepEqual(threadsMikeLinked([{ ...keyed, notOwner: undefined, text: 'See [it](thread:11111111-2222-3333-4444-555555555555)' }]), ['11111111-2222-3333-4444-555555555555']);
   // His act, though not his writing (a plan he approved): the turn is his,
   // and it still doesn't count as his latest message.
   s.h.runner.send(target.id, 'Go ahead with the plan', [], { notOwner: true, mikesAct: true });

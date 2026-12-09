@@ -12,7 +12,7 @@ import type { Clock, TimerHandle } from './clock.ts';
 import type { ThreadRecord } from './store.ts';
 import type { Logger } from './log.ts';
 import type { Ask, AskAnswer, EffortLevel, OpenAsk, PermissionMode, PersistedEvent, Project, Question, ThreadSummary } from './protocol.ts';
-import { ErrorCode, RpcError, sentByAgent } from './protocol.ts';
+import { ErrorCode, RpcError } from './protocol.ts';
 import type { StartSessionOptions, SubagentUpdate } from './adapters/types.ts';
 import { atomicWriteFileSync, isDirectory } from './fsutil.ts';
 import { expandHome } from './config.ts';
@@ -2488,7 +2488,7 @@ export class Coordinators {
   }
 
   private observeUserReply(row: Coordinator, event: Extract<PersistedEvent, { type: 'user.message' }>): void {
-    if ((event.origin && event.origin !== 'phone') || sentByAgent(event.text)) return;
+    if (!fromMike(event.text, event)) return;
     const thread = this.deps.host.threads.get(row.threadId)?.rec;
     const card = thread?.needs?.seq === thread?.lastTurnCompletedSeq ? thread?.needs : undefined;
     const records = boardRecords(row).filter((record) => !isTaskDone(record) && isUserDecision(record));

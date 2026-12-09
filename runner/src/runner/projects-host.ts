@@ -12,7 +12,7 @@ import { cutOut } from '../store.ts';
 // What the librarian reads of an event: Mike's messages (from the phone is
 // still Mike talking) and its agent's words, nothing else.
 function gistOf(e: PersistedEvent): { who: 'user' | 'assistant'; text: string; images?: number } | undefined {
-  if (e.type === 'user.message' && (e.origin === undefined || e.origin === 'phone')) return { who: 'user', text: e.text, ...(e.images?.length ? { images: e.images.length } : {}) };
+  if (e.type === 'user.message' && (e.origin === undefined || e.origin === 'phone') && !e.notOwner) return { who: 'user', text: e.text, ...(e.images?.length ? { images: e.images.length } : {}) };
   if (e.type === 'assistant.text' && e.text.trim()) return { who: 'assistant', text: e.text };
   return undefined;
 }
@@ -185,7 +185,7 @@ export const projectsHostPart = {
     for (let from = seq + 1; from <= log.lastSeq; from += 500) {
       for (const e of log.read(from, Math.min(log.lastSeq, from + 499))) {
         if (cutOut(st.rec, e.seq)) continue;
-        const text = e.type === 'user.message' && (e.origin === undefined || e.origin === 'phone') ? e.text : e.type === 'assistant.text' ? e.text : '';
+        const text = e.type === 'user.message' && (e.origin === undefined || e.origin === 'phone') && !e.notOwner ? e.text : e.type === 'assistant.text' ? e.text : '';
         chars += text.trim().length;
         if (!links && /https?:\/\//.test(text)) links = true;
       }
