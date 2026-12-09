@@ -1983,9 +1983,7 @@ for you yet: the login shows up once `~/.gemini/antigravity-cli/cache/onboarding
 (for `agy`) or `~/.gemini/antigravity-acp/acp_token.json` (for the `.par`)
 exists. It then shows as a Gemini login with your plan's models. Usage
 shows the plan's Gemini and Claude and GPT limits apart, and a thread waits
-only when its own model's group is out.
-Google's FAQ says using an Antigravity login from other software can get the
-account suspended, so that risk is yours. Every tool it uses asks Threadbear
+only when its own model's group is out. Every tool it uses asks Threadbear
 first, and reads inside the thread's folder go ahead.
 Everything the agent wants to do comes through Threadbear first: on Ask and
 Plan first you get the usual cards, Auto sends cards whose full action is
