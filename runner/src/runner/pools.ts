@@ -472,7 +472,7 @@ export const poolsPart = {
         }
       }
       if (this.bucket(rec) !== 'inbox' || rec.queue.length || rec.carryOnAtReset === false) return;
-      this.waitForOwnLogin(st, 'hit its usage limit.', limitMessage, agyGroupDry?.window);
+      this.waitForOwnLogin(st, 'hit its usage limit.', limitMessage, agyGroupDry?.window, agyGroupDry?.group);
       return;
     }
     const now = this.clock.now();
@@ -594,8 +594,9 @@ export const poolsPart = {
       const room = own.length ? Math.min(...own.map((w) => w.remainingPercent)) : undefined;
       // A reading that shows it out is its room from now on (as dryRoom),
       // so the next one with more counts it back, reset named or not.
+      // Back means room to work in again, not just a little less spent.
       if (room !== undefined && room < MIN_ROOM_PERCENT) hold.room = Math.min(hold.room, room);
-      if (hold.until <= now || (room !== undefined && room > hold.room)) {
+      if (hold.until <= now || (room !== undefined && room > hold.room && room >= MIN_ROOM_PERCENT)) {
         holds.delete(group);
         this.shortenOwnWaits(accountId, group, now);
         continue;
@@ -619,7 +620,7 @@ export const poolsPart = {
       const { rec } = st;
       const w = rec.waitingForRoom;
       if (!w || rec.accountId !== accountId || this.poolById(rec.poolId)) continue;
-      if (antigravityModelGroup(account, this.turnModel(rec, account, now)) !== group) continue;
+      if (st.rt.waitGroup !== group && antigravityModelGroup(account, this.turnModel(rec, account, now)) !== group) continue;
       const until = at + (at > now ? WAIT_SLACK_MS : 0);
       if (Date.parse(w.until) <= until) continue;
       rec.waitingForRoom = { ...w, until: new Date(until).toISOString() };
@@ -729,7 +730,7 @@ export const poolsPart = {
   // at its limit resets plus a minute, or UNKNOWN_WAIT_MS when no reading
   // says when. The login was marked ran-dry before this (onUsageLimit), as
   // a pool thread's is: a reading can show room a refusal says isn't there.
-  waitForOwnLogin(this: Runner, st: ThreadState, why: string, limitMessage = '', groupDry?: UsageWindow): void {
+  waitForOwnLogin(this: Runner, st: ThreadState, why: string, limitMessage = '', groupDry?: UsageWindow, dryGroup?: AntigravityModelGroup): void {
     const { rec } = st;
     const now = this.clock.now();
     const account = this.usableAccounts().find((a) => a.id === rec.accountId);
@@ -742,12 +743,16 @@ export const poolsPart = {
     const shortLimit = account ? claudeFiveHourLimit(account, now, shortMsg) : undefined;
     // As the turn's model sees it: an `agy` login's own group, with the
     // window the turn just ran out of (groupDry) if it isn't recorded yet.
-    const model = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? st.rt.sessionModel ?? account?.defaultModel;
+    // In a turn, the model it ran with; else the one picked, then the
+    // login's default (what the next turn sends).
+    const model = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? account?.defaultModel;
     const seen = account ? viewForModel(groupDry ? overlayWindow(account, groupDry) : account, model) : undefined;
     const at = seen
       ? (backAt(seen, now, this.dryUntil(seen.id)) ?? (shortLimit ? shortLimit.until : blockedUntil(seen, now, limitMessage)))
       : now + UNKNOWN_WAIT_MS;
     this.startWait(st, { waitUntil: new Date(at + WAIT_SLACK_MS).toISOString(), accountId: rec.accountId }, `${account?.title ?? rec.accountId} ${why}`);
+    const group = dryGroup ?? (account ? antigravityModelGroup(account, model) : undefined);
+    if (group) st.rt.waitGroup = group;
   },
 
   // Mike's choice on the limit box: off ends any wait for room, with a
@@ -793,6 +798,7 @@ export const poolsPart = {
     // waitingForRoom so a failed write does not strand the queued schedule.
     this.emit(st, { type: 'system.note', text: `${lead} Carrying on at ${at}${who ? ` when ${who} is back` : ''}.`, login: true });
     rec.waitingForRoom = { until: w.waitUntil, ...(w.accountId ? { accountId: w.accountId } : {}) };
+    delete st.rt.waitGroup;
     this.markDirty(st);
     this.armRoomTimer();
   },

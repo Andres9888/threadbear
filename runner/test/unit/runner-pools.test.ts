@@ -2967,3 +2967,57 @@ test("a guessed agy hold confirmed at 0% with no reset named lets the group back
   await tick();
   assert.equal(h.runner.get(thread.id).waitingForRoom, undefined, 'the pinned thread carried on');
 });
+
+// ---- agy: the second lab's sixth review (8 Dec 2026)
+
+test("an agy group held at 0% isn't let back by a reading that shows it a fraction up but still under the room to work in", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const noReset = (claude5: number) => agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5 }).map((w) => (w.title === '5-hour Claude and GPT' ? { ...w, resetsAt: undefined } : w));
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: { 'antigravity-main': { windows: noReset(0), full: true, blocked: false, aside: agyAside } } });
+  h.runner.create({ text: 'go', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  adapter.last.init();
+  limit(adapter.last);
+  await tick();
+  const claude5 = () => h.login('antigravity-main').usage?.windows.find((w) => w.title === '5-hour Claude and GPT')?.remainingPercent;
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: noReset(0.5), full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5(), 0, 'half a percent is still out');
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: noReset(40), full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5(), 40, 'back');
+});
+
+test("a pinned agy thread's wait worked out with no turn running goes by its login's default, not a model the last session reported", async () => {
+  // Gemini out for four hours, Claude for two; the login runs Claude by default.
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'claude-sonnet-5-5' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [], adapters: { antigravity: adapter }, windows: { 'antigravity-main': { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 100 }), full: true, blocked: false, aside: agyAside } } });
+  const { thread } = h.runner.create({ text: 'go', accountId: 'antigravity-main' });
+  adapter.last.init();
+  adapter.last.result('completed', 0);
+  await tick();
+  const st = h.runner.threads.get(thread.id)!;
+  assert.equal(st.rt.ranWith, undefined, 'no turn');
+  st.rt.sessionModel = 'gemini-4-neon';
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 0, claudeW: 100, claude5: 0 }), full: true, blocked: true, aside: agyAside });
+  h.runner.waitForOwnLogin(st, 'is at its limit.');
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 2 * HOUR + MIN).toISOString(), "Claude's two hours, not Gemini's four");
+});
+
+test("a pinned agy thread whose model is changed while it waits on the group it ran out of carries on when that group's hold ends", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [], adapters: { antigravity: adapter }, windows: {} });
+  const { thread } = h.runner.create({ text: 'go', accountId: 'antigravity-main', model: 'claude-sonnet-5-5' });
+  adapter.last.init();
+  limit(adapter.last);
+  await tick();
+  assert.ok(h.runner.get(thread.id).waitingForRoom, 'waiting on the guessed 30 minutes');
+  h.runner.update({ threadId: thread.id, model: 'gemini-4-neon' });
+  h.clock.advance(5 * MIN);
+  const noReset = (claude5: number) => agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5 }).map((w) => (w.title === '5-hour Claude and GPT' ? { ...w, resetsAt: undefined } : w));
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: noReset(0), full: true, blocked: false, aside: agyAside });
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: noReset(100), full: true, blocked: false, aside: agyAside });
+  await tick();
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined, "its wait ended with Claude's hold, not at the guessed 30 minutes");
+});

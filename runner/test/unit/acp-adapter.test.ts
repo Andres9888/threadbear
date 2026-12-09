@@ -348,6 +348,17 @@ test('editing a patch below Full is refused without a card; on Full it goes ahea
   assert.equal(fs.existsSync(path.join(full.cwd, rel)), true);
 });
 
+// `link/..` goes where the link goes, then up, as the disk opens it.
+test('a write through a link then `..` into a patch folder is refused below Full', async () => {
+  const r = rig({ mode: 'ask', opts: { allowRules: [EDIT_RULE] } });
+  fs.mkdirSync(path.join(r.cwd, '.threadbear', 'patches', 'inner'), { recursive: true });
+  fs.symlinkSync(path.join(r.cwd, '.threadbear', 'patches', 'inner'), path.join(r.cwd, 'link'));
+  const s = r.start();
+  await turn(r, s, `write ${r.cwd}/link/../x.ts code`);
+  assert.equal(r.cards.length, 0);
+  assert.equal(fs.existsSync(path.join(r.cwd, '.threadbear', 'patches', 'x.ts')), false);
+});
+
 test('runsAsCode from the runner counts too, and a path outside the names', async () => {
   const r = rig({ mode: 'ask', opts: { runsAsCode: (f) => f.endsWith('helper.ts') } });
   const s = r.start();

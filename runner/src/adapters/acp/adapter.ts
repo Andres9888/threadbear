@@ -14,9 +14,9 @@ import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type Imag
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import { descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
-import { IS_WINDOWS } from '../../platform.ts';
+import { IS_WINDOWS, isLocalPath } from '../../platform.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
-import { agentPaths, codeWriteNote, inPatchFolder, PATCH_FOLDER_REFUSED, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
+import { agentPaths, codeWriteNote, inPatchFolder, PATCH_FOLDER_REFUSED, physicalPath, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure } from '../../patch-exposure.ts';
 import { ACP_END_TURN_NUDGE, END_TURN_FULL_NAME, END_TURN_TOOL, endTurnRefusedUnreadNextPrompt, endTurnTaken, endTurnWantsReply } from '../../needs.ts';
 import { placePictures } from '../../pictures.ts';
@@ -2191,9 +2191,17 @@ export class AcpSession implements AgentSession {
     // trusted repo's patches load as they are (code-writes.ts). An edit
     // there is refused, as is another server's tool that names one anywhere:
     // its arguments, any frame's, its locations or its diffs.
-    const inPatch = (f: string) => inPatchFolder(f) || agentPaths(this.opts.cwd, f).some((g) => inPatchFolder(g));
-    const externalNames = external && (paths.some(inPatch) || spelled.some(inPatch) || /\.threadbear/i.test(JSON.stringify([input, frames?.inputs ?? [], frames?.diffs ?? [], reqContent]) ?? ''));
-    if (this.effectiveMode() !== 'full' && ((edits && (paths.some((f) => inPatchFolder(f)) || spelled.some((f) => agentPaths(this.opts.cwd, f).some((g) => inPatchFolder(g))))) || externalNames)) {
+    // A network or device path counts, before anything looks it up (an
+    // unreachable share would hold the runner up); `link/..` is read as
+    // the disk would (physicalPath).
+    const inPatch = (f: string) => {
+      const forms = [f, ...agentPaths(this.opts.cwd, f)];
+      if (forms.some((g) => !isLocalPath(g))) return true;
+      return forms.some((g) => inPatchFolder(g)) || inPatchFolder(physicalPath(this.opts.cwd, f));
+    };
+    const namesPatch = paths.some(inPatch) || spelled.some(inPatch);
+    const externalNames = external && (namesPatch || /\.threadbear/i.test(JSON.stringify([input, frames?.inputs ?? [], frames?.diffs ?? [], reqContent]) ?? ''));
+    if (this.effectiveMode() !== 'full' && ((edits && namesPatch) || externalNames)) {
       return this.answer(id, options, false, callId, PATCH_FOLDER_REFUSED);
     }
     const allDiffs = dedup([...(frames?.diffs ?? []), ...reqContent.filter((c): c is Record<string, unknown> => isPlainObject(c) && c.type === 'diff')]);

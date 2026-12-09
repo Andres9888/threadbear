@@ -604,6 +604,10 @@ export type Runtime = {
   // after any move beforeTurn made: a change after that applies from the
   // next turn, so a limit that turn hits is this model's.
   ranWith?: { model?: string };
+  // The `agy` group a wait on this thread's own login was worked out
+  // for (waitForOwnLogin): that group's hold ending shortens it, whatever
+  // model the thread shows now.
+  waitGroup?: string;
   // Logins refused as signed out during this thread's current failover chain,
   // preventing bounce loops even when SignInState isn't wired up.
   authRefused?: Set<string>;
