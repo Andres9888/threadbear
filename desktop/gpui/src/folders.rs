@@ -3044,12 +3044,7 @@ impl SidePane {
             },
         );
         self.menu = None;
-        // Defer loading so `load_folder_panel` never reads `Threadbear` while
-        // `open_folder_panel` still holds a mutable borrow on it.
-        let (side, panel) = (cx.entity().downgrade(), panel_id.to_owned());
-        cx.defer(move |cx| {
-            let _ = side.update(cx, |s, cx| s.load_folder_panel(&panel, cx));
-        });
+        self.load_folder_panel_later(panel_id, cx);
         cx.refresh_windows();
         cx.notify();
     }
@@ -3080,6 +3075,16 @@ impl SidePane {
             );
         }
         self.load_folder_panel(panel_id, cx);
+    }
+
+    /// `load_folder_panel` once the current update is over: it reads
+    /// `Threadbear`, which a caller inside `Threadbear::update` holds
+    /// (opening a folder panel, or a file's path bar bringing one forward).
+    fn load_folder_panel_later(&mut self, panel_id: &str, cx: &mut Context<Self>) {
+        let (side, panel) = (cx.entity().downgrade(), panel_id.to_owned());
+        cx.defer(move |cx| {
+            let _ = side.update(cx, |s, cx| s.load_folder_panel(&panel, cx));
+        });
     }
 
     pub(crate) fn load_folder_panel(&mut self, panel_id: &str, cx: &mut Context<Self>) {
@@ -3252,7 +3257,7 @@ impl SidePane {
             m.current = current;
         }
         self.pick_in_folder_panel(panel_id, picked);
-        self.load_folder_panel(panel_id, cx);
+        self.load_folder_panel_later(panel_id, cx);
         cx.refresh_windows();
         cx.notify();
     }
