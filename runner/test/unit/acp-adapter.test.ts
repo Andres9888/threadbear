@@ -5342,9 +5342,12 @@ test('agy usage lets go of its output at its deadline, though a helper outside i
   const script = path.join(root, 'agy');
   // A helper in a session of its own that keeps writing to the output it was given.
   fs.writeFileSync(script, `#!/bin/sh\nperl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close $f; $| = 1; for (1..300) { print "x\\n"; select(undef, undef, undef, 0.1) }' ${JSON.stringify(kidFile)} &\nwait\n`, { mode: 0o755 });
-  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 300, graceMs: 200 });
+  // The deadline leaves the helper time to start and leave the group first:
+  // on bruce (an 8 GB M1 mini) building a release, 300 ms wasn't enough, so
+  // the group's end took the helper with it and its file never came (9 Dec).
+  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 3_000, graceMs: 200 });
   assert.ok(r.err);
-  await until(() => fs.existsSync(kidFile) && fs.readFileSync(kidFile, 'utf8') !== '');
+  await until(() => fs.existsSync(kidFile) && fs.readFileSync(kidFile, 'utf8') !== '', 30_000);
   const kid = Number(fs.readFileSync(kidFile, 'utf8'));
   try {
     // With nobody reading, its next write ends it (SIGPIPE).
@@ -5355,7 +5358,7 @@ test('agy usage lets go of its output at its deadline, though a helper outside i
       } catch {
         return true;
       }
-    }, 5_000);
+    }, 20_000);
   } finally {
     try {
       process.kill(kid, 'SIGKILL');
