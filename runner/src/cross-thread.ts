@@ -92,6 +92,9 @@ export const PAST_CANDIDATES_MAX = 3;
 export const TURN_START_SIBLINGS_MAX = 3;
 export const MAX_RELAYS_PER_LOOK = 2;
 export const MAX_SIBLING_NOTES = 5;
+// Notes that an ask was ticked off the card (SiblingNote.keep) have more
+// room: each is the only word its agent gets of that tick.
+export const MAX_KEPT_NOTES = 20;
 export const RELAY_COOLDOWN_MS = 15 * 60_000;
 export const PINGPONG_WINDOW_MS = 30 * 60_000;
 export const RELAYED_TTL_MS = 24 * 3_600_000;
@@ -619,7 +622,7 @@ function askLine(a: OpenAskLine, max: number): string {
     ...(a.why ? [oneLine(a.why, max)] : []),
     ...(a.where ? [`Where: ${oneLine(a.where, 160)}`] : []),
     ...(a.reply ? [`Wants a reply: ${oneLine(a.reply, 200)}`] : []),
-    ...(a.options?.length ? [`Options: ${a.options.map((o, i) => `${oneLine(o, 80)}${a.optionNotes?.[i]?.trim() ? ` (${oneLine(a.optionNotes[i], 200)})` : ''}`).join(' / ')}`] : []),
+    ...(a.options?.length ? [`Options: ${a.options.map((o, i) => `${oneLine(o, 220)}${a.optionNotes?.[i]?.trim() ? ` (${oneLine(a.optionNotes[i], 200)})` : ''}`).join(' / ')}`] : []),
     ...(a.links?.length ? [`Links: ${a.links.map((l) => oneLine(l, 120)).join(' ')}`] : []),
   ].join(' | ');
 }
@@ -634,15 +637,16 @@ export function buildAsksShortlistPrompt(source: SiblingCandidate, said: OwnerSa
   return lines.join('\n');
 }
 
-export function buildAsksGatePrompt(source: SiblingCandidate, said: OwnerSaid, receiver: AskReceiver, ask: OpenAskLine, proposal: Pick<AskSettleProposal, 'why' | 'summary'>): string {
+// Nothing of the smaller model's own words goes in, as for a relay's gate:
+// it read other waiting threads too, some with less access than this one,
+// and what it wrote could carry their text to the strong model.
+export function buildAsksGatePrompt(source: SiblingCandidate, said: OwnerSaid, receiver: AskReceiver, ask: OpenAskLine): string {
   return [
     ...ownerSaidLines(source, said, 1500),
     '',
     `WAITING THREAD: [${receiver.candidate.shortId}] "${oneLine(receiver.candidate.title, 160)}"`,
     ...(receiver.lastReply ? [`Its agent's last message: ${oneLine(receiver.lastReply, 2500)}`] : []),
     `The question under review: ${askLine(ask, 900)}`,
-    '',
-    `The smaller model's reason: ${oneLine(proposal.why || proposal.summary, 300)}`,
   ].join('\n');
 }
 
@@ -680,10 +684,12 @@ export function parseAskProposals(text: string, receivers: readonly AskReceiver[
 export function parseAskVerdict(text: string): { settled: boolean; partly: boolean; why: string; summary: string } | undefined {
   const obj = parseJsonObject(text);
   if (!obj || typeof obj.settled !== 'boolean') return undefined;
+  // Part of it is under way elsewhere: never a tick, only a note, even
+  // from an answer that says both.
+  const partly = obj.partly === true;
   return {
-    settled: obj.settled,
-    // Part of it is under way elsewhere: never a tick, only a note.
-    partly: !obj.settled && obj.partly === true,
+    settled: obj.settled && !partly,
+    partly,
     why: typeof obj.why === 'string' ? obj.why.trim().slice(0, 200) : '',
     summary: typeof obj.summary === 'string' ? obj.summary.trim().slice(0, 300) : '',
   };

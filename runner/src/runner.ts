@@ -105,6 +105,7 @@ import {
   formatSiblingNotesLead,
   isEligibleSiblingRecord,
   isFolderPrivate,
+  MAX_KEPT_NOTES,
   MAX_SIBLING_NOTES,
   rankSiblingThreads,
   selectRelatedThreadsLead,
@@ -7606,7 +7607,7 @@ export class Runner {
     pending.push({ fromId: sender.rec.id, fromTitle: sender.rec.title, at: this.isoNow(), summary, ceiling, ...(keep ? { keep: true as const } : {}) });
     // Each kind has its own room: ordinary notes from other threads don't
     // push out word of a tick, which nothing else will say again.
-    const room = new Set([...pending.filter((n) => n.keep).slice(-MAX_SIBLING_NOTES), ...pending.filter((n) => !n.keep).slice(-MAX_SIBLING_NOTES)]);
+    const room = new Set([...pending.filter((n) => n.keep).slice(-MAX_KEPT_NOTES), ...pending.filter((n) => !n.keep).slice(-MAX_SIBLING_NOTES)]);
     receiver.rec.siblingNotes = [...settled.slice(-MAX_SIBLING_NOTES), ...pending.filter((n) => room.has(n))];
     const undo = () => {
       if (prevNotes === undefined) delete receiver.rec.siblingNotes;
@@ -7668,14 +7669,18 @@ export class Runner {
   // hasn't been edited away, and nothing says he has more to say or took it
   // back. Not while another of his waits in the thread's queue (a "stop,
   // don't" sent when it couldn't be steered in leaves lastMikeSeq where it
-  // was), while he's editing, after a Stop kept messages back (one stopped
-  // before its agent read it started nothing), or while the thread moves.
+  // was), while he's editing, once he has pressed Stop (from the press, not
+  // only once it has landed) or a Stop kept messages back (one stopped
+  // before its agent read it started nothing), while the thread moves, or
+  // while his message started nothing: the turn failed, or waits for room
+  // on a login or for the network.
   ownerStands(threadId: string, seq: number): boolean {
     const st = this.threads.get(threadId);
     if (!st || st.rt.deleted) return false;
     const { rec, rt } = st;
     if (rec.lastMikeSeq !== seq || cutOut(rec, seq)) return false;
-    return !(rec.queue.some((q) => q.byOwner) || rt.editing || rec.interruptedMessages?.length || movingFreezes(rt.moving));
+    if (rec.status === 'error' || rec.waitingForRoom || rec.waitingForNetwork) return false;
+    return !(rec.queue.some((q) => q.byOwner) || rt.editing || rt.turn?.interruptRequested || rec.interruptedMessages?.length || movingFreezes(rt.moving));
   }
 
   // Ticks asks off an idle inbox thread's card as handled elsewhere: Mike
@@ -7703,30 +7708,16 @@ export class Runner {
     if (!items.length) return 'skipped';
     const { rec } = receiver;
     const caughtUp = rec.lastSeenSeq >= rec.lastSeq;
-    const note = this.queueSiblingNote(sender, receiver, formatAskSettledForAgent(items), ceiling, true);
-    if (!note) return 'skipped';
+    // The tick, then the note, whose save writes the ticked card with it:
+    // the other way round, a crash between the two left an open ask beside
+    // a note saying it was answered.
     try {
       this.resolveAsks(receiver, items.map((x) => x.index));
     } catch (e) {
-      // The note is on disk already: taken back there too, so a restart
-      // can't tell the agent of a tick that never happened.
-      note.undo();
-      try {
-        this.store.save(rec);
-      } catch {
-        // markDirty's write is the next try.
-      }
-      this.markDirty(receiver);
       this.log.warn('could not tick asks settled in another thread', { senderId: req.senderId, receiverId: req.receiverId, error: String(e) });
       return 'skipped';
     }
-    // The card as ticked, on disk beside the note that says so: a crash
-    // before the usual write would bring the ask back with the note kept.
-    try {
-      this.store.save(rec);
-    } catch (e) {
-      this.log.warn('could not save a card ticked for another thread at once', { receiverId: req.receiverId, error: String(e) });
-    }
+    if (!this.queueSiblingNote(sender, receiver, formatAskSettledForAgent(items), ceiling, true)) this.log.warn("an ask was ticked for another thread, but the note for its agent couldn't be kept", { receiverId: req.receiverId });
     for (const x of items) {
       try {
         this.emit(receiver, { type: 'system.note', text: formatAskSettledNote(sender.rec, x.action, x.summary), elsewhere: true });

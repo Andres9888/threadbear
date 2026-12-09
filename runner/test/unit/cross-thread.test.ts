@@ -551,7 +551,7 @@ test('asks parsers take only open questions of shown threads, and a thread is na
   assert.equal(parseAskVerdict('{"settled":true,"why":"same pick","summary":"Picked there."}')?.settled, true);
   assert.equal(parseAskVerdict('{"send":true}'), undefined);
   assert.deepEqual(parseAskVerdict('{"settled":false,"partly":true,"why":"one of two","summary":"One is under way."}'), { settled: false, partly: true, why: 'one of two', summary: 'One is under way.' });
-  assert.equal(parseAskVerdict('{"settled":true,"partly":true,"why":"","summary":"Done."}')?.partly, false, 'settled wins');
+  assert.deepEqual(parseAskVerdict('{"settled":true,"partly":true,"why":"","summary":"One started, one not."}'), { settled: false, partly: true, why: '', summary: 'One started, one not.' }, 'an answer that says both is never a tick');
   assert.ok(refersToThread(`see [the analysis](thread:${id})`, id));
   assert.ok(refersToThread('from the Discord thread (AAAAAAAA)', id));
   assert.ok(!refersToThread('another thread entirely', id));
@@ -723,6 +723,7 @@ test('asks settled elsewhere: a refusal ticks nothing, every ask settled clears 
   await tick(2);
   const both = s.h.runner.ownerSaid(long.id, { seqs: [longFirst] })!;
   assert.ok(both.said.endsWith("Actually, don't start it") && both.said.length < 1600 && both.from === longFirst, 'his last word survives the cut');
+  assert.match(both.said, /^Start the fix\. detail .* … .*detail \nActually/s, 'and a long message keeps its end as well as its start');
   // A take-back still waiting in the thread's queue, or a Stop that kept his message back: what he said before doesn't stand.
   const longRec = s.h.runner.threads.get(long.id)!.rec;
   assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), true);
@@ -733,6 +734,13 @@ test('asks settled elsewhere: a refusal ticks nothing, every ask settled clears 
   longRec.interruptedMessages = [longRec.lastMikeSeq!];
   assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), false, 'a message stopped before its agent read it');
   delete longRec.interruptedMessages;
+  assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), true);
+  s.h.runner.threads.get(long.id)!.rt.turn!.interruptRequested = true;
+  assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), false, 'Stop pressed, before it has landed');
+  s.h.runner.threads.get(long.id)!.rt.turn!.interruptRequested = false;
+  longRec.status = 'error';
+  assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), false, 'a turn that failed started nothing');
+  longRec.status = 'running';
   // Word of a tick isn't pushed out by ordinary notes from other threads.
   for (let i = 0; i < 6; i++) {
     const noisy = s.h.runner.create({ text: `Side job number ${i}`, cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;

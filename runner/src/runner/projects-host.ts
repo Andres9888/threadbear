@@ -104,7 +104,8 @@ export const projectsHostPart = {
     const seq = st?.rec.lastMikeSeq;
     if (!st || st.rt.deleted || !seq || !this.ownerStands(threadId, seq)) return undefined;
     const chars = opts.chars ?? 1500;
-    const cut = (t: string, max = chars) => (t.length > max ? t.slice(0, max) + '…' : t);
+    // Its start and its end, as a take-back comes last ("…actually, wait").
+    const cut = (t: string, max = chars) => (t.length > max ? `${t.slice(0, Math.ceil(max * 0.6))} … ${t.slice(-Math.floor(max * 0.4))}` : t);
     const log = this.store.log(st.rec.id);
     if (seq > log.lastSeq) return undefined;
     // The message the thread opened with, when something other than him

@@ -352,10 +352,12 @@ export class Librarian {
   // `seqs`: his messages a source check covers, when several came within
   // its few seconds, so the first isn't lost to the last.
   private askChecks = new Map<string, { threadId: string; as: 'source' | 'receiver'; at: number; seqs: number[] }>();
-  // What has been judged already ("<source> <his message> <receiver> <card>"),
-  // so the two kinds of check, or a second message's, don't ask again about
-  // the same message and card, and a refusal gets no second roll.
-  private askJudged = new Set<string>();
+  // What has been judged already ("<source> <his latest message> <receiver>
+  // <card>"), with the first of his messages that was read: the two kinds
+  // of check don't ask again about the same message and card unless they
+  // read more of what he said, so a refusal gets no second roll, least of
+  // all one on less.
+  private askJudged = new Map<string, number>();
   private askTimer?: TimerHandle;
   private askRun?: Promise<void>;
   // Cards already told that part of an ask is under way in a thread
@@ -946,14 +948,15 @@ export class Librarian {
   // made: a wait on an earlier call is long enough for an email to arrive.
   private async judgeAsks(sourceId: string, said: OwnerSaid, shown: AskReceiver[]): Promise<void> {
     if (!this.models) return;
-    // By the messages read, first to last: a check that read only his
-    // latest doesn't stand in for one that reads the two before it as well.
-    const key = (r: AskReceiver) => `${sourceId} ${said.from}-${said.seq} ${r.candidate.id} ${r.card.seq}`;
+    // A check that read only his latest doesn't stand in for one that reads
+    // the two before it as well; one that read as much or more does.
+    const key = (r: AskReceiver) => `${sourceId} ${said.seq} ${r.candidate.id} ${r.card.seq}`;
     const source = this.askSource(sourceId, said);
-    const receivers = source ? shown.filter((r) => !this.askJudged.has(key(r)) && this.askOpen(source, r)) : [];
+    const receivers = source ? shown.filter((r) => !((this.askJudged.get(key(r)) ?? Infinity) <= said.from) && this.askOpen(source, r)) : [];
     if (!source || !receivers.length) return;
     if (this.askJudged.size > 2000) this.askJudged.clear();
-    for (const r of receivers) this.askJudged.add(key(r));
+    const was = new Map(receivers.map((r) => [r.candidate.id, this.askJudged.get(key(r))]));
+    for (const r of receivers) this.askJudged.set(key(r), said.from);
     // Judged only once every call for it has answered: a model that failed,
     // threw, or was cut short by a pause leaves it for a later check.
     const unanswered = new Set(receivers.map((r) => r.candidate.id));
@@ -961,7 +964,12 @@ export class Librarian {
       const gaveUp = await this.judgeShown(source, said, receivers);
       for (const r of receivers) if (!gaveUp.has(r.candidate.id)) unanswered.delete(r.candidate.id);
     } finally {
-      for (const r of receivers) if (unanswered.has(r.candidate.id)) this.askJudged.delete(key(r));
+      for (const r of receivers) {
+        if (!unanswered.has(r.candidate.id)) continue;
+        const before = was.get(r.candidate.id);
+        if (before === undefined) this.askJudged.delete(key(r));
+        else this.askJudged.set(key(r), before);
+      }
     }
   }
 
@@ -984,7 +992,7 @@ export class Librarian {
       const ask = receiver.card.asks.find((a) => a.index === proposal.index)!;
       // Still the message and the card that were judged, and still shareable.
       if (!this.askStill(sourceId, said, receiver, ask.index)) continue;
-      const gateRes = await this.models.generate({ feature: 'cross-thread', cwd: source.cwd, system: ASKS_GATE_SYSTEM, prompt: buildAsksGatePrompt(sourceCand, said, receiver, ask, proposal), maxTokens: 300, strong: true });
+      const gateRes = await this.models.generate({ feature: 'cross-thread', cwd: source.cwd, system: ASKS_GATE_SYSTEM, prompt: buildAsksGatePrompt(sourceCand, said, receiver, ask), maxTokens: 300, strong: true });
       if (!this.asksOn()) return all;
       if (!gateRes.ok) {
         gaveUp.add(receiver.candidate.id);
@@ -999,7 +1007,7 @@ export class Librarian {
       if (verdict?.partly && verdict.summary) {
         const noted = `${sourceId} ${receiver.candidate.id} ${receiver.card.seq}`;
         if (this.askNoted.has(noted) || !this.askStill(sourceId, said, receiver, ask.index)) continue;
-        const outcome = this.host.deliverCrossThreadRelay?.({ senderId: sourceId, receiverId: receiver.candidate.id, action: 'passive_note', summary: verdict.summary, why: verdict.why || proposal.why });
+        const outcome = this.host.deliverCrossThreadRelay?.({ senderId: sourceId, receiverId: receiver.candidate.id, action: 'passive_note', summary: verdict.summary, why: verdict.why });
         if (outcome && outcome !== 'skipped') {
           this.askNoted.add(noted);
           this.log.info('librarian noted an ask partly settled elsewhere', { sourceId, receiverId: receiver.candidate.id, ask: ask.index, why: verdict.why });
@@ -1012,7 +1020,7 @@ export class Librarian {
         continue;
       }
       const group = agreed.get(receiver.candidate.id) ?? { receiver, items: [] };
-      group.items.push({ index: ask.index, summary: verdict.summary, why: verdict.why || proposal.why });
+      group.items.push({ index: ask.index, summary: verdict.summary, why: verdict.why });
       agreed.set(receiver.candidate.id, group);
     }
     for (const { receiver, items: all } of agreed.values()) {
