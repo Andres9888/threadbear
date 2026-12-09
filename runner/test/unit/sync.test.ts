@@ -1520,6 +1520,38 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
   assert.ok(h.runner.get(b.id).archivedAt);
 });
 
+// 9 Dec 2026: an agent's send_message from the main Mac arrived as the
+// user's own words (his latest message, at the thread's full reach).
+test('a send command an agent sent (by: "agent") reaches the runner as not the user\'s, at its ceiling and with no answers; one without is his', async () => {
+  const { h, sync, push } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const s = session(h, t.id);
+  s.init();
+  s.result('completed');
+  await tick();
+  const seen: unknown[] = [];
+  const send = h.runner.send.bind(h.runner);
+  h.runner.send = (id, text, images, o) => {
+    seen.push(o);
+    return send(id, text, images, o);
+  };
+  const mine = h.runner.threads.get(t.id)!.rec.lastMikeSeq;
+  push([{ commandId: 'as1', kind: 'send', threadId: t.id, args: { text: 'from an agent', by: 'agent', ceiling: 'ask', outside: 'gmail', answers: [{ action: 'a', answer: 'b' }], from: 'mac' }, createdAt: 1 }]);
+  await tick(10);
+  assert.deepEqual(seen, [{ notOwner: true, ceiling: 'ask', outside: 'gmail' }]);
+  assert.equal(h.runner.threads.get(t.id)!.rec.lastMikeSeq, mine, "not the user's latest message");
+  // Whatever else says so, a mark it can't read is no ceiling, and the
+  // phone can't set one (convex/phone.ts builds its own args).
+  push([{ commandId: 'as2', kind: 'send', threadId: t.id, args: { text: 'another', by: 'agent', ceiling: 'root' }, createdAt: 2 }]);
+  await tick(10);
+  assert.deepEqual(seen[1], { notOwner: true });
+  push([{ commandId: 'as3', kind: 'send', threadId: t.id, args: { text: 'mine', from: 'mac' }, createdAt: 3 }]);
+  await tick(10);
+  assert.deepEqual(seen[2], {});
+});
+
 // 13 Nov: Continue now on for a Pixel thread at its limit, from the Mac,
 // had no way there. The main Mac's update (convex/relay.ts, API 77) moves
 // the thread to that runner's own login; nothing else can send one.

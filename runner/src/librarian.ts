@@ -986,7 +986,10 @@ export class Librarian {
     this.rollDay();
     this.used(shortRes);
     const agreed = new Map<string, { receiver: AskReceiver; items: { index: number; summary: string; why: string }[] }>();
-    for (const proposal of parseAskProposals(shortRes.value, receivers)) {
+    const proposals = parseAskProposals(shortRes.value, receivers);
+    // Said even when nothing came of it, so the log shows the check ran.
+    this.log.info('librarian checked asks against what was said in another thread', { sourceId, shown: receivers.map((r) => r.candidate.id), proposed: proposals.length });
+    for (const proposal of proposals) {
       if (!this.asksOn()) return all;
       const receiver = receivers.find((r) => r.candidate.id === proposal.receiverId)!;
       const ask = receiver.card.asks.find((a) => a.index === proposal.index)!;
