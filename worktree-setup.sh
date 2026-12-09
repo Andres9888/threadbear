@@ -51,7 +51,8 @@ real() { (cd "$1" 2>/dev/null && pwd -P); }
 for dir in . runner mock-runner; do
   here="$ROOT/$dir"
   there="${MAIN:+$MAIN/$dir}"
-  if [ -L "$here/node_modules" ] && [ -n "$there" ] && [ "$(real "$here/node_modules")" = "$(real "$there/node_modules")" ]; then
+  linked="$( [ -L "$here/node_modules" ] && real "$here/node_modules" || true)"
+  if [ -n "$linked" ] && [ -n "$there" ] && [ "$linked" = "$(real "$there/node_modules")" ]; then
     # Linked before main moved on: the link is the same, what it points at
     # may not be. With a lock of its own, it's the thread's to install.
     echo "$dir: node_modules is already linked to $there/node_modules"

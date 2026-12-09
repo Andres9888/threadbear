@@ -180,9 +180,6 @@ test("tb land brings the main checkout's node_modules up to a package-lock.json 
   const empty = { name: 'proj', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'proj', version: '1.0.0' } } };
   commit(main, { 'package.json': JSON.stringify({ name: 'proj', version: '1.0.0' }), 'package-lock.json': JSON.stringify(empty) }, 'npm');
   write(main, { 'node_modules/.package-lock.json': JSON.stringify(empty) });
-  // Mike's uncommitted doc in the main checkout, as on 8 Dec, doesn't stop it
-  // (it only keeps install scripts from running).
-  write(main, { 'README.md': 'being edited\n' });
   const t = makeBranch(main);
   commit(t.path, {
     'x/package.json': JSON.stringify({ name: 'x', version: '1.0.0' }),
@@ -191,10 +188,9 @@ test("tb land brings the main checkout's node_modules up to a package-lock.json 
   }, 'Add x');
   const result = await runTb(['land'], t.path, { THREADBEAR_HOME: path.join(root, 'no-runner'), THREADBEAR_THREAD_ID: undefined });
   assert.equal(result.code, 0, result.out);
-  assert.match(result.out, /behind its lock \(x isn't installed\); npm install there, without install scripts/);
+  assert.match(result.out, /behind its lock \(x isn't installed\); npm install there/);
   assert.equal(fs.realpathSync(path.join(main, 'node_modules', 'x')), path.join(main, 'x'));
-  // Its scripts wait for the doc to be committed.
-  assert.equal(behindLock(main)?.need, 'scripts');
+  assert.equal(behindLock(main), undefined);
 });
 
 test('land refuses untracked inputs created during validation', async () => {

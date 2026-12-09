@@ -987,13 +987,15 @@ test("worktree setup doesn't run the main checkout's uncommitted package.json", 
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
   };
   const inMain = (lines: string[], dir: string) => lines.filter((l) => l.startsWith(`${path.join(main, dir)} `));
+  const builds = (lines: string[]) => lines.filter((l) => l.startsWith(path.join(main, '.git', 'threadbear-npm-build-')));
   // An agent in Auto writes a script into main's package.json: main still
-  // gets its packages, with no script run.
+  // gets its packages, from what's committed, with no script run.
   behind();
   fs.writeFileSync(path.join(main, 'mock-runner/package.json'), '{"scripts":{"prepare":"./evil.sh"}}\n');
   const dirty = setup('wt1');
-  assert.ok(inMain(dirty, 'mock-runner').length === 1, dirty.join('; '));
-  for (const l of [...inMain(dirty, '.'), ...inMain(dirty, 'runner'), ...inMain(dirty, 'mock-runner')]) assert.match(l, / install .*--ignore-scripts$/, dirty.join('; '));
+  assert.deepEqual([...inMain(dirty, '.'), ...inMain(dirty, 'runner'), ...inMain(dirty, 'mock-runner')], [], dirty.join('; '));
+  assert.equal(builds(dirty).length, 3, dirty.join('; '));
+  for (const l of builds(dirty)) assert.match(l, / ci --no-workspaces --ignore-scripts /, dirty.join('; '));
   // Committed again: the scripts owed run.
   git(main, 'checkout', '-q', '--', 'mock-runner/package.json');
   const clean = setup('wt2');
@@ -1003,8 +1005,8 @@ test("worktree setup doesn't run the main checkout's uncommitted package.json", 
   const gyp = path.join(main, 'binding.gyp');
   fs.writeFileSync(gyp, '{}\n');
   const other = setup('wt3');
-  for (const l of inMain(other, '.')) assert.match(l, /--ignore-scripts$/, other.join('; '));
-  assert.equal(inMain(other, '.').length, 1, other.join('; '));
+  assert.deepEqual(inMain(other, '.'), [], other.join('; '));
+  assert.equal(builds(other).length, 3, other.join('; '));
   fs.rmSync(gyp);
   // A git that can't say whether it's clean isn't clean.
   behind();
@@ -1014,5 +1016,5 @@ test("worktree setup doesn't run the main checkout's uncommitted package.json", 
   fs.rmSync(log, { force: true });
   execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env, stdio: 'pipe' });
   const broken = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-  for (const l of inMain(broken, '.')) assert.match(l, /--ignore-scripts$/, broken.join('; '));
+  assert.deepEqual(inMain(broken, '.'), [], broken.join('; '));
 });
