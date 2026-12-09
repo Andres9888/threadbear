@@ -78,13 +78,14 @@ Feature: A folder in the side pane
 
   # 9 Dec 2026: with the folder's panel open already, a file's path bar
   # brought it forward while still updating the app, and the app crashed.
+  # The folder's panel is in front of Highlights then, so the file opens by path.
   @folder.pathbar
   Scenario: A file's path bar brings forward its folder's panel when it's open already
     When I open the thread "Rebuild the three landing pages"
     And I click the highlight "copy-review.md"
     And I click "docs" in the file's path bar
     Then the folder "docs" is open as a normal panel beside Highlights
-    When I click the highlight "copy-review.md"
+    When I open "docs/copy-review.md" in the thread's folder in the pane
     Then the file "docs/copy-review.md" is open as a normal panel beside Highlights
     When I click "docs" in the file's path bar
     Then the folder "docs" is open as a normal panel beside Highlights
