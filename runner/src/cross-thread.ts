@@ -516,7 +516,7 @@ export const ASKS_SETTLE_MS = 5_000;
 export const ASK_RECEIVERS_MAX = 4;
 export const ASK_SOURCES_MAX = 3;
 export const ASK_SOURCE_WINDOW_MS = 24 * 3_600_000;
-export const MAX_ASK_PROPOSALS = 4;
+const MAX_ASK_PROPOSALS = 4;
 
 // An ask still open on a thread's card, by its place on the card.
 export interface OpenAskLine {
