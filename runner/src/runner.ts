@@ -82,11 +82,12 @@ import { worktreeInstructions } from './worktrees.ts';
 import { type AccountRegistry, type LearnedAccountInfo } from './accounts.ts';
 import { refusalHoldMs, type SignInState } from './sign-in-state.ts';
 import { isCodexAuthError } from './adapters/codex/normalize.ts';
+import { isAgyAuthError } from './adapters/acp/agy-usage.ts';
 import { decidingWindows, MIN_ROOM_PERCENT, pickAccount as pickByRoom, type UsageReading } from './usage.ts';
 import { FUNDED_DETAIL } from './adapters/acp/grok-billing.ts';
 import { outOfUsage } from './adapters/acp/connection.ts';
 import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from './config.ts';
-import { UNKNOWN_WAIT_MS, limitWhy, loginOk, nextLogin, pickInPool, poolAccounts } from './pools.ts';
+import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
 import { isDirectory } from './fsutil.ts';
@@ -138,7 +139,7 @@ import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARR
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, WROTE_INSTEAD };
 import { askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { askedLine, cleanTitle, oneLine, scheduledMessageId, titleFrom };
-import { effortTitle, explicitModelKind, modelAccounts, modelTitle, ModelListsPending } from './runner/models.ts';
+import { accountRoomForModel, antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelTitle, ModelListsPending } from './runner/models.ts';
 import { newRuntime } from './runner/runtime.ts';
 import { FolderCache } from './folder-cache.ts';
 import { worktreesPart, type WorktreesPart } from './runner/worktrees.ts';
@@ -1224,7 +1225,9 @@ export class Runner {
         // Codex refused the read for its sign-in, after trying to renew it
         // (CodexAdapter.readLimits): counted as a refused turn is.
         refused: (account, error, since) => {
-          if (!this.signIn || account.provider !== 'codex' || !isCodexAuthError(error)) return false;
+          // And Antigravity's `agy usage --json` when signed out (agy-usage.ts).
+          if (!this.signIn) return false;
+          if (!(account.provider === 'codex' && isCodexAuthError(error)) && !(account.provider === 'antigravity' && isAgyAuthError(error))) return false;
           return this.signIn.noteRefused(account.id, refusalHoldMs(error), since);
         },
       });
@@ -1517,9 +1520,12 @@ export class Runner {
       this.dryEmail?.delete(accountId);
     }
     // Only windows that can decide: Gemini's Claude and GPT group out says
-    // nothing about the Gemini models its threads run on.
+    // nothing about the Gemini models its threads run on. Where the login
+    // runs both groups (`agy`), either one coming back lifts a block.
     const deciding = decidingWindows(reading);
-    const least = deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : undefined;
+    const account = this.safeAccounts().find((a) => a.id === accountId);
+    const bothGroups = account && antigravityRunsBothGroups(account) ? antigravityBestGroupRoom(reading.windows) : undefined;
+    const least = bothGroups ?? (deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : undefined);
     const was = this.dryRoom.get(accountId);
     const dryUntil = this.ranDry.get(accountId);
     // Grok running on a prepaid or on-demand balance past its plan reads as
@@ -5210,12 +5216,14 @@ export class Runner {
     const eligible = this.poolTurnAccounts(rec, pool, accounts, deferred);
     const current = accounts.find((a) => a.id === rec.accountId);
     const inPool = pool.accountIds.includes(rec.accountId);
-    if (current && eligible.includes(current) && inPool && loginOk(current)) {
+    const now = this.clock.now();
+    const threadModel = rec.model ?? current?.defaultModel;
+    if (current && eligible.includes(current) && inPool && modelLoginOk(current, threadModel, now)) {
       if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
       return;
     }
-    const now = this.clock.now();
-    const next = nextLogin(pool, eligible, rec, now, (id) => this.dryUntil(id));
+    const roomOf = threadModel ? (a: Account) => accountRoomForModel(a, threadModel, now) : undefined;
+    const next = nextLogin(pool, eligible, rec, now, (id) => this.dryUntil(id), roomOf);
     if ('waitUntil' in next) {
       if (deferred && accounts.some((a) => pool.accountIds.includes(a.id) && !a.signedOut && !a.planEnded)) {
         return this.poolRoomWait(rec, pool, accounts, now, true);

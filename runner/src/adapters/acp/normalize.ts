@@ -207,6 +207,17 @@ function hasAbsoluteFiles(files: string[]): boolean {
   return files.length > 0 && files.every((p) => path.isAbsolute(p));
 }
 
+// `agy acp` (1.5.x) wraps an MCP tool call as `call_mcp_tool`, its server and
+// tool in rawInput ({ ServerName, ToolName, Arguments }), with no _meta.mcp.
+// Only for Antigravity: another agent's tool of that name is its own.
+export function antigravityMcpCall(call: unknown): { server: string; tool: string; args?: Record<string, unknown> } | undefined {
+  if (!isPlainObject(call) || call.name !== 'call_mcp_tool') return undefined;
+  if (isPlainObject(call._meta) && call._meta.is_mcp_tool_call === false) return undefined;
+  const r = call.rawInput;
+  if (!isPlainObject(r) || typeof r.ServerName !== 'string' || !r.ServerName.trim() || typeof r.ToolName !== 'string' || !r.ToolName.trim()) return undefined;
+  return { server: r.ServerName, tool: r.ToolName, ...(isPlainObject(r.Arguments) ? { args: r.Arguments } : {}) };
+}
+
 export function requestPaths(call: AcpToolCall): string[] {
   const out = new Set<string>();
   for (const l of Array.isArray(call.locations) ? call.locations : []) if (typeof l?.path === 'string' && l.path) out.add(l.path);
@@ -468,6 +479,8 @@ export class AcpNormalizer {
   // Cursor: an MCP call's rawInput is { providerIdentifier, toolName, args },
   // and its result only says it worked, with the arguments as its content.
   private wrapsMcpCalls: boolean;
+  // Antigravity's `agy`: call_mcp_tool { ServerName, ToolName, Arguments }.
+  private callsMcpTool: boolean;
   // What Threadbear's own MCP server answered a call of one of its tools
   // (adapter.ts), matched by tool and input: for an agent whose frames don't
   // carry it, the runner's only way to see the real tool output.
@@ -479,6 +492,7 @@ export class AcpNormalizer {
     o: {
       movesAskedCalls?: boolean;
       wrapsMcpCalls?: boolean;
+      callsMcpTool?: boolean;
       ownResult?: (tool: string, input: Record<string, unknown>, ok: boolean) => { ok: boolean; text: string } | undefined;
       now?: () => number;
     } = {},
@@ -486,6 +500,7 @@ export class AcpNormalizer {
     this.ctx = ctx;
     this.movesAskedCalls = o.movesAskedCalls === true;
     this.wrapsMcpCalls = o.wrapsMcpCalls === true;
+    this.callsMcpTool = o.callsMcpTool === true;
     this.ownResult = o.ownResult;
     this.now = o.now ?? Date.now;
   }
@@ -593,6 +608,7 @@ export class AcpNormalizer {
     if (typeof u.name === 'string' && u.name && !t.unwrapped) t.name = u.name;
     if (typeof u.title === 'string' && u.title) t.title = u.title;
     const wrapped = useToolCall(u, t);
+    const agyCall = this.callsMcpTool ? antigravityMcpCall(u) : undefined;
     if (wrapped) {
       // The row is the tool it calls, so the runner sees end_turn as
       // end_turn: named `use_tool`, every Grok review's verdict went unseen
@@ -612,6 +628,11 @@ export class AcpNormalizer {
       // arguments, so MCP tool fields reach the runner (27 Nov 2026).
       t.name = `mcp__${u.rawInput.providerIdentifier}__${u.rawInput.toolName}`;
       t.input = u.rawInput.args;
+      t.unwrapped = true;
+    } else if (agyCall) {
+      // `agy acp`'s wrapper, as Cursor's: the row is the tool it calls.
+      t.name = `mcp__${agyCall.server}__${agyCall.tool}`;
+      t.input = agyCall.args ?? {};
       t.unwrapped = true;
     } else if (isPlainObject(u.rawInput) && Object.keys(u.rawInput).length && !t.unwrapped) t.input = u.rawInput;
     // Everything this call has ever named, however it was named.

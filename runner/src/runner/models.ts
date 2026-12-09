@@ -4,7 +4,8 @@
 import type { Account, EffortLevel, ModelChoice, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { stripModelSuffix } from '../accounts.ts';
-import { MIN_ROOM_PERCENT } from '../usage.ts';
+import { accountRoom, MIN_ROOM_PERCENT } from '../usage.ts';
+import { loginOut } from '../pools.ts';
 
 // Routing can stop before creating a thread so the caller can wait for
 // just the catalogs it needs, then re-evaluate the pick.
@@ -57,13 +58,101 @@ export function isExhaustedModelWindow(window: UsageWindow, now: number): boolea
     && !(window.resetsAt && Date.parse(window.resetsAt) <= now);
 }
 
-// Claude reports these separate weekly quotas by family, not by picker ID.
+export type AntigravityModelGroup = 'gemini' | 'claude_gpt';
+
+// Antigravity CLI (`agy`) exposes two quota groups on one login:
+// Gemini Models (Weekly / 5-hour) and Claude and GPT models (Weekly Claude
+// and GPT / 5-hour Claude and GPT).
+export function antigravityModelGroup(account: Account, model: string): AntigravityModelGroup | undefined {
+  if (account.provider !== 'antigravity') return undefined;
+  const row = modelRow(account, model);
+  const id = stripModelSuffix(row?.model ?? model).toLowerCase();
+  const title = (row?.title ?? '').toLowerCase();
+  if (/^(?:claude|gpt)(?:$|-)/.test(id) || /\b(?:claude|gpt)\b/.test(title)) return 'claude_gpt';
+  if (/^(?:gemini|orchestrator)(?:$|-)/.test(id) || /\b(?:gemini|orchestrator)\b/.test(title)) return 'gemini';
+  return undefined;
+}
+
+// Whether this Antigravity login offers models from both groups: `agy`
+// does; the older agy_acp_server.par only Gemini, though its usage lists
+// both. Not known until its model list is.
+export function antigravityRunsBothGroups(account: Account): boolean {
+  return account.provider === 'antigravity' && Boolean(account.models?.some((m) => antigravityModelGroup(account, m.id) === 'claude_gpt'));
+}
+
+export function antigravityGroupWindows(account: Account, group: AntigravityModelGroup): UsageWindow[] {
+  const windows = account.usage?.windows ?? [];
+  if (group === 'gemini') return windows.filter((w) => w.kind === 'weekly' || w.kind === 'five_hour');
+  return windows.filter((w) => /^(?:weekly|5-hour)\s+claude\b/i.test(w.title));
+}
+
+function windowExhaustedAt(w: UsageWindow, now: number): boolean {
+  return w.remainingPercent < MIN_ROOM_PERCENT && !(w.resetsAt && Date.parse(w.resetsAt) <= now);
+}
+
+// Whether Antigravity's OTHER quota group (Gemini vs Claude/GPT) is offered by
+// this login and currently has room, so a mid-turn usageLimit in `group` should
+// only exhaust `group` instead of blocking the entire login.
+export function antigravityOtherGroupRunnable(account: Account, group: AntigravityModelGroup, now: number): boolean {
+  if (!antigravityRunsBothGroups(account)) return false;
+  const other: AntigravityModelGroup = group === 'gemini' ? 'claude_gpt' : 'gemini';
+  const windows = antigravityGroupWindows(account, other);
+  return windows.length > 0 && windows.every((w) => !windowExhaustedAt(w, now));
+}
+
+// When a reading carries both Antigravity quota groups (Gemini and Claude/GPT),
+// returns the better of the two groups' rooms so a recovery in either group
+// lifts a whole-login ranDry block.
+export function antigravityBestGroupRoom(windows: UsageWindow[]): number | undefined {
+  const gemini = windows.filter((w) => w.kind === 'weekly' || w.kind === 'five_hour');
+  const claude = windows.filter((w) => /^(?:weekly|5-hour)\s+claude\b/i.test(w.title));
+  if (!gemini.length || !claude.length) return undefined;
+  return Math.max(
+    Math.min(...gemini.map((w) => w.remainingPercent)),
+    Math.min(...claude.map((w) => w.remainingPercent)),
+  );
+}
+
+// Effective room for a specific model on an account: on Antigravity, uses the
+// model's own quota group (Gemini vs Claude and GPT) so exhausting one group
+// never misreports room for the other.
+export function accountRoomForModel(account: Account, model: string | undefined, now: number): number | undefined {
+  if (account.provider === 'antigravity' && model) {
+    const group = antigravityModelGroup(account, model);
+    if (group) {
+      const windows = antigravityGroupWindows(account, group);
+      if (!windows.length) return undefined;
+      return Math.min(...windows.map((w) => (w.resetsAt && Date.parse(w.resetsAt) <= now ? 100 : w.remainingPercent)));
+    }
+  }
+  return accountRoom(account);
+}
+
+// Claude reports these separate weekly quotas by family, not by picker ID;
+// Antigravity CLI reports separate 5-hour and weekly quotas for Gemini vs
+// Claude and GPT models.
 export function exhaustedModelWindow(account: Account, model: string, now: number): UsageWindow | undefined {
+  if (account.provider === 'antigravity') {
+    const group = antigravityModelGroup(account, model);
+    if (!group) return undefined;
+    const dry = antigravityGroupWindows(account, group).filter((w) => windowExhaustedAt(w, now));
+    if (!dry.length) return undefined;
+    return dry.sort((a, b) => (Date.parse(b.resetsAt ?? '') || 0) - (Date.parse(a.resetsAt ?? '') || 0))[0];
+  }
   if (account.provider !== 'claude') return undefined;
   const id = stripModelSuffix(modelRow(account, model)?.model ?? model).toLowerCase();
   const family = /^(?:claude-)?(fable|opus|sonnet)(?:$|-)/.exec(id)?.[1];
   if (!family) return undefined;
   return account.usage?.windows.find((w) => w.title.toLowerCase() === `weekly ${family}` && isExhaustedModelWindow(w, now));
+}
+
+// Whether a login can run a turn with `model` right now: loginOk, except
+// that on Antigravity the room is the model's own group's, so Claude Sonnet
+// runs while only Gemini is at its limit, and stops when its own group is.
+export function modelLoginOk(account: Account, model: string | undefined, now: number): boolean {
+  if (loginOut(account)) return false;
+  const room = accountRoomForModel(account, model, now);
+  return room === undefined || room >= MIN_ROOM_PERCENT;
 }
 
 export function modelTitle(account: Account, model: string): string {
