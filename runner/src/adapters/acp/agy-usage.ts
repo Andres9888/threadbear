@@ -103,13 +103,11 @@ function groupsToUsage(groups: UsageGroup[], multiGroup = false): AgyUsage | und
     const isDry = (g: UsageGroup) => g.windows.some((w) => w.remaining < 1);
     const isOpen = (g: UsageGroup) => g.windows.length === 2 && g.windows.every((w) => w.remaining >= 1);
     if (active.every(isDry)) {
-      const resets = active.map(groupResetMs);
-      if (resets.every((t): t is number => t !== undefined)) {
-        // Unblock as soon as the earliest dry group resets, rather than
-        // waiting for every group via UsageStore's Math.max over deciding windows.
-        return { windows, blocked: true, blockedUntil: Math.min(...resets), aside: windows.map((w) => w.title) };
-      }
-      return { windows, blocked: true, ...aside };
+      // Back when the first group that says when resets: one that doesn't
+      // say can't hold back one that does (UsageStore would take the latest
+      // of the deciding windows instead, so none decide).
+      const resets = active.map(groupResetMs).filter((t): t is number => t !== undefined);
+      return { windows, blocked: true, ...(resets.length ? { blockedUntil: Math.min(...resets) } : {}), aside: windows.map((w) => w.title) };
     }
     if (active.some(isOpen)) return { windows, blocked: false, ...aside };
     return { windows, ...aside };
@@ -184,7 +182,8 @@ export function parseAgyCliUsage(text: string): AgyUsage | undefined {
       if (!span || windows.some((x) => x.span === span)) continue;
       const frac = bucket.remaining_fraction;
       if (typeof frac !== 'number' || !Number.isFinite(frac) || frac < 0 || frac > 1) continue;
-      const remaining = Math.round(frac * 1000) / 10;
+      // Down, never up: 0.96% left mustn't read as the 1% a turn needs.
+      const remaining = Math.floor(frac * 1000) / 10;
       let resetsAt: string | undefined;
       if (typeof bucket.reset_time === 'string' && bucket.reset_time.trim()) {
         const ms = Date.parse(bucket.reset_time);

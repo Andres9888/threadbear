@@ -5,7 +5,7 @@
 // hook its args load: grok-guard.ts), and each request is answered from the
 // thread's permission mode at that moment. So Ask, Auto and Plan never run a
 // tool unguarded, and leaving Full takes effect at once, with no new process.
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +13,7 @@ import path from 'node:path';
 import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question } from '../../protocol.ts';
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
-import { descendantStartedSince, type ProcessRegistry } from '../../proc.ts';
+import { descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
 import { agentPaths, codeWriteNote, inPatchFolder, PATCH_FOLDER_REFUSED, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure } from '../../patch-exposure.ts';
@@ -464,22 +464,18 @@ export class AcpAdapter implements AgentAdapter {
     );
   }
 
-  // `agy usage --json`, in an empty folder of its own as its sessions are.
-  // Signed out, it throws with what agy said, which the runner counts as a
-  // refused sign-in (isAgyAuthError).
+  // `agy usage --json`, in an empty folder of its own as its sessions are,
+  // as a process group of its own the registry can end. At the deadline the
+  // group gets SIGTERM, then SIGKILL, and the answer is given up on a little
+  // after, so its folder always goes. Signed out, it throws with what agy
+  // said, which the runner counts as a refused sign-in (isAgyAuthError).
   private async cliUsageNow(account: Account, binary: string, cli: { args: string[]; read(stdout: string, plan?: string): Limits | undefined }): Promise<Limits | null> {
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(this.env(account, binary))) if (v !== undefined) env[k] = v;
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-acp-'));
-    let r: { stdout: string; stderr: string; err: Error | null };
+    let r: { stdout: string; stderr: string; err?: Error };
     try {
-      r = await new Promise((resolve) => {
-        const child = execFile(binary, cli.args, { cwd, env, timeout: LIMITS_DEADLINE_MS, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
-          if (child.pid) this.deps.registry.remove(child.pid);
-          resolve({ stdout: stdout ?? '', stderr: stderr ?? '', err });
-        });
-        if (child.pid) this.deps.registry.add(child.pid, binary);
-      });
+      r = await runUsageCli(binary, cli.args, { cwd, env, registry: this.deps.registry, deadlineMs: LIMITS_DEADLINE_MS });
     } finally {
       removeQuietly(cwd);
     }
@@ -762,7 +758,7 @@ export class AcpSession implements AgentSession {
   // its turn.
   private callFrames = new Map<string, {
     mcp: boolean; confirmedMcp?: Set<string>; markedNative?: boolean; grokUseTool?: boolean; scopedInput?: Record<string, unknown>;
-    ids: Set<string>; names: Set<string>; acting: number; named: Map<string, number>;
+    ids: Set<string>; names: Set<string>; acting: number; named: Map<string, number>; agyCalls?: number;
     inputs: Record<string, unknown>[]; kinds: Set<string>; paths: Set<string>;
     diffs: Record<string, unknown>[]; otherContent: unknown[]; last?: string;
   }>();
@@ -905,6 +901,9 @@ export class AcpSession implements AgentSession {
 
     const defs = deps.toolsFor?.(opts.threadId) ?? [];
     let mcpServers: unknown[] = [];
+    // The agent's own MCP configs, found once (Antigravity's walk the repo).
+    let files: string[] | undefined;
+    const configFiles = (): string[] => (files ??= deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []);
     if (defs.length && this.init.agentCapabilities?.mcpCapabilities?.http) {
       this.mcpOwnsEndTurn = defs.some((d) => d.name === END_TURN_TOOL);
       this.mcp = new AcpMcpServer(defs, {
@@ -942,18 +941,16 @@ export class AcpSession implements AgentSession {
       const url = await this.mcp.listen();
       mcpServers = [{ type: 'http', name: 'threadbear', url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }];
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
-      this.ownShadowed = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
+      this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear'));
     }
     if (deps.agent.takesMcpServers) {
-      const own = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).flatMap((f) => {
-        const text = readAgentConfig(f);
-        return typeof text === 'string' ? [text] : [];
-      });
       const coordinator = opts.coordinator?.role === 'coordinator';
       for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator }) ?? {})) {
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
-        if (own.some((text) => text.includes(name))) {
+        // The same check as threadbear's: escapes read, and one it can't
+        // read names it (an Agent Archive look-alike's tools would go ahead).
+        if (configFiles().some((f) => configShadowsServer(f, name))) {
           deps.log.warn('acp: not adding a runner MCP server the agent config already names', { threadId: opts.threadId, name });
           continue;
         }
@@ -1699,6 +1696,8 @@ export class AcpSession implements AgentSession {
     const agyId = agyMcp ? `${agyMcp.server}__${agyMcp.tool}` : undefined;
     const id = mcpIdOf(u) ?? grokId ?? cursorId ?? agyId;
     if (id) f.ids.add(id);
+    // A wrapper naming another tool than _meta.mcp: two ids, so no rule passes it.
+    if (agyId) f.ids.add(agyId);
     if (this.opts.coordinator) {
       // Grok's input names the actual tool. Retain it even if the same
       // frame also claims an MCP identity in _meta.
@@ -1725,6 +1724,7 @@ export class AcpSession implements AgentSession {
       f.last = crypto.createHash('sha256').update(JSON.stringify([u.rawInput ?? null, u.kind ?? null, id ?? null, u.name ?? null, u.locations ?? null, Array.isArray(u.content) ? u.content : null])).digest('hex');
       f.acting++;
       if (id) f.named.set(id, (f.named.get(id) ?? 0) + 1);
+      if (agyMcp) f.agyCalls = (f.agyCalls ?? 0) + 1;
     }
     for (const p of requestPaths(u as AcpToolCall)) f.paths.add(p);
     if (isMcpFrame(u) || agyMcp) f.mcp = true;
@@ -1940,7 +1940,7 @@ export class AcpSession implements AgentSession {
     // `agy acp` (1.5.x) calls every MCP tool `call_mcp_tool`, of kind
     // "execute": that kind passes only when every named frame is that, and
     // (above) every acting frame named the same server and tool.
-    const agyWrapped = this.deps.agent.provider === 'antigravity' && Boolean(frames && frames.names.size === 1 && frames.names.has('call_mcp_tool'));
+    const agyWrapped = this.deps.agent.provider === 'antigravity' && Boolean(frames && frames.names.size === 1 && frames.names.has('call_mcp_tool') && frames.agyCalls === frames.acting);
     return Boolean(frames && frames.ids.size === 1 && frames.ids.has(mcpName) && frames.named.get(mcpName) === frames.acting &&
       frames.kinds.size <= 1 && ![...frames.kinds].some((k) => (!agyWrapped && k === 'execute') || writesFiles(k)));
   }
@@ -3577,6 +3577,60 @@ function ownPidAlive(pid: number): boolean {
 
 // Removing a scratch folder never stops a session ending: whatever the agent
 // left unremovable stays until the next sweep.
+const USAGE_CLI_MAX = 1024 * 1024;
+const USAGE_CLI_KILL_GRACE_MS = 3_000;
+
+// Runs a short CLI command detached, as the registry's other children are,
+// and gives what it said. Its group is ended at the deadline (SIGTERM, then
+// SIGKILL), and the promise settles by then plus two grace periods however
+// the process behaves.
+export function runUsageCli(
+  binary: string,
+  args: string[],
+  o: { cwd: string; env: NodeJS.ProcessEnv; registry: ProcessRegistry; deadlineMs: number; graceMs?: number },
+): Promise<{ stdout: string; stderr: string; err?: Error }> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timers: NodeJS.Timeout[] = [];
+    let child: ReturnType<typeof spawn> | undefined;
+    const done = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      for (const t of timers) clearTimeout(t);
+      if (child?.pid) o.registry.remove(child.pid);
+      resolve({ stdout, stderr, ...(err ? { err } : {}) });
+    };
+    try {
+      child = spawn(binary, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
+    } catch (e) {
+      done(e instanceof Error ? e : new Error(String(e)));
+      return;
+    }
+    const proc = child;
+    const pid = proc.pid;
+    if (pid) o.registry.add(pid, binary);
+    proc.stdout?.setEncoding('utf8').on('data', (d: string) => {
+      if (stdout.length < USAGE_CLI_MAX) stdout += d;
+    });
+    proc.stderr?.setEncoding('utf8').on('data', (d: string) => {
+      if (stderr.length < USAGE_CLI_MAX) stderr += d;
+    });
+    proc.on('error', (e) => done(e));
+    proc.on('close', (code, signal) => done(code === 0 ? undefined : new Error(`${path.basename(binary)} ${args.join(' ')} ended with ${signal ?? `code ${code}`}`)));
+    const grace = o.graceMs ?? USAGE_CLI_KILL_GRACE_MS;
+    const deadline = setTimeout(() => {
+      if (pid) killGroup(pid, 'SIGTERM');
+      timers.push(setTimeout(() => {
+        if (pid && followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
+        timers.push(setTimeout(() => done(new Error(`${path.basename(binary)} ${args.join(' ')} took too long`)), grace));
+      }, grace));
+    }, o.deadlineMs);
+    timers.push(deadline);
+  });
+}
+
 function removeQuietly(dir: string): void {
   try {
     fs.rmSync(dir, { recursive: true, force: true });

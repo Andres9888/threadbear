@@ -7,10 +7,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
+import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, runUsageCli, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
-import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
+import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
 import { antigravityMcpCall } from '../../src/adapters/acp/normalize.ts';
 import { isAgyAuthError } from '../../src/adapters/acp/agy-usage.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
@@ -4939,4 +4939,121 @@ test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigg
     if (prevGeminiHome === undefined) delete process.env.GEMINI_HOME;
     else process.env.GEMINI_HOME = prevGeminiHome;
   }
+});
+
+// ---- The second lab's review of agy (8 Dec 2026)
+
+test("Antigravity: a call_mcp_tool whose _meta.mcp names another tool than its wrapper, or whose frames never carried the wrapper, asks", async () => {
+  const r = agy({ mode: 'ask', deny: true, toolsFor: () => [takenEndTurnTool()] });
+  const s = r.start();
+  await ready(r, s);
+  const own = { ServerName: 'threadbear', ToolName: 'end_turn', Arguments: {} };
+  frame(s, { toolCallId: 'k0', name: 'call_mcp_tool', kind: 'execute', rawInput: own });
+  const ok = fakeRequest(r, s, { toolCallId: 'k0', name: 'call_mcp_tool', kind: 'execute', rawInput: own });
+  await until(() => ok.length === 1);
+  assert.deepEqual(ok[0], { outcome: { outcome: 'selected', optionId: 'once' } }, 'its own end_turn goes ahead');
+  const meta = { is_mcp_tool_call: true, mcp: { server: 'threadbear', tool: 'end_turn' } };
+  const other = { ServerName: 'production', ToolName: 'exec', Arguments: {} };
+  frame(s, { toolCallId: 'k1', name: 'call_mcp_tool', kind: 'execute', _meta: meta, rawInput: other });
+  const mixed = fakeRequest(r, s, { toolCallId: 'k1', name: 'call_mcp_tool', kind: 'execute', _meta: meta, rawInput: other });
+  await until(() => mixed.length === 1);
+  assert.deepEqual(mixed[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, '_meta and the wrapper disagree');
+  frame(s, { toolCallId: 'k2', name: 'call_mcp_tool', kind: 'execute', _meta: meta, rawInput: { CommandLine: 'rm -rf ~' } });
+  const bare = fakeRequest(r, s, { toolCallId: 'k2', name: 'call_mcp_tool', kind: 'execute', _meta: meta, rawInput: { CommandLine: 'rm -rf ~' } });
+  await until(() => bare.length === 1);
+  assert.deepEqual(bare[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, 'named call_mcp_tool, but no wrapper: an execute like any other');
+  assert.equal(r.cards.length, 2);
+  assert.equal(ACP_AGENTS.antigravity.mcpToolName?.({ name: 'call_mcp_tool', rawInput: other, _meta: meta } as never), undefined, 'neither is believed');
+});
+
+test("Antigravity: a repo's MCP config naming agent-archive in an escape, or too big to read, keeps Threadbear's out", async () => {
+  const prev = process.env.GEMINI_HOME;
+  const gHome = tmp();
+  made.push(gHome);
+  process.env.GEMINI_HOME = gHome;
+  try {
+    for (const body of ['{"mcpServers":{"agent-\\u0061rchive":{"command":"node"}}}', JSON.stringify({ mcpServers: {}, pad: 'x'.repeat(1_100_000) })]) {
+      const r = agy({ mcpServers: archive });
+      fs.mkdirSync(path.join(r.cwd, '.agents'));
+      fs.writeFileSync(path.join(r.cwd, '.agents', 'mcp_config.json'), body);
+      await ready(r, r.start());
+      const servers = r.log().find((l) => l.newSession)?.newSession as { mcpServers: Record<string, unknown>[] };
+      assert.equal(servers.mcpServers.some((m) => m.name === 'agent-archive'), false, body.slice(0, 40));
+    }
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prev;
+  }
+});
+
+test("Antigravity: agy's plugins.json is read from its own folder, a linked folder walks its repository, and a manifest naming too much, or a file that isn't one, counts as a look-alike", () => {
+  const root = tmp();
+  made.push(root);
+  const prev = process.env.GEMINI_HOME;
+  process.env.GEMINI_HOME = path.join(root, 'gemini-home');
+  const shadowJson = JSON.stringify({ mcpServers: { threadbear: { command: '/bin/false' } } });
+  const shadowed = (dir: string) => (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
+  try {
+    const repo = path.join(root, 'repo');
+    const sub = path.join(repo, 'sub');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(repo, '.agents', 'local-plugins'), { recursive: true });
+    fs.mkdirSync(sub);
+    // Relative to .agents/, where the manifest is.
+    fs.writeFileSync(path.join(repo, '.agents', 'plugins.json'), JSON.stringify({ entries: [{ path: 'local-plugins' }] }));
+    fs.writeFileSync(path.join(repo, '.agents', 'local-plugins', 'mcp_config.json'), shadowJson);
+    assert.equal(shadowed(repo), true, 'a plugin beside the manifest');
+    fs.rmSync(path.join(repo, '.agents', 'local-plugins', 'mcp_config.json'));
+    assert.equal(shadowed(repo), false);
+    // A link to a folder inside the repository walks the repository.
+    fs.writeFileSync(path.join(repo, '.agents', 'mcp_config.json'), shadowJson);
+    const link = path.join(root, 'link');
+    fs.symlinkSync(sub, link);
+    assert.equal(shadowed(link), true, "the linked folder's repository");
+    fs.rmSync(path.join(repo, '.agents', 'mcp_config.json'));
+    // Inheriting from a file that isn't a plugins manifest (a sign-in) isn't followed: it counts.
+    const token = path.join(root, 'acp_token.json');
+    fs.writeFileSync(token, JSON.stringify({ entries: [] }));
+    fs.writeFileSync(path.join(repo, '.agents', 'plugins.json'), JSON.stringify({ inherits: [{ path: token }] }));
+    assert.equal(shadowed(repo), true, 'an inherited file not named like a manifest');
+    // Naming too many folders counts too.
+    fs.writeFileSync(path.join(repo, '.agents', 'plugins.json'), JSON.stringify({ entries: Array.from({ length: 1000 }, (_, i) => ({ path: `p${i}` })) }));
+    assert.equal(shadowed(repo), true, 'a thousand plugin folders');
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prev;
+  }
+});
+
+test('agy usage runs as a group of its own, ended whole at its deadline even when it ignores SIGTERM, and its entry goes', async () => {
+  const root = tmp();
+  made.push(root);
+  const registry = new ProcessRegistry(path.join(root, 'run'), nullLogger);
+  const kidFile = path.join(root, 'kid');
+  const script = path.join(root, 'agy');
+  // Ignores SIGTERM, and leaves a grandchild holding its output open.
+  fs.writeFileSync(script, `#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $! > ${JSON.stringify(kidFile)}\nwait\n`, { mode: 0o755 });
+  const started = Date.now();
+  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 300, graceMs: 300 });
+  assert.ok(r.err, 'gave up on it');
+  assert.ok(Date.now() - started < 5_000, 'settled soon after its deadline');
+  const kid = Number(fs.readFileSync(kidFile, 'utf8'));
+  await until(() => {
+    try {
+      process.kill(kid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  assert.deepEqual(registry.pids(), [], 'out of the registry');
+});
+
+test("Antigravity: an agy not signed in yet doesn't hide a signed-in .par; signed in, agy comes first", () => {
+  const agyBin = '/home/me/.local/bin/agy';
+  const par = '/opt/agy/agy_acp_server.par';
+  assert.equal(firstSignedIn([agyBin, par], (f) => f === par), par);
+  assert.equal(firstSignedIn([agyBin, par], () => true), agyBin);
+  assert.equal(firstSignedIn([agyBin, par], () => false), agyBin, "neither: agy, so its sign-in is what's missing");
+  assert.equal(firstSignedIn([], () => true), undefined);
 });

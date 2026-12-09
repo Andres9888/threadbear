@@ -18,7 +18,8 @@ import { atomicWriteFileSync, isDirectory } from './fsutil.ts';
 import { expandHome } from './config.ts';
 import { fromMike, scheduledMessageId } from './runner/messages.ts';
 import { above, ceilingMode, lowerMode } from './access.ts';
-import { loginOk, roomWait } from './pools.ts';
+import { roomWait } from './pools.ts';
+import { modelLoginOk } from './runner/models.ts';
 import { providerName } from './providers.ts';
 import { resetTime } from './usage.ts';
 import { MAX_ASKS, openAskState, putsOff } from './needs.ts';
@@ -651,7 +652,7 @@ export class Coordinators {
     // If every login for the chosen provider in the pool is out of usage, fail
     // cleanly before creating a coordinator whose first turn would fail (25 Nov).
     const pool = !p.accountId && draft.poolId ? this.deps.host.poolById(draft.poolId) : undefined;
-    if (pool && !loginOk(draft.account)) {
+    if (pool && !modelLoginOk(draft.account, draft.rec.model ?? draft.account.defaultModel)) {
       const same = this.deps.host.usableAccounts().filter((a) => a.provider === draft.account.provider);
       const back = roomWait(pool, same, this.deps.clock.now());
       throw bad(`No ${providerName(draft.account.provider)} login in ${pool.title} has room${back.accountId ? ` until ${resetTime(back.waitUntil, this.deps.clock.now())}` : ' just now'}. Add the coordinator then, or pick another model or pool.`);

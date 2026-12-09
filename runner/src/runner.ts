@@ -21,6 +21,7 @@ import { ConvexKeys, type ConvexKeysOptions } from './convex-keys.ts';
 import crypto from 'node:crypto';
 import type {
   Account,
+  UsageWindow,
   AnyEvent,
   CliPolicy,
   CliStatus,
@@ -139,7 +140,7 @@ import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARR
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, WROTE_INSTEAD };
 import { askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { askedLine, cleanTitle, oneLine, scheduledMessageId, titleFrom };
-import { accountRoomForModel, antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelTitle, ModelListsPending } from './runner/models.ts';
+import { antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelTitle, ModelListsPending, viewForModel, type AntigravityModelGroup } from './runner/models.ts';
 import { newRuntime } from './runner/runtime.ts';
 import { FolderCache } from './folder-cache.ts';
 import { worktreesPart, type WorktreesPart } from './runner/worktrees.ts';
@@ -1127,6 +1128,9 @@ export class Runner {
   // runner.json's or the built-in ones.
   sharedPools?: SharedPools;
   ranDry = new Map<string, number>();
+  // The `agy` groups turns ran out of, held at 0% until their reset or a
+  // reading with more room in them (recordAntigravityGroupDry).
+  groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number }>>();
   // Logins limit-recheck.ts read back with room after a turn ran them dry
   // (recordReading). A pool thread waiting on its own one carries on there
   // (armRoomTimer); running dry again takes it out (markRanDry).
@@ -1522,6 +1526,7 @@ export class Runner {
     // Only windows that can decide: Gemini's Claude and GPT group out says
     // nothing about the Gemini models its threads run on. Where the login
     // runs both groups (`agy`), either one coming back lifts a block.
+    reading = this.holdAntigravityGroups(accountId, reading);
     const deciding = decidingWindows(reading);
     const account = this.safeAccounts().find((a) => a.id === accountId);
     const bothGroups = account && antigravityRunsBothGroups(account) ? antigravityBestGroupRoom(reading.windows) : undefined;
@@ -5218,12 +5223,13 @@ export class Runner {
     const inPool = pool.accountIds.includes(rec.accountId);
     const now = this.clock.now();
     const threadModel = rec.model ?? current?.defaultModel;
-    if (current && eligible.includes(current) && inPool && modelLoginOk(current, threadModel, now)) {
+    if (current && eligible.includes(current) && inPool && modelLoginOk(current, threadModel)) {
       if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
       return;
     }
-    const roomOf = threadModel ? (a: Account) => accountRoomForModel(a, threadModel, now) : undefined;
-    const next = nextLogin(pool, eligible, rec, now, (id) => this.dryUntil(id), roomOf);
+    // Each login as this thread's turn there would see it: another provider's
+    // by the model a move gives it, an `agy` login by that model's group.
+    const next = nextLogin(pool, this.modelViews(rec, eligible, now), rec, now, (id) => this.dryUntil(id));
     if ('waitUntil' in next) {
       if (deferred && accounts.some((a) => pool.accountIds.includes(a.id) && !a.signedOut && !a.planEnded)) {
         return this.poolRoomWait(rec, pool, accounts, now, true);
@@ -5232,7 +5238,7 @@ export class Runner {
     }
     const why = !current ? `${rec.accountId} isn't on this Mac` : !inPool ? `${current.title} isn't in ${pool.title}`
       : !eligible.includes(current) ? `${current.title} no longer lists the selected model`
-        : current.planEnded ? `${current.title}'s plan has ended` : current.signedOut ? `${current.title} is signed out` : `${current.title} ${limitWhy(current, now)}`;
+        : current.planEnded ? `${current.title}'s plan has ended` : current.signedOut ? `${current.title} is signed out` : `${current.title} ${limitWhy(viewForModel(current, threadModel), now)}`;
     this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, why);
     return undefined;
   }

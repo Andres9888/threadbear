@@ -688,9 +688,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   whose plugin didn't load is stopped. The guard reads
   `~/.grok/trusted_folders.toml` (`runner/src/adapters/acp/grok-guard.ts`).
 - **When Google's Antigravity (shown as Gemini) is set up and signed in**
-  (`antigravityPath` in `runner.json`, else `~/.local/bin/agy` or `agy` on
-  your PATH, else an `agy_acp_server.par` on your PATH; each signed by
-  Google), it starts that for threads on Gemini (`agy acp` for `agy`), runs
+  (`antigravityPath` in `runner.json`, else `~/.local/bin/agy`, `agy` on
+  your PATH (on a Mac only) or an `agy_acp_server.par` on your PATH, the
+  first signed in; each signed by Google), it starts the file a link to it
+  really leads to, as checked, for threads on Gemini (`agy acp` for `agy`), runs
   `/usr/bin/codesign --verify` on it (and on the `localharness_external`
   beside a `.par`), and runs it with `--version` when the runner starts.
   Each session opens in an empty folder under your temp folder
@@ -700,8 +701,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   To show how much of your Google plan is left, it also reads it a minute
   after the runner starts, every 10 minutes after that and shortly after each
   Gemini turn (at most every 2 minutes), in an empty folder under your temp
-  folder (`threadbear-acp-*`, removed after): `agy usage --json` for `agy`,
-  or for a `.par`, starting it and asking it `/usage`. Either asks Google
+  folder (`threadbear-acp-*`, removed after): `agy usage --json` for `agy`
+  (a process group of its own, ended after 50 seconds), or for a `.par`,
+  starting it and asking it `/usage`. Either asks Google
   without a model turn
   (`runner/src/adapters/acp/agy-usage.ts`, `runner/src/limit-recheck.ts`).
 - **New installs start threads on Auto.** On Auto, Claude runs with its
@@ -1202,10 +1204,14 @@ output cannot renew image work. Rejected oversized output imports no images.
   `antigravity-acp/settings.json`, plus `.gemini/settings.json` in the
   thread's folder, and `mcp_config.json` and `plugins/*/mcp_config.json` in
   `.agents/`, `.agent/`, `_agents/` and `_agent/` in the thread's folder and
-  each folder above it up to its git repository's top (each other tool's copy
-  is in the folder). A `plugins.json` among those is followed to the plugin
-  folders it names or inherits from, wherever they are. A config that isn't a
-  plain file counts as naming it. OpenCode itself reads
+  each folder above it up to its git repository's top, a linked folder's too
+  (each other tool's copy is in the folder). A `plugins.json` among those is
+  followed to the plugin folders it names (64 at most) and the
+  `*plugins*.json` manifests it inherits from, wherever they are; one it
+  can't follow for certain (a network path, a file not named like a
+  manifest) isn't opened and counts as naming it, as does a config that
+  isn't a plain file. Agent Archive's name is looked for the same way.
+  OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's
   tokens and estimated API spend in Usage, `runner/src/token-tally.ts` also

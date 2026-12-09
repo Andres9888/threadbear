@@ -238,3 +238,17 @@ test("what a signed-out agy says reads as a sign-in error, and its usage doesn't
   assert.equal(isAgyAuthError(CLI_REAL), false);
   assert.equal(isAgyAuthError('Error: spawn agy ENOENT'), false);
 });
+
+test('a fraction just under 1% reads under 1%, never rounded up past the floor a turn needs', () => {
+  const tight = CLI_REAL.replace('"remaining_fraction":0.8060195446014404', '"remaining_fraction":0.0096');
+  assert.equal(parseAgyCliUsage(tight)?.windows.find((w) => w.kind === 'five_hour')?.remainingPercent, 0.9);
+});
+
+test("both groups out, one with no reset time: the login is back at the other's reset, not never", () => {
+  const both = CLI_REAL
+    .replace('"remaining_fraction":0.13721588253974915,"reset_time":"2026-12-12T23:48:09Z"', '"remaining_fraction":0')
+    .replace('{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}', '{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0,"reset_time":"2026-12-08T20:00:00Z"}');
+  const read = parseAgyCliUsage(both);
+  assert.equal(read?.blocked, true);
+  assert.equal(read?.blockedUntil, Date.parse('2026-12-08T20:00:00Z'));
+});

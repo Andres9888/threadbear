@@ -9,7 +9,7 @@ Agents that speak the [Agent Client Protocol](https://agentclientprotocol.com)
 Where one's CLI isn't installed and logged in, no account or pool of its
 appears. `runner.json`'s `cursorPath`,
 `opencodePath`, `grokPath` and `antigravityPath` set a binary by hand; otherwise each is found
-where it installs (Antigravity: `~/.local/bin/agy`, else `agy` on the PATH, else an `agy_acp_server.par` on the PATH).
+where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, or an `agy_acp_server.par` on the PATH, the first signed in, as the file a link leads to).
 
 - **One login each**, per machine, ids `opencode-main`, `cursor-main`,
   `grok-main` (signed in: `~/.grok/auth.json` exists, never opened) and
@@ -134,12 +134,15 @@ where it installs (Antigravity: `~/.local/bin/agy`, else `agy` on the PATH, else
   runs only Gemini, the Gemini windows decide the login's room as Claude's
   and Codex's do, `blocked` when either is under 1%, and the others never
   decide it: nor when a block ends, nor whether a login a turn ran dry is
-  back. On `agy`, which runs both, each group decides for its own models
-  (`runner/src/runner/models.ts`): the login is `blocked` only when every
-  group is out (until the first one resets), a turn that runs out marks only
-  its own group's window empty while the other has room, a pool moves or
-  waits a thread by its model's group, and either group coming back counts
-  the login back. `plan` is session/new's `_meta.antigravity.tier.name`
+  back. On `agy`, once its model list shows Claude models, each group decides
+  for its own models (`viewForModel` in `runner/src/runner/models.ts`): the
+  login is `blocked` only when every group is out (until the first that says
+  when resets), a turn that runs out marks only its own group's window at 0%,
+  held there until its reset or a reading with more room in that group than
+  it had then, and pools, waits and schedules judge each login by the group
+  of the model a turn there would run (on another provider, the one a move
+  gives it). Either group coming back counts a login a turn ran dry back.
+  Remaining fractions are rounded down. `plan` is session/new's `_meta.antigravity.tier.name`
   ("Google AI Ultra"), sent only with a reading (for `agy`, the one its last
   model list saw). An answer that doesn't read, or no Gemini group (or two),
   is no reading: nothing is recorded and nothing is shown as an error. The
