@@ -3816,8 +3816,8 @@ test('postponing to a date at or before local 9 a.m. leaves the board and wake q
   assert.deepEqual(c.forThread(threadId)!.events, queuedAtNine);
 });
 
-test('the legacy card Not now reply postpones the decision and its date survives a restart', async (t) => {
-  const { c, h, project, claude, home } = setup();
+test('the legacy card Not now reply closes the decision for good, with no wake to ask again', async (t) => {
+  const { c, h, project, claude } = setup();
   t.after(() => c.stop());
   const { coordinator } = c.create({ projectId: project.id, accountId: 'claude-3' });
   const { threadId } = coordinator;
@@ -3831,38 +3831,43 @@ test('the legacy card Not now reply postpones the decision and its date survives
   });
   session.result('completed');
   await tick();
-  const before = h.runner.get(threadId);
-  const id = before.asks?.[0]?.taskId;
+  const id = h.runner.get(threadId).asks?.[0]?.taskId;
   assert.ok(id);
-  assert.equal(c.get(project.id).loops[0]?.id, id);
   h.runner.send(threadId, 'Not now', [], { answers: [{ action: 'Choose a room', answer: 'Not now' }] });
   await tick();
   const current = c.get(project.id).taskBoard.tasks[0]!;
-  assert.equal(current.state, 'postponed');
-  assert.equal(current.decision?.recommendation, 'Blue room');
-  assert.equal(current.decision?.answer, undefined);
-  const date = new Date(h.clock.now() + 3 * 86_400_000);
-  const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  coordinatorMethods(c)['coordinators.postponeTask']({ projectId: project.id, taskId: id, due: { type: 'date', date: day } });
-  date.setHours(9, 0, 0, 0);
-  h.runner.flush();
-  c.stop();
-  const sent: string[] = [];
-  const fresh = recoverFresh(h, home, (host) => {
-    const send = host.send.bind(host);
-    host.send = (thread, message, ...rest) => {
-      if (thread === threadId && message.includes('postponed task is due')) sent.push(message);
-      return send(thread, message, ...rest);
-    };
+  assert.equal(current.state, 'done');
+  assert.equal(current.decision?.answer, 'Not now');
+  const turns = claude.sessions.length;
+  h.clock.advance(3 * 86_400_000);
+  await tick();
+  assert.equal(c.forThread(threadId)!.events.some((event) => event.text.includes('postponed task is due')), false);
+  assert.equal(claude.sessions.length, turns);
+});
+
+test('Not now on the decision card closes it without a wake', async (t) => {
+  const { c, h, project, claude } = setup();
+  t.after(() => c.stop());
+  const { coordinator } = c.create({ projectId: project.id, accountId: 'claude-3' });
+  const { threadId } = coordinator;
+  await tick();
+  const session = claude.sessions.at(-1)!;
+  session.out({
+    kind: 'event', event: {
+      type: 'tool.call', itemId: 'card', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn',
+      input: { needs: 'you', asks: [{ action: 'Make the filming plan?', why: 'Week starts', options: ['Make it', 'Not now'], suggested: 0 }] },
+    },
   });
-  t.after(() => fresh.c.stop());
-  (fresh.host.clock as FakeClock).advance(date.getTime() - h.clock.now() - 1);
-  assert.equal(sent.length, 0);
-  (fresh.host.clock as FakeClock).advance(1);
-  assert.equal(sent.length, 1);
-  assert.match(sent[0]!, new RegExp(id));
-  assert.equal(fresh.c.get(project.id).taskBoard.tasks[0]?.state, 'todo');
-  assert.equal(fresh.host.get(threadId).asks?.length ?? 0, 0);
+  session.result('completed');
+  await tick();
+  const id = h.runner.get(threadId).asks?.[0]?.taskId;
+  assert.ok(id);
+  const events = c.forThread(threadId)!.events.length;
+  coordinatorMethods(c)['coordinators.answerDecision']({ projectId: project.id, taskId: id, answer: 'Not now' });
+  const task = c.get(project.id).taskBoard.tasks.find((record) => record.id === id)!;
+  assert.equal(task.state, 'done');
+  assert.equal(task.decision?.answer, 'Not now');
+  assert.equal(c.forThread(threadId)!.events.length, events);
 });
 
 test('a phone reply can answer one published choice and a thread-key send has agent provenance', async (t) => {

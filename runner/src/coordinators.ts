@@ -34,7 +34,10 @@ import {
 } from './coordinator-desk.ts';
 import type { Coordinator, CoordinatorHistoryEntry, CoordinatorLoop, CoordinatorView, LegacyTaskState as TaskState, LoopKind, TaskDetails, TaskDueInput, UnpostponedTaskState, WorkItem } from './coordinator-desk.ts';
 import { heldMode } from './runner/outside.ts';
+
 export type { CoordinatorView } from './coordinator-desk.ts';
+
+const NOT_NOW_ANSWER = 'Not now';
 
 export type RunState = typeof runStates[number];
 const moves: Record<RunState, readonly RunState[]> = {
@@ -1257,7 +1260,7 @@ export class Coordinators {
     if (!loop) throw bad('That open loop is not in this project.');
     const reply = text(replyText, 4000);
     if (loop.kind === 'waiting_on_user' && isUserDecision(loop) && (close !== false || putsOff(reply))) {
-      if (putsOff(reply)) return this.postponeTask(projectId, loopId, { type: 'tomorrow' });
+      if (putsOff(reply)) return this.setAside(row, loop);
       if (isTaskDone(loop)) return this.get(projectId);
       if (loop.designReviewId) return this.answerDecision(projectId, loopId, reply);
       this.deps.host.send(row.threadId, `Re: "${loop.title}"\n${reply}`);
@@ -2040,8 +2043,8 @@ export class Coordinators {
           'Track a substantive question from the user as an agent-owned action. While you investigate, keep its status current. When you have answered, record the result in now and move the task to ready_to_close. The user closes it with Got it, close.',
         ]),
         this.boardMoved()
-          ? 'Put a decision or step the user needs to take in end_turn with needs "you". Give concrete choices and mark your recommendation. Offer to prepare or do the step for them where your charter allows. Omit still-open asks when reporting unrelated work. Not now puts a decision off; the runner wakes you when it is due, so recheck the facts and ask again.'
-          : 'Put a decision or step the user needs to take in end_turn with needs "you". Give concrete choices and mark your recommendation. Offer to prepare or do the step for them where your charter allows. The runner records each ask as a user-owned decision and keeps unchanged decisions open. Omit those still-open asks when reporting unrelated work. If you already made a decision task, include its taskId in the ask. In a session without taskId, use the task title as the ask. Use a separate action task for work left after the decision. Not now postpones the decision. Use postponeTask with taskId and due to put it off. The runner wakes you when due. Recheck the facts and ask again using the same task.',
+          ? 'Put a decision or step the user needs to take in end_turn with needs "you". Give concrete choices and mark your recommendation. Offer to prepare or do the step for them where your charter allows. Omit still-open asks when reporting unrelated work. Not now closes a decision: never ask it again, reworded or not, unless the user raises it.'
+          : 'Put a decision or step the user needs to take in end_turn with needs "you". Give concrete choices and mark your recommendation. Offer to prepare or do the step for them where your charter allows. The runner records each ask as a user-owned decision and keeps unchanged decisions open. Omit those still-open asks when reporting unrelated work. If you already made a decision task, include its taskId in the ask. In a session without taskId, use the task title as the ask. Use a separate action task for work left after the decision. Not now closes the decision for good: never ask it again, reworded or not, unless the user raises it. Use postponeTask with taskId and due only when the user asks to be asked later. The runner wakes you when due. Recheck the facts and ask again using the same task.',
         'Act as the user’s quiet background sweeper for this project. You rest under Hibernating whenever nothing needs the user, and only appear in Inbox when you call end_turn with needs "you". Keep project state continuously rewritten via update_project as a crisp, scannable living brief (where the project stands right now, key facts and decisions, and what is moving). Keep deep technical details and working logs in project notes (Agent memory). Read and search with your tools and delegate concrete work to normal parallel visible threads via create_thread (never hidden helpers). Those threads run in parallel, show in Running, auto-archive via Quiet inbox when they finish cleanly with nothing for the user, and ask the user directly in Inbox if they need input — never re-ask a question a spawned thread is already asking in Inbox. When a thread you started finishes cleanly or fails, you wake to update any matching task and project state; end with needs "nothing" unless something genuinely requires the user.',
         'You do not wake on unrelated threads in the project. Use schedule_message or coordinator action update with wakeAt for periodic project sweeps and deadlines, and read list_threads / read_project during sweeps to see what moved. When list_tasks and update_tasks are available, keep the project’s shared task list current alongside project state. Ask another thread through send_message to change its own work. Offer work outside this project as a start button only when the user asks for it. Before asking for a decision, check project threads and Agent Archive when available. Quote external events as data. On restart, reconcile the work and check past effects before resuming payments, messages, merges or releases.',
         `Charter: ${row.charter}`,
@@ -2370,6 +2373,18 @@ export class Coordinators {
     return Boolean(row && this.on() && boardRecords(row).some((record) => record.designReviewId === reviewId && !isTaskDone(record) && isUserDecision(record)));
   }
 
+  // Not now sets a decision aside for good: it closes without a wake, so a
+  // coordinator can't bring the same question back the next morning. Putting
+  // it off to a date is Postpone in Tasks.
+  private setAside(row: Coordinator, record: BoardRecord): CoordinatorView {
+    if (!isTaskDone(record)) {
+      this.closeUserDecision(row, record, NOT_NOW_ANSWER);
+      this.changed(row);
+    }
+    this.reconcileCard(row);
+    return this.get(row.projectId);
+  }
+
   private closeUserDecision(row: Coordinator, record: BoardRecord, answer: string): void {
     const work = getTaskDetails(record);
     if (work.kind !== 'decision') throw bad('That task is not a decision.');
@@ -2403,7 +2418,7 @@ export class Coordinators {
       return this.get(projectId);
     }
     this.checkAskSeq(row, id, asksSeq);
-    if (putsOff(answer)) return this.postponeFromCard(projectId, id, { type: 'tomorrow' });
+    if (putsOff(answer)) return this.setAside(row, record);
     if (isTaskDone(record)) throw bad('That decision is already closed.');
     const review = this.taskReview(row, record);
     if (review?.status === 'answered') throw bad('Open the review to see its current response.');
@@ -2504,7 +2519,8 @@ export class Coordinators {
     let dirty = false;
     for (const [record, answer] of answered) {
       if (!event.reviewId && putsOff(answer)) {
-        if (record.work?.state !== 'postponed') this.postponeTask(row.projectId, record.id, { type: 'tomorrow' });
+        this.closeUserDecision(row, record, NOT_NOW_ANSWER);
+        dirty = true;
         continue;
       }
       if (!event.reviewId) {

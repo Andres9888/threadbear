@@ -1527,7 +1527,9 @@ Linear-style list grouped by urgency (**Needs you**, **In progress**,
 open its slide-in detail sheet, step through tasks one by one with the up/down
 arrows, answer decisions, mark your step **Done**, postpone with **Not now**
 (tomorrow at 9 a.m., a date you pick or once another task is done), confirm
-finished work with **Got it, close**, or **Undo** a close.
+finished work with **Got it, close**, or **Undo** a close. **Not now** on a
+coordinator's question card closes that decision for good: the coordinator
+won't ask it again unless you bring it up.
 
 Beside the conversation sits the **Project brief**: a calm, read-only living
 document the coordinator keeps up to date with where the project stands,
