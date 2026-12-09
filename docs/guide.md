@@ -391,7 +391,9 @@ On the desktop, a review opens in the pane beside the thread, which widens to
 fit a page and restores the widths when you send a reply or close it. You see
 one option at a time: its pictures, pages, clips and sounds one under the other,
 with the agent's notes under each. On macOS 14+, HTML pages run live (sealed
-offline), clips play in place and sounds have a play bar; once you've clicked in
+offline); one that freezes the review, or keeps the Mac's processor or memory
+busy, is stopped within a few seconds and shows its picture with a line saying
+why. Clips play in place and sounds have a play bar; once you've clicked in
 the pane, Space plays or pauses the clip or sound you're on. On Windows and
 Linux, pictures, marks and notes render natively in the pane and clips, sounds
 and pages open in their own apps. A note with a small coloured ring points at
