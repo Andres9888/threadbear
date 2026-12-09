@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import { convexPoster, type ConvexPost } from './convex-post.ts';
 
-export type GitToken = { username: string; password: string; expiresAt: number };
+type GitToken = { username: string; password: string; expiresAt: number };
 
 // The fields of git's request, up to its blank line.
 function requestFields(text: string): Map<string, string> {
@@ -60,7 +60,7 @@ export function asksForOwnRepo(operation: string, request: string, origin: strin
 }
 
 /** git's answer: the user, the token and, for git 2.41 and later, when it expires. */
-export function credentialAnswer(t: GitToken): string {
+function credentialAnswer(t: GitToken): string {
   if (/[\n\r\0]/.test(t.username + t.password)) throw new Error('The backend sent a token git can not take.');
   return `username=${t.username}\npassword=${t.password}\npassword_expiry_utc=${Math.floor(t.expiresAt / 1000)}\n`;
 }
