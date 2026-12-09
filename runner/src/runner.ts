@@ -100,12 +100,15 @@ import { fileContext } from './adapters/claude/normalize.ts';
 import type { Models } from './models/index.ts';
 import {
   formatActiveRelayMessage,
+  formatAskSettledForAgent,
+  formatAskSettledNote,
   formatSiblingNotesLead,
   isEligibleSiblingRecord,
   isFolderPrivate,
   MAX_SIBLING_NOTES,
   rankSiblingThreads,
   selectRelatedThreadsLead,
+  type OpenAskCard,
   type RelayAction,
   type RelayDeliveryOutcome,
   type SiblingCandidate,
@@ -260,6 +263,9 @@ export type RunnerUpdates = {
 // and a folder move.
 export type ThreadActivity =
   | { kind: 'turn.start'; threadId: string }
+  // Mike wrote in it (crossThreadSharing: asks his words settle on other
+  // threads' cards, cross-thread.ts).
+  | { kind: 'owner-message'; threadId: string }
   // Any completed turn (its CLI's own too) in a thread another is waiting
   // on for something in particular, for the librarian to judge (met).
   | { kind: 'waited-on'; threadId: string }
@@ -3228,6 +3234,7 @@ export class Runner {
     if (!isCarryOn(msg)) turn.newWork = true;
     if (fromMike(msg.text, msg)) turn.byMike = true;
     if (msg.byOwner) st.rec.lastMikeSeq = Math.max(st.rec.lastMikeSeq ?? 0, event.seq);
+    if (msg.byOwner && this.crossThreadOn?.()) this.tellActivity({ kind: 'owner-message', threadId: st.rec.id });
     this.noteFromThread(st, turn, msg.text, event.seq);
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) turn.fromCoordinatorTasks = true;
     // He wrote again, so the turn owes him another reply; any earlier
@@ -3385,6 +3392,7 @@ export class Runner {
     if (!isCarryOn(msg)) rt.turn.newWork = true;
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
     if (msg.byOwner) rec.lastMikeSeq = Math.max(rec.lastMikeSeq ?? 0, messageSeq);
+    if (msg.byOwner && this.crossThreadOn?.()) this.tellActivity({ kind: 'owner-message', threadId: rec.id });
     this.noteFromThread(st, rt.turn, msg.text, messageSeq);
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) rt.turn.fromCoordinatorTasks = true;
     if (msg.ceiling !== undefined) rt.turn.ceilings = new Map([[msg.turnId, msg.ceiling]]);
@@ -7566,29 +7574,7 @@ export class Runner {
         return 'skipped';
       }
     }
-    const prevNotes = receiver.rec.siblingNotes;
-    const existing = (prevNotes ?? []).filter((n) => n.fromId !== req.senderId || n.told);
-    const settled = existing.filter((n) => n.told && !n.told.inFlight);
-    const pending = existing.filter((n) => !n.told || n.told.inFlight);
-    pending.push({
-      fromId: req.senderId,
-      fromTitle: sender.rec.title,
-      at: this.isoNow(),
-      summary: req.summary.slice(0, 400),
-      ceiling,
-    });
-    receiver.rec.siblingNotes = [...settled.slice(-MAX_SIBLING_NOTES), ...pending.slice(-MAX_SIBLING_NOTES)];
-    // Flush the thread record immediately so a crash cannot leave librarian.json's
-    // dedupe entry saved while the queued note was lost; roll back on write failure.
-    try {
-      this.store.save(receiver.rec);
-    } catch (e) {
-      if (prevNotes === undefined) delete receiver.rec.siblingNotes;
-      else receiver.rec.siblingNotes = prevNotes;
-      this.log.warn('could not persist cross-thread sibling note', { receiverId: req.receiverId, error: String(e) });
-      return 'skipped';
-    }
-    this.markDirty(receiver);
+    if (!this.queueSiblingNote(sender, receiver, req.summary.slice(0, 400), ceiling)) return 'skipped';
     try {
       this.emit(receiver, {
         type: 'system.note',
@@ -7598,6 +7584,102 @@ export class Runner {
       this.log.warn('could not emit cross-thread note', { receiverId: req.receiverId, error: String(e) });
     }
     return 'noted';
+  }
+
+  // A ceiling-checked note from `sender` for `receiver`'s agent, told with its
+  // next message (takeSiblingNotes); one from the same thread still untold is
+  // replaced. Returns how to take it back, or nothing when it couldn't be kept.
+  private queueSiblingNote(sender: ThreadState, receiver: ThreadState, summary: string, ceiling: PermissionMode): { undo(): void } | undefined {
+    const prevNotes = receiver.rec.siblingNotes;
+    const existing = (prevNotes ?? []).filter((n) => n.fromId !== sender.rec.id || n.told);
+    const settled = existing.filter((n) => n.told && !n.told.inFlight);
+    const pending = existing.filter((n) => !n.told || n.told.inFlight);
+    pending.push({ fromId: sender.rec.id, fromTitle: sender.rec.title, at: this.isoNow(), summary, ceiling });
+    receiver.rec.siblingNotes = [...settled.slice(-MAX_SIBLING_NOTES), ...pending.slice(-MAX_SIBLING_NOTES)];
+    const undo = () => {
+      if (prevNotes === undefined) delete receiver.rec.siblingNotes;
+      else receiver.rec.siblingNotes = prevNotes;
+    };
+    // Flush the thread record immediately so a crash cannot leave librarian.json's
+    // dedupe entry saved while the queued note was lost; roll back on write failure.
+    try {
+      this.store.save(receiver.rec);
+    } catch (e) {
+      undo();
+      this.log.warn('could not persist cross-thread sibling note', { receiverId: receiver.rec.id, error: String(e) });
+      return undefined;
+    }
+    this.markDirty(receiver);
+    return { undo };
+  }
+
+  // The asks still open on an idle inbox thread's card, for the librarian's
+  // check of what Mike has already settled in another thread (cross-thread.ts,
+  // "Asks settled elsewhere"): not ones he ticked, ones already handled
+  // elsewhere, the runner's own rule asks, or a coordinator's card, whose
+  // asks its task board settles.
+  openAsksFor(threadId: string): OpenAskCard | undefined {
+    if (!this.crossThreadOn?.()) return undefined;
+    const st = this.threads.get(threadId);
+    if (!st || st.rt.deleted || this.threadStatus(threadId) !== 'inbox') return undefined;
+    const { rec } = st;
+    const card = rec.needs;
+    if (!card?.asks?.length || card.needs !== 'you' || card.seq !== rec.lastTurnCompletedSeq) return undefined;
+    if (this.coordinators?.forThread(rec.id)) return undefined;
+    const done = new Set([...(card.ticked ?? []), ...(card.resolved ?? [])]);
+    const rules = new Set(rec.ruleAsks?.seq === card.seq ? rec.ruleAsks.items.map((h) => h.index) : []);
+    const asks = card.asks.flatMap((a, index) =>
+      done.has(index) || rules.has(index)
+        ? []
+        : [{ index, action: a.action, ...(a.why ? { why: a.why } : {}), ...(a.options?.length ? { options: a.options } : {}), ...(a.links?.length ? { links: a.links.map((l) => l.url) } : {}) }],
+    );
+    return asks.length ? { seq: card.seq, asks } : undefined;
+  }
+
+  // Ticks asks off an idle inbox thread's card as handled elsewhere: Mike
+  // already settled them by what he said in `senderId` (the librarian's Opus
+  // gate agreed, cross-thread.ts). No turn starts. The transcript says which
+  // and why, and the thread's agent hears with its next message, under the
+  // same ceiling as any cross-thread note. With every ask ticked the card is
+  // cleared (summary). Only the card the librarian judged: one answered or
+  // replaced meanwhile is left alone.
+  settleAsksElsewhere(req: { senderId: string; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped' {
+    if (!this.crossThreadOn?.()) return 'skipped';
+    const ceiling = this.mayShareThreads(req.senderId, req.receiverId);
+    if (!ceiling) return 'skipped';
+    const sender = this.threads.get(req.senderId);
+    const receiver = this.threads.get(req.receiverId);
+    const card = this.openAsksFor(req.receiverId);
+    if (!sender || !receiver || sender.rt.deleted || receiver.rt.deleted || !card || card.seq !== req.asksSeq) return 'skipped';
+    const items = req.items.flatMap((x) => {
+      const ask = card.asks.find((a) => a.index === x.index);
+      return ask && x.summary.trim() ? [{ index: x.index, action: ask.action, summary: x.summary.trim() }] : [];
+    });
+    if (!items.length) return 'skipped';
+    const { rec } = receiver;
+    const caughtUp = rec.lastSeenSeq >= rec.lastSeq;
+    const note = this.queueSiblingNote(sender, receiver, formatAskSettledForAgent(items), ceiling);
+    if (!note) return 'skipped';
+    try {
+      this.resolveAsks(receiver, items.map((x) => x.index));
+    } catch (e) {
+      note.undo();
+      this.markDirty(receiver);
+      this.log.warn('could not tick asks settled in another thread', { senderId: req.senderId, receiverId: req.receiverId, error: String(e) });
+      return 'skipped';
+    }
+    for (const x of items) {
+      try {
+        this.emit(receiver, { type: 'system.note', text: formatAskSettledNote(sender.rec, x.action, x.summary) });
+      } catch (e) {
+        this.log.warn('could not emit asks-settled note', { receiverId: req.receiverId, error: String(e) });
+      }
+    }
+    // He did it himself, in the other thread: a card he had already seen
+    // doesn't go unread again for losing a question.
+    if (caughtUp) rec.lastSeenSeq = rec.lastSeq;
+    this.markDirty(receiver);
+    return 'settled';
   }
 
   // Related recent threads prepended once to a fresh thread's first message

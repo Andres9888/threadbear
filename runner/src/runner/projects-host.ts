@@ -86,6 +86,37 @@ export const projectsHostPart = {
     return { first: first ? cut(first) : undefined, ...(opening.images ? { firstImages: opening.images } : {}), recent };
   },
 
+  // Mike's latest message in a thread (rec.lastMikeSeq), what its agent
+  // last said before it (the question he was answering) and what it has
+  // said since, each cut to `chars`: what the librarian goes by when it
+  // checks whether he has already settled another thread's ask here
+  // (cross-thread.ts, "Asks settled elsewhere"). Read from his message
+  // itself, not the gist's last few: a long turn's progress notes push it out.
+  ownerSaid(this: Runner, threadId: string, opts: { chars?: number } = {}): { seq: number; said: string; before?: string; after?: string } | undefined {
+    const st = this.threads.get(threadId);
+    const seq = st?.rec.lastMikeSeq;
+    if (!st || st.rt.deleted || !seq) return undefined;
+    const chars = opts.chars ?? 1200;
+    const cut = (t: string) => (t.length > chars ? t.slice(0, chars) + '…' : t);
+    const log = this.store.log(st.rec.id);
+    if (seq > log.lastSeq || cutOut(st.rec, seq)) return undefined;
+    const said = log.read(seq, seq).map(gistOf).find((g) => g?.who === 'user');
+    if (!said?.text.trim()) return undefined;
+    const agentIn = (from: number, to: number): string | undefined => {
+      for (let end = to; end >= from; end -= 200) {
+        for (const e of log.read(Math.max(from, end - 199), end).reverse()) {
+          const g = cutOut(st.rec, e.seq) ? undefined : gistOf(e);
+          if (g?.who === 'assistant') return cut(g.text);
+        }
+      }
+      return undefined;
+    };
+    // Back no further than 400 events for what he was answering.
+    const before = agentIn(Math.max(1, seq - 400), seq - 1);
+    const after = agentIn(seq + 1, log.lastSeq);
+    return { seq, said: cut(said.text), ...(before ? { before } : {}), ...(after ? { after } : {}) };
+  },
+
   // What a thread has said after `seq` that a wait on it for something in
   // particular goes by (workSaid): the last `n` of it, oldest first, each
   // cut to `chars`; with `agent`, only its agent's words. A wait has nothing

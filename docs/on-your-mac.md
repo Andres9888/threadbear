@@ -1113,6 +1113,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   second opinion on any proposed relay) to steer running threads, settle
   stale inbox duplicates, or queue quiet notes for the next turn without
   pushing into snoozed, archived, private or outside-tainted threads.
+  A few seconds after you write in a thread, and when a turn ends with a
+  card of questions, the same two models are also sent your latest message
+  there (with its agent's words just before and since) and the open
+  questions of idle inbox threads that name that thread or read alike, to
+  tick off any you have already settled.
   Mike's publishing runner also sends commit messages to Opus through its
   Claude pool when preparing a daily release, to write the plain-language release notes.
   The input includes subjects and bodies of merged commits, including pull requests.

@@ -902,6 +902,16 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   worded from the signed proposal (`Add this rule to <where>: "<line>"`, the line Markdown-escaped, options `Add` and `Skip`),
   so the card needs Mike. Add or Skip in `answers` approves or dismisses it once the ask's signed binding holds and the proposal is what it showed (no Add from a phone view the scrubbing changed);
   settled in Librarian or already in the rules, the ask is `resolved`. More in runner/src/experiments/memoryVault.md.
+- **Asks settled elsewhere.** With the crossThreadSharing experiment on, an ask on an idle inbox thread's open card
+  that Mike has already settled by what he said in another thread (he made that decision there, or started or turned
+  down the job it offers) is `resolved` by the runner (`settleAsksElsewhere`), once the librarian's small model has
+  picked it and its strong one has agreed. No turn starts: a `system.note` in the thread says which ask and which
+  thread handled it, and its agent hears with his next message, as a cross-thread note under the same ceiling. A card
+  he had already seen stays seen. An ask he settled only part of there stays open, and the thread gets a quiet
+  cross-thread note of what is under way, once for each card and thread. The check runs a few seconds after he writes in a thread, and when a turn ends with
+  a card, against threads he wrote in during the last day. Not for ticked asks, rule asks or a coordinator's card.
+  Mike, 9 Dec 2026: he picked a fix in one thread and started a job in another, and a third thread's card, written
+  before either, still asked whether to start both. More in runner/src/experiments/crossThreadSharing.md.
 
 ```ts
 type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] }
