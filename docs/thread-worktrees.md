@@ -83,7 +83,10 @@ lock it changed) and `scripts/sync-main.sh` move it, and when a worktree is
 set up or borrowed, each one behind its `package-lock.json` is rebuilt
 (`runner/src/main-installs.ts`; `node runner/src/main-installs.ts <main>`
 does it by hand): `npm ci` of main's commit in the runner's data dir, from
-what that commit has alone, renamed in. npm never runs in the checkout, so
+what that commit has alone, renamed in, and only for a commit a landing, a
+fetch from GitHub or `tb updates approve` vouched for (a main moved any
+other way waits for that; worktree setup meanwhile gives a new worktree an
+install of its own). npm never runs in the checkout, so
 nothing uncommitted there (or hidden from git status) reaches it, and
 uncommitted changes don't stop it. On 8 Dec a landing added a package, an
 uncommitted doc in the main checkout stopped the only refresh there was,

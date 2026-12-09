@@ -640,7 +640,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     const moved = await untrustedGit(target.mainCheckout, ['diff', '--name-only', '-z', before, after, '--', ':(glob)**/package-lock.json']);
     const dirs = moved.ok ? moved.stdout.split('\0').filter(Boolean).map((f) => path.dirname(f)) : [];
     if (dirs.length) {
-      await refreshMainInstalls(target.mainCheckout, { dirs, onlyLinked: true, log: (line) => console.log(line) }).catch((e: unknown) => {
+      await refreshMainInstalls(target.mainCheckout, { dirs, onlyLinked: true, home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
         console.log(`Landed, but the main checkout's node_modules couldn't be brought up to its lock: ${(e as Error).message}`);
       });
     }

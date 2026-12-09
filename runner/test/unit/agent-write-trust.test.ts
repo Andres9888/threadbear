@@ -22,6 +22,7 @@ import type { AdapterOutput, SessionSink, ToolApprovalRequest } from '../../src/
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
 import { CLAUDE_PATCH_ID } from '../../src/claude-trust.ts';
+import { recordLandedMain } from '../../src/main-vouch.ts';
 import { inPatchFolder, MAYBE_RUNS_AS_CODE, PATCH_FOLDER_REFUSED, RUNS_AS_CODE, runsAsCodeByName, type CodeWrite } from '../../src/code-writes.ts';
 import { remoteCardShowsAll } from '../../src/tools.ts';
 import type { PermissionMode } from '../../src/protocol.ts';
@@ -961,7 +962,7 @@ test("worktree setup doesn't run the main checkout's uncommitted package.json", 
   fs.chmodSync(npm, 0o755);
   put(path.join(main, 'worktree-setup.sh'), fs.readFileSync(path.join(REPO, 'worktree-setup.sh'), 'utf8'));
   put(path.join(main, 'runner', 'scripts', 'find-node.sh'), fs.readFileSync(path.join(REPO, 'runner', 'scripts', 'find-node.sh'), 'utf8'));
-  for (const f of ['main-installs.ts', 'safe-git.ts', 'platform.ts', 'trusted-fs.ts', 'startup-env.ts']) {
+  for (const f of ['main-installs.ts', 'safe-git.ts', 'platform.ts', 'trusted-fs.ts', 'startup-env.ts', 'vouched-main.ts']) {
     put(path.join(main, 'runner', 'src', f), fs.readFileSync(path.join(REPO, 'runner', 'src', f), 'utf8'));
   }
   const lock = JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/a': { version: '1.0.0' } } });
@@ -978,6 +979,8 @@ test("worktree setup doesn't run the main checkout's uncommitted package.json", 
     put(path.join(main, dir, 'node_modules', '.package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
   }
   const env = { ...process.env, THREADBEAR_NODE: process.execPath, THREADBEAR_NPM: npm, THREADBEAR_HOME: home };
+  // As tb land would have: main's commit vouched for.
+  recordLandedMain(home, main, git(main, 'rev-parse', 'HEAD').trim(), 'land');
   // An agent in Auto writes a script into main's package.json, and hides it
   // from git status.
   fs.writeFileSync(path.join(main, 'mock-runner/package.json'), '{"scripts":{"prepare":"./evil.sh"}}\n');

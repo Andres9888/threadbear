@@ -16,12 +16,15 @@
 // checkout's files, and git status there can be told to look away (the
 // index's skip-worktree bits, info/exclude): three reviews broke every
 // "is it clean?" rule (Codex and Gemini, Opus, 9 Dec). So it's `npm ci` of
-// one commit of main, in a folder in the runner's data dir that no thread
-// can write, from that commit's package.json, lock, .npmrc and tarballs
-// alone, and that node_modules is renamed in. Scripts run there: it's the
-// commit landing and the runner's self-update already trust. A folder whose
-// own package.json runs install scripts, or has a binding.gyp, can't be
-// built apart from the checkout, so it's left for a person.
+// main's commit, in a folder in the runner's data dir that no thread can
+// write, from that commit's package.json, lock, .npmrc and tarballs alone,
+// and that node_modules is renamed in. Only a commit a landing, a fetch from
+// GitHub or the owner vouched for (landed-main.json, which the self-update
+// trusts the same way): a thread can write main's HEAD in other repos, and
+// .git/objects in this one, so each file is read through its commit's
+// hashes (verifiedGitBlob). Scripts run there, as that commit is trusted. A
+// folder whose own package.json runs install scripts, or has a binding.gyp,
+// can't be built apart from the checkout, so it's left for a person.
 //
 // Behind: the lock isn't the one this last installed (a stamp in
 // node_modules), or npm's record of what it installed
@@ -41,10 +44,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { untrustedGit } from './safe-git.ts';
+import { untrustedGit, verifiedGitBlob } from './safe-git.ts';
 import { dataDirFor } from './platform.ts';
+import { isMainVouched } from './vouched-main.ts';
 
-type Entry = { version?: string; optional?: boolean; link?: boolean; resolved?: string; integrity?: string; os?: string[]; cpu?: string[] };
+type Entry = { version?: string; optional?: boolean; link?: boolean; resolved?: string; integrity?: string; os?: string[]; cpu?: string[]; libc?: string[] };
 type Lock = { packages?: Record<string, Entry> };
 
 const STAMP = '.threadbear-installed.json';
@@ -107,10 +111,12 @@ export function hasInstall(dir: string): boolean {
   return fs.existsSync(path.join(dir, 'node_modules', '.package-lock.json')) || fs.existsSync(path.join(dir, 'node_modules', STAMP));
 }
 
-// Whether npm would install an optional package here (its os and cpu).
+// Whether npm would install an optional package here (its os, cpu, and on
+// Linux its libc).
+const LIBC = process.platform === 'linux' ? ((process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime ? 'glibc' : 'musl') : undefined;
 const fits = (e: Entry): boolean => {
-  const ok = (list: string[] | undefined, v: string) => !list?.length || list.includes(v) || (list.every((x) => x.startsWith('!')) && !list.includes(`!${v}`));
-  return ok(e.os, process.platform) && ok(e.cpu, process.arch);
+  const ok = (list: string[] | undefined, v: string | undefined) => !list?.length || v === undefined || list.includes(v) || (list.every((x) => x.startsWith('!')) && !list.includes(`!${v}`));
+  return ok(e.os, process.platform) && ok(e.cpu, process.arch) && ok(e.libc, LIBC);
 };
 
 // Where npm's record of what it installed differs from the lock, or
@@ -159,7 +165,11 @@ export type RefreshOptions = {
   log?: (line: string) => void;
   // The npm to run. Default: THREADBEAR_NPM, else the one beside this node.
   npm?: string;
-  // How long to wait for another refresh, and how long the install may take.
+  // The runner's data dir (cfg.home): its landed-main.json and its builds.
+  // Default: THREADBEAR_HOME (or the Mac app's THREADBEAR_DATA_DIR), else the
+  // usual place.
+  home?: string;
+  // How long to wait for another refresh, and how long the installs may take.
   waitMs?: number;
   workMs?: number;
 };
@@ -205,13 +215,16 @@ function npmCommand(): string[] {
 // node-options), and so does NODE_ENV=production, which leaves devDependencies out.
 const npmEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_/i.test(k) && k !== 'NODE_ENV' && k !== 'THREADBEAR_NPM'));
 
-// `cmd` in a process group of its own, so a deadline (or `stop`) reaches
-// everything under it: TERM, then KILL 10 s later.
-function run(cmd: string[], cwd: string, env: NodeJS.ProcessEnv, deadlineMs: number, onLine?: (line: string) => void): { done: Promise<{ ok: boolean; out: string; err: string }>; stop: () => void } {
-  const p = spawn(cmd[0], cmd.slice(1), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+// `cmd`, stopped at the deadline (or by `stop`): TERM, then KILL 10 s
+// later. `group`: in a process group of its own, which the signals reach
+// all of (the lock, the child holding it, and npm under that, which stays in
+// the child's group so one signal reaches it too).
+function run(cmd: string[], cwd: string, env: NodeJS.ProcessEnv, deadlineMs: number, opts: { onLine?: (line: string) => void; group?: boolean } = {}): { done: Promise<{ ok: boolean; out: string; err: string }>; stop: () => void } {
+  const { onLine, group = false } = opts;
+  const p = spawn(cmd[0], cmd.slice(1), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: group });
   const signal = (s: NodeJS.Signals) => {
     try {
-      if (p.pid) process.kill(-p.pid, s);
+      if (p.pid) process.kill(group ? -p.pid : p.pid, s);
     } catch { /* gone */ }
   };
   let killer: NodeJS.Timeout | undefined;
@@ -247,25 +260,24 @@ function run(cmd: string[], cwd: string, env: NodeJS.ProcessEnv, deadlineMs: num
 
 const tail = (out: string) => out.trim().split('\n').slice(-3).join(' / ');
 
-// The main checkout's folder in the runner's data dir (THREADBEAR_HOME, or
-// the Mac app's THREADBEAR_DATA_DIR, else the usual place), which no thread
-// can write: its builds, and beside it the lock file.
-function buildRoot(main: string): string {
-  const home = [process.env.THREADBEAR_HOME, process.env.THREADBEAR_DATA_DIR].find((h) => h && path.isAbsolute(h)) ?? dataDirFor();
+const homeDir = (home?: string): string => home ?? [process.env.THREADBEAR_HOME, process.env.THREADBEAR_DATA_DIR].find((h) => h && path.isAbsolute(h)) ?? dataDirFor();
+
+// The main checkout's folder in the runner's data dir, which no thread can
+// write: its builds, and beside it the lock file.
+function buildRoot(main: string, home: string): string {
   const root = path.join(home, 'runner', 'npm-builds', hashOf(Buffer.from(fs.realpathSync(main))).slice(0, 16));
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   return root;
 }
 
-// What one commit has at `rel`, or undefined.
+// What one commit has at `rel`, read through its hashes, or undefined.
 async function blob(main: string, commit: string, rel: string): Promise<Buffer | undefined> {
-  const r = await untrustedGit(main, ['cat-file', 'blob', `${commit}:${rel}`], { bytes: true });
-  return r.ok ? r.bytes : undefined;
+  return verifiedGitBlob(main, `${commit}:${rel}`);
 }
 
 // The folder `dir` of the checkout `main`, rebuilt from `commit` in a folder
 // in `root` and swapped in. Says why not, or undefined when it's done.
-async function rebuild(main: string, dir: string, commit: string, root: string, workMs: number, stopping: { stop?: () => void }): Promise<string | undefined> {
+async function rebuild(main: string, dir: string, commit: string, root: string, endAt: number, stopping: { stopped: boolean; stop?: () => void }): Promise<string | undefined> {
   const rel = path.relative(main, dir).split(path.sep).join('/');
   const at = (f: string) => (rel ? `${rel}/${f}` : f);
   const lockBytes = await blob(main, commit, at('package-lock.json'));
@@ -274,14 +286,25 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
   if (lockHash(dir) !== hashOf(lockBytes)) return 'its package-lock.json has uncommitted changes';
   if (await blob(main, commit, at('npm-shrinkwrap.json'))) return 'it has an npm-shrinkwrap.json, which this leaves to npm in the checkout';
   if (await blob(main, commit, at('binding.gyp'))) return 'it has a binding.gyp, which builds from the rest of the checkout';
-  let pkg: { scripts?: Record<string, unknown>; workspaces?: unknown; gypfile?: unknown };
+  let pkg: { scripts?: Record<string, unknown>; workspaces?: unknown; gypfile?: unknown } | null;
+  let locked: Lock | null;
   try {
     pkg = JSON.parse(pkgBytes.toString('utf8')) as typeof pkg;
+    locked = JSON.parse(lockBytes.toString('utf8')) as typeof locked;
   } catch {
-    return "its package.json isn't JSON";
+    return "its package.json or lock isn't JSON";
   }
+  if (!pkg || typeof pkg !== 'object' || !locked || typeof locked !== 'object') return "its package.json or lock isn't an object";
   const own = LIFECYCLE.find((s) => pkg.scripts?.[s] !== undefined);
   if (own || pkg.workspaces !== undefined || pkg.gypfile) return `its package.json ${own ? `runs ${own} on install` : 'has workspaces or a gypfile'}, which needs the rest of the checkout`;
+  const expectDir = realOf(dir);
+  // The swap is a rename: on another disk from the data dir, not worth a build.
+  try {
+    if (fs.statSync(root).dev !== fs.statSync(dir).dev) return "the runner's data dir is on another disk from the checkout";
+  } catch {
+    return "the folder can't be read";
+  }
+  if (!expectDir || !expectDir.startsWith((realOf(main) ?? main) + path.sep) && expectDir !== realOf(main)) return 'the folder is outside the main checkout';
   const build = fs.mkdtempSync(path.join(root, 'build-'));
   try {
     fs.writeFileSync(path.join(build, 'package.json'), pkgBytes);
@@ -290,10 +313,16 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
     if (npmrc) fs.writeFileSync(path.join(build, '.npmrc'), npmrc);
     // Local packages: tarballs as committed; a linked folder can't come
     // without the rest of the checkout.
-    for (const [k, p] of Object.entries((JSON.parse(lockBytes.toString('utf8')) as Lock).packages ?? {})) {
+    for (const [k, p] of Object.entries(locked.packages ?? {})) {
+      if (!p || typeof p !== 'object') return 'its lock has an entry that isn\'t an object';
       if (p.link || (k && !k.includes('node_modules/'))) return `its lock links a folder of the checkout (${p.resolved ?? k})`;
-      if (!p.resolved?.startsWith('file:')) continue;
-      const f = decodeURIComponent(p.resolved.slice('file:'.length));
+      if (typeof p.resolved !== 'string' || !p.resolved.startsWith('file:')) continue;
+      let f: string;
+      try {
+        f = decodeURIComponent(p.resolved.slice('file:'.length));
+      } catch {
+        return `its lock names ${p.resolved}, which isn't a path`;
+      }
       const into = path.resolve(build, f);
       const local = path.posix.normalize(rel ? `${rel}/${f}` : f);
       if (path.relative(build, into).startsWith('..') || local.startsWith('..') || path.isAbsolute(f)) return `its lock installs ${f} from outside its folder`;
@@ -302,18 +331,23 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
       fs.mkdirSync(path.dirname(into), { recursive: true });
       fs.writeFileSync(into, b);
     }
+    if (stopping.stopped) return 'it was stopped';
     // --no-workspaces: npm doesn't go looking up the folders for a root.
-    const r = run([...npmCommand(), 'ci', '--no-workspaces', '--no-audit', '--no-fund', '--loglevel=error'], build, npmEnv(), workMs);
+    const r = run([...npmCommand(), 'ci', '--no-workspaces', '--no-audit', '--no-fund', '--loglevel=error'], build, npmEnv(), Math.max(1, endAt - Date.now()));
     stopping.stop = r.stop;
     const done = await r.done;
     stopping.stop = undefined;
+    if (stopping.stopped) return 'it was stopped';
     if (!done.ok) return `npm ci failed: ${tail(done.out)}`;
     const fresh = path.join(build, 'node_modules');
     fs.mkdirSync(fresh, { recursive: true });
     writeStamp(fresh, hashOf(lockBytes));
-    // Two renames, back to back: the old one aside, the new one in.
+    // Two renames, back to back: the old one aside, the new one in. The
+    // folder is asked again first: one swapped for a link meanwhile would
+    // have them land wherever that points.
     const target = path.join(dir, 'node_modules');
     const old = path.join(build, 'old-node_modules');
+    if (realOf(dir) !== expectDir || !fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return 'the folder moved while npm ran';
     try {
       fs.renameSync(target, old);
     } catch (e) {
@@ -322,7 +356,16 @@ async function rebuild(main: string, dir: string, commit: string, root: string, 
     try {
       fs.renameSync(fresh, target);
     } catch (e) {
-      fs.renameSync(old, target);
+      try {
+        fs.renameSync(old, target);
+      } catch {
+        // Kept where it can be put back by hand, not removed with the build.
+        const kept = path.join(dir, `node_modules.threadbear-old-${process.pid}`);
+        try {
+          fs.renameSync(old, kept);
+        } catch { /* left in the build folder below */ }
+        return `couldn't move the new node_modules in (${(e as Error).message}), nor the old one back: it's at ${kept}`;
+      }
       return `couldn't move the new node_modules in: ${(e as Error).message}`;
     }
     return undefined;
@@ -336,32 +379,42 @@ async function headOf(main: string): Promise<string | undefined> {
   return r.ok ? r.stdout.trim() : undefined;
 }
 
-// Holding the lock: each folder looked at again, and rebuilt if behind.
-async function refreshLocked(main: string, dirs: string[], workMs: number): Promise<boolean> {
-  const stopping: { stop?: () => void } = {};
+// Holding the lock: each folder looked at again, and rebuilt if behind,
+// all within `workMs`. A signal stops npm and anything not yet started; a
+// swap already going finishes (it's two renames, done before a signal is
+// handled).
+async function refreshLocked(main: string, dirs: string[], workMs: number, home: string): Promise<boolean> {
+  const endAt = Date.now() + workMs;
+  const stopping: { stopped: boolean; stop?: () => void } = { stopped: false };
   for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     process.once(s, () => {
+      stopping.stopped = true;
       stopping.stop?.();
-      setTimeout(() => process.exit(1), 11_000).unref();
     });
   }
-  const root = buildRoot(main);
+  const root = buildRoot(main, home);
   // Builds a killed refresh left behind.
   for (const f of fs.readdirSync(root)) if (f.startsWith('build-')) fs.rmSync(path.join(root, f), { recursive: true, force: true });
   let ok = true;
   for (const dir of dirs) {
+    if (stopping.stopped || Date.now() >= endAt) return false;
     if (!hasInstall(dir)) continue;
     const why = behindLock(dir);
     if (!why) continue;
     const name = path.relative(main, dir) || '.';
     const commit = await headOf(main);
-    if (!commit) {
-      console.log(`${name}: couldn't read the main checkout's commit, so its node_modules is left behind its lock.`);
+    if (!commit || !isMainVouched(home, main, commit)) {
+      console.log(`${name}: the main checkout's node_modules is behind its lock (${why}), but its commit ${commit?.slice(0, 9) ?? '(unreadable)'} isn't one a landing, a fetch or you vouched for, so it's left. tb land vouches for what it lands; tb updates approve for a commit you moved main to.`);
       ok = false;
       continue;
     }
     console.log(`${name}: the main checkout's node_modules is behind its lock (${why}); npm ci of ${commit.slice(0, 9)} in the runner's data dir, then swapped in`);
-    const refused = await rebuild(main, dir, commit, root, workMs, stopping);
+    let refused: string | undefined;
+    try {
+      refused = await rebuild(main, dir, commit, root, endAt, stopping);
+    } catch (e) {
+      refused = (e as Error).message;
+    }
     if (refused) {
       console.log(`${name}: no new node_modules, as ${refused}. Run npm install in ${dir}.`);
       ok = false;
@@ -373,9 +426,11 @@ async function refreshLocked(main: string, dirs: string[], workMs: number): Prom
 // Brings each npm install in the main checkout `main` up to its lock where
 // it's behind. True when none is left behind.
 export async function refreshMainInstalls(main: string, opts: RefreshOptions = {}): Promise<boolean> {
-  if (process.platform === 'win32') return true;
   const log = opts.log ?? ((line: string) => console.log(line));
   let dirs = opts.dirs ? opts.dirs.map((d) => path.resolve(main, d)) : await trackedLockDirs(main);
+  // Not done on Windows; one behind is still a failure, so worktree setup
+  // installs its own rather than linking to it.
+  if (process.platform === 'win32') return !dirs.some((d) => hasInstall(d) && behindLock(d)) && !(opts.strict && dirs.some((d) => !hasInstall(d)));
   // A look first, without the lock: most of the time there's nothing to do.
   const missing = opts.strict && dirs.some((d) => !hasInstall(d));
   dirs = dirs.filter((d) => hasInstall(d) && behindLock(d));
@@ -383,18 +438,20 @@ export async function refreshMainInstalls(main: string, opts: RefreshOptions = {
   if (!dirs.length) return !missing;
   const waitMs = opts.waitMs ?? 20 * 60_000;
   const workMs = opts.workMs ?? 15 * 60_000;
+  const home = homeDir(opts.home);
   let lockFile: string;
   try {
-    lockFile = `${buildRoot(main)}.lock`;
+    lockFile = `${buildRoot(main, home)}.lock`;
   } catch (e) {
     log(`The main checkout's node_modules wasn't brought up to its lock: ${(e as Error).message}`);
     return false;
   }
-  const child = [process.execPath, SELF, '--locked', String(workMs), main, ...dirs];
+  const child = [process.execPath, SELF, '--locked', String(workMs), home, main, ...dirs];
   const waitS = String(Math.ceil(waitMs / 1000));
   const cmd = process.platform === 'darwin' ? ['/usr/bin/lockf', '-k', '-t', waitS, lockFile, ...child] : ['flock', '-x', '-w', waitS, lockFile, ...child];
   const env = { ...process.env, ...(opts.npm ? { THREADBEAR_NPM: opts.npm } : {}) };
-  const r = await run(cmd, main, env, waitMs + workMs + 60_000, log).done;
+  // The child keeps to workMs once it has the lock; this is the backstop.
+  const r = await run(cmd, main, env, waitMs + workMs + 60_000, { onLine: log, group: true }).done;
   if (!r.ok && r.err.trim()) log(`The main checkout's node_modules wasn't brought up to its lock: ${tail(r.err)}`);
   else if (!r.ok && !r.out.trim()) log("The main checkout's node_modules wasn't brought up to its lock (stopped, or waited too long for another refresh).");
   return r.ok && !missing;
@@ -410,13 +467,15 @@ const runDirectly = (): boolean => {
 if (runDirectly()) {
   const args = process.argv.slice(2);
   if (args[0] === '--locked') {
-    const [, workMs, main, ...dirs] = args;
-    process.exit((await refreshLocked(main, dirs, Number(workMs))) ? 0 : 1);
+    const [, workMs, home, main, ...dirs] = args;
+    process.exit((await refreshLocked(main, dirs, Number(workMs), home)) ? 0 : 1);
   }
   const [main, ...dirs] = args;
   if (!main) {
     console.error('Usage: node runner/src/main-installs.ts <main checkout> [folder...]');
     process.exit(2);
   }
-  process.exit((await refreshMainInstalls(path.resolve(main), dirs.length ? { dirs, strict: true } : {})) ? 0 : 1);
+  // From worktree setup, which the runner stops at 10 minutes: a short wait
+  // for another refresh, after which it installs its own.
+  process.exit((await refreshMainInstalls(path.resolve(main), { ...(dirs.length ? { dirs, strict: true } : {}), waitMs: 90_000, workMs: 6 * 60_000 })) ? 0 : 1);
 }

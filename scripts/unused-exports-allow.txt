@@ -316,8 +316,6 @@ runner/src/mail-watch.ts:emailBlock
 runner/src/mail-watch.ts:emailName
 runner/src/mail-watch.ts:passCheckPrompt
 runner/src/mail-watch.ts:sortPrompt
-runner/src/main-vouch.ts:landedMainFile
-runner/src/main-vouch.ts:resolveCommonGitDir
 runner/src/main.ts:REPORTS_LISTENING  # a launch.mjs from before 27 Oct 2026, still installed somewhere, reads it off a release's main.ts
 runner/src/media-quota.ts:ALL_THREADS
 runner/src/media-quota.ts:MAX_PICTURE_BYTES

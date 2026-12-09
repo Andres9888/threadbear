@@ -416,8 +416,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   Once it has landed, for each `package-lock.json` the landing changed
   whose `node_modules` in the main checkout another worktree links to, and
   which is behind that lock (`runner/src/main-installs.ts`), it runs `npm
-  ci` of main's commit in `runner/npm-builds/` in the data dir, from that
-  commit's package.json, lock, `.npmrc` and tarballs alone (read with git),
+  ci` of main's commit, when `runner/landed-main.json` vouches for it, in
+  `runner/npm-builds/` in the data dir, from that commit's package.json,
+  lock, `.npmrc` and tarballs alone (read with git and checked against
+  their hashes),
   renames the result over the main checkout's `node_modules` and removes
   the old one. npm never runs in the checkout itself. One at a time per
   checkout, under a lock file beside its build folder. It writes

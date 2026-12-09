@@ -8,6 +8,7 @@ import path from 'node:path';
 import { behindLock, hasInstall, recordBehind, refreshMainInstalls } from '../../src/main-installs.ts';
 import { commit, makeRepo, sh, write } from '../helpers/worktrees-git.ts';
 import { tmpDir } from '../helpers/tmp.ts';
+import { recordLandedMain } from '../../src/main-vouch.ts';
 
 const lock = (packages: Record<string, object>) => JSON.stringify({ name: 'proj', lockfileVersion: 3, packages: { '': { name: 'proj' }, ...packages } }, null, 2);
 
@@ -38,7 +39,12 @@ exit 0
 `, { mode: 0o755 });
   const runs = () => (fs.existsSync(path.join(root, 'npm-runs')) ? fs.readFileSync(path.join(root, 'npm-runs'), 'utf8').split('\n').filter(Boolean) : []);
   const moveLock = (v = '2.0.0', extra: Record<string, object> = {}) => commit(main, { 'runner/package-lock.json': lock({ 'node_modules/a': { version: '1.0.0' }, 'node_modules/b': { version: v }, ...extra }) }, `b ${v}`);
-  const refresh = (o: Parameters<typeof refreshMainInstalls>[1] = {}, said: string[] = []) => refreshMainInstalls(main, { npm, log: (l) => said.push(l), ...o });
+  // As tb land would have: main's commit vouched for.
+  const vouch = () => recordLandedMain(process.env.THREADBEAR_HOME!, main, sh(main, 'git rev-parse HEAD'), 'land');
+  const refresh = (o: Parameters<typeof refreshMainInstalls>[1] & { unvouched?: boolean } = {}, said: string[] = []) => {
+    if (!o.unvouched) vouch();
+    return refreshMainInstalls(main, { npm, log: (l) => said.push(l), ...o });
+  };
   const seen = (f: string) => fs.readFileSync(path.join(dir, 'node_modules', f), 'utf8');
   return { root, main, dir, runs, moveLock, refresh, seen };
 }
@@ -117,6 +123,33 @@ test("what can't be built apart from the checkout is left, and said", async () =
   }
 });
 
+test("only a commit a landing, a fetch or the owner vouched for: a thread can move main's HEAD in other repos", async () => {
+  const t = installed();
+  t.moveLock();
+  const said: string[] = [];
+  assert.equal(await t.refresh({ unvouched: true }, said), false);
+  assert.match(said.join('\n'), /isn't one a landing, a fetch or you vouched for/);
+  assert.deepEqual(t.runs(), []);
+  assert.equal(await t.refresh(), true);
+  assert.equal(t.runs().length, 1);
+});
+
+test("a vouched commit's files are read through its hashes: a forged object in .git/objects is refused", async () => {
+  const t = installed();
+  t.moveLock();
+  // Swap the lock's blob for other bytes under the same object id.
+  const id = sh(t.main, 'git rev-parse HEAD:runner/package-lock.json');
+  const obj = path.join(t.main, '.git', 'objects', id.slice(0, 2), id.slice(2));
+  const forged = sh(t.main, 'printf \'{"packages":{}}\' | git hash-object -w --stdin');
+  const forgedObj = path.join(t.main, '.git', 'objects', forged.slice(0, 2), forged.slice(2));
+  fs.chmodSync(obj, 0o644);
+  fs.copyFileSync(forgedObj, obj);
+  const said: string[] = [];
+  assert.equal(await t.refresh({}, said), false);
+  assert.match(said.join('\n'), /does not hash to its ID/);
+  assert.deepEqual(t.runs(), []);
+});
+
 test('a failed install is tried again; one npm leaves short of the lock is not', async () => {
   const t = installed();
   t.moveLock();
@@ -132,6 +165,18 @@ test('a failed install is tried again; one npm leaves short of the lock is not',
   assert.equal(await t.refresh({ npm }), true);
   assert.equal(await t.refresh({ npm }), true);
   assert.equal(fs.readFileSync(path.join(t.root, 'short-runs'), 'utf8').trim().split('\n').length, 1);
+});
+
+test('an install that runs out of time is stopped, and the old one stays', async () => {
+  const t = installed();
+  t.moveLock();
+  fs.writeFileSync(path.join(t.root, 'slow'), '');
+  const said: string[] = [];
+  assert.equal(await t.refresh({ workMs: 300 }, said), false);
+  assert.match(said.join('\n'), /no new node_modules, as npm ci failed/);
+  assert.ok(fs.existsSync(path.join(t.dir, 'node_modules/a/index.js')));
+  const left = fs.readdirSync(builds).filter((f) => !f.endsWith('.lock')).flatMap((f) => fs.readdirSync(path.join(builds, f)));
+  assert.deepEqual(left, []);
 });
 
 test('npm run in the main checkout since the stamp is looked at again', async () => {
