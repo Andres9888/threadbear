@@ -116,7 +116,7 @@ const MAX_PICTURES = 6;
 const PICTURES_API = 63;
 // The backend that keeps an agent's mark on a send (convex/relay.ts
 // commandArgs, `by: "agent"`); an older one drops it, and that runner takes
-// the words as Mike's. sync.ts AGENT_SEND_API_VERSION.
+// the words as Mike's.
 const AGENT_SEND_API = 134;
 // From this one a thread's rows can include a login's notes (role "note"),
 // for a runner that asks: one from before would draw a note as a tool call

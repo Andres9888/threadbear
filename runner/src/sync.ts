@@ -179,10 +179,9 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 134;
 // API 134: a `send` command can say an agent sent it (`by: "agent"`, with
 // its ceiling and outside source). relay.ts AGENT_SEND_API.
-export const AGENT_SEND_API_VERSION = 134;
+export const BACKEND_API_VERSION = 134;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
 export const PROJECT_TASK_METADATA_API_VERSION = 131;
 // API 130: usagePools entries carry optional `folderKept: true` for pools tied
