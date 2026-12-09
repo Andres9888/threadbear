@@ -14,6 +14,7 @@ import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type Imag
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import { descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
+import { IS_WINDOWS } from '../../platform.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
 import { agentPaths, codeWriteNote, inPatchFolder, PATCH_FOLDER_REFUSED, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure } from '../../patch-exposure.ts';
@@ -363,7 +364,7 @@ export class AcpAdapter implements AgentAdapter {
     if (!bin) return undefined;
     try {
       const st = fs.statSync(bin);
-      return `${bin}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+      return `${bin}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
     } catch {
       return bin;
     }
@@ -1647,8 +1648,7 @@ export class AcpSession implements AgentSession {
     const frames = typeof call.toolCallId === 'string' && call.toolCallId !== '' ? this.callFrames.get(call.toolCallId) : undefined;
     // Its history is needed: every frame must have been a read.
     if (!frames || frames.mcp || isMcpFrame(call) || [...frames.kinds].some((k) => k !== 'read')) return false;
-    // Nor one named as agy names MCP calls, wrapper or not.
-    if (frames.names.has('call_mcp_tool') || call.name === 'call_mcp_tool') return false;
+    if (this.mcpByName(call)) return false;
     const plain = (o: Record<string, unknown>) => Object.entries(o).every(([k, v]) => keys.has(k) && typeof v === keys.get(k) && v !== '');
     // Its own arguments, and every argument list earlier frames carried.
     if (!plain(raw) || !frames.inputs.every(plain)) return false;
@@ -1661,7 +1661,7 @@ export class AcpSession implements AgentSession {
       if (!path.isAbsolute(p) || p.split(/[\\/]/).includes('..')) return false;
       const real = realFolder(p);
       if (real === undefined) return false;
-      if (real === folder || real.startsWith(folder + path.sep)) return true;
+      if (real === folder || real.startsWith(folder + path.sep)) return !hasExtraLinks(fileId(p));
       return mcpDir !== undefined && (real === mcpDir || real.startsWith(mcpDir + path.sep)) && !hasExtraLinks(fileId(p));
     });
   }
@@ -1695,6 +1695,14 @@ export class AcpSession implements AgentSession {
     }
     if (real === undefined) return undefined;
     return path.join(real, path.relative(dir, f));
+  }
+
+  // A frame named as `agy acp` names its MCP calls is one, whole wrapper or
+  // not: one without is an unknown server's tool, never a native one (no
+  // read going ahead, no saved rule, no coordinator read). Every check
+  // below sees it as external, from here (noteFrame) and permission.
+  private mcpByName(u: unknown): boolean {
+    return this.deps.agent.provider === 'antigravity' && isPlainObject(u) && u.name === 'call_mcp_tool';
   }
 
   private noteFrame(u: unknown): void {
@@ -1743,7 +1751,7 @@ export class AcpSession implements AgentSession {
       if (agyMcp) f.agyCalls = (f.agyCalls ?? 0) + 1;
     }
     for (const p of requestPaths(u as AcpToolCall)) f.paths.add(p);
-    if (isMcpFrame(u) || agyMcp) f.mcp = true;
+    if (isMcpFrame(u) || agyMcp || this.mcpByName(u)) f.mcp = true;
     if (typeof u.kind === 'string') f.kinds.add(u.kind);
     // Anything but a plain list of arguments is kept as one that no rule
     // passes.
@@ -1981,7 +1989,7 @@ export class AcpSession implements AgentSession {
     const options = Array.isArray(p.options) ? p.options : [];
     const frames = typeof p.toolCall?.toolCallId === 'string' && p.toolCall.toolCallId !== '' ? this.callFrames.get(p.toolCall.toolCallId) : undefined;
     const agyWrapped = this.deps.agent.provider === 'antigravity' && p.toolCall !== undefined ? antigravityMcpCall(p.toolCall) : undefined;
-    const mcpCall = Boolean(frames?.mcp) || (p.toolCall !== undefined && (isMcpFrame(p.toolCall) || Boolean(agyWrapped)));
+    const mcpCall = Boolean(frames?.mcp) || (p.toolCall !== undefined && (isMcpFrame(p.toolCall) || Boolean(agyWrapped) || this.mcpByName(p.toolCall)));
     const coord = this.opts.coordinator;
     const mcpName = coord ? frames?.confirmedMcp?.values().next().value : p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined;
     const ownMcp = Boolean(mcpName && this.ownTools.has(mcpName) && !this.ownShadowed && this.sameMcpTool(mcpName, frames));
@@ -3629,11 +3637,13 @@ export function runUsageCli(
     // still hold them) and anything left in its group (a helper that closed
     // its output) is ended too, SIGKILL a little after. Its entry stays
     // while the group is there, so a runner stopping meanwhile ends it.
+    // Groups of its own its helpers made (registry.scan) are ended too.
     const release = (pid: number, proc: ReturnType<typeof spawn>, tries: number) => {
       if (followUpKillDue(pid, hasExited(proc)) && tries > 0) {
         setTimeout(() => release(pid, proc, tries - 1), grace).unref();
         return;
       }
+      for (const g of o.registry.toolGroups(pid)) killGroup(g, 'SIGKILL');
       o.registry.remove(pid);
     };
     const done = (err?: Error) => {
@@ -3644,17 +3654,18 @@ export function runUsageCli(
       const proc = child;
       proc?.stdout?.destroy();
       proc?.stderr?.destroy();
+      if (pid) for (const g of o.registry.toolGroups(pid)) killGroup(g, 'SIGTERM');
       if (pid && proc && followUpKillDue(pid, hasExited(proc))) {
         killGroup(pid, 'SIGTERM');
         setTimeout(() => {
           if (followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
           release(pid, proc, 10);
         }, grace).unref();
-      } else if (pid) o.registry.remove(pid);
+      } else if (pid) release(pid, proc!, 0);
       resolve({ stdout, stderr, ...(err ? { err } : {}) });
     };
     try {
-      child = spawn(binary, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
+      child = spawn(binary, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: !IS_WINDOWS, windowsHide: true });
     } catch (e) {
       done(e instanceof Error ? e : new Error(String(e)));
       return;
@@ -3671,7 +3682,8 @@ export function runUsageCli(
     proc.on('error', (e) => done(e));
     proc.on('close', (code, signal) => done(code === 0 ? undefined : new Error(`${path.basename(binary)} ${args.join(' ')} ended with ${signal ?? `code ${code}`}`)));
     const deadline = setTimeout(() => {
-      if (pid) killGroup(pid, 'SIGTERM');
+      // Not one that has gone: on Windows its pid may be someone else's.
+      if (pid && followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGTERM');
       timers.push(setTimeout(() => {
         if (pid && followUpKillDue(pid, hasExited(proc))) killGroup(pid, 'SIGKILL');
         timers.push(setTimeout(() => done(new Error(`${path.basename(binary)} ${args.join(' ')} took too long`)), grace));

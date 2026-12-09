@@ -600,8 +600,9 @@ export type Runtime = {
   // a reading it gives is that login's, not the record's new one.
   sessionAccountId?: string;
   sessionModel?: string; // reported by this CLI, even if its account has no known default
-  // The thread's model as its latest turn started: a change mid-turn applies
-  // from the next one, so a limit that turn hits is this model's.
+  // The thread's model as its latest turn's prompt went to the CLI (deliver),
+  // after any move beforeTurn made: a change after that applies from the
+  // next turn, so a limit that turn hits is this model's.
   ranWith?: { model?: string };
   // Logins refused as signed out during this thread's current failover chain,
   // preventing bounce loops even when SignInState isn't wired up.
@@ -3370,7 +3371,8 @@ export class Runner {
     // isn't Mike's starts held back as they reach the agent.
     else if (!msg.byOwner && rec.heldMail?.length && rec.provider === 'claude' && !msg.text.trimStart().startsWith('/')) this.markOutside(st, 'email', msg.turnId);
     rt.turn = { turnId: msg.turnId, startedAt: this.clock.now(), interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: this.modeOf(rec) };
-    rt.ranWith = { model: rec.model };
+    // Set as the prompt goes (deliver), after any move or wait before it.
+    rt.ranWith = undefined;
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
     if (msg.outside || rec.outside) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
@@ -3723,6 +3725,7 @@ export class Runner {
     }
     // Kept for the next message when this one is a command, as the news is.
     if (rt.turn) rt.turn.dispatched = true;
+    rt.ranWith = { model: rec.model };
     const send = () => {
       // Mike's words reached the agent (Gemini's sixth review): not before.
       if (rt.turn?.freshWork) rt.turn.clearsCarry = true;

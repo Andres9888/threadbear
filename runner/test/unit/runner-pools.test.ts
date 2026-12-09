@@ -2840,3 +2840,72 @@ test("an agy turn that hits its limit after the model was changed mid-turn holds
   assert.equal(pct('5-hour'), 0, "Gemini's group, which the turn ran on");
   assert.equal(pct('5-hour Claude and GPT'), 80, "Claude's untouched");
 });
+
+// ---- agy: the second lab's fourth review (8 Dec 2026)
+
+test("a schedule's follow-up that its fallback moves to agy's Claude group, then runs out, holds Claude's group, not Gemini's", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: { 'antigravity-main': { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 80 }), full: true, blocked: false, aside: agyAside } } });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'agy', model: 'gemini-4-neon', modelFallback: true });
+  adapter.last.init();
+  adapter.last.result();
+  await tick();
+  // Gemini runs out meanwhile.
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 0, claudeW: 100, claude5: 80 }), full: true, blocked: false, aside: agyAside });
+  h.runner.send(thread.id, 'One more thing');
+  await tick();
+  assert.equal(h.runner.get(thread.id).model, 'claude-sonnet-5-5', 'its fallback');
+  adapter.last.init();
+  limit(adapter.last);
+  await tick();
+  const pct = (title: string) => h.login('antigravity-main').usage?.windows.find((w) => w.title === title)?.remainingPercent;
+  assert.equal(pct('5-hour Claude and GPT'), 0, "Claude's group, which the turn ran on");
+});
+
+test("a pinned agy thread whose model changed mid-turn waits for the group it ran out of, not the new model's", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  // Gemini's 5 hours back in five minutes; Claude's week, with room, in six days.
+  const windows = agyWindows({ gemW: 80, gem5: 3, claudeW: 90, claude5: 100 }).map((w) => (w.title === '5-hour' ? { ...w, resetsAt: new Date(START + 5 * MIN).toISOString() } : w));
+  const h = agyStore({ logins: [agyLogin], pools: [], adapters: { antigravity: adapter }, windows: { 'antigravity-main': { windows, full: true, blocked: false, aside: agyAside } } });
+  const { thread } = h.runner.create({ text: 'go', accountId: 'antigravity-main', model: 'gemini-4-neon' });
+  adapter.last.init();
+  h.runner.update({ threadId: thread.id, model: 'claude-sonnet-5-5' });
+  limit(adapter.last);
+  await tick();
+  const until = h.runner.get(thread.id).waitingForRoom?.until;
+  assert.ok(until && Date.parse(until) < START + HOUR, `Gemini's few minutes, not Claude's week: ${until}`);
+});
+
+test("a schedule's fallback waiting on its own agy login carries on as soon as a reading shows its other group has room", async () => {
+  // Both out: Gemini for five days, Claude with no reset known.
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const out = agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 0 }).map((w) => (w.title === '5-hour Claude and GPT' ? { ...w, resetsAt: undefined } : w));
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: { 'antigravity-main': { windows: out, full: true, blocked: true, aside: agyAside } } });
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'agy', model: 'gemini-4-neon', modelFallback: true });
+  assert.ok(h.runner.get(thread.id).waitingForRoom, 'waiting');
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 0, gem5: 80, claudeW: 100, claude5: 100 }), full: true, blocked: false, aside: agyAside });
+  await tick();
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined, 'carried on with Claude');
+});
+
+test("a guessed agy group hold ends at the reset of whichever of its group's windows a reading shows out, then lets the group back", async () => {
+  const agyLogin: Account = { ...listedLogin('antigravity-main', 'antigravity', agyBoth), defaultModel: 'gemini-4-neon' };
+  const adapter = new FakeAdapter('antigravity');
+  const h = agyStore({ logins: [agyLogin], pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }], adapters: { antigravity: adapter }, windows: {} });
+  h.runner.create({ text: 'go', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  adapter.last.init();
+  limit(adapter.last);
+  await tick();
+  const claude5 = () => h.login('antigravity-main').usage?.windows.find((w) => w.title === '5-hour Claude and GPT');
+  // Its 5 hours have room; its week is out, back in five minutes.
+  const weekOut = agyWindows({ gemW: 80, gem5: 80, claudeW: 0, claude5: 100 }).map((w) => (w.title === 'Weekly Claude and GPT' ? { ...w, resetsAt: new Date(START + 5 * MIN).toISOString() } : w));
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: weekOut, full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5()?.resetsAt, new Date(START + 5 * MIN).toISOString(), "the week's five minutes, not the guessed 30");
+  h.clock.advance(6 * MIN);
+  h.runner.recordReading(h.store, 'antigravity-main', { windows: agyWindows({ gemW: 80, gem5: 80, claudeW: 100, claude5: 100 }), full: true, blocked: false, aside: agyAside });
+  assert.equal(claude5()?.remainingPercent, 100, 'back after the reset');
+});

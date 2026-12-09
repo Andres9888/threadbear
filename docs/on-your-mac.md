@@ -1203,18 +1203,22 @@ output cannot renew image work. Rejected oversized output imports no images.
   and `$GEMINI_HOME`'s `settings.json`, `config/mcp_config.json`,
   `config/plugins/*/mcp_config.json`, `antigravity/mcp_config.json` and
   `antigravity-acp/settings.json`, plus `.gemini/settings.json` in the
-  thread's folder, and `mcp_config.json` and `plugins/*/mcp_config.json` in
-  `.agents/`, `.agent/`, `_agents/` and `_agent/` in the thread's folder and
-  each folder above it up to its git repository's top, a linked folder's too
-  (each other tool's copy is in the folder). A `plugins.json` among those is
-  followed to the plugin folders it names and the `*plugins*.json`
-  manifests it inherits from, wherever they are, 64 of each at most. One it
-  can't follow for certain (a network path, more than that, a file, or a
-  link to one, not named like a manifest or in Antigravity's sign-in
-  folders) isn't opened and counts as naming it, as does a config that
-  isn't a plain file, links into those folders or is on a network path, and
-  any look that reads more than 512 files or 4 MB in all. Each file is
-  read once, at its real place. Agent Archive's name is looked for the same way.
+  thread's folder, and `mcp_config.json` in `.agents/`, `.agent/`,
+  `_agents/` and `_agent/` in the thread's folder and each folder above it
+  up to its git repository's top, a linked folder's too (each other tool's
+  copy is in the folder), each read where it is. A repository's plugins
+  there (a `plugins` folder or a `plugins.json`) aren't followed: any there
+  counts as naming it, so in that repository Threadbear's own tools ask in
+  Gemini threads. Your own `config/plugins.json` is followed to the plugin
+  folders it names and the `*plugins*.json` manifests it inherits from,
+  wherever they are, 64 of each at most. One it can't follow for certain
+  (a network path, more than that, a file, or a link to one, not named
+  like a manifest or in Antigravity's sign-in folders) isn't opened and
+  counts as naming it, as does a config that isn't a plain file, has
+  another hard link, links into those folders (or, in a repository, links
+  at all) or is on a network path, and any look that opens more than 512
+  files or 4 MB in all. Each file is read once, at its real place. Agent
+  Archive's name is looked for the same way.
   OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's

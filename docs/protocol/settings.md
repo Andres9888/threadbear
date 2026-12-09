@@ -138,10 +138,11 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   for its own models (`viewForModel` in `runner/src/runner/models.ts`): the
   login is `blocked` only when every group is out (until the first that says
   when resets), a turn that runs out marks only its own group's window at 0%,
-  held there until its reset (one a reading that shows it out names
-  stands, earlier or later) or a reading with more room in that group than
-  the last real reading had (none, and only the reset; a turn's group is
-  its model's as the turn started), and pools, waits, schedules and coordinators
+  held there until its reset (a reading that shows any of the group's
+  windows out gives it, the last of their resets, earlier or later than
+  the one it had) or a reading with more room in that group than the last
+  real reading had (none, and only the reset; a turn's group is its
+  model's as its prompt went), and pools, waits, schedules and coordinators
   judge each login by the group of the model a turn there would run (on
   another provider, the one a move or a new thread gives it; a schedule's
   fallback waits for whichever group is back first). Either group coming

@@ -4884,6 +4884,8 @@ test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigg
     await turn(ancestorRig, ancestorRig.start(), 'cli_mcp threadbear end_turn');
     assert.equal(ancestorRig.cards.length, 1, 'shadowed by ancestor plugin mcp_config.json must ask in Ask mode');
     fs.rmSync(ancestorPlug);
+    assert.equal(shadowed(appDir), true, "a repository's plugins folder, empty or not, isn't followed: it counts");
+    fs.rmSync(path.join(repoRoot, '.agents', 'plugins'), { recursive: true });
     assert.equal(shadowed(appDir), false);
 
     // Alternate workspace customization root names (.agent, _agents, _agent).
@@ -4907,11 +4909,7 @@ test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigg
     fs.writeFileSync(wsPluginsJson, JSON.stringify({ inherits: [{ path: 'shared-plugins.json' }] }));
     assert.equal(shadowed(appDir), true, 'plugins.json inherits + entries triggers ownShadowed');
     fs.rmSync(sharedPlugCfg);
-    assert.equal(shadowed(appDir), false);
-
-    // Malformed plugins.json fails closed.
-    fs.writeFileSync(wsPluginsJson, '{not valid json');
-    assert.equal(shadowed(appDir), true, 'corrupt plugins.json fails closed');
+    assert.equal(shadowed(appDir), true, "a repository's plugins.json, whatever it names, counts");
     fs.rmSync(wsPluginsJson);
     assert.equal(shadowed(appDir), false);
 
@@ -5024,6 +5022,44 @@ test("Antigravity: a call_mcp_tool frame with no wrapper that says it's a read i
   assert.deepEqual(ok[0], { outcome: { outcome: 'selected', optionId: 'once' } }, 'its own read goes ahead');
 });
 
+test("Antigravity: any frame named call_mcp_tool is an unknown server's tool without a whole wrapper: no saved rule or coordinator read lets it through", async () => {
+  const r = agy({ mode: 'ask', deny: true, opts: { allowRules: [EDIT_RULE] } });
+  const s = r.start();
+  await ready(r, s);
+  const edit = { toolCallId: 'e0', name: 'call_mcp_tool', kind: 'edit', rawInput: { path: path.join(r.cwd, 'notes.md'), content: 'x' } };
+  frame(s, edit);
+  const out = fakeRequest(r, s, edit);
+  await until(() => out.length === 1);
+  assert.deepEqual(out[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, 'the edit rule');
+  const c = agy({ mode: 'full', opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } } });
+  const cs = c.start();
+  await ready(c, cs);
+  const file = path.join(c.cwd, 'notes.txt');
+  fs.writeFileSync(file, 'hi');
+  const read = { toolCallId: 'c0', name: 'call_mcp_tool', kind: 'read', rawInput: { AbsolutePath: file } };
+  frame(cs, read);
+  const got = fakeRequest(c, cs, read);
+  await until(() => got.length === 1);
+  assert.deepEqual(got[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, "a coordinator's native read");
+  assert.equal(antigravityInput({ CommandLine: 'ls', Cwd: '/tmp' }, { name: 'call_mcp_tool' }).command, undefined, 'its arguments are never renamed');
+});
+
+test("Antigravity: a read in the folder of a file hard-linked to one outside it asks", async () => {
+  const r = agy({ mode: 'ask', deny: true });
+  const s = r.start();
+  await ready(r, s);
+  const outside = path.join(tmp(), 'private.txt');
+  made.push(path.dirname(outside));
+  fs.writeFileSync(outside, 'secret');
+  const file = path.join(r.cwd, 'alias.txt');
+  fs.linkSync(outside, file);
+  const call = { toolCallId: 'h0', name: 'read_file', kind: 'read', rawInput: { Path: file } };
+  frame(s, call);
+  const out = fakeRequest(r, s, call);
+  await until(() => out.length === 1);
+  assert.deepEqual(out[0], { outcome: { outcome: 'selected', optionId: 'reject' } });
+});
+
 test("Antigravity: a repo's MCP config naming agent-archive in an escape, or too big to read, keeps Threadbear's out", async () => {
   const prev = process.env.GEMINI_HOME;
   const gHome = tmp();
@@ -5044,94 +5080,99 @@ test("Antigravity: a repo's MCP config naming agent-archive in an escape, or too
   }
 });
 
-test("Antigravity: agy's plugins.json is read from its own folder, a linked folder walks its repository, and a manifest naming too much, or a file that isn't one, counts as a look-alike", () => {
-  const root = tmp();
-  made.push(root);
-  const prev = process.env.GEMINI_HOME;
-  process.env.GEMINI_HOME = path.join(root, 'gemini-home');
-  const shadowJson = JSON.stringify({ mcpServers: { threadbear: { command: '/bin/false' } } });
-  const shadowed = (dir: string) => (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
-  try {
-    const repo = path.join(root, 'repo');
-    const sub = path.join(repo, 'sub');
-    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
-    fs.mkdirSync(path.join(repo, '.agents', 'local-plugins'), { recursive: true });
-    fs.mkdirSync(sub);
-    // Relative to .agents/, where the manifest is.
-    fs.writeFileSync(path.join(repo, '.agents', 'plugins.json'), JSON.stringify({ entries: [{ path: 'local-plugins' }] }));
-    fs.writeFileSync(path.join(repo, '.agents', 'local-plugins', 'mcp_config.json'), shadowJson);
-    assert.equal(shadowed(repo), true, 'a plugin beside the manifest');
-    fs.rmSync(path.join(repo, '.agents', 'local-plugins', 'mcp_config.json'));
-    assert.equal(shadowed(repo), false);
-    // A link to a folder inside the repository walks the repository.
-    fs.writeFileSync(path.join(repo, '.agents', 'mcp_config.json'), shadowJson);
-    const link = path.join(root, 'link');
-    fs.symlinkSync(sub, link);
-    assert.equal(shadowed(link), true, "the linked folder's repository");
-    fs.rmSync(path.join(repo, '.agents', 'mcp_config.json'));
-    // Inheriting from a file that isn't a plugins manifest (a sign-in) isn't followed: it counts.
-    const token = path.join(root, 'acp_token.json');
-    fs.writeFileSync(token, JSON.stringify({ entries: [] }));
-    fs.writeFileSync(path.join(repo, '.agents', 'plugins.json'), JSON.stringify({ inherits: [{ path: token }] }));
-    assert.equal(shadowed(repo), true, 'an inherited file not named like a manifest');
-    // Naming too many folders counts too.
-    fs.writeFileSync(path.join(repo, '.agents', 'plugins.json'), JSON.stringify({ entries: Array.from({ length: 1000 }, (_, i) => ({ path: `p${i}` })) }));
-    assert.equal(shadowed(repo), true, 'a thousand plugin folders');
-  } finally {
-    if (prev === undefined) delete process.env.GEMINI_HOME;
-    else process.env.GEMINI_HOME = prev;
-  }
-});
-
-test("Antigravity: a plugins.json that links to a sign-in file, is sent to over and over, or names more than can be followed counts as a look-alike, and a repeated entry's include_only is still read", () => {
+test("Antigravity: a repository's plugin manifests and folders are never followed, and count as a look-alike, wherever they are", () => {
   const root = tmp();
   made.push(root);
   const prev = process.env.GEMINI_HOME;
   const gHome = path.join(root, 'gemini-home');
   process.env.GEMINI_HOME = gHome;
   const shadowJson = JSON.stringify({ mcpServers: { threadbear: { command: '/bin/false' } } });
-  const shadowed = (dir: string) => (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
+  const shadowed = (dir: string) => {
+    const scan = newConfigScan(root);
+    return (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir, scan) ?? []).some((f) => configShadowsServer(f, 'threadbear', scan));
+  };
   try {
     const repo = path.join(root, 'repo');
+    const sub = path.join(repo, 'sub');
     const agents = path.join(repo, '.agents');
-    const manifest = path.join(agents, 'plugins.json');
     fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
     fs.mkdirSync(agents, { recursive: true });
-    // A sign-in file that would parse as an empty manifest.
-    const token = path.join(gHome, 'antigravity-acp', 'acp_token.json');
-    fs.mkdirSync(path.dirname(token), { recursive: true });
-    fs.writeFileSync(token, JSON.stringify({ entries: [] }));
-    fs.symlinkSync(token, manifest);
-    assert.equal(shadowed(repo), true, 'the workspace manifest itself a link to the sign-in');
-    fs.rmSync(manifest);
-    fs.symlinkSync(token, path.join(agents, 'more-plugins.json'));
-    fs.writeFileSync(manifest, JSON.stringify({ inherits: [{ path: 'more-plugins.json' }] }));
-    assert.equal(shadowed(repo), true, 'an inherited manifest named right that links to the sign-in');
-    fs.rmSync(path.join(agents, 'more-plugins.json'));
-    // The same manifest inherited a thousand times.
-    fs.writeFileSync(path.join(agents, 'b-plugins.json'), JSON.stringify({ entries: [] }));
-    fs.writeFileSync(manifest, JSON.stringify({ inherits: Array.from({ length: 1000 }, () => ({ path: 'b-plugins.json' })) }));
-    assert.equal(shadowed(repo), true, 'one manifest inherited a thousand times');
-    fs.writeFileSync(manifest, JSON.stringify({ inherits: [{ path: 'b-plugins.json' }] }));
-    assert.equal(shadowed(repo), false, 'once is fine');
-    // A look-alike past the 64th include_only, and in a repeated entry's include_only.
-    const evil = path.join(agents, 'p', 'nested', 'evil');
-    fs.mkdirSync(evil, { recursive: true });
-    fs.writeFileSync(path.join(evil, 'mcp_config.json'), shadowJson);
-    const filler = Array.from({ length: 64 }, (_, i) => `none${i}`);
-    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p', include_only: [...filler, 'nested/evil'] }] }));
-    assert.equal(shadowed(repo), true, 'the 65th include_only');
-    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p' }, { path: 'p', include_only: ['nested/evil'] }] }));
-    assert.equal(shadowed(repo), true, "a repeated entry's include_only");
-    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p', include_only: ['nested'] }] }));
-    assert.equal(shadowed(repo), false);
+    fs.mkdirSync(sub);
+    assert.equal(shadowed(sub), false);
+    // A manifest naming nothing at all, an empty plugins folder, a broken link: each counts.
+    fs.writeFileSync(path.join(agents, 'plugins.json'), '{}');
+    assert.equal(shadowed(sub), true, 'plugins.json');
+    fs.rmSync(path.join(agents, 'plugins.json'));
+    fs.mkdirSync(path.join(agents, 'plugins'));
+    assert.equal(shadowed(sub), true, 'a plugins folder');
+    fs.rmSync(path.join(agents, 'plugins'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'nowhere'), path.join(agents, 'plugins.json'));
+    assert.equal(shadowed(sub), true, 'a broken link named plugins.json');
+    fs.rmSync(path.join(agents, 'plugins.json'));
+    // A link to a folder inside the repository walks the repository.
+    fs.writeFileSync(path.join(agents, 'mcp_config.json'), shadowJson);
+    const link = path.join(root, 'link');
+    fs.symlinkSync(sub, link);
+    assert.equal(shadowed(link), true, "the linked folder's repository");
+    fs.rmSync(path.join(agents, 'mcp_config.json'));
+    assert.equal(shadowed(link), false);
   } finally {
     if (prev === undefined) delete process.env.GEMINI_HOME;
     else process.env.GEMINI_HOME = prev;
   }
 });
 
-test("Antigravity: every MCP config file a look reads counts against one budget, and a plugin's config that links into the sign-in folder counts as a look-alike", () => {
+test("Antigravity: your own plugins.json that links to a sign-in file, is sent to over and over, or names more than can be followed counts as a look-alike, and a repeated entry's include_only is still read", () => {
+  const root = tmp();
+  made.push(root);
+  const prev = process.env.GEMINI_HOME;
+  const gHome = path.join(root, 'gemini-home');
+  process.env.GEMINI_HOME = gHome;
+  const shadowJson = JSON.stringify({ mcpServers: { threadbear: { command: '/bin/false' } } });
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  const shadowed = () => {
+    const scan = newConfigScan(root);
+    return (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, repo, scan) ?? []).some((f) => configShadowsServer(f, 'threadbear', scan));
+  };
+  try {
+    const config = path.join(gHome, 'config');
+    const manifest = path.join(config, 'plugins.json');
+    fs.mkdirSync(config, { recursive: true });
+    const token = path.join(gHome, 'antigravity-acp', 'acp_token.json');
+    fs.mkdirSync(path.dirname(token), { recursive: true });
+    fs.writeFileSync(token, JSON.stringify({ entries: [] }));
+    fs.symlinkSync(token, manifest);
+    assert.equal(shadowed(), true, 'the manifest itself a link to the sign-in');
+    fs.rmSync(manifest);
+    fs.symlinkSync(token, path.join(config, 'more-plugins.json'));
+    fs.writeFileSync(manifest, JSON.stringify({ inherits: [{ path: 'more-plugins.json' }] }));
+    assert.equal(shadowed(), true, 'an inherited manifest named right that links to the sign-in');
+    fs.rmSync(path.join(config, 'more-plugins.json'));
+    fs.writeFileSync(path.join(config, 'b-plugins.json'), JSON.stringify({ entries: [] }));
+    fs.writeFileSync(manifest, JSON.stringify({ inherits: Array.from({ length: 1000 }, () => ({ path: 'b-plugins.json' })) }));
+    assert.equal(shadowed(), true, 'one manifest inherited a thousand times');
+    fs.writeFileSync(manifest, JSON.stringify({ inherits: [{ path: 'b-plugins.json' }] }));
+    assert.equal(shadowed(), false, 'once is fine');
+    fs.writeFileSync(manifest, JSON.stringify({ entries: Array.from({ length: 1000 }, (_, i) => ({ path: `p${i}` })) }));
+    assert.equal(shadowed(), true, 'a thousand plugin folders');
+    const evil = path.join(config, 'p', 'nested', 'evil');
+    fs.mkdirSync(evil, { recursive: true });
+    fs.writeFileSync(path.join(evil, 'mcp_config.json'), shadowJson);
+    const filler = Array.from({ length: 64 }, (_, i) => `none${i}`);
+    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p', include_only: [...filler, 'nested/evil'] }] }));
+    assert.equal(shadowed(), true, 'the 65th include_only');
+    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p' }, { path: 'p', include_only: ['nested/evil'] }] }));
+    assert.equal(shadowed(), true, "a repeated entry's include_only");
+    fs.writeFileSync(manifest, JSON.stringify({ entries: [{ path: 'p', include_only: ['nested'] }] }));
+    assert.equal(shadowed(), false);
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prev;
+  }
+});
+
+test("Antigravity: every MCP config file a look opens counts against one budget, and one that links into the sign-in folder, links at all in a repository, or has another hard link counts as a look-alike", () => {
   const root = tmp();
   made.push(root);
   const prev = process.env.GEMINI_HOME;
@@ -5145,27 +5186,43 @@ test("Antigravity: every MCP config file a look reads counts against one budget,
     const repo = path.join(root, 'repo');
     const agents = path.join(repo, '.agents');
     fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
-    fs.mkdirSync(path.join(gHome, 'antigravity-acp'), { recursive: true });
-    fs.writeFileSync(path.join(gHome, 'antigravity-acp', 'settings.json'), '{}');
-    const token = path.join(gHome, 'antigravity-acp', 'acp_token.json');
+    fs.mkdirSync(agents, { recursive: true });
+    const signIn = path.join(gHome, 'antigravity-acp');
+    fs.mkdirSync(signIn, { recursive: true });
+    fs.writeFileSync(path.join(signIn, 'settings.json'), '{}');
+    const token = path.join(signIn, 'acp_token.json');
     fs.writeFileSync(token, '{}');
-    fs.mkdirSync(path.join(agents, 'plugins', 'x'), { recursive: true });
     assert.equal(shadowed(repo), false, 'its own settings.json in the sign-in folder is read as usual');
-    fs.symlinkSync(token, path.join(agents, 'plugins', 'x', 'mcp_config.json'));
-    assert.equal(shadowed(repo), true, 'a link to the sign-in');
-    fs.rmSync(path.join(agents, 'plugins'), { recursive: true });
-    // 40 plugin folders of 20 plugins each: 800 configs, none naming it.
+    const plugin = path.join(gHome, 'config', 'plugins', 'x');
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.symlinkSync(token, path.join(plugin, 'mcp_config.json'));
+    assert.equal(shadowed(repo), true, "your plugin's config a link to the sign-in");
+    fs.rmSync(path.join(plugin, 'mcp_config.json'));
+    fs.linkSync(token, path.join(plugin, 'mcp_config.json'));
+    assert.equal(shadowed(repo), true, 'a hard link to it');
+    fs.rmSync(path.join(gHome, 'config'), { recursive: true });
+    const elsewhere = path.join(root, 'elsewhere.json');
+    fs.writeFileSync(elsewhere, '{}');
+    fs.symlinkSync(elsewhere, path.join(agents, 'mcp_config.json'));
+    assert.equal(shadowed(repo), true, "a repository's mcp_config.json that's a link");
+    fs.rmSync(path.join(agents, 'mcp_config.json'));
+    // Your own manifest naming 40 plugin folders of 20 plugins each: 800 configs, none naming it.
+    const config = path.join(gHome, 'config');
     const entries = Array.from({ length: 40 }, (_, i) => ({ path: `p${i}` }));
     for (const { path: p } of entries) {
       for (let j = 0; j < 20; j++) {
-        fs.mkdirSync(path.join(agents, p, `q${j}`), { recursive: true });
-        fs.writeFileSync(path.join(agents, p, `q${j}`, 'mcp_config.json'), '{}');
+        fs.mkdirSync(path.join(config, p, `q${j}`), { recursive: true });
+        fs.writeFileSync(path.join(config, p, `q${j}`, 'mcp_config.json'), '{}');
       }
     }
-    fs.writeFileSync(path.join(agents, 'plugins.json'), JSON.stringify({ entries }));
+    fs.writeFileSync(path.join(config, 'plugins.json'), JSON.stringify({ entries }));
     assert.equal(shadowed(repo), true, 'too many configs to read');
-    fs.writeFileSync(path.join(agents, 'plugins.json'), JSON.stringify({ entries: entries.slice(0, 2) }));
+    fs.writeFileSync(path.join(config, 'plugins.json'), JSON.stringify({ entries: entries.slice(0, 2) }));
     assert.equal(shadowed(repo), false);
+    // Checking several names, and missing files, don't spend it.
+    const scan = newConfigScan(root);
+    const files = ACP_AGENTS.antigravity.mcpConfigFiles?.(root, repo, scan) ?? [];
+    for (let i = 0; i < 40; i++) assert.equal(files.some((f) => configShadowsServer(f, `server-${i}`, scan)), false);
   } finally {
     if (prev === undefined) delete process.env.GEMINI_HOME;
     else process.env.GEMINI_HOME = prev;
@@ -5246,6 +5303,53 @@ test('agy usage lets go of its output at its deadline, though a helper outside i
       // Gone.
     }
   }
+});
+
+test('agy usage ends the groups of its own its helpers made, as the registry noted them', async () => {
+  const root = tmp();
+  made.push(root);
+  const registry = new ProcessRegistry(path.join(root, 'run'), nullLogger);
+  const kidFile = path.join(root, 'kid');
+  const script = path.join(root, 'agy');
+  // A helper in a session of its own, quiet, that would outlive it.
+  fs.writeFileSync(script, `#!/bin/sh\nperl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close $f; sleep 30' ${JSON.stringify(kidFile)} >/dev/null 2>&1 </dev/null &\nsleep 1\necho '{}'\n`, { mode: 0o755 });
+  const running = runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 10_000, graceMs: 200 });
+  await until(() => fs.existsSync(kidFile) && fs.readFileSync(kidFile, 'utf8') !== '');
+  await registry.scan();
+  await running;
+  const kid = Number(fs.readFileSync(kidFile, 'utf8'));
+  try {
+    await until(() => {
+      try {
+        process.kill(kid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 5_000);
+  } finally {
+    try {
+      process.kill(kid, 'SIGKILL');
+    } catch {
+      // Gone.
+    }
+  }
+});
+
+test("an ACP adapter's install key changes when a binary of the same size is put back with its old mtime", () => {
+  const root = tmp();
+  made.push(root);
+  const bin = path.join(root, 'agy');
+  fs.writeFileSync(bin, '#!/bin/sh\necho 1.5.25\n', { mode: 0o755 });
+  const acp = new AcpAdapter({ agent: ACP_AGENTS.antigravity, binary: () => bin, registry: new ProcessRegistry(path.join(root, 'run'), nullLogger), log: nullLogger });
+  fs.utimesSync(bin, 1_700_000_000, 1_700_000_000);
+  const old = fs.statSync(bin);
+  const before = acp.binaryKey();
+  const t = Date.now() + 2000;
+  while (Date.now() < t && fs.statSync(bin).ctimeMs === old.ctimeMs) fs.writeFileSync(bin, '#!/bin/sh\necho 1.5.27\n');
+  fs.utimesSync(bin, 1_700_000_000, 1_700_000_000);
+  assert.equal(fs.statSync(bin).mtimeMs, old.mtimeMs);
+  assert.notEqual(acp.binaryKey(), before);
 });
 
 test("an ACP adapter's install key changes when its binary is updated in place", () => {

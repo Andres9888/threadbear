@@ -573,9 +573,10 @@ export const poolsPart = {
 
   // A reading of an `agy` login, with each group a turn ran out of still at
   // 0% (recordAntigravityGroupDry) unless the reading has more room in it now
-  // than then, or its reset has passed. A reading that says the held window
-  // is out gives the hold its end, earlier or later than the one it had
-  // (Google's, where that was a guess); one showing room leaves it.
+  // than then, or its reset has passed. A reading that shows any of the
+  // group's windows out gives the hold its end, earlier or later than the
+  // one it had (often a guess): the last of those windows' resets, as the
+  // group is back only when each is. One showing room leaves it.
   holdAntigravityGroups(this: Runner, accountId: string, reading: UsageReading): UsageReading {
     const holds = this.groupDry.get(accountId);
     if (!holds?.size) return reading;
@@ -583,18 +584,18 @@ export const poolsPart = {
     const account: Account = { id: accountId, provider: 'antigravity', title: '', configDir: '', usage: { readAt: new Date(now).toISOString(), source: 'live', windows: reading.windows } };
     let windows = reading.windows;
     for (const [group, hold] of holds) {
-      const at = windows.findIndex((w) => w.kind === hold.window.kind && w.title === hold.window.title);
-      const named = at >= 0 && windows[at].remainingPercent < MIN_ROOM_PERCENT ? Date.parse(windows[at].resetsAt ?? '') : NaN;
-      if (Number.isFinite(named)) {
-        hold.until = named;
-        hold.window = { ...hold.window, resetsAt: windows[at].resetsAt };
-      }
       const own = antigravityGroupWindows(account, group);
+      const ends = own.filter((w) => w.remainingPercent < MIN_ROOM_PERCENT).map((w) => Date.parse(w.resetsAt ?? '')).filter(Number.isFinite);
+      if (ends.length) {
+        hold.until = Math.max(...ends);
+        hold.window = { ...hold.window, resetsAt: new Date(hold.until).toISOString() };
+      }
       const room = own.length ? Math.min(...own.map((w) => w.remainingPercent)) : undefined;
       if (hold.until <= now || (room !== undefined && room > hold.room)) {
         holds.delete(group);
         continue;
       }
+      const at = windows.findIndex((w) => w.kind === hold.window.kind && w.title === hold.window.title);
       windows = at >= 0 ? windows.map((w, i) => (i === at ? { ...w, remainingPercent: 0, resetsAt: hold.window.resetsAt } : w)) : [...windows, hold.window];
     }
     if (!holds.size) this.groupDry.delete(accountId);
@@ -716,7 +717,7 @@ export const poolsPart = {
     const shortLimit = account ? claudeFiveHourLimit(account, now, shortMsg) : undefined;
     // As the turn's model sees it: an `agy` login's own group, with the
     // window the turn just ran out of (groupDry) if it isn't recorded yet.
-    const model = rec.model ?? st.rt.sessionModel ?? account?.defaultModel;
+    const model = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? st.rt.sessionModel ?? account?.defaultModel;
     const seen = account ? viewForModel(groupDry ? overlayWindow(account, groupDry) : account, model) : undefined;
     const at = seen
       ? (backAt(seen, now, this.dryUntil(seen.id)) ?? (shortLimit ? shortLimit.until : blockedUntil(seen, now, limitMessage)))
@@ -873,9 +874,15 @@ export const poolsPart = {
     const w = rec.waitingForRoom;
     if (!w || rt.deleted || rt.turn || (rec.queue.length && !rec.queue[0]?.waitForRoom) || this.bucket(rec) !== 'inbox' || rec.carryOnAtReset === false) return false;
     const pool = this.poolById(rec.poolId);
-    if (!pool?.accountIds.includes(rec.accountId) || !this.readBack.has(rec.accountId)) return false;
+    if (!pool?.accountIds.includes(rec.accountId)) return false;
+    // Read back with room, or a schedule's fallback that would run another
+    // `agy` group than the one that ran out, whose room a reading shows.
+    const own = this.usableAccounts().find((a) => a.id === rec.accountId);
+    const otherGroup = Boolean(own && rec.modelFallback && antigravityModelGroup(own, this.turnModel(rec, own, this.clock.now())) !== antigravityModelGroup(own, rec.model ?? own.defaultModel));
+    if (!this.readBack.has(rec.accountId) && !otherGroup) return false;
     const current = this.poolTurnAccounts(rec, pool, this.usableAccounts(), rec.queue[0]?.waitForRoom === 'reset').find((a) => a.id === rec.accountId);
-    return !!current && modelLoginOk(current, rec.model ?? current.defaultModel);
+    // By the model its next turn there runs (a schedule's fallback).
+    return !!current && modelLoginOk(current, this.turnModel(rec, current, this.clock.now()));
   },
 
   // One timer for every thread waiting for room, at the earliest `until`
