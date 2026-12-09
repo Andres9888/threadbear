@@ -1716,7 +1716,9 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // recreated box thread's loss warning (boxLost), and a gone folder's move
     // to the default one (folder), and careful mode's start and end after an
     // email (outside, runner/outside.ts), so the phone and other Macs show it.
-    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
+    // And that an ask was ticked off the card as handled in another thread
+    // (elsewhere, cross-thread.ts): the card changes there too, so why does.
+    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
     return text ? { threadId, seq: e.seq, role: 'note', text, ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {

@@ -92,29 +92,48 @@ export const projectsHostPart = {
   // checks whether he has already settled another thread's ask here
   // (cross-thread.ts, "Asks settled elsewhere"). Read from his message
   // itself, not the gist's last few: a long turn's progress notes push it out.
-  ownerSaid(this: Runner, threadId: string, opts: { chars?: number } = {}): { seq: number; said: string; before?: string; after?: string } | undefined {
+  // `seqs`: earlier messages of his the same check covers (two sent within
+  // its few seconds), read with it, oldest first. Nothing for a message
+  // since cut out by an edit, one that reads as another thread's, or the
+  // opening message of a thread something else started (a tool's or the
+  // runner's prompt, which he never wrote).
+  ownerSaid(this: Runner, threadId: string, opts: { chars?: number; seqs?: number[] } = {}): { seq: number; at: string; said: string; before?: string; after?: string } | undefined {
     const st = this.threads.get(threadId);
     const seq = st?.rec.lastMikeSeq;
     if (!st || st.rt.deleted || !seq) return undefined;
-    const chars = opts.chars ?? 1200;
+    const chars = opts.chars ?? 1500;
     const cut = (t: string) => (t.length > chars ? t.slice(0, chars) + '…' : t);
     const log = this.store.log(st.rec.id);
-    if (seq > log.lastSeq || cutOut(st.rec, seq)) return undefined;
-    const said = log.read(seq, seq).map(gistOf).find((g) => g?.who === 'user');
-    if (!said?.text.trim()) return undefined;
-    const agentIn = (from: number, to: number): string | undefined => {
+    if (seq > log.lastSeq) return undefined;
+    const his = (at: number) => {
+      const e = cutOut(st.rec, at) ? undefined : log.read(at, at)[0];
+      const g = e && gistOf(e);
+      return e && g?.who === 'user' && g.text.trim() && !sentByAgent(g.text) ? { text: g.text, ts: e.ts } : undefined;
+    };
+    const last = his(seq);
+    if (!last) return undefined;
+    const earlier = [...new Set(opts.seqs ?? [])].filter((x) => Number.isInteger(x) && x >= 1 && x < seq).sort((x, y) => x - y).slice(-2);
+    const first = earlier[0] ?? seq;
+    // The nearest of its agent's words in a range, read back from its end.
+    const agentIn = (from: number, to: number): { text?: string; any: boolean } => {
+      let any = false;
       for (let end = to; end >= from; end -= 200) {
         for (const e of log.read(Math.max(from, end - 199), end).reverse()) {
           const g = cutOut(st.rec, e.seq) ? undefined : gistOf(e);
-          if (g?.who === 'assistant') return cut(g.text);
+          if (g) any = true;
+          if (g?.who === 'assistant') return { text: cut(g.text), any };
         }
       }
-      return undefined;
+      return { any };
     };
-    // Back no further than 400 events for what he was answering.
-    const before = agentIn(Math.max(1, seq - 400), seq - 1);
-    const after = agentIn(seq + 1, log.lastSeq);
-    return { seq, said: cut(said.text), ...(before ? { before } : {}), ...(after ? { after } : {}) };
+    // Back and forward no further than 400 events: a long turn's tool calls
+    // aren't all read for one line.
+    const from = Math.max(1, first - 400);
+    const before = agentIn(from, first - 1);
+    if (st.rec.startedBy && !before.any && from === 1) return undefined;
+    const after = agentIn(Math.max(seq + 1, log.lastSeq - 399), log.lastSeq).text;
+    const said = [...earlier.flatMap((x) => his(x)?.text ?? []), last.text].map(cut).join('\n');
+    return { seq, at: last.ts, said, ...(before.text ? { before: before.text } : {}), ...(after ? { after } : {}) };
   },
 
   // What a thread has said after `seq` that a wait on it for something in

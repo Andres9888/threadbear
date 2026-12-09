@@ -9,6 +9,7 @@ import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { Projects } from '../../src/projects.ts';
 import { Librarian, KEYWORDS_SYSTEM, SETTLE_MS } from '../../src/librarian.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
+import { toMessageDoc } from '../../src/sync.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
@@ -234,7 +235,7 @@ function setupCrossThread(opts: {
   };
   // Ends a turn with a card of asks, as end_turn does.
   let cards = 0;
-  const finishAsking = async (threadId: string, replyText: string, asks: { question: string; options?: { label: string }[]; links?: { title: string; url: string }[] }[]) => {
+  const finishAsking = async (threadId: string, replyText: string, asks: { question: string; options?: { label: string; does?: string }[]; links?: { title: string; url: string }[] }[]) => {
     const s = h.adapter.sessions.filter((x) => x.opts.threadId === threadId).at(-1)!;
     s.init();
     s.out({ kind: 'event', event: { type: 'tool.call', itemId: `card${++cards}`, name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'you', asks } } });
@@ -568,7 +569,7 @@ test("the user's pick in one thread ticks the same question off another idle thr
 
   const spare = s.h.runner.create({ text: 'Suggest work for the spare week', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
   await s.finishAsking(spare.id, `I'd start both. The [speed analysis](thread:${analysis.id}) has waited 12 hours on your pick.`, [
-    { question: 'Start the MessageBear speed fix?', options: [{ label: 'Start it' }, { label: 'Skip' }] },
+    { question: 'Start the MessageBear speed fix?', options: [{ label: 'Start it', does: 'New thread builds it and lands it on main' }, { label: 'Skip' }] },
     { question: "Check Stash It against Lauren's list?", options: [{ label: 'Start it' }, { label: 'Skip' }] },
   ]);
   // The card's own check (what he'd said elsewhere before it): nothing yet.
@@ -590,6 +591,7 @@ test("the user's pick in one thread ticks the same question off another idle thr
   assert.equal(s.asksShortlistCalls.length, shortBefore + 1, 'one shortlist call for his message');
   const shortPrompt = s.asksShortlistCalls.at(-1)!.prompt;
   assert.ok(shortPrompt.includes('The user wrote: How far do you want to take the MessageBear speedups? Full cleanup & cache'), 'his pick is in the prompt');
+  assert.ok(shortPrompt.includes('Options: Start it (New thread builds it and lands it on main) / Skip'), 'with what each option would do');
   assert.ok(shortPrompt.includes('Question 1: Start the MessageBear speed fix?') && shortPrompt.includes("Question 2: Check Stash It against Lauren's list?"), 'the waiting card is listed');
   assert.equal(s.asksGateCalls.length, 1, 'the strong model gave a second opinion');
   assert.equal(s.asksGateCalls[0].strong, true);
@@ -681,9 +683,31 @@ test('asks settled elsewhere: a refusal ticks nothing, every ask settled clears 
   await tick(8);
   assert.equal(s.asksShortlistCalls.length, calls, 'no model call across a lower ceiling');
   assert.equal(s.h.runner.threads.get(other.id)!.rec.needs?.resolved, undefined);
-  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: low.id, receiverId: other.id, asksSeq: s.h.runner.threads.get(other.id)!.rec.needs!.seq, items: [{ index: 0, summary: 'Tuesday.' }] }), 'skipped');
-  // A card that has moved on is left alone.
-  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: tandem.id, receiverId: other.id, asksSeq: 1, items: [{ index: 0, summary: 'Tuesday.' }] }), 'skipped');
+  const seqOf = (id: string) => s.h.runner.threads.get(id)!.rec.lastMikeSeq!;
+  const otherCard = s.h.runner.threads.get(other.id)!.rec.needs!.seq;
+  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: low.id, saidSeq: seqOf(low.id), receiverId: other.id, asksSeq: otherCard, items: [{ index: 0, summary: 'Tuesday.' }] }), 'skipped');
+  // A card that has moved on is left alone, and so is one judged by a message he has written past.
+  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: tandem.id, saidSeq: seqOf(tandem.id), receiverId: other.id, asksSeq: 1, items: [{ index: 0, summary: 'Tuesday.' }] }), 'skipped');
+  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: tandem.id, saidSeq: seqOf(tandem.id) - 1, receiverId: other.id, asksSeq: otherCard, items: [{ index: 0, summary: 'Tuesday.' }] }), 'skipped');
+  // An answer waiting to go to the thread: its card is as good as answered.
+  const otherRec = s.h.runner.threads.get(other.id)!.rec;
+  otherRec.queue.push({ turnId: 'queued', text: 'Tuesday', images: [] });
+  assert.equal(s.h.runner.openAsksFor(other.id), undefined, 'a card with an answer queued is not open');
+  otherRec.queue.length = 0;
+  assert.equal(s.h.runner.openAsksFor(other.id)?.asks.length, 1);
+  // Word of a tick outlasts a later note from the same thread, and a held ask handled elsewhere isn't asked for again.
+  assert.equal(s.h.runner.settleAsksElsewhere({ senderId: tandem.id, saidSeq: seqOf(tandem.id), receiverId: other.id, asksSeq: otherCard, items: [{ index: 0, summary: 'Tuesday was booked there.' }] }), 'settled');
+  s.h.runner.deliverCrossThreadRelay({ senderId: tandem.id, receiverId: other.id, action: 'passive_note', summary: 'Something later.', why: 'later' });
+  assert.deepEqual(otherRec.siblingNotes?.map((n) => Boolean(n.keep)), [true, false], 'the later note joins it rather than replacing it');
+  const settledNote = s.h.events(other.id).find((e) => e.type === 'system.note' && e.elsewhere);
+  assert.ok(settledNote && toMessageDoc(other.id, settledNote)?.role === 'note', 'the phone and website get the line too');
+  otherRec.needs!.afterJobs = ['job'];
+  assert.deepEqual(s.h.runner.heldAsks(other.id), [], 'a held ask handled elsewhere is not nudged back');
+  delete otherRec.needs!.afterJobs;
+  // The opening prompt of a thread a tool started is not his.
+  const byTool = s.h.runner.create({ text: 'Fix the red Tandem export checks on main', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full', startedBy: { kind: 'tool', label: 'Red watch' } }).thread;
+  await tick(2);
+  assert.equal(s.h.runner.ownerSaid(byTool.id), undefined, "a tool's prompt is not read as the user's words");
   s.librarian.stop();
 
   // 4. Experiment off: nothing is asked and nothing can be ticked.
@@ -729,5 +753,49 @@ test('a card written while he was settling the same thing elsewhere is checked a
   assert.ok(s.asksShortlistCalls[0].prompt.includes('The user wrote: Fix both of the export bugs you left open'));
   assert.deepEqual(s.h.runner.threads.get(ideas.id)!.rec.needs?.resolved, [0]);
   assert.deepEqual(s.summaryOf(ideas.id).asks?.map((a) => Boolean(a.ticked)), [true, false]);
+  s.librarian.stop();
+});
+
+test('asks settled elsewhere: two quick messages are judged together, and a pick taken back while a later ask is judged ticks nothing', async () => {
+  let onGate: (() => void) | undefined;
+  let gates = 0;
+  let shortlistReply: unknown = { settled: [] };
+  const s = setupCrossThread({
+    enabled: true,
+    asksShortlist: () => okJson(shortlistReply, 'haiku'),
+    asksGate: () => {
+      if (++gates === 2) onGate?.();
+      return okJson({ settled: true, why: 'Same job, started there', summary: 'Started there.' }, 'opus');
+    },
+  });
+  const tandem = s.h.runner.create({ text: 'Tandem export audit against the checklist', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  await s.finish(tandem.id, 'Two bugs left open.');
+  const ideas = s.h.runner.create({ text: 'What should the spare capacity go on', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  await s.finishAsking(ideas.id, `The [Tandem audit](thread:${tandem.id}) left two bugs open.`, [{ question: 'Fix the Tandem fps saving bug?' }, { question: 'Fix the Tandem early export frame?' }]);
+  s.h.clock.advance(ASKS_SETTLE_MS);
+  await tick(8);
+  const before = s.asksShortlistCalls.length;
+
+  // Two messages inside the check's few seconds: both are read.
+  shortlistReply = {
+    settled: [
+      { thread: `[${ideas.id.slice(0, 8).toUpperCase()}]`, question: 1, why: 'Same bug', summary: 'Being fixed.' },
+      { thread: ideas.id.slice(0, 8), question: 2, why: 'Same bug', summary: 'Being fixed.' },
+    ],
+  };
+  // While the second ask is with the strong model, he takes it back.
+  onGate = () => s.h.runner.send(tandem.id, "Stop, don't fix either of them yet");
+  s.h.runner.send(tandem.id, 'Fix the fps saving bug');
+  await tick(2);
+  s.h.clock.advance(1000);
+  s.h.runner.send(tandem.id, 'And the early export frame too');
+  await tick(2);
+  s.h.clock.advance(ASKS_SETTLE_MS);
+  await tick(12);
+  assert.equal(s.asksShortlistCalls.length, before + 1, 'one check for the two messages');
+  assert.match(s.asksShortlistCalls.at(-1)!.prompt, /The user wrote: Fix the fps saving bug And the early export frame too/);
+  assert.equal(gates, 2, 'both asks reached the strong model');
+  assert.equal(s.h.runner.threads.get(ideas.id)!.rec.needs?.resolved, undefined, 'neither is ticked once he has written again');
+  assert.equal(s.h.runner.threads.get(ideas.id)!.rec.siblingNotes, undefined);
   s.librarian.stop();
 });

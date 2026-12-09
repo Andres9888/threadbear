@@ -130,8 +130,8 @@ export type LibrarianHost = {
   // asks, Mike's latest message in a thread with what came before and
   // since, and ticking asks off as handled in another thread.
   openAsksFor?(threadId: string): OpenAskCard | undefined;
-  ownerSaid?(threadId: string, opts?: { chars?: number }): OwnerSaid | undefined;
-  settleAsksElsewhere?(req: { senderId: string; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped';
+  ownerSaid?(threadId: string, opts?: { chars?: number; seqs?: number[] }): OwnerSaid | undefined;
+  settleAsksElsewhere?(req: { senderId: string; saidSeq: number; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped';
 };
 
 // How long after a turn ends before a look, so a quick follow-up turn
@@ -349,7 +349,13 @@ export class Librarian {
   // by thread and which side of the check it is: `source`, Mike wrote in it;
   // `receiver`, its turn ended and may have left a card. Not kept across a
   // restart: a lost one leaves an ask as it would have been without the check.
-  private askChecks = new Map<string, { threadId: string; as: 'source' | 'receiver'; at: number }>();
+  // `seqs`: his messages a source check covers, when several came within
+  // its few seconds, so the first isn't lost to the last.
+  private askChecks = new Map<string, { threadId: string; as: 'source' | 'receiver'; at: number; seqs: number[] }>();
+  // What has been judged already ("<source> <his message> <receiver> <card>"),
+  // so the two kinds of check, or a second message's, don't ask again about
+  // the same message and card, and a refusal gets no second roll.
+  private askJudged = new Set<string>();
   private askTimer?: TimerHandle;
   private askRun?: Promise<void>;
   // Cards already told that part of an ask is under way in a thread
@@ -523,7 +529,11 @@ export class Librarian {
       return;
     }
     if (a.kind === 'owner-message') {
-      this.asksSoon(rec.id, 'source');
+      this.asksSoon(rec.id, 'source', rec.lastMikeSeq);
+      return;
+    }
+    if (a.kind === 'card') {
+      this.asksSoon(rec.id, 'receiver');
       return;
     }
     if (a.kind === 'turn.start') {
@@ -771,9 +781,11 @@ export class Librarian {
     return Boolean(this.crossThread?.on() && this.models && this.host.openAsksFor && this.host.ownerSaid && this.host.settleAsksElsewhere && !this.stopped && !this.paused);
   }
 
-  private asksSoon(threadId: string, as: 'source' | 'receiver'): void {
+  private asksSoon(threadId: string, as: 'source' | 'receiver', seq?: number): void {
     if (!this.asksOn()) return;
-    this.askChecks.set(`${as} ${threadId}`, { threadId, as, at: this.clock.now() + ASKS_SETTLE_MS });
+    const key = `${as} ${threadId}`;
+    const seqs = [...(this.askChecks.get(key)?.seqs ?? []), ...(seq ? [seq] : [])].slice(-3);
+    this.askChecks.set(key, { threadId, as, at: this.clock.now() + ASKS_SETTLE_MS, seqs });
     this.armAskTimer();
   }
 
@@ -808,7 +820,7 @@ export class Librarian {
       const due = [...this.askChecks].find(([, c]) => c.at <= now);
       if (!due) return;
       this.askChecks.delete(due[0]);
-      if (due[1].as === 'source') await this.asksSettledBy(due[1].threadId);
+      if (due[1].as === 'source') await this.asksSettledBy(due[1].threadId, due[1].seqs);
       else await this.asksSettledBefore(due[1].threadId);
     }
   }
@@ -872,10 +884,10 @@ export class Librarian {
 
   // Mike wrote in a thread: the asks that settles on other threads' cards.
   // Checked against the waiting threads that name it or read alike.
-  private async asksSettledBy(sourceId: string): Promise<void> {
+  private async asksSettledBy(sourceId: string, seqs: number[]): Promise<void> {
     const source = this.host.threadRecords().find((t) => t.id === sourceId);
     if (!this.askEligible(source)) return;
-    const said = this.host.ownerSaid?.(source.id);
+    const said = this.host.ownerSaid?.(source.id, { seqs });
     if (!said) return;
     const waiting: AskReceiver[] = [];
     for (const t of this.host.threadRecords()) {
@@ -891,42 +903,59 @@ export class Librarian {
       .filter((r) => named.has(r.candidate.id) || alike.has(r.candidate.id))
       .sort((a, b) => Number(named.has(b.candidate.id)) - Number(named.has(a.candidate.id)) || b.candidate.lastActivityMs - a.candidate.lastActivityMs)
       .slice(0, ASK_RECEIVERS_MAX);
-    if (receivers.length) await this.judgeAsks(source, said, receivers);
+    if (receivers.length) await this.judgeAsks(source.id, said, receivers);
   }
 
   // A turn ended, maybe with a card: the asks on it Mike had already
   // settled in another thread while it was being written. Checked against
-  // the threads he wrote in lately that it names or that read alike.
+  // the threads he wrote in during the last day that it names or that read
+  // alike, going by when he wrote, not by when the thread last did anything.
   private async asksSettledBefore(receiverId: string): Promise<void> {
     const rec = this.host.threadRecords().find((t) => t.id === receiverId);
     const receiver = rec && this.askReceiver(rec);
     if (!rec || !receiver) return;
     const since = this.clock.now() - ASK_SOURCE_WINDOW_MS;
-    const wrote = this.host
-      .threadRecords()
-      .filter((t) => t.id !== rec.id && Boolean(t.lastMikeSeq) && Date.parse(t.lastActivityAt) >= since && this.askEligible(t) && !this.askKin(rec, t) && Boolean(this.host.mayShareThreads?.(t.id, rec.id)));
+    const wrote: { source: ThreadRecord; said: OwnerSaid }[] = [];
+    for (const t of this.host.threadRecords()) {
+      if (t.id === rec.id || !t.lastMikeSeq || Date.parse(t.lastActivityAt) < since || !this.askEligible(t) || this.askKin(rec, t) || !this.host.mayShareThreads?.(t.id, rec.id)) continue;
+      const said = this.host.ownerSaid?.(t.id);
+      if (said && Date.parse(said.at) >= since) wrote.push({ source: t, said });
+    }
     if (!wrote.length) return;
-    const alike = this.askAlike(receiver.candidate, receiver.lastReply);
+    // Each with what he said there, which its title and preview may not yet.
+    const alike = this.askAlike(receiver.candidate, receiver.lastReply, wrote.map((w) => this.askCandidate(w.source, w.said.said)));
+    const named = new Set(wrote.filter((w) => this.askNames(receiver, w.source)).map((w) => w.source.id));
     const sources = wrote
-      .filter((t) => this.askNames(receiver, t) || alike.has(t.id))
-      .sort((a, b) => Number(this.askNames(receiver, b)) - Number(this.askNames(receiver, a)) || Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt))
+      .filter((w) => named.has(w.source.id) || alike.has(w.source.id))
+      .sort((a, b) => Number(named.has(b.source.id)) - Number(named.has(a.source.id)) || Date.parse(b.said.at) - Date.parse(a.said.at))
       .slice(0, ASK_SOURCES_MAX);
-    for (const source of sources) {
+    for (const { source } of sources) {
       if (!this.asksOn()) return;
-      const said = this.host.ownerSaid?.(source.id);
-      // The card as it is now: an earlier source may have ticked some of it.
+      // Both as they are now: an earlier source may have ticked some of the
+      // card, and this one may have been written in, or held back, since.
       const now = this.askReceiver(rec);
       if (!now || now.card.seq !== receiver.card.seq) return;
-      if (said) await this.judgeAsks(source, said, [now]);
+      const said = this.host.ownerSaid?.(source.id);
+      if (said && Date.parse(said.at) >= since) await this.judgeAsks(source.id, said, [now]);
     }
   }
 
   // The small model picks the asks Mike's message looks to settle, the strong
-  // one agrees or not for each, and what it agrees to is ticked off.
-  private async judgeAsks(source: ThreadRecord, said: OwnerSaid, receivers: AskReceiver[]): Promise<void> {
+  // one agrees or not for each, and what it agrees to is ticked off. Nothing
+  // of a thread goes to a model unless it may still be shared as the call is
+  // made: a wait on an earlier call is long enough for an email to arrive.
+  private async judgeAsks(sourceId: string, said: OwnerSaid, shown: AskReceiver[]): Promise<void> {
     if (!this.models) return;
+    const key = (r: AskReceiver) => `${sourceId} ${said.seq} ${r.candidate.id} ${r.card.seq}`;
+    const source = this.askSource(sourceId, said);
+    const receivers = source ? shown.filter((r) => !this.askJudged.has(key(r)) && this.askOpen(source, r)) : [];
+    if (!source || !receivers.length) return;
+    if (this.askJudged.size > 2000) this.askJudged.clear();
+    for (const r of receivers) this.askJudged.add(key(r));
     const sourceCand = this.askCandidate(source);
     const shortRes = await this.models.generate({ feature: 'cross-thread', cwd: source.cwd, system: ASKS_SHORTLIST_SYSTEM, prompt: buildAsksShortlistPrompt(sourceCand, said, receivers), maxTokens: 500 });
+    // No answer: not judged, so a later check may ask.
+    if (!shortRes.ok) for (const r of receivers) this.askJudged.delete(key(r));
     if (!this.asksOn() || !shortRes.ok) return;
     this.rollDay();
     this.used(shortRes);
@@ -935,8 +964,8 @@ export class Librarian {
       if (!this.asksOn()) return;
       const receiver = receivers.find((r) => r.candidate.id === proposal.receiverId)!;
       const ask = receiver.card.asks.find((a) => a.index === proposal.index)!;
-      // Still the message and the card that were judged.
-      if (!this.askStill(source, said, receiver, ask.index)) continue;
+      // Still the message and the card that were judged, and still shareable.
+      if (!this.askStill(sourceId, said, receiver, ask.index)) continue;
       const gateRes = await this.models.generate({ feature: 'cross-thread', cwd: source.cwd, system: ASKS_GATE_SYSTEM, prompt: buildAsksGatePrompt(sourceCand, said, receiver, ask, proposal), maxTokens: 300, strong: true });
       if (!this.asksOn()) return;
       if (!gateRes.ok) continue;
@@ -947,27 +976,31 @@ export class Librarian {
       // gets a quiet note so its agent doesn't do that part twice. Once for
       // each card and thread.
       if (verdict?.partly && verdict.summary) {
-        const key = `${source.id} ${receiver.candidate.id} ${receiver.card.seq}`;
-        if (this.askNoted.has(key) || !this.askStill(source, said, receiver, ask.index)) continue;
-        const outcome = this.host.deliverCrossThreadRelay?.({ senderId: source.id, receiverId: receiver.candidate.id, action: 'passive_note', summary: verdict.summary, why: verdict.why || proposal.why });
+        const noted = `${sourceId} ${receiver.candidate.id} ${receiver.card.seq}`;
+        if (this.askNoted.has(noted) || !this.askStill(sourceId, said, receiver, ask.index)) continue;
+        const outcome = this.host.deliverCrossThreadRelay?.({ senderId: sourceId, receiverId: receiver.candidate.id, action: 'passive_note', summary: verdict.summary, why: verdict.why || proposal.why });
         if (outcome && outcome !== 'skipped') {
-          this.askNoted.add(key);
-          this.log.info('librarian noted an ask partly settled elsewhere', { sourceId: source.id, receiverId: receiver.candidate.id, ask: ask.index, why: verdict.why });
+          this.askNoted.add(noted);
+          this.log.info('librarian noted an ask partly settled elsewhere', { sourceId, receiverId: receiver.candidate.id, ask: ask.index, why: verdict.why });
         }
         continue;
       }
       // The strong model's own summary or nothing, as for a relay.
       if (!verdict?.settled || !verdict.summary) {
-        this.log.info('librarian asks gate refused', { sourceId: source.id, receiverId: receiver.candidate.id, ask: ask.index, why: verdict?.why ?? proposal.why });
+        this.log.info('librarian asks gate refused', { sourceId, receiverId: receiver.candidate.id, ask: ask.index, why: verdict?.why ?? proposal.why });
         continue;
       }
-      if (!this.askStill(source, said, receiver, ask.index)) continue;
       const group = agreed.get(receiver.candidate.id) ?? { receiver, items: [] };
       group.items.push({ index: ask.index, summary: verdict.summary, why: verdict.why || proposal.why });
       agreed.set(receiver.candidate.id, group);
     }
-    for (const { receiver, items } of agreed.values()) {
-      const outcome = this.host.settleAsksElsewhere!({ senderId: source.id, receiverId: receiver.candidate.id, asksSeq: receiver.card.seq, items: items.map(({ index, summary }) => ({ index, summary })) });
+    for (const { receiver, items: all } of agreed.values()) {
+      // Each as it stands now, not as it stood when its verdict came: he
+      // may have written in the source again while a later ask was judged
+      // ("stop, don't start that"), and then none of it is ticked.
+      const items = all.filter((x) => this.askStill(sourceId, said, receiver, x.index));
+      if (!items.length) continue;
+      const outcome = this.host.settleAsksElsewhere!({ senderId: sourceId, saidSeq: said.seq, receiverId: receiver.candidate.id, asksSeq: receiver.card.seq, items: items.map(({ index, summary }) => ({ index, summary })) });
       if (outcome !== 'settled') continue;
       this.entry({
         threadId: receiver.candidate.id,
@@ -977,18 +1010,34 @@ export class Librarian {
         text: `Ticked off ${items.length === 1 ? 'a question' : `${items.length} questions`} in "${receiver.candidate.title}", already handled in "${source.title}": ${items[0].why || items[0].summary.slice(0, 120)}`,
       });
       this.changed(false);
-      this.log.info('librarian ticked asks settled elsewhere', { sourceId: source.id, receiverId: receiver.candidate.id, asks: items.map((x) => x.index), why: items.map((x) => x.why) });
+      this.log.info('librarian ticked asks settled elsewhere', { sourceId, receiverId: receiver.candidate.id, asks: items.map((x) => x.index), why: items.map((x) => x.why) });
     }
+  }
+
+  // The source as it is now, if what was read of it still holds: it may
+  // still be shared, his latest message is the one read, and it hasn't been
+  // edited away (ownerSaid reads nothing of one that has).
+  private askSource(sourceId: string, said: OwnerSaid): ThreadRecord | undefined {
+    const live = this.host.threadRecords().find((t) => t.id === sourceId);
+    if (!this.askEligible(live) || live.lastMikeSeq !== said.seq) return undefined;
+    return this.host.ownerSaid?.(sourceId)?.seq === said.seq ? live : undefined;
+  }
+
+  // Whether a waiting thread's card is still the one read, and the two may
+  // still share.
+  private askOpen(source: ThreadRecord, receiver: AskReceiver, index?: number): boolean {
+    const live = this.host.threadRecords().find((t) => t.id === receiver.candidate.id);
+    if (!this.askEligible(live) || !this.host.mayShareThreads?.(source.id, live.id)) return false;
+    const card = this.host.openAsksFor?.(live.id);
+    return Boolean(card && card.seq === receiver.card.seq && (index === undefined || card.asks.some((a) => a.index === index)));
   }
 
   // Whether a judgement still stands: Mike hasn't written again in the
   // source (a newer check has that message), and the ask is still open on
   // the same card.
-  private askStill(source: ThreadRecord, said: OwnerSaid, receiver: AskReceiver, index: number): boolean {
-    const live = this.host.threadRecords().find((t) => t.id === source.id);
-    if (!this.askEligible(live) || live.lastMikeSeq !== said.seq) return false;
-    const card = this.host.openAsksFor?.(receiver.candidate.id);
-    return Boolean(card && card.seq === receiver.card.seq && card.asks.some((a) => a.index === index) && this.host.mayShareThreads?.(source.id, receiver.candidate.id));
+  private askStill(sourceId: string, said: OwnerSaid, receiver: AskReceiver, index: number): boolean {
+    const source = this.askSource(sourceId, said);
+    return Boolean(source && this.askOpen(source, receiver, index));
   }
 
   // Cross-thread sharing pass (cross-thread.ts, crossThreadSharing experiment):

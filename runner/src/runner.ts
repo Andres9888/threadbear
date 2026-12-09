@@ -266,6 +266,9 @@ export type ThreadActivity =
   // Mike wrote in it (crossThreadSharing: asks his words settle on other
   // threads' cards, cross-thread.ts).
   | { kind: 'owner-message'; threadId: string }
+  // A turn its CLI opened by itself (after a background job) completed: it
+  // may have left a card, and gets no turn.end.
+  | { kind: 'card'; threadId: string }
   // Any completed turn (its CLI's own too) in a thread another is waiting
   // on for something in particular, for the librarian to judge (met).
   | { kind: 'waited-on'; threadId: string }
@@ -2548,7 +2551,9 @@ export class Runner {
     // as it was, and the asks are still unseen.
     const n = this.threads.get(threadId)?.rec.needs;
     if (!n?.afterJobs) return [];
-    const ticked = new Set(n.ticked);
+    // Nor ones handled elsewhere meanwhile (a rule settled in Librarian, an
+    // ask he answered in another thread): asking those again undoes that.
+    const ticked = new Set([...(n.ticked ?? []), ...(n.resolved ?? [])]);
     return (n.asks ?? []).filter((_, i) => !ticked.has(i)).map((a) => a.action);
   }
 
@@ -5096,6 +5101,8 @@ export class Runner {
     if (rt.patches?.live && !this.stopping) this.rereadPatches(st);
     if (outcome && finished && !finished.auto && !this.stopping) {
       this.tellActivity({ kind: 'turn.end', threadId: rec.id, outcome, edited: [...finished.edited].map((p) => path.resolve(rec.cwd, p)), workedIn: [...(finished.workedIn ?? [])] });
+    } else if (outcome === 'completed' && finished?.auto && !this.stopping && this.crossThreadOn?.()) {
+      this.tellActivity({ kind: 'card', threadId: rec.id });
     }
     if (rt.taskEndedInTurn) {
       rt.taskEndedInTurn = false;
@@ -7574,7 +7581,7 @@ export class Runner {
         return 'skipped';
       }
     }
-    if (!this.queueSiblingNote(sender, receiver, req.summary.slice(0, 400), ceiling)) return 'skipped';
+    if (!this.queueSiblingNote(sender, receiver, req.summary.slice(0, 400), ceiling, false)) return 'skipped';
     try {
       this.emit(receiver, {
         type: 'system.note',
@@ -7588,13 +7595,15 @@ export class Runner {
 
   // A ceiling-checked note from `sender` for `receiver`'s agent, told with its
   // next message (takeSiblingNotes); one from the same thread still untold is
-  // replaced. Returns how to take it back, or nothing when it couldn't be kept.
-  private queueSiblingNote(sender: ThreadState, receiver: ThreadState, summary: string, ceiling: PermissionMode): { undo(): void } | undefined {
+  // replaced. `keep`: word of a ticked ask, which replaces nothing and is
+  // never replaced, as each says something the card no longer does.
+  // Returns how to take it back, or nothing when it couldn't be kept.
+  private queueSiblingNote(sender: ThreadState, receiver: ThreadState, summary: string, ceiling: PermissionMode, keep: boolean): { undo(): void } | undefined {
     const prevNotes = receiver.rec.siblingNotes;
-    const existing = (prevNotes ?? []).filter((n) => n.fromId !== sender.rec.id || n.told);
+    const existing = (prevNotes ?? []).filter((n) => keep || n.keep || n.fromId !== sender.rec.id || n.told);
     const settled = existing.filter((n) => n.told && !n.told.inFlight);
     const pending = existing.filter((n) => !n.told || n.told.inFlight);
-    pending.push({ fromId: sender.rec.id, fromTitle: sender.rec.title, at: this.isoNow(), summary, ceiling });
+    pending.push({ fromId: sender.rec.id, fromTitle: sender.rec.title, at: this.isoNow(), summary, ceiling, ...(keep ? { keep: true as const } : {}) });
     receiver.rec.siblingNotes = [...settled.slice(-MAX_SIBLING_NOTES), ...pending.slice(-MAX_SIBLING_NOTES)];
     const undo = () => {
       if (prevNotes === undefined) delete receiver.rec.siblingNotes;
@@ -7617,12 +7626,16 @@ export class Runner {
   // check of what Mike has already settled in another thread (cross-thread.ts,
   // "Asks settled elsewhere"): not ones he ticked, ones already handled
   // elsewhere, the runner's own rule asks, or a coordinator's card, whose
-  // asks its task board settles.
+  // asks its task board settles. Nor any once a message waits to go to the
+  // thread (his answer, held for a folder check or for room on a login),
+  // while one of his is being edited, or after a Stop kept some back: the
+  // card is as good as answered, though no turn has started.
   openAsksFor(threadId: string): OpenAskCard | undefined {
     if (!this.crossThreadOn?.()) return undefined;
     const st = this.threads.get(threadId);
     if (!st || st.rt.deleted || this.threadStatus(threadId) !== 'inbox') return undefined;
     const { rec } = st;
+    if (rec.queue.length || rec.interruptedMessages?.length || rec.waitingForRoom || st.rt.editing) return undefined;
     const card = rec.needs;
     if (!card?.asks?.length || card.needs !== 'you' || card.seq !== rec.lastTurnCompletedSeq) return undefined;
     if (this.coordinators?.forThread(rec.id)) return undefined;
@@ -7631,7 +7644,18 @@ export class Runner {
     const asks = card.asks.flatMap((a, index) =>
       done.has(index) || rules.has(index)
         ? []
-        : [{ index, action: a.action, ...(a.why ? { why: a.why } : {}), ...(a.options?.length ? { options: a.options } : {}), ...(a.links?.length ? { links: a.links.map((l) => l.url) } : {}) }],
+        : [
+            {
+              index,
+              action: a.action,
+              ...(a.why ? { why: a.why } : {}),
+              ...(a.where ? { where: a.where } : {}),
+              ...(a.reply ? { reply: a.reply } : {}),
+              ...(a.options?.length ? { options: a.options } : {}),
+              ...(a.options?.length && a.optionNotes?.some((n) => n.trim()) ? { optionNotes: a.optionNotes } : {}),
+              ...(a.links?.length ? { links: a.links.map((l) => l.url) } : {}),
+            },
+          ],
     );
     return asks.length ? { seq: card.seq, asks } : undefined;
   }
@@ -7641,9 +7665,11 @@ export class Runner {
   // gate agreed, cross-thread.ts). No turn starts. The transcript says which
   // and why, and the thread's agent hears with its next message, under the
   // same ceiling as any cross-thread note. With every ask ticked the card is
-  // cleared (summary). Only the card the librarian judged: one answered or
-  // replaced meanwhile is left alone.
-  settleAsksElsewhere(req: { senderId: string; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped' {
+  // cleared (summary). Only the card the librarian judged, by the message
+  // of his it judged (`saidSeq`): a card answered or replaced meanwhile is
+  // left alone, and so is everything once he has written there again (he
+  // may have taken it back) or edited that message away.
+  settleAsksElsewhere(req: { senderId: string; saidSeq: number; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped' {
     if (!this.crossThreadOn?.()) return 'skipped';
     const ceiling = this.mayShareThreads(req.senderId, req.receiverId);
     if (!ceiling) return 'skipped';
@@ -7651,6 +7677,7 @@ export class Runner {
     const receiver = this.threads.get(req.receiverId);
     const card = this.openAsksFor(req.receiverId);
     if (!sender || !receiver || sender.rt.deleted || receiver.rt.deleted || !card || card.seq !== req.asksSeq) return 'skipped';
+    if (sender.rec.lastMikeSeq !== req.saidSeq || cutOut(sender.rec, req.saidSeq)) return 'skipped';
     const items = req.items.flatMap((x) => {
       const ask = card.asks.find((a) => a.index === x.index);
       return ask && x.summary.trim() ? [{ index: x.index, action: ask.action, summary: x.summary.trim() }] : [];
@@ -7658,19 +7685,26 @@ export class Runner {
     if (!items.length) return 'skipped';
     const { rec } = receiver;
     const caughtUp = rec.lastSeenSeq >= rec.lastSeq;
-    const note = this.queueSiblingNote(sender, receiver, formatAskSettledForAgent(items), ceiling);
+    const note = this.queueSiblingNote(sender, receiver, formatAskSettledForAgent(items), ceiling, true);
     if (!note) return 'skipped';
     try {
       this.resolveAsks(receiver, items.map((x) => x.index));
     } catch (e) {
+      // The note is on disk already: taken back there too, so a restart
+      // can't tell the agent of a tick that never happened.
       note.undo();
+      try {
+        this.store.save(rec);
+      } catch {
+        // markDirty's write is the next try.
+      }
       this.markDirty(receiver);
       this.log.warn('could not tick asks settled in another thread', { senderId: req.senderId, receiverId: req.receiverId, error: String(e) });
       return 'skipped';
     }
     for (const x of items) {
       try {
-        this.emit(receiver, { type: 'system.note', text: formatAskSettledNote(sender.rec, x.action, x.summary) });
+        this.emit(receiver, { type: 'system.note', text: formatAskSettledNote(sender.rec, x.action, x.summary), elsewhere: true });
       } catch (e) {
         this.log.warn('could not emit asks-settled note', { receiverId: req.receiverId, error: String(e) });
       }
