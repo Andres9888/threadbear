@@ -10,6 +10,7 @@ import { Projects } from '../../src/projects.ts';
 import { Librarian, KEYWORDS_SYSTEM, SETTLE_MS } from '../../src/librarian.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { toMessageDoc } from '../../src/sync.ts';
+import { latestMessages } from '../../src/runner/card-review.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
@@ -499,7 +500,21 @@ test('cross-thread security regressions: empty Opus summary, outsideAt, moved pr
   s.h.runner.send(target.id, 'Unsigned send via thread key', [], { notOwner: true });
   await tick(2);
   assert.equal(s.h.runner.threads.get(target.id)!.rec.lastMikeSeq ?? 0, seqBefore, 'notOwner send must not advance lastMikeSeq');
+  // Nor is it his anywhere after it's queued (9 Dec 2026: the mark stopped
+  // at send, so the turn it started was his and the Auto card reviewer
+  // read it as "the user's latest message"): the event says so.
+  const targetSt = s.h.runner.threads.get(target.id)!;
+  assert.equal(s.h.events(target.id).findLast((e) => e.type === 'user.message' && e.text === 'Unsigned send via thread key')?.notOwner, true);
+  assert.notEqual(targetSt.rt.turn?.byMike, true, "the turn a key's send starts isn't his");
+  assert.notEqual(latestMessages(s.h.runner, targetSt).mike, 'Unsigned send via thread key');
   await s.finish(target.id, 'Replied.');
+  // His act, though not his writing (a plan he approved): the turn is his,
+  // and it still doesn't count as his latest message.
+  s.h.runner.send(target.id, 'Go ahead with the plan', [], { notOwner: true, mikesAct: true });
+  await tick(2);
+  assert.equal(targetSt.rt.turn?.byMike, true);
+  assert.equal(targetSt.rec.lastMikeSeq ?? 0, seqBefore);
+  await s.finish(target.id, 'Done.');
 
   // 6. Publicly shared thread never receives unshared sibling content
   const shared = s.h.runner.create({ text: 'Shared runner freeze thread', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;

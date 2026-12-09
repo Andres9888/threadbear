@@ -6457,6 +6457,9 @@ export class ConvexSync {
         // ceiling reaches (9 Dec 2026: these were dropped on the way, and
         // it arrived as his own words at this thread's full reach).
         const agent = a.by === 'agent';
+        // A ceiling this runner can't read (a newer main Mac's) is refused,
+        // not sent at full reach.
+        if (agent && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
         const answers = agent ? undefined : phoneAnswers(a.answers);
         const real = answers ? this.realAskAnswers(needThread(), answers) : undefined;
         await this.withPhoneMedia(a.images, a.videos, (images, videos) =>

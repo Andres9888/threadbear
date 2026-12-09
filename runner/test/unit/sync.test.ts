@@ -1523,7 +1523,7 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
 // 9 Dec 2026: an agent's send_message from the main Mac arrived as the
 // user's own words (his latest message, at the thread's full reach).
 test('a send command an agent sent (by: "agent") reaches the runner as not the user\'s, at its ceiling and with no answers; one without is his', async () => {
-  const { h, sync, push } = setupFull();
+  const { h, sync, push, calls } = setupFull();
   sync.start();
   await sync.flushNow();
   const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
@@ -1542,12 +1542,16 @@ test('a send command an agent sent (by: "agent") reaches the runner as not the u
   await tick(10);
   assert.deepEqual(seen, [{ notOwner: true, ceiling: 'ask', outside: 'gmail' }]);
   assert.equal(h.runner.threads.get(t.id)!.rec.lastMikeSeq, mine, "not the user's latest message");
-  // Whatever else says so, a mark it can't read is no ceiling, and the
-  // phone can't set one (convex/phone.ts builds its own args).
+  // A ceiling it can't read (a newer main Mac's) is refused, never sent at
+  // full reach; with none said (an owner's tool), it goes as given.
   push([{ commandId: 'as2', kind: 'send', threadId: t.id, args: { text: 'another', by: 'agent', ceiling: 'root' }, createdAt: 2 }]);
   await tick(10);
+  assert.equal(seen.length, 1);
+  assert.match(String(calls.findLast((c) => c.fn === 'sync:finishCommand')!.args.error ?? calls.findLast((c) => c.fn === 'sync:finishCommand')!.args.note), /can't read how far/);
+  push([{ commandId: 'as3', kind: 'send', threadId: t.id, args: { text: 'a tool', by: 'agent' }, createdAt: 3 }]);
+  await tick(10);
   assert.deepEqual(seen[1], { notOwner: true });
-  push([{ commandId: 'as3', kind: 'send', threadId: t.id, args: { text: 'mine', from: 'mac' }, createdAt: 3 }]);
+  push([{ commandId: 'as4', kind: 'send', threadId: t.id, args: { text: 'mine', from: 'mac' }, createdAt: 4 }]);
   await tick(10);
   assert.deepEqual(seen[2], {});
 });
