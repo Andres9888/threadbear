@@ -598,6 +598,11 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
   const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
   const sealedRoot = expectCommit ? path.join(cfg.home, 'runner', 'land-check') : undefined;
+  const mainAt = async () => {
+    const r = await untrustedGit(target.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main']);
+    return r.ok ? r.stdout.trim() : undefined;
+  };
+  const before = dryRun ? undefined : await mainAt();
   const code = await land(target, {
     dryRun,
     home: cfg.home,
@@ -627,13 +632,20 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     ...(onLocked ? { onLocked } : {}),
     ...(mergeDriver ? { mergeDriver } : {}),
   });
-  // Main moved, maybe its package-lock.json with it: the main checkout's
-  // node_modules, which worktrees link to, catches up (main-installs.ts).
-  // Only where it's behind, and never a reason to fail the landing.
-  if (code === 0 && !dryRun) {
-    await refreshMainInstalls(target.mainCheckout, { log: (line) => console.log(line) }).catch((e: unknown) => {
-      console.log(`Landed, but the main checkout's node_modules couldn't be checked against its lock: ${(e as Error).message}`);
-    });
+  // Main moved, maybe a package-lock.json with it: the main checkout's
+  // install of each one this moved, which worktrees link to, catches up
+  // (main-installs.ts). Never a reason to fail the landing.
+  const after = before && code === 0 ? await mainAt() : undefined;
+  if (before && after && after !== before) {
+    const moved = await untrustedGit(target.mainCheckout, ['diff', '--name-only', '-z', before, after, '--', ':(glob)**/package-lock.json']);
+    const dirs = moved.ok ? moved.stdout.split('\0').filter(Boolean).map((f) => path.dirname(f)) : [];
+    if (dirs.length) {
+      // A landing approved on a card is approved as a landing, not as running
+      // its packages' install scripts here.
+      await refreshMainInstalls(target.mainCheckout, { dirs, scripts: !expectCommit, log: (line) => console.log(line) }).catch((e: unknown) => {
+        console.log(`Landed, but the main checkout's node_modules couldn't be brought up to its lock: ${(e as Error).message}`);
+      });
+    }
   }
   return code;
 }

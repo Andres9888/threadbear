@@ -24,7 +24,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Node 24 or newer, else Homebrew's (runner/scripts/find-node.sh).
 . "$ROOT/runner/scripts/find-node.sh"
 NODE="$(threadbear_find_node)" || exit 1
-NPM="$(dirname "$NODE")/npm"
+NPM="${THREADBEAR_NPM:-$(dirname "$NODE")/npm}"
 [ -x "$NPM" ] || NPM="npm"
 
 # The checkout with main checked out, from git's own list.
@@ -34,32 +34,39 @@ MAIN="$(git -C "$ROOT" worktree list --porcelain | awk '
 ')"
 
 # Brings the main checkout's install in `$1` up to its package-lock.json
-# when it's behind (runner/src/main-installs.ts says when, and when it
-# mustn't: npm runs scripts, so not with what npm reads uncommitted there).
-# tb land and scripts/sync-main.sh do the same after moving main; this is
-# for anything else that moved it (a git pull by hand). This thread's
-# worktree gets its own install from what's committed when it can't.
+# when it's behind (runner/src/main-installs.ts: with uncommitted changes
+# there, it installs without running any scripts). tb land and
+# scripts/sync-main.sh do the same after moving main; this covers anything
+# else that moved it (a git pull by hand). A failure here gives this
+# worktree an install of its own instead.
 refresh_main() {
-  "$NODE" "$ROOT/runner/src/main-installs.ts" "$MAIN" "$1"
+  THREADBEAR_NPM="$NPM" "$NODE" "$ROOT/runner/src/main-installs.ts" "$MAIN" "$1"
 }
+own_install() {
+  echo "$1: npm ci (nothing matching in the main checkout to link to)"
+  (cd "$ROOT/$1" && "$NPM" ci --no-audit --no-fund --loglevel=error)
+}
+real() { (cd "$1" 2>/dev/null && pwd -P); }
 
 for dir in . runner mock-runner; do
   here="$ROOT/$dir"
   there="${MAIN:+$MAIN/$dir}"
-  if [ -L "$here/node_modules" ] && [ -n "$there" ] && [ "$(readlink "$here/node_modules")" = "$there/node_modules" ]; then
-    # A worktree set up before main moved: the link is the same, what it
-    # points at may not be.
+  if [ -L "$here/node_modules" ] && [ -n "$there" ] && [ "$(real "$here/node_modules")" = "$(real "$there/node_modules")" ]; then
+    # Linked before main moved on: the link is the same, what it points at
+    # may not be. With a lock of its own, it's the thread's to install.
     echo "$dir: node_modules is already linked to $there/node_modules"
-    refresh_main "$there" || echo "$dir: the main checkout's node_modules may be behind; rm $dir/node_modules and run this again for an install of its own"
+    if cmp -s "$here/package-lock.json" "$there/package-lock.json" && ! refresh_main "$there"; then
+      rm "$here/node_modules"
+      own_install "$dir"
+    fi
   elif [ -e "$here/node_modules" ] || [ -L "$here/node_modules" ]; then
     echo "$dir: node_modules is already there"
-  elif [ -n "$there" ] && [ "$MAIN" != "$ROOT" ] && [ -d "$there/node_modules" ] \
+  elif [ -n "$there" ] && [ "$MAIN" != "$ROOT" ] && [ -d "$there/node_modules" ] && [ ! -L "$there/node_modules" ] \
     && cmp -s "$here/package-lock.json" "$there/package-lock.json" && refresh_main "$there"; then
     ln -s "$there/node_modules" "$here/node_modules"
     echo "$dir: node_modules linked to $there/node_modules"
   else
-    echo "$dir: npm ci (nothing matching in the main checkout to link to)"
-    (cd "$here" && "$NPM" ci --no-audit --no-fund --loglevel=error)
+    own_install "$dir"
   fi
 done
 

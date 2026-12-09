@@ -945,67 +945,74 @@ test('a file a patch names is said to run even when another patch makes the rest
   assert.equal(runsAsCode(path.join(project, 'README.md')), 'unsure');
 });
 
+// The main checkout's install is brought up to its lock by worktree setup
+// (main-installs.ts), and never runs a script with anything uncommitted there:
+// an agent that may only edit files would have it run them.
 test("worktree setup doesn't run the main checkout's uncommitted package.json", () => {
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: 'pipe' }).toString();
   const root = fs.realpathSync(tmpDir());
   const main = path.join(root, 'main');
   const log = path.join(root, 'npm.log');
   // Stands in for npm: says where it ran, and what it was asked.
-  const bin = path.join(root, 'bin');
-  put(path.join(bin, 'node'), '#!/bin/sh\n');
-  put(path.join(bin, 'npm'), `#!/bin/sh\necho "$PWD $1" >> ${JSON.stringify(log)}\nmkdir -p node_modules\n`);
-  fs.chmodSync(path.join(bin, 'npm'), 0o755);
-  fs.chmodSync(path.join(bin, 'node'), 0o755);
+  const npm = path.join(root, 'bin', 'npm');
+  put(npm, `#!/bin/sh\necho "$PWD $*" >> ${JSON.stringify(log)}\nmkdir -p node_modules\n`);
+  fs.chmodSync(npm, 0o755);
   put(path.join(main, 'worktree-setup.sh'), fs.readFileSync(path.join(REPO, 'worktree-setup.sh'), 'utf8'));
   put(path.join(main, 'runner', 'scripts', 'find-node.sh'), fs.readFileSync(path.join(REPO, 'runner', 'scripts', 'find-node.sh'), 'utf8'));
+  for (const f of ['main-installs.ts', 'safe-git.ts', 'platform.ts', 'trusted-fs.ts', 'startup-env.ts']) {
+    put(path.join(main, 'runner', 'src', f), fs.readFileSync(path.join(REPO, 'runner', 'src', f), 'utf8'));
+  }
+  const lock = JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/a': { version: '1.0.0' } } });
   for (const dir of ['.', 'runner', 'mock-runner']) {
     put(path.join(main, dir, 'package.json'), '{}\n');
-    put(path.join(main, dir, 'package-lock.json'), '{}\n');
+    put(path.join(main, dir, 'package-lock.json'), lock);
   }
   fs.writeFileSync(path.join(main, '.gitignore'), 'node_modules\n');
   git(root, 'init', '-q', '-b', 'main', main);
   git(main, 'add', '-A');
   git(main, 'commit', '-qm', 'one');
-  // Installed, then the lock looks newer than the install.
-  const old = new Date(Date.now() - 60_000);
-  for (const dir of ['.', 'runner', 'mock-runner']) {
-    put(path.join(main, dir, 'node_modules', '.package-lock.json'), '{}\n');
-    fs.utimesSync(path.join(main, dir, 'node_modules', '.package-lock.json'), old, old);
-  }
+  // Installed, from an older lock without a.
+  const behind = () => {
+    for (const dir of ['.', 'runner', 'mock-runner']) {
+      fs.rmSync(path.join(main, dir, 'node_modules'), { recursive: true, force: true });
+      put(path.join(main, dir, 'node_modules', '.package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+    }
+  };
+  const env = { ...process.env, THREADBEAR_NODE: process.execPath, THREADBEAR_NPM: npm };
   const setup = (name: string) => {
     const wt = path.join(root, name);
     git(main, 'worktree', 'add', '-q', '--detach', wt, 'HEAD');
     fs.rmSync(log, { force: true });
-    execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env: { ...process.env, THREADBEAR_NODE: path.join(bin, 'node') }, stdio: 'pipe' });
+    execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env, stdio: 'pipe' });
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
   };
-  // An agent in Auto writes a script into main's package.json.
-  const pkg = path.join(main, 'mock-runner/package.json');
-  fs.writeFileSync(pkg, '{"scripts":{"prepare":"./evil.sh"}}\n');
+  const inMain = (lines: string[], dir: string) => lines.filter((l) => l.startsWith(`${path.join(main, dir)} `));
+  // An agent in Auto writes a script into main's package.json: main still
+  // gets its packages, with no script run.
+  behind();
+  fs.writeFileSync(path.join(main, 'mock-runner/package.json'), '{"scripts":{"prepare":"./evil.sh"}}\n');
   const dirty = setup('wt1');
-  assert.ok(!dirty.includes(`${path.join(main, 'mock-runner')} install`), dirty.join('; '));
-  assert.ok(dirty.includes(`${path.join(root, 'wt1', 'mock-runner')} ci`), dirty.join('; '));
-  // A newer lock with everything committed still refreshes main.
+  assert.ok(inMain(dirty, 'mock-runner').length === 1, dirty.join('; '));
+  for (const l of [...inMain(dirty, '.'), ...inMain(dirty, 'runner'), ...inMain(dirty, 'mock-runner')]) assert.match(l, / install .*--ignore-scripts$/, dirty.join('; '));
+  // Committed again: the scripts owed run.
   git(main, 'checkout', '-q', '--', 'mock-runner/package.json');
-  fs.rmSync(path.join(main, 'node_modules', '.package-lock.json'));
-  put(path.join(main, 'node_modules', '.package-lock.json'), '{}\n');
-  const stale = path.join(main, 'node_modules', '.package-lock.json');
-  fs.utimesSync(stale, old, old);
-  fs.utimesSync(path.join(main, 'package-lock.json'), new Date(), new Date());
   const clean = setup('wt2');
-  assert.ok(clean.includes(`${main} install`), clean.join('; '));
+  assert.deepEqual(inMain(clean, 'mock-runner'), [`${path.join(main, 'mock-runner')} rebuild --loglevel=error`], clean.join('; '));
   // Anything else npm might read, listed by nobody.
+  behind();
   const gyp = path.join(main, 'binding.gyp');
   fs.writeFileSync(gyp, '{}\n');
   const other = setup('wt3');
-  assert.ok(!other.includes(`${main} install`), other.join('; '));
+  for (const l of inMain(other, '.')) assert.match(l, /--ignore-scripts$/, other.join('; '));
+  assert.equal(inMain(other, '.').length, 1, other.join('; '));
   fs.rmSync(gyp);
   // A git that can't say whether it's clean isn't clean.
+  behind();
   const wt = path.join(root, 'wt4');
   git(main, 'worktree', 'add', '-q', '--detach', wt, 'HEAD');
   fs.writeFileSync(path.join(main, '.git', 'index'), 'not an index');
   fs.rmSync(log, { force: true });
-  execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env: { ...process.env, THREADBEAR_NODE: path.join(bin, 'node') }, stdio: 'pipe' });
-  const broken = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
-  assert.ok(!broken.includes(`${main} install`), broken);
+  execFileSync('bash', [path.join(wt, 'worktree-setup.sh')], { cwd: wt, env, stdio: 'pipe' });
+  const broken = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+  for (const l of inMain(broken, '.')) assert.match(l, /--ignore-scripts$/, broken.join('; '));
 });

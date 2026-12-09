@@ -413,16 +413,18 @@ output cannot renew image work. Rejected oversized output imports no images.
   Another landing waits; exiting, including a crash, releases the lock.
   Beside it, `threadbear-land-times.log` records how long each landing's
   check took (branch, commit, step times, no output), cut back at 1 MiB.
-  Once it has landed, each folder of the main checkout with a
-  `package-lock.json` git tracks and a `node_modules` folder of its own
-  whose install is behind that lock (a package the lock names that npm's
-  `node_modules/.package-lock.json` hasn't, or at another version) gets an
-  `npm install` there (`runner/src/main-installs.ts`), one at a time under a
-  `threadbear-npm.lock` folder in its `.git`. Not when what npm reads there
-  (package.json, the lock, `.npmrc`, binding.gyp, local packages) isn't as
-  committed, or, when the committed package.json has install scripts of its
-  own, when anything in the checkout isn't. `scripts/sync-main.sh` and this
-  repo's `worktree-setup.sh` do the same.
+  Once it has landed, for each `package-lock.json` the landing changed
+  whose folder in the main checkout has an npm install of its own (a
+  `node_modules` folder npm made, not a link), it runs `npm install
+  --no-save` there when that install is behind the lock
+  (`runner/src/main-installs.ts`), one at a time under a lock on
+  `threadbear-npm-install.lock` in the repo's common git directory, and
+  writes `node_modules/.threadbear-installed.json` (the lock's hash).
+  Install scripts run only when everything in the checkout is committed
+  (and never for a landing approved on a card); otherwise it's
+  `--ignore-scripts`, and `npm rebuild` runs them once the checkout is
+  clean. pnpm, yarn and bun installs are left alone.
+  `scripts/sync-main.sh` and this repo's `worktree-setup.sh` do the same.
   In a repo with a GitHub workflow marked `# tb land: hold while red`
   (in this one, every workflow but `mac-release.yml`), it runs your `gh` to ask GitHub how that
   workflow's last runs on main went, when the landing changes files it

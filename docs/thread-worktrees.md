@@ -78,15 +78,16 @@ its `node_modules` to the main checkout's. Changing a `package.json`?
 Replace the link first: `rm runner/node_modules` (no trailing slash, so only
 the link goes), then `npm ci` there.
 
-So the main checkout's installs follow main: after `tb land` and
-`scripts/sync-main.sh` move it, and when a worktree is set up or borrowed,
-each one behind its `package-lock.json` gets an `npm install` there
-(`runner/src/main-installs.ts`; `node runner/src/main-installs.ts <main>`
-does it by hand). Uncommitted changes in what npm reads there stop it (any
-at all if the package.json has install scripts of its own), and the line
-it prints says which; an unrelated uncommitted file doesn't. On 8 Dec a
-landing added a package, an uncommitted doc in the main checkout stopped
-the only refresh there was, and typecheck and lint broke in every worktree.
+So the main checkout's installs follow main: after `tb land` (for each
+lock it changed) and `scripts/sync-main.sh` move it, and when a worktree is
+set up or borrowed, each one behind its `package-lock.json` gets an `npm
+install` there (`runner/src/main-installs.ts`; `node
+runner/src/main-installs.ts <main>` does it by hand). With anything
+uncommitted in the main checkout it installs with `--ignore-scripts`, so no
+file an agent edited there runs, and `npm rebuild` runs the scripts once
+it's clean. On 8 Dec a landing added a package, an uncommitted doc in the
+main checkout stopped the only refresh there was, and typecheck and lint
+broke in every worktree.
 
 ## Landing
 
