@@ -908,8 +908,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   picked it and its strong one has agreed. No turn starts: a `system.note` (`elsewhere: true`, so it reaches the phone
   and website) says which ask and which thread handled it, and its agent hears with his next message, as a cross-thread
   note under the same ceiling that a later note from that thread doesn't replace. A card he had already seen stays seen.
-  It goes by the message of his that was judged: once he has written in that thread again, or edited the message away,
-  nothing is ticked on its account. A card with a message waiting to go to its thread (his answer, held for a folder
+  It goes by the message of his that was judged: once he has written in that thread again (a message still waiting
+  in its queue counts), started editing, or pressed Stop with messages kept back, nothing is ticked on its account. A card with a message waiting to go to its thread (his answer, held for a folder
   check or for room on a login) counts as answered and is left alone. The models see each ask whole, with what picking
   each option would do. An ask he settled only part of there stays open, and the thread gets a quiet
   cross-thread note of what is under way, once for each card and thread. The check runs a few seconds after he writes in a thread (messages sent within those seconds

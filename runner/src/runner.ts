@@ -7604,7 +7604,10 @@ export class Runner {
     const settled = existing.filter((n) => n.told && !n.told.inFlight);
     const pending = existing.filter((n) => !n.told || n.told.inFlight);
     pending.push({ fromId: sender.rec.id, fromTitle: sender.rec.title, at: this.isoNow(), summary, ceiling, ...(keep ? { keep: true as const } : {}) });
-    receiver.rec.siblingNotes = [...settled.slice(-MAX_SIBLING_NOTES), ...pending.slice(-MAX_SIBLING_NOTES)];
+    // Each kind has its own room: ordinary notes from other threads don't
+    // push out word of a tick, which nothing else will say again.
+    const room = new Set([...pending.filter((n) => n.keep).slice(-MAX_SIBLING_NOTES), ...pending.filter((n) => !n.keep).slice(-MAX_SIBLING_NOTES)]);
+    receiver.rec.siblingNotes = [...settled.slice(-MAX_SIBLING_NOTES), ...pending.filter((n) => room.has(n))];
     const undo = () => {
       if (prevNotes === undefined) delete receiver.rec.siblingNotes;
       else receiver.rec.siblingNotes = prevNotes;
@@ -7635,7 +7638,7 @@ export class Runner {
     const st = this.threads.get(threadId);
     if (!st || st.rt.deleted || this.threadStatus(threadId) !== 'inbox') return undefined;
     const { rec } = st;
-    if (rec.queue.length || rec.interruptedMessages?.length || rec.waitingForRoom || st.rt.editing) return undefined;
+    if (rec.queue.length || rec.interruptedMessages?.length || rec.waitingForRoom || st.rt.editing || st.rt.holds?.size || movingFreezes(st.rt.moving) || this.draining) return undefined;
     const card = rec.needs;
     if (!card?.asks?.length || card.needs !== 'you' || card.seq !== rec.lastTurnCompletedSeq) return undefined;
     if (this.coordinators?.forThread(rec.id)) return undefined;
@@ -7660,6 +7663,21 @@ export class Runner {
     return asks.length ? { seq: card.seq, asks } : undefined;
   }
 
+  // Whether what Mike said in a thread at `seq` still stands as his latest
+  // word there, for a tick that goes by it: it is his latest message and
+  // hasn't been edited away, and nothing says he has more to say or took it
+  // back. Not while another of his waits in the thread's queue (a "stop,
+  // don't" sent when it couldn't be steered in leaves lastMikeSeq where it
+  // was), while he's editing, after a Stop kept messages back (one stopped
+  // before its agent read it started nothing), or while the thread moves.
+  ownerStands(threadId: string, seq: number): boolean {
+    const st = this.threads.get(threadId);
+    if (!st || st.rt.deleted) return false;
+    const { rec, rt } = st;
+    if (rec.lastMikeSeq !== seq || cutOut(rec, seq)) return false;
+    return !(rec.queue.some((q) => q.byOwner) || rt.editing || rec.interruptedMessages?.length || movingFreezes(rt.moving));
+  }
+
   // Ticks asks off an idle inbox thread's card as handled elsewhere: Mike
   // already settled them by what he said in `senderId` (the librarian's Opus
   // gate agreed, cross-thread.ts). No turn starts. The transcript says which
@@ -7677,7 +7695,7 @@ export class Runner {
     const receiver = this.threads.get(req.receiverId);
     const card = this.openAsksFor(req.receiverId);
     if (!sender || !receiver || sender.rt.deleted || receiver.rt.deleted || !card || card.seq !== req.asksSeq) return 'skipped';
-    if (sender.rec.lastMikeSeq !== req.saidSeq || cutOut(sender.rec, req.saidSeq)) return 'skipped';
+    if (!this.ownerStands(req.senderId, req.saidSeq)) return 'skipped';
     const items = req.items.flatMap((x) => {
       const ask = card.asks.find((a) => a.index === x.index);
       return ask && x.summary.trim() ? [{ index: x.index, action: ask.action, summary: x.summary.trim() }] : [];
@@ -7701,6 +7719,13 @@ export class Runner {
       this.markDirty(receiver);
       this.log.warn('could not tick asks settled in another thread', { senderId: req.senderId, receiverId: req.receiverId, error: String(e) });
       return 'skipped';
+    }
+    // The card as ticked, on disk beside the note that says so: a crash
+    // before the usual write would bring the ask back with the note kept.
+    try {
+      this.store.save(rec);
+    } catch (e) {
+      this.log.warn('could not save a card ticked for another thread at once', { receiverId: req.receiverId, error: String(e) });
     }
     for (const x of items) {
       try {

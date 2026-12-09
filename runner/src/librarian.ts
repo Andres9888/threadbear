@@ -946,29 +946,50 @@ export class Librarian {
   // made: a wait on an earlier call is long enough for an email to arrive.
   private async judgeAsks(sourceId: string, said: OwnerSaid, shown: AskReceiver[]): Promise<void> {
     if (!this.models) return;
-    const key = (r: AskReceiver) => `${sourceId} ${said.seq} ${r.candidate.id} ${r.card.seq}`;
+    // By the messages read, first to last: a check that read only his
+    // latest doesn't stand in for one that reads the two before it as well.
+    const key = (r: AskReceiver) => `${sourceId} ${said.from}-${said.seq} ${r.candidate.id} ${r.card.seq}`;
     const source = this.askSource(sourceId, said);
     const receivers = source ? shown.filter((r) => !this.askJudged.has(key(r)) && this.askOpen(source, r)) : [];
     if (!source || !receivers.length) return;
     if (this.askJudged.size > 2000) this.askJudged.clear();
     for (const r of receivers) this.askJudged.add(key(r));
+    // Judged only once every call for it has answered: a model that failed,
+    // threw, or was cut short by a pause leaves it for a later check.
+    const unanswered = new Set(receivers.map((r) => r.candidate.id));
+    try {
+      const gaveUp = await this.judgeShown(source, said, receivers);
+      for (const r of receivers) if (!gaveUp.has(r.candidate.id)) unanswered.delete(r.candidate.id);
+    } finally {
+      for (const r of receivers) if (unanswered.has(r.candidate.id)) this.askJudged.delete(key(r));
+    }
+  }
+
+  // judgeAsks' calls. Returns the receivers a call failed for; throws or
+  // returns them all when it was cut short.
+  private async judgeShown(source: ThreadRecord, said: OwnerSaid, receivers: AskReceiver[]): Promise<Set<string>> {
+    const sourceId = source.id;
+    const all = new Set(receivers.map((r) => r.candidate.id));
+    const gaveUp = new Set<string>();
+    if (!this.models) return all;
     const sourceCand = this.askCandidate(source);
     const shortRes = await this.models.generate({ feature: 'cross-thread', cwd: source.cwd, system: ASKS_SHORTLIST_SYSTEM, prompt: buildAsksShortlistPrompt(sourceCand, said, receivers), maxTokens: 500 });
-    // No answer: not judged, so a later check may ask.
-    if (!shortRes.ok) for (const r of receivers) this.askJudged.delete(key(r));
-    if (!this.asksOn() || !shortRes.ok) return;
+    if (!this.asksOn() || !shortRes.ok) return all;
     this.rollDay();
     this.used(shortRes);
     const agreed = new Map<string, { receiver: AskReceiver; items: { index: number; summary: string; why: string }[] }>();
     for (const proposal of parseAskProposals(shortRes.value, receivers)) {
-      if (!this.asksOn()) return;
+      if (!this.asksOn()) return all;
       const receiver = receivers.find((r) => r.candidate.id === proposal.receiverId)!;
       const ask = receiver.card.asks.find((a) => a.index === proposal.index)!;
       // Still the message and the card that were judged, and still shareable.
       if (!this.askStill(sourceId, said, receiver, ask.index)) continue;
       const gateRes = await this.models.generate({ feature: 'cross-thread', cwd: source.cwd, system: ASKS_GATE_SYSTEM, prompt: buildAsksGatePrompt(sourceCand, said, receiver, ask, proposal), maxTokens: 300, strong: true });
-      if (!this.asksOn()) return;
-      if (!gateRes.ok) continue;
+      if (!this.asksOn()) return all;
+      if (!gateRes.ok) {
+        gaveUp.add(receiver.candidate.id);
+        continue;
+      }
       this.rollDay();
       this.used(gateRes);
       const verdict = parseAskVerdict(gateRes.value);
@@ -1012,6 +1033,7 @@ export class Librarian {
       this.changed(false);
       this.log.info('librarian ticked asks settled elsewhere', { sourceId, receiverId: receiver.candidate.id, asks: items.map((x) => x.index), why: items.map((x) => x.why) });
     }
+    return gaveUp;
   }
 
   // The source as it is now, if what was read of it still holds: it may

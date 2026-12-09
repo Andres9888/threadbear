@@ -539,6 +539,8 @@ export interface OwnerSaid {
   // His latest message, and when it was sent.
   seq: number;
   at: string;
+  // The first of his messages read with it (`seq` when it's alone).
+  from: number;
   // Its words, after any others of his the same check covers.
   said: string;
   before?: string;
@@ -604,7 +606,9 @@ function ownerSaidLines(source: SiblingCandidate, said: OwnerSaid, max: number):
   return [
     `SOURCE THREAD (the user wrote here): [${source.shortId}] "${oneLine(source.title, 160)}"`,
     ...(said.before ? [`Its agent, before the user wrote: ${oneLine(said.before, max)}`] : []),
-    `The user wrote: ${oneLine(said.said, max)}`,
+    // Whole, as ownerSaid cut it: cut again here, the end would go, and the
+    // end is his latest word ("actually, don't").
+    `The user wrote: ${oneLine(said.said, 4000)}`,
     ...(said.after ? [`Its agent, since: ${oneLine(said.after, max)}`] : []),
   ];
 }

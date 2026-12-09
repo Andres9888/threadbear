@@ -708,6 +708,39 @@ test('asks settled elsewhere: a refusal ticks nothing, every ask settled clears 
   const byTool = s.h.runner.create({ text: 'Fix the red Tandem export checks on main', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full', startedBy: { kind: 'tool', label: 'Red watch' } }).thread;
   await tick(2);
   assert.equal(s.h.runner.ownerSaid(byTool.id), undefined, "a tool's prompt is not read as the user's words");
+  const opening = s.h.runner.threads.get(byTool.id)!.rec.lastMikeSeq!;
+  s.h.adapter.sessions.filter((x) => x.opts.threadId === byTool.id).at(-1)!.init();
+  s.h.runner.send(byTool.id, 'Only the export checks, leave the rest');
+  await tick(2);
+  const followUp = s.h.runner.ownerSaid(byTool.id, { seqs: [opening] });
+  assert.equal(followUp?.said, 'Only the export checks, leave the rest', 'but what he then says there is, without the prompt before it');
+  // Two of his read together share the room, so the later one is never the one cut off.
+  const long = s.h.runner.create({ text: `Start the fix. ${'detail '.repeat(400)}`, cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  await tick(2);
+  const longFirst = s.h.runner.threads.get(long.id)!.rec.lastMikeSeq!;
+  s.h.adapter.sessions.filter((x) => x.opts.threadId === long.id).at(-1)!.init();
+  s.h.runner.send(long.id, "Actually, don't start it");
+  await tick(2);
+  const both = s.h.runner.ownerSaid(long.id, { seqs: [longFirst] })!;
+  assert.ok(both.said.endsWith("Actually, don't start it") && both.said.length < 1600 && both.from === longFirst, 'his last word survives the cut');
+  // A take-back still waiting in the thread's queue, or a Stop that kept his message back: what he said before doesn't stand.
+  const longRec = s.h.runner.threads.get(long.id)!.rec;
+  assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), true);
+  longRec.queue.push({ turnId: 'later', text: 'No wait', images: [], byOwner: true });
+  assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), false, 'a message of his waiting in the queue');
+  assert.equal(s.h.runner.ownerSaid(long.id), undefined);
+  longRec.queue.length = 0;
+  longRec.interruptedMessages = [longRec.lastMikeSeq!];
+  assert.equal(s.h.runner.ownerStands(long.id, longRec.lastMikeSeq!), false, 'a message stopped before its agent read it');
+  delete longRec.interruptedMessages;
+  // Word of a tick isn't pushed out by ordinary notes from other threads.
+  for (let i = 0; i < 6; i++) {
+    const noisy = s.h.runner.create({ text: `Side job number ${i}`, cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+    await tick(2);
+    s.h.runner.deliverCrossThreadRelay({ senderId: noisy.id, receiverId: other.id, action: 'passive_note', summary: `Note ${i}.`, why: 'noise' });
+  }
+  assert.equal(otherRec.siblingNotes?.filter((n) => n.keep).length, 1, 'the tick note is still there');
+  assert.equal(otherRec.siblingNotes?.filter((n) => !n.keep).length, 5);
   s.librarian.stop();
 
   // 4. Experiment off: nothing is asked and nothing can be ticked.
