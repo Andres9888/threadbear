@@ -406,9 +406,9 @@ test('a module is run again when a test of its own that was too slow to run no l
   assert.deepEqual((await runMutation(options)).ran, []);
 });
 
-test('a temp folder the stopped tests left that will not go does not cost the night its record', async () => {
-  // The test file leaves a folder in its temp folder that can't be emptied,
-  // as a test stopped at the end of the night does while it's still writing.
+test('a read-only folder a stopped test left in the temp folder goes with it, and does not cost the night its record', async () => {
+  // The test file leaves a folder in its temp folder that can't be emptied
+  // as it is, as a test stopped before it tidied its plugin snapshots does.
   const leaveStuck = "import fs from 'node:fs';\nimport path from 'node:path';\nconst stuck = path.join(process.env.TMPDIR ?? '', 'stuck');\nif (!fs.existsSync(stuck)) { fs.mkdirSync(stuck, { recursive: true }); fs.writeFileSync(path.join(stuck, 'f'), ''); fs.chmodSync(stuck, 0o555); }\n";
   const runner = makeRunner({
     'package.json': '{ "type": "module" }',
@@ -422,9 +422,9 @@ test('a temp folder the stopped tests left that will not go does not cost the ni
   const stuck = path.join(fs.realpathSync(os.tmpdir()), `tbm${process.pid.toString(36)}`, 'stuck');
   try {
     const ran = await runMutation({ source: path.dirname(runner), scratch: path.join(work, 'scratch'), results: path.join(work, 'results'), files: ['src/clamp.ts'], night, concurrency: 1, quiet: true });
-    assert.ok(fs.existsSync(stuck), 'the folder that will not go is still there, so the run did meet it');
     assert.deepEqual(ran.ran.map((f) => `${f.file} ${f.status} ${f.killed}/${f.survived}/${f.timedOut}`), ['src/clamp.ts done 2/2/0']);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(night, 'mutation.json'), 'utf8')).totals, ran.totals);
+    assert.ok(!fs.existsSync(path.dirname(stuck)), 'the temp folder is gone, read-only folder and all');
   } finally {
     if (fs.existsSync(stuck)) fs.chmodSync(stuck, 0o755);
     fs.rmSync(path.dirname(stuck), { recursive: true, force: true });

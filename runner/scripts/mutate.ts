@@ -629,6 +629,14 @@ type TestRun = { outcome: 'passed' | 'failed' | 'timeout'; ms: number; tail: str
 
 // The switches check.sh and the workflows give the unit tests, and none of
 // what names the live runner or the thread this was started from.
+// Every folder under `dir` made one its owner can empty.
+function makeWritable(dir: string): void {
+  fs.chmodSync(dir, 0o700);
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) makeWritable(path.join(dir, e.name));
+  }
+}
+
 function makeTestEnv(tmp: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, THREADBEAR_JOB_PRIORITY: 'normal', THREADBEAR_CLI_UPDATES: 'off', THREADBEAR_SYNC: 'off', THREADBEAR_NODE: process.execPath, NSUnbufferedIO: 'YES', TMPDIR: tmp };
   env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${env.PATH ?? ''}`;
@@ -726,12 +734,19 @@ export async function runMutation(options: Options): Promise<Night> {
   // long.
   const tmp = path.join(fs.realpathSync(os.tmpdir()), `tbm${process.pid.toString(36)}`);
   const removeTmp = () => {
-    try {
-      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 2 });
-    } catch {
-      // something a stopped test left running is still writing there: next
-      // time, or never. Not worth the night: thrown at the end of a run, it
-      // once cost the night its record (ENOTEMPTY, 9 Dec 2026).
+    // The second go is for folders a stopped test left read-only (the
+    // plugin snapshots are, and the test that makes them never got to
+    // take them away): rmSync says ENOTEMPTY of those.
+    for (const unlock of [false, true]) {
+      try {
+        if (unlock) makeWritable(tmp);
+        fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 2 });
+        return;
+      } catch {
+        // or something a stopped test left running is still writing there:
+        // next time, or never. Not worth the night: thrown at the end of a
+        // run, it once cost the night its record (9 Dec 2026).
+      }
     }
   };
   const emptyTmp = () => {
