@@ -219,6 +219,11 @@ import Testing
         #expect(Turns.liveStart(Array(rows.prefix(3)), now: now) == nil)
         // A week-old start is no start.
         #expect(Turns.liveStart(rows, now: t0.addingTimeInterval(8 * 24 * 3600)) == nil)
+        // Nor does a hibernation note after the reply start one.
+        let noted = Array(rows.prefix(3)) + [m(8, .note, "Hibernating until 9am", at: 3600)]
+        #expect(Turns.liveStart(noted, now: t0.addingTimeInterval(7200)) == nil)
+        // A runner clock ahead of the phone's: the phone's own count, not 0s.
+        #expect(Turns.liveStart(rows, now: t0.addingTimeInterval(50)) == nil)
     }
 }
 

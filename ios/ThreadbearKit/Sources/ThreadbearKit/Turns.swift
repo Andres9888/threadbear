@@ -309,12 +309,14 @@ public enum Turns {
     /// When the turn still going started, for "Bear with me · 12s": its
     /// first row, back past its own messages and Mike's steers (rows of one
     /// turn share its `turn`), stopping at Mike's message that started it.
-    /// Nil when the last row is a reply (a turn the agent started by itself
-    /// that has written nothing yet) or the time can't be right, so the line
-    /// counts from when the phone saw it. It counted only that way till
-    /// 9 Dec, so opening a thread long into a turn said "14s".
+    /// Nil when the last row (past a login's or hibernation's note) is a
+    /// reply (a turn the agent started by itself that has written nothing
+    /// yet) or the time can't be right, so the line counts from when the
+    /// phone saw it. It counted only that way till 9 Dec, so opening a thread
+    /// long into a turn said "14s". Only the live page (phone:messages) will
+    /// do: phone:thread's rows have no `summary` or `turn`.
     public static func liveStart(_ messages: [PhoneMessage], now: Date = .now) -> Date? {
-        guard var i = messages.indices.last, !messages[i].summary else { return nil }
+        guard var i = messages.lastIndex(where: { $0.role != .note }), !messages[i].summary else { return nil }
         while i > 0 {
             let cur = messages[i], prev = messages[i - 1]
             if let a = cur.turn, let b = prev.turn {
@@ -325,8 +327,9 @@ public enum Turns {
             i -= 1
         }
         let start = messages[i].at
-        // As the Mac's juice::turn_start: not from the future, nor a week old.
-        guard start <= now.addingTimeInterval(5 * 60), start >= now.addingTimeInterval(-7 * 24 * 3600) else { return nil }
+        // Not a week old, as the Mac's juice::turn_start, nor ahead of this
+        // phone's clock (a runner's ahead would hold the count at 0s).
+        guard start <= now, start >= now.addingTimeInterval(-7 * 24 * 3600) else { return nil }
         return start
     }
 

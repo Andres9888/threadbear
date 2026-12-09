@@ -195,5 +195,10 @@ class TurnsTest {
         assertEquals(null, Turns.liveStart(rows.take(3), now))
         // A week-old start is no start.
         assertEquals(null, Turns.liveStart(rows, T0.plusSeconds(8L * 24 * 3600)))
+        // Nor does a hibernation note after the reply start one.
+        val noted = rows.take(3) + msg(8, Role.NOTE, "Hibernating until 9am", 3600.0)
+        assertEquals(null, Turns.liveStart(noted, T0.plusSeconds(7200)))
+        // A runner clock ahead of the phone's: the phone's own count, not 0s.
+        assertEquals(null, Turns.liveStart(rows, T0.plusSeconds(50)))
     }
 }

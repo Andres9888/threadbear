@@ -355,12 +355,13 @@ object Turns {
      * When the turn still going started, for "Bear with me · 12s": its first
      * row, back past its own messages and Mike's steers (rows of one turn
      * share its `turn`), stopping at Mike's message that started it. Null
-     * when the last row is a reply (a turn the agent started by itself that
-     * has written nothing yet) or the time can't be right, so the line counts
-     * from when the phone saw it (Turns.swift, liveStart).
+     * when the last row (past a note) is a reply (a turn the agent started by
+     * itself that has written nothing yet) or the time can't be right, so the
+     * line counts from when the phone saw it (Turns.swift, liveStart). Only
+     * the live history will do: phone:thread's rows have no `summary` or `turn`.
      */
     fun liveStart(messages: List<PhoneMessage>, now: Instant = Instant.now()): Instant? {
-        var i = messages.lastIndex
+        var i = messages.indexOfLast { it.role != Role.NOTE }
         if (i < 0 || messages[i].summary) return null
         while (i > 0) {
             val cur = messages[i]
@@ -375,8 +376,9 @@ object Turns {
             i--
         }
         val start = messages[i].at
-        // As the Mac's juice::turn_start: not from the future, nor a week old.
-        if (start.isAfter(now.plusSeconds(5 * 60)) || start.isBefore(now.minusSeconds(7 * 24 * 3600))) return null
+        // Not a week old, as the Mac's juice::turn_start, nor ahead of this
+        // phone's clock (a runner's ahead would hold the count at 0s).
+        if (start.isAfter(now) || start.isBefore(now.minusSeconds(7 * 24 * 3600))) return null
         return start
     }
 
