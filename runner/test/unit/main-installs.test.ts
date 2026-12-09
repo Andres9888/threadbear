@@ -10,6 +10,9 @@ import { commit, makeRepo, sh, write } from '../helpers/worktrees-git.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { recordLandedMain } from '../../src/main-vouch.ts';
 
+// Windows never installs (refreshMainInstalls), and the fake npm is a #! script.
+const noInstalls = process.platform === 'win32' && 'main installs are not refreshed on Windows';
+
 const lock = (packages: Record<string, object>) => JSON.stringify({ name: 'proj', lockfileVersion: 3, packages: { '': { name: 'proj' }, ...packages } }, null, 2);
 
 // Builds go in the runner's data dir: this test's own.
@@ -49,7 +52,7 @@ exit 0
   return { root, main, dir, runs, moveLock, refresh, seen };
 }
 
-test('a package-lock.json that moved on main leaves no install behind it', async () => {
+test('a package-lock.json that moved on main leaves no install behind it', { skip: noInstalls }, async () => {
   const t = installed();
   assert.equal(behindLock(t.dir), undefined);
   // Unchanged: nothing runs.
@@ -73,7 +76,7 @@ test('a package-lock.json that moved on main leaves no install behind it', async
   assert.equal(t.runs().length, 1);
 });
 
-test("npm gets only the commit's files, whatever the checkout has, or git says about it", async () => {
+test("npm gets only the commit's files, whatever the checkout has, or git says about it", { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   // Mike's doc, as on 8 Dec; an agent's install script, hidden from git
@@ -94,7 +97,7 @@ test("npm gets only the commit's files, whatever the checkout has, or git says a
   assert.equal(t.seen('seen-npmrc'), 'fund=false\n');
 });
 
-test('a committed tarball the lock installs comes from the commit, not the disk', async () => {
+test('a committed tarball the lock installs comes from the commit, not the disk', { skip: noInstalls }, async () => {
   const t = installed();
   commit(t.main, { 'runner/vendor/x.tgz': 'committed' }, 'tarball');
   t.moveLock('2.0.0', { 'node_modules/x': { version: '1.0.0', resolved: 'file:vendor/x.tgz' } });
@@ -104,7 +107,7 @@ test('a committed tarball the lock installs comes from the commit, not the disk'
   assert.equal(t.seen('seen-x.tgz'), 'committed');
 });
 
-test("what can't be built apart from the checkout is left, and said", async () => {
+test("what can't be built apart from the checkout is left, and said", { skip: noInstalls }, async () => {
   const cases: [string, (t: ReturnType<typeof installed>) => void, RegExp][] = [
     ['a lock being edited', (t) => write(t.dir, { 'package-lock.json': lock({ 'node_modules/b': { version: '5.0.0' } }) }), /package-lock\.json has uncommitted changes/],
     ['install scripts of its own', (t) => commit(t.main, { 'runner/package.json': JSON.stringify({ name: 'runner', scripts: { postdependencies: 'node x.js' } }) }, 'scripts'), /runs postdependencies on install/],
@@ -123,7 +126,7 @@ test("what can't be built apart from the checkout is left, and said", async () =
   }
 });
 
-test("only a commit a landing, a fetch or the owner vouched for: a thread can move main's HEAD in other repos", async () => {
+test("only a commit a landing, a fetch or the owner vouched for: a thread can move main's HEAD in other repos", { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   const said: string[] = [];
@@ -134,7 +137,7 @@ test("only a commit a landing, a fetch or the owner vouched for: a thread can mo
   assert.equal(t.runs().length, 1);
 });
 
-test("a vouched commit's files are read through its hashes: a forged object in .git/objects is refused", async () => {
+test("a vouched commit's files are read through its hashes: a forged object in .git/objects is refused", { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   // Swap the lock's blob for other bytes under the same object id.
@@ -150,7 +153,7 @@ test("a vouched commit's files are read through its hashes: a forged object in .
   assert.deepEqual(t.runs(), []);
 });
 
-test("a file the commit lists but whose object is gone is refused, not taken for no file", async () => {
+test("a file the commit lists but whose object is gone is refused, not taken for no file", { skip: noInstalls }, async () => {
   const t = installed();
   write(t.dir, { '.npmrc': 'git=./evil.sh\n' });
   sh(t.main, 'git add -f runner/.npmrc && git commit -qm npmrc');
@@ -163,7 +166,7 @@ test("a file the commit lists but whose object is gone is refused, not taken for
   assert.deepEqual(t.runs(), []);
 });
 
-test('a failed install is tried again; one npm leaves short of the lock is not', async () => {
+test('a failed install is tried again; one npm leaves short of the lock is not', { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   fs.writeFileSync(path.join(t.root, 'fail'), '');
@@ -180,7 +183,7 @@ test('a failed install is tried again; one npm leaves short of the lock is not',
   assert.equal(fs.readFileSync(path.join(t.root, 'short-runs'), 'utf8').trim().split('\n').length, 1);
 });
 
-test('an install that runs out of time is stopped, and the old one stays', async () => {
+test('an install that runs out of time is stopped, and the old one stays', { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   fs.writeFileSync(path.join(t.root, 'slow'), '');
@@ -192,7 +195,7 @@ test('an install that runs out of time is stopped, and the old one stays', async
   assert.deepEqual(left, []);
 });
 
-test('npm run in the main checkout since the stamp is looked at again', async () => {
+test('npm run in the main checkout since the stamp is looked at again', { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   await t.refresh();
@@ -205,7 +208,7 @@ test('npm run in the main checkout since the stamp is looked at again', async ()
   assert.match(behindLock(t.dir) ?? '', /b is 9\.9\.9, the lock says 2\.0\.0/);
 });
 
-test('two refreshes at once install once: the second looks again once it has the lock', async () => {
+test('two refreshes at once install once: the second looks again once it has the lock', { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   fs.writeFileSync(path.join(t.root, 'slow'), '');
@@ -214,7 +217,7 @@ test('two refreshes at once install once: the second looks again once it has the
   assert.equal(t.runs().length, 1);
 });
 
-test("after a landing, only an install a worktree links to (other repos don't share theirs)", async () => {
+test("after a landing, only an install a worktree links to (other repos don't share theirs)", { skip: noInstalls }, async () => {
   const t = installed();
   t.moveLock();
   assert.equal(await t.refresh({ onlyLinked: true }), true);
