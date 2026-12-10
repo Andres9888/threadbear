@@ -208,15 +208,15 @@ export type Dump = {
 };
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type Flight = { to: 'archive' | 'hibernate'; thread?: string | null; start: Rect; end?: { x: number; y: number } | null; onHeading: boolean; landed: boolean; landedBox?: Rect | null };
+type Flight = { to: 'archive' | 'hibernate'; thread?: string | null; start: Rect; end?: { x: number; y: number } | null; onHeading: boolean; landed: boolean; landedBox?: Rect | null };
 
 /** `dot` is the accent dot (something only you can do), `quietDot` the grey one. */
 /** `nextVersion` (Updates only): what its icon shows of the next version, a turning ring while it's on its way and green once it's ready. */
-export type RailButton = { title: string; tip?: string; badge?: number | null; dot?: boolean; quietDot?: boolean; nextVersion?: 'none' | 'coming' | 'ready'; active: boolean };
+type RailButton = { title: string; tip?: string; badge?: number | null; dot?: boolean; quietDot?: boolean; nextVersion?: 'none' | 'coming' | 'ready'; active: boolean };
 
 /** One of the activity bar's panels: whether it's on show, and what it says. */
 /** `docked`: in the layout, in front of its tab group or behind another tab (GPUI only). */
-export type PanelLines = { shown: boolean; docked?: boolean; lines: string[] };
+type PanelLines = { shown: boolean; docked?: boolean; lines: string[] };
 
 export interface Driver {
   readonly name: 'gpui';
