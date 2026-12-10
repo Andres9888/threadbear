@@ -2303,8 +2303,13 @@ reviewed and how it came out (how many are still open); click it to see every
 finding. A round that asks you something or hits an error stays visible. Either
 way it stays off the done card, as it happens in the background. The review thread is archived when it's
 done, so it stays out of your inbox. That holds however the review ends:
-if it gives no verdict, asks you something or stops with an error, your
-thread still wakes with whatever it said, and carries on. A thread gets at most three reviews
+if it asks you something or stops with an error, your
+thread still wakes with whatever it said, and carries on. A reviewer that
+ends without its findings is asked for them once more, and if it still
+gives none, the next reviewer on your list takes the review. If none of
+them gives findings, your thread is told the change was not reviewed, and
+the line over the reply says "Not reviewed: Codex gave no findings" rather
+than claiming a review. A thread gets at most three reviews
 between your messages, and if the last one's fixes weren't looked at, the
 line over the reply says so. The iPhone, the Android app and the website show the same
 line, folded the same way: tap it for the findings.

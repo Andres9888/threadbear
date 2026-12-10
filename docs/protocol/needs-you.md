@@ -631,9 +631,19 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   entry with no `claim` isn't a finding, severity defaults to medium).
   The verdict is the latest turn's: a later turn of the reviewer's that
   calls `end_turn` without one (a report on tests it left running)
-  leaves none, and the round counts as given no verdict. It's asked for
+  leaves none. It's asked for
   only while the reviewed thread still waits on that review, so a review
   thread from before, or one reopened later, isn't.
+  A review turn that ends with no verdict (no `end_turn`, or one let
+  through after its refusals) isn't the review's finish: the reviewer is
+  sent one message asking for its findings (`reviewAskedAgain` on its
+  record), and if its next turn ends with none too, the review goes to
+  the next reviewer in Mike's order with room, as for one out of usage
+  (`askAgainForFindings`, `replaceReviewer` in runner/lab-review.ts).
+  With no one left, the round counts as given no verdict (`unstructured`),
+  and the reviewed thread is told the change was not reviewed, never that
+  the review found nothing; its line reads "Not reviewed: Codex gave no
+  findings".
   The verdict's findings go into the reviewed thread's ledger
   (`labReview` in thread.json, cleared with `labReviews`), numbered on
   from earlier rounds' (`ReviewFinding.id`, stable), and its wake

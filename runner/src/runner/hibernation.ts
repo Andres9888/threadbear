@@ -18,7 +18,7 @@ import { NEW_WATCH, inboxStep, type Sleeper } from '../inbox-empty.ts';
 import { sectionOf } from '../wait-state.ts';
 import crypto from 'node:crypto';
 import { providerName } from '../providers.ts';
-import { LAB_REVIEW_REPLY_CHARS, addVerdict, addVerdicts, answerEach, findingLine, panelWake, reviewEdits } from './lab-review.ts';
+import { LAB_REVIEW_REPLY_CHARS, NOT_REVIEWED_TELL, addVerdict, addVerdicts, answerEach, findingLine, panelWake, reviewEdits } from './lab-review.ts';
 import { cutSafely, safeEnd } from '../safe-cut.ts';
 import { above, LEAST, raises, type Authority } from '../threadbear-mcp.ts';
 import { ceilingMode } from './ceiling.ts';
@@ -770,8 +770,10 @@ export const hibernationPart = {
         text = `${who} reviewed the change you just made${round} (thread ${id8}). Its findings, numbered:\n\n${added.map(findingLine).join('\n')}\n\nIts reply, with the detail:\n\n${findings}${edits}\n\n` +
           answerEach(added[0].id);
       } else {
-        text = `${who} reviewed the change you just made (thread ${id8}). Its findings:\n\n${findings}${edits}\n\n` +
-          'Check each finding against the code: fix what holds up and run the tests again. In your reply, say briefly what it found, what you fixed, and anything you left and why. If it found nothing, say so in a line and finish as you were.';
+        // No findings, even asked again and handed on (askAgainForFindings):
+        // not a pass. Its reply may still hold something worth a look.
+        text = `${who} was asked to review the change you just made (thread ${id8}) but gave no findings, so the change was not reviewed.${edits}\n\nIts reply:\n\n${findings}\n\n` +
+          NOT_REVIEWED_TELL;
       }
     } else {
       text = `The review of your change (thread ${id8}) ${w.done?.how === 'deleted' ? 'was deleted' : 'was archived'} before it finished, so it wasn't reviewed. Say so in a line in your reply and finish as you were.`;
@@ -815,6 +817,7 @@ export const hibernationPart = {
         threadId: x.w.threadId,
         reviewed: x.reviewed,
         reply: x.w.done?.reply,
+        verdict: Boolean(x.verdict),
         // As it was when it finished, kept in case it's gone since.
         edited: !x.reviewed ? [] : Array.isArray(x.w.done?.edited) ? x.w.done.edited : x.reviewer ? [...reviewEdits(this, x.reviewer)] : [],
       })),

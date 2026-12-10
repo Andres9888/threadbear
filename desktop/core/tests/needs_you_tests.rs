@@ -732,6 +732,17 @@ fn a_reviewed_turns_ledger_is_a_row_over_the_reply() {
         .heading(),
         "Reviewed by Codex, 2 rounds: last fixes not re-reviewed"
     );
+    // A reviewer that gave no findings, even asked again and handed on:
+    // the row says the change wasn't reviewed.
+    assert_eq!(
+        LabReview {
+            unstructured: true,
+            findings: vec![],
+            ..review.clone()
+        }
+        .heading(),
+        "Not reviewed: Codex gave no findings"
+    );
     // With no work folded it still goes over the reply; a turn with no
     // review has no row.
     let mut asks = json!({"turnId": "t2", "outcome": "completed", "durationMs": 1000, "needs": "you", "asks": [{"action": "Sign out?"}]});

@@ -17,6 +17,7 @@ struct LabReviewTests {
         open.findings[0].outcome = nil
         #expect(LabReviewText.heading(open) == "Reviewed by Codex, 2 rounds: 1 open")
         #expect(LabReviewText.heading(PhoneLabReview(reviewer: "Codex", passed: true, findings: [])) == "Reviewed by Codex: nothing found")
+        #expect(LabReviewText.heading(PhoneLabReview(reviewer: "Codex", unstructured: true, findings: [])) == "Not reviewed: Codex gave no findings")
     }
 
     @Test func findingLineSaysWhatWasDone() {

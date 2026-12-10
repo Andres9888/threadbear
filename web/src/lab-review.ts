@@ -13,8 +13,11 @@ export function reviewHeading(r: LabReviewLedger): string {
   const who = r.independent ? `Reviewed by ${name}` : `Reviewed by a fresh ${name} session`;
   const rounds = r.rounds > 1 ? `, ${r.rounds} rounds` : '';
   const open = r.findings.filter((f) => !f.outcome || f.outcome === 'left').length;
+  // A reviewer that gave no findings, even once asked again and handed on:
+  // the change wasn't reviewed, so the line mustn't say it was.
+  if (r.unstructured && !r.findings.length) return `Not reviewed: ${r.independent ? name : `a fresh ${name} session`} gave no findings`;
   const result = r.unstructured
-    ? 'see its reply'
+    ? `${open} open, one gave no findings`
     : r.unchecked
       ? 'last fixes not re-reviewed'
       : r.passed

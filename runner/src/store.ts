@@ -146,6 +146,7 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   // A lab review's ledger is read as its rounds and findings.
   if (isObject(rec.labReview) && !(typeof rec.labReview.rounds === 'number' && Array.isArray(rec.labReview.findings))) delete rec.labReview;
   if (rec.reviewHeldForMike !== undefined && rec.reviewHeldForMike !== true) delete rec.reviewHeldForMike;
+  if (rec.reviewAskedAgain !== undefined && rec.reviewAskedAgain !== true) delete rec.reviewAskedAgain;
   if (isObject(rec.highlights) && !(Array.isArray(rec.highlights.items) && Array.isArray(rec.highlights.edited))) delete rec.highlights;
   // A wait is on a thread, by its id (both sleep waitingOn and in-flight pendingReview).
   for (const field of ['waitingOn', 'pendingReview'] as const) {
@@ -347,6 +348,9 @@ export type ThreadRecord = {
   // ceiling check held it for him, so automatic review cleanup must never
   // archive it behind his back.
   reviewHeldForMike?: true;
+  // On a review thread: its turn ended with no findings, so it was asked
+  // once more for them (askAgainForFindings). Next time it hands on.
+  reviewAskedAgain?: true;
   // In-flight automatic lab review waits (single reviewer or panel). Kept
   // outside place.ts's SLEEP_FIELDS so waking the thread (an FYI message from
   // another thread, a schedule, or a wake) never orphans the reviewer thread(s)

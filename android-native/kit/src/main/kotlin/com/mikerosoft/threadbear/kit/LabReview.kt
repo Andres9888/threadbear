@@ -67,8 +67,13 @@ object LabReviewText {
         val who = if (r.independent) "Reviewed by $name" else "Reviewed by a fresh $name session"
         val rounds = if (r.rounds > 1) ", ${r.rounds} rounds" else ""
         val open = r.findings.count { it.outcome == null || it.outcome == "left" }
+        // A reviewer that gave no findings, even once asked again and handed
+        // on: the change wasn't reviewed, so the line mustn't say it was.
+        if (r.unstructured == true && r.findings.isEmpty()) {
+            return "Not reviewed: ${if (r.independent) name else "a fresh $name session"} gave no findings"
+        }
         val result = when {
-            r.unstructured == true -> "see its reply"
+            r.unstructured == true -> "$open open, one gave no findings"
             r.unchecked == true -> "last fixes not re-reviewed"
             r.passed -> if (r.findings.isEmpty()) "nothing found" else "passed"
             open > 0 -> "$open open"

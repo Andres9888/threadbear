@@ -20,7 +20,8 @@ test('the heading says who reviewed and how it came out, without the login', () 
   assert.equal(reviewHeading(ledger), 'Reviewed by Codex: all answered');
   assert.equal(reviewHeading({ ...ledger, rounds: 2, findings: [{ ...ledger.findings[0]!, outcome: undefined }] }), 'Reviewed by Codex, 2 rounds: 1 open');
   assert.equal(reviewHeading({ ...ledger, passed: true, findings: [] }), 'Reviewed by Codex: nothing found');
-  assert.equal(reviewHeading({ ...ledger, independent: false, unstructured: true }), 'Reviewed by a fresh Codex session: see its reply');
+  assert.equal(reviewHeading({ ...ledger, independent: false, unstructured: true, findings: [] }), 'Not reviewed: a fresh Codex session gave no findings');
+  assert.equal(reviewHeading({ ...ledger, unstructured: true, findings: [{ ...ledger.findings[0]!, outcome: undefined }] }), 'Reviewed by Codex: 1 open, one gave no findings');
 });
 
 test("a finding's line says what was done, the note, how serious and where", () => {
