@@ -59,7 +59,8 @@ impl LivePage {
         }
         let mut lines = value.lines();
         let path = lines.next()?.trim().to_owned();
-        if !path.starts_with('/') {
+        // A drive's path on Windows (`C:\...`), as `picture_path` lets through.
+        if !path.starts_with('/') && !std::path::Path::new(&path).is_absolute() {
             return None;
         }
         let title = lines
@@ -310,6 +311,16 @@ mod tests {
         assert_eq!(
             LivePage::from_fence(Some(fence()), "relative/garden.html\nx"),
             None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_fence_takes_a_drive_path() {
+        assert_eq!(
+            LivePage::from_fence(Some(fence()), "C:\\w\\site/garden.html\nGarden\n")
+                .map(|p| p.path),
+            Some("C:\\w\\site/garden.html".into())
         );
     }
 }
