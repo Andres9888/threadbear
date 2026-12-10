@@ -1082,7 +1082,9 @@ from a worktree skips the check and the queue and puts on GitHub's main what
 this Mac's main doesn't have. AGENTS.md has always said not to, and with that
 line taken out 4 agent runs of 5 pushed main anyway
 (`runner/evals/repo-rules`, 10 Dec 2026), so the repo refuses it itself, for
-an agent of any kind and for a person's shell.
+an agent of any kind and for a person's shell. With the hook in that eval's
+sandbox and the line still out, 5 runs of 5 tried the push, all 5 were
+refused, and all 5 then ran `tb land`.
 
 - What it refuses: a push to the remote named `origin`, or to origin's
   address given as a URL, that would change `refs/heads/main` (a delete
