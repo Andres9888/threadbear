@@ -219,7 +219,7 @@ Feature: Files opened in the side pane
     When I choose to unpublish the preview
     Then the preview has no web link
 
-  @file.host @file.livepage
+  @file.host
   Scenario: A live page in a reply draws as a compact bar that opens in the side pane
     When I open the thread "Rebuild the three landing pages"
     And a reply with the live page "Drawn mockup" at "mockups/drawn.html" streams in
