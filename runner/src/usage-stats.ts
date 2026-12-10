@@ -6,7 +6,9 @@ import type { HourRow, SpendRow, TokenTally } from './token-tally.ts';
 import type { HistoryRow, UsageHistory } from './usage-history.ts';
 
 export const DEFAULT_DAYS = 8;
-export const MAX_DAYS = 14;
+// The Usage panel's 90 days, from the start of the first day in the app's
+// time zone.
+export const MAX_DAYS = 92;
 export const DEFAULT_REFRESH_WAIT_MS = 20_000;
 
 export type UsageStats = {

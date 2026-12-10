@@ -21,10 +21,13 @@ import { readJsonSync } from './fsutil.ts';
 
 export const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-// How far back a file nobody has read yet is worth reading.
-export const FIRST_READ_DAYS = 14;
-// Hours older than this are dropped.
-export const KEEP_DAYS = 15;
+// How far back a file nobody has read yet is worth reading: the Usage
+// panel's longest range, 90 days.
+export const FIRST_READ_DAYS = 91;
+// Hours older than this are dropped. A token-tally.json kept for fewer days
+// (15 before 9 Dec 2026) is read again from scratch, as its cursors are past
+// the lines it left out.
+export const KEEP_DAYS = 92;
 export const PASS_INTERVAL_MS = 60_000;
 const CHUNK = 4 * 1024 * 1024;
 const OPENCODE_BATCH = 200;
@@ -87,6 +90,8 @@ type Cursor = {
 
 type TallyFile = {
   version: 1;
+  // KEEP_DAYS when it was written; absent means 15.
+  keepDays?: number;
   ready: boolean;
   // accountId -> [startMs, ...Counts][]
   hours: Record<string, HourRow[]>;
@@ -135,7 +140,7 @@ export class TokenTally {
     this.log = o.log;
     this.accounts = o.accounts;
     const saved = readJsonSync<TallyFile>(this.file);
-    if (saved?.version === 1) {
+    if (saved?.version === 1 && (saved.keepDays ?? 15) >= KEEP_DAYS) {
       this.ready = saved.ready === true;
       for (const [id, rows] of Object.entries(saved.hours ?? {})) {
         if (!Array.isArray(rows)) continue;
@@ -554,6 +559,7 @@ export class TokenTally {
     );
     const doc: TallyFile = {
       version: 1,
+      keepDays: KEEP_DAYS,
       ready: this.ready,
       hours: Object.fromEntries([...this.hours].map(([id, m]) => [id, [...m].sort((a, b) => a[0] - b[0]).map(([h, c]) => [h, ...c] as HourRow)])),
       ...(Object.keys(spendObj).length > 0 ? { spend: spendObj } : {}),
