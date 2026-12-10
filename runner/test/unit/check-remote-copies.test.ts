@@ -1,6 +1,7 @@
 // scripts/check-remote.sh against fake hosts (helpers/check-remote-harness.ts
 // says how, and why it's several files): losing the race for a host, what gets copied, the copy lock and the shared ssh connection.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setup, shortHome, test } from '../helpers/check-remote-harness.ts';
@@ -67,6 +68,27 @@ test('the copy carries the checkout, untracked files included, and .check-change
   }
   assert.ok(!listed.includes('ignored.log'), listed.join(','));
   assert.ok(!listed.includes('docs/shot.png'), listed.join(','));
+});
+
+// check.sh's "lint suppressions" step holds the counts a change raised
+// against main's copy of the file, and the copy has no history to read
+// that from (scripts/check-suppressions.mjs).
+test("main's eslint-suppressions.json goes with the copy when the checkout changes the file, and only then", () => {
+  const s = setup({ h1: { state: 'free' } });
+  const git = (...args: string[]) => execFileSync('git', ['-C', s.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'ignore' });
+  fs.copyFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'check-suppressions.mjs'), path.join(s.repo, 'scripts', 'check-suppressions.mjs'));
+  const mains = '{\n  "a.ts": {\n    "no-var": {\n      "count": 1\n    }\n  }\n}';
+  fs.writeFileSync(path.join(s.repo, 'eslint-suppressions.json'), mains);
+  git('add', '-A');
+  git('commit', '-qm', 'suppressions');
+  const peek = 'if [ -e .check-suppressions-base ]; then echo "base:"; cat .check-suppressions-base; else echo "no base"; fi';
+  const same = s.run('h1', 3600, peek);
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  assert.match(same.peek, /^no base$/m);
+  fs.writeFileSync(path.join(s.repo, 'eslint-suppressions.json'), mains.replace('"count": 1', '"count": 2'));
+  const raised = s.run('h1', 3600, peek);
+  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
+  assert.ok(raised.peek.includes(`base:\n${mains}`), raised.peek);
 });
 
 test('a .check-changed in the checkout never has the real one written through it, and modes are kept', () => {
