@@ -261,8 +261,6 @@ export const ARCHIVED_INDEX_API_VERSION = 54;
 // pending approval carries its event's seq (docs/protocol/runners.md, "Other
 // runners' threads through the backend").
 export const RELAY_API_VERSION = 44;
-// Pictures in a message to another runner's thread (relay.ts, relay:queueCommand's images).
-export const RELAY_PICTURES_API_VERSION = 63;
 // From this one a user's message row says how many pictures it came with
 // (`pictures`), and the main Mac's relay reads them (relay:picturesAtSeqs),
 // so another Mac shows them without guessing from the words.

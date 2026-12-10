@@ -111,8 +111,7 @@ const HIBERNATE_MS = 120_000;
 // (convex/sync.ts MAX_COMMAND_FILES), as a phone's may.
 const MAX_PICTURES = 6;
 // The backend that takes them (convex/relay.ts commandPictures); an older
-// one drops them and sends the words alone. sync.ts RELAY_PICTURES_API_VERSION,
-// not imported so this module doesn't load the whole sync.
+// one drops them and sends the words alone.
 const PICTURES_API = 63;
 // The backend that keeps an agent's mark on a send (convex/relay.ts
 // commandArgs, `by: "agent"`); an older one drops it, and that runner takes

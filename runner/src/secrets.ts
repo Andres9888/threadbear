@@ -10,9 +10,6 @@ import { pipeline } from 'node:stream/promises';
 export const SECRET_TTL_MS = 24 * 60 * 60 * 1000;
 export const SECRET_TIMEOUT_DEFAULT_MIN = 10;
 export const SECRET_TIMEOUT_MAX_MIN = 60;
-// What the card says the value is for, so it can't promise more than the
-// file delivers: the agent's commands can read it.
-export const SECRET_PRIVACY_NOTE = "Kept out of chat, in a private file this agent's commands can read for 24 hours";
 
 const FILE_NAME = /^[0-9a-f]{32}(\.askpass)?$/;
 const KEY_FILE = 'secret-box.key';

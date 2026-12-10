@@ -1045,34 +1045,6 @@ export type PersistedEvent = Envelope & EventBody;
 export type TransientEvent = Envelope & DeltaBody;
 export type AnyEvent = PersistedEvent | TransientEvent;
 
-export const PERSISTED_TYPES = new Set<string>([
-  'review.updated',
-  'button.updated',
-  'user.message',
-  'assistant.text',
-  'reasoning',
-  'tool.call',
-  'tool.result',
-  'edit.diff',
-  'approval.requested',
-  'approval.queued',
-  'question.requested',
-  'secret.requested',
-  'approval.resolved',
-  'plan.updated',
-  'plan.proposed',
-  'plan.resolved',
-  'turn.started',
-  'turn.completed',
-  'asks.ticked',
-  'system.note',
-  'error',
-  'action.run',
-  'thread.rewound',
-]);
-
-export const TRANSIENT_TYPES = new Set<string>(['assistant.text.delta', 'reasoning.delta', 'tool.output.delta']);
-
 export type InProgressItem = { itemId: string; type: 'assistant.text' | 'reasoning'; text: string };
 
 // JSON-RPC error codes from docs/protocol.md.

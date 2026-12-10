@@ -74,7 +74,6 @@ export const ASK_KEYS = [...COMMAND_KEYS, 'env'] as const;
 // allow rules before the runner's canUseTool, so from an untrusted repo
 // they'd skip the card that Ask mode is for (Gautam's scan, 6 Nov: F2, F8,
 // F15).
-export const GRANT_KEYS = ['permissions', 'sandbox'] as const;
 
 // The parts of `permissions` that only ever ask more or allow less, which
 // count for nothing and stay in an untrusted folder's settings.
