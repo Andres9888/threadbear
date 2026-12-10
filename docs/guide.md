@@ -2171,10 +2171,11 @@ rate's tooltip says "on weekdays, with quiet weekends" then. A sign-in
 that's ending or has ended shows under its row even when it's shut.
 
 A Gemini login on a Google AI plan shows the plan's 5-hour and weekly
-windows for the Gemini models, which Threadbear reads from Gemini's own
-`/usage` every 10 minutes and after each Gemini turn (it costs nothing), with
-the plan's Claude and GPT models' week as a meter of its own that never makes
-the login look full.
+windows, which Threadbear reads from Gemini's own `/usage` every 10 minutes
+and after each Gemini turn (it costs nothing). The plan's Gemini models and
+its Claude and GPT models have separate limits, so each gets a row of its
+own, with its own ring, 5-hour chip and Limit reached: one running out leaves
+the other's models running.
 
 A Cursor login shows how much of its plan's included usage is used this
 period (weekly or monthly, as Cursor says), read from Cursor every 10 minutes
