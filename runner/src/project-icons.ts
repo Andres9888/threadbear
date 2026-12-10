@@ -27,10 +27,12 @@ export type IconCandidate = {
 
 const IMAGE_EXTS = new Set(['.png', '.svg', '.icns', '.ico', '.jpg', '.jpeg', '.webp']);
 // Never where a project keeps its own icon: dependencies, build output,
-// docs (mockups and screenshots) and tests.
+// docs (mockups and screenshots), tests, and examples, demos and templates
+// (an Expo template's placeholder icon once stood in for a whole repo's).
 const SKIP_DIRS = new Set([
   'node_modules', 'DerivedData', 'Pods', 'Carthage', 'vendor', 'out', 'coverage', 'target', 'venv', '__pycache__',
   'tmp', 'temp', 'docs', 'doc', 'screenshots', 'fixtures', 'Fixtures', 'test', 'tests', 'Tests', 'testdata', 'examples', 'example',
+  'demo', 'demos', 'sample', 'samples', 'template', 'templates',
 ]);
 // Folders that say nothing about whose icon is inside them.
 const GENERIC_DIRS = new Set([
