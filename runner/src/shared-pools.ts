@@ -89,6 +89,12 @@ export class SharedPools {
     return pools.length ? pools : undefined;
   }
 
+  // Whether the shared list has a pool by this id, on any runner: one
+  // with none of this runner's logins isn't in pools() but isn't deleted.
+  has(id: string): boolean {
+    return !!this.list?.some((p) => p.id === id);
+  }
+
   // pools.save while attached: the new shared list, keeping what this
   // runner can't see (toShared).
   async save(pools: Pool[]): Promise<void> {

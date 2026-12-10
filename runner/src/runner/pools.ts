@@ -92,6 +92,12 @@ export const poolsPart = {
     this.armRoomTimer();
   },
 
+  // A pool by this id is in no list: not this runner's, nor the shared one
+  // (a pool only another runner's logins are in is still there).
+  poolDeleted(this: Runner, id: string): boolean {
+    return !this.pools().some((p) => p.id === id) && !this.sharedPools?.has(id);
+  },
+
   listPools(this: Runner): { pools: Pool[] } {
     return { pools: this.pools() };
   },

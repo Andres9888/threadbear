@@ -898,6 +898,26 @@ test('a new-thread schedule can run on a pool instead of one login', async () =>
   sched.stop();
 });
 
+// Andres's morning review (10 Dec): he deleted the built-in claude pool
+// and made his own, and the weekday schedule on it failed every run with
+// "No pool called claude". A deleted pool lets the schedule go back to
+// the folder's or the default pool, as poolId: null does.
+test("a schedule whose pool was deleted runs on the default pool and forgets it", async () => {
+  const { h, sched } = setup();
+  const sc = await sched.create({ text: 'Morning review', cron: '0 6 * * 1-5', poolId: 'claude', model: 'opus' });
+  await h.runner.savePools([{ id: 'mine', title: 'Claude', accountIds: h.runner.hello().pools.find((p) => p.id === 'claude')!.accountIds }]);
+  assert.ok(!h.runner.hello().pools.some((p) => p.id === 'claude'));
+
+  const ran = await sched.runNow(sc.id);
+  assert.ok(ran.threadId, `it ran: ${JSON.stringify(sched.find(sc.id).lastRun)}`);
+  assert.equal(h.runner.get(ran.threadId!).poolId, 'mine', 'on the default pool');
+  const after = sched.find(sc.id);
+  assert.equal(after.poolId, undefined, "it doesn't name the deleted pool any more");
+  assert.equal(after.lastRun?.outcome, 'sent');
+  assert.match(after.lastRun?.note ?? '', /claude.*deleted/);
+  sched.stop();
+});
+
 // A pool of Claude and OpenCode logins (Mike, 21 Nov): the picker lists
 // each kind's models under its own heading, and a schedule keeps the one
 // picked under, as a new thread does (threads.create's provider).

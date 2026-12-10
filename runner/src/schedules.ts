@@ -145,7 +145,7 @@ const ONLINE_MS = 3 * 60_000;
 // offered in runners.list: an old install, or a test's.
 const FORGET_MS = 30 * 86_400_000;
 
-export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'dropDeferredSchedule' | 'activeScheduledThread' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
+export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'dropDeferredSchedule' | 'activeScheduledThread' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld' | 'poolDeleted'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
 
 export type CreateScheduleParams = {
   // Made by a thread outside content holds back on a draining runner, which
@@ -2479,6 +2479,16 @@ export class Scheduler {
         record('sent', rec.threadId);
         return { outcome: 'sent', threadId: rec.threadId, turnId };
       }
+      // Its pool was deleted (Settings, Pools): back to the folder's or the
+      // default pool, as poolId: null would, rather than failing each run.
+      let poolNote: string | undefined;
+      if (rec.poolId && this.runner.poolDeleted?.(rec.poolId)) {
+        poolNote = `Its pool, ${rec.poolId}, was deleted, so it ran on the folder's or the default pool and will from now on.`;
+        this.log.info("a schedule's pool was deleted: it runs without one", { scheduleId: rec.id, poolId: rec.poolId });
+        delete rec.poolId;
+        delete rec.provider;
+        delete rec.modelFallback;
+      }
       const r = await this.runner.createAfterModelProbe({
         text,
         title: rec.title,
@@ -2500,8 +2510,8 @@ export class Scheduler {
         startedBy: { kind: 'schedule', label: 'Schedule', ...(rec.createdBy ? { scheduledBy: rec.createdBy } : {}), ...(this.authorsOf(rec).length ? { editedBy: [...this.authorsOf(rec)] } : {}) },
         ...(this.outsideFor(rec) ? { outside: this.outsideFor(rec) } : {}),
       });
-      record('sent', r.thread.id);
-      return { outcome: 'sent', threadId: r.thread.id, turnId: r.turnId };
+      record('sent', r.thread.id, poolNote);
+      return { outcome: 'sent', threadId: r.thread.id, turnId: r.turnId, ...(poolNote ? { note: poolNote } : {}) };
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.busy) {
         if (manual) throw new RpcError(ErrorCode.busy, "Couldn't confirm this scheduled run. Check the thread before running it again.");
