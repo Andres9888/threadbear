@@ -36,6 +36,18 @@ function classifyTool(toolKind?: string, text?: string): ToolCategory {
   return 'tool';
 }
 
+// Normalises a read/edit tool line to its file target so reading or editing
+// multiple ranges of the same file counts as one file (matching Desktop's
+// WorkSummary::describe deduplication).
+function normalizeFileTarget(text: string): string {
+  const withoutVerb = text.trim().replace(/^(?:read|edit|edited|write|wrote|update|updated)\s+/i, '');
+  const withoutRange = withoutVerb
+    .replace(/\s*\((?:lines?\s*)?\d+(?:\s*[-–]\s*\d+)?\)\s*$/i, '')
+    .replace(/:\d+(?:[-–]\d+)?(?:,\s*\d+(?:[-–]\d+)?)*\s*$/, '')
+    .trim();
+  return withoutRange.toLowerCase();
+}
+
 function formatCategoryCount(category: ToolCategory, count: number): string {
   switch (category) {
     case 'read':
@@ -63,11 +75,19 @@ export function describeToolRun(items: readonly { toolKind?: string; text: strin
   if (!items.length) return 'Worked';
   const order: ToolCategory[] = [];
   const counts = new Map<ToolCategory, number>();
-  for (const item of items) {
+  const readPaths = new Set<string>();
+  const editPaths = new Set<string>();
+  items.forEach((item, index) => {
     const category = classifyTool(item.toolKind, item.text);
     if (!counts.has(category)) order.push(category);
+    if (category === 'read' || category === 'edit') {
+      const seen = category === 'read' ? readPaths : editPaths;
+      const target = normalizeFileTarget(item.text) || `#${index}`;
+      if (seen.has(target)) return;
+      seen.add(target);
+    }
     counts.set(category, (counts.get(category) ?? 0) + 1);
-  }
+  });
   const summary = order.map((category) => formatCategoryCount(category, counts.get(category) ?? 0)).join(', ');
   return summary ? summary[0]!.toUpperCase() + summary.slice(1) : 'Worked';
 }
@@ -76,7 +96,7 @@ export type DiffLineKind = 'add' | 'del' | 'hunk' | 'context';
 
 export function classifyDiffLine(line: string): DiffLineKind {
   if (line.startsWith('@@')) return 'hunk';
-  if (line.startsWith('+') && !line.startsWith('+++')) return 'add';
-  if (line.startsWith('-') && !line.startsWith('---')) return 'del';
+  if (line.startsWith('+') && !/^\+\+\+[ \t]/.test(line)) return 'add';
+  if (line.startsWith('-') && !/^---[ \t]/.test(line)) return 'del';
   return 'context';
 }

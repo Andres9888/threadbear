@@ -446,28 +446,35 @@ function fenceOf(node: unknown): { language?: string; code: string } | undefined
 
 // A fenced code block with the Desktop header bar (language + Copy button).
 function CodeBlock({ language, code, children }: { language?: string; code: string; children: ReactNode }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<'Copied' | "Couldn't copy">();
   const [copying, setCopying] = useState(false);
   const copy = async () => {
     if (copying) return;
     setCopying(true);
+    let said: 'Copied' | "Couldn't copy" = 'Copied';
     try {
       await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard blocked in an in-app browser; leave quiet.
+      said = "Couldn't copy";
     } finally {
       setCopying(false);
     }
+    setStatus(said);
+    setTimeout(() => setStatus(undefined), 1500);
   };
   return (
     <div className="code-box">
       <div className="code-head">
         <span>{language || 'text'}</span>
-        <button type="button" className={copied ? 'code-copy copied' : 'code-copy'} disabled={copying} onClick={() => void copy()} title="Copy code">
+        <button
+          type="button"
+          className={status === 'Copied' ? 'code-copy copied' : status ? 'code-copy failed' : 'code-copy'}
+          disabled={copying}
+          onClick={() => void copy()}
+          title="Copy code"
+        >
           <Icon.Copy />
-          {copied ? 'Copied' : 'Copy'}
+          {status ?? 'Copy'}
         </button>
       </div>
       {children}

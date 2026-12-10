@@ -156,6 +156,7 @@ function SharedThread({ slug, token, data, loading, onMore }: { slug: string; to
             openingSeq={openingSeq}
             showWorkPictures
             showTurnDurations
+            turnAnchors
           />
           {data.running ? <WorkingLine text={data.working} /> : null}
           <footer className="share-foot">

@@ -12,6 +12,7 @@ import { go } from './route';
 import { ReviewRow } from './review-row';
 import type { LabReviewLedger } from './lab-review';
 import { duration, gapLabel, startsTurn, type Item } from './turns';
+import { mapTurnAnchorIds, mapTurnMeta } from './transcript-meta';
 import * as Icon from './icons';
 
 export type TranscriptRowsProps = {
@@ -28,17 +29,11 @@ export type TranscriptRowsProps = {
   review?: LabReviewLedger;
   reviewAt?: number;
   // On public shared links, surface pictures taken during folded work below
-  // the turn's reply and show quiet per-turn durations like Desktop footers.
+  // the turn's reply, preserve #turn-N anchors, and show quiet per-turn durations.
   showWorkPictures?: boolean;
   showTurnDurations?: boolean;
+  turnAnchors?: boolean;
 };
-
-function collectSeqs(item: Item<PageMessage>): number[] {
-  if (item.kind === 'message' || item.kind === 'note') return [item.m.seq];
-  if (item.kind === 'tools') return item.items.map((m) => m.seq);
-  if (item.kind === 'gap') return [];
-  return item.items.flatMap(collectSeqs);
-}
 
 // Index of the last turn starter in `items`, so we know which top-level items
 // belong to the currently running turn when `busy` is true.
@@ -48,51 +43,6 @@ function lastTurnStartIndex(items: Item<PageMessage>[]): number {
     if (item.kind === 'message' && startsTurn(item.m)) return i;
   }
   return 0;
-}
-
-// Maps each turn's final assistant message seq to its duration in ms, and any
-// unreferenced pictures from that turn's folded work (for public shares).
-function mapTurnMeta(items: Item<PageMessage>[], after: Map<number, Picture[]>) {
-  const durations = new Map<number, number>();
-  const workPics = new Map<number, Picture[]>();
-  let starterAt: number | undefined;
-  let lastReplySeq: number | undefined;
-  let lastReplyAt: number | undefined;
-  let pendingPics: Picture[] = [];
-
-  const flush = () => {
-    if (lastReplySeq !== undefined) {
-      if (starterAt !== undefined && lastReplyAt !== undefined) {
-        const ms = lastReplyAt - starterAt;
-        if (Number.isFinite(ms) && ms >= 1000) durations.set(lastReplySeq, ms);
-      }
-      if (pendingPics.length) workPics.set(lastReplySeq, pendingPics);
-    }
-    starterAt = undefined;
-    lastReplySeq = undefined;
-    lastReplyAt = undefined;
-    pendingPics = [];
-  };
-
-  for (const item of items) {
-    if (item.kind === 'message' && startsTurn(item.m)) {
-      flush();
-      const parsed = Date.parse(item.m.at);
-      starterAt = Number.isFinite(parsed) ? parsed : undefined;
-      continue;
-    }
-    if (item.kind === 'worked') {
-      pendingPics.push(...collectSeqs(item).flatMap((seq) => after.get(seq) ?? []));
-      continue;
-    }
-    if (item.kind === 'message' && item.m.role === 'assistant') {
-      lastReplySeq = item.m.seq;
-      const parsed = Date.parse(item.m.at);
-      lastReplyAt = Number.isFinite(parsed) ? parsed : undefined;
-    }
-  }
-  flush();
-  return { durations, workPics };
 }
 
 export function TranscriptRows({
@@ -109,6 +59,7 @@ export function TranscriptRows({
   reviewAt,
   showWorkPictures = false,
   showTurnDurations = false,
+  turnAnchors = false,
 }: TranscriptRowsProps) {
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
   const toggleOpen = (seq: number) =>
@@ -122,11 +73,13 @@ export function TranscriptRows({
   const after = useMemo(() => picturesByRow(messages, pictures), [messages, pictures]);
   const liveFrom = useMemo(() => (busy ? lastTurnStartIndex(items) : items.length), [items, busy]);
   const turnMeta = useMemo(() => mapTurnMeta(items, after), [items, after]);
+  const anchors = useMemo(() => (turnAnchors ? mapTurnAnchorIds(items) : new Map<number, string>()), [items, turnAnchors]);
 
   const renderItem = (item: Item<PageMessage>, index: number, inWorked: boolean): ReactNode => {
+    const anchorId = !inWorked ? anchors.get(index) : undefined;
     if (item.kind === 'worked') {
       return (
-        <div key={`w${item.key}`} className="row-work" data-seq={item.key}>
+        <div key={`w${item.key}`} id={anchorId} className="row-work" data-seq={item.key}>
           <Worked ms={item.ms}>
             {item.items.map((w, wi) =>
               w.kind === 'tools' ? <ToolRun key={w.items[0]!.seq} items={w.items} open source={toolSource} /> : renderItem(w, wi, true),
@@ -139,15 +92,15 @@ export function TranscriptRows({
       const collapsed = !inWorked && index < liveFrom;
       const pics = item.items.flatMap((m) => after.get(m.seq) ?? []);
       return (
-        <div key={item.items[0]!.seq} className="row-work" data-seq={item.items[0]!.seq}>
+        <div key={item.items[0]!.seq} id={anchorId} className="row-work" data-seq={item.items[0]!.seq}>
           <ToolRun items={item.items} open={inWorked} collapsed={collapsed} source={toolSource} />
-          {!collapsed && pics.length ? <Pictures items={pics} /> : null}
+          {pics.length ? <Pictures items={pics} /> : null}
         </div>
       );
     }
     if (item.kind === 'gap') {
       return (
-        <div key={`g${item.gap.seq}`} className="turn-gap" data-seq={item.gap.seq}>
+        <div key={`g${item.gap.seq}`} id={anchorId} className="turn-gap" data-seq={item.gap.seq}>
           <span>{gapLabel(item.gap)}</span>
         </div>
       );
@@ -155,18 +108,19 @@ export function TranscriptRows({
     const m = item.m;
     if (item.kind === 'note') {
       return (
-        <div key={m.seq} className="login-note" data-seq={m.seq}>
+        <div key={m.seq} id={anchorId} className="login-note" data-seq={m.seq}>
           {m.text}
         </div>
       );
     }
 
+    const rowPics = inWorked && showWorkPictures && turnMeta.surfacedSeqs.has(m.seq) ? [] : (after.get(m.seq) ?? []);
     const folded = m.seq === openingSeq ? undefined : foldedMessage(m);
     if (!inWorked && folded && !opened.has(m.seq)) {
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
-          <div data-seq={m.seq}>
+          <div id={anchorId} data-seq={m.seq}>
             <FoldedLine folded={folded} onOpen={() => toggleOpen(m.seq)} fullId={resolveThreadId ?? (() => undefined)} />
           </div>
         </Fragment>
@@ -181,7 +135,7 @@ export function TranscriptRows({
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
-          <div className="msg msg-card" data-seq={m.seq}>
+          <div id={anchorId} className="msg msg-card" data-seq={m.seq}>
             {foldBack ? (
               <button type="button" className="msg-card-head fold-back" onClick={foldBack} title="Fold to one line">
                 <Icon.Clock />
@@ -195,7 +149,7 @@ export function TranscriptRows({
               </div>
             )}
             {card.body ? <MessageText text={card.body} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} /> : null}
-            <Pictures items={after.get(m.seq) ?? []} />
+            <Pictures items={rowPics} />
           </div>
         </Fragment>
       );
@@ -230,7 +184,7 @@ export function TranscriptRows({
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
-          <div className="msg msg-card" data-seq={m.seq}>
+          <div id={anchorId} className="msg msg-card" data-seq={m.seq}>
             {foldBack ? (
               <button type="button" className="msg-card-head fold-back" onClick={foldBack} title="Fold to one line">
                 {from.kind === 'agent' ? <Icon.TurnDownRight /> : null}
@@ -244,20 +198,25 @@ export function TranscriptRows({
               </div>
             )}
             {from.body ? <MessageText text={from.body} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} /> : null}
-            <Pictures items={after.get(m.seq) ?? []} />
+            <Pictures items={rowPics} />
           </div>
         </Fragment>
       );
     }
 
-    // Runner-generated system messages shown outside a fold: Desktop's quiet
-    // centred note, never a user bubble.
+    // Runner-generated system messages (including review deliveries inside folds):
+    // quiet centred note with full Markdown rendering so links stay clickable.
     if (m.role === 'user' && m.origin === 'runner') {
       const body = m.text.trim();
       return (
-        <div key={m.seq} className="runner-note" data-seq={m.seq}>
+        <div key={m.seq} id={anchorId} className="runner-note" data-seq={m.seq}>
           <div className="runner-note-head">From Threadbear</div>
-          {body ? <div className="runner-note-body">{body}</div> : null}
+          {body ? (
+            <div className="runner-note-body">
+              <MessageText text={body} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} />
+            </div>
+          ) : null}
+          <Pictures items={rowPics} />
         </div>
       );
     }
@@ -271,7 +230,7 @@ export function TranscriptRows({
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
-          <div className="msg user" data-seq={m.seq}>
+          <div id={anchorId} className="msg user" data-seq={m.seq}>
             {userOrigin ? <div className="origin">{userOrigin}</div> : null}
             {!edited || shownText.trim() ? (
               <div className="user-bubble">
@@ -283,7 +242,7 @@ export function TranscriptRows({
                 <EditedDrafts drafts={edited.drafts} />
               </div>
             )}
-            <Pictures items={[...(after.get(m.seq) ?? []), ...pasted.unplaced]} />
+            <Pictures items={[...rowPics, ...pasted.unplaced]} />
           </div>
         </Fragment>
       );
@@ -297,13 +256,13 @@ export function TranscriptRows({
     return (
       <Fragment key={m.seq}>
         {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
-        <div className="msg assistant" data-seq={m.seq}>
+        <div id={anchorId} className="msg assistant" data-seq={m.seq}>
           {m.plan ? (
             <PlanCard m={m} pictures={inText} rows={messages} threadPath={threadPath} button={buttonFor?.(m)} />
           ) : (
             <MessageText text={m.text} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} button={buttonFor?.(m)} />
           )}
-          <Pictures items={[...(after.get(m.seq) ?? []), ...extraWorkPics]} />
+          <Pictures items={[...rowPics, ...extraWorkPics]} />
         </div>
         {turnMs !== undefined && !isLastLiveReply ? <div className="meta">{duration(turnMs)}</div> : null}
       </Fragment>
