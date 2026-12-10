@@ -23,12 +23,12 @@ export const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 // How far back a file nobody has read yet is worth reading: the Usage
 // panel's longest range, 90 days.
-export const FIRST_READ_DAYS = 91;
+const FIRST_READ_DAYS = 91;
 // Hours older than this are dropped. A token-tally.json kept for fewer days
 // (15 before 9 Dec 2026) is read again from scratch, as its cursors are past
 // the lines it left out.
-export const KEEP_DAYS = 92;
-export const PASS_INTERVAL_MS = 60_000;
+const KEEP_DAYS = 92;
+const PASS_INTERVAL_MS = 60_000;
 const CHUNK = 4 * 1024 * 1024;
 const OPENCODE_BATCH = 200;
 const OPENCODE_PENDING_TTL_MS = 2 * HOUR_MS;
@@ -633,7 +633,7 @@ async function* walkJsonl(dir: string, seen = new Set<string>()): AsyncGenerator
 // Reads `file` from `offset` to `size`, calling `onLine` for each whole line
 // with `marker` in it. Returns the offset after the last whole line, so a
 // line still being written is read next time.
-export async function readLines(file: string, offset: number, size: number, marker: Buffer, onLine: (line: Buffer) => void): Promise<number> {
+async function readLines(file: string, offset: number, size: number, marker: Buffer, onLine: (line: Buffer) => void): Promise<number> {
   if (offset >= size) return offset;
   const fh = await fs.promises.open(file, 'r');
   try {

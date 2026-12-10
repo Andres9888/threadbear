@@ -223,7 +223,7 @@ function bytesKey(shared: Buffer, epk: Buffer, recipient: Buffer, info: string):
   return Buffer.from(crypto.hkdfSync('sha256', shared, Buffer.concat([epk, recipient]), Buffer.from(info, 'utf8'), 32));
 }
 
-export function openBytes(privateKey: crypto.KeyObject, sealed: Buffer, info: string): Buffer {
+function openBytes(privateKey: crypto.KeyObject, sealed: Buffer, info: string): Buffer {
   const fail = () => new Error("The moved thread's bundle couldn't be opened.");
   if (sealed.length < 32 + 12 + 16) throw fail();
   try {

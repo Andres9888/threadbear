@@ -28,7 +28,7 @@ export function gitProgram(): string {
 // turn it off (and the untracked cache, which feeds from it) whatever the
 // folder says. Every git the runner runs in a thread's folder goes through
 // these (docs/protocol/trust.md, "Trusting a repo's patches").
-export const UNTRUSTED_GIT_CONFIG: readonly string[] = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false'];
+const UNTRUSTED_GIT_CONFIG: readonly string[] = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false'];
 
 // Keep Git's commit identities and its non-executable discovery ceiling.
 // Other GIT_ variables set when the runner was started from inside a git hook (or by hand) could point git
@@ -906,7 +906,7 @@ function fileBytes(file: string, own = false, cap = SNAPSHOT_CAP): Buffer | unde
     fs.closeSync(fd);
   }
 }
-export function snapshotGit(common: string, worktrees = false): Snapshot {
+function snapshotGit(common: string, worktrees = false): Snapshot {
   const dir = fs.mkdtempSync(path.join(snapshotRoot(), 'git-'));
   try {
     const realCommon = fs.realpathSync(common);

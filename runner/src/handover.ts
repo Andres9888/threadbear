@@ -41,7 +41,7 @@ import { movingFreezes } from './moves.ts';
 // Older primary runners read this marker to choose the challenge.
 export type DrainInfo = { pid: number; port: number; version: string; release?: string; since: string; threads: string[]; auth?: 'challenge' };
 export type Bucket = 'inbox' | 'snoozed' | 'archived';
-export const ALL_BUCKETS: Bucket[] = ['inbox', 'snoozed', 'archived'];
+const ALL_BUCKETS: Bucket[] = ['inbox', 'snoozed', 'archived'];
 
 export function drainFile(home: string, pid: number): string {
   return path.join(paths.run(home), `drain-${pid}.json`);
@@ -52,7 +52,7 @@ export function processRegistryProof(key: string, nonce: string, entries: Entry[
   return crypto.createHmac('sha256', key).update('threadbear-process-registry-v1\n').update(nonce).update('\n').update(JSON.stringify(entries)).update('\n').update(JSON.stringify(authority)).digest('hex');
 }
 
-export function validProcessRegistryProof(key: string, nonce: string, entries: Entry[], proof: unknown, authority: Record<string, PermissionMode> = {}): boolean {
+function validProcessRegistryProof(key: string, nonce: string, entries: Entry[], proof: unknown, authority: Record<string, PermissionMode> = {}): boolean {
   return typeof proof === 'string' && /^[0-9a-f]{64}$/.test(proof) && crypto.timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(processRegistryProof(key, nonce, entries, authority), 'hex'));
 }
 
@@ -96,7 +96,7 @@ export function runnerAlive(pid: number, info = processInfo(pid), windows = IS_W
   return /main\.ts/.test(info.command) || (windows && /^node(\.exe)?$/i.test(info.command.trim()));
 }
 
-export function bucketOf(t: Pick<ThreadSummary, 'archivedAt' | 'snoozedUntil'>, now: number): Bucket {
+function bucketOf(t: Pick<ThreadSummary, 'archivedAt' | 'snoozedUntil'>, now: number): Bucket {
   if (t.archivedAt) return 'archived';
   if (t.snoozedUntil && Date.parse(t.snoozedUntil) > now) return 'snoozed';
   return 'inbox';
@@ -130,7 +130,7 @@ function marked(t: ThreadSummary): ThreadSummary {
 
 // Peers.openCards: how long startup waits for it, and its page size (the
 // most threads.events gives).
-export const OPEN_CARDS_DEADLINE_MS = 5_000;
+const OPEN_CARDS_DEADLINE_MS = 5_000;
 const OPEN_CARDS_PAGE = 10_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {

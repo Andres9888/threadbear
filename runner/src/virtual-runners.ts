@@ -21,9 +21,9 @@ import { realpath } from './worktrees.ts';
 import { readYearToken, rememberToken } from './year-token.ts';
 
 // Making one waits on Mike in the browser; past this the CLI is stopped.
-export const MAKE_TOKEN_MS = 10 * 60_000;
+const MAKE_TOKEN_MS = 10 * 60_000;
 const TOKEN = /^sk-ant-oat01-[A-Za-z0-9_-]{40,300}$/;
-export const HELPER = path.join(import.meta.dirname, 'cloud-token-helper.py');
+const HELPER = path.join(import.meta.dirname, 'cloud-token-helper.py');
 
 export type Repo = { origin: string; subfolder: string; baseBranch: string };
 

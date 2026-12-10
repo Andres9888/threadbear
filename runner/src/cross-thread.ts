@@ -34,7 +34,7 @@ export type SiblingStatus = 'running' | 'inbox' | 'snoozed' | 'archived';
 
 export type RelayAction = 'steer_running' | 'passive_note' | 'active_message' | 'settled_elsewhere';
 
-export type RelayDirection = 'source_to_target' | 'target_to_source';
+type RelayDirection = 'source_to_target' | 'target_to_source';
 
 export type RelayDeliveryOutcome = 'steered' | 'settled' | 'noted' | 'skipped';
 
@@ -89,18 +89,18 @@ export interface RelayRecord {
 }
 
 export const SIBLING_WINDOW_MS = 72 * 3_600_000;
-export const LIVE_CANDIDATES_MAX = 6;
-export const PAST_CANDIDATES_MAX = 3;
-export const TURN_START_SIBLINGS_MAX = 3;
-export const MAX_RELAYS_PER_LOOK = 2;
+const LIVE_CANDIDATES_MAX = 6;
+const PAST_CANDIDATES_MAX = 3;
+const TURN_START_SIBLINGS_MAX = 3;
+const MAX_RELAYS_PER_LOOK = 2;
 export const MAX_SIBLING_NOTES = 5;
 // Notes that an ask was ticked off the card (SiblingNote.keep) have more
 // room: each is the only word its agent gets of that tick.
 export const MAX_KEPT_NOTES = 20;
 export const RELAY_COOLDOWN_MS = 15 * 60_000;
 export const PINGPONG_WINDOW_MS = 30 * 60_000;
-export const RELAYED_TTL_MS = 24 * 3_600_000;
-export const RELAYED_CAP = 200;
+const RELAYED_TTL_MS = 24 * 3_600_000;
+const RELAYED_CAP = 200;
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'not', 'are', 'was', 'were', 'you', 'your', 'can',
@@ -147,7 +147,7 @@ export function normalizeSiblingTitle(title: string): string {
     .trim();
 }
 
-export function tokenizeForMatching(text: string): string[] {
+function tokenizeForMatching(text: string): string[] {
   return (text.toLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? []).filter((w) => !STOP_WORDS.has(w));
 }
 
