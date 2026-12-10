@@ -289,12 +289,12 @@ export class CallerGate {
         // on its way, so a lowering meanwhile couldn't stop it: above Ask, it
         // asks (Daybreak finding 222).
         if (typeof p.runnerId === 'string' && raises(mode, 'ask')) throw needs(`starting a thread with ${MODE_NAMES[mode] ?? mode} on another runner`, 'create_thread');
-        const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {};
+        const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {}; // mutate: skip(logical) startedBy was made an object above, for every caller
         // `unconfine` is only ever the user's: an older runner across a
         // handover still reads it (the sandbox taken out 16 Nov 2026).
         const { unconfine: _u, ...rest } = p;
         // `tool` stays: the thread it names came from outside (memory-vault.ts threadTaint).
-        return takeImages({ ...rest, permissionMode: mode, startedBy: { ...given, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } });
+        return takeImages({ ...rest, permissionMode: mode, startedBy: { ...given, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } }); // mutate: skip(logical) the label was made a string with something in it above, for every caller
       }
       case 'threads.send': {
         const id = str(p, 'threadId');
@@ -339,7 +339,7 @@ export class CallerGate {
         return p;
       }
       case 'threads.land': {
-        if (str(p, 'threadId') !== threadId) throw needs("landing another thread's worktree");
+        if (str(p, 'threadId') !== threadId) throw needs("landing another thread's worktree"); // mutate: skip(early-exit) another thread's landing was refused above, for every caller, before the reads
         return p;
       }
       case 'schedules.create':
@@ -380,7 +380,7 @@ export class CallerGate {
     if (p.title !== undefined) {
       // Its words reach that thread's agent and others' (update_thread asks
       // the same; Daybreak finding 111).
-      if (!self && above(this.targetAccess(id), caller)) throw needs(`renaming ${this.title(id)}`, 'update_thread');
+      if (!self && above(this.targetAccess(id), caller)) throw needs(`renaming ${this.title(id)}`, 'update_thread'); // mutate: skip(early-exit) any change to a thread above the caller was refused whole, just above
       out.titleBy = 'agent';
     }
     if (p.archived === true) out.archivedBy = 'agent';
@@ -393,13 +393,13 @@ export class CallerGate {
       // what Mike set up, and would make that thread's schedules look no
       // higher than the caller, so schedules.delete let them through (Daybreak
       // finding 138, OpenCode's review of the fix).
-      if (!self && to !== t && above(this.targetAccess(id), caller)) throw needs(`switching ${this.title(id)} to ${MODE_NAMES[to] ?? to}`, 'update_thread');
+      if (!self && to !== t && above(this.targetAccess(id), caller)) throw needs(`switching ${this.title(id)} to ${MODE_NAMES[to] ?? to}`, 'update_thread'); // mutate: skip(comparison, early-exit) any change to a thread above the caller was refused whole, further up, so above() is never true here
       // The mode it already has is left out, so this write can't raise it
       // back if it lands after someone else lowers it.
       if (to === t) delete out.permissionMode;
     }
     if (p.cwd !== undefined || p.accountId !== undefined || p.poolId !== undefined) {
-      if (!self && above(this.targetAccess(id), caller)) throw needs(`moving ${this.title(id)}`, 'move_thread');
+      if (!self && above(this.targetAccess(id), caller)) throw needs(`moving ${this.title(id)}`, 'move_thread'); // mutate: skip(early-exit) any change to a thread above the caller was refused whole, further up
       // A schedule's check runs in its thread's folder, as the user.
       if (this.deps.schedules?.list(id).some((sc) => sc.threadId === id && sc.check?.trim())) throw needs(`moving ${self ? 'this thread' : this.title(id)}, whose folder a schedule's check runs in`, 'move_thread');
       // Said to an older runner across a handover, which still reads it as
@@ -488,7 +488,7 @@ export class CallerGate {
   private findSchedule(p: Params, needs: (what: string, tool?: string) => RpcError, tool = 'update_schedule') {
     const id = str(p, 'scheduleId');
     const s = this.deps.schedules;
-    if (!id || !s) throw needs('changing a schedule', tool);
+    if (!id || !s) throw needs('changing a schedule', tool); // mutate: skip(logical, early-exit) without it find throws, for no id as for no scheduler, and that is refused just below with the same tool
     try {
       return s.find(id);
     } catch {
