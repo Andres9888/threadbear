@@ -624,7 +624,8 @@ test('a new thread there for a thread outside content holds back says so, and is
   assert.equal(((await made) as { thread: { id: string } }).thread.id, 'new1');
   assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(40) });
   const old = harness({ apiVersion: 134 });
-  await assert.rejects(old.relay.create('mac-mini', { text: 'brief', outside: 'email' }), /backend is updated/);
+  // Marked as not sent, so a request the main Mac claimed for it is handed back to try again.
+  await assert.rejects(old.relay.create('mac-mini', { text: 'brief', outside: 'email' }), (e: Error & { notSent?: boolean }) => /backend is updated/.test(e.message) && e.notSent === true);
   assert.equal(old.calls.length, 0);
   // One that isn't held back goes through either as before.
   const plain = old.relay.create('mac-mini', { text: 'brief' });

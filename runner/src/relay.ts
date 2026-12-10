@@ -2430,7 +2430,8 @@ export class Relay {
       } catch (e) {
         throw notSent(e);
       }
-      if ((src.apiVersion ?? 0) < HELD_CREATE_API) throw new RpcError(ErrorCode.other, `Starting a thread on ${this.runnerName(runnerId)} from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.`);
+      // Nothing went: a request the main Mac claimed for this can be started again (cross-runner.ts).
+      if ((src.apiVersion ?? 0) < HELD_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `Starting a thread on ${this.runnerName(runnerId)} from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.`));
       args.outside = p.outside.slice(0, 40);
     }
     const started = this.deps.clock.now();
