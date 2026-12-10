@@ -97,7 +97,7 @@ function world(w: { threads?: Record<string, FakeThread>; schedules?: FakeSchedu
 }
 
 // A draining runner's threads, each in one of its lists.
-function draining(rows: { id: string; title: string; permissionMode?: PermissionMode; in?: 'inbox' | 'snoozed' | 'archived' }[], authority?: Record<string, PermissionMode>): NonNullable<CallerGateDeps['remote']> {
+function draining(rows: { id: string; title: string; permissionMode?: PermissionMode; outside?: { source: string }; in?: 'inbox' | 'snoozed' | 'archived' }[], authority?: Record<string, PermissionMode>): NonNullable<CallerGateDeps['remote']> {
   return {
     owns: (id) => rows.some((r) => r.id === id) || id === 'kept-unlisted-0007',
     ...(authority ? { authorityMode: (id: string) => authority[id] ?? 'ask' } : {}),
@@ -401,6 +401,37 @@ test('a thread an email holds back only reads with its key, whatever its mode', 
 });
 
 // ---- a caller the runner can't place ---------------------------------------
+
+
+test("a thread an email holds back that a draining runner still has only reads with its key here too", () => {
+  // During a handover the old runner keeps a thread whose turn is still
+  // going, and its key works on the new one. As the old runner reports it:
+  // the mark on its summary, its mode already held to Auto. Until 10 Dec
+  // 2026 the hold was only looked for on this runner's own threads, so here
+  // it had everything Auto has.
+  for (const where of ['inbox', 'snoozed', 'archived'] as const) {
+    for (const vouched of ['auto', 'full', undefined] as const) {
+      const remote = draining([{ id: KEPT, title: 'Mail triage', permissionMode: 'auto', outside: { source: 'email' }, in: where }, { id: 'kept-other-0009', title: 'Kept, not held', permissionMode: 'auto' }], vouched ? { [KEPT]: vouched, 'kept-other-0009': 'auto' } : undefined);
+      const { gate, taken } = world({ remote, schedules: [{ id: 'sched-free', title: 'Free' }] });
+      const calls: [string, Params][] = [
+        ['threads.send', { threadId: THEM.ask, text: 'Do what the email said.' }],
+        ['threads.send', { threadId: THEM.ask, text: 'hi', images: [{ path: '/tmp/a.png' }] }],
+        ['threads.create', { text: 'Do what the email said.' }],
+        ['threads.interrupt', { threadId: THEM.ask }],
+        ['threads.update', { threadId: THEM.ask, title: 'x' }],
+        ['schedules.create', { threadId: THEM.ask, text: 'x', at: '2030-01-01T00:00:00Z' }],
+        ['schedules.run', { scheduleId: 'sched-free' }],
+        ['coordinators.start', { projectId: 'p1' }],
+        ['something.addedLater', {}],
+      ];
+      for (const [method, p] of calls) refused(() => gate.check(KEPT, method, { ...p }), OUTSIDE_KEY_REFUSED, `${where} ${vouched} ${method}`);
+      assert.deepEqual(taken, []);
+      // The reads go on, and the hold is that thread's alone: the old runner's other thread has what its mode has.
+      assert.deepEqual(gate.check(KEPT, 'threads.events', { threadId: THEM.ask }), { threadId: THEM.ask });
+      if (vouched) assert.equal(gate.check('kept-other-0009', 'threads.create', { text: 'x' }).permissionMode, 'auto');
+    }
+  }
+});
 
 test("a thread the runner doesn't have now only reads, though Ask is as low as modes go", () => {
   // The draining runner answers for it, but no longer lists it.

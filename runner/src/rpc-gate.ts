@@ -115,6 +115,20 @@ export class CallerGate {
     return t ? { mode: remote?.authorityMode?.(threadId) ?? 'ask' } : undefined;
   }
 
+  // Whether outside content holds this caller back (runner/outside.ts). One
+  // a draining runner still has is asked of that runner's summary, which
+  // carries the mark: during a handover its key works here too, and until
+  // 10 Dec 2026 only this runner's own threads were looked at, so a held
+  // thread whose turn outlived the handover had its mode's calls here, not
+  // the reads alone. A summary that's behind errs to held (Mike's message
+  // lifts the hold there first), or lets through what the old runner has
+  // only just marked: the same gap its mode has.
+  private heldByOutside(threadId: string): boolean {
+    const { runner, remote } = this.deps;
+    if (runner.has(threadId)) return Boolean(runner.get(threadId).outside);
+    return Boolean(remote?.owns(threadId) && remote.summaries([...ALL]).find((x) => x.id === threadId)?.outside);
+  }
+
   // What another thread's agent has, for anything that reaches it. One this
   // runner can't read counts as full, as threadbear-mcp.ts's accessOf does.
   private targetAccess(threadId: string): Authority {
@@ -261,7 +275,7 @@ export class CallerGate {
     // other threads ask the user (the Claude adapter's outsideAsks), and a
     // shell command can't hold a card open.
     if (GATED_READS.has(method)) return p;
-    if (this.deps.runner.has(threadId) && this.deps.runner.get(threadId).outside) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_KEY_REFUSED);
+    if (this.heldByOutside(threadId)) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_KEY_REFUSED);
     if (known?.mode === 'full') return method === 'threads.send' ? coordinatorInput(p) : p;
     if (!known) throw new RpcError(ErrorCode.notAllowed, "This thread isn't one the runner knows now, so it can only read. Ask the user to do it in the app.");
     const caller = known;
