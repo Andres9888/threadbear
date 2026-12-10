@@ -336,7 +336,12 @@ rest, and `tb <command> --help` explains one.
   looked at (one left too high after a fix is tolerated), and with nothing
   raised no lint runs; otherwise ESLint runs over just the files whose counts
   rose. Its failure names the file, the rule, the count written and the real
-  one, and the command that sets it right. A branch can meet it with no hand
+  one, and the command that sets it right. "Main's" is the main branch's
+  copy where this checkout left it (never a tag called main), and a run that
+  can't get that copy fails rather than passes: no main branch here, a base
+  that didn't reach the check host (a file of that name the branch commits
+  is never used), or on GitHub the commit before a push that couldn't be
+  fetched. A branch can meet it with no hand
   edit in one case: main fixed problems in a file without pruning while the
   branch recorded new ones of the same rule there, so the rebased count is
   above the code's; `npx eslint <file> --prune-suppressions` settles it. Its "unused exports" step

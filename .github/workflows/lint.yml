@@ -118,7 +118,14 @@ jobs:
         # check.sh's "lint suppressions" step, against the pull request's
         # base, or on main the commit before the push (several commits can
         # come in one), whose copy of the file is handed to the script. A run
-        # started by hand has no base, so it has nothing to compare.
+        # started by hand has no base, so it has nothing to compare, and
+        # neither has a branch's first push (a "before" of all zeros).
+        # Any other push has one, and not getting it fails the step: a
+        # fetch that failed used to pass with a notice, so a bad moment on
+        # the network let a raised count through unchecked (Codex's review,
+        # 10 Dec 2026). The commit is often here already (a push of one
+        # commit, with the checkout's depth of 2), and then nothing is fetched.
+        # runner/test/unit/lint-workflow.test.ts runs these lines.
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         env:
           BEFORE: ${{ github.event.before }}
@@ -127,10 +134,21 @@ jobs:
             base='HEAD^1'
           else
             base="$BEFORE"
-            git fetch -q --depth=1 origin "$base" || {
-              echo "::notice::The commit before this push ($base) can't be fetched, so the counts raised in eslint-suppressions.json weren't checked."
-              exit 0
-            }
+            case "$base" in
+              *[!0]*) ;;
+              ?*)
+                echo "::notice::This push has no commit before it, so the counts raised in eslint-suppressions.json have nothing to be checked against."
+                exit 0 ;;
+            esac
+            tries=0
+            until git cat-file -e "$base^{commit}" 2>/dev/null; do
+              tries=$((tries + 1))
+              if [ "$tries" -gt 3 ]; then
+                echo "::error::The commit before this push ($base) couldn't be fetched in 3 tries, so the counts raised in eslint-suppressions.json weren't checked. Re-run this job. If that commit is gone for good (a forced push), the next push is checked against this one."
+                exit 1
+              fi
+              git fetch -q --depth=1 origin "$base" || sleep $((tries * 5))
+            done
           fi
           # A base with no such file: every entry is new.
           git show "$base:eslint-suppressions.json" > "$RUNNER_TEMP/suppressions-base.json" 2>/dev/null || echo '{}' > "$RUNNER_TEMP/suppressions-base.json"

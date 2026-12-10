@@ -16,10 +16,21 @@
 # next one. An older worktree running setup again never puts an older hook
 # back: the number on the hook's marker line says which is newer.
 #
-# Only ours is ever replaced, known by that marker: someone else's pre-push
-# hook is left alone, and so is a core.hooksPath of the owner's (git then
-# reads no hook from .git/hooks). Either is said once, and noted beside the
-# hooks so the next setup doesn't say it again.
+# Only ours is ever replaced, and ours is a plain file whose second line is
+# exactly the marker, `# threadbear-pre-push <number>`, nothing else. A
+# hook that only mentions the name, or that calls scripts/git-hooks/pre-push
+# as the note below tells its owner to, is someone else's (it was "the name
+# anywhere in the file" at first, which would have overwritten both: Codex's
+# review, 10 Dec 2026). Someone else's hook is left alone, and so is a
+# core.hooksPath of the owner's (git then reads no hook from .git/hooks), and
+# a hooks folder or a hook that is a link: that's an arrangement of the
+# owner's, perhaps a folder shared with other repos, and writing through it
+# would put this hook in all of them. Each is said once, and noted beside
+# the hooks so the next setup doesn't say it again.
+#
+# Known, and left: a thread that edits the tracked hook and runs this puts
+# its edit in the shared hook. Whoever can run this can write .git/hooks
+# directly, so refusing here would stop nobody.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,12 +40,17 @@ hook="$hooks/pre-push"
 note="$(dirname "$hooks")/threadbear-pre-push-not-installed"
 marker=threadbear-pre-push
 
-version() { sed -n "s/^# $marker \([0-9][0-9]*\)\$/\1/p" "$1" 2>/dev/null | head -n 1 || true; }
+# The number on a file's marker line, or nothing when its second line isn't one.
+version() { sed -n "2s/^# $marker \([0-9][0-9]*\)\$/\1/p" "$1" 2>/dev/null || true; }
 
 why=""
 if [ -n "$(git -C "$HERE" config --get core.hooksPath || true)" ]; then
   why="git reads its hooks from core.hooksPath here, not .git/hooks"
-elif { [ -e "$hook" ] || [ -L "$hook" ]; } && ! grep -q "$marker" "$hook" 2>/dev/null; then
+elif [ -L "$hooks" ]; then
+  why="$hooks is a link to a folder of your own, and was left as it is"
+elif [ -L "$hook" ]; then
+  why="$hook is a link of your own, and was left as it is"
+elif [ -e "$hook" ] && { [ ! -f "$hook" ] || [ -z "$(version "$hook")" ]; }; then
   why="$hook is someone else's, and was left as it is"
 fi
 if [ -n "$why" ]; then

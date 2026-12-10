@@ -29,7 +29,7 @@
 // Not a hash of the file kept beside it: the file merges by count, so a
 // hash would be wrong after every merge.
 //
-//   node scripts/check-suppressions.mjs                 against where HEAD left main
+//   node scripts/check-suppressions.mjs                 against where HEAD left the main branch
 //   node scripts/check-suppressions.mjs --base <commit> against that commit's copy (lint.yml)
 //   node scripts/check-suppressions.mjs --base-file <f> against that file (a check host's copy
 //                                                       has no history: check-remote.sh sends it)
@@ -183,24 +183,32 @@ function realCounts(root, files) {
 
 // ---- the base ---------------------------------------------------------------
 
-// The file's text at `commit` (where HEAD left main, with none given), '{}'
-// when that commit has no such file, or undefined when git can't say (no
-// main here, no history). Git through the runner's own careful git, as
-// check.sh's other scripts do; loaded only here, as a check host's run and
-// the tests of the comparison need none of it.
+// The file's text at `commit` (where HEAD left main, with none given) as
+// { text }, '{}' when that commit has no such file, or { why } when git
+// can't say. Git through the runner's own careful git, as check.sh's other
+// scripts do; loaded only here, as a check host's run and the tests of the
+// comparison need none of it.
+//
+// Main is the branch, by its full name: a tag called main is what a bare
+// `main` means to git (tags come first), and one put on the branch's own
+// tip made HEAD its own base, so nothing ever read as raised (Codex's
+// review, 10 Dec 2026).
+const MAIN = 'refs/heads/main';
 async function baseFromGit(root, commit) {
   const { gitResult } = await import('../runner/scripts/deploy-git.mjs');
   let at = commit;
   if (!at) {
-    const base = gitResult(root, ['merge-base', 'HEAD', 'main']);
-    if (!base.ok) return undefined;
+    if (!gitResult(root, ['rev-parse', '--verify', '--quiet', `${MAIN}^{commit}`]).ok) return { why: 'this checkout has no main branch' };
+    const base = gitResult(root, ['merge-base', 'HEAD', MAIN]);
+    if (!base.ok) return { why: 'HEAD and the main branch share no history' };
     at = base.stdout.trim();
   }
   const listed = gitResult(root, ['ls-tree', at, '--', FILE]);
-  if (!listed.ok) return undefined;
-  if (!listed.stdout.trim()) return '{}';
+  if (!listed.ok) return { why: `git can't read ${at}` };
+  if (!listed.stdout.trim()) return { text: '{}' };
   const shown = gitResult(root, ['show', `${at}:${FILE}`]);
-  return shown.ok ? shown.stdout : undefined;
+  // A blank file is no suppressions, as the merge driver takes it.
+  return shown.ok ? { text: shown.stdout.trim() ? shown.stdout : '{}' } : { why: `git can't read ${FILE} at ${at}` };
 }
 
 async function main(argv) {
@@ -219,15 +227,15 @@ async function main(argv) {
     console.log(`${FILE} changed, but main's copy to hold it against (${opts.baseFile}) didn't come with this copy of the checkout, so its counts can't be checked here. Run ./check.sh --local --only "lint suppressions" in the checkout itself.`);
     return 1;
   }
-  const baseText = opts.baseFile ? fs.readFileSync(opts.baseFile, 'utf8') : await baseFromGit(root, opts.base);
-  if (opts.writeBase) {
-    if (baseText === undefined) return 1;
-    fs.writeFileSync(opts.writeBase, baseText);
-    return 0;
-  }
+  const { text: baseText, why } = opts.baseFile ? { text: fs.readFileSync(opts.baseFile, 'utf8') } : await baseFromGit(root, opts.base);
   if (baseText === undefined) {
-    // Nothing to hold it against: said, and not a failure of the change's.
-    console.log(`${FILE}: no base to compare with (${opts.base ? `git can't read ${opts.base}` : 'no main here'}), so its counts weren't checked.`);
+    // Nothing to hold the counts against is a failure, not a pass: this runs
+    // because the file changed, and a check that can't look says so.
+    console.log(`${FILE}'s counts can't be checked: ${why}, so there is no copy of the file to hold them against. To hold them against a commit you name: node scripts/check-suppressions.mjs --base <commit>.`);
+    return 1;
+  }
+  if (opts.writeBase) {
+    fs.writeFileSync(opts.writeBase, baseText);
     return 0;
   }
 

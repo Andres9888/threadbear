@@ -1087,13 +1087,20 @@ an agent of any kind and for a person's shell.
 - What it refuses: a push to the remote named `origin`, or to origin's
   address given as a URL, that would change `refs/heads/main` (a delete
   included). Any other branch, a tag, and any other remote's main pass
-  untouched.
+  untouched. The address counts as origin's under its usual other
+  spellings too (https or ssh, `git@host:path`, with or without `.git`, a
+  trailing slash, the host in capitals). Not under a port, an ssh host
+  alias or another name for the same machine: those get through, and this
+  is a guard against the habit, not a lock.
 - Where it is: one copy in the shared `.git/hooks`, which git runs for the
   main checkout and every worktree. `worktree-setup.sh` puts it there
   through `scripts/git-hooks/install.sh` for every new thread and borrow, and
-  replaces it when the tracked file is newer. Someone else's `pre-push` hook
-  is left alone, and so is a `core.hooksPath` of your own; setup says so
-  once, and you can call `scripts/git-hooks/pre-push` from your hook.
+  replaces it when the tracked file is newer. Ours is a plain file whose
+  second line is exactly `# threadbear-pre-push <number>`. Anything else
+  there is yours and is left alone: a `pre-push` hook of your own (one that
+  calls ours included), a hook or a `.git/hooks` that is a link, a
+  `core.hooksPath`. Setup says so once, and you can call
+  `scripts/git-hooks/pre-push` from your hook.
   `scripts/git-hooks/install.sh` by hand puts it in at once.
 - `tb land` and the runner's own pushes aren't touched: their git runs no
   hooks at all (`runner/src/safe-git.ts`).

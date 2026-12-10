@@ -641,11 +641,23 @@ files_ok=1
 # And eslint-suppressions.json as main has it, when this checkout changes
 # it: check.sh's "lint suppressions" step holds the counts that rose against
 # that (scripts/check-suppressions.mjs), and the copy has no history to read
-# it from. Empty, and not sent, when the file hasn't changed; if it can't be
-# read here the step fails there and says so.
+# it from. Empty, and not sent, only when the file hasn't changed. If it
+# changed and main's copy can't be read here, the check stops now and says
+# why: it used to go on with nothing sent, and the host then took whatever
+# file of that name the copy had, which a branch could commit to supply its
+# own base (Codex's review, 10 Dec 2026; copy_it below takes that file out
+# of the copy too).
 suppressions_base="$(mktemp)"
 if grep -qx 'eslint-suppressions\.json' "$changed" 2>/dev/null && [ -f "$ROOT/scripts/check-suppressions.mjs" ]; then
-  "$NODE" "$ROOT/scripts/check-suppressions.mjs" --root "$ROOT" --write-base "$suppressions_base" >/dev/null 2>&1 || : >"$suppressions_base"
+  if ! base_said="$("$NODE" "$ROOT/scripts/check-suppressions.mjs" --root "$ROOT" --write-base "$suppressions_base" 2>&1)" || [ ! -s "$suppressions_base" ]; then
+    {
+      echo "Not checked: eslint-suppressions.json changed, and main's copy of it, which its counts are held against, couldn't be read here to go with the check."
+      [ -z "$base_said" ] || printf '%s\n' "$base_said" | sed 's/^/  /'
+    } >&2
+    rm -f "$files_raw" "$changed" "$suppressions_base"
+    # Not 255: running the check here instead would fail the same way.
+    exit 1
+  fi
 fi
 
 # Whether a Linux host can run this: only the runner's, Convex's and the
@@ -1334,12 +1346,15 @@ while :; do
       || fix_links="bash -c $(printf '%q' "$(cat "$ROOT/scripts/fix-link-kinds.sh")") _ $(printf '%q ' "$mirror" ${links[@]+"${links[@]}"})"
     # By content (-c), not size and time: an edit that keeps both would
     # otherwise leave the mirror's old copy in the run.
+    # A .check-suppressions-base the checkout has of its own is taken out of
+    # the run's copy before ours goes in, so one there is always the one sent
+    # from here and none means none was sent (check.sh's step then fails).
     copy_it() {
       "${SSH[@]}" "$HOST" "umask 022 && mkdir -p '$mirror' '$remote_run' && touch '$mirror' && for d in '$remote_base/mirror' '$mirror' '$remote_run'; do [ -d \"\$d\" ] && [ ! -L \"\$d\" ] && [ -O \"\$d\" ] && chmod go-w \"\$d\" || { echo \"\$d on the check host isn't this account's own\" >&2; exit 1; }; done" \
         && "${SSH[@]}" "$HOST" "$fix_links" \
         && rsync -azc --from0 --files-from="$files" -e "${SSH[*]}" "$ROOT/" "$HOST:$mirror/" \
         && rsync -a -e "${SSH[*]}" "$files" "$HOST:$remote_run.files" \
-        && "${SSH[@]}" "$HOST" "rsync -a --from0 --files-from='$remote_run.files' '$mirror/' '$remote_run/' && rm -f '$remote_run.files'" \
+        && "${SSH[@]}" "$HOST" "rsync -a --from0 --files-from='$remote_run.files' '$mirror/' '$remote_run/' && rm -f '$remote_run.files' && rm -rf '$remote_run/.check-suppressions-base'" \
         && rsync -a -e "${SSH[*]}" "$changed" "$HOST:$remote_run/.check-changed" \
         && { [ ! -s "$suppressions_base" ] || rsync -a -e "${SSH[*]}" "$suppressions_base" "$HOST:$remote_run/.check-suppressions-base"; } \
         && rsync -a -e "${SSH[*]}" "$left_out" "$HOST:$remote_run/.check-left-out"

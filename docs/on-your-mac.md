@@ -929,7 +929,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   reads the refs being pushed and the repo's git config, refuses a push of
   `main` to `origin` made by hand (docs/thread-worktrees.md, "A hand push of
   main is refused"), and does nothing else. A `pre-push` hook or
-  `core.hooksPath` of your own is left as it is, with an empty
+  `core.hooksPath` of your own, or a hook or hooks folder that is a link, is
+  left as it is, with an empty
   `.git/threadbear-pre-push-not-installed` so that's said only once. No
   other repo of yours gets a hook.
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):

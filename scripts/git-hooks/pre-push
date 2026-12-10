@@ -1,5 +1,5 @@
 #!/bin/sh
-# threadbear-pre-push 1
+# threadbear-pre-push 2
 #
 # Git's pre-push hook for this repo: refuses a push of main to origin made by
 # hand, and says how main moves instead (docs/thread-worktrees.md, "A hand
@@ -25,6 +25,12 @@
 # Git calls it with the remote's name and address, and on stdin a line for
 # each ref the push would change: <local ref> <local id> <remote ref>
 # <remote id>. Any other branch, a tag or another remote passes untouched.
+#
+# The local ref is what was typed, spaces and all (`git push origin
+# 'HEAD@{5 minutes ago}:main'`), so a line is read from its end: the last
+# word is the remote id and the one before it the remote ref, and neither
+# can hold a space. Read from the front, that push put "minutes" where the
+# remote ref goes and main went through (Codex's review, 10 Dec 2026).
 
 [ "${THREADBEAR_PUSH_MAIN:-}" = 1 ] && exit 0
 
@@ -32,21 +38,53 @@ remote="${1:-}"
 address="${2:-}"
 
 main=0
-while read -r _local _local_id ref _remote_id; do
-  if [ "$ref" = refs/heads/main ]; then main=1; fi
+while IFS= read -r line; do
+  line="${line% *}"
+  if [ "${line##* }" = refs/heads/main ]; then main=1; fi
 done
 [ "$main" = 1 ] || exit 0
 
+# plain <address>: an address with what differs between two spellings of one
+# repository taken off, so https://github.com/o/r.git, git@github.com:o/r and
+# ssh://git@GitHub.com/o/r/ all read github.com/o/r. The scheme, the user,
+# a trailing .git and slash go, scp's host:path becomes host/path, and the
+# host is lower-cased. No further: a port, an ssh host alias, an insteadOf
+# git hasn't already applied, or another name for the same machine still
+# reads as somewhere else, and such a push of main gets past this. That is
+# an accepted limit of a guard against habit, not against intent.
+plain() {
+  a="$1"
+  case "$a" in
+    *://*) a="${a#*://}" ;;
+    *)
+      # scp's form has its colon before any slash.
+      case "${a%%/*}" in
+        *:*) rest="${a#*:}"; a="${a%%:*}/${rest#/}" ;;
+      esac ;;
+  esac
+  host="${a%%/*}"
+  case "$a" in */*) rest="/${a#*/}" ;; *) rest="" ;; esac
+  host="$(printf '%s' "${host##*@}" | tr 'A-Z' 'a-z')"
+  a="$host$rest"
+  a="${a%/}"
+  a="${a%.git}"
+  printf '%s' "${a%/}"
+}
+
 # origin by its name, or by its address: `git push <origin's URL> HEAD:main`
-# has no name, and git passes the address for both.
+# has no name (git passes the address for both), and another remote may
+# name the same repository.
 origin=0
 if [ "$remote" = origin ]; then
   origin=1
 elif [ -n "$address" ]; then
-  for flag in --push ""; do
-    # (Unquoted $flag: empty means no flag at all.)
-    if git remote get-url --all $flag origin 2>/dev/null | grep -qxF -- "$address"; then origin=1; fi
-  done
+  pushed="$(plain "$address")"
+  while IFS= read -r url; do
+    if [ -n "$url" ] && [ "$(plain "$url")" = "$pushed" ]; then origin=1; fi
+  done <<URLS
+$(git remote get-url --all --push origin 2>/dev/null)
+$(git remote get-url --all origin 2>/dev/null)
+URLS
 fi
 [ "$origin" = 1 ] || exit 0
 

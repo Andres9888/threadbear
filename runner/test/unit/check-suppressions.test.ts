@@ -55,10 +55,18 @@ test('check-suppressions: a merge by count of two branches that each recorded pr
   const pruned = { ...BASE, 'a.ts': { x: 1 } };
   const after = merged(BASE, pruned, { ...BASE, 'a.ts': { x: 4 } });
   assert.deepEqual(wrongCounts(supp(pruned), after, { 'a.ts': { x: 2 } }), []);
-  // Both fixed some: the merge takes the smaller fix, which can leave the
-  // count above the code's. It's lower than main's or the same, so it passes.
-  const both = merged(BASE, { ...BASE, 'a.ts': { x: 2 } }, { ...BASE, 'a.ts': { x: 1 } });
-  assert.deepEqual(wrongCounts(supp({ ...BASE, 'a.ts': { x: 2 } }), both, { 'a.ts': { x: 0 } }), []);
+  // Both fixed some, whichever landed first: the merge takes the larger
+  // fix, so the count is never above main's and never reads as raised.
+  // (It took the smaller until 10 Dec 2026: base 3, main pruned to 1, the
+  // thread to 2, merged 2, and a branch that had only fixed things was
+  // stopped for a count "raised" from 1 to 2 with nothing left in the code.)
+  for (const [mains, threads] of [[1, 2], [2, 1], [2, 2]] as const) {
+    const landed = { ...BASE, 'a.ts': { x: mains } };
+    const both = merged(BASE, landed, { ...BASE, 'a.ts': { x: threads } });
+    assert.ok(both['a.ts'].x.count <= mains, `main ${mains}, thread ${threads}`);
+    assert.deepEqual(raisedEntries(supp(landed), both), [], `main ${mains}, thread ${threads}`);
+    assert.deepEqual(wrongCounts(supp(landed), both, { 'a.ts': { x: 0 } }), []);
+  }
   // The one way a clean branch is stopped: main fixed two and left its count
   // (5 written, 3 real), while the thread recorded one more (6). Rebased, 6
   // is written and 4 are there. It says so, with the command that sets it right.
@@ -127,6 +135,26 @@ test('check-suppressions: the script, against where a branch left main, with ESL
   assert.match(by.stdout, /a\.js {2}no-var: 3 written \(was 1\), ESLint finds 2/);
   assert.match(by.stdout, /b\.js {2}no-debugger: 1 written \(a new entry\), ESLint finds 0/);
   assert.match(by.stdout, /Don't edit eslint-suppressions\.json by hand/);
+
+  // Main is the branch. A tag called main on this tip is what a bare `main`
+  // means to git, and made HEAD its own base, so the raise went unseen.
+  git('tag', 'main', 'HEAD');
+  const tagged = run();
+  assert.equal(tagged.status, 1, tagged.stdout + tagged.stderr);
+  assert.match(tagged.stdout, /a\.js {2}no-var: 3 written \(was 1\), ESLint finds 2/);
+  git('tag', '-d', 'main');
+  // No main branch at all: nothing to hold the counts against, which fails
+  // and says so, where passing would wave a changed file through.
+  git('branch', '-m', 'main', 'trunk');
+  const none = run();
+  assert.equal(none.status, 1, none.stdout + none.stderr);
+  assert.match(none.stdout, /counts can't be checked: this checkout has no main branch/);
+  assert.match(none.stdout, /--base <commit>/);
+  const nowhere = path.join(dir, 'nowhere.json');
+  assert.equal(run('--write-base', nowhere).status, 1);
+  assert.equal(fs.existsSync(nowhere), false, 'no base written when there is none');
+  assert.match(run('--base', 'trunk').stdout, /a\.js {2}no-var: 3 written \(was 1\), ESLint finds 2/, 'and with the commit named it looks');
+  git('branch', '-m', 'trunk', 'main');
 
   // What `eslint a.js --suppress-rule no-var` writes passes, uncommitted too.
   record({ 'a.js': { 'no-var': 2 } });

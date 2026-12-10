@@ -55,9 +55,10 @@ function repos() {
 
 // The hook as git calls it: the remote's name and address, and a line on
 // stdin for each ref the push would change.
-function hook(cwd: string, remote: string, address: string, refs: string[], extra: NodeJS.ProcessEnv = {}) {
+// `local` is the local ref as typed, which may hold spaces.
+function hook(cwd: string, remote: string, address: string, refs: string[], extra: NodeJS.ProcessEnv = {}, local = 'refs/heads/thread/x') {
   const id = 'a'.repeat(40);
-  const stdin = refs.map((ref) => `refs/heads/thread/x ${id} ${ref} ${'0'.repeat(40)}\n`).join('');
+  const stdin = refs.map((ref) => `${local} ${id} ${ref} ${'0'.repeat(40)}\n`).join('');
   return spawnSync('sh', [HOOK, remote, address], { cwd, env: { ...env, ...extra }, input: stdin, encoding: 'utf8' });
 }
 
@@ -76,6 +77,56 @@ test('pre-push: a push of main to origin is refused, and told to land instead', 
   }
   // By origin's address with no name, which git passes as both.
   assert.equal(hook(wt, origin, origin, ['refs/heads/main']).status, 1);
+});
+
+// Codex's review of the first hook, 10 Dec 2026: git hands over the local
+// ref as it was typed, and read from the front `HEAD@{5 minutes ago}:main`
+// put "minutes" where the remote ref goes, so main went through.
+test('pre-push: a local ref with spaces in it does not hide the push of main', POSIX, () => {
+  const { root, main, wt, install, originMain } = repos();
+  const origin = path.join(root, 'origin.git');
+  for (const local of ['HEAD@{5 minutes ago}', 'HEAD^{/unchecked work}', 'a b c d e f']) {
+    assert.equal(hook(wt, 'origin', origin, ['refs/heads/main'], {}, local).status, 1, local);
+    assert.equal(hook(wt, 'origin', origin, ['refs/heads/topic'], {}, local).status, 0, local);
+  }
+  // A local ref that itself says refs/heads/main, pushed elsewhere, passes.
+  assert.equal(hook(wt, 'origin', origin, ['refs/heads/topic'], {}, 'x refs/heads/main y').status, 0);
+  // And through git itself, which writes the line.
+  assert.equal(install().status, 0);
+  const before = originMain();
+  for (const [cwd, spec] of [[wt, 'HEAD^{/unchecked work}:main'], [main, 'main@{0 minutes ago}:main']] as const) {
+    const r = spawnSync('git', ['push', 'origin', spec], { cwd, env, encoding: 'utf8' });
+    assert.notEqual(r.status, 0, spec);
+    assert.match(r.stderr, /Not pushed: this repo's main moves only by landing/, spec);
+  }
+  assert.equal(originMain(), before);
+});
+
+// The same review: with an https origin, a push to its ssh spelling (or to
+// another remote that names it that way) got past a letter-for-letter
+// comparison. The plain differences are evened out, and no more than those.
+test("pre-push: origin under another spelling of its address is still origin", POSIX, () => {
+  const { main, wt } = repos();
+  git(main, 'remote', 'set-url', 'origin', 'https://github.com/Owner/Repo.git');
+  const refused = (remote: string, address: string) => hook(wt, remote, address, ['refs/heads/main']).status === 1;
+  for (const address of [
+    'https://github.com/Owner/Repo.git', 'https://github.com/Owner/Repo', 'https://GitHub.com/Owner/Repo/', 'https://someone@github.com/Owner/Repo.git',
+    'git@github.com:Owner/Repo.git', 'git@github.com:Owner/Repo', 'git@GITHUB.COM:/Owner/Repo.git/', 'ssh://git@github.com/Owner/Repo.git', 'git://github.com/Owner/Repo',
+  ]) {
+    assert.ok(refused(address, address), address);
+    assert.ok(refused('mirror', address), `a remote called mirror at ${address}`);
+  }
+  // Another repository, another host, and a path that only starts the same.
+  for (const address of ['git@github.com:Owner/Other.git', 'https://github.com/Someone/Repo.git', 'https://gitlab.com/Owner/Repo.git', 'https://github.com/Owner/Repo.git.wiki', 'https://github.com/Owner/Repo/extra']) {
+    assert.ok(!refused(address, address), address);
+  }
+  // An accepted limit, written down in the hook: a port or an ssh alias
+  // reads as somewhere else.
+  assert.ok(!refused('x', 'ssh://git@github.com:22/Owner/Repo.git'));
+  // A push address of its own counts as origin too.
+  git(main, 'remote', 'set-url', '--push', 'origin', 'git@git.example.com:team/tb.git');
+  assert.ok(refused('x', 'https://git.example.com/team/tb'));
+  assert.ok(refused('x', 'git@github.com:Owner/Repo.git'));
 });
 
 test('pre-push: other branches, tags, other remotes, the landing itself and a fork that says so all pass', POSIX, () => {
@@ -167,4 +218,61 @@ test("pre-push: setup leaves someone else's hook alone and says so once, and nev
   git(main, 'config', 'core.hooksPath', path.join(main, 'my-hooks'));
   assert.match(install().stdout, /pre-push: not installed \(git reads its hooks from core\.hooksPath here/);
   assert.ok(!fs.existsSync(installed));
+});
+
+// Codex's review, 10 Dec 2026: "ours" was any file with the hook's name in
+// it, so a hook of the owner's that mentions it, or calls
+// scripts/git-hooks/pre-push as the not-installed note tells them to, would
+// have been overwritten by the next setup.
+test("pre-push: only a file whose second line is exactly the marker is ours to replace", POSIX, () => {
+  const { main, install, hook: installed } = repos();
+  const note = path.join(main, '.git', 'threadbear-pre-push-not-installed');
+  fs.mkdirSync(path.dirname(installed), { recursive: true });
+  const ours = fs.readFileSync(HOOK, 'utf8');
+  const marker = /^# threadbear-pre-push \d+$/m.exec(ours)![0];
+  assert.equal(ours.split('\n')[1], marker, "the marker is the hook's second line");
+  for (const theirs of [
+    // Following the note: their own hook, calling ours.
+    `#!/bin/sh\n# my checks, then threadbear-pre-push\nnpm test || exit 1\nexec "$(git rev-parse --show-toplevel)/scripts/git-hooks/pre-push" "$@"\n`,
+    // The marker's words, but not the line.
+    `#!/bin/sh\n# threadbear-pre-push 2 is called below\nexit 0\n`,
+    `#!/bin/sh\n#threadbear-pre-push 2\nexit 0\n`,
+    `#!/bin/sh\n# threadbear-pre-push\nexit 0\n`,
+    // The line itself, quoted further down in a hook of their own.
+    `#!/bin/sh\n# mine\n${marker}\nexit 0\n`,
+  ]) {
+    fs.rmSync(note, { force: true });
+    fs.writeFileSync(installed, theirs, { mode: 0o755 });
+    const r = install();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /pre-push: not installed \(.*is someone else's, and was left as it is\)/, theirs);
+    assert.equal(fs.readFileSync(installed, 'utf8'), theirs);
+  }
+});
+
+test('pre-push: a hook or a hooks folder that is a link is the owner\'s arrangement, left alone and said once', POSIX, () => {
+  // The hook a link, even to a copy of ours: writing would replace their link.
+  const a = repos();
+  fs.mkdirSync(path.dirname(a.hook), { recursive: true });
+  const elsewhere = path.join(a.root, 'my-pre-push');
+  fs.copyFileSync(HOOK, elsewhere);
+  fs.symlinkSync(elsewhere, a.hook);
+  const first = a.install();
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /pre-push: not installed \(.*is a link of your own, and was left as it is\)/);
+  assert.equal(a.install().stdout, '', 'said once');
+  assert.equal(fs.readlinkSync(a.hook), elsewhere);
+
+  // The hooks folder a link to one shared with other repos: nothing is put in it.
+  const b = repos();
+  const shared = path.join(b.root, 'shared-hooks');
+  const hooks = path.dirname(b.hook);
+  fs.rmSync(hooks, { recursive: true, force: true });
+  fs.mkdirSync(shared);
+  fs.symlinkSync(shared, hooks);
+  const linked = b.install();
+  assert.equal(linked.status, 0, linked.stderr);
+  assert.match(linked.stdout, /pre-push: not installed \(.*hooks is a link to a folder of your own, and was left as it is\)/);
+  assert.deepEqual(fs.readdirSync(shared), []);
+  assert.equal(b.install().stdout, '', 'said once');
 });
