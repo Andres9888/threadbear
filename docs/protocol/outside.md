@@ -58,7 +58,9 @@ desktop app confirms first via an alert dialog before sending it):
   `list_` tools, `read_project`, `unpin`, `ask_secret`, `add_button`,
   `remember` and `propose_rule`. Its thread key only reads (`GATED_READS`; the
   rest are refused, `rpc-gate.ts`), as a shell command can't hold a card
-  open. This is the backstop under the passing on below: what reaches
+  open. During a handover that holds on the new runner too, for a thread the
+  old one still has: its key works on both, and the new runner reads the hold
+  from the old one's summary of the thread. This is the backstop under the passing on below: what reaches
   another thread from it has been past Mike.
 - the card reviewer never answers its cards (`reviewsCards`), as it reads
   the same words the agent did. A change it makes is reviewed by Claude
@@ -99,7 +101,9 @@ desktop app confirms first via an alert dialog before sending it):
   reaches, whichever way it came. A schedule or reply button a held-back
   thread makes or changes holds back every run or press, even once that
   thread's hold has lifted (`outside` kept in `schedule-authors.json` and on
-  the button, never dropped). A draining runner passes it on with
+  the button, never dropped). A schedule made earlier by a thread that is
+  held back now holds back its runs too, wherever that thread is (the new
+  runner asks the old one's summary). A draining runner passes it on with
   `threads.create`, `schedules.create`, `schedules.update` and
   `drain.sendScheduled` (`outside`, only ever holding back).
   Its words are never Mike's (`fromMike`), so they don't decline his cards

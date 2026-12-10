@@ -298,6 +298,7 @@ export class Scheduler {
   private sendElsewhere?: (threadId: string, text: string, scheduleId: string, run: string, since: number, preserve?: boolean, ceiling?: PermissionMode, outside?: string) => Promise<{ turnId: string }>;
   private accessElsewhere?: (threadId: string) => PermissionMode | undefined;
   private savedModeElsewhere?: (threadId: string) => PermissionMode | undefined;
+  private outsideElsewhere?: (threadId: string) => string | undefined;
   private dropElsewhere?: (threadId: string, scheduleId: string) => Promise<number>;
   // The ids in the backend's last snapshot: only a row it has shown and then
   // left out was deleted. One this runner has just saved may not be in the
@@ -366,6 +367,8 @@ export class Scheduler {
     accessElsewhere?: (threadId: string) => PermissionMode | undefined;
     // Its saved mode there, busy or not (bindOld).
     savedModeElsewhere?: (threadId: string) => PermissionMode | undefined;
+    // The outside content holding it back there, by that runner's summary.
+    outsideElsewhere?: (threadId: string) => string | undefined;
     self?: SelfRunner;
     syncOn?: boolean;
     runCheck?: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
@@ -391,6 +394,7 @@ export class Scheduler {
     this.sendElsewhere = deps.sendElsewhere;
     this.accessElsewhere = deps.accessElsewhere;
     this.savedModeElsewhere = deps.savedModeElsewhere;
+    this.outsideElsewhere = deps.outsideElsewhere;
     this.dropElsewhere = deps.dropElsewhere;
     this.ceilingsFile = path.join(deps.home, 'schedule-ceilings.json');
     this.authorsFile = path.join(deps.home, 'schedule-authors.json');
@@ -719,11 +723,15 @@ export class Scheduler {
   // A thread's saved mode (Plan first as Ask); Ask for one that isn't
   // here, or undefined while a draining runner has it and doesn't say.
   // The outside content holding a thread back, if any (runner/outside.ts).
+  // One a draining runner still has is asked of that runner's summary: a
+  // schedule its thread made before an email held it back would otherwise
+  // run here without the hold while the thread is over there (Codex's
+  // review, 10 Dec 2026).
   outsideOf(threadId: string): string | undefined {
     try {
       return this.runner.get(threadId).outside?.source;
     } catch {
-      return undefined;
+      return this.elsewhere(threadId) ? this.outsideElsewhere?.(threadId) : undefined;
     }
   }
 

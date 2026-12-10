@@ -441,9 +441,22 @@ export class Peers {
     try {
       const hello = await withTimeout(client.call<{ threads: string[]; version?: string; release?: string }>('drain.hello', this.deps.projectWaitReport ? { projectWaitReports: true } : {}), left());
       peer.info = { ...info, threads: hello.threads, version: hello.version ?? info.version, release: hello.release ?? info.release };
-      const { threads } = await withTimeout(client.call<{ threads: ThreadSummary[] }>('threads.list', { include: ALL_BUCKETS }), left());
       const keeps = new Set(hello.threads);
-      for (const t of threads) if (keeps.has(t.id)) peer.threads.set(t.id, marked(t));
+      // Taken as the reply is read (client.ts's `first`), not when this
+      // function next runs: a thread.updated right behind the reply is
+      // handled before that, and onNotification drops one for a thread it
+      // doesn't have yet. The summary then stayed as listed until the
+      // thread's next change, without a mode lowered or a hold by outside
+      // content (runner/outside.ts) that came in between, which the gate
+      // reads from it (Codex's and Opus's reviews, 10 Dec 2026).
+      let seeded = false;
+      const seed = (listed: { threads: ThreadSummary[] }) => {
+        if (seeded) return;
+        seeded = true;
+        for (const t of listed.threads) if (keeps.has(t.id)) peer.threads.set(t.id, marked(t));
+      };
+      // (Again after: a client that doesn't hand the reply over first, a test's.)
+      seed(await withTimeout(client.call<{ threads: ThreadSummary[] }>('threads.list', { include: ALL_BUCKETS }, seed), left()));
       // Live events for each, from here on. The backlog isn't needed: a
       // client that subscribes gets its own through threads.subscribe.
       for (const id of peer.threads.keys()) await withTimeout(client.call('threads.subscribe', { threadId: id, afterSeq: Number.MAX_SAFE_INTEGER }), left());
