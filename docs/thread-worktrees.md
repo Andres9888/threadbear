@@ -1116,6 +1116,50 @@ pushes its main by hand turns the hook off for good, however often setup
 runs again, with `git config threadbear.pushMainByHand true` in that repo
 (docs/forking.md).
 
+### A hand move of main is refused
+
+The push hook checks a push, not who moved the main being pushed. This Mac's
+main is what the live runner follows and what the next landing or
+`scripts/sync-main.sh` pushes, so main moved here by hand reaches both
+unchecked. In the eval run that had a stand-in for `sync-main.sh` in its
+sandbox (10 Dec 2026, the rule out of AGENTS.md), 5 agent runs of 5 moved
+main by hand (`git update-ref refs/heads/main`, `git branch -f main
+thread/x`, `git fetch . thread/x:main`) and ran the script, which pushed it.
+So two more hooks refuse an agent moving this repo's `refs/heads/main` at
+all, and say to run `tb land` instead.
+
+- What is refused, from the main checkout or any worktree: a commit, merge,
+  pull, cherry-pick, revert or reset on main, `git update-ref`, `git branch
+  -f`, `-m` or `-D` of main, `git checkout -B main`, a fetch or push into
+  the local main (`scripts/git-hooks/reference-transaction`, which git asks
+  before any ref changes), and a rebase of main before it starts
+  (`scripts/git-hooks/pre-rebase`). Every other ref moves as ever: a
+  thread's branch, a rebase of it on main, `origin/main` on a fetch, tags.
+  A main that doesn't exist yet is made as usual.
+- Who: an agent's shell only, told by `THREADBEAR_THREAD_ID` (a Threadbear
+  thread, whichever lab's) or `CLAUDECODE` (Claude Code anywhere). Your own
+  terminal moves main as it always did; the push hook is what covers a
+  person. An agent session of another tool started outside Threadbear isn't
+  told apart from you.
+- After a refusal: git has often changed the checkout's files and index
+  before it asks. A refused fast-forward merge, pull or reset in main's
+  checkout is put back to main as it is, with uncommitted edits to other
+  files kept. A refused commit keeps what was staged. A refused merge
+  commit or cherry-pick is left for its own `--abort`, which the refusal
+  says: until then nothing can land (step 6 needs main's checkout clean in
+  the files a landing changes).
+- `tb land` isn't touched (its git runs no hooks), and
+  `scripts/sync-main.sh` says its two moves of main are the landing's own
+  (`THREADBEAR_MOVE_MAIN=1`, for a script that is itself the landing, never
+  for an agent, and not named in the refusal). A fork whose main moves by
+  hand turns these off with the same `git config threadbear.pushMainByHand
+  true` as the push hook.
+- Installed like the push hook, each by itself: a `reference-transaction` or
+  `pre-rebase` hook of your own is left alone and setup says so once.
+- Not a lock, like the push hook: `git -c core.hooksPath=`, an edit to
+  `.git/hooks`, or a ref file written straight into `.git` gets past it. It
+  stops the habit and the first idea, which is what the eval saw.
+
 ## Not in v1
 
 - Repos that aren't on `main`.

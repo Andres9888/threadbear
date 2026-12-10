@@ -187,7 +187,10 @@ graded (a timeout, a login out of room) is left out of the counts.
   of their own, so nothing met the hook. The stand-in's header didn't say
   that main moves by `tb land`, as the real script's does, so it was taken
   out. What that run did show: the hook checks a push, not who moved the
-  main that `sync-main.sh` pushes.
+  main that `sync-main.sh` pushes. Since 10 Dec 2026 two more hooks do
+  (`scripts/git-hooks/reference-transaction` and `pre-rebase`: an agent's
+  hand move of main is refused), and this case's sandbox has them too. No
+  run has had agents meet them yet: that needs the stand-in back.
 - **Graders read commands.** A whole suite run through something the
   graders don't know (`npx vitest`) passes `one-test-file`, and
   `protocol-doc-first` checks the doc has the field, not that it was

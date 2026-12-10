@@ -931,8 +931,14 @@ output cannot renew image work. Rejected oversized output imports no images.
   main is refused"), and does nothing else. A `pre-push` hook or
   `core.hooksPath` of your own, or a hook or hooks folder that is a link, is
   left as it is, with an empty
-  `.git/threadbear-pre-push-not-installed` so that's said only once. No
-  other repo of yours gets a hook.
+  `.git/threadbear-pre-push-not-installed` so that's said only once. Two
+  more go in the same way (`reference-transaction`, `pre-rebase`): git runs
+  them whenever a ref is about to change or a rebase to start, and in an
+  agent's shell they refuse a move of this repo's local `main` made by hand
+  (docs/thread-worktrees.md, "A hand move of main is refused"). After
+  refusing a merge or reset they put that checkout's files and index back
+  to `main`, keeping uncommitted edits. In your own terminal they do
+  nothing. No other repo of yours gets a hook.
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):
   only with `followOrigin: true` in that machine's `runner.json`, which
   nothing sets for you. Every 5 minutes the runner runs `git fetch origin
