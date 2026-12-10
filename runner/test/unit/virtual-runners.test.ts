@@ -119,7 +119,7 @@ test("a folder that isn't a repo, or has no origin, is refused saying why", asyn
   await assert.rejects(repoOf(dir), /has no origin/);
 });
 
-test("a repo git refuses to run in says git's reason, not that it isn't a repo", async () => {
+test('a repo git refuses says git\'s own reason instead of claiming it is not a repo', async () => {
   const dir = tmp('tb-vr-refused-');
   execFileSync('git', ['init', '-q', dir]);
   execFileSync('git', ['-C', dir, 'config', 'pager.log', 'less']);

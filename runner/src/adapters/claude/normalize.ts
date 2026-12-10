@@ -558,9 +558,8 @@ export class ClaudeNormalizer {
     const window = contextWindowOf(msg.modelUsage, this.model);
     if (window !== undefined && this.contextNow !== undefined) out.push({ kind: 'context', contextTokens: this.contextNow, contextWindow: window });
     out.push({ kind: 'result', result });
-    // A result with no init before it (a resume the CLI refused, as when it
-    // couldn't check the session's worktree) still means the CLI ran: it
-    // isn't a failed start for the "failed to start twice" warning.
+    // A result with no init before it (for example a resume the CLI refused)
+    // still means the CLI launched: do not count it as a failed start.
     if (!this.answered) out.push({ kind: 'cliVersion' });
     this.answered = true;
   }

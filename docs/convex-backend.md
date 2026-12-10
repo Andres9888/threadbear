@@ -658,8 +658,8 @@ what it can count: the bytes of every mutation it sends, by day, kept for 30 day
 and writes came to 1.7 times what runners wrote, so the I/O estimate is twice what
 was sent; stored tool output is what full sync sent in 30 days, plus a third. A first
 month is scaled up from the days it has, except the first day, which counts once:
-it holds a new Mac's upload of all its old threads, and scaled up that warned of
-gigabytes a month from a one-time upload. `tb status` shows both, and past 70% of
+it holds a new Mac's initial upload of existing threads, and scaling that up warned
+of gigabytes a month from a one-time upload. `tb status` shows both, and past 70% of
 Free's 1 GB of I/O or 0.5 GB of storage it warns (and says so to the app when it
 connects), suggesting `"sync": { "full": false }` (if full sync is on; if it's
 off, that what it sent before still counts for 30 days) or a paid plan, and

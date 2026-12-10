@@ -228,10 +228,9 @@ const LOCAL_KEYS = [
 // in the commands untrustedGit runs goes through too, unless its name says
 // it names a program or moves a transfer. Any other section still fails
 // closed (pager.*, sendemail.*, web.*, a tool's own section). GitButler's
-// and CodeRabbit's sections are the exceptions: git itself never reads
-// gitbutler.* or coderabbit.*, GitButler keeps its project's target metadata
-// there in every repo it manages, and CodeRabbit's CLI writes its base branch
-// into each repo it reviews.
+// and CodeRabbit's sections are exceptions: git itself never reads gitbutler.*
+// or coderabbit.*, GitButler keeps its project target metadata there, and
+// CodeRabbit's CLI stores its base branch in each repo it reviews.
 const PASSIVE_SECTIONS = /^(advice|am|apply|blame|branch|checkout|coderabbit|color|column|commit|core|diff|feature|fetch|format|gc|gitbutler|gui|help|i18n|index|init|interactive|lfs|log|maintenance|merge|notes|pack|pretty|pull|push|rebase|remote|repack|rerere|status|submodule|tag|transfer|user|worktree)\./;
 const NAMES_A_PROGRAM = /(command|cmd|program|helper|hook|proxy|exec|vcs|bundleuri|filter)$/;
 function localKeyOk(key: string): boolean {
@@ -1759,7 +1758,9 @@ export function verifyGitObjectsSync(dir: string, roots: readonly string[] = ['H
 
 // A byte read used as executable formatter configuration must prove its
 // complete commit/tree path, not just trust cat-file's object filename.
-export async function verifiedGitBlob(dir: string, spec: string): Promise<Buffer | undefined> {
+// `strict`: a path the verified tree lists whose object can't be read throws,
+// rather than reading as absent (a deleted blob mustn't pass for no file).
+export async function verifiedGitBlob(dir: string, spec: string, opts: { strict?: boolean } = {}): Promise<Buffer | undefined> {
   const colon = spec.indexOf(':');
   if (colon < 1) throw new Error('A verified blob needs an object and path.');
   const parts = spec.slice(colon + 1).split('/');
@@ -1799,9 +1800,12 @@ export async function verifiedGitBlob(dir: string, spec: string): Promise<Buffer
     }
     if (!found) return undefined;
     id = found.id;
-    if (index === parts.length - 1) return found.dir ? undefined : read('blob', id);
-    if (!found.dir) return undefined;
-    tree = await read('tree', id);
+    if (index === parts.length - 1 && found.dir) return undefined;
+    if (index < parts.length - 1 && !found.dir) return undefined;
+    const data = await read(found.dir ? 'tree' : 'blob', id);
+    if (!data && opts.strict) throw new Error(`${spec} is listed but its object ${id} can't be read.`);
+    if (index === parts.length - 1) return data;
+    tree = data;
   }
   return undefined;
 }
