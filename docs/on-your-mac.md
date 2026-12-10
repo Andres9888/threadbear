@@ -922,6 +922,16 @@ output cannot renew image work. Rejected oversized output imports no images.
   origin main` and `git push origin main`; when `origin` has commits main
   doesn't, it merges them in first, runs the repo's check on that, and
   pushes only if it passes. Otherwise `tb land` never pushes.
+- **A git hook in Threadbear's own checkout** (`scripts/git-hooks/pre-push`,
+  put in by `scripts/git-hooks/install.sh`, which `worktree-setup.sh` runs
+  for each thread's worktree of this repo): a copy at `.git/hooks/pre-push`,
+  which git runs on every `git push` in that checkout and its worktrees. It
+  reads the refs being pushed and the repo's git config, refuses a push of
+  `main` to `origin` made by hand (docs/thread-worktrees.md, "A hand push of
+  main is refused"), and does nothing else. A `pre-push` hook or
+  `core.hooksPath` of your own is left as it is, with an empty
+  `.git/threadbear-pre-push-not-installed` so that's said only once. No
+  other repo of yours gets a hook.
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):
   only with `followOrigin: true` in that machine's `runner.json`, which
   nothing sets for you. Every 5 minutes the runner runs `git fetch origin
