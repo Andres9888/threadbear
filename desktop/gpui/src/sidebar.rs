@@ -4662,7 +4662,7 @@ impl Threadbear {
                 }),
             ) => {
                 let (secondary, fill) = (p.secondary, p.tile);
-                img(crate::fit_picture::icon_source(path))
+                img(crate::fit_picture::icon_source(path, Some(side)))
                     .flex_none()
                     .size(px(side))
                     .rounded(radius)
@@ -4790,7 +4790,7 @@ fn render_tile(
             }),
         ) => {
             let (letter, secondary, fill) = (letter.clone(), p.secondary, p.tile);
-            img(crate::fit_picture::icon_source(path))
+            img(crate::fit_picture::icon_source(path, Some(tile_size)))
                 .size(size)
                 .rounded(px(7.))
                 .object_fit(ObjectFit::Contain)
