@@ -18,7 +18,7 @@ import { useConvex, useMutation } from 'convex/react';
 import { useLiveQuery } from './live';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
-import { useContext, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { OpenReview } from './review-open';
 import { bareLinks, draftFrom, fenceClosed, draftHTML, draftLabel, draftLines, draftPlainText, editedLabel, type Draft, type Span } from './draft';
 import { planBody, planDecisionLabel, planTitle } from './plan';
@@ -448,8 +448,11 @@ function fenceOf(node: unknown): { language?: string; code: string } | undefined
 function CodeBlock({ language, code, children }: { language?: string; code: string; children: ReactNode }) {
   const [status, setStatus] = useState<'Copied' | "Couldn't copy">();
   const [copying, setCopying] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async () => {
     if (copying) return;
+    clearTimeout(timer.current);
     setCopying(true);
     let said: 'Copied' | "Couldn't copy" = 'Copied';
     try {
@@ -460,7 +463,8 @@ function CodeBlock({ language, code, children }: { language?: string; code: stri
       setCopying(false);
     }
     setStatus(said);
-    setTimeout(() => setStatus(undefined), 1500);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setStatus(undefined), 1500);
   };
   return (
     <div className="code-box">

@@ -61,6 +61,20 @@ test('describeToolRun deduplicates repeated reads and edits of the same file', (
     ]),
     'Edited a file',
   );
+  assert.equal(
+    describeToolRun([
+      { toolKind: 'read', text: 'Read src/A.ts' },
+      { toolKind: 'read', text: 'Read src/a.ts' },
+    ]),
+    'Read 2 files',
+  );
+  assert.equal(
+    describeToolRun([
+      { toolKind: 'read', text: 'NotebookRead' },
+      { toolKind: 'read', text: 'NotebookRead' },
+    ]),
+    'Read 2 files',
+  );
 });
 
 test('classifyDiffLine identifies added, removed, hunk, and context lines', () => {
@@ -68,10 +82,10 @@ test('classifyDiffLine identifies added, removed, hunk, and context lines', () =
   assert.equal(classifyDiffLine('-removed line'), 'del');
   assert.equal(classifyDiffLine('+++counter;'), 'add');
   assert.equal(classifyDiffLine('---counter;'), 'del');
+  assert.equal(classifyDiffLine('+++ counter;'), 'add');
+  assert.equal(classifyDiffLine('--- counter;'), 'del');
   assert.equal(classifyDiffLine('++++'), 'add');
   assert.equal(classifyDiffLine('----'), 'del');
-  assert.equal(classifyDiffLine('+++ b/file.ts'), 'context');
-  assert.equal(classifyDiffLine('--- a/file.ts'), 'context');
   assert.equal(classifyDiffLine('@@ -1,3 +1,4 @@'), 'hunk');
   assert.equal(classifyDiffLine(' unchanged'), 'context');
 });

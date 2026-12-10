@@ -38,14 +38,18 @@ function classifyTool(toolKind?: string, text?: string): ToolCategory {
 
 // Normalises a read/edit tool line to its file target so reading or editing
 // multiple ranges of the same file counts as one file (matching Desktop's
-// WorkSummary::describe deduplication).
+// WorkSummary::describe deduplication). Preserves case for case-sensitive
+// filesystems and returns '' for generic tool titles with no file path (like
+// "NotebookRead") so distinct calls aren't merged together.
 function normalizeFileTarget(text: string): string {
-  const withoutVerb = text.trim().replace(/^(?:read|edit|edited|write|wrote|update|updated)\s+/i, '');
-  const withoutRange = withoutVerb
+  const trimmed = text.trim();
+  const verbMatch = /^(?:read|edit|edited|write|wrote|update|updated)\s+(.+)$/i.exec(trimmed);
+  const candidate = verbMatch ? verbMatch[1]! : /[\\/]/.test(trimmed) ? trimmed : '';
+  if (!candidate) return '';
+  return candidate
     .replace(/\s*\((?:lines?\s*)?\d+(?:\s*[-–]\s*\d+)?\)\s*$/i, '')
     .replace(/:\d+(?:[-–]\d+)?(?:,\s*\d+(?:[-–]\d+)?)*\s*$/, '')
     .trim();
-  return withoutRange.toLowerCase();
 }
 
 function formatCategoryCount(category: ToolCategory, count: number): string {
@@ -94,9 +98,12 @@ export function describeToolRun(items: readonly { toolKind?: string; text: strin
 
 export type DiffLineKind = 'add' | 'del' | 'hunk' | 'context';
 
+// Hunk lines in `DiffFile.hunks[].lines` never include `+++`/`---` file headers
+// (each file path sits on `DiffFile.path`), so every `+`/`-` line is a real
+// addition or deletion (including lines like `+++ counter;` or `--- counter;`).
 export function classifyDiffLine(line: string): DiffLineKind {
   if (line.startsWith('@@')) return 'hunk';
-  if (line.startsWith('+') && !/^\+\+\+[ \t]/.test(line)) return 'add';
-  if (line.startsWith('-') && !/^---[ \t]/.test(line)) return 'del';
+  if (line.startsWith('+')) return 'add';
+  if (line.startsWith('-')) return 'del';
   return 'context';
 }
