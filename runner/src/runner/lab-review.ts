@@ -67,7 +67,7 @@ export const FINDINGS_REFUSED = 'Not ended: the review';
 export const NOT_REVIEWED_TELL = 'If its reply names a problem, check it against the code and fix what holds up. In your reply, say plainly that the change was not reviewed: never that the review found nothing. Then finish as you were.';
 
 // What a reviewer that ended with no findings is sent (askAgainForFindings).
-export const NO_FINDINGS_ASK = 'Your turn ended without your verdict, so the thread you are reviewing has no findings from you. Call end_turn with findings: one { "severity", "where", "claim", "case" } per finding that holds up, most serious first, or findings: [] if you checked the change and nothing does.';
+const NO_FINDINGS_ASK = 'Your turn ended without your verdict, so the thread you are reviewing has no findings from you. Call end_turn with findings: one { "severity", "where", "claim", "case" } per finding that holds up, most serious first, or findings: [] if you checked the change and nothing does.';
 // The most of the diff put in the reviewer's brief; it reads the rest
 // from the folder.
 const MAX_DIFF_CHARS = 40_000;
