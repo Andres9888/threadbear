@@ -76,7 +76,10 @@ In this repo the folder is usually an earlier thread's slot,
 with its build caches so the app builds warm, and `worktree-setup.sh` links
 its `node_modules` to the main checkout's. Changing a `package.json`?
 Replace the link first: `rm runner/node_modules` (no trailing slash, so only
-the link goes), then `npm ci` there.
+the link goes), then `npm ci` there. `./check.sh` does both itself: a link
+to a checkout whose lock differs goes, and a worktree's own install older
+than its `package-lock.json` (a merge or rebase brought new packages) gets
+`npm ci` again (`scripts/packages-stale.sh`).
 
 So the main checkout's installs follow main: after `tb land` (for every
 linked lock it's behind) and `scripts/sync-main.sh` move it, and when a worktree is
