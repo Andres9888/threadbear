@@ -1356,17 +1356,28 @@ From the top, and only when there's something to show:
   under a "Show merged or closed" row. Threadbear asks the `gh` command
   you're signed into, at most every 30 seconds while Highlights shows.
   Without `gh`, the rows show without their status. Desktop app only.
-- **Auto-fix**: each open pull request has a wand. Turn it on and
+- **Auto-fix**: each open pull request has a wand. While it's on,
   Threadbear looks at the PR every minute. A merge conflict, a failing
   check, an open review thread, changes asked for, or a new review or
-  comment from someone else goes to the thread as a message to fix it. If
-  `~/.threadbear/pr-auto-fix.md` is there, the message says to follow its
-  rules. A merge conflict is resolved by merging the base branch into the
-  PR branch rather than rebasing or force-pushing. Once the PR is approved,
-  the thread asks you whether to merge it:
-  it never merges by itself. While all the PRs a thread watches wait for
-  review, the thread snoozes for a day. A thread on Auto can turn the wand
-  on for its own PRs.
+  comment from someone else goes to the thread as a message. The thread
+  fixes what has an obvious fix, pushes, replies and resolves that review
+  thread. A comment whose fix isn't obvious (a matter of taste, a change to
+  what you asked for, several ways to do it) it leaves alone and asks you
+  about. If `~/.threadbear/pr-auto-fix.md` is there, the message says to
+  follow its rules. A merge conflict is resolved by merging the base branch
+  into the PR branch rather than rebasing or force-pushing. Once the PR is
+  approved, the thread asks you whether to merge it: it never merges by
+  itself. The wand stays on until you turn it off or the PR is merged or
+  closed: an archived thread is brought back for a new problem, and archives
+  itself again when it's dealt with.
+  A pull request a thread opens itself (with `gh pr create`) has its wand on
+  from the start, unless you turn off Settings > Code review > Pull requests
+  (`"prAutoFix": false` in `runner.json`). For those, comments from people
+  who can't push to the repo start nothing, as on a public repo that is
+  anyone. Turning the setting off lets go of the ones it turned on. A wand
+  you click works for any PR the thread links to; there, while all the PRs
+  the thread watches wait for review, the thread snoozes for a day. A thread
+  on Auto can turn the wand on for its own PRs.
 - **Links**: web pages it opened or mentioned.
 - **Runs**: GitHub Actions workflow runs its pushes, `gh workflow run`
   dispatches and `gh run rerun` calls set off, each queued, running,

@@ -786,6 +786,8 @@ export type Runtime = {
   ciCalls?: Set<string>;
   ciTimer?: TimerHandle;
   ciChecking?: boolean;
+  // `gh pr create` commands whose result is awaited, by itemId (runner/pr-watch.ts).
+  prCalls?: Map<string, string>;
 };
 
 export type ThreadState = { rec: ThreadRecord; rt: Runtime };
@@ -6919,6 +6921,7 @@ export class Runner {
     }
     this.markDirty(st);
     this.ciRunsEvent(st, body);
+    this.prWatchEvent(st, body);
     if (!st.rec.coordinatorHelperFor) {
       const projectWaitPending = body.type === 'turn.completed' && body.outcome === 'completed' && body.needs !== 'you' && st.rt.turn?.projectReport?.toPrimary;
       this.notify({ method: 'thread.event', params: { threadId: st.rec.id, event }, ...(projectWaitPending && { projectWaitPending }) });
