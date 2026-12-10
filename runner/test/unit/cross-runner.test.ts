@@ -151,7 +151,7 @@ test('on the main Mac: a thread an email holds back starts one there held back t
   // One that isn't held back says nothing of it.
   f.log.length = 0;
   await f.cross.start('t2', { runner: 'cloud box', text: 'hi', outside: 'email' } as never);
-  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t2', 'Laptop')}hi` })}`, 'watch new-there on Cloud box for t2']);
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t2', 'Laptop')}hi`, startedBy: { threadId: 't2' } })}`, 'watch new-there on Cloud box for t2']);
 });
 
 test('on a runner key: a held-back thread files its request as held back, and the main Mac starts it held back here or there', MAC_FOLDERS, async () => {
