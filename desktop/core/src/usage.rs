@@ -5417,8 +5417,8 @@ mod tests {
                 .iter()
                 .map(|b| b.tokens)
                 .collect::<Vec<_>>(),
-            vec![72_000_000, 10],
-            "both logins' days in this week add into its bar"
+            vec![10, 72_000_000],
+            "both logins' days in this week, claude-2 then claude-main"
         );
         assert_eq!(quarter.slot_words(last, now, &z), "Week from 23 Oct");
         for r in Range::ALL {

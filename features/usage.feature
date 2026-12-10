@@ -8,9 +8,9 @@ Feature: The Usage panel and its honey pot
 
   # The numbers come at once, from what the runner has kept: the refresh the
   # panel asks for as it opens can take 20 seconds (the mock's does).
-  @usage.spend
   # The chart's menu has Today, 7, 30 and 90 days, and the third tile follows
   # it (option C of Mike's 9 Dec review).
+  @usage.spend
   Scenario: The panel says what's been spent, by the hour today, by the day, or by the week over 90 days
     When I click the honey pot in the activity bar
     Then the Usage panel is open
