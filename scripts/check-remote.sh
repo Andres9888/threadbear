@@ -655,6 +655,8 @@ if grep -qx 'eslint-suppressions\.json' "$changed" 2>/dev/null && [ -f "$ROOT/sc
       [ -z "$base_said" ] || printf '%s\n' "$base_said" | sed 's/^/  /'
     } >&2
     rm -f "$files_raw" "$changed" "$suppressions_base"
+    # (finish, which clears this at any later exit, isn't set yet.)
+    [ -z "$deadline_dir" ] || rm -rf "$deadline_dir"
     # Not 255: running the check here instead would fail the same way.
     exit 1
   fi

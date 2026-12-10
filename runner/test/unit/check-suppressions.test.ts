@@ -171,6 +171,12 @@ test('check-suppressions: the script, against where a branch left main, with ESL
   const host = run('--base-file', base);
   assert.equal(host.status, 1, host.stdout + host.stderr);
   assert.match(host.stdout, /a\.js {2}no-var: 4 written \(was 1\), ESLint finds 2/);
+  // A base that was to come with the copy and didn't is a failure, never
+  // "nothing to compare": check-remote.sh takes any file of that name out
+  // of the copy, so this is what a base that wasn't sent comes to.
+  const unsent = run('--base-file', path.join(dir, 'not-sent.json'));
+  assert.equal(unsent.status, 1, unsent.stdout + unsent.stderr);
+  assert.match(unsent.stdout, /didn't come with this copy of the checkout, so its counts can't be checked here/);
   // And GitHub's run names the commit to hold it against.
   assert.match(run('--base', 'main').stdout, /a\.js {2}no-var: 4 written \(was 1\), ESLint finds 2/);
 
