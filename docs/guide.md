@@ -92,7 +92,12 @@ hibernating ones too, in the order you starred them, so they don't jump around.
 Archiving one moves it to Archived; bring it back and it's starred again.
 You can drag any section heading up or down to rearrange the sidebar's
 sections; open sections fold while you drag and reopen in the new order when
-you drop, and Threadbear remembers your order.
+you drop, and Threadbear remembers your order. While scrolling through a long
+section, its heading pins to the top of the list (click it to fold the section
+and snap back to the top, or press the up arrow on the right to scroll to the
+top without folding), alongside a fading overlay scrollbar; clicking the
+Threads icon in the left rail while already on Threads also jumps back to the
+top. Folding Archived resets its list back to the newest 20 rows.
 
 The search box at the top, beside the New thread button, looks through
 every thread, the put-away ones too. Type part of a title, or of a thread's

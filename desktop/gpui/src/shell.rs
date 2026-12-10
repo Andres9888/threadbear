@@ -1345,7 +1345,10 @@ impl Threadbear {
 
     /// A thread named from outside the list: the Inbox view, with its section
     /// unfolded if it's put away, as a chip in a reply does (`openThread`).
+    /// An archived thread past the current page (`archive_limit`) opens without
+    /// unfolding Archived or dumping hundreds of rows above it.
     pub(crate) fn reveal_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut reveal = true;
         if let Some(t) = self.threads.get(id) {
             let section = if t.is_archived() {
                 Some("archived")
@@ -1364,24 +1367,44 @@ impl Threadbear {
             } else {
                 None
             };
-            if let Some(section) = section {
-                self.folded.remove(section);
-                self.sidebar_settings_changed(cx);
+            if section == Some("archived") {
+                let searching = !self.search.read(cx).value().trim().is_empty();
+                let limit = if self.folded.contains("archived") {
+                    threadbear_core::sidebar::ARCHIVE_FIRST
+                } else {
+                    self.sidebar.archive_limit
+                };
+                let in_page = self
+                    .shown_sections(cx, crate::now_ms())
+                    .iter()
+                    .find(|s| s.key == "archived")
+                    .and_then(|s| s.rows.iter().position(|row| row.id == id))
+                    .is_some_and(|idx| searching || idx < limit);
+                if in_page {
+                    if !searching {
+                        self.set_section_folded("archived", false, false, cx);
+                    }
+                } else {
+                    reveal = false;
+                }
+            } else if let Some(section) = section {
+                self.set_section_folded(section, false, false, cx);
             }
         }
         // A nested thread's group opens so its row is there to see.
         self.open_group_of(id, cx);
         self.mode = SidebarMode::Inbox;
         // Its row in view, wherever the list was scrolled to.
-        self.reveal_row(id, cx);
+        if reveal {
+            self.reveal_row(id, cx);
+        }
         cx.notify();
     }
 
     /// Show Hibernating / Show Archived: the inbox view with that section open.
     fn show_folded_section(&mut self, section: &'static str, cx: &mut Context<Self>) {
         self.mode = SidebarMode::Inbox;
-        self.folded.remove(section);
-        self.sidebar_settings_changed(cx);
+        self.set_section_folded(section, false, false, cx);
         self.note_navigation();
         cx.notify();
     }

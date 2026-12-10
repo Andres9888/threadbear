@@ -85,6 +85,10 @@ export type Dump = {
     keyboard?: boolean;
     /** The section key currently being dragged to reorder, if any (GPUI only). */
     dragging?: string | null;
+    /** Title of the open section currently pinned as a sticky header, if any (GPUI only). */
+    stickySection?: string | null;
+    /** Vertical scroll offset of the Threads sidebar list in points (GPUI only). */
+    scrollTop?: number;
   };
   /** The line under the bar when the thread can't go on where it is (LimitBanner). */
   limit?: { text: string; button?: string | null; carryOn?: string | null } | null;
