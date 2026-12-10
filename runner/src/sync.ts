@@ -181,7 +181,11 @@ type SyncConfig = {
 // the runner only adds to what it sends while the number stays the same.
 // API 134: a `send` command can say an agent sent it (`by: "agent"`, with
 // its ceiling and outside source). relay.ts AGENT_SEND_API.
-export const BACKEND_API_VERSION = 134;
+// API 135: a `create` command and a request for a thread on another runner
+// can carry `outside`, so a thread a held-back one starts elsewhere starts
+// held back as it would here.
+export const BACKEND_API_VERSION = 135;
+const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
 export const PROJECT_TASK_METADATA_API_VERSION = 131;
 // API 130: usagePools entries carry optional `folderKept: true` for pools tied
@@ -890,7 +894,7 @@ export type CommandHost = {
   hibernateWhen?(p: { threadId: string; said: string }): unknown;
   // Seen up to the last event it has.
   markSeen(threadId: string): unknown;
-  create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
+  create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; outside?: string }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
   // Stops the thread's turn (a command from the main Mac, API 44).
   interrupt?(threadId: string, opts?: { byMike?: boolean }): unknown;
   share(threadId: string, p: { access: 'off' | 'link'; newLink?: boolean }): unknown;
@@ -1953,7 +1957,10 @@ export function toAccountDoc(a: Account, apiVersion = 0) {
 type ListName = 'projects' | 'schedules' | 'accounts';
 
 // A request for a thread on another runner (convex/relay.ts fileRequest).
-export type RunnerRequestInput = { text: string; title?: string; cwd?: string; model?: string; effort?: string; permissionMode?: string; why?: string };
+// `outside`: the thread asking is held back by outside content (its source,
+// runner/outside.ts), so the thread it asks for starts held back too. Set
+// by its runner, never by its agent.
+export type RunnerRequestInput = { text: string; title?: string; cwd?: string; model?: string; effort?: string; permissionMode?: string; why?: string; outside?: string };
 export type RunnerRequestRow = RunnerRequestInput & {
   docId: string;
   requestId: string;
@@ -3283,6 +3290,8 @@ export class ConvexSync {
 
   async fileRequest(p: { requestId: string; threadId: string; target: string; request: RunnerRequestInput }): Promise<void> {
     this.mustBeOn();
+    // A backend from before would refuse the field anyway; this says why.
+    if (p.request.outside && (this.relaySource()?.apiVersion ?? 0) < HELD_CREATE_API_VERSION) throw new Error('Asking for a thread on another runner from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.');
     await this.backend('mutation', 'relay:fileRequest', { key: this.deps.key, ...p });
   }
 
@@ -6580,6 +6589,10 @@ export class ConvexSync {
           // words, held to the new thread's own mode (new-threads.ts,
           // startCeiling; Codex's review of Daybreak finding 224).
           ...(sentByAgent(text) || /^\[(?:Started|Asked for) by thread [A-Za-z0-9_-]+ on /.test(text) ? { fromThread: true as const } : {}),
+          // The thread that asked is held back by outside content (API 135):
+          // this one starts held back too, as one it started on its own
+          // runner would (runner/outside.ts). Only ever holding back.
+          ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}),
           ...origin,
         }));
         return { threadId: thread.id };

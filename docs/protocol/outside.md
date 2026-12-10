@@ -85,7 +85,11 @@ desktop app confirms first via an alert dialog before sending it):
   started (a schedule, another thread, the runner's own), which starts held
   back as they go in; on Codex they wait for his message (`mailMayGo`).
 - the hold passes on: a thread a held-back one starts (`create_thread`, its
-  schedules) starts held back, and its `send_message`, `tb send`,
+  schedules) starts held back, on another runner too (the `create` command
+  and a runner key's request carry `outside`, the source as the thread asked,
+  from backend API 135; an older backend would drop it, so the start is
+  refused through one, and a runner from before 10 Dec 2026 ignores it and
+  starts the thread free, as before), and its `send_message`, `tb send`,
   `move_thread`'s `then`, reports to the thread that started it, last reply
   to a thread waiting on it (`waitFor`, a review), a topic wake sent to read
   it, a coordinator's briefs to its helpers and the reports of its helpers

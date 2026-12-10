@@ -619,4 +619,10 @@
 //    then keeps no `answers`. A backend before it dropped all three and that
 //    runner took the words as Mike's, so a runner refuses to send an agent's
 //    message through one.
-export const API_VERSION = 134;
+// 135: relay:queueCommand's `create` keeps `outside`, and relay:fileRequest's
+//    request takes it (runnerRequests.outside, read back by
+//    relay:runnerRequest): the source the asking thread is held back by, 40
+//    characters. A thread a held-back one starts on another runner starts
+//    held back too. A backend before it dropped the one and refused the
+//    other, so a runner refuses to start one through it.
+export const API_VERSION = 135;

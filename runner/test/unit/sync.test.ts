@@ -1520,6 +1520,30 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
   assert.ok(h.runner.get(b.id).archivedAt);
 });
 
+// 10 Dec 2026: a thread a held-back one on the main Mac started here
+// started free, where one it started there starts held back.
+test('a create command for a thread outside content holds back starts the new thread held back; one without starts free', async () => {
+  const { h, sync, push } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const made: unknown[] = [];
+  const create = h.runner.create.bind(h.runner);
+  h.runner.create = (p) => {
+    made.push(p.outside);
+    return create(p);
+  };
+  const brief = '[Started by thread abc on Laptop. Each reply you end a turn with goes back to that thread, so put your report in your reply.]\n\n';
+  push([{ commandId: 'h1', kind: 'create', args: { text: `${brief}held`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'full', outside: 'e'.repeat(60), from: 'mac' }, createdAt: 1 }]);
+  await tick(10);
+  push([{ commandId: 'h2', kind: 'create', args: { text: `${brief}free`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'full', outside: 7, from: 'mac' }, createdAt: 2 }]);
+  await tick(10);
+  assert.deepEqual(made, ['e'.repeat(40), undefined]);
+  const held = [...h.runner.threads.values()].find((st) => st.rec.outside)!;
+  assert.equal(held.rec.outside!.source, 'e'.repeat(40));
+  // On Full access as asked, and run on no more than Auto while it's held.
+  assert.equal(h.runner.get(held.rec.id).permissionMode, 'auto');
+});
+
 // 9 Dec 2026: an agent's send_message from the main Mac arrived as the
 // user's own words (his latest message, at the thread's full reach).
 test('a send command an agent sent (by: "agent") reaches the runner as not the user\'s, at its ceiling and with no answers; one without is his', async () => {

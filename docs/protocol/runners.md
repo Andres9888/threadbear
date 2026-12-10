@@ -437,11 +437,15 @@ runner that's this one is the usual create.
 
 - **On the main Mac** (the owner key) it's started straight away, as the
   app's `threads.create` with a `runnerId` is (Other runners' threads
-  through the backend, "New threads there").
+  through the backend, "New threads there"). From a thread outside content
+  holds back (outside.md) the `create` command carries `outside`, its
+  source, and that runner starts the thread held back (backend API 135).
 - **On a runner key** (the cloud, Bruce) the runner may not queue work for
   another runner (Runner keys), so it asks. It files the whole request with
   `relay:fileRequest` (text, title, folder, model, effort, permission mode,
-  why; the backend keeps it in `runnerRequests` under the card's id, from
+  why, and `outside` when outside content holds the asking thread back, which
+  its runner says and the card doesn't show: the thread the main Mac starts
+  for it starts held back, there or on another runner; the backend keeps it in `runnerRequests` under the card's id, from
   a thread of its own whose id is only letters, digits, `-` and `_`, and
   nothing can change it after), then shows an `approval.requested` in the
   asking thread named `threadbear.start_thread`, with the request as its

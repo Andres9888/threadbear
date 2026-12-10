@@ -613,6 +613,27 @@ test('a new thread there takes pictures, words or not', async () => {
   assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: '', cwd: '/Users/b/x', images: ['st1'] });
 });
 
+// 10 Dec 2026 (Codex's review of the gate's handover fix): a thread a
+// held-back one started on another runner started free there, where one it
+// started here starts held back.
+test('a new thread there for a thread outside content holds back says so, and is not sent through a backend that would drop it', async () => {
+  const h = harness({ apiVersion: 135 });
+  const made = h.relay.create('mac-mini', { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(60) });
+  while (!h.subs.get('relay:commandState')?.length) await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'new1' });
+  assert.equal(((await made) as { thread: { id: string } }).thread.id, 'new1');
+  assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(40) });
+  const old = harness({ apiVersion: 134 });
+  await assert.rejects(old.relay.create('mac-mini', { text: 'brief', outside: 'email' }), /backend is updated/);
+  assert.equal(old.calls.length, 0);
+  // One that isn't held back goes through either as before.
+  const plain = old.relay.create('mac-mini', { text: 'brief' });
+  while (!old.subs.get('relay:commandState')?.length) await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'new2' });
+  await plain;
+  assert.deepEqual(old.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief' });
+});
+
 // 9 Dec 2026 (Codex's review of the asks settled elsewhere change): the
 // gate's marks (rpc-gate.ts: notOwner, ceiling, outside) were dropped here,
 // so an agent's send_message to a thread on another runner arrived there

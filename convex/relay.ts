@@ -403,6 +403,9 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         if (a.plan !== true || a.permissionMode !== 'ask') throw bad('plan: true goes with permissionMode "ask"');
         out.plan = true;
       }
+      // The thread on the main Mac that asked for it is held back by outside
+      // content (API 135): that runner starts this one held back too.
+      if (typeof a.outside === 'string' && a.outside) out.outside = a.outside.slice(0, 40);
       break;
     case 'interrupt':
       out = a.by === 'agent' ? { by: 'agent' } : {};
@@ -763,6 +766,10 @@ const requestFields = {
   effort: v.optional(v.string()),
   permissionMode: v.optional(v.string()),
   why: v.optional(v.string()),
+  // What holds the asking thread back, if outside content does (API 135,
+  // runner/src/runner/outside.ts): said by its runner, and the thread the
+  // main Mac starts for it starts held back too.
+  outside: v.optional(v.string()),
 };
 
 const requestOut = v.object({
@@ -801,6 +808,7 @@ export const fileRequest = mutation({
     for (const f of ['title', 'cwd', 'model', 'effort', 'permissionMode', 'why'] as const) {
       if (request[f] !== undefined && docBytes(request[f]) > REQUEST_FIELD_MAX) throw bad(`${f} is too long`);
     }
+    if (request.outside !== undefined && (!request.outside || request.outside.length > 40)) throw bad('outside is a short source name');
     if (!target.trim() || docBytes(target) > 128) throw bad('name the runner to start it on');
     if (!isThreadId(threadId)) throw bad("that isn't a thread id");
     // Asked from one of its own threads, so the card and its answer are its own.
