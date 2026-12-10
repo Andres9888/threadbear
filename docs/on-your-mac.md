@@ -1113,6 +1113,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   second opinion on any proposed relay) to steer running threads, settle
   stale inbox duplicates, or queue quiet notes for the next turn without
   pushing into snoozed, archived, private or outside-tainted threads.
+  The last update passed between two threads is kept in `librarian.json`
+  for a day and shown to the second opinion, so a repeat is refused.
   A few seconds after you write in a thread, and when a turn ends with a
   card of questions, the same two models are also sent your latest message
   there (with its agent's words just before and since) and, for idle inbox

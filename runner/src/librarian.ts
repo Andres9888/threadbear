@@ -1156,6 +1156,7 @@ export class Librarian {
         this.host.threadGist(receiverRec.id, { recent: 4, chars: 700 }),
         proposal,
         (p) => this.tilde(p),
+        this.relayed[relayPairKey(senderRec.id, receiverRec.id)],
       );
       const gateRes = await this.models.generate({
         feature: 'cross-thread',
@@ -1206,6 +1207,7 @@ export class Librarian {
         at,
         srcSeq: senderSeqBefore,
         tgtSeq: receiverAfter.lastSeq,
+        summary: summary.slice(0, 400),
       };
       this.relayed = pruneRelayedRecords(this.relayed, this.clock.now());
       const verb = outcome === 'steered' ? 'Steered' : outcome === 'settled' ? 'Notified' : 'Left a note for';
