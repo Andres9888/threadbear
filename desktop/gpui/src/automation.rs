@@ -1459,6 +1459,14 @@ fn step(
                 MouseButton::Left
             };
             let count = cmd["count"].as_u64().unwrap_or(1).clamp(1, 3) as usize;
+            // A menu floating over the window (filming's popup panel) takes
+            // the click where it covers the point, as it would a person's.
+            #[cfg(target_os = "macos")]
+            if button == MouseButton::Left && count == 1 {
+                if let Some(said) = crate::popup_host::click_at_main(window, at, cx) {
+                    return Ok(json!(said));
+                }
+            }
             let before = dialogs_up(window);
             click_at(window, at, button, count, cx);
             Ok(json!(clicked("click-at ok", &before, window, cx)))
