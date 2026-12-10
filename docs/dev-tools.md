@@ -351,8 +351,8 @@ rest, and `tb <command> --help` explains one.
   own file still uses it. It reads every code file each time (a second or
   two), as the export that lost its last importer is in a file the landing
   didn't touch. One only tests import passes, as do Convex functions and the
-  findings from the day it came in (`scripts/unused-exports-allow.txt`); one
-  that must stay is added with `node scripts/unused-exports.mjs --update` and
+  few that stay exported on purpose (`scripts/unused-exports-allow.txt`, each
+  with its reason); one that must stay is added with `node scripts/unused-exports.mjs --update` and
   its reason after a `#` on its line. `--list` shows everything it found. It skips the deploy tests unless something they
   cover changed from main (`--all` runs them anyway). Nothing in it touches
   the live runner. In `--quick` (tb land's check) the runner's unit tests
