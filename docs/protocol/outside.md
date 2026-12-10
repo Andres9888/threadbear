@@ -102,8 +102,11 @@ desktop app confirms first via an alert dialog before sending it):
   thread makes or changes holds back every run or press, even once that
   thread's hold has lifted (`outside` kept in `schedule-authors.json` and on
   the button, never dropped). A schedule made earlier by a thread that is
-  held back now holds back its runs too, wherever that thread is (the new
-  runner asks the old one's summary). A draining runner passes it on with
+  held back now holds back its runs too, on the new runner as well while the
+  old one has the thread (asked of the old one's summary as each run is
+  sent, or of the thread's saved record once that runner has gone and the
+  thread isn't taken in yet; never kept from there, as a summary can be
+  behind). A draining runner passes it on with
   `threads.create`, `schedules.create`, `schedules.update` and
   `drain.sendScheduled` (`outside`, only ever holding back).
   Its words are never Mike's (`fromMike`), so they don't decline his cards

@@ -163,7 +163,9 @@ export class RunnerClient {
   // runner sent after it is handled. What awaits the promise only runs once
   // everything that came in the same read has been, so a notification right
   // behind a reply would otherwise meet a caller that hasn't seen the reply
-  // yet (handover.ts's first list of a draining runner's threads).
+  // yet (handover.ts's first list of a draining runner's threads). It isn't
+  // waited for: what it throws there and then fails the call, a promise it
+  // returns is nobody's.
   call<T = any>(method: string, params: Record<string, unknown> = {}, first?: (result: T) => void): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {

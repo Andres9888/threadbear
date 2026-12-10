@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
-import { Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
+import { outsideElsewhere, Peers, writeDrainInfo, type PeerClient } from '../../src/handover.ts';
 import { CallerGate, OUTSIDE_KEY_REFUSED } from '../../src/rpc-gate.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { Scheduler } from '../../src/schedules.ts';
@@ -104,6 +104,7 @@ test("RunnerClient.call hands a reply to `first` before a notification sent righ
   server.on('connection', (ws) => {
     ws.on('message', (data) => {
       const msg = JSON.parse(String(data)) as { id: number; method: string };
+      if (msg.method === 'nope') return ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'no such method' } }));
       ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { n: 1 } }));
       ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'thread.updated', params: { n: 2 } }));
     });
@@ -119,6 +120,54 @@ test("RunnerClient.call hands a reply to `first` before a notification sent righ
   assert.deepEqual(order, ['first 1', 'notification']);
   // One that throws fails the call, as a reply that can't be used would.
   await assert.rejects(c.call('threads.list', {}, () => { throw new Error('not a list'); }), /not a list/);
+  // An error is no reply to hand over.
+  let handed = 0;
+  await assert.rejects(c.call('nope', {}, () => void handed++), /no such method/);
+  assert.equal(handed, 0);
+});
+
+test('the real client and Peers together: a list and an update that come in one read', async (t) => {
+  // The old runner's side, as a plain WebSocket server: it answers the list
+  // and sends the update in one write, so the new runner reads both at once.
+  const h = makeHarness();
+  writeDrainInfo(h.home, { pid: 424298, port: 1, version: 'old', since: new Date().toISOString(), threads: [KEPT, OTHER] });
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((r) => server.once('listening', r));
+  let client: RunnerClient | undefined;
+  let peers: Peers | undefined;
+  t.after(async () => {
+    peers?.close();
+    client?.close();
+    for (const ws of server.clients) ws.terminate();
+    await new Promise((r) => server.close(r));
+  });
+  server.on('connection', (ws, req) => {
+    const socket = req.socket;
+    ws.on('message', (data) => {
+      const msg = JSON.parse(String(data)) as { id: number; method: string };
+      const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+      if (msg.method === 'drain.hello') return reply({ threads: [KEPT, OTHER] });
+      if (msg.method !== 'threads.list') return reply({});
+      socket.cork();
+      reply({ threads: [row(KEPT), row(OTHER)] });
+      ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'thread.updated', params: { threadId: KEPT, thread: row(KEPT, HELD) } }));
+      socket.uncork();
+    });
+  });
+  const { port } = server.address() as { port: number };
+  peers = new Peers({
+    home: h.home, token: 't', log: nullLogger, alive: () => true, identified: () => true,
+    runner: { adopt: () => undefined, publish: () => {}, waitedOnDeleted: () => {} },
+    sweep: async () => {},
+    connect: async () => {
+      client = new RunnerClient(`ws://127.0.0.1:${port}/rpc`);
+      await client.opened;
+      return client;
+    },
+  });
+  await peers.connectAll();
+  assert.equal(peers.find(KEPT)?.outside?.source, 'email');
+  assert.equal(peers.find(OTHER)?.outside, undefined);
 });
 
 test("a schedule made by a thread the old runner has is held back when an email holds that thread there now", async (t) => {
@@ -145,4 +194,41 @@ test("a schedule made by a thread the old runner has is held back when an email 
     await tick();
     assert.equal(h.runner.get(target.id).outside?.source, heldThere ? 'email' : undefined, String(heldThere));
   }
+});
+
+test("a summary that's behind never marks a schedule for good: the old runner's word is only asked as a run is sent", async (t) => {
+  // Mike's message has lifted the hold over there, and the thread makes a
+  // schedule before the new runner hears of the lift. Kept from the summary,
+  // that would hold back every run for ever (Codex's second review).
+  const h = makeHarness();
+  let heldThere: string | undefined = 'email';
+  const sched = new Scheduler({
+    runner: h.runner, home: h.home, clock: h.clock, log: nullLogger, zone: () => 'UTC',
+    elsewhere: (id) => id === KEPT, accessElsewhere: () => 'auto', savedModeElsewhere: () => 'auto',
+    outsideElsewhere: (id) => (id === KEPT ? heldThere : undefined),
+  });
+  sched.start();
+  t.after(() => sched.stop());
+  const target = h.runner.create({ text: 'Release notes', accountId: 'claude-3', permissionMode: 'auto' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  await tick();
+  const rec = await sched.create({ text: 'Send the notes', cron: '@daily', threadId: target.id, createdBy: KEPT, creatorMode: 'auto', ceiling: 'auto' });
+  heldThere = undefined;
+  await sched.runNow(rec.id);
+  await tick();
+  assert.equal(h.runner.get(target.id).outside, undefined);
+});
+
+test('the hold of a thread no runner has just now is read from its saved record', () => {
+  const summary = (outside?: { source: string }) => ({ ...row(KEPT), ...(outside ? { outside } : {}) }) as unknown as NonNullable<ReturnType<Peers['find']>>;
+  const saved = (outside?: string) => ({ load: (id: string) => (id === KEPT ? { ...(outside ? { outside: { source: outside } } : {}) } : undefined) });
+  // The old runner has it: its summary says, whatever the record does.
+  assert.equal(outsideElsewhere({ find: () => summary({ source: 'email' }) }, saved(), KEPT), 'email');
+  assert.equal(outsideElsewhere({ find: () => summary() }, saved('email'), KEPT), undefined);
+  // That runner went and the thread isn't taken in yet: the record it left.
+  assert.equal(outsideElsewhere({ find: () => undefined }, saved('email'), KEPT), 'email');
+  assert.equal(outsideElsewhere({ find: () => undefined }, saved(), KEPT), undefined);
+  // Not a thread of this data dir at all (another Mac's, or deleted).
+  assert.equal(outsideElsewhere({ find: () => undefined }, saved('email'), 'someone-elses'), undefined);
 });

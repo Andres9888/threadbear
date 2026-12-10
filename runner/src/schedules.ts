@@ -367,7 +367,8 @@ export class Scheduler {
     accessElsewhere?: (threadId: string) => PermissionMode | undefined;
     // Its saved mode there, busy or not (bindOld).
     savedModeElsewhere?: (threadId: string) => PermissionMode | undefined;
-    // The outside content holding it back there, by that runner's summary.
+    // The outside content holding back a thread this runner doesn't have
+    // (outsideNow).
     outsideElsewhere?: (threadId: string) => string | undefined;
     self?: SelfRunner;
     syncOn?: boolean;
@@ -553,7 +554,7 @@ export class Scheduler {
     const kept = this.readAuthors()[rec.id];
     if (kept && kept.createdAt === rec.createdAt && kept.outside) return kept.outside;
     for (const t of [rec.createdBy, ...this.authorsOf(rec)]) {
-      const o = t ? this.outsideOf(t) : undefined;
+      const o = t ? this.outsideNow(t) : undefined;
       if (o) return o;
     }
     return undefined;
@@ -722,16 +723,29 @@ export class Scheduler {
 
   // A thread's saved mode (Plan first as Ask); Ask for one that isn't
   // here, or undefined while a draining runner has it and doesn't say.
-  // The outside content holding a thread back, if any (runner/outside.ts).
-  // One a draining runner still has is asked of that runner's summary: a
-  // schedule its thread made before an email held it back would otherwise
-  // run here without the hold while the thread is over there (Codex's
-  // review, 10 Dec 2026).
+  // The outside content holding one of this runner's threads back, if any
+  // (runner/outside.ts).
   outsideOf(threadId: string): string | undefined {
     try {
       return this.runner.get(threadId).outside?.source;
     } catch {
-      return this.elsewhere(threadId) ? this.outsideElsewhere?.(threadId) : undefined;
+      return undefined;
+    }
+  }
+
+  // The same as a run is sent, for a thread wherever it is: one this runner
+  // doesn't have (a draining runner's, or one on its way here from one) is
+  // asked of outsideElsewhere. A schedule its thread made before an email
+  // held it back would otherwise run here without the hold while the thread
+  // is over there (Codex's review, 10 Dec 2026). Only for the run, never to
+  // keep (keepOutside): a draining runner's summary can be behind, and what
+  // is kept holds back every run for good. That runner passes its mark on
+  // itself when its thread makes or changes a schedule.
+  private outsideNow(threadId: string): string | undefined {
+    try {
+      return this.runner.get(threadId).outside?.source;
+    } catch {
+      return this.outsideElsewhere?.(threadId);
     }
   }
 

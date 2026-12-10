@@ -194,6 +194,17 @@ export function scheduledSendMethods(runner: Pick<Runner, 'sendScheduled' | 'fin
   };
 }
 
+// The outside content holding back a thread this runner doesn't have
+// (runner/outside.ts), for the scheduler as it sends a run. By the old
+// runner's summary while it has the thread. One on its way here from a
+// runner that went (not taken in yet, so nobody's summary has it) is read
+// from its saved record, which that runner wrote the mark to (Codex's and
+// Opus's second reviews, 10 Dec 2026).
+export function outsideElsewhere(peers: { find(threadId: string): ThreadSummary | undefined }, store: { load(threadId: string): { outside?: { source: string } } | undefined }, threadId: string): string | undefined {
+  const there = peers.find(threadId);
+  return there ? there.outside?.source : store.load(threadId)?.outside?.source;
+}
+
 export async function sendScheduled(runner: Pick<Runner, 'sendScheduled' | 'has'>, peers: Pick<Peers, 'call'>, threadId: string, text: string, scheduleId: string, run?: string, since?: number, preserve?: boolean, ceiling?: PermissionMode, outside?: string): Promise<{ turnId: string }> {
   try {
     return await peers.call(threadId, run ? 'drain.sendScheduledOnce' : 'drain.sendScheduled', { threadId, text, scheduleId, ...(run ? { run, since } : {}), ...(preserve !== undefined ? { preserve } : {}), ...(ceiling !== undefined ? { ceiling } : {}), ...(outside ? { outside } : {}) }) as { turnId: string };
