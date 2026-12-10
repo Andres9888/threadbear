@@ -625,4 +625,10 @@
 //    characters. A thread a held-back one starts on another runner starts
 //    held back too. A backend before it dropped the one and refused the
 //    other, so a runner refuses to start one through it.
-export const API_VERSION = 135;
+// 136: relay:queueCommand's `create` takes `by: "agent"` with `starter` (the
+//    main Mac's thread that asked for it), so that runner records the new
+//    thread as started by a thread, not Mike. A backend before it dropped
+//    them and that runner took the thread as Mike's own, so a runner
+//    refuses an agent's create through one. `by: "agent"` with no `starter`
+//    is refused.
+export const API_VERSION = 136;

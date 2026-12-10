@@ -403,6 +403,15 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         if (a.plan !== true || a.permissionMode !== 'ask') throw bad('plan: true goes with permissionMode "ask"');
         out.plan = true;
       }
+      // An agent's thread on the main Mac asked for it, not Mike (API 136):
+      // `starter` is that thread, so that runner records the new one as
+      // started by a thread. One that names nobody is refused: it would
+      // start as his own.
+      if (a.by === 'agent') {
+        if (typeof a.starter !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(a.starter)) throw bad("an agent's new thread names the thread that asked for it");
+        out.by = 'agent';
+        out.starter = a.starter;
+      }
       // The thread on the main Mac that asked for it is held back by outside
       // content (API 135): that runner starts this one held back too.
       if (typeof a.outside === 'string' && a.outside) out.outside = a.outside.slice(0, 40);

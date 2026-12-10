@@ -119,6 +119,9 @@ const PICTURES_API = 63;
 const AGENT_SEND_API = 134;
 // A `create` command says the thread that asked is held back by outside content.
 const HELD_CREATE_API = 135;
+// A `create` command says an agent's thread asked for it, and which (`by:
+// "agent"`, `starter`).
+const AGENT_CREATE_API = 136;
 // From this one a thread's rows can include a login's notes (role "note"),
 // for a runner that asks: one from before would draw a note as a tool call
 // and take the last turn's card away, so the backend leaves them out
@@ -2420,6 +2423,22 @@ export class Relay {
     // (Plan first as Ask plus a flag, which an older runner reads as Ask)
     // and one this runner doesn't know is refused (remoteCreateMode).
     Object.assign(args, remoteCreateMode(p.permissionMode));
+    // One of this runner's threads asked for it (the gate's startedBy,
+    // cross-runner.ts): said, so that runner records it as started by a
+    // thread and not by the user. A backend from before would drop it and
+    // that runner take the thread as the user's own, so nothing is sent
+    // through one, as with an agent's send (AGENT_SEND_API).
+    const starter = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as { threadId?: unknown }).threadId : undefined;
+    if (typeof starter === 'string' && starter) {
+      let src: RelaySource;
+      try {
+        src = this.src();
+      } catch (e) {
+        throw notSent(e);
+      }
+      if ((src.apiVersion ?? 0) < AGENT_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `An agent's new thread on ${this.runnerName(runnerId)} works once your Convex backend is updated, which happens with the next runner update.`));
+      Object.assign(args, { by: 'agent', starter: starter.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) });
+    }
     // The thread asking is held back by outside content: the new one starts
     // held back there too (runner/outside.ts). A backend from before would
     // drop the mark and start it free, so nothing is sent through one.

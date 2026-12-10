@@ -49,7 +49,9 @@ export type CrossRunnerDeps = {
   // Every runner the owner key can see, this one first (schedules.ts runners()).
   runners: () => Promise<RunnerRef[]>;
   createHere: (p: RunnerRequestInput & { startedBy?: { kind: 'thread'; label: string; threadId?: string; why?: string } }) => Promise<{ id: string }>;
-  createThere: (runnerId: string, p: RunnerRequestInput) => Promise<{ id: string }>;
+  // `startedBy`: the thread it's for, as relay.ts create reads it, so that
+  // runner knows a thread started it and not the user.
+  createThere: (runnerId: string, p: RunnerRequestInput & { startedBy: { threadId: string } }) => Promise<{ id: string }>;
   // A thread started there for one here, whose replies come back to it
   // (far-reports.ts).
   // `by`: ceilingFor's answer, taken before the thread was asked for.
@@ -214,7 +216,7 @@ export class CrossRunner {
       // Lowered while the runners were looked up: nothing starts there.
       // One deleted meanwhile counts as Ask.
       if (askerMode && this.deps.savedMode && raises(ceilingMode(askerMode), ceilingMode(this.deps.savedMode(threadId) ?? 'ask'))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
-      const t = await this.deps.createThere(target.id, { ...request, text: startedHeader(threadId, this.deps.self().name) + request.text, ...(outside ? { outside } : {}) });
+      const t = await this.deps.createThere(target.id, { ...request, text: startedHeader(threadId, this.deps.self().name) + request.text, startedBy: { threadId }, ...(outside ? { outside } : {}) });
       this.deps.startedThere?.({ threadId: t.id, runnerId: target.id, runnerName: target.name, starter: threadId, by, ...(outside ? { outside } : {}) });
       return `Started thread ${t.id} on ${target.name}. Each reply it ends a turn with comes back here as a message, so it needn't send_message you. Use read_thread to see how it goes.`;
     }
@@ -416,7 +418,7 @@ export class CrossRunner {
       } else {
         // Another runner may still make it after a slow answer, so the
         // claim stays (never a second one), unless nothing was sent.
-        made = await this.deps.createThere(target.id, p).catch(async (e: unknown) => {
+        made = await this.deps.createThere(target.id, { ...p, startedBy: { threadId: row.threadId } }).catch(async (e: unknown) => {
           if (wasNotSent(e)) {
             await handBack(claim);
             throw e;

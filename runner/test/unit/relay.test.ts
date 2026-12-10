@@ -653,6 +653,30 @@ test("an agent's message to another runner's thread goes as an agent's, with its
   assert.equal(old.calls.length, 0);
 });
 
+// 10 Dec 2026: a thread an agent started on another runner arrived there as
+// one the user started. The command says a thread asked, and which: that
+// runner can't tell from the words (the gate's startedBy for a key,
+// cross-runner.ts for the tool).
+test("a thread started for another says which thread asked, and never through a backend that would drop it", async () => {
+  const h = harness({ apiVersion: 136 });
+  const made = h.relay.create('mac-mini', { text: 'Start', permissionMode: 'ask', outside: 'email', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc"]123' } });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  await made;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', permissionMode: 'ask', by: 'agent', starter: 'abc123', outside: 'email' });
+  // A backend from before API 136 would drop who asked and that runner
+  // take it as the user's own: said, not started.
+  const old = harness({ apiVersion: 135 });
+  await assert.rejects(old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }), /An agent's new thread on .* backend is updated/);
+  assert.equal(old.calls.length, 0);
+  // The user's own still starts through an older backend, naming nobody.
+  const plain = old.relay.create('mac-mini', { text: 'Start' });
+  await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
+  await plain;
+  assert.deepEqual(old.calls.at(-1)!.args.args, { text: 'Start' });
+});
+
 test("pictures that can't go say why, and nothing is queued or uploaded", async () => {
   // An older backend would drop them and send the words alone.
   const old = harness({ apiVersion: 62 });

@@ -124,7 +124,9 @@ test('on the main Mac: another runner by name starts there straight away; this o
   assert.match(said!, /Started thread new-there on Cloud box\. Each reply it ends a turn with comes back here/);
   // Its first line names the thread that started it, whose replies go back
   // to it from here (far-reports.ts): a runner key can't send_message it.
-  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, cwd: '/root' })}`, 'watch new-there on Cloud box for t1']);
+  // And says which thread asked, as the relay reads it (relay.ts create),
+  // so that runner doesn't take the thread for one the user started.
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, cwd: '/root', startedBy: { threadId: 't1' } })}`, 'watch new-there on Cloud box for t1']);
   assert.equal(starterIn(startedHeader('t1', 'Laptop') + 'hi'), 't1');
   assert.equal(starterIn('[Started by thread t1"] on x'), undefined);
   assert.equal(await f.cross.start('t1', { runner: 'Laptop', text: 'hi' }), undefined);
@@ -145,7 +147,7 @@ test('on the main Mac: a thread an email holds back starts one there held back t
   };
   // Never the caller's own word for it, either way.
   await f.cross.start('t1', { runner: 'cloud box', text: 'hi', outside: 'nothing' } as never);
-  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, outside: 'email' })}`, 'watch new-there on Cloud box for t1 held by email']);
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, startedBy: { threadId: 't1' }, outside: 'email' })}`, 'watch new-there on Cloud box for t1 held by email']);
   // One that isn't held back says nothing of it.
   f.log.length = 0;
   await f.cross.start('t2', { runner: 'cloud box', text: 'hi', outside: 'email' } as never);
@@ -290,6 +292,8 @@ test('answering on the main Mac: Alex can pick another runner, and a request for
   f.setOpen('req-3');
   await f.cross.answer('c', 'req-3', true, 'cloud1', fingerprint(f.rows.get('req-3')!));
   assert.match(f.log[1]!, /^there cloud1 /);
+  // Named as the thread that asked, so that runner records its starter.
+  assert.deepEqual((JSON.parse(f.log[1]!.slice('there cloud1 '.length)) as { startedBy?: unknown }).startedBy, { threadId: 'c' });
 });
 
 test('a runner key never answers a request', async () => {
