@@ -680,7 +680,16 @@ export class Peers {
 
   private async finishTakeIn(peer: Peer, left: string[]): Promise<void> {
     if (this.closing) return;
-    this.deps.log.warn('a draining runner went away with threads on it; taking them as after a crash', { pid: peer.info.pid, threads: left });
+    // A runner that finishes takes its drain file with it (main.ts's stop),
+    // so with the file gone it handed these over, or saved them as it
+    // stopped, and only its word of it was lost: a primary that writes twice
+    // to a runner that has gone before it reads (a start-up freeze, then the
+    // process-entries timer) has the socket closed under it, the
+    // drain.handedOver in it unread (10 Dec 2026). Nothing to report, and
+    // taken in the same way: that leaves a thread at rest as it is.
+    const finished = !fs.existsSync(drainFile(this.deps.home, peer.info.pid));
+    if (finished) this.deps.log.info('a draining runner finished before its last word was read; taking its threads from disk', { pid: peer.info.pid, threads: left });
+    else this.deps.log.warn('a draining runner went away with threads on it; taking them as after a crash', { pid: peer.info.pid, threads: left });
     await this.cleanUp(peer.info.pid);
     // One that can't be taken in stays arriving, so its row isn't taken for stale.
     this.adoptWhenStarted(() => {
