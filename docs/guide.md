@@ -231,17 +231,17 @@ the `web-runtime` folder of Threadbear's data folder.
 For something that moves or that you can turn around (a 3D model, an
 animation, a small simulation), an agent can show a **live page**: one
 self-contained HTML file it puts in its reply like a picture,
-`![Garden lights](/path/garden.html)`. The thread shows it as a card with
-Run, on the Mac and on the iPhone (it goes up the way pictures in replies
-do, at most 10 MB; the Android app and the website don't run them yet). Run
-starts it there in the card, for that version of the page; on the Mac it
-shows while the whole card is in view, and Full size moves it into the side
-pane, which you can widen. It stays sealed off: it can't reach the internet
-or read any file but its own, and it can't open anything. On the Mac it runs
-only once the web runtime is inside the app, where macOS seals Chromium off
-from your files too: the app puts it there at its next update after you
-install the runtime, and until then the card says so. A page an agent only
-pins stays on the Mac.
+`![Garden lights](/path/garden.html)`. On the Mac the reply shows a compact
+bar with its title and filename; clicking it opens (or focuses) the page in
+the side pane beside the thread, where you can widen it and open or share a
+web copy. On the iPhone the thread shows it as a card with Run (it goes up
+the way pictures in replies do, at most 10 MB; the Android app and the
+website don't run them yet). It stays sealed off: it can't reach the internet
+or read any file but its own, and it can't open anything. On the Mac its
+scripts run only once the web runtime is inside the app, where macOS seals
+Chromium off from your files too: the app puts it there at its next update
+after you install the runtime, and until then the side pane says so. A page
+an agent only pins stays on the Mac.
 
 The installed Mac runner checks the web runtime's CEF pin daily while a
 runtime is installed. Updates and
