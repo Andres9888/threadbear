@@ -6,12 +6,13 @@
      app links to some of those pages (site/app-doc-slugs.json lists them),
      so keep a section's slug when you rename its heading. -->
 
-Threadbear is a Mac app for running AI agent threads. It drives the official
-Claude Code and Codex command line tools on your own logins. A small program
-called the runner keeps every agent going in the background, so quitting or
-updating the app never stops a thread. Your threads are also copied to a
-Convex deployment of your own, which is how the iPhone app and the website
-can follow along.
+Threadbear is an open-source desktop app for Mac, Windows and Linux for running
+AI coding agent threads. It drives the official Claude Code and Codex command
+line tools on your own logins, and also runs Grok, Cursor, OpenCode and Gemini
+(on a Google AI plan) threads. A small program called the runner keeps every
+agent going in the background, so quitting or updating the app never stops a
+thread. Your threads are also copied to a Convex deployment of your own, which
+is how the iPhone and Android apps and the website can follow along.
 
 This guide is for using it. `INSTALL.md` covers setting it up, and `docs/`
 has how it all works inside.
