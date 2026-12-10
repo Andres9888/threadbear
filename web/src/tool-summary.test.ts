@@ -75,6 +75,27 @@ test('describeToolRun deduplicates repeated reads and edits of the same file', (
     ]),
     'Read 2 files',
   );
+  assert.equal(
+    describeToolRun([
+      { toolKind: 'edit', text: 'Edit 2 files' },
+      { toolKind: 'edit', text: 'Edit 2 files' },
+    ]),
+    'Edited 4 files',
+  );
+  assert.equal(
+    describeToolRun([
+      { toolKind: 'read', text: 'Read notes' },
+      { toolKind: 'read', text: 'Read notes (1)' },
+    ]),
+    'Read 2 files',
+  );
+  assert.equal(
+    describeToolRun([
+      { toolKind: 'read', text: 'NotebookRead' },
+      { toolKind: 'read', text: 'Read #0' },
+    ]),
+    'Read 2 files',
+  );
 });
 
 test('classifyDiffLine identifies added, removed, hunk, and context lines', () => {

@@ -36,18 +36,27 @@ function classifyTool(toolKind?: string, text?: string): ToolCategory {
   return 'tool';
 }
 
+// Multi-file patch titles like "Edit 2 files" report their count directly
+// rather than naming a single file path.
+function parseMultiFileCount(text: string): number | undefined {
+  const match = /^(?:read|edit|edited|write|wrote|update|updated)\s+(\d+)\s+files?$/i.exec(text.trim());
+  if (!match) return undefined;
+  const count = Number.parseInt(match[1]!, 10);
+  return Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}
+
 // Normalises a read/edit tool line to its file target so reading or editing
 // multiple ranges of the same file counts as one file (matching Desktop's
 // WorkSummary::describe deduplication). Preserves case for case-sensitive
-// filesystems and returns '' for generic tool titles with no file path (like
-// "NotebookRead") so distinct calls aren't merged together.
+// filesystems, keeps filenames like "notes (1)" intact, and returns '' for
+// generic tool titles with no file path (like "NotebookRead").
 function normalizeFileTarget(text: string): string {
   const trimmed = text.trim();
   const verbMatch = /^(?:read|edit|edited|write|wrote|update|updated)\s+(.+)$/i.exec(trimmed);
   const candidate = verbMatch ? verbMatch[1]! : /[\\/]/.test(trimmed) ? trimmed : '';
   if (!candidate) return '';
   return candidate
-    .replace(/\s*\((?:lines?\s*)?\d+(?:\s*[-–]\s*\d+)?\)\s*$/i, '')
+    .replace(/\s*\(lines?\s+\d+(?:\s*[-–]\s*\d+)?\)\s*$/i, '')
     .replace(/:\d+(?:[-–]\d+)?(?:,\s*\d+(?:[-–]\d+)?)*\s*$/, '')
     .trim();
 }
@@ -81,14 +90,21 @@ export function describeToolRun(items: readonly { toolKind?: string; text: strin
   const counts = new Map<ToolCategory, number>();
   const readPaths = new Set<string>();
   const editPaths = new Set<string>();
-  items.forEach((item, index) => {
+  items.forEach((item) => {
     const category = classifyTool(item.toolKind, item.text);
     if (!counts.has(category)) order.push(category);
     if (category === 'read' || category === 'edit') {
-      const seen = category === 'read' ? readPaths : editPaths;
-      const target = normalizeFileTarget(item.text) || `#${index}`;
-      if (seen.has(target)) return;
-      seen.add(target);
+      const multi = parseMultiFileCount(item.text);
+      if (multi !== undefined) {
+        counts.set(category, (counts.get(category) ?? 0) + multi);
+        return;
+      }
+      const target = normalizeFileTarget(item.text);
+      if (target) {
+        const seen = category === 'read' ? readPaths : editPaths;
+        if (seen.has(target)) return;
+        seen.add(target);
+      }
     }
     counts.set(category, (counts.get(category) ?? 0) + 1);
   });
