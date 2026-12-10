@@ -394,7 +394,10 @@ with the agent's notes under each. On macOS 14+, HTML pages run live (sealed
 offline); one that freezes the review, or keeps the Mac's processor or memory
 busy, is stopped within a few seconds and shows its picture with a line saying
 why. Clips play in place and sounds have a play bar; once you've clicked in
-the pane, Space plays or pauses the clip or sound you're on. On Windows and
+the pane, Space plays or pauses the clip or sound you're on. Pinch or
+⌘-scroll a picture to zoom in on it, drag or scroll with two fingers to move
+around it once it's zoomed, and double-click for actual size and back; once
+you've clicked it, ⌘=, ⌘- and ⌘0 zoom it too. Another option starts fitted. On Windows and
 Linux, pictures, marks and notes render natively in the pane and clips, sounds
 and pages open in their own apps. A note with a small coloured ring points at
 part of the picture, circled there in the same colour; the pen on the pane's bar
@@ -617,6 +620,18 @@ drag a clip straight into a post on X, or onto the Finder.
 To paste a picture instead, right-click it in the transcript and choose
 Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
 in the panel's bar.
+
+On the desktop, click a picture in a reply to see it over the window, with
+arrows (or the left and right keys) through that message's other pictures
+and Escape to close. There, and for a picture showing in the side pane, pinch
+or ⌘-scroll to zoom in on the point under your fingers, up to eight times
+the fitted size (or the picture's actual size, if that's bigger). Once it's
+zoomed in, drag or scroll with two fingers to move around it. Double-click
+goes between fitting and actual size, and ⌘=, ⌘- and ⌘0 zoom in, out and
+back to fitting while the picture has the keys (click the side pane's
+picture first; everywhere else they zoom the app's text). A new picture
+starts fitted. Fitted, dragging the side pane's picture still drags out the
+file.
 
 ## Full access or Ask before edits
 <!-- slug: full-access -->
