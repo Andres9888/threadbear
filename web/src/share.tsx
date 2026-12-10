@@ -189,7 +189,7 @@ function ThemeToggle() {
   );
 }
 
-export function CopyButton({ text, label, className = 'btn' }: { text: () => string; label: string; className?: string }) {
+function CopyButton({ text, label, className = 'btn' }: { text: () => string; label: string; className?: string }) {
   // In-app browsers can refuse the clipboard: say so, rather than nothing.
   const [copied, setCopied] = useState<'Copied' | "Couldn't copy">();
   return (
