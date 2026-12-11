@@ -529,7 +529,9 @@ the pane, Space plays or pauses the clip or sound you're on. Pinch or
 around it once it's zoomed, and double-click for actual size and back; once
 you've clicked it, ⌘=, ⌘- and ⌘0 zoom it too. The same zoom pill as the
 picture viewer's (− 150% + | Fit) shows while the pointer's over a picture
-or it's zoomed. Another option starts fitted. On Windows and
+or it's zoomed. Pinch a running page to zoom it the same way: zoomed in, it
+only moves and has the pill, and Fit or pinching back lets you click in it
+again. Another option starts fitted. On Windows and
 Linux, pictures, marks and notes render natively in the pane and clips, sounds
 and pages open in their own apps. A note with a small coloured ring points at
 part of the picture, circled there in the same colour; the pen on the pane's bar

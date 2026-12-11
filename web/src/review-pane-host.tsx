@@ -14,7 +14,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { markStrokes, part, pathData, seedOf, type AgentMark, type DesignReview, type ReviewOption, type ReviewShot } from './review-model';
 import { fitWidth, pageLayout } from './review-pane-fit';
-import { FITTED, isZoomed, overflows, panBy, percent, place, step as zoomStep, toggleAt, zoomAt, type Space, type Zoom, type ZoomStep } from './picture-zoom';
+import { FITTED, isZoomed, overflows, panBy, percent, place, step as zoomStep, toggleAt, zoomAt, zoomsInPane, type Space, type Zoom, type ZoomStep } from './picture-zoom';
 import './review-pane.css';
 
 /** Why the app stopped a page (html_canvas.rs, card_watch.rs): it's sent as its still from then on. */
@@ -254,11 +254,12 @@ function Shot(props: {
     onTime(index, el.currentTime);
   };
 
-  // A still picture, not a clip, a sound or a live page.
-  const zoomable = !!pic?.url && !isVideo && !isAudio && !live && shot.preview !== false;
+  // A still picture or a page, live or not; not a clip or a sound.
+  const zoomable = zoomsInPane(shot, { still: !!pic?.url, live });
   const space = useCallback(
-    (): Space => ({ natural: { w: width, h: height }, view: { w: size.w, h: size.h }, upscale: true }),
-    [width, height, size.w, size.h],
+    // A live page is laid out at its own size, whatever its still's is (or with none yet).
+    (): Space => ({ natural: live ? { w: page.width, h: page.height } : { w: width, h: height }, view: { w: size.w, h: size.h }, upscale: true }),
+    [live, page.width, page.height, width, height, size.w, size.h],
   );
   const local = (e: { clientX: number; clientY: number }) => {
     const r = box.current?.getBoundingClientRect();
@@ -304,6 +305,7 @@ function Shot(props: {
   };
   // The zoom pill, for a mouse with no pinch (the app's rich_boxes.rs
   // zoom_pill): while the pointer's over it or it's zoomed past fitting.
+  // A live page has it only once zoomed: fitted, it would sit on the page's own controls.
   const pillButton = (text: string, tip: string, how: ZoomStep) => (
     <button
       type="button"
@@ -319,7 +321,7 @@ function Shot(props: {
     </button>
   );
   const pill =
-    zoomable && size.w > 0 && (hovered || zoomed) ? (
+    zoomable && size.w > 0 && (zoomed || (hovered && !live)) ? (
       <div
         className="rp-zoom-pill"
         onPointerDown={(e) => e.stopPropagation()}
@@ -346,7 +348,7 @@ function Shot(props: {
         role="img"
         aria-label={label}
         tabIndex={zoomable ? -1 : undefined}
-        title={zoomable ? 'Pinch or ⌘-scroll to zoom, double-click for actual size' : undefined}
+        title={live ? (zoomed ? 'Pinch back to fit to use the page' : 'Pinch to zoom') : zoomable ? 'Pinch or ⌘-scroll to zoom, double-click for actual size' : undefined}
         onKeyDown={zoomKeys}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
@@ -397,7 +399,15 @@ function Shot(props: {
             src={pic!.cardUrl}
             sandbox="allow-scripts"
             title={label}
-            style={{ width: page.width, height: page.height, transform: `scale(${size.w / page.width})`, opacity: frameLoaded ? 1 : 0 }}
+            // Zoomed in, the page is drawn bigger with the picture and takes no
+            // clicks, so a drag or a scroll pans it; back to fit, it's usable again.
+            style={{
+              width: page.width,
+              height: page.height,
+              transform: zoomed && placed ? `translate(${placed.left}px, ${placed.top}px) scale(${(scale * size.w) / page.width})` : `scale(${size.w / page.width})`,
+              pointerEvents: zoomed ? 'none' : undefined,
+              opacity: frameLoaded ? 1 : 0,
+            }}
             onLoad={() => setFrameLoaded(true)}
           />
         ) : null}

@@ -126,3 +126,15 @@ export function step(z: Zoom, s: Space, how: ZoomStep): Zoom {
       return zoomTo(z, s, z.zoom / STEP, middle);
   }
 }
+
+/**
+ * Whether a review shot zooms: a still picture, or a page whether it's its
+ * still or running live. A live page zooms too (it was left out, and HTML
+ * sketches couldn't be zoomed, 11 Dec 2026); while zoomed in it's looked at,
+ * not used, and pinching back to fit gives it its clicks again. Clips and
+ * sounds don't zoom.
+ */
+export function zoomsInPane(shot: { kind: string; preview?: boolean }, has: { still: boolean; live: boolean }): boolean {
+  if (shot.kind === 'video' || shot.kind === 'audio' || shot.preview === false) return false;
+  return has.still || (shot.kind === 'page' && has.live);
+}

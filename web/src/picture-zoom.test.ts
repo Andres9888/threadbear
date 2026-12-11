@@ -3,7 +3,7 @@
 // pane zooms as the desktop viewer does.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FITTED, MAX_ZOOM, STEP, actual, fitted, isZoomed, most, panBy, percent, place, step, toggleAt, zoomAt, type Space } from './picture-zoom.ts';
+import { FITTED, MAX_ZOOM, STEP, actual, fitted, isZoomed, most, panBy, percent, place, step, toggleAt, zoomAt, zoomsInPane, type Space } from './picture-zoom.ts';
 
 /** A 2000 x 1000 picture in a 500 x 500 space: fitted 500 x 250. */
 const big: Space = { natural: { w: 2000, h: 1000 }, view: { w: 500, h: 500 }, upscale: false };
@@ -60,4 +60,15 @@ test('the zoom pill says how big it is against actual size, not fitting', () => 
   assert.equal(percent(step(FITTED, big, 'closer'), big), 31);
   const small = { ...big, natural: { w: 100, h: 50 }, upscale: true };
   assert.equal(percent(FITTED, small), 500);
+});
+
+test('a page zooms in the review pane, live or still; clips and sounds do not (11 Dec 2026)', () => {
+  assert.equal(zoomsInPane({ kind: 'page' }, { still: true, live: true }), true);
+  assert.equal(zoomsInPane({ kind: 'page' }, { still: false, live: true }), true);
+  assert.equal(zoomsInPane({ kind: 'page' }, { still: true, live: false }), true);
+  assert.equal(zoomsInPane({ kind: 'image' }, { still: true, live: false }), true);
+  assert.equal(zoomsInPane({ kind: 'image' }, { still: false, live: false }), false);
+  assert.equal(zoomsInPane({ kind: 'video' }, { still: true, live: false }), false);
+  assert.equal(zoomsInPane({ kind: 'audio' }, { still: true, live: false }), false);
+  assert.equal(zoomsInPane({ kind: 'image', preview: false }, { still: true, live: false }), false);
 });
