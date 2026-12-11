@@ -639,7 +639,7 @@ function mainWindows(u: AccountUsage): UsageWindow[] {
 // The notice on a Claude login refused for its individual spend limit
 // (UsageStore.usageFor): a cap no window measures, so while it's there a
 // window with room left doesn't say when the login is back.
-export const SPEND_LIMIT_NOTICE = 'Individual spend limit reached';
+const SPEND_LIMIT_NOTICE = 'Individual spend limit reached';
 export function spendLimited(u: AccountUsage | undefined): boolean {
   return !!u?.blocked && !!u.notice?.startsWith(SPEND_LIMIT_NOTICE);
 }
