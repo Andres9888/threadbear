@@ -88,7 +88,7 @@ import { decidingWindows, MIN_ROOM_PERCENT, pickAccount as pickByRoom, type Usag
 import { FUNDED_DETAIL } from './adapters/acp/grok-billing.ts';
 import { outOfUsage } from './adapters/acp/connection.ts';
 import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from './config.ts';
-import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts } from './pools.ts';
+import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts, type SpendLimitWait } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
 import { isDirectory } from './fsutil.ts';
@@ -1152,6 +1152,9 @@ export class Runner {
   // runner.json's or the built-in ones.
   sharedPools?: SharedPools;
   ranDry = new Map<string, number>();
+  // Each login's last wait on a spend limit that named no reset, so the
+  // next one in a row is longer (pools.ts nextSpendLimitWait).
+  spendLimitWaits = new Map<string, SpendLimitWait>();
   // The `agy` groups turns ran out of, held at 0% until their reset or a
   // reading with more room in them (recordAntigravityGroupDry).
   groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number }>>();

@@ -440,7 +440,7 @@ export class UsageStore {
     if (blocked) usage.blocked = true;
     if (base?.notice) usage.notice = base.notice;
     if (live?.spendLimit && live.blockedUntil && live.blockedUntil > now && blocked) {
-      usage.notice = ['Individual spend limit reached', usage.notice].filter(Boolean).join(' · ');
+      usage.notice = [SPEND_LIMIT_NOTICE, usage.notice].filter(Boolean).join(' · ');
     }
     // The newest read of the login's resets, this runner's or another's
     // (one subscription wherever it's signed in), so a reset used on one
@@ -636,8 +636,18 @@ function mainWindows(u: AccountUsage): UsageWindow[] {
   return u.windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
 }
 
+// The notice on a Claude login refused for its individual spend limit
+// (UsageStore.usageFor): a cap no window measures, so while it's there a
+// window with room left doesn't say when the login is back.
+export const SPEND_LIMIT_NOTICE = 'Individual spend limit reached';
+export function spendLimited(u: AccountUsage | undefined): boolean {
+  return !!u?.blocked && !!u.notice?.startsWith(SPEND_LIMIT_NOTICE);
+}
+
 // "5-hour 89% left, weekly 78% left, resets Thu 1 pm", for list_accounts
-// and tb. The reset is the tighter window's.
+// and tb. The reset is the tighter window's. A blocked login with no window
+// out (the provider refused before the reading caught up) still names the
+// tighter window's reset, except under a spend limit.
 export function usageLine(u: AccountUsage | undefined, now: number = Date.now()): string {
   if (!u) return 'usage unknown';
   const main = mainWindows(u);
@@ -645,7 +655,7 @@ export function usageLine(u: AccountUsage | undefined, now: number = Date.now())
   const tight = [...shown].sort((a, b) => a.remainingPercent - b.remainingPercent)[0];
   let line: string;
   if (u.blocked) {
-    const at = shown.filter((w) => w.remainingPercent < 1 && w.resetsAt).sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0];
+    const at = shown.filter((w) => w.remainingPercent < 1 && w.resetsAt).sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0] ?? (spendLimited(u) ? undefined : tight);
     line = at?.resetsAt ? `limit reached, resets ${resetTime(at.resetsAt, now)}` : 'limit reached';
   } else if (!shown.length) {
     line = 'usage unknown';

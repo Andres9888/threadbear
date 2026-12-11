@@ -9,7 +9,7 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
-import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, isClaudeSpendLimit, loginOk, nextLogin, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
+import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, isClaudeSpendLimit, loginOk, nextLogin, nextSpendLimitWait, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
 import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, selectHistory } from '../handoff-history.ts';
 import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
@@ -634,7 +634,16 @@ export const poolsPart = {
   markRanDry(this: Runner, account: Account, message = ''): void {
     const now = this.clock.now();
     const shortLimit = claudeFiveHourLimit(account, now, message);
-    const until = shortLimit ? shortLimit.until : blockedUntil(account, now, message);
+    let until = shortLimit ? shortLimit.until : blockedUntil(account, now, message);
+    const spendLimit = isClaudeSpendLimit(account, message);
+    // A spend limit that named no reset (blockedUntil's unknown wait) waits
+    // longer each time the try after the wait is refused again. A reset the
+    // message names stands, even one of 30 minutes.
+    if (spendLimit && !shortLimit && parseResetIn(message) === undefined && until === now + UNKNOWN_WAIT_MS) {
+      const next = nextSpendLimitWait(this.spendLimitWaits.get(account.id), now);
+      this.spendLimitWaits.set(account.id, next);
+      until = next.until;
+    }
     const prev = this.ranDry.get(account.id) ?? 0;
     // Still dry from an earlier turn: its block (which this turn's reading
     // may show as the account's own) isn't a new reading of its room.
@@ -664,7 +673,6 @@ export const poolsPart = {
     // block with none (a rejection that named no reset) gets this one, or
     // nothing would end it on a login no recheck reads (Claude).
     const hasEnd = this.usage?.blockedUntil?.(account.id) !== undefined || (account.usage?.windows ?? []).some((w) => w.remainingPercent < 1 && w.resetsAt && Date.parse(w.resetsAt) > now);
-    const spendLimit = isClaudeSpendLimit(account, message);
     if (account.usage?.blocked && hasEnd && !spendLimit) return;
     try {
       // Only write a 0% five-hour window when we have its real future reset
