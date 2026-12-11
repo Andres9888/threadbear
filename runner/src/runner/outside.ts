@@ -201,6 +201,10 @@ export const outsidePart = {
     if (st.rt.turn) st.rt.turn.hadOutside = st.rt.turn.hadOutside ?? rec.outside.source;
     this.markDirty(st);
     if (was) return;
+    // A new hold: a pass from an earlier one never covers it, and a Full
+    // access pick waiting to be told is no longer what its agent has.
+    if (st.rt.turn) delete st.rt.turn.holdPasses;
+    delete rec.modeNews;
     // Lower and detach any live CLI BEFORE writing the note: if emit throws
     // (e.g. ENOSPC) and the queue retries, rec.outside is already set, so the
     // live CLI must already be marked to leave and never read outside content.

@@ -1348,6 +1348,36 @@ test('mailWatch runner: lifting the hold with Full access answers the cards only
   assert.deepEqual(resolved.map((e) => e.message), ['Allowed by Full access', 'Allowed by Full access']);
 });
 
+test("mailWatch runner: a hold-only card waits if Mike lowered the thread meanwhile, and an agent's raise answers nothing", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'full');
+  const s = session(h, id);
+  const decided = new Map<string, string>();
+  void ownCard(h, id, 'delete_schedule').then((a) => decided.set('own', a.decision));
+  void holdCard(s, 'toolu_1', 'update_project').then((a) => decided.set('hold', a.decision));
+  await until(() => asked(h, id).length === 2, 'two cards');
+  // An agent's raise never answers them (nor lifts the hold).
+  h.runner.update({ threadId: id, permissionMode: 'full', byAgent: true });
+  assert.equal(h.events(id).filter((e) => e.type === 'approval.resolved').length, 0);
+  // Mike lowers it, then lifts with Full: the raise card asks past his pick.
+  h.runner.update({ threadId: id, permissionMode: 'ask' });
+  h.runner.update({ threadId: id, permissionMode: 'full', liftOutsideSince: h.runner.get(id).outsideAt! });
+  await until(() => decided.has('hold'), 'the hold card answered');
+  assert.equal(decided.get('hold'), 'allow');
+  assert.equal(decided.has('own'), false);
+});
+
+test('mailWatch runner: a Full access pick waiting to be told is dropped when an email holds the thread back', async () => {
+  const h = harness();
+  const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main', permissionMode: 'auto' }).thread.id;
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  h.runner.update({ threadId: id, permissionMode: 'full' });
+  assert.equal(h.runner.passMail(id, '---- Email ----\nFrom: Apple', {}), true);
+  await until(() => sentTexts(h, id).some((t) => t.includes('From: Apple')), 'the email sent');
+  assert.doesNotMatch(sentTexts(h, id).find((t) => t.includes('From: Apple'))!, /Threadbear note: the user switched/);
+});
+
 test("mailWatch runner: switching access is told to its agent with Mike's next message, once; an agent's switch isn't", async () => {
   const h = harness();
   const id = await heldTurn(h, 'full');

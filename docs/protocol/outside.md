@@ -34,7 +34,8 @@ desktop app confirms first via an alert dialog before sending it):
   pick is Full, a threadbear tool's own card for being below Full
   (`fullAllows`, `onlyHoldAsks`). A card every mode shows (`delete_thread`,
   a plan) still waits, and so does a raise past an Auto or Ask thread's own
-  pick (13 Nov 2026: raises never). The app's confirm says so while the turn
+  pick (13 Nov 2026: raises never), including one Mike lowered the thread under
+  while it waited. An agent's raise (`byAgent`) answers none of them. The app's confirm says so while the turn
   waits on a card. Picking any mode from the menu (never an agent's change)
   is told to the agent once with the next message (`modeNews`,
   `modeNewsLine`), so one lifted to Full knows what was blocked may work now.
@@ -67,7 +68,7 @@ desktop app confirms first via an alert dialog before sending it):
   for the call till its result comes (`holdPasses`), and on a thread whose
   own pick is Full the tool's own card for the same call ("Raising access",
   threadbear-mcp.ts), which only the hold made it ask, goes through on it
-  with a note saying what it allowed (`takeHoldPass`), used up once. On a
+  with a note saying what it allowed (`takeHoldPass`), used up once. Passes end with the turn, the hold's lift, or a new hold. On a
   thread he keeps below Full that card still asks, as it asks for more than
   his own pick (the nightly retro, 11 Dec 2026: every held schedule change
   asked twice). Ones that read, or

@@ -334,10 +334,12 @@ export type PendingApproval =
   // title: what it's asking, for telling the agent about a subagent's.
   // itemId and queued: the agent's call and the calls waiting behind it
   // on the same card (docs/protocol/threads.md, "Queued calls"), by itemId.
+  // holdOnly: Full would have let it through only as Mike's own pick was
+  // Full, the hold alone asking it.
   // holdPass: the tool it's for, on a card only outside content's hold asked
   // (ToolApprovalRequest.outsideHold): Mike's Allow lets that call's own card
   // through too (runner/outside.ts, holdPass).
-  | { approvalId: string; kind: 'tool'; main: boolean; title?: string; plan?: string; macOnly?: boolean; itemId?: string; queued?: Set<string>; fullAllows?: boolean; holdPass?: string; resolve: (a: ToolApprovalAnswer) => void }
+  | { approvalId: string; kind: 'tool'; main: boolean; title?: string; plan?: string; macOnly?: boolean; itemId?: string; queued?: Set<string>; fullAllows?: boolean; holdOnly?: true; holdPass?: string; resolve: (a: ToolApprovalAnswer) => void }
   | { approvalId: string; kind: 'question'; main: boolean; title?: string; questions: Question[]; resolve: (a: QuestionAnswer) => void }
   // An agent's ask_secret (docs/protocol/threads.md, "Secrets"). The value never
   // passes through here: secrets.answer writes the file and hands this the
@@ -5902,14 +5904,21 @@ export class Runner {
       // The cards showing that Full wouldn't have asked: allowed now, and
       // said so on the card, rather than left waiting under a composer that
       // says Full (Ian, 13 Nov).
-      if (held === 'full') {
+      // Only Mike's own pick: an agent raising a thread (another Full thread
+      // can, without a card) doesn't answer the cards waiting on him. A card
+      // only the hold asked (holdOnly) goes only while his own pick was Full
+      // throughout: lowered meanwhile, it asks for more than his pick.
+      if (held === 'full' && !params.byAgent) {
         for (const p of [...rt.approvals.values()]) {
-          if (p.kind === 'tool' && p.fullAllows) this.respondApproval({ threadId: rec.id, approvalId: p.approvalId, decision: 'allow', message: 'Allowed by Full access' });
+          if (p.kind === 'tool' && p.fullAllows && (!p.holdOnly || wasMode === 'full')) this.respondApproval({ threadId: rec.id, approvalId: p.approvalId, decision: 'allow', message: 'Allowed by Full access' });
         }
         for (const r of [...(rt.reviews?.values() ?? [])]) {
           if (r.fullAllows) r.cancel({ decision: 'allow', message: 'Allowed by Full access' });
         }
       }
+      // Passes are for cards Mike answered himself, under the hold that put
+      // them up: none outlives it (runner/outside.ts, holdPass).
+      if (liftsOutside && rt.turn) delete rt.turn.holdPasses;
     }
     if (nextTurn.length) {
       this.emit(
