@@ -21,7 +21,7 @@ const FEATURE = 'ask';
 export const ASK_TEXT_MAX = 500;
 // The box waits on this one, so it gets far less than a background call.
 const ASK_TIMEOUT_MS = 20_000;
-export const ASK_MAX_HITS = 3;
+const ASK_MAX_HITS = 3;
 // Archived threads listed: the latest to do anything, then the others
 // sharing most words with what was typed.
 export const ARCHIVED_RECENT = 50;

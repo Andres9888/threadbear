@@ -199,7 +199,7 @@ type CliJson = {
 // (MAX_THINKING_TOKENS=0, alwaysThinkingEnabled and
 // CLAUDE_CODE_DISABLE_THINKING=1 made no difference), so only --effort low.
 
-export type WarmCliRequest = Pick<CliRequest, 'claudePath' | 'account' | 'model' | 'system' | 'cwd' | 'registry'>;
+type WarmCliRequest = Pick<CliRequest, 'claudePath' | 'account' | 'model' | 'system' | 'cwd' | 'registry'>;
 
 export type WarmCli = {
   pid: number | undefined;
