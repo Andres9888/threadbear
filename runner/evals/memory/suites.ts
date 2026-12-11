@@ -411,8 +411,14 @@ export function contractRows(tmp: string): Row[] {
       const vault = seedVault(path.join(root, 'tb-data'), { extra: crowdFiles(c.crowd) });
       const brief = vaultBrief(vault, { cwd: path.join(root, 'work'), projectId: c.projectId }).text;
       const name = path.basename(c.expectedTopicFile, '.md');
-      const whole = brief.includes(c.crowd.entry);
-      const named = new RegExp(`(^|[\\s,(/])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[\\s,.)])`, 'm').test(brief);
+      // Its own index's part of the brief only, and the name as one of the
+      // listed names: not a word that happens to be somewhere in the brief.
+      const from = brief.indexOf(`${c.crowd.index})\n`);
+      const next = from < 0 ? -1 : brief.indexOf('\n## ', from);
+      const block = from < 0 ? '' : brief.slice(from, next < 0 ? undefined : next);
+      const whole = block.split('\n').includes(c.crowd.entry);
+      const namesLine = block.split('\n').find((l) => / by name only \(/.test(l)) ?? '';
+      const named = namesLine.slice(namesLine.indexOf('): ') + 3).split(', ').includes(name);
       const wantWhole = c.crowd.newer === 0;
       const passed = wantWhole ? whole : named;
       const why = passed ? `the brief ${whole ? 'shows the entry whole' : 'names the entry'} in an index of ${c.crowd.older + c.crowd.newer + 1} more` : `the brief ${wantWhole ? "doesn't show its newest entry whole" : "doesn't name the entry"}: ${name}`;

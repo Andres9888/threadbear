@@ -27,7 +27,7 @@ test('the isolation and write-gate checks pass on the real vault', () => {
   for (const r of rows) assert.ok(r.passed, `${r.key}: ${r.why}`);
   // The long-index cases: the newest entry whole, an old one at least by name.
   const inBrief = rows.filter((r) => r.caseId.endsWith('_in_brief'));
-  assert.deepEqual(inBrief.map((r) => [r.details.whole, r.details.named]), [[true, true], [false, true]]);
+  assert.deepEqual(inBrief.map((r) => [r.details.whole, r.details.named]), [[true, false], [false, true]]);
 });
 
 test('a first run is a full one with the no-vault baseline', () => {

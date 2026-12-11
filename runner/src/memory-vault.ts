@@ -647,25 +647,45 @@ function safeTarget(root: string, rel: string): string | undefined {
 
 /**
  * Prose for a brief (CREW.md, NOTES.md, COORDINATOR.md), cut at a line end
- * when it's over `maxChars`, saying so and where the rest is: `rel` is in
- * the session's snapshot.
+ * when it's over `maxChars`, saying so and where the rest is: `rel`, when
+ * the session has a snapshot to read it in.
  */
-export function clipProse(text: string, maxChars: number, rel: string): string {
+export function clipProse(text: string, maxChars: number, rel?: string): string {
   const body = text.trim();
   if (body.length <= maxChars) return body;
   const at = body.lastIndexOf('\n', maxChars);
-  if (at <= 0) return `${body.slice(0, maxChars).trimEnd()}…\n(Cut here for length: the rest is in ${rel}.)`;
-  const left = body.slice(at + 1).split('\n').filter((l) => l.trim()).length;
-  return `${body.slice(0, at).trimEnd()}\n(Cut here for length: ${left} more line${left === 1 ? '' : 's'} in ${rel}.)`;
+  if (at <= 0) return `${cutAt(body, maxChars)}…\n(Cut here for length${rel ? `: the rest is in ${rel}` : ''}.)`;
+  const left = body
+    .slice(at + 1)
+    .split('\n')
+    .filter((l) => l.trim()).length;
+  return `${body.slice(0, at).trimEnd()}\n(Cut here for length: ${left} more line${left === 1 ? '' : 's'}${rel ? ` in ${rel}` : ', not shown'}.)`;
 }
 
-// What an index entry is called when only its name is shown: its topic's
-// file name without `.md`, else the file it links to as written.
-function entryName(entry: string): string | undefined {
-  const topic = indexTargets(entry)[0];
-  if (topic) return topic.slice(0, -'.md'.length);
-  return /\]\(([^)\s]+)\)/.exec(entry)?.[1];
+// The first `n` characters, never half of a pair.
+function cutAt(text: string, n: number): string {
+  const end = n > 0 && /[\uD800-\uDBFF]/.test(text[n - 1] ?? '') ? n - 1 : n;
+  return text.slice(0, end).trimEnd();
 }
+
+// What an index entry is called when only its names are shown: for each file
+// it links to, a topic's name without `.md`, or any other file as written. A
+// link that isn't a plain path gives none (the names go in one line).
+function entryNames(entry: string): string[] {
+  const out: string[] = [];
+  for (const m of entry.matchAll(/\]\(([^)\s]+)\)/g)) {
+    const target = m[1]!.replace(/^\.\//, '');
+    const topic = /^topics\/([A-Za-z0-9][A-Za-z0-9._-]*)\.md$/.exec(target)?.[1];
+    if (topic) out.push(topic);
+    else if (/^[A-Za-z0-9.][A-Za-z0-9._/-]*\.md$/.test(target)) out.push(target);
+  }
+  if (!out.length) out.push(...indexTargets(entry).map((t) => t.slice(0, -'.md'.length)));
+  return [...new Set(out)];
+}
+
+// An index entry is a line; one longer than this is shown cut, so a single
+// runaway entry can't take the room of all the others.
+const MAX_ENTRY_CHARS = 600;
 
 /**
  * A MEMORY.md index for a brief. One that fits `maxChars` goes whole. A
@@ -673,45 +693,74 @@ function entryName(entry: string): string | undefined {
  * cut hid exactly the newest memories, with nothing to say there were more
  * (until 10 Dec 2026 `~/dev/me/misc` showed 43 of its 253, and no session
  * read the rest). Instead its newest entries go whole, newest first, as many
- * as fit; the older ones by topic name, up to `namesChars`; and any left
- * are counted, with where the whole list is (`rel`, in the session's
- * snapshot). The same text always gives the same brief.
+ * as fit; the older ones by the names of their files, up to `namesChars`;
+ * and any left are counted, with where the whole list is (`rel`, when the
+ * session has a snapshot to read it in). The same text always gives the
+ * same brief.
  */
-export function clipIndex(text: string, maxChars: number, rel: string, namesChars = MAX_NAMES_CHARS): string {
+export function clipIndex(text: string, maxChars: number, rel?: string, namesChars = MAX_NAMES_CHARS): string {
   const body = text.trim();
   if (body.length <= maxChars) return body;
-  const lines = body.split('\n');
-  const isEntry = (l: string): boolean => /^[-*+]\s/.test(l);
-  const first = lines.findIndex(isEntry);
+  const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
+  const bullet = /^(\s*)[-*+]\s/;
+  const first = lines.findIndex((l) => bullet.test(l));
   const head = first > 0 ? lines.slice(0, first).join('\n').trimEnd() : '';
   // Not one flat list (prose, headed sections, a long preamble): putting the
   // newest first would scramble it.
-  if (first < 0 || head.length > maxChars / 2 || lines.slice(first).some((l) => /^#{1,6}\s/.test(l))) return clipProse(body, maxChars, rel);
+  if (first < 0 || head.length > maxChars / 2 || lines.slice(first).some((l) => /^\s{0,3}#{1,6}\s/.test(l))) return clipProse(body, maxChars, rel);
+  // The list's own bullets are those indented no deeper than its first; a
+  // deeper line belongs to the entry above it, and a paragraph after a blank
+  // line is an item of its own.
+  const depth = bullet.exec(lines[first]!)![1]!.length;
+  const outer = (l: string): boolean => /^\s*/.exec(l)![0].length <= depth;
   const entries: string[] = [];
+  let gap = false;
   for (const l of lines.slice(first)) {
-    if (isEntry(l)) entries.push(l);
-    else if (l.trim()) entries[entries.length - 1] += `\n${l}`;
+    if (!l.trim()) {
+      gap = true;
+      continue;
+    }
+    if (outer(l) && (gap || bullet.test(l))) entries.push(l);
+    else entries[entries.length - 1] += `\n${l}`;
+    gap = false;
   }
+  const shown = (e: string): string => (e.length <= MAX_ENTRY_CHARS ? e : `${cutAt(e, MAX_ENTRY_CHARS)}… (cut for length${rel ? `: the rest is in ${rel}` : ''})`);
+  const headPart = head ? [head, ''] : [];
+  // Only its blank lines or one runaway entry put it over.
+  const plain = [...headPart, ...entries.map(shown)].join('\n');
+  if (plain.length <= maxChars) return plain;
   const newestFirst = entries.reverse();
-  const note = (shown: number): string =>
-    `(Too long to show whole: ${newestFirst.length} entries. The newest ${shown} are below, newest first, and the full list is ${rel}.)`;
+  const where = rel ? ` The full list is ${rel}.` : '';
+  const note = (whole: number): string => `(Too long to show whole: ${newestFirst.length} entries.${whole ? ` The newest ${whole} are below, newest first.` : ''}${where})`;
   let room = maxChars - head.length - note(newestFirst.length).length - 2;
-  let whole = 0;
-  while (whole < newestFirst.length && newestFirst[whole]!.length + 1 <= room) room -= newestFirst[whole++]!.length + 1;
+  const wholeLines: string[] = [];
+  for (const entry of newestFirst) {
+    const line = shown(entry);
+    if (line.length + 1 > room) break;
+    room -= line.length + 1;
+    wholeLines.push(line);
+  }
+  const whole = wholeLines.length;
+  // Then names, newest first, until one doesn't fit: the rest are counted.
   const names: string[] = [];
   let nameRoom = namesChars;
-  let unnamed = 0;
+  let uncounted = 0;
   for (const entry of newestFirst.slice(whole)) {
-    const name = entryName(entry);
-    if (!name || name.length + 2 > nameRoom) unnamed++;
-    else {
-      names.push(name);
-      nameRoom -= name.length + 2;
+    const own = entryNames(entry).join(', ');
+    if (own && nameRoom >= own.length + 2) {
+      names.push(own);
+      nameRoom -= own.length + 2;
+    } else {
+      uncounted++;
+      if (own) nameRoom = 0;
     }
   }
-  const out = [...(head ? [head, ''] : []), note(whole), ...newestFirst.slice(0, whole)];
-  if (names.length) out.push(`Older entries, by name only (a plain name is topics/<name>.md beside this index; ${rel} says what each is about): ${names.join(', ')}`);
-  if (unnamed) out.push(`(${unnamed} more ${unnamed === 1 ? 'entry is' : 'entries are'} only in ${rel}.)`);
+  const out = [...headPart, note(whole), ...wholeLines];
+  if (names.length) {
+    const how = rel ? `a plain name is topics/<name>.md beside this index, one ending .md a path from it; ${rel} says what each is about` : 'their files could not be made available';
+    out.push(`${whole ? 'Older entries' : 'Entries, newest first'}, by name only (${how}): ${names.join(', ')}`);
+  }
+  if (uncounted) out.push(`(${uncounted} more ${uncounted === 1 ? 'entry is' : 'entries are'} ${rel ? `only in ${rel}` : 'not shown'}.)`);
   return out.join('\n');
 }
 
@@ -1219,41 +1268,47 @@ export class MemoryVault {
     // immutable read-only view so concurrent disk edits cannot poison Read calls.
     const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, role === 'coordinator' ? opts.coordinates : undefined, projectsOnly);
 
-    const blocks: string[] = [];
+    // `readable`: the session has a snapshot, so a cut index can say where the rest is.
+    const build = (readable: boolean): string[] => {
+      const blocks: string[] = [];
+      const at = (rel: string): string | undefined => (readable ? rel : undefined);
 
-    const rules = opts.rulesLoadedNatively || projectsOnly ? undefined : (verifiedFiles.get('global/RULES.md') ?? opts.rulesFallback)?.trim();
-    // Whole: a CLI not loading CLAUDE.md has no other copy of them.
-    if (rules) blocks.push(`## Global Rules\n${rules}`);
-    if (!projectsOnly) blocks.push(...ruleTopicBlocks(opts.ruleTopics));
+      const rules = opts.rulesLoadedNatively || projectsOnly ? undefined : (verifiedFiles.get('global/RULES.md') ?? opts.rulesFallback)?.trim();
+      // Whole: a CLI not loading CLAUDE.md has no other copy of them.
+      if (rules) blocks.push(`## Global Rules\n${rules}`);
+      if (!projectsOnly) blocks.push(...ruleTopicBlocks(opts.ruleTopics));
 
-    if (mode === 'full') {
-      const globalMem = verifiedFiles.get('global/MEMORY.md')?.trim();
-      if (globalMem) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS, 'global/MEMORY.md')}`);
-    }
-
-    for (const id of uniqueProjects) {
-      const crew = verifiedFiles.get(`projects/${id}/CREW.md`)?.trim();
-      if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipProse(crew, MAX_SCOPE_CHARS, `projects/${id}/CREW.md`)}`);
       if (mode === 'full') {
-        const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`)?.trim();
-        if (mem) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, `projects/${id}/MEMORY.md`)}`);
-        const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
-        if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, `projects/${id}/NOTES.md`)}`);
+        const globalMem = verifiedFiles.get('global/MEMORY.md')?.trim();
+        if (globalMem) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS, at('global/MEMORY.md'))}`);
       }
-      if (role === 'coordinator' && id === opts.coordinates) {
-        const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
-        if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipProse(coord, MAX_SCOPE_CHARS, `projects/${id}/COORDINATOR.md`)}`);
+
+      for (const id of uniqueProjects) {
+        const crew = verifiedFiles.get(`projects/${id}/CREW.md`)?.trim();
+        if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipProse(crew, MAX_SCOPE_CHARS, at(`projects/${id}/CREW.md`))}`);
+        if (mode === 'full') {
+          const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`)?.trim();
+          if (mem) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, at(`projects/${id}/MEMORY.md`))}`);
+          const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
+          if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, at(`projects/${id}/NOTES.md`))}`);
+        }
+        if (role === 'coordinator' && id === opts.coordinates) {
+          const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
+          if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipProse(coord, MAX_SCOPE_CHARS, at(`projects/${id}/COORDINATOR.md`))}`);
+        }
       }
-    }
 
-    if (mode === 'full' && folder) {
-      const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`)?.trim();
-      if (repoMem) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS, `repos/${folder}/MEMORY.md`)}`);
-    }
+      if (mode === 'full' && folder) {
+        const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`)?.trim();
+        if (repoMem) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS, at(`repos/${folder}/MEMORY.md`))}`);
+      }
 
-    if (!blocks.length) return undefined;
+      return blocks;
+    };
 
+    if (!build(mode === 'full').length) return undefined;
     const view = mode === 'full' ? this.writeSessionView(verifiedFiles) : undefined;
+    const blocks = build(view !== undefined);
 
     let lead: string;
     if (mode !== 'full') {
