@@ -417,7 +417,7 @@ export function contractRows(tmp: string): Row[] {
       const next = from < 0 ? -1 : brief.indexOf('\n## ', from);
       const block = from < 0 ? '' : brief.slice(from, next < 0 ? undefined : next);
       const whole = block.split('\n').includes(c.crowd.entry);
-      const namesLine = block.split('\n').find((l) => / by name only \(/.test(l)) ?? '';
+      const namesLine = block.split('\n').find((l) => /^(Older entries|Entries, newest first), by name only \(/.test(l)) ?? '';
       const named = namesLine.slice(namesLine.indexOf('): ') + 3).split(', ').includes(name);
       const wantWhole = c.crowd.newer === 0;
       const passed = wantWhole ? whole : named;

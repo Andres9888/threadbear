@@ -1885,6 +1885,11 @@ test('brief index: every file an entry links to is named, and only plain paths',
   const out = clipIndex(`# Memory\n\n${old}\n${indexOf(250).split('\n').slice(2).join('\n')}`, 6_000, 'projects/p/MEMORY.md');
   assert.deepEqual(namesOf(out).slice(-3), ['old-note.md', '../../global/topics/setup.md', 'local-setup']);
   assert.match(out, /^\(3 more entries are only in projects\/p\/MEMORY\.md\.\)$/m);
+
+  // Another scope's topic is a path, never a name here; nor is the tail of a URL or of a path in plain words.
+  const others = ['- [Repo](../../repos/~-dev-me-app/topics/setup.md) and [local](topics/local.md)', '- [Docs](https://example.com/topics/setup.md) — a web page', '- See ../../global/topics/setup.md for it', '- Plain words naming topics/worded.md here'].join('\n');
+  const named = namesOf(clipIndex(`# Memory\n\n${others}\n${indexOf(250).split('\n').slice(2).join('\n')}`, 6_000, 'projects/p/MEMORY.md'));
+  assert.deepEqual(named.slice(-3), ['worded', '../../repos/~-dev-me-app/topics/setup.md', 'local']);
 });
 
 test('brief index: an indented list, nested bullets and loose spacing', () => {
@@ -1896,6 +1901,10 @@ test('brief index: an indented list, nested bullets and loose spacing', () => {
   const out = clipIndex(indented, 6_000, 'global/MEMORY.md');
   assert.match(out.split('\n')[3]!, /^ - \[Topic 249\]/);
   assert.equal(namesOf(out).at(-1), 'topic-0');
+  // The same with no heading: its first line's indent isn't lost.
+  const bare = clipIndex(indented.split('\n').slice(2).join('\n'), 6_000, 'global/MEMORY.md');
+  assert.match(bare.split('\n')[1]!, /^ - \[Topic 249\]/);
+  assert.equal(namesOf(bare).at(-1), 'topic-0');
 
   // A nested bullet and a continuation line stay with their entry, and its topic is named with it.
   const nested = `${indexOf(100)}- [Parent](topics/parent.md) — first line\n  and its second line\n  - [Child](topics/child.md) — nested\n`;
@@ -1922,6 +1931,10 @@ test('brief index: one in sections, or prose, is cut at a line end and says how 
   const shown = cut.split('\n').filter((l) => l.startsWith('- Decision')).length;
   assert.match(cut, new RegExp(`\\(Cut here for length: ${200 - shown} more lines in projects/p/NOTES\\.md\\.\\)$`));
   assert.equal(clipProse('short', 6_000, 'projects/p/NOTES.md'), 'short');
+  // A rule that is one long line: most of it, not just the heading above it.
+  const para = clipProse(`# Crew\n${'word '.repeat(1_400)}`, 6_000);
+  assert.ok(para.length > 5_900 && para.length < 6_100);
+  assert.match(para, /^# Crew\nword word .*…\n\(Cut here for length\.\)$/);
 });
 
 test('brief index: with no snapshot to read, a cut names no file', () => {

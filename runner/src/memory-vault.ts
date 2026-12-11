@@ -654,7 +654,8 @@ export function clipProse(text: string, maxChars: number, rel?: string): string 
   const body = text.trim();
   if (body.length <= maxChars) return body;
   const at = body.lastIndexOf('\n', maxChars);
-  if (at <= 0) return `${cutAt(body, maxChars)}…\n(Cut here for length${rel ? `: the rest is in ${rel}` : ''}.)`;
+  // One long line (a rule that is a paragraph): most of it beats none of it.
+  if (at < maxChars / 2) return `${cutAt(body, maxChars)}…\n(Cut here for length${rel ? `: the rest is in ${rel}` : ''}.)`;
   const left = body
     .slice(at + 1)
     .split('\n')
@@ -670,16 +671,18 @@ function cutAt(text: string, n: number): string {
 
 // What an index entry is called when only its names are shown: for each file
 // it links to, a topic's name without `.md`, or any other file as written. A
-// link that isn't a plain path gives none (the names go in one line).
+// link that isn't a plain path gives none (the names go in one line), and
+// an entry with no link is named by a `topics/<name>.md` it mentions.
 function entryNames(entry: string): string[] {
   const out: string[] = [];
   for (const m of entry.matchAll(/\]\(([^)\s]+)\)/g)) {
     const target = m[1]!.replace(/^\.\//, '');
     const topic = /^topics\/([A-Za-z0-9][A-Za-z0-9._-]*)\.md$/.exec(target)?.[1];
     if (topic) out.push(topic);
-    else if (/^[A-Za-z0-9.][A-Za-z0-9._/-]*\.md$/.test(target)) out.push(target);
+    else if (/^[A-Za-z0-9.~][A-Za-z0-9._~/-]*\.md$/.test(target) && !target.includes('//')) out.push(target);
   }
-  if (!out.length) out.push(...indexTargets(entry).map((t) => t.slice(0, -'.md'.length)));
+  // No link at all: a topic it names in plain words, but not the tail of some other path.
+  if (!entry.includes('](')) for (const m of entry.matchAll(/(?:^|[\s(`'"])topics\/([A-Za-z0-9][A-Za-z0-9._-]*)\.md(?![A-Za-z0-9/])/g)) out.push(m[1]!);
   return [...new Set(out)];
 }
 
@@ -699,7 +702,8 @@ const MAX_ENTRY_CHARS = 600;
  * same brief.
  */
 export function clipIndex(text: string, maxChars: number, rel?: string, namesChars = MAX_NAMES_CHARS): string {
-  const body = text.trim();
+  // Not trim(): a list indented from its first line keeps that indent, which says how deep its own bullets are.
+  const body = text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
   if (body.length <= maxChars) return body;
   const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
   const bullet = /^(\s*)[-*+]\s/;
@@ -1279,16 +1283,16 @@ export class MemoryVault {
       if (!projectsOnly) blocks.push(...ruleTopicBlocks(opts.ruleTopics));
 
       if (mode === 'full') {
-        const globalMem = verifiedFiles.get('global/MEMORY.md')?.trim();
-        if (globalMem) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS, at('global/MEMORY.md'))}`);
+        const globalMem = verifiedFiles.get('global/MEMORY.md');
+        if (globalMem?.trim()) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS, at('global/MEMORY.md'))}`);
       }
 
       for (const id of uniqueProjects) {
         const crew = verifiedFiles.get(`projects/${id}/CREW.md`)?.trim();
         if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipProse(crew, MAX_SCOPE_CHARS, at(`projects/${id}/CREW.md`))}`);
         if (mode === 'full') {
-          const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`)?.trim();
-          if (mem) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, at(`projects/${id}/MEMORY.md`))}`);
+          const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`);
+          if (mem?.trim()) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, at(`projects/${id}/MEMORY.md`))}`);
           const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
           if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, at(`projects/${id}/NOTES.md`))}`);
         }
@@ -1299,16 +1303,17 @@ export class MemoryVault {
       }
 
       if (mode === 'full' && folder) {
-        const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`)?.trim();
-        if (repoMem) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS, at(`repos/${folder}/MEMORY.md`))}`);
+        const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`);
+        if (repoMem?.trim()) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS, at(`repos/${folder}/MEMORY.md`))}`);
       }
 
       return blocks;
     };
 
-    if (!build(mode === 'full').length) return undefined;
+    const hoped = build(mode === 'full');
+    if (!hoped.length) return undefined;
     const view = mode === 'full' ? this.writeSessionView(verifiedFiles) : undefined;
-    const blocks = build(view !== undefined);
+    const blocks = mode === 'full' && !view ? build(false) : hoped;
 
     let lead: string;
     if (mode !== 'full') {
