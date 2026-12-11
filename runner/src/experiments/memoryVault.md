@@ -4,7 +4,7 @@ name: Memory vault
 title: Unified git-backed Markdown memory vault shared across all providers and runners
 added: 2026-11-30
 on: false
-reminder: 44ae5d61
+reminder: c2e92ed5
 ---
 
 ## What it does
