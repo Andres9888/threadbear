@@ -103,6 +103,14 @@ export function toggleAt(z: Zoom, s: Space, at: { x: number; y: number }): Zoom 
   return zoomTo(z, s, a > 1.01 ? a : 2, at);
 }
 
+/** How big it's drawn, as a percent of actual size (the zoom pill's). */
+export function percent(z: Zoom, s: Space): number {
+  const { w } = s.natural;
+  // Fitting can draw a small picture bigger than it is, so not actual(s).
+  const fittedScale = w > 0 && Number.isFinite(w) ? fitted(s).w / w : 1;
+  return Math.max(1, Math.round(z.zoom * fittedScale * 100));
+}
+
 /** ⌘0, actual size, ⌘= and ⌘- (about the middle). */
 export function step(z: Zoom, s: Space, how: ZoomStep): Zoom {
   const v = viewOf(s);

@@ -126,7 +126,9 @@ impl PictureZoom {
 
     /// How big it's drawn, as a percent of actual size.
     pub fn percent(&self, space: Space) -> u32 {
-        (self.zoom / space.actual() * 100.).round().max(1.) as u32
+        // Fitting can draw a small picture bigger than it is, so not actual().
+        let fitted_scale = space.natural().map_or(1., |(w, _)| space.fitted().0 / w);
+        (self.zoom * fitted_scale * 100.).round().max(1.) as u32
     }
 
     pub fn place(&self, space: Space) -> Placed {
@@ -338,5 +340,19 @@ mod tests {
         };
         assert_eq!(space.fitted(), (500., 500.));
         assert_eq!(space.actual(), 1.);
+    }
+
+    #[test]
+    fn the_zoom_pill_says_how_big_it_is_against_its_pixels() {
+        let mut z = PictureZoom::default();
+        assert_eq!(z.percent(big()), 25);
+        z.step(big(), ZoomStep::Closer);
+        assert_eq!(z.percent(big()), 31);
+        let small = Space {
+            natural: (100., 50.),
+            upscale: true,
+            ..big()
+        };
+        assert_eq!(PictureZoom::default().percent(small), 500);
     }
 }

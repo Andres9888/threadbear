@@ -527,7 +527,9 @@ why. Clips play in place and sounds have a play bar; once you've clicked in
 the pane, Space plays or pauses the clip or sound you're on. Pinch or
 ⌘-scroll a picture to zoom in on it, drag or scroll with two fingers to move
 around it once it's zoomed, and double-click for actual size and back; once
-you've clicked it, ⌘=, ⌘- and ⌘0 zoom it too. Another option starts fitted. On Windows and
+you've clicked it, ⌘=, ⌘- and ⌘0 zoom it too. The same zoom pill as the
+picture viewer's (− 150% + | Fit) shows while the pointer's over a picture
+or it's zoomed. Another option starts fitted. On Windows and
 Linux, pictures, marks and notes render natively in the pane and clips, sounds
 and pages open in their own apps. A note with a small coloured ring points at
 part of the picture, circled there in the same colour; the pen on the pane's bar
@@ -799,7 +801,11 @@ the fitted size (or the picture's actual size, if that's bigger). Once it's
 zoomed in, drag or scroll with two fingers to move around it. Double-click
 goes between fitting and actual size, and ⌘=, ⌘- and ⌘0 zoom in, out and
 back to fitting while the picture has the keys (click the side pane's
-picture first; everywhere else they zoom the app's text). A new picture
+picture first; everywhere else they zoom the app's text). With a mouse, use
+the zoom pill in the picture's bottom-right corner, as on a reply's diagrams:
+− and + step out and in, Fit goes back to fitting, and it says how big the
+picture is drawn against its own pixels (100% is actual size). It shows while
+the pointer's over the picture, and stays while it's zoomed. A new picture
 starts fitted. Fitted, dragging the side pane's picture still drags out the
 file.
 

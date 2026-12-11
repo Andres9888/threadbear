@@ -3,7 +3,9 @@
 // or ⌘-scroll zooms about the point under the fingers; once zoomed, a drag
 // or a plain two-finger scroll pans; a double-click goes between fitting and
 // actual size; ⌘0, ⌘= and ⌘- fit and step while it has the keys (the app's
-// own text zoom keeps them everywhere else). A new picture starts fitted.
+// own text zoom keeps them everywhere else). A mouse uses the zoom pill
+// (− 150% + | Fit, rich_boxes.rs's), shown while the pointer's over it or
+// it's zoomed. A new picture starts fitted.
 // The maths is threadbear_core::picture_zoom.
 //
 // It's the same decoded picture drawn bigger: nothing is decoded again, so
@@ -37,6 +39,8 @@ pub(crate) struct ZoomPicture {
     /// Whether a click gives it the keys: not in the viewer, which holds
     /// them itself for Escape and the arrows, and steps it from there.
     takes_keys: bool,
+    /// The pointer's over it: the zoom pill shows, as on a reply's diagrams.
+    hovered: bool,
 }
 
 fn in_window(p: Placed, space: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -59,6 +63,7 @@ impl ZoomPicture {
             drag: None,
             focus: cx.focus_handle(),
             takes_keys,
+            hovered: false,
         }
     }
 
@@ -119,19 +124,32 @@ impl ZoomPicture {
     }
 
     /// For scripts: "zoom <percent of fitted>% at <x> <y>", the middle of
-    /// its space in the window, where a pinch or a click goes.
+    /// its space in the window, where a pinch or a click goes, and while
+    /// the zoom pill shows, ", pill <its percent>% fit at <x> <y>": where
+    /// its Fit button is (right 10 and bottom 10 in, 4 of padding, Fit
+    /// about 28 wide in a 28 high pill).
     #[cfg(feature = "automation")]
     pub(crate) fn describe(&self) -> String {
-        let Some((_, bounds)) = self.space() else {
+        let Some((space, bounds)) = self.space() else {
             return "zoom unknown (not drawn yet)".into();
         };
         let middle = bounds.center();
-        format!(
+        let mut out = format!(
             "zoom {}% at {} {}",
             (self.zoom.zoom() * 100.).round(),
             f32::from(middle.x).round(),
             f32::from(middle.y).round()
-        )
+        );
+        if self.image.is_some() && (self.hovered || self.zoom.is_zoomed()) {
+            let corner = bounds.bottom_right();
+            out.push_str(&format!(
+                ", pill {}% fit at {} {}",
+                self.zoom.percent(space),
+                (f32::from(corner.x) - 28.).round(),
+                (f32::from(corner.y) - 24.).round()
+            ));
+        }
+        out
     }
 
     fn local(bounds: Bounds<Pixels>, at: Point<Pixels>) -> (f32, f32) {
@@ -251,6 +269,29 @@ impl Render for ZoomPicture {
             window.request_animation_frame();
         }
         let overflows = placed.is_some_and(|(_, o, _)| o);
+        // The zoom pill, for a mouse with no pinch: while the pointer's over
+        // it or it's zoomed past fitting, as a reply's diagrams show theirs.
+        let pill = (self.image.is_some() && (self.hovered || self.zoom.is_zoomed()))
+            .then(|| self.space())
+            .flatten()
+            .map(|(space, _)| {
+                let me = cx.entity().downgrade();
+                let step = move |step: ZoomStep| {
+                    let me = me.clone();
+                    move |cx: &mut App| {
+                        me.update(cx, |this, cx| this.step(step, cx)).ok();
+                    }
+                };
+                crate::rich_boxes::zoom_pill(
+                    "zoom-picture",
+                    self.zoom.percent(space),
+                    crate::rich_boxes::FIT_TIP,
+                    step(ZoomStep::Further),
+                    step(ZoomStep::Closer),
+                    step(ZoomStep::Fit),
+                    cx,
+                )
+            });
         let picture = self.image.clone().zip(placed).map(|(image, (p, _, _))| {
             let words = self.fallback.clone();
             div()
@@ -293,6 +334,12 @@ impl Render for ZoomPicture {
             } else {
                 CursorStyle::Arrow
             })
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if this.hovered != *over {
+                    this.hovered = *over;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(|this, ev, _, cx| this.mouse_move(ev, cx)))
             .on_mouse_up(
@@ -349,5 +396,6 @@ impl Render for ZoomPicture {
                 .size_full(),
             )
             .children(picture)
+            .children(pill)
     }
 }

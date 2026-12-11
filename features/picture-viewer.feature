@@ -56,14 +56,18 @@ Feature: Looking at a picture in the transcript
     Then the viewer is closed
 
   @transcript.images
-  Scenario: A pinch zooms the picture, a double-click fits it, and the next picture starts fitted
+  Scenario: A pinch zooms the picture, its zoom pill's Fit or a double-click fits it, and the next picture starts fitted
     When I open the thread "Make uploads resume after a crash"
     And I open the line saying "Worked for 21s"
     And I click picture 1 of the row of 2 pictures
     Then the viewer shows picture 1 of 2 "progress-after.png"
     When I pinch in on the viewer's picture
     Then the viewer's picture is zoomed in
-    When I double-click the viewer's picture
+    And the viewer's zoom pill shows how big the picture is drawn
+    When I click Fit on the viewer's zoom pill
+    Then the viewer's picture is fitted
+    When I pinch in on the viewer's picture
+    And I double-click the viewer's picture
     Then the viewer's picture is fitted
     When I pinch in on the viewer's picture
     And I step the viewer forward

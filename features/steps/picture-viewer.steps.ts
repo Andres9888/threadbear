@@ -109,6 +109,25 @@ Then("the viewer's picture is zoomed in", async function (this: ThreadbearWorld)
   assert.ok(percent > 150, `zoomed to ${percent}% of fitted`);
 });
 
+// The zoom pill's part of the viewer's readout: its percent of actual size
+// and where its Fit button is.
+async function viewerPill(world: ThreadbearWorld): Promise<{ percent: number; x: number; y: number }> {
+  const out = await world.app.do({ cmd: 'viewer', zoom: true });
+  const m = /pill (\d+)% fit at (-?\d+) (-?\d+)/.exec(out);
+  if (!m) assert.fail(`viewer says "${out}", with no zoom pill`);
+  return { percent: Number(m[1]), x: Number(m[2]), y: Number(m[3]) };
+}
+
+Then("the viewer's zoom pill shows how big the picture is drawn", async function (this: ThreadbearWorld) {
+  const { percent } = await viewerPill(this);
+  assert.ok(percent > 0, `the pill says ${percent}%`);
+});
+
+When("I click Fit on the viewer's zoom pill", async function (this: ThreadbearWorld) {
+  const { x, y } = await viewerPill(this);
+  await this.app.do({ cmd: 'click-at', x, y });
+});
+
 Then("the viewer's picture is fitted", async function (this: ThreadbearWorld) {
   const deadline = Date.now() + 5_000;
   for (;;) {

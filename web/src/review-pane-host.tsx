@@ -14,7 +14,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { markStrokes, part, pathData, seedOf, type AgentMark, type DesignReview, type ReviewOption, type ReviewShot } from './review-model';
 import { fitWidth, pageLayout } from './review-pane-fit';
-import { FITTED, isZoomed, overflows, panBy, place, step as zoomStep, toggleAt, zoomAt, type Space, type Zoom } from './picture-zoom';
+import { FITTED, isZoomed, overflows, panBy, percent, place, step as zoomStep, toggleAt, zoomAt, type Space, type Zoom, type ZoomStep } from './picture-zoom';
 import './review-pane.css';
 
 /** Why the app stopped a page (html_canvas.rs, card_watch.rs): it's sent as its still from then on. */
@@ -161,6 +161,8 @@ function Shot(props: {
   }, [zoom]);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  // The pointer's over it: the zoom pill shows, as on the app's diagrams.
+  const [hovered, setHovered] = useState(false);
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -300,6 +302,36 @@ function Shot(props: {
     e.stopPropagation();
     setZoom((z) => zoomStep(z, space(), how));
   };
+  // The zoom pill, for a mouse with no pinch (the app's rich_boxes.rs
+  // zoom_pill): while the pointer's over it or it's zoomed past fitting.
+  const pillButton = (text: string, tip: string, how: ZoomStep) => (
+    <button
+      type="button"
+      className="rp-pill-button"
+      aria-label={tip}
+      title={tip}
+      onClick={(e) => {
+        e.stopPropagation();
+        setZoom((z) => zoomStep(z, space(), how));
+      }}
+    >
+      {text}
+    </button>
+  );
+  const pill =
+    zoomable && size.w > 0 && (hovered || zoomed) ? (
+      <div
+        className="rp-zoom-pill"
+        onPointerDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        {pillButton('−', 'Zoom out', 'further')}
+        <span className="rp-pill-percent">{percent(zoom, space())}%</span>
+        {pillButton('+', 'Zoom in', 'closer')}
+        <span className="rp-pill-sep" />
+        {pillButton('Fit', 'Reset zoom and position', 'fit')}
+      </div>
+    ) : null;
 
   const name = shot.title ?? (props.count > 1 ? `${index + 1} of ${props.count}` : '');
   const label = `${name || 'picture'}${isVideo ? ', video' : isAudio ? ', sound' : isPage ? ', page' : ''}`;
@@ -316,6 +348,8 @@ function Shot(props: {
         tabIndex={zoomable ? -1 : undefined}
         title={zoomable ? 'Pinch or ⌘-scroll to zoom, double-click for actual size' : undefined}
         onKeyDown={zoomKeys}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
         onDoubleClick={(e) => {
           if (!zoomable) return;
           const at = local(e);
@@ -368,6 +402,7 @@ function Shot(props: {
           />
         ) : null}
         {stopped ? <div className="rp-stopped">{stopped}</div> : null}
+        {pill}
         {isVideo && mediaUrl && started ? (
           <video
             ref={take}

@@ -1643,7 +1643,29 @@ fn picture_body(
     } else {
         FIT_TIP
     };
-    let pill = show_pill.then(|| zoom_pill(block, info, fit_tip, store, cx));
+    let pill = show_pill.then(|| {
+        let (id, kind, natural) = (block.id.clone(), block.kind, info.natural);
+        let (out_store, out_id) = (store.clone(), id.clone());
+        let (in_store, in_id) = (store.clone(), id.clone());
+        let (fit_store, fit_id) = (store.clone(), id.clone());
+        zoom_pill(
+            &format!("rich-{id}"),
+            info.view.zoom_percent(),
+            fit_tip,
+            move |cx| {
+                out_store.update(cx, |s, cx| {
+                    s.zoom_by_center(&out_id, kind, natural, 0.8, cx)
+                })
+            },
+            move |cx| {
+                in_store.update(cx, |s, cx| {
+                    s.zoom_by_center(&in_id, kind, natural, 1.25, cx)
+                })
+            },
+            move |cx| fit_store.update(cx, |s, cx| s.fit_view(&fit_id, kind, natural, cx)),
+            cx,
+        )
+    });
 
     let vp_slot = info.vp_slot.clone();
     let (id, kind, natural) = (block.id.clone(), block.kind, info.natural);
@@ -1737,12 +1759,16 @@ fn floating(cx: &App) -> Floating {
     }
 }
 
-/// Floating frosted zoom pill anchored in the viewport's bottom-right corner.
-fn zoom_pill(
-    block: &RichBlock,
-    info: &BoxRender,
+/// Floating frosted zoom pill anchored in its space's bottom-right corner,
+/// "− 150% + | Fit": a reply's diagrams and the zoomable pictures
+/// (zoom_picture.rs). A press on it stays with it: no pan, drag or close.
+pub(crate) fn zoom_pill(
+    id: &str,
+    percent: impl std::fmt::Display,
     fit_tip: &'static str,
-    store: &Entity<RichStore>,
+    zoom_out: impl Fn(&mut App) + 'static,
+    zoom_in: impl Fn(&mut App) + 'static,
+    fit: impl Fn(&mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let Floating {
@@ -1752,12 +1778,8 @@ fn zoom_pill(
         muted: pill_muted,
     } = floating(cx);
     let pill_sep = pill_border;
-    let (id, kind, natural) = (block.id.clone(), block.kind, info.natural);
-    let (out_store, out_id) = (store.clone(), id.clone());
-    let (in_store, in_id) = (store.clone(), id.clone());
-    let (fit_store, fit_id) = (store.clone(), id.clone());
     h_flex()
-        .id(SharedString::from(format!("rich-zoom-pill-{id}")))
+        .id(SharedString::from(format!("{id}-zoom-pill")))
         .absolute()
         .right(px(10.))
         .bottom(px(10.))
@@ -1770,18 +1792,16 @@ fn zoom_pill(
         .border(gpui_kit::px(0.5))
         .border_color(pill_border)
         .shadow_md()
+        // Stopped here, a press is never a click on what's under the pill
+        // (the viewer closes on one), a pan or a drag.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(pill_button(
-            format!("rich-zout-{id}"),
+            format!("{id}-zout"),
             "−",
             ZOOM_OUT_TIP,
             pill_fg,
             cx,
-            move |cx| {
-                out_store.update(cx, |s, cx| {
-                    s.zoom_by_center(&out_id, kind, natural, 0.8, cx)
-                })
-            },
+            zoom_out,
         ))
         .child(
             div()
@@ -1790,28 +1810,24 @@ fn zoom_pill(
                 .justify_center()
                 .text_size(px(11.5))
                 .text_color(pill_muted)
-                .child(format!("{}%", info.view.zoom_percent())),
+                .child(format!("{percent}%")),
         )
         .child(pill_button(
-            format!("rich-zin-{id}"),
+            format!("{id}-zin"),
             "+",
             ZOOM_IN_TIP,
             pill_fg,
             cx,
-            move |cx| {
-                in_store.update(cx, |s, cx| {
-                    s.zoom_by_center(&in_id, kind, natural, 1.25, cx)
-                })
-            },
+            zoom_in,
         ))
         .child(div().w(gpui_kit::px(1.)).h(px(14.)).mx(px(2.)).bg(pill_sep))
         .child(pill_button(
-            format!("rich-zfit-{id}"),
+            format!("{id}-zfit"),
             "Fit",
             fit_tip,
             pill_fg,
             cx,
-            move |cx| fit_store.update(cx, |s, cx| s.fit_view(&fit_id, kind, natural, cx)),
+            fit,
         ))
         .into_any_element()
 }
@@ -1828,6 +1844,7 @@ fn pill_button(
     let btn = div()
         .id(SharedString::from(id))
         .role(Role::Button)
+        .aria_label(tip)
         .h(px(22.))
         .min_w(px(24.))
         .px(px(6.))
@@ -1841,7 +1858,10 @@ fn pill_button(
         .text_color(fg)
         .hover(move |s| s.bg(hover))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| action(cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            action(cx)
+        })
         .child(label);
     crate::highlights::tipped(btn, tip).into_any_element()
 }
