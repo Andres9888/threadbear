@@ -151,6 +151,7 @@ impl ZoomPicture {
         }
         if self.takes_keys {
             window.focus(&self.focus, cx);
+            crate::web_panels::keyboard_to_app(window);
         }
         if ev.click_count == 2 {
             if let Some((space, bounds)) = self.space() {
@@ -253,6 +254,8 @@ impl Render for ZoomPicture {
         });
         div()
             .id("zoom-picture")
+            .role(Role::Image)
+            .aria_label("Picture: pinch or ⌘-scroll to zoom, double-click to fit")
             .track_focus(&self.focus)
             .relative()
             .size_full()

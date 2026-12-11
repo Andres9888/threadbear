@@ -73,7 +73,7 @@ export function overflows(p: Placed, s: Space): boolean {
 }
 
 /** Zooms to `zoom`, keeping the picture's point under `at` where it is. */
-export function zoomTo(z: Zoom, s: Space, zoom: number, at: { x: number; y: number }): Zoom {
+function zoomTo(z: Zoom, s: Space, zoom: number, at: { x: number; y: number }): Zoom {
   if (!Number.isFinite(zoom)) return z;
   const old = place(z, s);
   const u = Math.min(1, Math.max(0, (at.x - old.left) / Math.max(1, old.width)));
