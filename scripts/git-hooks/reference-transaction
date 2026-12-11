@@ -1,5 +1,5 @@
 #!/bin/sh
-# threadbear-reference-transaction 2
+# threadbear-reference-transaction 3
 #
 # Git's reference-transaction hook for this repo: refuses an agent moving
 # main here by hand, and says how main moves instead
@@ -39,12 +39,13 @@
 # rebase with main checked out, `git update-ref`, `git branch -f`,
 # `git fetch . x:main`, a push into this repo. A main that isn't there yet
 # (a clone, an init) is made as usual. Not a file written under .git by
-# hand, nor git told to run no hooks, nor the repo's own hook-free git
-# (runner/scripts/deploy-git.mjs and the scripts that bring a release in
-# through it, which are for a thread's branch), nor the few git commands
-# that write a ref without asking (`git branch -C` over a main nobody has
-# checked out, `git reflog delete --updateref`): this is a guard against
-# the habit, not a lock (Codex's review, 10 Dec 2026).
+# hand, nor git told to run no hooks, nor the few git commands that write a
+# ref without asking (`git branch -C` over a main nobody has checked out,
+# `git reflog delete --updateref`): this is a guard against the habit, not
+# a lock (Codex's review, 10 Dec 2026). The repo's own hook-free git, run
+# by hand (runner/scripts/deploy-git.mjs), runs this file from its own
+# checkout in an agent's shell, and the scripts that bring a release in
+# through it refuse a checkout on main there (safe-git.ts, movesMainByHand).
 
 [ "${1:-}" = prepared ] || exit 0
 [ -n "${THREADBEAR_THREAD_ID:-}${CLAUDECODE:-}" ] || exit 0

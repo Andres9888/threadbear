@@ -1179,12 +1179,18 @@ it ran `tb land` next.
   hash, and fails until both are brought up).
 - Not a lock, like the push hook. These get past it: `git -c
   core.hooksPath=`, an edit to `.git/hooks`, a ref file written straight
-  into `.git`, the repo's own hook-free git (`runner/scripts/deploy-git.mjs`
-  and the release scripts built on it, which are for a thread's branch),
-  and the few git commands that write a ref without asking a hook (`git
-  branch -C` over a main checked out nowhere, `git reflog delete
+  into `.git`, and the few git commands that write a ref without asking a
+  hook (`git branch -C` over a main checked out nowhere, `git reflog delete
   --updateref`). It stops the habit and the first idea, which is what the
   eval saw.
+- The repo's own git runs no hooks (`runner/src/safe-git.ts`), and three
+  tools built on it can be run by hand. In an agent's shell they hold to
+  the same rule: `node runner/scripts/deploy-git.mjs <dir> <git command>`
+  runs with this checkout's own `scripts/git-hooks` as its hooks (so a
+  merge or `update-ref` of main through it is refused like any other), and
+  `scripts/merge-prepared.sh` and `scripts/replay-over-format.sh` refuse a
+  checkout that is on main before they start. In your own terminal, in
+  setup and in the runner they run as before, with no hooks.
 - `git pack-refs` and `git gc` pass: they only move main from its own file
   into `packed-refs`. On a Mac's disk `refs/heads/MAIN` is main's file too,
   so capitals count as main where git's `core.ignorecase` is on, and not on

@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { untrustedGitRunSync, untrustedGitEnv, gitProgram, verifyGitObjectsSync } from '../src/safe-git.ts';
+import { untrustedGitRunSync, untrustedGitEnv, gitProgram, verifyGitObjectsSync, movesMainByHand, NOT_ON_MAIN } from '../src/safe-git.ts';
 
 // GIT_CONFIG_GLOBAL is the literal /dev/null, which git maps to its own empty
 // file on every system: Git for Windows can't open Node's os.devNull
@@ -26,6 +26,28 @@ export function git(cwd, args, opts = {}) {
   const r = gitResult(cwd, args, { ...opts, bytes: opts.encoding === 'buffer' });
   if (!r.ok) throw new Error(`git ${args.join(' ')} failed: ${r.stderr.trim()}`);
   return opts.encoding === 'buffer' ? r.bytes : r.stdout.trim();
+}
+
+// In an agent's shell, a checkout on main isn't one to merge or replay into
+// by hand (safe-git.ts, movesMainByHand): scripts/merge-prepared.mjs asks
+// before it starts. A fork whose main moves by hand has said so in its
+// config, as for the hooks.
+export function refuseOnMain(cwd) {
+  if (!movesMainByHand()) return;
+  if (gitResult(cwd, ['symbolic-ref', '-q', 'HEAD']).stdout.trim() !== 'refs/heads/main') return;
+  if (gitResult(cwd, ['config', '--type=bool', '--get', 'threadbear.pushMainByHand']).stdout.trim() === 'true') return;
+  throw new Error(NOT_ON_MAIN);
+}
+
+// Run as a command in an agent's shell, any git at all goes through here
+// with no hooks, a move of main among it. So there it runs with this
+// checkout's own scripts/git-hooks as its hooks and nothing else's: the
+// three that refuse a hand push or move of main, from the same tree as this
+// file, never the target's .git/hooks. Anywhere else (a person's terminal,
+// setup, the runner) it runs none, as before.
+const OWN_HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'git-hooks');
+export function byHandArgs(args) {
+  return movesMainByHand() && fs.existsSync(path.join(OWN_HOOKS, 'reference-transaction')) ? ['-c', `core.hooksPath=${OWN_HOOKS}`, ...args] : args;
 }
 
 export function refuseSubstitutes(cwd) {
@@ -290,6 +312,6 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   if (process.argv[2] === '--copy-launcher') { try { copyVerifiedLauncher(process.argv[3], process.argv[4]); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); } }
   if (process.argv[2] === '--check-lists') process.exit(checkLists(process.argv[3], process.argv[4], process.argv[5]) ? 0 : 1);
   if (process.argv[2] === '--matches-release') process.exit(releaseMatches(process.argv[3], process.argv[4], process.argv[5]) ? 0 : 1);
-  const r = gitResult(process.argv[2], process.argv.slice(3), { bytes: true });
+  const r = gitResult(process.argv[2], byHandArgs(process.argv.slice(3)), { bytes: true });
   process.stdout.write(r.bytes ?? r.stdout); process.stderr.write(r.stderr); process.exitCode = r.code < 0 ? 1 : r.code;
 }

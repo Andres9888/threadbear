@@ -302,6 +302,44 @@ test("packing refs isn't a move of main: git pack-refs and git gc pass, and a de
   }
 });
 
+// The repo's own git runs no hooks (safe-git.ts), and three tools built on
+// it can be run by hand: Codex's review of the hooks found that
+// `node runner/scripts/deploy-git.mjs . merge --ff-only thread/x` in main's
+// checkout moved main past them (10 Dec 2026).
+test("the repo's own hook-free git, run by hand in an agent's shell, doesn't move main either", POSIX, () => {
+  const { root, main, wt, at, untouched } = repos();
+  const node = (env: NodeJS.ProcessEnv, cwd: string, script: string, ...args: string[]): Run => spawnSync(process.execPath, [path.join(ROOT, script), ...args], { cwd, env, encoding: 'utf8' });
+  const tool = (env: NodeJS.ProcessEnv, cwd: string, ...args: string[]) => node(env, cwd, 'runner/scripts/deploy-git.mjs', cwd, ...args);
+  for (const args of [['merge', '--ff-only', 'thread/x'], ['update-ref', 'refs/heads/main', 'thread/x'], ['reset', '--keep', 'thread/x'], ['update-ref', 'main', 'thread/x']]) {
+    const r = tool(agent, main, ...args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr, /Not (moved|made): /, args.join(' '));
+    untouched(`deploy-git.mjs ${args.join(' ')}`);
+  }
+  assert.notEqual(tool(agent, wt, 'update-ref', 'refs/heads/main', 'thread/x').status, 0);
+  untouched('deploy-git.mjs update-ref, from a worktree');
+  // What it's for still works there: reads anywhere, and a merge into a thread's own branch.
+  assert.equal(tool(agent, main, 'rev-parse', 'HEAD').stdout.trim(), at);
+  assert.equal(git(wt, 'commit', '-q', '--allow-empty', '-m', 'on the branch') + tool(agent, wt, 'merge', '--no-ff', '-m', 'main brought in', 'main').stderr, '');
+  // The two scripts that bring a release in are for a thread's branch: on main they say so before anything else.
+  const prepared = path.join(root, 'prepared');
+  fs.mkdirSync(prepared);
+  fs.writeFileSync(path.join(prepared, 'base'), `${at}\n`);
+  fs.writeFileSync(path.join(prepared, 'commit'), `${git(wt, 'rev-parse', 'thread/x')}\n`);
+  const NOT_DONE = /Not done: this checkout is on main, and this repo's main moves only by landing[\s\S]*`tb land` there/;
+  for (const [script, ...args] of [['scripts/merge-prepared.mjs', prepared, '-m', 'a release'], ['runner/src/format-replay.ts', 'thread/x'], ['runner/src/format-replay.ts', '--merge', 'thread/x']]) {
+    const r = node(agent, main, script!, ...args);
+    assert.notEqual(r.status, 0, script);
+    assert.match(r.stdout + r.stderr, NOT_DONE, script);
+    untouched(script!);
+    assert.doesNotMatch(node(agent, wt, script!, ...args).stdout + node(agent, wt, script!, ...args).stderr, /Not done: /, `${script} on a thread's branch`);
+    assert.doesNotMatch(node({ ...agent, THREADBEAR_MOVE_MAIN: '1' }, main, script!, ...args).stdout + node(person, main, script!, ...args).stdout, /Not done: /, `${script}, the landing's own or a person's`);
+  }
+  // A person's terminal and setup run it with no hooks, as before.
+  assert.equal(tool(person, wt, 'update-ref', 'refs/heads/main', 'thread/x').status, 0);
+  assert.equal(git(main, 'rev-parse', 'main'), git(wt, 'rev-parse', 'thread/x'));
+});
+
 test("a person's shell, the landing's own git, a fork that says so and a new repo's first main all pass", POSIX, () => {
   const { root, main, wt, at } = repos();
   const tip = git(wt, 'rev-parse', 'thread/x');
@@ -370,7 +408,7 @@ test("each hook is installed by itself: someone else's is left alone and said on
   // worktree's setup would put back a hook that was changed and not
   // renumbered, for every worktree (both commits of 10 Dec 2026 said 1).
   // A changed hook gets the next number on its second line, then its row here.
-  const NUMBERED: Record<string, [number, string]> = { 'pre-push': [2, 'b51b8dcb000d30f0'], 'reference-transaction': [2, 'd090c619e171ce01'], 'pre-rebase': [2, '4c891e7fd2ca82d9'] };
+  const NUMBERED: Record<string, [number, string]> = { 'pre-push': [2, 'b51b8dcb000d30f0'], 'reference-transaction': [3, '021f2837702c2654'], 'pre-rebase': [2, '4c891e7fd2ca82d9'] };
   for (const [name, [number, hash]] of Object.entries(NUMBERED)) {
     const text = fs.readFileSync(path.join(HOOKS, name), 'utf8');
     assert.equal(text.split('\n')[1], `# threadbear-${name} ${number}`, name);

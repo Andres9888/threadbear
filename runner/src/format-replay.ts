@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { untrustedGit, untrustedGitEnv, verifiedGitBlob, verifyGitObjects } from './safe-git.ts';
+import { untrustedGit, untrustedGitEnv, verifiedGitBlob, verifyGitObjects, movesMainByHand, NOT_ON_MAIN } from './safe-git.ts';
 
 const FORMAT_LIST = '.git-blame-ignore-revs';
 
@@ -965,6 +965,13 @@ async function cli(argv: string[]): Promise<number> {
   if (!top) {
     say('Not in a git checkout.');
     return 2;
+  }
+  // Both ways end by moving the branch checked out. In an agent's shell
+  // that isn't main (safe-git.ts, movesMainByHand); tb land's own use of
+  // this file is the functions below, not this command.
+  if (movesMainByHand() && (await git(top, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim() === 'refs/heads/main' && (await git(top, ['config', '--type=bool', '--get', 'threadbear.pushMainByHand'])).stdout.trim() !== 'true') {
+    say(NOT_ON_MAIN);
+    return 1;
   }
   const status = await out(top, ['status', '--porcelain', '--untracked-files=no']);
   if (status) {
