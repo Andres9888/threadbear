@@ -4,7 +4,7 @@
     {
       "kind": "changed",
       "title": "Usage over 30 and 90 days",
-      "text": "The menu on the Usage chart now picks Today, 7, 30 or 90 days (90 days goes by the week), and the third number adds up the range you picked.",
+      "text": "The menu on the Usage chart now picks Today, 7, 30 or 90 days (90 days goes by the week), and with 30 or 90 days the third number adds up that range.",
       "media": {
         "type": "clip",
         "src": "usage-90-days.mp4",
@@ -30,7 +30,7 @@
   ],
   "added": [],
   "changed": [
-    "A live page in a reply is now a small bar with its title. Click it and the page runs in the side pane, where you can widen it.",
+    "On the Mac, a live page in a reply is now a small bar with its title. Click it and the page runs in the side pane, where you can widen it.",
     "Shared threads and your threads on the website now look like the Mac app."
   ],
   "fixed": [
