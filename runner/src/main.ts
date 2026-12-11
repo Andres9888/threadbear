@@ -46,6 +46,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
+import { ASK_EXPERIMENT, askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
@@ -1566,6 +1567,17 @@ async function main(): Promise<void> {
     loginDirs: () => accounts.list(),
     settings: () => peekRunnerJson(cfg.home).archive,
   });
+  // Asking the Open Anything box for a thread by what it's about (thread-ask.ts).
+  const threadAsk = new ThreadAsk({
+    on: () => experimentOn(cfg.home, ASK_EXPERIMENT),
+    threads: () =>
+      [...runner.threads.values()].flatMap((t) => {
+        const status = runner.threadStatus(t.rec.id);
+        return status ? [{ rec: t.rec, state: status === 'inbox' ? ('open' as const) : status === 'snoozed' ? ('hibernating' as const) : status }] : [];
+      }),
+    models,
+    now: () => realClock.now(),
+  });
   // Recipes (recipes.ts): the main Mac's techniques worth keeping, each set
   // up by a thread of its own and switched on and off from the app.
   const recipes = new Recipes({
@@ -1759,6 +1771,7 @@ async function main(): Promise<void> {
       refreshLimits: (opts) => (draining ? Promise.resolve() : runner.refreshLimits(opts)),
     }),
     ...archiveMethods(agentArchive),
+    ...askMethods(threadAsk),
   };
   const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
   const readArtifactFile = (filePath: string, expectedDigest?: string): { bytes: Buffer; digest: string } => {
@@ -2687,6 +2700,8 @@ async function main(): Promise<void> {
     spareWeek.stop();
     mailWatch.stop();
     agentArchive.shutdown();
+    // A CLI started ahead for the Open Anything box (thread-ask.ts).
+    models.stopWarm();
     recipes.stop();
     clearInterval(movesTimer);
     moves.close();
@@ -2767,6 +2782,8 @@ async function main(): Promise<void> {
       spareWeek.stop();
       // And keeps Agent Archive's list and builds its sync (THREADBEAR-2J).
       agentArchive.stop();
+      // The app asks the new release from here on (thread-ask.ts).
+      models.stopWarm();
       librarian.stop();
       recipes.stop();
       clearInterval(movesTimer);

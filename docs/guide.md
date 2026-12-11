@@ -2480,6 +2480,20 @@ opens, and ⌘Return opens beside: a thread in a panel of its own, or a panel
 next to the main one. Esc or a click outside puts it away, and ⌘K again does
 too.
 
+With the `askBox` experiment on ([Experiments](#experiments)), you can also
+describe a thread when its name won't come: "the thread uploading the footage
+from filming today". A sentence, or words nothing matches, is handed to the
+librarian's small model once you stop typing, with a Looking row under a
+Librarian heading while it works, about two seconds. Then up to three threads
+are listed there, each with the librarian's line on where it's up to, and the
+ones it isn't sure of dimmer. Press Return while it's looking and the first
+opens by itself if the librarian is sure of it; a maybe waits for you to pick
+it. Words that find things without naming any ("footage") get one quiet last
+row instead, Ask the librarian, asked with Tab. A name you're sure of ("usage",
+the start of a thread's title) opens exactly as before, with no model asked.
+Only this runner's threads are looked through, and never one in a private
+folder.
+
 ## Keyboard shortcuts
 <!-- slug: keyboard -->
 

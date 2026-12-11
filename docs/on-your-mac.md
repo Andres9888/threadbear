@@ -1126,6 +1126,19 @@ output cannot renew image work. Rejected oversized output imports no images.
   threads that name that thread or read alike, their open questions and
   the start of their agent's last message, to tick off any you have
   already settled.
+  With the `askBox` experiment on, a sentence typed into the Open Anything
+  box (⌘K) goes to Haiku the same way, with one line for each of this
+  runner's threads that isn't archived, the 50 archived ones active most
+  recently and the 100 others sharing most words with it: the start of its
+  id, its state, when it was last active, its title, the librarian's line
+  on where it's up to and its search words. Never a thread in a private
+  folder, or one that was in one. While the box is open the runner keeps
+  one `claude` started and waiting in the same empty folder
+  (`--input-format stream-json`, with the same lock-down as `claude -p`),
+  so the answer skips its start-up. Nothing goes to the model until you
+  ask; that process is stopped after 90 seconds unasked, when the runner
+  stops, and as soon as it has answered, and an ask gives up after 20
+  seconds.
   Mike's publishing runner also sends commit messages to Opus through its
   Claude pool when preparing a daily release, to write the plain-language release notes.
   The input includes subjects and bodies of merged commits, including pull requests.
