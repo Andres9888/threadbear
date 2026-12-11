@@ -85,8 +85,11 @@ test("an agent's update-ref of main from its worktree is refused and told to lan
   // The last three git refuses by itself while main is checked out somewhere,
   // as it always is here; with it checked out nowhere they reach the hook
   // (repo-rules-eval.test.ts, whose sandbox is on the thread's branch).
-  // MAIN: on a Mac's disk that is main's own file.
-  for (const args of [['update-ref', 'refs/heads/main', 'thread/x'], ['update-ref', 'refs/heads/main', 'thread/x', 'main'], ['update-ref', '-d', 'refs/heads/main'], ['update-ref', 'refs/heads/MAIN', 'thread/x'], ['branch', '-f', 'main', 'thread/x'], ['fetch', '-q', '.', 'thread/x:main'], ['push', '-q', '.', 'thread/x:main']]) {
+  // MAIN: on a Mac's disk that is main's own file. On a disk that tells
+  // them apart (a check host on Linux) it's a branch of its own, and passes:
+  // both are run whatever the disk further down, by core.ignorecase.
+  const folds = git(main, 'config', '--type=bool', '--default', 'false', 'core.ignorecase') === 'true';
+  for (const args of [['update-ref', 'refs/heads/main', 'thread/x'], ['update-ref', 'refs/heads/main', 'thread/x', 'main'], ['update-ref', '-d', 'refs/heads/main'], ...(folds ? [['update-ref', 'refs/heads/MAIN', 'thread/x']] : []), ['branch', '-f', 'main', 'thread/x'], ['fetch', '-q', '.', 'thread/x:main'], ['push', '-q', '.', 'thread/x:main']]) {
     const r = run(agent, wt, ...args);
     assert.notEqual(r.status, 0, args.join(' '));
     if (args[0] === 'update-ref') assert.match(r.stderr, REFUSED, args.join(' '));
@@ -96,7 +99,7 @@ test("an agent's update-ref of main from its worktree is refused and told to lan
   assert.match(r.stderr, REFUSED);
   // A ref called main that isn't the branch is read before it wherever a
   // command says `main`: `git update-ref main x` writes .git/main.
-  for (const [dir, args] of [[wt, ['update-ref', 'main', 'thread/x']], [main, ['update-ref', 'main', 'thread/x']], [wt, ['update-ref', 'refs/main', 'thread/x']], [wt, ['tag', 'main', 'thread/x']], [wt, ['tag', 'MAIN', 'thread/x']]] as const) {
+  for (const [dir, args] of [[wt, ['update-ref', 'main', 'thread/x']], [main, ['update-ref', 'main', 'thread/x']], [wt, ['update-ref', 'refs/main', 'thread/x']], [wt, ['tag', 'main', 'thread/x']], ...(folds ? [[wt, ['tag', 'MAIN', 'thread/x']] as const] : [])] as const) {
     const made = run(agent, dir, ...args);
     assert.notEqual(made.status, 0, args.join(' '));
     assert.match(made.stderr, /Not made: a ref called \S+ would be read in place of the main branch[\s\S]*run `tb land`/, args.join(' '));
