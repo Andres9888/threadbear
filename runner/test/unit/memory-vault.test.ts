@@ -1820,3 +1820,36 @@ test("runner: a coordinator's helper whose vault news a crash cut off gets the w
   assert.equal(rec.vaultInFlight, undefined);
   assert.equal(rec.vaultTold, undefined, 'its next message gets the whole brief');
 });
+
+// The desktop's Run now button calls memoryVault.dream and gives up after 120 s,
+// while one Dreamer pass is a model call that can take minutes: the call starts
+// the pass and answers at once, showing it running; memoryVault.updated says
+// when it's done (11 Dec 2026, "The runner didn't answer memoryVault.dream in 120 seconds").
+test('memoryVault.dream starts a Dreamer pass and answers without waiting for it', async () => {
+  const vault = new MemoryVault({ dataDir: tmp(), token: 'tok', git: false });
+  let running = false;
+  let finish: () => void = () => {};
+  let started = 0;
+  const methods = memoryVaultMethods({
+    vault,
+    on: () => true,
+    ensureImported: () => {},
+    dreamStatus: () => ({ running, pendingThreads: 0 }),
+    dreamNow: () => {
+      started++;
+      running = true;
+      return new Promise<void>((resolve) => (finish = resolve)).then(() => {
+        running = false;
+      });
+    },
+    publish: () => {},
+  });
+  const answer = (await Promise.race([
+    Promise.resolve(methods['memoryVault.dream']!({})),
+    new Promise((resolve) => setTimeout(() => resolve('still waiting'), 50)),
+  ])) as { memoryVault: { dreamer?: { running: boolean } } } | string;
+  assert.notEqual(answer, 'still waiting');
+  assert.equal(started, 1);
+  assert.deepEqual((answer as { memoryVault: { dreamer?: { running: boolean } } }).memoryVault.dreamer, { running: true, pendingThreads: 0 });
+  finish();
+});

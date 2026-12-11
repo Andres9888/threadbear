@@ -1742,6 +1742,7 @@ async function main(): Promise<void> {
       ensureImported: ensureVaultImported,
       dreamStatus: () => librarian.dreamStatus(),
       dreamNow: () => librarian.dreamSweep({ force: true }),
+      onDreamError: (e) => log.warn('librarian dreamer pass failed', { error: String(e) }),
       publish: () => {
         runner.publish({ method: 'memoryVault.updated', params: {} });
         // An approved RULES.md goes to CLAUDE.md now, not at the next minute.
