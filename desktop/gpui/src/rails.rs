@@ -37,6 +37,10 @@ const NAMED_HEIGHT: f32 = 44.;
 const NAMED_ICON_HEIGHT: f32 = 24.;
 /// Between the bar's buttons, and what's left under the last one.
 const GAP: f32 = 4.;
+/// Between named buttons: enough that each name reads as its own icon's, not
+/// the next one's (Mike found 4 "a little too crowded" and picked 10 from
+/// three, 11 Dec).
+const NAMED_GAP: f32 = 10.;
 const FOOT_PAD: f32 = 10.;
 /// The least between the views and the foot.
 const SPACE: f32 = 8.;
@@ -54,7 +58,7 @@ fn names_fit(height: f32, views: usize, foot: usize, zoomed: impl Fn(f32) -> f32
     height
         >= zoomed(crate::header::HEADER_HEIGHT)
             + buttons * zoomed(NAMED_HEIGHT)
-            + gaps * zoomed(GAP)
+            + gaps * zoomed(NAMED_GAP)
             + zoomed(SPACE)
             + zoomed(FOOT_PAD)
 }
@@ -600,8 +604,10 @@ impl Threadbear {
 
     /// How many buttons the bar has just now, the views and the foot's.
     fn activity_counts(&self) -> (usize, usize) {
-        let views =
-            2 + usize::from(self.schedules_supported) + 2 * usize::from(self.projects_supported);
+        let views = 2
+            + usize::from(self.schedules_supported)
+            + 2 * usize::from(self.projects_supported)
+            + usize::from(self.live_pages.on);
         let foot = 3 + usize::from(self.setup_shows_icon());
         (views, foot)
     }
@@ -915,6 +921,7 @@ impl Threadbear {
         NAMES.with(|n| n.set(names));
         let views = self.activity_views(names, cx);
         let foot = self.activity_foot(names, window, cx);
+        let gap = if names { NAMED_GAP } else { GAP };
         let hairline = cx.theme().border;
         div()
             .relative()
@@ -938,7 +945,7 @@ impl Threadbear {
                     .size_full()
                     .items_center()
                     .pb(px(FOOT_PAD))
-                    .gap(px(GAP))
+                    .gap(px(gap))
                     .child(self.window_grip())
                     // The views together, for the tour to light up (not the
                     // icons at the foot), over the lit square on its way.
@@ -946,7 +953,7 @@ impl Threadbear {
                         v_flex()
                             .relative()
                             .items_center()
-                            .gap(px(GAP))
+                            .gap(px(gap))
                             .child(lit_marker(style::primary_opacity(cx, 0.08)))
                             .children(views)
                             .children(crate::tour::mark(
@@ -1205,11 +1212,10 @@ mod corner_tests {
 
     #[test]
     fn the_names_show_in_a_window_with_room_for_every_button() {
-        // Mike's bar on the morning of 11 Dec: five views and a foot of five,
-        // 540 points.
+        // Five views and a foot of five: 606 points at the 10 pt gap.
         assert!(names_fit(917., 5, 5, plain));
-        assert!(names_fit(540., 5, 5, plain));
-        assert!(!names_fit(539., 5, 5, plain));
+        assert!(names_fit(606., 5, 5, plain));
+        assert!(!names_fit(605., 5, 5, plain));
     }
 
     #[test]
@@ -1220,28 +1226,31 @@ mod corner_tests {
     }
 
     #[test]
-    fn the_bar_without_connectors_and_runners_keeps_its_names_in_the_shortest_window() {
+    fn the_bar_without_connectors_and_runners_needs_498_points() {
         // Five views, then Updates, Usage and Settings (Connectors and
-        // Runners went into Settings on 11 Dec 2026): 444 points. Finish
-        // setting up makes it 492, and zoomed in it needs more again.
-        assert!(names_fit(480., 5, 3, plain));
-        assert!(!names_fit(443., 5, 3, plain));
-        assert!(!names_fit(480., 5, 4, plain));
-        assert!(!names_fit(480., 5, 3, |size| size * 1.25));
+        // Runners went into Settings on 11 Dec 2026): 498 points at the 10 pt
+        // gap, so the shortest window (480) drops to bare icons. Finish
+        // setting up makes it 552, and zoomed in needs more again.
+        assert!(names_fit(498., 5, 3, plain));
+        assert!(!names_fit(497., 5, 3, plain));
+        assert!(!names_fit(480., 5, 3, plain));
+        assert!(names_fit(552., 5, 4, plain));
+        assert!(!names_fit(551., 5, 4, plain));
+        assert!(!names_fit(498., 5, 3, |size| size * 1.25));
     }
 
     #[test]
     fn a_bar_with_fewer_buttons_keeps_its_names_in_a_shorter_window() {
         // No schedules, projects or Finish setting up: 2 and 3.
-        assert!(names_fit(300., 2, 3, plain));
-        assert!(!names_fit(299., 2, 3, plain));
+        assert!(names_fit(336., 2, 3, plain));
+        assert!(!names_fit(335., 2, 3, plain));
     }
 
     #[test]
     fn zoomed_in_the_names_need_a_taller_window() {
-        assert!(names_fit(540., 5, 5, plain));
-        assert!(!names_fit(540., 5, 5, |size| size * 1.25));
-        assert!(names_fit(675., 5, 5, |size| size * 1.25));
+        assert!(names_fit(606., 5, 5, plain));
+        assert!(!names_fit(606., 5, 5, |size| size * 1.25));
+        assert!(names_fit(758., 5, 5, |size| size * 1.25));
     }
 
     #[test]
