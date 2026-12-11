@@ -168,6 +168,9 @@ pub struct Threadbear {
     /// The share popover's keyboard focus, and what had it before it opened.
     pub(crate) share_focus: FocusHandle,
     pub(crate) share_before: Option<FocusHandle>,
+    /// This press began on the share button with its popover up: the
+    /// popover leaves the closing to the button's click (header.rs).
+    pub(crate) share_press_on_button: bool,
     /// ⌘K's box while it's up (open_anything.rs), what it calls Recent,
     /// and the patch panels showing last time the layout changed.
     pub(crate) anything: Option<crate::open_anything::OpenAnything>,
@@ -703,6 +706,7 @@ impl Threadbear {
             share_popover: None,
             share_focus: cx.focus_handle(),
             share_before: None,
+            share_press_on_button: false,
             anything: None,
             anything_recent,
             anything_panels_shown: Default::default(),
