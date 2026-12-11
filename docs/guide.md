@@ -1415,7 +1415,9 @@ The panel has the PR's title, who opened it and when, its branch with lines
 added and removed, its status (approved, changes asked for, conflicts,
 merged, closed) and its checks, naming any that failed. Below that are the
 description, comments and reviews, and a box to comment on GitHub. Diff
-shows every changed file, each folding open or shut; Checks lists each
+shows every changed file, each folding open or shut, with the code coloured
+and the changed words marked (as are the diffs in a thread's edits and
+approval cards); Checks lists each
 check with its time, and clicking one opens its log. Refresh and Open on
 GitHub sit at the right end of the panel's bar.
 
