@@ -19,7 +19,8 @@
 
 branch="${2:-}"
 [ -n "$branch" ] || branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
-case "$branch" in main | refs/heads/main | heads/main) ;; *) exit 0 ;; esac
+# Any capitals: on this Mac's disk MAIN is main's own file.
+case "$branch" in [Mm][Aa][Ii][Nn] | [Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn] | [Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn]) ;; *) exit 0 ;; esac
 
 [ "$(git config --type=bool --get threadbear.pushMainByHand 2>/dev/null)" = true ] && exit 0
 

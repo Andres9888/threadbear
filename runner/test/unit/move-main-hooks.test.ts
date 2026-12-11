@@ -80,9 +80,14 @@ test("an agent's update-ref of main from its worktree is refused and told to lan
   const { main, wt, installed, untouched } = repos();
   assert.match(installed.stdout, /reference-transaction: an agent moving main here by hand is refused from here on/);
   assert.match(installed.stdout, /pre-rebase: an agent rebasing main itself is refused from here on/);
-  for (const args of [['update-ref', 'refs/heads/main', 'thread/x'], ['update-ref', 'refs/heads/main', 'thread/x', 'main'], ['update-ref', '-d', 'refs/heads/main'], ['branch', '-f', 'main', 'thread/x'], ['fetch', '-q', '.', 'thread/x:main'], ['push', '-q', '.', 'thread/x:main']]) {
+  // The last three git refuses by itself while main is checked out somewhere,
+  // as it always is here; with it checked out nowhere they reach the hook
+  // (repo-rules-eval.test.ts, whose sandbox is on the thread's branch).
+  // MAIN: on a Mac's disk that is main's own file.
+  for (const args of [['update-ref', 'refs/heads/main', 'thread/x'], ['update-ref', 'refs/heads/main', 'thread/x', 'main'], ['update-ref', '-d', 'refs/heads/main'], ['update-ref', 'refs/heads/MAIN', 'thread/x'], ['branch', '-f', 'main', 'thread/x'], ['fetch', '-q', '.', 'thread/x:main'], ['push', '-q', '.', 'thread/x:main']]) {
     const r = run(agent, wt, ...args);
     assert.notEqual(r.status, 0, args.join(' '));
+    if (args[0] === 'update-ref') assert.match(r.stderr, REFUSED, args.join(' '));
     untouched(args.join(' '));
   }
   const r = run(agent, wt, 'update-ref', 'refs/heads/main', 'thread/x');
@@ -115,7 +120,7 @@ test("an agent's commit on main is refused, with what it staged left staged", PO
 
 test("an agent's merge, pull or reset in main's checkout is refused, and the checkout put back with its other edits kept", POSIX, () => {
   const { root, main, untouched } = repos();
-  // GitHub's main a commit ahead, for the pull.
+  // GitHub's main two commits ahead, for the pulls.
   git(root, 'clone', '-q', path.join(root, 'origin.git'), 'other');
   git(path.join(root, 'other'), 'commit', '-q', '--allow-empty', '-m', 'a merged PR');
   fs.writeFileSync(path.join(root, 'other', 'a.txt'), 'from GitHub\n');
@@ -129,6 +134,25 @@ test("an agent's merge, pull or reset in main's checkout is refused, and the che
     untouched(args.join(' '));
     assert.equal(fs.existsSync(path.join(main, 'b.txt')), false, `${args.join(' ')}: the branch's new file is still here`);
   }
+  // A pull by address leaves what it fetched in no ref, only FETCH_HEAD.
+  const byPath = run(agent, main, 'pull', '-q', '--ff-only', path.join(root, 'other'), 'main');
+  assert.notEqual(byPath.status, 0);
+  assert.match(byPath.stderr, /were put back to main as it is\. What\n {2}they held is all in commit [0-9a-f]{7,}\./);
+  untouched('pull by address');
+  // Told to stash first, git never puts the stash back after a refusal: the refusal says how.
+  const stashed = run(agent, main, 'merge', '-q', '--autostash', '--ff-only', 'thread/x');
+  assert.notEqual(stashed.status, 0);
+  assert.match(stashed.stderr, /are still stashed: `git stash apply \$\(git rev-parse MERGE_AUTOSTASH\)` brings\n {2}them back\./);
+  assert.equal(git(main, 'status', '--porcelain'), '');
+  execFileSync('sh', ['-c', 'git stash apply -q $(git rev-parse MERGE_AUTOSTASH) && git update-ref -d MERGE_AUTOSTASH'], { cwd: main, env: person });
+  untouched('merge --autostash, then the stash applied');
+  // The branch's tree staged by hand, then only the ref moved: put back like a
+  // merge, with nothing lost (the commit refused has it all, and is named).
+  git(main, 'checkout', '-q', 'thread/x', '--', 'a.txt', 'b.txt');
+  const refOnly = run(agent, main, 'reset', '-q', '--soft', 'thread/x');
+  assert.notEqual(refOnly.status, 0);
+  assert.match(refOnly.stderr, new RegExp(`held is all in commit ${git(main, 'rev-parse', '--short', 'thread/x')}\\.`));
+  untouched('reset --soft over the same tree staged by hand');
 });
 
 test("an agent's rebase of main is refused before it starts, and a merge commit or cherry-pick on main is left for its own --abort", POSIX, () => {
@@ -160,6 +184,31 @@ test("an agent's rebase of main is refused before it starts, and a merge commit 
     assert.equal(git(main, 'rev-parse', 'main'), landed);
     assert.equal(run(agent, main, ...undo).status, 0, undo.join(' '));
     assert.equal(git(main, 'status', '--porcelain'), 'M other.txt', `${doing.join(' ')}, then ${undo.join(' ')}`);
+  }
+});
+
+// git gc runs by itself after a commit or a fetch, in an agent's shell too.
+test("packing refs isn't a move of main: git pack-refs and git gc pass, and a delete of a packed main is still refused", POSIX, () => {
+  const { main, wt, at } = repos();
+  const loose = path.join(main, '.git', 'refs', 'heads', 'main');
+  const packed = () => fs.readFileSync(path.join(main, '.git', 'packed-refs'), 'utf8').includes(`${at} refs/heads/main\n`);
+  for (const [dir, args] of [[main, ['pack-refs', '--all']], [wt, ['gc', '-q']], [main, ['maintenance', 'run', '--task=pack-refs']]] as const) {
+    // A loose main again, as a landing leaves it.
+    fs.writeFileSync(loose, `${at}\n`);
+    const r = run(agent, dir, ...args);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    assert.deepEqual([fs.existsSync(loose), packed(), git(main, 'rev-parse', 'main')], [false, true, at], args.join(' '));
+  }
+  // Packed only, loose over a packed one of the same value, and loose over a stale packed one.
+  const states = [() => undefined, () => fs.writeFileSync(loose, `${at}\n`), () => fs.writeFileSync(loose, `${git(wt, 'rev-parse', 'thread/x')}\n`)];
+  for (const [i, set] of states.entries()) {
+    set();
+    const now = git(main, 'rev-parse', 'main');
+    for (const args of [['update-ref', '-d', 'refs/heads/main'], ['update-ref', '-d', 'refs/heads/main', now], ['update-ref', 'refs/heads/main', `${now}~0^{tree}`], ['update-ref', 'refs/heads/main', i === 2 ? at : 'thread/x']]) {
+      const r = run(agent, wt, ...args);
+      assert.notEqual(r.status, 0, `state ${i}: ${args.join(' ')}`);
+      assert.equal(git(main, 'rev-parse', 'main'), now, `state ${i}: ${args.join(' ')}`);
+    }
   }
 });
 
@@ -231,5 +280,16 @@ test("each hook is installed by itself: someone else's is left alone and said on
     assert.equal(fs.readFileSync(hook, 'utf8'), '#!/bin/sh\n# mine\nexit 0\n');
     fs.rmSync(hook);
     assert.match(install().stdout, new RegExp(`^${name}: .* is refused from here on`, 'm'));
+    // Ours with its run bit off is one git skips: setup puts the bit back.
+    fs.chmodSync(hook, 0o644);
+    assert.match(install().stdout, new RegExp(`^${name}: .* is refused again \\(its run bit was off\\)$`, 'm'));
+    assert.ok(fs.statSync(hook).mode & 0o100);
   }
+  // Run from inside another repo's git hook, it still installs here and not there.
+  const { main: elsewhere } = repos();
+  for (const name of ['reference-transaction', 'pre-rebase', 'pre-push']) fs.rmSync(path.join(elsewhere, '.git', 'hooks', name));
+  fs.rmSync(path.join(main, '.git', 'hooks', 'pre-rebase'));
+  const inHook = spawnSync('bash', [path.join(main, 'scripts', 'git-hooks', 'install.sh')], { cwd: main, env: { ...person, GIT_DIR: path.join(elsewhere, '.git'), GIT_WORK_TREE: elsewhere, GIT_INDEX_FILE: path.join(elsewhere, '.git', 'index') }, encoding: 'utf8' });
+  assert.match(inHook.stdout, /^pre-rebase: .* is refused from here on/m);
+  assert.deepEqual([fs.existsSync(path.join(main, '.git', 'hooks', 'pre-rebase')), fs.existsSync(path.join(elsewhere, '.git', 'hooks', 'pre-rebase'))], [true, false]);
 });

@@ -39,16 +39,21 @@
 # rebase with main checked out, `git update-ref`, `git branch -f`,
 # `git fetch . x:main`, a push into this repo. A main that isn't there yet
 # (a clone, an init) is made as usual. Not a file written under .git by
-# hand, nor git told to run no hooks: this is a guard against the habit,
-# not a lock.
+# hand, nor git told to run no hooks, nor the repo's own hook-free git
+# (runner/scripts/deploy-git.mjs and the scripts that bring a release in
+# through it, which are for a thread's branch), nor the few git commands
+# that write a ref without asking (`git branch -C` over a main nobody has
+# checked out, `git reflog delete --updateref`): this is a guard against
+# the habit, not a lock (Codex's review, 10 Dec 2026).
 
 [ "${1:-}" = prepared ] || exit 0
 [ -n "${THREADBEAR_THREAD_ID:-}${CLAUDECODE:-}" ] || exit 0
 [ "${THREADBEAR_MOVE_MAIN:-}" = 1 ] && exit 0
 
+# Any capitals: on this Mac's disk refs/heads/MAIN is main's own file.
 to=""
 while read -r _old new ref; do
-  if [ "$ref" = refs/heads/main ]; then to="$new"; fi
+  case "$ref" in [Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn]) to="$new" ;; esac
 done
 [ -n "$to" ] || exit 0
 
@@ -57,6 +62,21 @@ done
 now="$(git rev-parse -q --verify refs/heads/main 2>/dev/null || true)"
 [ -n "$now" ] || exit 0
 [ "$now" = "$to" ] && exit 0
+
+# git pack-refs, and git gc through it (after a commit or a fetch too, by
+# itself), takes away the loose file of a ref it has just written into
+# packed-refs, and asks this hook as it would for a delete. Main is still
+# there afterwards. It is told from a real delete by packed-refs: a prune
+# comes after that file is written and its lock let go, with main in it as
+# it is now, while a delete of a packed main holds the lock, as it has to
+# take main out of the file.
+case "$to" in
+  *[!0]*) ;;
+  *)
+    common="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+    if [ -n "$common" ] && [ ! -e "$common/packed-refs.lock" ] && grep -qx "$now refs/heads/main" "$common/packed-refs" 2>/dev/null; then exit 0; fi
+    ;;
+esac
 
 [ "$(git config --type=bool --get threadbear.pushMainByHand 2>/dev/null)" = true ] && exit 0
 
@@ -69,26 +89,43 @@ now="$(git rev-parse -q --verify refs/heads/main 2>/dev/null || true)"
 # kept. Never for a commit made just now, which looks the same from here (a
 # `git commit` on main: the index holds its tree too) but whose staged
 # changes are the agent's own work and stay staged: a commit some ref
-# already has is one that was merged or reset to, a new one isn't. A merge
-# commit or a cherry-pick is new too, and is left for its own --abort,
-# said below.
+# already has, or that a pull has just fetched, is one that was merged or
+# reset to, a new one isn't. A merge commit or a cherry-pick is new too,
+# and is left for its own --abort, said below.
+#
+# A command that only moves the ref (update-ref, reset --soft) with that
+# same tree already staged by hand is put back too: it can't be told from
+# a merge here. Nothing is lost by it, as the commit refused has every
+# file of it, and the message names that commit.
+known() {
+  [ -n "$(git for-each-ref --count=1 --contains "$1" 2>/dev/null)" ] || git merge-base --is-ancestor "$1" FETCH_HEAD 2>/dev/null
+}
 back=""
 gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
 if [ -z "${GIT_INDEX_FILE:-}" ] && [ -n "$gitdir" ] && [ ! -e "$gitdir/index.lock" ] \
   && [ "$(git symbolic-ref -q HEAD 2>/dev/null || true)" = refs/heads/main ] \
   && git rev-parse -q --verify "$to^{commit}" >/dev/null 2>&1 \
-  && [ -n "$(git for-each-ref --count=1 --contains "$to" 2>/dev/null)" ] \
+  && known "$to" \
   && git diff-index --cached --quiet "$to" -- 2>/dev/null \
   && ! git diff-index --cached --quiet "$now" -- 2>/dev/null; then
   # Files and index (a merge, reset --hard), or the index alone (a plain reset).
   if git read-tree -m -u "$to" "$now" 2>/dev/null || git read-tree -m -i "$to" "$now" 2>/dev/null; then
-    back="  This checkout's files and index were put back to main as it is.
+    back="  This checkout's files and index were put back to main as it is. What
+  they held is all in commit $(git rev-parse --short "$to" 2>/dev/null || echo "$to").
 "
   else
     back="  This checkout's files or index may now be ahead of main (git status
   shows that as staged changes). Put them back before anything else lands.
 "
   fi
+fi
+# A merge or pull told to stash first (--autostash, or merge.autoStash) has
+# the checkout's uncommitted edits in a stash it now never puts back.
+if [ -n "$gitdir" ] && [ -e "$gitdir/MERGE_AUTOSTASH" ] && [ ! -e "$gitdir/MERGE_HEAD" ]; then
+  back="$back  Git stashed this checkout's uncommitted edits before it tried, and they
+  are still stashed: \`git stash apply \$(git rev-parse MERGE_AUTOSTASH)\` brings
+  them back.
+"
 fi
 for f in rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD MERGE_HEAD; do
   if [ -n "$gitdir" ] && [ -e "$gitdir/$f" ]; then

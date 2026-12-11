@@ -38,6 +38,10 @@
 # directly, so refusing here would stop nobody.
 set -euo pipefail
 
+# Run from inside a git hook of another repo, git's own variables would
+# point every git below at that repo, and the hooks would go there.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_NAMESPACE
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hooks="$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)/hooks"
 
@@ -82,6 +86,10 @@ install() {
     chmod +x "$hook.new.$$"
     mv -f "$hook.new.$$" "$hook"
     echo "$name: $does is refused from here on (scripts/git-hooks/$name); tb land is how main moves"
+  elif [ ! -x "$hook" ] && cmp -s "$src" "$hook"; then
+    # Ours to the byte, with its run bit taken off: git was skipping it.
+    chmod +x "$hook"
+    echo "$name: $does is refused again (its run bit was off)"
   fi
 }
 

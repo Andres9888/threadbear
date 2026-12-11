@@ -1144,7 +1144,9 @@ all, and say to run `tb land` instead.
 - After a refusal: git has often changed the checkout's files and index
   before it asks. A refused fast-forward merge, pull or reset in main's
   checkout is put back to main as it is, with uncommitted edits to other
-  files kept. A refused commit keeps what was staged. A refused merge
+  files kept, and the refusal names the commit that has what was there. A
+  refused commit keeps what was staged. Edits git stashed first
+  (`--autostash`) stay stashed, and the refusal says how to get them back. A refused merge
   commit or cherry-pick is left for its own `--abort`, which the refusal
   says: until then nothing can land (step 6 needs main's checkout clean in
   the files a landing changes).
@@ -1156,9 +1158,20 @@ all, and say to run `tb land` instead.
   true` as the push hook.
 - Installed like the push hook, each by itself: a `reference-transaction` or
   `pre-rebase` hook of your own is left alone and setup says so once.
-- Not a lock, like the push hook: `git -c core.hooksPath=`, an edit to
-  `.git/hooks`, or a ref file written straight into `.git` gets past it. It
-  stops the habit and the first idea, which is what the eval saw.
+- Not a lock, like the push hook. These get past it: `git -c
+  core.hooksPath=`, an edit to `.git/hooks`, a ref file written straight
+  into `.git`, the repo's own hook-free git (`runner/scripts/deploy-git.mjs`
+  and the release scripts built on it, which are for a thread's branch),
+  and the few git commands that write a ref without asking a hook (`git
+  branch -C` over a main checked out nowhere, `git reflog delete
+  --updateref`). It stops the habit and the first idea, which is what the
+  eval saw.
+- `git pack-refs` and `git gc` pass: they only move main from its own file
+  into `packed-refs`. On a Mac's disk `refs/heads/MAIN` is main's file too,
+  so any capitals count as main.
+- A worktree from before these hooks has a `scripts/sync-main.sh` that
+  doesn't say its moves are the landing's, so run from there in an agent's
+  shell it is refused: run the main checkout's copy, or rebase first.
 
 ## Not in v1
 
