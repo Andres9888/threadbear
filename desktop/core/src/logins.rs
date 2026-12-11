@@ -1426,7 +1426,7 @@ pub fn outside_lift_confirm_copy(
         ),
         (true, true) => (
             "Lift the email hold now?",
-            "An email started this turn, and its agent is waiting on you. Switching to Full access lifts the hold for this turn too, and allows what it's asking unless Full access would ask too.",
+            "An email started this turn, and its agent is waiting on you. Switching to Full access lifts the hold for this turn too, and allows what only the hold was asking.",
         ),
         (false, false) => (
             "Lift the hold now?",
@@ -1434,7 +1434,7 @@ pub fn outside_lift_confirm_copy(
         ),
         (false, true) => (
             "Lift the hold now?",
-            "Outside content started this turn, and its agent is waiting on you. Switching to Full access lifts the hold for this turn too, and allows what it's asking unless Full access would ask too.",
+            "Outside content started this turn, and its agent is waiting on you. Switching to Full access lifts the hold for this turn too, and allows what only the hold was asking.",
         ),
     }
 }

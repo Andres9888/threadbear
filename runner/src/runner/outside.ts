@@ -219,6 +219,7 @@ export const outsidePart = {
     const { rec } = st;
     if (!rec.outside) return;
     delete rec.outside;
+    if (st.rt.turn) delete st.rt.turn.holdPasses;
     this.markDirty(st);
     this.emit(st, { type: 'system.note', text: OUTSIDE_LIFTED, outside: true });
     this.applyHeldMode(st);

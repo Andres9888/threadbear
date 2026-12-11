@@ -339,7 +339,7 @@ export type PendingApproval =
   // holdPass: the tool it's for, on a card only outside content's hold asked
   // (ToolApprovalRequest.outsideHold): Mike's Allow lets that call's own card
   // through too (runner/outside.ts, holdPass).
-  | { approvalId: string; kind: 'tool'; main: boolean; title?: string; plan?: string; macOnly?: boolean; itemId?: string; queued?: Set<string>; fullAllows?: boolean; holdOnly?: true; holdPass?: string; resolve: (a: ToolApprovalAnswer) => void }
+  | { approvalId: string; kind: 'tool'; main: boolean; title?: string; plan?: string; macOnly?: boolean; itemId?: string; queued?: Set<string>; fullAllows?: boolean; holdOnly?: true; outsideHold?: true; holdPass?: string; resolve: (a: ToolApprovalAnswer) => void }
   | { approvalId: string; kind: 'question'; main: boolean; title?: string; questions: Question[]; resolve: (a: QuestionAnswer) => void }
   // An agent's ask_secret (docs/protocol/threads.md, "Secrets"). The value never
   // passes through here: secrets.answer writes the file and hands this the
@@ -736,7 +736,7 @@ export type Runtime = {
   // it would a card. `main`: the agent's own call, not a subagent's.
   // `stale`: a subagent's, which Mike wrote during: its verdict was made
   // without his message, so it goes to him as a card.
-  reviews?: Map<string, { main: boolean; fullAllows?: boolean; cancel: (a: ToolApprovalAnswer) => void; stale?: boolean }>;
+  reviews?: Map<string, { main: boolean; fullAllows?: boolean; cancel: (a: ToolApprovalAnswer) => void; stale?: boolean; agentRaised?: boolean }>;
   idleTimer?: TimerHandle;
   releaseWhenIdle: boolean;
   inProgress: Map<string, InProgressItem>;
@@ -5864,6 +5864,8 @@ export class Runner {
       const held = this.modeOf(rec);
       // Mike's change, told to its agent with his next message (modeNewsLine).
       if (!params.byAgent && held !== wasHeld) rec.modeNews = held;
+      // An agent's change since makes what Mike picked stale news.
+      else if (params.byAgent && held !== wasHeld) delete rec.modeNews;
       // The turn counts as having had the most access it was given: a
       // Claude CLI takes a raise now, and a lowered Codex turn carries on
       // as it started.
@@ -5910,12 +5912,16 @@ export class Runner {
       // throughout: lowered meanwhile, it asks for more than his pick.
       if (held === 'full' && !params.byAgent) {
         for (const p of [...rt.approvals.values()]) {
-          if (p.kind === 'tool' && p.fullAllows && (!p.holdOnly || wasMode === 'full')) this.respondApproval({ threadId: rec.id, approvalId: p.approvalId, decision: 'allow', message: 'Allowed by Full access' });
+          // The hold's own cards only as it's lifted: one left from a
+          // subagent after Mike's message lifted it isn't his to answer so.
+          if (p.kind === 'tool' && p.fullAllows && (!p.holdOnly || wasMode === 'full') && (!p.outsideHold || liftsOutside)) this.respondApproval({ threadId: rec.id, approvalId: p.approvalId, decision: 'allow', message: 'Allowed by Full access' });
         }
         for (const r of [...(rt.reviews?.values() ?? [])]) {
           if (r.fullAllows) r.cancel({ decision: 'allow', message: 'Allowed by Full access' });
         }
       }
+      // An agent's raise: a review finishing on Full still shows its card.
+      if (held === 'full' && params.byAgent) for (const r of rt.reviews?.values() ?? []) r.agentRaised = true;
       // Passes are for cards Mike answered himself, under the hold that put
       // them up: none outlives it (runner/outside.ts, holdPass).
       if (liftsOutside && rt.turn) delete rt.turn.holdPasses;

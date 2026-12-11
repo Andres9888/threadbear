@@ -109,7 +109,9 @@ export const approvalsPart = {
         throw new RpcError(ErrorCode.badParams, 'An approval takes "allow", "allowAlways" or "deny".');
       }
       this.resolveApproval(st, pending.approvalId, params.decision, params.message);
-      if (params.decision !== 'deny') this.noteHoldPass(st, pending);
+      // Only an Allow from a view that showed the hold's card whole (never the
+    // phone's or another Mac's): the card it stands in for is Mac-only.
+    if (params.decision !== 'deny' && !params.remote) this.noteHoldPass(st, pending);
       // An approved plan goes ahead in the mode resolveApproval just left plan mode for.
       // Held below Full while an email holds the thread back (runner/outside.ts).
       const mode = pending.plan && params.decision !== 'deny' ? heldMode(st.rec) : undefined;
@@ -153,8 +155,10 @@ export const approvalsPart = {
     delete rec.openPlan;
     delete rec.modeBeforePlan;
     // Back to the mode it had: a Plan first told for the next message is stale.
-    delete rec.modeNews;
-    if (rec.permissionMode === 'plan') rec.permissionMode = mode;
+    if (rec.permissionMode === 'plan') {
+      delete rec.modeNews;
+      rec.permissionMode = mode;
+    }
     this.markDirty(st);
     return heldMode(rec);
   },
@@ -204,7 +208,7 @@ export const approvalsPart = {
       resolveCancel(a);
     };
     const id = crypto.randomUUID();
-    const entry: { main: boolean; fullAllows?: boolean; cancel: typeof cancel; stale?: boolean } = { main, ...(fullAllows ? { fullAllows: true } : {}), cancel };
+    const entry: { main: boolean; fullAllows?: boolean; cancel: typeof cancel; stale?: boolean; agentRaised?: boolean } = { main, ...(fullAllows ? { fullAllows: true } : {}), cancel };
     (rt.reviews ??= new Map()).set(id, entry);
     const onAbort = () => cancel({ decision: 'expired', message: 'Cancelled.' });
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -221,8 +225,9 @@ export const approvalsPart = {
     }
     if (cliHears(rt, gen) !== 'current' || rt.deleted || this.stopping) return { decision: 'expired', message: 'The thread is shutting down.' };
     // Switched to Full meanwhile: a card Full wouldn't have asked goes ahead
-    // rather than popping under a Full composer.
-    if (heldMode(st.rec) === 'full' && fullAllows) return { decision: 'allow', message: 'Allowed by Full access' };
+    // rather than popping under a Full composer. Not on an agent's raise
+    // (Runner.update marks the review), which answers no card of Mike's.
+    if (heldMode(st.rec) === 'full' && fullAllows && !entry.agentRaised) return { decision: 'allow', message: 'Allowed by Full access' };
     // Still on Auto: switched to Ask or Plan meanwhile, it's Mike's card.
     if (verdict.allow && !entry.stale && reviewsCards(this, st)) {
       this.emit(st, { type: 'system.note', text: `Allowed by the reviewer: ${card.title}. ${verdict.why}` }, rt.turn?.turnId);
@@ -270,7 +275,7 @@ export const approvalsPart = {
       // be revised, which the phone and other Macs can do.
       if (macOnly && req.name !== 'ExitPlanMode' && this.appCanAllow && !this.appCanAllow()) return resolve(this.refuseNoApp(st, String(body.title)));
       const queued = req.toolUseId && req.queued?.length ? new Set(req.queued.map((c) => c.itemId)) : undefined;
-      this.addApproval(st, { approvalId, kind: 'tool', title: String(body.title), main: Boolean(req.toolUseId), ...(plan ? { plan } : {}), ...(macOnly ? { macOnly } : {}), ...(req.toolUseId ? { itemId: req.toolUseId } : {}), ...(queued ? { queued } : {}), ...(req.fullAllows && !plan ? { fullAllows: true } : {}), ...(req.outsideHold && req.toolUseId ? { holdPass: req.name } : {}), resolve: answer }, body, req.signal);
+      this.addApproval(st, { approvalId, kind: 'tool', title: String(body.title), main: Boolean(req.toolUseId), ...(plan ? { plan } : {}), ...(macOnly ? { macOnly } : {}), ...(req.toolUseId ? { itemId: req.toolUseId } : {}), ...(queued ? { queued } : {}), ...(req.fullAllows && !plan ? { fullAllows: true } : {}), ...(req.outsideHold ? { outsideHold: true as const } : {}), ...(req.outsideHold && req.toolUseId ? { holdPass: req.name } : {}), resolve: answer }, body, req.signal);
       if (queued) this.emit(st, { type: 'approval.queued', approvalId, calls: req.queued! }, st.rt.turn?.turnId);
     });
   },
@@ -288,7 +293,7 @@ export const approvalsPart = {
     }
     // Only the hold asked it, and Mike allowed this call on the hold's card
     // a moment ago: one card per call (runner/outside.ts, holdPass).
-    if (req.fullAllows && this.takeHoldPass(st, req.name)) {
+    if (req.fullAllows && req.holdPassable && (!this.appCanAllow || this.appCanAllow()) && this.takeHoldPass(st, req.name)) {
       this.emit(st, { type: 'system.note', text: `Allowed with your OK on the card before: ${req.title}.` }, st.rt.turn?.turnId);
       return Promise.resolve({ decision: 'allow' });
     }
