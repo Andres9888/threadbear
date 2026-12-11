@@ -969,9 +969,14 @@ async function cli(argv: string[]): Promise<number> {
   // Both ways end by moving the branch checked out. In an agent's shell
   // that isn't main (safe-git.ts, movesMainByHand); tb land's own use of
   // this file is the functions below, not this command.
-  if (movesMainByHand() && (await git(top, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim() === 'refs/heads/main' && (await git(top, ['config', '--type=bool', '--get', 'threadbear.pushMainByHand'])).stdout.trim() !== 'true') {
-    say(NOT_ON_MAIN);
-    return 1;
+  if (movesMainByHand()) {
+    const flag = async (key: string) => (await git(top, ['config', '--type=bool', '--get', key])).stdout.trim() === 'true';
+    const on = (await git(top, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim();
+    // Capitals count where the disk doesn't tell them apart, as for the hooks.
+    if ((on === 'refs/heads/main' || (/^refs\/heads\/main$/i.test(on) && (await flag('core.ignorecase')))) && !(await flag('threadbear.pushMainByHand'))) {
+      say(NOT_ON_MAIN);
+      return 1;
+    }
   }
   const status = await out(top, ['status', '--porcelain', '--untracked-files=no']);
   if (status) {

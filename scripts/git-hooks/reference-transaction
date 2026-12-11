@@ -145,6 +145,10 @@ fork && exit 0
 # from a merge here. Those files are all in the commit refused, which the
 # message names. What a reset --hard or a checkout -f threw away before git
 # asked is gone, as it would be with no hook here: nothing says otherwise.
+#
+# Nothing here looks inside a submodule: run from the repo's hook-free git
+# (deploy-git.mjs), that would read the submodule's own config, filters and
+# all, which that git exists to keep from running (Codex's review).
 known() {
   [ -n "$(git for-each-ref --count=1 --contains "$1" 2>/dev/null)" ] || git merge-base --is-ancestor "$1" FETCH_HEAD 2>/dev/null
 }
@@ -165,7 +169,7 @@ ahead() {
 # Files the refused commit changes that this checkout still shows as changed or new.
 leftover() {
   {
-    git status --porcelain --untracked-files=all 2>/dev/null | sed 's/^.../N /'
+    git status --porcelain --untracked-files=all --ignore-submodules=all 2>/dev/null | sed 's/^.../N /'
     git diff-tree -r --name-only "$now" "$to" 2>/dev/null | sed 's/^/T /'
   } | both 1 | sort | head -n 5 | tr '\n' ' '
 }
@@ -182,9 +186,9 @@ done
 if [ -n "$onmain" ] && [ ! -e "$gitdir/index.lock" ] && git rev-parse -q --verify "$to^{commit}" >/dev/null 2>&1 \
   && ! fresh "$to" && [ -n "$(ahead)" ]; then
   short="$(git rev-parse --short "$to" 2>/dev/null || echo "$to")"
-  if git read-tree -m -u "$to" "$now" 2>/dev/null; then
+  if git read-tree --no-recurse-submodules -m -u "$to" "$now" 2>/dev/null; then
     left=""
-  elif git read-tree -m -i "$to" "$now" 2>/dev/null; then
+  elif git read-tree --no-recurse-submodules -m -i "$to" "$now" 2>/dev/null; then
     # The index alone: a plain reset never touched the files, and a file
     # with an edit of its own keeps it.
     left="$(leftover)"

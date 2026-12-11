@@ -1186,11 +1186,15 @@ it ran `tb land` next.
 - The repo's own git runs no hooks (`runner/src/safe-git.ts`), and three
   tools built on it can be run by hand. In an agent's shell they hold to
   the same rule: `node runner/scripts/deploy-git.mjs <dir> <git command>`
-  runs with this checkout's own `scripts/git-hooks` as its hooks (so a
-  merge or `update-ref` of main through it is refused like any other), and
-  `scripts/merge-prepared.sh` and `scripts/replay-over-format.sh` refuse a
-  checkout that is on main before they start. In your own terminal, in
-  setup and in the runner they run as before, with no hooks.
+  runs with a copy of this checkout's own `scripts/git-hooks` as its hooks
+  when `<dir>` is this repo (so a merge or `update-ref` of main through it
+  is refused like any other; pointed at another project it is plain
+  hook-free git), and `scripts/merge-prepared.sh` and
+  `scripts/replay-over-format.sh` refuse a checkout that is on main before
+  they start. In your own terminal, in setup and in the runner they run as
+  before, with no hooks. Left: a checkout switched to main while one of
+  those two scripts is already running, and a push through the tool into
+  another repo on this disk, whose hooks it doesn't run.
 - `git pack-refs` and `git gc` pass: they only move main from its own file
   into `packed-refs`. On a Mac's disk `refs/heads/MAIN` is main's file too,
   so capitals count as main where git's `core.ignorecase` is on, and not on
