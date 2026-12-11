@@ -55,18 +55,6 @@ the link serves only the uploaded file in an opaque sandbox isolated from
 Threadbear's sign-in, with background requests, subresources and forms blocked.
 Removing the web copy deletes the row and its stored file.
 
-With the optional `weaveMerge` experiment on (`runner/src/weave-merge.ts`),
-`tb land` looks for an already-installed `weave-driver` binary on your `PATH`
-or in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` or `/usr/local/bin`
-(never in a repository folder) and passes it to git's rebase, merge and
-`merge-tree` calls with `WEAVE_STATS=0` (so it does not write `~/.weave/stats.json`).
-Accepted landing merges (and terminal conflicts) append one owner-private JSON
-line (`ts`, `outcome`, `file`, `repo`, no file contents) to
-`<data dir>/weave-merges.jsonl`, opened non-blocking on regular files only, while
-speculative or retried group attempts are discarded. Threadbear does not download
-or install `weave-driver`, and never reads a merge driver from repository git
-config.
-
 ## What setup and install add
 
 Tool-result image copies use owner-private `threadbear-tool-image-*` folders
