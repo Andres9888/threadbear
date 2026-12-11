@@ -91,11 +91,13 @@ function appendLines(current: string, lines: string[]): string {
 const SIG_CONTEXT = 'threadbear-memory-vault-v1\n';
 const MAX_SIGS_BYTES = 2 * 1024 * 1024;
 
-// Index caps per scope when injected into a session's system prompt (keeps the
-// prefix compact).
-const MAX_INDEX_LINES = 200;
+// How much of each scope's memory goes into a session's brief (it is in every
+// session's prompt, so it stays compact). An index that fits goes whole, as
+// written. A longer one still keeps every entry in sight (clipIndex): its
+// newest whole, then the older ones by topic name, then a count of the rest.
 const MAX_GLOBAL_CHARS = 8_000;
 const MAX_SCOPE_CHARS = 6_000;
+const MAX_NAMES_CHARS = 8_000;
 // Read-only snapshot views (`memory-vault-views/<id>`): the id is a hash of the
 // verified files a view holds, so sessions given the same memory get the same
 // folder and byte-identical brief text (prompt caches and warm start's
@@ -643,11 +645,74 @@ function safeTarget(root: string, rel: string): string | undefined {
   return dest;
 }
 
-function clipIndex(text: string, maxChars: number): string {
-  const lines = text.trim().split('\n');
-  const trimmedLines = lines.length > MAX_INDEX_LINES ? [...lines.slice(0, MAX_INDEX_LINES), '… (truncated at 200 lines; read the file for more)'] : lines;
-  const joined = trimmedLines.join('\n');
-  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1).trimEnd()}…` : joined;
+/**
+ * Prose for a brief (CREW.md, NOTES.md, COORDINATOR.md), cut at a line end
+ * when it's over `maxChars`, saying so and where the rest is: `rel` is in
+ * the session's snapshot.
+ */
+export function clipProse(text: string, maxChars: number, rel: string): string {
+  const body = text.trim();
+  if (body.length <= maxChars) return body;
+  const at = body.lastIndexOf('\n', maxChars);
+  if (at <= 0) return `${body.slice(0, maxChars).trimEnd()}…\n(Cut here for length: the rest is in ${rel}.)`;
+  const left = body.slice(at + 1).split('\n').filter((l) => l.trim()).length;
+  return `${body.slice(0, at).trimEnd()}\n(Cut here for length: ${left} more line${left === 1 ? '' : 's'} in ${rel}.)`;
+}
+
+// What an index entry is called when only its name is shown: its topic's
+// file name without `.md`, else the file it links to as written.
+function entryName(entry: string): string | undefined {
+  const topic = indexTargets(entry)[0];
+  if (topic) return topic.slice(0, -'.md'.length);
+  return /\]\(([^)\s]+)\)/.exec(entry)?.[1];
+}
+
+/**
+ * A MEMORY.md index for a brief. One that fits `maxChars` goes whole. A
+ * longer one is never cut at a size: new entries are added at the end, so a
+ * cut hid exactly the newest memories, with nothing to say there were more
+ * (until 10 Dec 2026 `~/dev/me/misc` showed 43 of its 253, and no session
+ * read the rest). Instead its newest entries go whole, newest first, as many
+ * as fit; the older ones by topic name, up to `namesChars`; and any left
+ * are counted, with where the whole list is (`rel`, in the session's
+ * snapshot). The same text always gives the same brief.
+ */
+export function clipIndex(text: string, maxChars: number, rel: string, namesChars = MAX_NAMES_CHARS): string {
+  const body = text.trim();
+  if (body.length <= maxChars) return body;
+  const lines = body.split('\n');
+  const isEntry = (l: string): boolean => /^[-*+]\s/.test(l);
+  const first = lines.findIndex(isEntry);
+  const head = first > 0 ? lines.slice(0, first).join('\n').trimEnd() : '';
+  // Not one flat list (prose, headed sections, a long preamble): putting the
+  // newest first would scramble it.
+  if (first < 0 || head.length > maxChars / 2 || lines.slice(first).some((l) => /^#{1,6}\s/.test(l))) return clipProse(body, maxChars, rel);
+  const entries: string[] = [];
+  for (const l of lines.slice(first)) {
+    if (isEntry(l)) entries.push(l);
+    else if (l.trim()) entries[entries.length - 1] += `\n${l}`;
+  }
+  const newestFirst = entries.reverse();
+  const note = (shown: number): string =>
+    `(Too long to show whole: ${newestFirst.length} entries. The newest ${shown} are below, newest first, and the full list is ${rel}.)`;
+  let room = maxChars - head.length - note(newestFirst.length).length - 2;
+  let whole = 0;
+  while (whole < newestFirst.length && newestFirst[whole]!.length + 1 <= room) room -= newestFirst[whole++]!.length + 1;
+  const names: string[] = [];
+  let nameRoom = namesChars;
+  let unnamed = 0;
+  for (const entry of newestFirst.slice(whole)) {
+    const name = entryName(entry);
+    if (!name || name.length + 2 > nameRoom) unnamed++;
+    else {
+      names.push(name);
+      nameRoom -= name.length + 2;
+    }
+  }
+  const out = [...(head ? [head, ''] : []), note(whole), ...newestFirst.slice(0, whole)];
+  if (names.length) out.push(`Older entries, by name only (a plain name is topics/<name>.md beside this index; ${rel} says what each is about): ${names.join(', ')}`);
+  if (unnamed) out.push(`(${unnamed} more ${unnamed === 1 ? 'entry is' : 'entries are'} only in ${rel}.)`);
+  return out.join('\n');
 }
 
 const VAULT_GIT_IDENT: Record<string, string> = {
@@ -1163,27 +1228,27 @@ export class MemoryVault {
 
     if (mode === 'full') {
       const globalMem = verifiedFiles.get('global/MEMORY.md')?.trim();
-      if (globalMem) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS)}`);
+      if (globalMem) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS, 'global/MEMORY.md')}`);
     }
 
     for (const id of uniqueProjects) {
       const crew = verifiedFiles.get(`projects/${id}/CREW.md`)?.trim();
-      if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipIndex(crew, MAX_SCOPE_CHARS)}`);
+      if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipProse(crew, MAX_SCOPE_CHARS, `projects/${id}/CREW.md`)}`);
       if (mode === 'full') {
         const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`)?.trim();
-        if (mem) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS)}`);
+        if (mem) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, `projects/${id}/MEMORY.md`)}`);
         const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
-        if (notes) blocks.push(`## Project Notes (${id})\n${clipIndex(notes, MAX_SCOPE_CHARS)}`);
+        if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, `projects/${id}/NOTES.md`)}`);
       }
       if (role === 'coordinator' && id === opts.coordinates) {
         const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
-        if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipIndex(coord, MAX_SCOPE_CHARS)}`);
+        if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipProse(coord, MAX_SCOPE_CHARS, `projects/${id}/COORDINATOR.md`)}`);
       }
     }
 
     if (mode === 'full' && folder) {
       const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`)?.trim();
-      if (repoMem) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS)}`);
+      if (repoMem) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS, `repos/${folder}/MEMORY.md`)}`);
     }
 
     if (!blocks.length) return undefined;

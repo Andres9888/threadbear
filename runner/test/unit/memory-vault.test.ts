@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { decodeProposalTarget, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mainCheckoutPath, MemoryVault, memoryVaultMethods, normalizeVaultPath, repoFolderForCwd, rewriteLegacyMemoryLinks } from '../../src/memory-vault.ts';
+import { clipIndex, clipProse, decodeProposalTarget, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mainCheckoutPath, MemoryVault, memoryVaultMethods, normalizeVaultPath, repoFolderForCwd, rewriteLegacyMemoryLinks } from '../../src/memory-vault.ts';
 import { MEMORY_PATH, MemorySync, slugOf, type MemoryBackend, type MemoryOffer, type MemoryPut, type MemoryRow } from '../../src/memory-sync.ts';
 import { notesIndex, Projects } from '../../src/projects.ts';
 import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
@@ -1819,4 +1819,89 @@ test("runner: a coordinator's helper whose vault news a crash cut off gets the w
   assert.equal(rec.status, 'stopped');
   assert.equal(rec.vaultInFlight, undefined);
   assert.equal(rec.vaultTold, undefined, 'its next message gets the whole brief');
+});
+
+// A long index in a brief. Until 10 Dec 2026 it was cut at a size with
+// nothing to say so, and new entries go at the end: ~/dev/me/misc showed 43
+// of its 253, the newest never.
+const indexOf = (n: number): string => `# Memory\n\n${Array.from({ length: n }, (_, i) => `- [Topic ${i}](topics/topic-${i}.md) — what was learned about thing ${i}, in a line about as long as a real one is`).join('\n')}\n`;
+
+test('brief index: one that fits goes whole, as written', () => {
+  const idx = indexOf(20);
+  assert.equal(clipIndex(idx, 6_000, 'global/MEMORY.md'), idx.trim());
+});
+
+test('brief index: a long one shows its newest entries whole, the older by name, and says so', () => {
+  const out = clipIndex(indexOf(250), 6_000, 'repos/x/MEMORY.md');
+  const lines = out.split('\n');
+  assert.equal(lines[0], '# Memory');
+  const note = lines.find((l) => l.startsWith('(Too long to show whole'))!;
+  assert.match(note, /250 entries/);
+  assert.match(note, /the full list is repos\/x\/MEMORY\.md/);
+  // Newest first, each whole: no entry is cut part-way.
+  const whole = lines.filter((l) => l.startsWith('- ['));
+  assert.ok(whole.length > 30, `${whole.length} whole entries`);
+  assert.equal(note.includes(`The newest ${whole.length} are below`), true);
+  assert.match(whole[0]!, /topic-249\.md\) — what was learned about thing 249, in a line about as long as a real one is$/);
+  whole.forEach((l, i) => assert.match(l, new RegExp(`topic-${249 - i}\\.md\\) — .* real one is$`)));
+  // Every older one is still named, the newest of them first.
+  const names = lines.find((l) => l.startsWith('Older entries, by name only'))!;
+  const listed = names.slice(names.indexOf('): ') + 3).split(', ');
+  assert.equal(listed.length, 250 - whole.length);
+  assert.equal(listed[0], `topic-${249 - whole.length}`);
+  assert.equal(listed.at(-1), 'topic-0');
+  assert.doesNotMatch(out, /more entr(y is|ies are) only in/);
+  assert.equal(clipIndex(indexOf(250), 6_000, 'repos/x/MEMORY.md'), out, 'the same index gives the same brief');
+});
+
+test('brief index: entries that fit neither whole nor by name are counted, and one with no link has no name', () => {
+  const idx = `${indexOf(250)}- a note with no link, the newest but too long to fit whole ${'x'.repeat(7_000)}\n- [Legacy](old-note.md) — linked beside the index\n`;
+  const out = clipIndex(idx, 6_000, 'global/MEMORY.md', 400);
+  assert.match(out, /^- \[Legacy\]\(old-note\.md\) — linked beside the index$/m);
+  assert.doesNotMatch(out, /x{100}/);
+  const names = out.split('\n').find((l) => l.startsWith('Older entries, by name only'))!;
+  assert.ok(names.slice(names.indexOf('): ') + 3).length <= 400);
+  const more = Number(/\((\d+) more entries are only in global\/MEMORY\.md\.\)/.exec(out)![1]);
+  const whole = out.split('\n').filter((l) => l.startsWith('- [')).length;
+  const named = names.slice(names.indexOf('): ') + 3).split(', ').length;
+  assert.equal(whole + named + more, 252);
+});
+
+test('brief index: a continuation line stays with its entry', () => {
+  const idx = `${indexOf(100)}- [Two lines](topics/two-lines.md) — first line\n  and its second line\n`;
+  const out = clipIndex(idx, 6_000, 'global/MEMORY.md');
+  assert.match(out, /- \[Two lines\]\(topics\/two-lines\.md\) — first line\n {2}and its second line\n- \[Topic 99\]/);
+});
+
+test('brief index: one in sections, or prose, is cut at a line end and says how much is left', () => {
+  const sectioned = `# Memory\n\n## Old\n${indexOf(60).split('\n').slice(2).join('\n')}## New\n${indexOf(60).split('\n').slice(2).join('\n')}`;
+  const out = clipIndex(sectioned, 6_000, 'global/MEMORY.md');
+  assert.ok(out.startsWith('# Memory\n\n## Old\n- [Topic 0]'));
+  const last = out.split('\n').at(-1)!;
+  assert.match(last, /^\(Cut here for length: \d+ more lines in global\/MEMORY\.md\.\)$/);
+  assert.match(out.split('\n').at(-2)!, /real one is$/, 'the line before the cut is whole');
+
+  const notes = Array.from({ length: 200 }, (_, i) => `- Decision ${i}: something agreed, with its reason, about so long.`).join('\n');
+  const cut = clipProse(notes, 6_000, 'projects/p/NOTES.md');
+  assert.ok(cut.length <= 6_100);
+  const shown = cut.split('\n').filter((l) => l.startsWith('- Decision')).length;
+  assert.match(cut, new RegExp(`\\(Cut here for length: ${200 - shown} more lines in projects/p/NOTES\\.md\\.\\)$`));
+  assert.equal(clipProse('short', 6_000, 'projects/p/NOTES.md'), 'short');
+});
+
+test('brief index: a session in a folder with a long memory list is shown a memory saved last', () => {
+  const dataDir = tmp();
+  const home = tmp('tb-home-');
+  const repo = path.join(home, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const vault = new MemoryVault({ dataDir, token: 'test-startup-token' });
+  const folder = repoFolderForCwd(repo, home)!;
+  assert.equal(vault.write(`repos/${folder}/MEMORY.md`, `${indexOf(250)}- [Sure guesses](topics/sure-guesses-need-no-card.md) — a sure match needs no card\n`).outcome, 'written');
+  assert.equal(vault.write('global/MEMORY.md', `${indexOf(120)}- [Say less](topics/ui-say-less.md) — no repeated captions\n`).outcome, 'written');
+  const brief = vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.text;
+  assert.match(brief, /^- \[Sure guesses\]\(topics\/sure-guesses-need-no-card\.md\) — a sure match needs no card$/m);
+  assert.match(brief, /^- \[Say less\]\(topics\/ui-say-less\.md\) — no repeated captions$/m);
+  assert.match(brief, new RegExp(`251 entries\\. .* the full list is repos/${folder}/MEMORY\\.md`));
+  assert.match(brief, /Older entries, by name only .*\btopic-0\b/);
+  assert.equal(vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.text, brief);
 });
