@@ -28,7 +28,16 @@ desktop app confirms first via an alert dialog before sending it):
   Mike picked, and lowering the mode from the menu meanwhile is kept for
   after; picking Full access from the menu (without `byAgent`) lifts the
   hold and switches to Full access straight away (subject to
-  `checkRaiseOverCeiling`, which checks against the held mode).
+  `checkRaiseOverCeiling`, which checks against the held mode). That pick
+  also answers Allow ("Allowed by Full access") on the cards waiting that
+  only the hold asked: the hold's own (below) and, on a thread whose own
+  pick is Full, a threadbear tool's own card for being below Full
+  (`fullAllows`, `onlyHoldAsks`). A card every mode shows (`delete_thread`,
+  a plan) still waits, and so does a raise past an Auto or Ask thread's own
+  pick (13 Nov 2026: raises never). The app's confirm says so while the turn
+  waits on a card. Picking any mode from the menu (never an agent's change)
+  is told to the agent once with the next message (`modeNews`,
+  `modeNewsLine`), so one lifted to Full knows what was blocked may work now.
   The summary's `permissionMode` is what the agent has now, the lower one,
   as are `accessOf` and the ceilings of everything it sends or starts
   (`runner/src/runner/ceiling.ts`), so its words can't reach a Full access
@@ -53,7 +62,15 @@ desktop app confirms first via an alert dialog before sending it):
   `update_thread`, `interrupt_thread`, `delete_thread`, the project tools,
   `update_tasks`, `pin`, `show_options`, `show_panel`, and
   `wait_for_app_restart`, whose text comes back as a turn after the hold
-  may have lifted) ask him the same way (`outsideAsks`). Ones that read, or
+  may have lifted) ask him the same way (`outsideAsks`). One card per call:
+  his Allow on that card (not a deny, nor Full access answering it) is kept
+  for the call till its result comes (`holdPasses`), and on a thread whose
+  own pick is Full the tool's own card for the same call ("Raising access",
+  threadbear-mcp.ts), which only the hold made it ask, goes through on it
+  with a note saying what it allowed (`takeHoldPass`), used up once. On a
+  thread he keeps below Full that card still asks, as it asks for more than
+  his own pick (the nightly retro, 11 Dec 2026: every held schedule change
+  asked twice). Ones that read, or
   reach only this thread or him, don't: `end_turn`, `read_thread`, the
   `list_` tools, `read_project`, `unpin`, `ask_secret`, `add_button`,
   `remember` and `propose_rule`. Its thread key only reads (`GATED_READS`; the
@@ -124,6 +141,35 @@ desktop app confirms first via an alert dialog before sending it):
   it (`OUTSIDE_LIFTED` or `OUTSIDE_LIFTED_BY_MODE`), both with `outside: true`,
   so they go to the phone, the website and other Macs, and the desktop never
   folds them into a turn's work.
+
+### The hold's states
+
+The hold is two states on the thread's record, written in three places
+(`markOutside`, `liftOutside`, and the Full access pick in `Runner.update`),
+with the cards it puts up alongside:
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  state "free" as free
+  state "held (outside: source, since)" as held
+  [*] --> free
+  free --> held: outside content starts a turn, or comes into one (markOutside)
+  held --> held: more outside content (since kept, outsideAt moves)
+  held --> free: Mike's message reaches the agent (liftOutside)
+  held --> free: Mike picks Full access, confirmed if a turn is on (OUTSIDE_LIFTED_BY_MODE)
+  note right of held
+    a call that sends or reaches other threads asks
+    (outsideAsks). Allowed: its own card goes through
+    on a Full thread (holdPasses). Lifted by Full:
+    the cards only the hold asked are allowed.
+    Lifted by a message: waiting cards are declined.
+  end note
+```
+
+The fixes of late 2026 in this area were to where the hold passes on (other
+threads, runners, schedules, a handover), not to these moves, so it stays
+plain fields rather than a machine of its own (docs/lifecycles.md).
 
 `outsideAt` stays: what such a thread saves to memory (and every thread it
 starts or schedules) is an offer, as for a thread started from outside

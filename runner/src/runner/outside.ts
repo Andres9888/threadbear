@@ -9,7 +9,7 @@
 // Fable, Gemini Neon and the email thread all said the guard has to be in
 // the app, not in the prompt. Each method's `this` is the Runner; runner.ts
 // puts them on its prototype.
-import type { Runner, ThreadState } from '../runner.ts';
+import type { PendingApproval, Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { PermissionMode, Provider } from '../protocol.ts';
 import type { QueuedSend, ThreadRecord } from '../store.ts';
@@ -48,6 +48,17 @@ export function outsideNote(source: string, provider: Provider, mode: Permission
 
 export const OUTSIDE_LIFTED = "You've written here, so its agent is back to your settings.";
 export const OUTSIDE_LIFTED_BY_MODE = 'You switched to Full access, so the hold is lifted.';
+
+const MODE_WORDS: Record<PermissionMode, string> = { full: 'Full access', auto: 'Auto', ask: 'Ask before edits', plan: 'Plan first' };
+
+// For the front of its agent's next message after Mike switches the thread's
+// access (Runner.update, modeNews): lifted to Full after an email, its agent
+// still said the sandbox blocked it until he wrote "you are now full access"
+// (10 Dec 2026).
+export function modeNewsLine(mode: PermissionMode): string {
+  const more = mode === 'full' ? ' Nothing asks first and the sandbox comes off, so something it blocked or refused before may work now.' : '';
+  return `[Threadbear note: the user switched this thread to ${MODE_WORDS[mode] ?? mode} since your last message.${more}]`;
+}
 
 export function isModeLiftNote(text: string): boolean {
   return text === OUTSIDE_LIFTED_BY_MODE;
@@ -141,6 +152,37 @@ export const outsidePart = {
   markOfId8(this: Runner, id8: string): string | undefined {
     const hits = [...this.threads.values()].filter((t) => !t.rt.deleted && t.rec.id.startsWith(id8));
     return hits.length === 1 ? hits[0].rec.outside?.source : undefined;
+  },
+
+  // Whether the hold alone puts the thread below Full: Mike's own pick is
+  // Full, so a card asked for being below it (a threadbear tool's own,
+  // threadbear-mcp.ts "Raising access") is the hold's doing.
+  onlyHoldAsks(this: Runner, rec: ThreadRecord): boolean {
+    return Boolean(rec.outside) && rec.permissionMode === 'full';
+  },
+
+  // One card per call (Mike, 11 Dec 2026: every held schedule change asked
+  // twice, the hold's card then the tool's own, and he clicked both). Mike
+  // allowed a call on a card the hold put up: noted till its result comes.
+  noteHoldPass(this: Runner, st: ThreadState, pending: PendingApproval): void {
+    const turn = st.rt.turn;
+    if (pending.kind !== 'tool' || !pending.holdPass || !pending.itemId || !turn) return;
+    (turn.holdPasses ??= new Map()).set(pending.itemId, pending.holdPass);
+  },
+
+  // The tool's own card for that call, asked only because the hold keeps the
+  // thread below Mike's Full: let through on his Allow before, used up once.
+  // A thread he keeps below Full still gets the tool's card, as that asks
+  // for a raise past his own pick.
+  takeHoldPass(this: Runner, st: ThreadState, name: string): boolean {
+    const passes = st.rt.turn?.holdPasses;
+    if (!passes || !this.onlyHoldAsks(st.rec)) return false;
+    for (const [itemId, tool] of passes) {
+      if (tool !== name) continue;
+      passes.delete(itemId);
+      return true;
+    }
+    return false;
   },
 
   // What its agent works on now (heldMode), for the session and the checks.
