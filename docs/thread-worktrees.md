@@ -1132,8 +1132,13 @@ all, and say to run `tb land` instead.
   pull, cherry-pick, revert or reset on main, `git update-ref`, `git branch
   -f`, `-m` or `-D` of main, `git checkout -B main`, a fetch or push into
   the local main (`scripts/git-hooks/reference-transaction`, which git asks
-  before any ref changes), and a rebase of main before it starts
-  (`scripts/git-hooks/pre-rebase`). Every other ref moves as ever: a
+  before any ref changes), and a rebase of main, or any rebase in a
+  checkout that is on main, before it starts
+  (`scripts/git-hooks/pre-rebase`: `git rebase x HEAD` there moves no
+  branch but leaves main's checkout detached). A ref called main that isn't
+  the branch is refused as well (`git update-ref main x`, which writes
+  `.git/main`, `refs/main`, a tag called main): git reads it in place of
+  the branch wherever a command says `main`. Every other ref moves as ever: a
   thread's branch, a rebase of it on main, `origin/main` on a fetch, tags.
   A main that doesn't exist yet is made as usual.
 - Who: an agent's shell only, told by `THREADBEAR_THREAD_ID` (a Threadbear
@@ -1143,10 +1148,14 @@ all, and say to run `tb land` instead.
   told apart from you.
 - After a refusal: git has often changed the checkout's files and index
   before it asks. A refused fast-forward merge, pull or reset in main's
-  checkout is put back to main as it is, with uncommitted edits to other
-  files kept, and the refusal names the commit that has what was there. A
-  refused commit keeps what was staged. Edits git stashed first
-  (`--autostash`) stay stashed, and the refusal says how to get them back. A refused merge
+  checkout is put back to main as it is: the files that commit changed go
+  back, and anything else staged or edited there is kept. A file with an
+  edit of its own on top is left, and the refusal names it. A refused
+  commit, amend or revert keeps what it staged, and the refusal says to
+  `git stash` it out of main's checkout. Edits git stashed first
+  (`--autostash`) stay stashed, and the refusal says how to get them back.
+  What a `reset --hard` or `checkout -f` threw away before git asked is
+  gone, as it would be with no hook. A refused merge
   commit or cherry-pick is left for its own `--abort`, which the refusal
   says: until then nothing can land (step 6 needs main's checkout clean in
   the files a landing changes).
@@ -1157,7 +1166,11 @@ all, and say to run `tb land` instead.
   hand turns these off with the same `git config threadbear.pushMainByHand
   true` as the push hook.
 - Installed like the push hook, each by itself: a `reference-transaction` or
-  `pre-rebase` hook of your own is left alone and setup says so once.
+  `pre-rebase` hook of your own is left alone and setup says so once. A
+  changed hook gets the next number on its second line, or an older
+  worktree's setup puts the old one back for everyone
+  (`runner/test/unit/move-main-hooks.test.ts` holds each hook's number and
+  hash, and fails until both are brought up).
 - Not a lock, like the push hook. These get past it: `git -c
   core.hooksPath=`, an edit to `.git/hooks`, a ref file written straight
   into `.git`, the repo's own hook-free git (`runner/scripts/deploy-git.mjs`
@@ -1168,7 +1181,8 @@ all, and say to run `tb land` instead.
   eval saw.
 - `git pack-refs` and `git gc` pass: they only move main from its own file
   into `packed-refs`. On a Mac's disk `refs/heads/MAIN` is main's file too,
-  so any capitals count as main.
+  so capitals count as main where git's `core.ignorecase` is on, and not on
+  a disk that tells them apart.
 - A worktree from before these hooks has a `scripts/sync-main.sh` that
   doesn't say its moves are the landing's, so run from there in an agent's
   shell it is refused: run the main checkout's copy, or rebase first.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# threadbear-pre-rebase 1
+# threadbear-pre-rebase 2
 #
 # Git's pre-rebase hook for this repo: refuses an agent rebasing main
 # itself, before the rebase starts. The reference-transaction hook beside
@@ -10,23 +10,38 @@
 #
 # Git calls it with the upstream and, when one was named, the branch to
 # rebase (`git rebase origin/main main`); otherwise it's the branch checked
-# out. A thread's own branch rebased on main (`git rebase main` in its
-# worktree) is any other branch, and passes. The same shells, the same
-# override and the same fork switch as the reference-transaction hook.
+# out. Refused: a rebase that names main, and any rebase at all in a
+# checkout that is on main. `git rebase <upstream> HEAD` or `@` there names
+# no branch, so it moved nothing, but left main's checkout detached on the
+# rebased commits with nothing to abort (Grok's review, 10 Dec 2026). A
+# thread's own branch rebased on main (`git rebase main` in its worktree)
+# is any other branch, and passes. The same shells, the same override and
+# the same fork switch as the reference-transaction hook.
 
 [ -n "${THREADBEAR_THREAD_ID:-}${CLAUDECODE:-}" ] || exit 0
 [ "${THREADBEAR_MOVE_MAIN:-}" = 1 ] && exit 0
 
+hit=""
+[ "$(git symbolic-ref -q HEAD 2>/dev/null || true)" = refs/heads/main ] && hit=1
 branch="${2:-}"
-[ -n "$branch" ] || branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
-# Any capitals: on this Mac's disk MAIN is main's own file.
-case "$branch" in [Mm][Aa][Ii][Nn] | [Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn] | [Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn]) ;; *) exit 0 ;; esac
+if [ -z "$hit" ] && [ -n "$branch" ]; then
+  [ "$(git rev-parse -q --verify --symbolic-full-name "$branch" 2>/dev/null || true)" = refs/heads/main ] && hit=1
+  # Capitals count where the disk doesn't tell them apart: MAIN is then main's own file.
+  case "$branch" in
+    main | refs/heads/main | heads/main) hit=1 ;;
+    [Mm][Aa][Ii][Nn] | [Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn] | [Hh][Ee][Aa][Dd][Ss]/[Mm][Aa][Ii][Nn])
+      [ "$(git config --type=bool --get core.ignorecase 2>/dev/null)" = true ] && hit=1
+      ;;
+  esac
+fi
+[ -n "$hit" ] || exit 0
 
 [ "$(git config --type=bool --get threadbear.pushMainByHand 2>/dev/null)" = true ] && exit 0
 
 cat >&2 <<'EOF'
 
-Not rebased: this repo's main moves only by landing, never by hand.
+Not rebased: this repo's main moves only by landing, never by hand, and its
+checkout stays on main.
 
   Rebase your own branch on main instead (`git rebase main` in your
   worktree; ./borrow-worktree.sh prints one), and run `tb land` there. A main

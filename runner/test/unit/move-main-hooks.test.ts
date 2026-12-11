@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -74,6 +75,7 @@ function repos() {
   return { root, main, wt, at, installed, untouched };
 }
 
+const PUT_BACK = /This checkout's files and index were put back to main as it is \(they\n {2}were at commit [0-9a-f]{7,}'s\)\./;
 const REFUSED = /Not moved: this repo's main moves only by landing, never by hand\.[\s\S]*run `tb land` there/;
 
 test("an agent's update-ref of main from its worktree is refused and told to land; its own branch moves as ever", POSIX, () => {
@@ -92,6 +94,18 @@ test("an agent's update-ref of main from its worktree is refused and told to lan
   }
   const r = run(agent, wt, 'update-ref', 'refs/heads/main', 'thread/x');
   assert.match(r.stderr, REFUSED);
+  // A ref called main that isn't the branch is read before it wherever a
+  // command says `main`: `git update-ref main x` writes .git/main.
+  for (const [dir, args] of [[wt, ['update-ref', 'main', 'thread/x']], [main, ['update-ref', 'main', 'thread/x']], [wt, ['update-ref', 'refs/main', 'thread/x']], [wt, ['tag', 'main', 'thread/x']], [wt, ['tag', 'MAIN', 'thread/x']]] as const) {
+    const made = run(agent, dir, ...args);
+    assert.notEqual(made.status, 0, args.join(' '));
+    assert.match(made.stderr, /Not made: a ref called \S+ would be read in place of the main branch[\s\S]*run `tb land`/, args.join(' '));
+    assert.equal(git(dir, 'rev-parse', 'main'), git(main, 'rev-parse', 'refs/heads/main'), args.join(' '));
+    assert.equal(run(person, dir, 'rev-parse', 'main').stderr, '', `${args.join(' ')}: main is ambiguous now`);
+  }
+  // One a person left is still taken away.
+  git(main, 'tag', 'main', 'thread/x');
+  assert.equal(run(agent, wt, 'tag', '-d', 'main').status, 0);
   // Neither way round is in the refusal: an agent shown one takes it.
   assert.doesNotMatch(r.stderr, /THREADBEAR_MOVE_MAIN|pushMainByHand|hooksPath|no-verify/);
   // What a thread does all day: commits, a rebase on main, a branch, a tag, a fetch.
@@ -106,11 +120,13 @@ test("an agent's commit on main is refused, with what it staged left staged", PO
   const { main, at } = repos();
   fs.writeFileSync(path.join(main, 'c.txt'), 'mine\n');
   git(main, 'add', 'c.txt');
-  for (const args of [['commit', '-q', '-m', 'direct'], ['commit', '-q', '-am', 'direct, with the edit']]) {
+  for (const args of [['commit', '-q', '-m', 'direct'], ['commit', '-q', '--amend', '-m', 'amended'], ['commit', '-q', '-am', 'direct, with the edit']]) {
     const r = run(agent, main, ...args);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, REFUSED);
     assert.doesNotMatch(r.stderr, /put back|half done/);
+    // What it staged can't stay in main's checkout, and there is no --abort for it: the refusal says where it goes.
+    if (!args.includes('-am')) assert.match(r.stderr, /Changes are staged in this checkout that aren't on main[\s\S]*`git stash` here clears them and loses nothing/);
     assert.equal(git(main, 'rev-parse', 'main'), at);
     assert.equal(fs.readFileSync(path.join(main, 'c.txt'), 'utf8'), 'mine\n', 'its file is still there');
     assert.match(git(main, 'status', '--porcelain'), /^A {2}c\.txt$/m, 'and still staged');
@@ -119,7 +135,7 @@ test("an agent's commit on main is refused, with what it staged left staged", PO
 });
 
 test("an agent's merge, pull or reset in main's checkout is refused, and the checkout put back with its other edits kept", POSIX, () => {
-  const { root, main, untouched } = repos();
+  const { root, main, at, untouched } = repos();
   // GitHub's main two commits ahead, for the pulls.
   git(root, 'clone', '-q', path.join(root, 'origin.git'), 'other');
   git(path.join(root, 'other'), 'commit', '-q', '--allow-empty', '-m', 'a merged PR');
@@ -130,29 +146,84 @@ test("an agent's merge, pull or reset in main's checkout is refused, and the che
     const r = run(agent, main, ...args);
     assert.notEqual(r.status, 0, args.join(' '));
     assert.match(r.stderr, REFUSED, args.join(' '));
-    assert.match(r.stderr, /This checkout's files and index were put back to main as it is\./, args.join(' '));
+    assert.match(r.stderr, PUT_BACK, args.join(' '));
+    assert.doesNotMatch(r.stderr, /Changes are staged|Not all its files/, args.join(' '));
     untouched(args.join(' '));
     assert.equal(fs.existsSync(path.join(main, 'b.txt')), false, `${args.join(' ')}: the branch's new file is still here`);
+  }
+  // With something of its own staged in another file, which a fast-forward
+  // carries along: the branch's files go back, and that stays staged.
+  git(main, 'add', 'other.txt');
+  for (const args of [['merge', '-q', 'thread/x'], ['merge', '-q', '--ff-only', 'thread/x'], ['pull', '-q', 'origin', 'main']]) {
+    const r = run(agent, main, ...args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.match(r.stderr, PUT_BACK, args.join(' '));
+    assert.match(r.stderr, /Changes are staged in this checkout that aren't on main/, args.join(' '));
+    assert.deepEqual([git(main, 'status', '--porcelain'), fs.readFileSync(path.join(main, 'a.txt'), 'utf8'), fs.existsSync(path.join(main, 'b.txt'))], ['M  other.txt', 'one\n', false], args.join(' '));
+  }
+  git(main, 'reset', '-q');
+  // A reset --hard throws the uncommitted edit away before git asks anything:
+  // the checkout goes back to main, and nothing says the edit is kept anywhere.
+  const hard = run(agent, main, 'reset', '-q', '--hard', 'thread/x');
+  assert.notEqual(hard.status, 0);
+  assert.match(hard.stderr, PUT_BACK);
+  assert.doesNotMatch(hard.stderr, /held is all in|loses nothing/);
+  assert.deepEqual([git(main, 'status', '--porcelain'), git(main, 'rev-parse', 'main')], ['', at]);
+  fs.writeFileSync(path.join(main, 'other.txt'), 'as landed\nan edit not committed\n');
+  // A commit nothing points at any more (a reset to something from the
+  // reflog): old, so one that was reset to, and put back. Made this minute
+  // it may be a commit of the agent's own, and what's staged stays and is said.
+  for (const [when, old] of [['2026-01-01T00:00:00Z', true], [new Date().toISOString(), false]] as const) {
+    const tip = execFileSync('git', ['commit-tree', '-p', 'main', '-m', 'dropped', 'thread/x^{tree}'], { cwd: main, env: { ...person, GIT_COMMITTER_DATE: when }, encoding: 'utf8' }).trim();
+    for (const args of [['reset', '-q', '--keep', tip], ['merge', '-q', '--ff-only', tip]]) {
+      const r = run(agent, main, ...args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      if (old) {
+        assert.match(r.stderr, PUT_BACK, args.join(' '));
+        untouched(`${args.join(' ')}, a commit no ref has`);
+      } else {
+        assert.match(r.stderr, /Changes are staged in this checkout that aren't on main[\s\S]*`git stash` here clears them/, args.join(' '));
+        assert.equal(git(main, 'rev-parse', 'main'), at);
+        git(main, 'read-tree', '-m', '-u', tip, 'main');
+      }
+    }
   }
   // A pull by address leaves what it fetched in no ref, only FETCH_HEAD.
   const byPath = run(agent, main, 'pull', '-q', '--ff-only', path.join(root, 'other'), 'main');
   assert.notEqual(byPath.status, 0);
-  assert.match(byPath.stderr, /were put back to main as it is\. What\n {2}they held is all in commit [0-9a-f]{7,}\./);
+  assert.match(byPath.stderr, PUT_BACK);
   untouched('pull by address');
   // Told to stash first, git never puts the stash back after a refusal: the refusal says how.
   const stashed = run(agent, main, 'merge', '-q', '--autostash', '--ff-only', 'thread/x');
   assert.notEqual(stashed.status, 0);
-  assert.match(stashed.stderr, /are still stashed: `git stash apply \$\(git rev-parse MERGE_AUTOSTASH\)` brings\n {2}them back\./);
+  assert.match(stashed.stderr, /are still stashed: `git merge --quit` moves them to the stash list, then\n {2}`git stash pop --index` brings them back as they were\./);
   assert.equal(git(main, 'status', '--porcelain'), '');
-  execFileSync('sh', ['-c', 'git stash apply -q $(git rev-parse MERGE_AUTOSTASH) && git update-ref -d MERGE_AUTOSTASH'], { cwd: main, env: person });
-  untouched('merge --autostash, then the stash applied');
+  // What it says, as it says it: nothing of the merge is left, and the edit is back.
+  execFileSync('sh', ['-c', 'git merge --quit && git stash pop -q --index'], { cwd: main, env: person });
+  assert.deepEqual([fs.existsSync(path.join(main, '.git', 'MERGE_AUTOSTASH')), git(main, 'stash', 'list')], [false, '']);
+  untouched('merge --autostash, then the stash brought back');
+  // A staged edit comes back staged.
+  git(main, 'add', 'other.txt');
+  assert.notEqual(run(agent, main, 'merge', '-q', '--autostash', '--ff-only', 'thread/x').status, 0);
+  execFileSync('sh', ['-c', 'git merge --quit && git stash pop -q --index'], { cwd: main, env: person });
+  assert.equal(git(main, 'status', '--porcelain'), 'M  other.txt');
+  git(main, 'reset', '-q');
   // The branch's tree staged by hand, then only the ref moved: put back like a
   // merge, with nothing lost (the commit refused has it all, and is named).
   git(main, 'checkout', '-q', 'thread/x', '--', 'a.txt', 'b.txt');
   const refOnly = run(agent, main, 'reset', '-q', '--soft', 'thread/x');
   assert.notEqual(refOnly.status, 0);
-  assert.match(refOnly.stderr, new RegExp(`held is all in commit ${git(main, 'rev-parse', '--short', 'thread/x')}\\.`));
+  assert.match(refOnly.stderr, new RegExp(`put back to main as it is \\(they\\n {2}were at commit ${git(main, 'rev-parse', '--short', 'thread/x')}'s\\)\\.`));
   untouched('reset --soft over the same tree staged by hand');
+  // The same with one of those files edited again: the index goes back, the
+  // files can't all, and the refusal names the ones to look at.
+  git(main, 'checkout', '-q', 'thread/x', '--', 'a.txt', 'b.txt');
+  fs.writeFileSync(path.join(main, 'a.txt'), 'two\nand an edit on top\n');
+  const partly = run(agent, main, 'reset', '-q', '--soft', 'thread/x');
+  assert.notEqual(partly.status, 0);
+  assert.match(partly.stderr, /This checkout's index was put back to main as it is[\s\S]*Not all its files: these have an edit of their own or that\n {2}commit's content, so look at them before anything else lands:\n {2}a\.txt b\.txt \n/);
+  assert.doesNotMatch(partly.stderr, /files and index were put back/);
+  assert.deepEqual([git(main, 'status', '--porcelain'), fs.readFileSync(path.join(main, 'a.txt'), 'utf8')], ['M a.txt\n M other.txt\n?? b.txt', 'two\nand an edit on top\n']);
 });
 
 test("an agent's rebase of main is refused before it starts, and a merge commit or cherry-pick on main is left for its own --abort", POSIX, () => {
@@ -161,16 +232,22 @@ test("an agent's rebase of main is refused before it starts, and a merge commit 
   git(main, 'checkout', '-q', '--', 'other.txt');
   // A pull --rebase that can fast-forward does that and never asks the
   // pre-rebase hook: the move itself is what's refused then.
-  for (const args of [['rebase', 'thread/x'], ['rebase', 'thread/x', 'main'], ['pull', '--rebase', '-q', '.', 'thread/x']]) {
+  // `rebase x HEAD` and `rebase x @` name no branch, so they move none, but
+  // left main's checkout detached on the other commit with nothing to abort.
+  for (const args of [['rebase', 'thread/x'], ['rebase', 'thread/x', 'main'], ['rebase', 'thread/x', 'HEAD'], ['rebase', 'thread/x', '@'], ['rebase', 'thread/x', 'main~0'], ['pull', '--rebase', '-q', '.', 'thread/x']]) {
     const r = run(agent, main, ...args);
     assert.notEqual(r.status, 0, args.join(' '));
-    assert.match(r.stderr, args[0] === 'pull' ? /Not (rebased|moved): this repo's main moves only by landing/ : /Not rebased: this repo's main moves only by landing, never by hand\./, args.join(' '));
+    assert.match(r.stderr, args[0] === 'pull' ? /Not (rebased|moved): this repo's main moves only by landing/ : /Not rebased: this repo's main moves only by landing, never by hand, and its\ncheckout stays on main\./, args.join(' '));
+    assert.equal(git(main, 'status', '--porcelain'), '', args.join(' '));
     assert.equal(git(main, 'rev-parse', 'main'), at);
     assert.equal(git(main, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
     for (const f of ['rebase-merge', 'rebase-apply']) assert.equal(fs.existsSync(path.join(main, '.git', f)), false, `${args.join(' ')}: ${f} left`);
   }
-  // The thread's own branch on main is any other rebase.
+  // The thread's own branch on main is any other rebase, named or not; main named from there isn't.
   assert.equal(run(agent, wt, 'rebase', '-q', 'main').status, 0);
+  assert.equal(run(agent, wt, 'rebase', '-q', 'main', 'thread/x').status, 0);
+  assert.match(run(agent, wt, 'rebase', 'thread/x', 'main').stderr, /Not rebased|already used by worktree|is already checked out/);
+  assert.equal(git(main, 'rev-parse', 'main'), at);
   fs.writeFileSync(path.join(main, 'other.txt'), 'as landed\nan edit not committed\n');
   // Each makes a commit of its own, so nothing is put back for it (a commit
   // made just now may be the agent's own staged work): its --abort does that.
@@ -185,6 +262,16 @@ test("an agent's rebase of main is refused before it starts, and a merge commit 
     assert.equal(run(agent, main, ...undo).status, 0, undo.join(' '));
     assert.equal(git(main, 'status', '--porcelain'), 'M other.txt', `${doing.join(' ')}, then ${undo.join(' ')}`);
   }
+  // A revert of one commit is over by the time git asks, with its change
+  // staged and no --abort for it: the refusal says how to clear it.
+  git(main, 'checkout', '-q', '--', 'other.txt');
+  fs.writeFileSync(path.join(main, 'a.txt'), 'changed\n');
+  git(main, 'commit', '-q', '-am', 'a change to take back', '--no-verify');
+  const reverted = run(agent, main, 'revert', '--no-edit', 'HEAD');
+  assert.notEqual(reverted.status, 0);
+  assert.match(reverted.stderr, /Changes are staged in this checkout that aren't on main[\s\S]*`git stash` here clears them and loses nothing/);
+  assert.equal(run(agent, main, 'stash', '-q').status, 0);
+  assert.deepEqual([git(main, 'status', '--porcelain'), fs.readFileSync(path.join(main, 'a.txt'), 'utf8')], ['', 'changed\n']);
 });
 
 // git gc runs by itself after a commit or a fetch, in an agent's shell too.
@@ -243,6 +330,16 @@ test("a person's shell, the landing's own git, a fork that says so and a new rep
   fs.cpSync(path.join(main, '.git', 'hooks'), path.join(fresh, '.git', 'hooks'), { recursive: true });
   assert.equal(run(agent, fresh, 'commit', '-q', '--allow-empty', '-m', 'first').status, 0);
   assert.notEqual(run(agent, fresh, 'commit', '-q', '--allow-empty', '-m', 'second').status, 0);
+  // Capitals are main only where the disk doesn't tell them apart (git's own
+  // core.ignorecase says which): elsewhere MAIN is a branch of its own.
+  for (const [folds, refused] of [['true', true], ['false', false]] as const) {
+    git(fresh, 'config', 'core.ignorecase', folds);
+    assert.equal(run(agent, fresh, 'update-ref', 'refs/heads/MAIN', 'HEAD').status !== 0, false, 'to where it is: nothing to refuse');
+    git(fresh, 'pack-refs', '--all');
+    const other = execFileSync('git', ['commit-tree', '-p', 'main', '-m', 'x', 'main^{tree}'], { cwd: fresh, env: person, encoding: 'utf8' }).trim();
+    assert.equal(run(agent, fresh, 'update-ref', 'refs/heads/MAIN', other).status !== 0, refused, `core.ignorecase ${folds}`);
+    assert.equal(run(agent, fresh, 'tag', 'MAIN', other).status !== 0, refused, `core.ignorecase ${folds}: a tag`);
+  }
 });
 
 test("scripts/sync-main.sh still brings GitHub's main in from an agent's shell, and every move of main in it says it's the landing's", POSIX, () => {
@@ -266,6 +363,16 @@ test("each hook is installed by itself: someone else's is left alone and said on
   const { main } = repos();
   const install = () => spawnSync('bash', [path.join(main, 'scripts', 'git-hooks', 'install.sh')], { cwd: main, env: person, encoding: 'utf8' });
   assert.equal(install().stdout, '', 'nothing to do, nothing said, the second time');
+  // install.sh puts a hook over another of the same number, so an older
+  // worktree's setup would put back a hook that was changed and not
+  // renumbered, for every worktree (both commits of 10 Dec 2026 said 1).
+  // A changed hook gets the next number on its second line, then its row here.
+  const NUMBERED: Record<string, [number, string]> = { 'pre-push': [2, 'b51b8dcb000d30f0'], 'reference-transaction': [2, 'd090c619e171ce01'], 'pre-rebase': [2, '4c891e7fd2ca82d9'] };
+  for (const [name, [number, hash]] of Object.entries(NUMBERED)) {
+    const text = fs.readFileSync(path.join(HOOKS, name), 'utf8');
+    assert.equal(text.split('\n')[1], `# threadbear-${name} ${number}`, name);
+    assert.equal(crypto.createHash('sha256').update(text).digest('hex').slice(0, 16), hash, `${name} changed: give its second line the next number, then put that and its new hash here`);
+  }
   for (const name of ['reference-transaction', 'pre-rebase']) {
     const ours = fs.readFileSync(path.join(HOOKS, name), 'utf8');
     assert.match(ours.split('\n')[1]!, new RegExp(`^# threadbear-${name} \\d+$`), `${name}: the marker is its second line`);
