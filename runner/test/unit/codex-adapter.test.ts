@@ -1412,10 +1412,12 @@ test('/review with a folder move still to send is a turn, which carries the move
 test("the runner's MCP servers are read before the app-server starts", async () => {
   const f = await fake();
   const before = f.all.length;
-  let startedWhenRead: number | undefined;
-  const h = await open({ deps: { mcpServers: () => ((startedWhenRead = f.all.length - before), {}) } });
-  assert.equal(startedWhenRead, 0, 'no app-server had started when they were read');
+  const startedWhenRead: number[] = [];
+  const h = await open({ deps: { mcpServers: () => (startedWhenRead.push(f.all.length - before), {}) } });
+  assert.equal(startedWhenRead[0], 0, 'no app-server had started when they were first read');
   await started(h);
+  // And again for the thread's config, once it has (a plugin turned off meanwhile isn't passed).
+  assert.deepEqual(startedWhenRead.slice(1), [1]);
   await h.session.end();
 });
 

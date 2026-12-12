@@ -223,7 +223,10 @@ the `agentPlugins` experiment until 5 Dec 2026.
   where its links lead, and unless only root can change it (root owns it and
   its folder, neither writable by others: `/bin/sh`, `/usr/bin/python3`), by
   its bytes too (`programIdentity`), so a Homebrew or nvm upgrade of node
-  asks for trust again. A program that can be run but not read, or whose
+  asks for trust again, and what the card shows of it (name, skills,
+  servers and commands as parsed), so a file swapped between the card's
+  read and the hash can't be trusted from that card. Plugins trusted before
+  that (12 Dec 2026) come out `"changed"`. A program that can be run but not read, or whose
   real name is a package runner, isn't started. It
   copies the folder into a read-only snapshot under
   `<home>/agent-plugins-snapshots/<digest>/` and turns the plugin on unless

@@ -828,11 +828,14 @@ export class CodexSession implements AgentSession {
 
   private async boot(): Promise<void> {
     const { opts } = this;
-    const home = await this.hooks.readyHome(opts.account);
-    // Before the app-server starts: reading them also unlinks the skills of
-    // an agent plugin changed since it was trusted (agent-plugins.ts).
+    // Before an extra login's home shares ~/.codex/skills and before any
+    // app-server starts: reading them also unlinks the skills of an agent
+    // plugin changed since it was trusted (agent-plugins.ts). Read again
+    // below for the thread's own config, as the owner may have turned one
+    // off meanwhile.
     const coordinator = opts.coordinator?.role === 'coordinator';
-    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator }));
+    this.deps.mcpServers?.({ coordinator });
+    const home = await this.hooks.readyHome(opts.account);
     await this.proc.start();
     if (this.state !== 'starting') {
       // Ended while the process started: finish() may have found nothing to
@@ -840,6 +843,7 @@ export class CodexSession implements AgentSession {
       await this.proc.close();
       return;
     }
+    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator }));
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;
     if (this.state !== 'starting') return;

@@ -910,9 +910,11 @@ export class AcpSession implements AgentSession {
     // interactive startup the session-opening budget.
     const initializeTimeoutMs = deps.agent.provider === 'antigravity' ? (deps.timings?.sessionMs ?? DEFAULT_ACP_TIMINGS.sessionMs) : undefined;
     // Before the agent starts: reading them also unlinks the skills of an
-    // agent plugin changed since it was trusted (agent-plugins.ts).
+    // agent plugin changed since it was trusted (agent-plugins.ts). Read
+    // again below for the session, as the owner may have turned one off
+    // while the agent initialized.
     const coordinator = opts.coordinator?.role === 'coordinator';
-    const runnerServers = deps.mcpServers?.({ coordinator }) ?? {};
+    deps.mcpServers?.({ coordinator });
     this.init = await this.proc.start(initializeTimeoutMs);
     if (this.state !== 'starting') return void (await this.proc.close());
     if (!deps.agent.identifies(this.init)) {
@@ -968,7 +970,7 @@ export class AcpSession implements AgentSession {
       this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear', scan));
     }
     if (deps.agent.takesMcpServers) {
-      for (const [name, s] of Object.entries(runnerServers)) {
+      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator }) ?? {})) {
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
         // The same check as threadbear's: escapes read, and one it can't

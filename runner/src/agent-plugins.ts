@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sameLinkTarget } from './codex-home-share.ts';
 import { expandHome } from './config.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
@@ -599,12 +600,20 @@ function pluginTreeDigest(rootReal: string, sink?: TreeSink): { digest: string }
   return { digest: hash.digest('hex') };
 }
 
-/** The trust digest: the whole folder, plus the program each server finds on PATH. */
-function computeTrustDigest(treeDigest: string, programs: string[]): string {
+/**
+ * The trust digest: the whole folder, the program each server finds on PATH,
+ * and what the trust card shows of it (`shown`: its name, skills and
+ * servers as parsed). The card's parse and the folder's hash are separate
+ * reads, so a file swapped between them would show one version and trust
+ * another; with what's shown in the digest, the snapshot's own parse must
+ * match the card or trusting it fails (Codex's review of Daybreak 249).
+ */
+function computeTrustDigest(treeDigest: string, programs: string[], shown: unknown): string {
   const hash = crypto.createHash('sha256');
-  hash.update('agent-plugin-trust/2\0');
+  hash.update('agent-plugin-trust/3\0');
   hash.update(treeDigest);
   for (const p of programs) hash.update(`\0program:${p}`);
+  hash.update(`\0shown:${JSON.stringify(shown)}`);
   return hash.digest('hex');
 }
 
@@ -969,7 +978,10 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
       mcpSummaries.length = 0;
       mcpCommands.length = 0;
     } else {
-      digest = computeTrustDigest(tree.digest, programs.sort());
+      const version = typeof manifest.version === 'string' ? manifest.version : undefined;
+      const description = typeof manifest.description === 'string' ? manifest.description : undefined;
+      const shown = { name, version, description, skills: skills.map((sk) => [sk.name, sk.description]), servers: mcpSummaries, commands: mcpCommands };
+      digest = computeTrustDigest(tree.digest, programs.sort(), shown);
     }
   }
 
@@ -1059,6 +1071,29 @@ function removeTree(dir: string): void {
   };
   unlock(dir);
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// Where an older runner linked a plugin's skill `name`: the folder in the
+// plugin, as written and as the disk has it.
+function oldSkillLinkTargets(pluginDir: string, name: string): string[] {
+  const at = path.join(pluginDir, 'skills', name);
+  try {
+    return [at, fs.realpathSync(at)];
+  } catch {
+    return [at];
+  }
+}
+
+// Whether a managed link already points at `target`: compared as Codex's
+// home sharing does, as Windows reads a junction back with a \\?\ or \??\
+// prefix and a trailing backslash, so each session's start doesn't unlink and
+// relink every skill.
+function pointsAt(link: string, target: string): boolean {
+  try {
+    return sameLinkTarget(link, fs.readlinkSync(link), target);
+  } catch {
+    return false;
+  }
 }
 
 function isSymlink(p: string): boolean {
@@ -1404,32 +1439,48 @@ export class AgentPluginsStore {
       }
     }
 
-    const prevSet = new Set(prev);
-    // Remove stale managed symlinks first
-    for (const oldLink of prev) {
-      const wantTarget = desired.get(oldLink);
-      if (wantTarget) {
-        try {
-          if (isSymlink(oldLink) && fs.readlinkSync(oldLink) === wantTarget) continue;
-        } catch {
-          // recreate below
-        }
+    // A link an older runner made straight into a plugin folder (`<root>/<name>`
+    // to `<plugin>/skills/<name>`, exactly) is Threadbear's too, even if its
+    // ledger never got it (a crash between the two): it's live to whatever
+    // the folder says next, so it goes (Codex's review of Daybreak 249).
+    const legacy: string[] = [];
+    for (const root of this.stored.length > 0 ? roots : []) {
+      let names: string[];
+      try {
+        names = fs.readdirSync(root);
+      } catch {
+        continue;
       }
+      for (const name of names) {
+        const link = path.join(root, name);
+        if (prev.includes(link) || desired.has(link) || !isSymlink(link)) continue;
+        if (this.stored.some((entry) => oldSkillLinkTargets(entry.dir, name).some((t) => pointsAt(link, t)))) legacy.push(link);
+      }
+    }
+
+    const prevSet = new Set(prev);
+    // Remove stale managed symlinks first. One that can't be removed stays
+    // in the ledger, so the next sync tries again.
+    const stuck: string[] = [];
+    for (const oldLink of [...prev, ...legacy]) {
+      const wantTarget = desired.get(oldLink);
+      if (wantTarget && isSymlink(oldLink) && pointsAt(oldLink, wantTarget)) continue;
       if (isSymlink(oldLink)) {
         try {
           fs.unlinkSync(oldLink);
         } catch (e) {
+          stuck.push(oldLink);
           this.deps.log.warn('agent-plugins: failed removing stale skill link', { link: oldLink, error: (e as Error).message });
         }
       }
     }
 
-    const activeLinks: string[] = [];
+    const activeLinks: string[] = [...stuck];
     const platform = this.deps.platform ?? process.platform;
     for (const [linkPath, targetDir] of desired.entries()) {
       if (isSymlink(linkPath)) {
         try {
-          if (fs.readlinkSync(linkPath) === targetDir) {
+          if (pointsAt(linkPath, targetDir)) {
             activeLinks.push(linkPath);
             continue;
           }
@@ -1455,11 +1506,11 @@ export class AgentPluginsStore {
       }
     }
 
-    activeLinks.sort();
+    const ledger = [...new Set(activeLinks)].sort();
     // Each session's start comes here: write only when the links changed.
-    if (activeLinks.length === prev.length && activeLinks.every((l, i) => l === prev[i]) && fs.existsSync(this.linksPath)) return;
+    if (ledger.length === prev.length && ledger.every((l, i) => l === prev[i]) && fs.existsSync(this.linksPath)) return;
     fs.mkdirSync(this.deps.dataDir, { recursive: true });
-    atomicWriteFileSync(this.linksPath, `${JSON.stringify({ links: activeLinks }, null, 2)}\n`);
+    atomicWriteFileSync(this.linksPath, `${JSON.stringify({ links: ledger }, null, 2)}\n`);
   }
 
   /**
@@ -1471,13 +1522,19 @@ export class AgentPluginsStore {
    */
   private freshen(): Map<string, LoadedPlugin> {
     const runs = new Map<string, LoadedPlugin>();
+    let changed = false;
     for (const entry of this.stored) {
       if (!entry.enabled) continue;
+      const before = this.cache.get(entry.id);
+      const wasTrusted = before ? this.trustStateOf(entry, before) : undefined;
       this.cache.set(entry.id, this.load(entry.dir, entry.id));
       const run = this.verifiedRun(entry);
       if (run) runs.set(entry.id, run);
+      if (this.trustStateOf(entry, this.cache.get(entry.id)!) !== wasTrusted || before?.digest !== this.cache.get(entry.id)?.digest) changed = true;
     }
     this.syncSkills(runs);
+    // An open Settings > Plugins shows it changed at once, not on the next Reload.
+    if (changed) this.deps.publish?.(this.list());
     return runs;
   }
 
