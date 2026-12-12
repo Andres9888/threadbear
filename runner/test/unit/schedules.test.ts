@@ -11,6 +11,7 @@ import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { CheckResult } from '../../src/schedule-check.ts';
+import type { SharedPools } from '../../src/shared-pools.ts';
 import { readRunnerJson } from '../../src/config.ts';
 import { convexPoster, toOwnedScheduleDoc, SCHEDULE_MODEL_FALLBACK_API_VERSION, SCHEDULE_POOLS_API_VERSION, SCHEDULE_PROVIDER_API_VERSION, SCHEDULE_STAR_API_VERSION } from '../../src/sync.ts';
 import { keptCheckFile } from '../../src/schedule-check.ts';
@@ -915,6 +916,28 @@ test("a schedule whose pool was deleted runs on the default pool and forgets it"
   assert.equal(after.poolId, undefined, "it doesn't name the deleted pool any more");
   assert.equal(after.lastRun?.outcome, 'sent');
   assert.match(after.lastRun?.note ?? '', /claude.*deleted/);
+  sched.stop();
+});
+
+// Andres's morning review again (12 Dec): its pool, new-pool, still sat in
+// the shared list, but its only login was a Claude one this Mac no longer
+// has, so Settings couldn't show it and every run failed with "No pool
+// called new-pool". A pool with none of this runner's logins can never run
+// a thread here, so the schedule goes back to the default pool all the same.
+test("a schedule whose pool has none of this runner's logins runs on the default pool", async () => {
+  const { h, sched } = setup();
+  const sc = await sched.create({ text: 'Morning review', cron: '0 6 * * 1-5', poolId: 'claude', model: 'opus' });
+  await h.runner.savePools([{ id: 'mine', title: 'Claude', accountIds: h.runner.hello().pools.find((p) => p.id === 'claude')!.accountIds }]);
+  // The shared list still has claude, holding only a login this runner lacks.
+  h.runner.sharedPools = { pools: () => undefined, has: (id: string) => id === 'claude', attached: false } as unknown as SharedPools;
+  assert.ok(!h.runner.hello().pools.some((p) => p.id === 'claude'));
+
+  const ran = await sched.runNow(sc.id);
+  assert.ok(ran.threadId, `it ran: ${JSON.stringify(sched.find(sc.id).lastRun)}`);
+  assert.equal(h.runner.get(ran.threadId!).poolId, 'mine', 'on the default pool');
+  const after = sched.find(sc.id);
+  assert.equal(after.poolId, undefined);
+  assert.match(after.lastRun?.note ?? '', /claude.*none of this machine's logins/);
   sched.stop();
 });
 
