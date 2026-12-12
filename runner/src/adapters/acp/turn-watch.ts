@@ -79,12 +79,15 @@
 //                                                    (unsolicited: fresh, as before)
 //   clockJump Mac woke from sleep                    silent(nothing, >= 1 min):
 //                                                    2 min post-sleep grace;
-//                                                    other silent/settling: fresh
+//                                                    other silent: fresh; settling
+//                                                    runs on (a long sleep cuts
+//                                                    its quiet to the grace)
 //   timer     the state's own timer                  fail, look, checkNet, settle,
 //                                                    settling again (OpenCode busy),
 //                                                    or (what's open moved meanwhile) fresh
 //   looked    the look's answer                      see looking
-//   checked   the network check's answer             idle (fail, network if !up)
+//   checked   the network check's answer             idle (fail, network if !up; a
+//                                                    wake OpenCode says idle: settle)
 //   diagnose  executor banner without detail         diagnosing
 //   stop      Stop                                   stopping (prompted; diagnosing
 //                                                    stays); idle
@@ -314,11 +317,12 @@ export function moveWatch(state: Watch, event: WatchEvent, facts: WatchFacts, t:
     case 'clockJump': {
       if (state.kind === 'settling') {
         if (facts.quota || facts.wait.on !== 'nothing') return { state: fresh(state.turn, facts, t) };
-        // A fresh window, but the quiet so far stands, and a long sleep
-        // (a dropped stream) leaves only the post-sleep grace of it, so
-        // repeated sleeps can't hold a busy wake past the cap (the reviews).
-        const quiet = event.gapMs >= ACP_SLEEP_JUMP_MS ? Math.max(state.quiet, t.silence - t.wakeGrace) : state.quiet;
-        return { state: { kind: 'settling', turn: state.turn, ms: facts.settleMs, quiet } };
+        // The window runs on (its timer is plain, so it ran through the
+        // sleep too), and a long sleep (a dropped stream) leaves only the
+        // post-sleep grace of the quiet: a jump that restarted the window
+        // let repeated sleeps hold a busy wake past the cap (the reviews).
+        if (event.gapMs < ACP_SLEEP_JUMP_MS || state.quiet >= t.silence - t.wakeGrace) return stay;
+        return { state: { kind: 'settling', turn: state.turn, ms: state.ms, quiet: t.silence - t.wakeGrace } };
       }
       if (state.kind !== 'silent') return stay;
       if (facts.quota || !sameWait(state, facts)) return { state: fresh(state.turn, facts, t) };
@@ -474,7 +478,7 @@ export class TurnWatch {
       this.lastActivityAt = now();
     }
     const read = this.d.read();
-    const asks = (this.current.kind === 'settling' && event.kind === 'timer') || (this.current.kind === 'checking' && this.current.turn === 'unsolicited' && event.kind === 'checked');
+    const asks = (this.current.kind === 'settling' && event.kind === 'timer') || (this.current.kind === 'checking' && this.current.turn === 'unsolicited' && (event.kind === 'checked' || event.kind === 'timer'));
     const facts = asks && this.d.busy ? { ...read, busy: this.d.busy() } : read;
     const move = moveWatch(this.current, event, facts, this.d.timings());
     if (move.refused) this.d.refused?.(this.current, event);

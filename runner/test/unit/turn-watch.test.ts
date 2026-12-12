@@ -91,7 +91,7 @@ const TABLE: Record<string, Record<string, string>> = {
   checkingNothing: { prepare: '!', wake: '!', dispatch: 'silent', progress: 'silent', aside: 'silent', changed: '=', clockJump: '=', timer: 'idle+fail:nothing', running: '!', none: '!', unsure: '!', netUp: 'idle+fail:nothing', netDown: 'idle+fail:nothing', diagnose: 'diagnosing', stop: 'stopping', end: 'idle' },
   settling: { prepare: '!', wake: '!', dispatch: '!', progress: 'settling', aside: '=', changed: 'settling', clockJump: 'settling', timer: 'idle+settle', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: 'diagnosing', stop: 'idle', end: 'idle' },
   settlingBusy: { prepare: '!', wake: '!', dispatch: '!', progress: 'settling', aside: '=', changed: 'settling', clockJump: 'settling', timer: 'settling', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: 'diagnosing', stop: 'idle', end: 'idle' },
-  settlingBusyLong: { prepare: '!', wake: '!', dispatch: '!', progress: 'settling', aside: '=', changed: 'settling', clockJump: 'settling', timer: 'checking+checkNet', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: 'diagnosing', stop: 'idle', end: 'idle' },
+  settlingBusyLong: { prepare: '!', wake: '!', dispatch: '!', progress: 'settling', aside: '=', changed: 'settling', clockJump: '=', timer: 'checking+checkNet', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: 'diagnosing', stop: 'idle', end: 'idle' },
   quota: { prepare: '!', wake: '!', dispatch: 'quota', progress: '=', aside: '=', changed: '=', clockJump: '=', timer: 'idle+fail:quota', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: 'diagnosing', stop: 'idle+kill', end: 'idle' },
   quotaAsking: { prepare: '!', wake: '!', dispatch: 'quota', progress: '=', aside: '=', changed: '=', clockJump: '=', timer: '!', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: 'diagnosing', stop: 'idle+kill', end: 'idle' },
   diagnosing: { prepare: '!', wake: '!', dispatch: '!', progress: '=', aside: '=', changed: '=', clockJump: '=', timer: 'idle+fail:diagnosis', running: '!', none: '!', unsure: '!', netUp: '!', netDown: '!', diagnose: '=', stop: '=', end: 'idle' },
@@ -223,8 +223,12 @@ test('21cbe433 (11 Dec): a wake OpenCode still says is busy after its tool resul
   assert.deepEqual(moveWatch(s, EVENTS.netUp!, facts(W.nothing, { busy: false }), T).out, { do: 'settle' });
   // A sleep keeps the quiet so far, and a long one leaves only the post-sleep grace.
   const mid: Watch = { kind: 'settling', turn: 'unsolicited', ms: 60_000, quiet: 5 * 60_000 };
-  assert.deepEqual(moveWatch(mid, { kind: 'clockJump', gapMs: 1000 }, facts(W.nothing), T).state, { ...mid });
-  assert.deepEqual(moveWatch(mid, EVENTS.clockJump!, facts(W.nothing), T).state, { ...mid, quiet: ACP_TURN_SILENCE_MS - ACP_SLEEP_GRACE_MS });
+  assert.equal(moveWatch(mid, { kind: 'clockJump', gapMs: 1000 }, facts(W.nothing), T).state, mid, 'a short jump keeps the window running');
+  const slept = moveWatch(mid, EVENTS.clockJump!, facts(W.nothing), T).state;
+  assert.deepEqual(slept, { ...mid, quiet: ACP_TURN_SILENCE_MS - ACP_SLEEP_GRACE_MS });
+  assert.equal(moveWatch(slept, EVENTS.clockJump!, facts(W.nothing), T).state, slept, 'another sleep restarts nothing');
+  // A check whose answer never comes also re-reads the row before failing.
+  assert.deepEqual(moveWatch(s, EVENTS.timer!, facts(W.nothing, { busy: false }), T).out, { do: 'settle' });
 });
 
 test('TurnWatch asks whether the agent is busy only when a settle timer fires', async () => {
