@@ -66,8 +66,12 @@ export function remoteCreateModeOf(a: { permissionMode?: unknown; plan?: unknown
   return a.permissionMode;
 }
 // 'ultra' is Codex's multi-agent level; Claude never offers it.
-export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
-export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+// 'persistent' is Codex's Persistent mode (GPT-6.3-Astra, Dec 2026): a turn
+// that may run for hours, sent as turn/start's `effort`. Only a model whose
+// model/list row lists it gets it (checkSettings), so never Claude's.
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
+export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+export const PERSISTENT_EFFORT = 'persistent' satisfies EffortLevel;
 
 export function isEffortLevel(v: unknown): v is EffortLevel {
   return typeof v === 'string' && (EFFORT_LEVELS as readonly string[]).includes(v);

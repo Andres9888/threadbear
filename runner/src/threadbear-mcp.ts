@@ -18,7 +18,7 @@ import { resetTime, usageLine } from './usage.ts';
 import { resetHintWords } from './reset-hint.ts';
 import { signInWords } from './sign-in-state.ts';
 import { findPool, poolLine } from './pools.ts';
-import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
+import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, PERSISTENT_EFFORT, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
 import type { Scheduler } from './schedules.ts';
 import { scheduleAuthority } from './schedule-authority.ts';
 import { MAX_CHECK_TIMEOUT_SECS } from './schedule-check.ts';
@@ -194,8 +194,9 @@ export const NEVER_ASK_TOOLS = new Set(
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
 // Every level, Codex's ultra included; the runner drops one the thread's
-// model doesn't offer, with a note.
-const effortEnum = z.enum(EFFORT_LEVELS as unknown as [EffortLevel, ...EffortLevel[]]);
+// model doesn't offer, with a note. Not Persistent mode, which can run a turn
+// for hours: Mike turns that on himself, in the model picker.
+const effortEnum = z.enum(EFFORT_LEVELS.filter((e) => e !== PERSISTENT_EFFORT) as [EffortLevel, ...EffortLevel[]]);
 
 const ok = (text: string): Result => ({ content: [{ type: 'text', text }] });
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });

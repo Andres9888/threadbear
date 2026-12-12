@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS, WELCOME_PATCH } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
-import { ErrorCode, LIMITS, RpcError } from '../protocol.ts';
+import { ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
@@ -459,11 +459,16 @@ export const newThreadsPart = {
       const row = modelRow(account, model ?? account.defaultModel);
       const noUltra = providerInfo(provider).effort === 'claude';
       const hasEffortList = Boolean(account.models?.some((m) => m.effortLevels?.length));
-      const offered = (e: EffortLevel) => !(noUltra && e === 'ultra') && (row?.effortLevels ? row.effortLevels.includes(e) : !(row && hasEffortList));
+      // Persistent mode only where the model's own list says so: it can
+      // run a turn for hours, so it's never assumed for a model whose list
+      // hasn't loaded or that lists no levels.
+      const offered = (e: EffortLevel) =>
+        e === PERSISTENT_EFFORT ? row?.effortLevels?.includes(e) === true : !(noUltra && e === 'ultra') && (row?.effortLevels ? row.effortLevels.includes(e) : !(row && hasEffortList));
       if (!offered(effort)) {
         const fallback = this.defaultEffortFor(provider);
         const next = fallback && fallback !== effort && offered(fallback) ? fallback : undefined;
-        const why = noUltra && effort === 'ultra' ? `${effortTitle(effort)} effort is Codex only` : `${row ? row.title : 'This model'} doesn't offer ${effortTitle(effort)} effort`;
+        const what = effort === PERSISTENT_EFFORT ? 'Persistent mode' : `${effortTitle(effort)} effort`;
+        const why = noUltra && effort === 'ultra' ? `${what} is Codex only` : `${row ? row.title : 'This model'} doesn't offer ${what}`;
         notes.push(`${why}, so this thread uses ${next ? `${effortTitle(next)} effort` : "the model's own level"}.`);
         effort = next;
       }

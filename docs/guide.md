@@ -2040,6 +2040,16 @@ and asks it to continue, with the conversation carried across. It pins the
 thread to that Codex login. Anything you've typed in the message field stays
 there. The switch happens only when you click.
 
+Codex models that have **Persistent mode** (GPT-6.3-Astra, when it came out)
+show a Persistent mode switch under the effort levels in the model picker.
+Turn it on and the thread's next turn keeps working on your request for as
+long as it needs, which can be hours or more than a day, and uses your login's
+limits as it goes. The model chip says "Persistent" while it's on. Turn it off,
+or pick an effort level, and the next turn goes back to that level. Which
+models have it comes from Codex's own model list, so the switch only shows for
+those. On the new-thread page it's for that one thread, not every new thread
+after it. Agents can't turn it on for a thread they start.
+
 OpenCode, Cursor and Grok, and other agent CLIs that speak the Agent Client
 Protocol, get threads of their own too. If one is installed and logged in
 it turns up as a login and a pool, with its models in the picker. In the model picker, pools sit across the top, the chosen pool's providers down

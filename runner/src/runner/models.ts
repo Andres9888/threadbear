@@ -143,7 +143,7 @@ export function modelTitle(account: Account, model: string): string {
   return modelRow(account, model)?.title ?? model;
 }
 
-const EFFORT_TITLES: Record<EffortLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const EFFORT_TITLES: Record<EffortLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
 
 export function effortTitle(e: EffortLevel): string {
   return EFFORT_TITLES[e] ?? e;

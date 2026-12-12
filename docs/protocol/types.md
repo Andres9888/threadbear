@@ -85,7 +85,10 @@ type ResetHint = {
 }
 
 // "ultra" is Codex's multi-agent level. Claude never offers it.
-type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+// "persistent" is Codex's Persistent mode (GPT-6.3-Astra): a turn that keeps
+// working for hours, sent to Codex as turn/start's `effort`. Only a model
+// whose `effortLevels` list it takes it; apps that don't know it ignore it.
+type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
 
 type ModelChoice = {
   id: string            // what to send as `model` ("opus", "claude-fable-5-1[1m]", "gpt-6-luna")
