@@ -482,7 +482,9 @@ async function main(): Promise<void> {
     return s.state === 'ok' ? s.services : undefined;
   };
   // Agent Archive's own MCP server and trusted Agent Plugins (agent-plugins.ts),
-  // read at each session's start. Coordinators stay on Agent Archive only.
+  // read at each session's start. Coordinators stay on Agent Archive only, but
+  // get the same check, so a plugin changed since it was trusted has its
+  // skills unlinked before any harness starts (Daybreak 249).
   const agentPlugins = new AgentPluginsStore({
     dataDir: cfg.home,
     log,
@@ -495,7 +497,9 @@ async function main(): Promise<void> {
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
     if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
-    if (!opts?.coordinator) {
+    if (opts?.coordinator) {
+      agentPlugins.checkSkills();
+    } else {
       for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
         if (!(name in out)) out[name] = server;
       }
@@ -911,6 +915,7 @@ async function main(): Promise<void> {
   // The list as it starts, so the first change to it re-sends the threads it moves.
   runner.recheckWaitStates();
   runner.scheduleChecks = () => scheduler.localChecks();
+  runner.pluginFolders = () => agentPlugins.sourceDirs();
   const ensureVaultImported = () =>
     memoryVault.importLegacyOnce({
       home: os.homedir(),

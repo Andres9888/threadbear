@@ -1021,6 +1021,9 @@ export class Runner {
   // The schedule checks this runner runs by itself, and where (main.ts sets
   // it from the Scheduler), for writeRunsAsCode.
   scheduleChecks?: () => { command: string; cwd: string }[] & { unknown?: boolean };
+  // Every added agent plugin's folder (main.ts sets it from AgentPluginsStore),
+  // for writeRunsAsCode: its skills and MCP servers are code (Daybreak 249).
+  pluginFolders?: () => string[];
   // The release this runner runs (none from a source checkout), for
   // threads hibernating until a new one (snoozedUntil "release"). Tests set it.
   release: string | undefined = RELEASE.release;

@@ -1610,12 +1610,13 @@ retries at the next hourly release check. This file contains tag names only.
 Threadbear stores your added local plugin folders and trust
 digests in `<home>/agent-plugins.json`, keeps per-plugin writable `PLUGIN_DATA`
 folders under `<home>/agent-plugins-data/<id>/`, keeps a read-only copy of each
-trusted plugin folder (what its MCP servers start from) under
-`<home>/agent-plugins-snapshots/<digest>/`, removed when it's trusted again or
-removed, and records the exact skill
-symlinks it creates in `<home>/agent-plugins-links.json`. Enabled plugins link
-their `skills/<name>` folders into existing `~/.claude/skills`, `~/.codex/skills`
-and `~/.config/opencode/skills` folders (never overwriting user-owned skills)
+trusted plugin folder (what its MCP servers start from and its skills are
+linked to) under `<home>/agent-plugins-snapshots/<digest>/`, removed when it's
+trusted again or removed, and records the exact skill
+symlinks it creates in `<home>/agent-plugins-links.json`. Enabled, trusted plugins link
+the snapshot's `skills/<name>` folders into existing `~/.claude/skills`, `~/.codex/skills`
+and `~/.config/opencode/skills` folders (never overwriting user-owned skills),
+re-checked as each session starts
 and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.

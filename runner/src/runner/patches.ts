@@ -473,6 +473,7 @@ export const patchesPart = {
   //
   // - The runner's own data dir: patch-trust.json is the trust itself,
   //   runner.json names the CLIs it runs.
+  // - Every added agent plugin's folder: its skills and MCP servers.
   // - Every Claude login's user settings (by their own name and what a link
   //   to them points at) and the paths their commands name, there yet or
   //   not, from the login's folder, the thread's or absolute: they run in
@@ -503,6 +504,12 @@ export const patchesPart = {
       // the email watcher's scripts, which run by themselves as a
       // schedule's check does (secrets-guard.ts, protectedOutside).
       if (inProtectedOutside(file, this.cfg.home, cwd)) return true;
+      // An added agent plugin's folder: its skills are instructions later
+      // sessions follow and its servers run, once the owner trusts the
+      // folder as it is (Daybreak 249).
+      for (const dir of this.pluginFolders?.() ?? []) {
+        if (isInside(real, offDataVolume(canonicalPath(dir)).toLowerCase())) return true;
+      }
       if (same(path.join(os.homedir(), '.claude.json'))) return true;
       const logins = new Set([path.join(os.homedir(), '.claude'), ...this.accounts.list().filter((a) => a.provider === 'claude' && a.configDir).map((a) => a.configDir!)]);
       // A settings file straight in a login's folder by its name, there yet

@@ -208,8 +208,10 @@ the `agentPlugins` experiment until 5 Dec 2026.
   `(runs <program> <args>)`), `skills`,
   `mcpServers`, `ignoredExtensions`, `warnings` and `errors`.
 - **`plugins.add`** `{ dir }` -> `{ plugin, list }`. Validates `plugin.json`,
-  `skills/` and `mcp.json` under v1.0.0. Skills-only plugins start enabled;
-  plugins declaring MCP servers start disabled until trusted.
+  `skills/` and `mcp.json` under v1.0.0. A plugin with skills or MCP
+  servers starts disabled until trusted (skills-only ones too since Daybreak
+  249: a skill is instructions agents follow); one with neither starts
+  enabled, with nothing to trust.
 - **`plugins.trust`** `{ id, enable?, digest? }` -> `PluginsListResponse`.
   With `digest` (the `digest` the app showed), refuses if the folder changed
   since, so nothing is trusted unseen (Settings > Plugins sends it). Records a
@@ -225,16 +227,19 @@ the `agentPlugins` experiment until 5 Dec 2026.
   real name is a package runner, isn't started. It
   copies the folder into a read-only snapshot under
   `<home>/agent-plugins-snapshots/<digest>/` and turns the plugin on unless
-  `enable` is `false`. MCP servers start only from that snapshot
+  `enable` is `false`. Its skills are linked into the harnesses' skill
+  folders from that snapshot, never the plugin folder (Daybreak 249), and
+  MCP servers start only from it
   (`PLUGIN_ROOT` is the snapshot, read-only; `PYTHONDONTWRITEBYTECODE=1`,
   `PYTHONNOUSERSITE=1` and an empty `NODE_PATH` unless `mcp.json` sets them),
   and Threadbear starts a script's interpreter itself by absolute path, so
   nothing is looked up on PATH as a server starts. Each session's start
-  checks the folder, the programs and the snapshot again: any change moves
-  `trustState` to `"changed"` and stops MCP injection until trusted again
-  (Daybreak 246). Refused, so the plugin can't be trusted to run servers: a
+  checks the folder, the programs and the snapshot again (a coordinator's
+  too, and before the harness process starts): any change moves
+  `trustState` to `"changed"`, unlinks the plugin's skills and stops MCP
+  injection until trusted again (Daybreak 246, 249). Refused, so the plugin can't be trusted to run servers: a
   folder over 10,000 entries or 100 MB, a link out of it (a Python venv made
-  without `--copies`), a special file. Skipped servers: a command or `#!`
+  without `--copies`), a special file; such a plugin offers no skills either. Skipped servers: a command or `#!`
   interpreter that is a package runner fetching code as it starts (`npx`,
   `pnpm`, `bunx`, `uvx`, `pip`, `docker` and the like, pinned or not: a pin
   doesn't fix its dependencies) or a wrapper that looks a program up again
