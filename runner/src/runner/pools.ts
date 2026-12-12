@@ -92,10 +92,13 @@ export const poolsPart = {
     this.armRoomTimer();
   },
 
-  // A pool by this id is in no list: not this runner's, nor the shared one
-  // (a pool only another runner's logins are in is still there).
-  poolDeleted(this: Runner, id: string): boolean {
-    return !this.pools().some((p) => p.id === id) && !this.sharedPools?.has(id);
+  // Why a pool by this id can never start a thread here: 'deleted' (in no
+  // list), or 'noLogins' (the shared list has it, but none of this runner's
+  // logins: another runner's, or one this runner no longer has, 12 Dec).
+  // Undefined while it's one of this runner's pools.
+  poolMissing(this: Runner, id: string): 'deleted' | 'noLogins' | undefined {
+    if (this.pools().some((p) => p.id === id)) return undefined;
+    return this.sharedPools?.has(id) ? 'noLogins' : 'deleted';
   },
 
   listPools(this: Runner): { pools: Pool[] } {
