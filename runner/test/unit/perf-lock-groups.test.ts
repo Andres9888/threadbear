@@ -180,7 +180,10 @@ test('a retired group number cannot block cleanup when an unrelated leaderless g
   const { group, worker, registry } = JSON.parse(fs.readFileSync(data, 'utf8')) as { group: number; worker: number; registry: string };
   await until(() => fs.existsSync(path.join(registry, `retired-${group}`)), 'holder did not retire');
   assert.notEqual(spawnSync('/bin/ps', ['-p', String(group), '-o', 'pid=']).status, 0, 'original leader must be absent');
-  const other = spawn('perl', ['-e', 'sleep 30'], { detached: true, stdio: 'ignore' });
+  // Lives until the test ends, not for a fixed time: at a load of 276 the
+  // wait below took over 30 s, a `sleep 30` exited 0 by itself, and the test
+  // read that as cleanup signalling it (12 Dec).
+  const other = spawn('perl', ['-e', `sleep 1 while ${TEST_ALIVE}`], { detached: true, stdio: 'ignore' });
   const otherDone = new Promise((r) => other.once('exit', r));
   let next: ReturnType<typeof h.run> | undefined;
   try {
