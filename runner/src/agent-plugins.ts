@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sameLinkTarget } from './codex-home-share.ts';
+import { linkTargetInside, sameLinkTarget } from './codex-home-share.ts';
 import { expandHome } from './config.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
@@ -1078,9 +1078,11 @@ function removeTree(dir: string): void {
 // controls) is inside the folder. Older runners linked a skill's real folder,
 // which had to be inside it.
 function linksInto(link: string, pluginDir: string): boolean {
+  // Only names the old installer made (a skill's folder name).
+  if (!SKILL_NAME_RE.test(path.basename(link))) return false;
   try {
-    const target = path.resolve(path.dirname(link), fs.readlinkSync(link).replace(/^\\(?:\\\?|\?\?)\\/, ''));
-    return staysWithin(path.resolve(pluginDir), target) || staysWithin(fs.realpathSync(pluginDir), target);
+    const got = fs.readlinkSync(link);
+    return linkTargetInside(link, got, pluginDir) || linkTargetInside(link, got, fs.realpathSync(pluginDir));
   } catch {
     return false;
   }
@@ -1098,15 +1100,14 @@ function pointsAt(link: string, target: string): boolean {
   }
 }
 
-// Whether nothing is at `p` or what's there can be read: false only when
-// looking failed for another reason than its not being there.
-function canLook(p: string): boolean {
+// What's at `p`, by one look: a link, something else, nothing, or
+// 'unknown' when looking failed for another reason than its not being there.
+function lookAt(p: string): 'link' | 'other' | 'none' | 'unknown' {
   try {
-    fs.lstatSync(p);
-    return true;
+    return fs.lstatSync(p).isSymbolicLink() ? 'link' : 'other';
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR';
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'none' : 'unknown';
   }
 }
 
@@ -1343,7 +1344,7 @@ export class AgentPluginsStore {
     this.cache.delete(id);
     this.writeStore();
     this.pruneSnapshots();
-    this.syncSkills(undefined, [gone]);
+    this.syncSkills(undefined, gone.enabled ? [gone] : []);
     const list = this.list();
     this.deps.publish?.(list);
     return list;
@@ -1363,9 +1364,11 @@ export class AgentPluginsStore {
         throw new RpcError(ErrorCode.badParams, 'Trust this plugin before turning it on: its skills and MCP servers are used only as you trusted them.');
       }
     }
+    const wasOn = entry.enabled;
     entry.enabled = enabled;
     this.writeStore();
-    this.syncSkills();
+    // Turned off: its old links are swept this once too, as it's no longer enabled.
+    this.syncSkills(undefined, wasOn && !enabled ? [entry] : []);
     const list = this.list();
     this.deps.publish?.(list);
     return list;
@@ -1431,8 +1434,9 @@ export class AgentPluginsStore {
    * symlinks recorded in agent-plugins-links.json are ever removed, and links
    * straight into an enabled plugin's folder (an older Threadbear's, below);
    * user-owned skills are never overwritten or deleted. `runs`: the snapshots
-   * freshen just checked, so they aren't read twice. `gone`: a plugin just
-   * removed, whose old links are swept too.
+   * freshen just checked, so they aren't read twice. `gone`: a plugin that
+   * was enabled and was just removed or turned off, whose old links are
+   * swept this once too.
    */
   syncSkills(runs?: Map<string, LoadedPlugin>, gone: StoredPlugin[] = []): void {
     const prev = readJsonSync<ManagedLinksFile>(this.linksPath)?.links ?? [];
@@ -1485,20 +1489,20 @@ export class AgentPluginsStore {
     // in the ledger, so the next sync tries again.
     const stuck: string[] = [];
     for (const oldLink of [...prev, ...legacy]) {
-      const wantTarget = desired.get(oldLink);
-      if (wantTarget && isSymlink(oldLink) && pointsAt(oldLink, wantTarget)) continue;
+      const at = lookAt(oldLink);
       // Can't be looked at just now (a permission, a lock): kept, to try again.
-      if (!canLook(oldLink)) {
+      if (at === 'unknown') {
         stuck.push(oldLink);
         continue;
       }
-      if (isSymlink(oldLink)) {
-        try {
-          fs.unlinkSync(oldLink);
-        } catch (e) {
-          stuck.push(oldLink);
-          this.deps.log.warn('agent-plugins: failed removing stale skill link', { link: oldLink, error: (e as Error).message });
-        }
+      if (at !== 'link') continue;
+      const wantTarget = desired.get(oldLink);
+      if (wantTarget && pointsAt(oldLink, wantTarget)) continue;
+      try {
+        fs.unlinkSync(oldLink);
+      } catch (e) {
+        stuck.push(oldLink);
+        this.deps.log.warn('agent-plugins: failed removing stale skill link', { link: oldLink, error: (e as Error).message });
       }
     }
 

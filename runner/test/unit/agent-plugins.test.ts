@@ -1002,3 +1002,22 @@ test('Daybreak 249 (review 2): a #! argument that is relative shows the same fro
     process.chdir(cwd);
   }
 });
+
+test('Daybreak 249 (review 3): turning an enabled plugin off sweeps its old link; removing one never turned on leaves a user link', () => {
+  const home = tmpDir();
+  const claude = path.join(tmpDir(), 'claude-skills');
+  fs.mkdirSync(claude, { recursive: true });
+  const old = fs.realpathSync(skillsPlugin(path.join(tmpDir(), 'old')));
+  fs.writeFileSync(path.join(home, 'agent-plugins.json'), JSON.stringify({ plugins: [{ id: 'old', dir: old, enabled: true, addedAt: 1 }] }));
+  const store = skillStore(home, [claude]);
+  // The old live link turns up only after the boot-time sweep (the skills folder was away).
+  fs.symlinkSync(path.join(old, 'skills', 'notes'), path.join(claude, 'notes'));
+  store.setEnabled('old', false);
+  assert.equal(fs.existsSync(path.join(claude, 'notes')), false);
+
+  const mine = fs.realpathSync(skillsPlugin(path.join(tmpDir(), 'mine')));
+  fs.symlinkSync(path.join(mine, 'skills', 'notes'), path.join(claude, 'notes'));
+  const { plugin } = store.add(mine);
+  store.remove(plugin.id);
+  assert.equal(fs.lstatSync(path.join(claude, 'notes')).isSymbolicLink(), true, 'added to look at, then removed: the user link stays');
+});
