@@ -841,7 +841,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
               const resolvedCmd = launch.command;
               const leadArgs = launch.lead;
               // What really starts, when it isn't just the plugin's own file.
-              const program = launch.programs.length > 0 ? [resolvedCmd, ...leadArgs.map((a) => (staysWithin(rootReal, a) ? path.relative(rootReal, a) : a))].join(' ') : undefined;
+              const program = launch.programs.length > 0 ? [resolvedCmd, ...leadArgs.map((a) => (path.isAbsolute(a) && staysWithin(rootReal, a) ? path.relative(rootReal, a) : a))].join(' ') : undefined;
 
               let args: string[] = [];
               if (rawServer.args !== undefined) {
@@ -1073,14 +1073,16 @@ function removeTree(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// Where an older runner linked a plugin's skill `name`: the folder in the
-// plugin, as written and as the disk has it.
-function oldSkillLinkTargets(pluginDir: string, name: string): string[] {
-  const at = path.join(pluginDir, 'skills', name);
+// Whether `link` is one an older runner made into a plugin folder: its own
+// target (read, not followed through the plugin's links, which the plugin
+// controls) is inside the folder. Older runners linked a skill's real folder,
+// which had to be inside it.
+function linksInto(link: string, pluginDir: string): boolean {
   try {
-    return [at, fs.realpathSync(at)];
+    const target = path.resolve(path.dirname(link), fs.readlinkSync(link).replace(/^\\(?:\\\?|\?\?)\\/, ''));
+    return staysWithin(path.resolve(pluginDir), target) || staysWithin(fs.realpathSync(pluginDir), target);
   } catch {
-    return [at];
+    return false;
   }
 }
 
@@ -1093,6 +1095,18 @@ function pointsAt(link: string, target: string): boolean {
     return sameLinkTarget(link, fs.readlinkSync(link), target);
   } catch {
     return false;
+  }
+}
+
+// Whether nothing is at `p` or what's there can be read: false only when
+// looking failed for another reason than its not being there.
+function canLook(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
   }
 }
 
@@ -1325,11 +1339,11 @@ export class AgentPluginsStore {
   remove(id: string): PluginsListResponse {
     const idx = this.stored.findIndex((p) => p.id === id);
     if (idx === -1) throw new RpcError(ErrorCode.badParams, `Unknown plugin "${id}".`);
-    this.stored.splice(idx, 1);
+    const [gone] = this.stored.splice(idx, 1);
     this.cache.delete(id);
     this.writeStore();
     this.pruneSnapshots();
-    this.syncSkills();
+    this.syncSkills(undefined, [gone]);
     const list = this.list();
     this.deps.publish?.(list);
     return list;
@@ -1414,11 +1428,13 @@ export class AgentPluginsStore {
    * Synchronizes managed skill symlinks into Claude, Codex and OpenCode skill
    * folders: each enabled, trusted plugin's skills, linked to its verified
    * snapshot (never the plugin folder, which can change after trust). Only
-   * symlinks recorded in agent-plugins-links.json are ever removed; user-owned
-   * skills are never overwritten or deleted. `runs`: the snapshots freshen
-   * just checked, so they aren't read twice.
+   * symlinks recorded in agent-plugins-links.json are ever removed, and links
+   * straight into an enabled plugin's folder (an older Threadbear's, below);
+   * user-owned skills are never overwritten or deleted. `runs`: the snapshots
+   * freshen just checked, so they aren't read twice. `gone`: a plugin just
+   * removed, whose old links are swept too.
    */
-  syncSkills(runs?: Map<string, LoadedPlugin>): void {
+  syncSkills(runs?: Map<string, LoadedPlugin>, gone: StoredPlugin[] = []): void {
     const prev = readJsonSync<ManagedLinksFile>(this.linksPath)?.links ?? [];
     const desired = new Map<string, string>(); // linkPath -> targetSkillDir
 
@@ -1439,12 +1455,14 @@ export class AgentPluginsStore {
       }
     }
 
-    // A link an older runner made straight into a plugin folder (`<root>/<name>`
-    // to `<plugin>/skills/<name>`, exactly) is Threadbear's too, even if its
-    // ledger never got it (a crash between the two): it's live to whatever
-    // the folder says next, so it goes (Codex's review of Daybreak 249).
+    // A link an older runner made straight into a plugin folder is
+    // Threadbear's too, even if its ledger never got it (a crash between the
+    // two): it's live to whatever the folder says next, so it goes (Codex's
+    // review of Daybreak 249). Older runners linked only enabled plugins, so
+    // a folder added just to look at it leaves the user's own links alone.
     const legacy: string[] = [];
-    for (const root of this.stored.length > 0 ? roots : []) {
+    const swept = [...this.stored.filter((entry) => entry.enabled), ...gone];
+    for (const root of swept.length > 0 ? roots : []) {
       let names: string[];
       try {
         names = fs.readdirSync(root);
@@ -1453,8 +1471,12 @@ export class AgentPluginsStore {
       }
       for (const name of names) {
         const link = path.join(root, name);
-        if (prev.includes(link) || desired.has(link) || !isSymlink(link)) continue;
-        if (this.stored.some((entry) => oldSkillLinkTargets(entry.dir, name).some((t) => pointsAt(link, t)))) legacy.push(link);
+        // One in `desired` too: the loop below keeps it only if it's already the snapshot's.
+        if (prev.includes(link) || !isSymlink(link)) continue;
+        const into = swept.find((entry) => linksInto(link, entry.dir));
+        if (!into) continue;
+        this.deps.log.warn('agent-plugins: removing a skill link straight into a plugin folder (from an older Threadbear)', { link, id: into.id });
+        legacy.push(link);
       }
     }
 
@@ -1465,6 +1487,11 @@ export class AgentPluginsStore {
     for (const oldLink of [...prev, ...legacy]) {
       const wantTarget = desired.get(oldLink);
       if (wantTarget && isSymlink(oldLink) && pointsAt(oldLink, wantTarget)) continue;
+      // Can't be looked at just now (a permission, a lock): kept, to try again.
+      if (!canLook(oldLink)) {
+        stuck.push(oldLink);
+        continue;
+      }
       if (isSymlink(oldLink)) {
         try {
           fs.unlinkSync(oldLink);

@@ -944,3 +944,61 @@ test('Daybreak 249 (review): a session check that finds a plugin changed tells a
   assert.equal(lists.length, n + 1);
   assert.equal(lists.at(-1)![0].trustState, 'changed');
 });
+
+test('Daybreak 249 (review 2): an old live link is swept even where a trusted skill of that name goes, and on removal; a folder only added is left alone', () => {
+  const home = tmpDir();
+  const claude = path.join(tmpDir(), 'claude-skills');
+  fs.mkdirSync(claude, { recursive: true });
+  const old = fs.realpathSync(skillsPlugin(path.join(tmpDir(), 'old-notes')));
+  const fresh = skillsPlugin(path.join(tmpDir(), 'new-notes'));
+  // An older runner's unrecorded link into an enabled plugin, through an
+  // internal alias since moved: still inside the folder, so still its.
+  fs.mkdirSync(path.join(old, 'shared'));
+  fs.renameSync(path.join(old, 'skills', 'notes'), path.join(old, 'shared', 'notes-v1'));
+  fs.symlinkSync('../shared/notes-v1', path.join(old, 'skills', 'notes'));
+  fs.writeFileSync(path.join(home, 'agent-plugins.json'), JSON.stringify({ plugins: [{ id: 'old', dir: old, enabled: true, addedAt: 1 }] }));
+  const store = skillStore(home, [claude]);
+  // Another plugin with a skill of the same name is trusted; then the old
+  // live link turns up where its trusted link should be, in no ledger.
+  const { plugin } = store.add(fresh);
+  store.trust(plugin.id, true);
+  fs.unlinkSync(path.join(claude, 'notes'));
+  fs.symlinkSync(path.join(old, 'shared', 'notes-v1'), path.join(claude, 'notes'));
+  fs.writeFileSync(path.join(home, 'agent-plugins-links.json'), JSON.stringify({ links: [] }));
+  store.checkSkills();
+  const target = fs.realpathSync(path.join(claude, 'notes'));
+  assert.ok(target.startsWith(fs.realpathSync(path.join(home, 'agent-plugins-snapshots'))), 'the trusted snapshot, not the old live folder');
+  store.remove(plugin.id);
+  assert.equal(fs.existsSync(path.join(claude, 'notes')), false);
+
+  // Removing the plugin sweeps its old links too.
+  fs.symlinkSync(path.join(old, 'shared', 'notes-v1'), path.join(claude, 'notes'));
+  store.remove('old');
+  assert.equal(fs.existsSync(path.join(claude, 'notes')), false);
+
+  // A user's own link into a folder they only added (not turned on) stays.
+  const mine = fs.realpathSync(skillsPlugin(path.join(tmpDir(), 'mine')));
+  fs.symlinkSync(path.join(mine, 'skills', 'notes'), path.join(claude, 'notes'));
+  store.add(mine);
+  store.checkSkills();
+  assert.equal(fs.lstatSync(path.join(claude, 'notes')).isSymbolicLink(), true);
+});
+
+test('Daybreak 249 (review 2): a #! argument that is relative shows the same from the folder and its snapshot, so it can be trusted', { skip: process.platform === 'win32' && '#! scripts only run on macOS and Linux' }, () => {
+  const dir = path.join(tmpDir(), 'relarg');
+  makeValidPlugin(dir, { skills: {}, mcp: { $schema: MCP_SCHEMA_V1, mcpServers: { s: { type: 'stdio', command: './run' } } } });
+  writeFile(path.join(dir, 'run'), '#!/bin/sh ./boot.sh\n');
+  writeFile(path.join(dir, 'boot.sh'), 'echo booted\n');
+  fs.chmodSync(path.join(dir, 'run'), 0o755);
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    const store = storeIn(tmpDir());
+    const { plugin } = store.add(dir);
+    assert.ok(plugin.mcpCommands[0].includes('./boot.sh'), plugin.mcpCommands[0]);
+    store.trust('convex', true, plugin.digest);
+    assert.equal(store.list().plugins[0].trustState, 'trusted');
+  } finally {
+    process.chdir(cwd);
+  }
+});
