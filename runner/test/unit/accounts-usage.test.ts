@@ -510,15 +510,15 @@ test("a rejected Fable window fails the turn without blocking the login's other 
   }
 });
 
-test('a Fable limit message without a rate_limit_event still fails as usageLimit, and UsageStore clears stale Fable-only blocks on load', () => {
+test('a Fable limit message without a rate_limit_event still fails as usageLimit, and UsageStore preserves persisted whole-login blocks on restart', () => {
   const n = normalizer();
   const msg = "You've hit your Fable limit · resets Dec 17 at 9am (America/Los_Angeles). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.";
   const [res] = n.handle({ type: 'result', subtype: 'error_during_execution', is_error: true, result: msg, duration_ms: 5 });
   assert.ok(res?.kind === 'result');
   assert.equal(res.result.errorKind, 'usageLimit');
 
-  // Stale whole-login block from an older runner whose blockedUntil equals an
-  // exhausted Weekly Fable window while Weekly still has room.
+  // A persisted whole-login block survives restart even when Weekly still reads
+  // positive and shares its reset timestamp with an exhausted Weekly Fable window.
   const s = setup({ now: GENERATED + 1000 });
   const resetAt = new Date(GENERATED + 86_400_000).toISOString();
   const resetMs = Date.parse(resetAt);
@@ -535,27 +535,10 @@ test('a Fable limit message without a rate_limit_event still fails as usageLimit
         blocked: true,
         blockedUntil: resetMs,
       },
-      'claude-main': {
-        at: GENERATED,
-        windows: [
-          { kind: 'weekly', title: 'Weekly', remainingPercent: 40, resetsAt: resetAt, at: GENERATED },
-          { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 0, resetsAt: resetAt, at: GENERATED },
-        ],
-        blocked: true,
-        spendLimit: true,
-        blockedUntil: resetMs,
-      },
     },
   }));
   const store = s.make();
-  assert.equal(store.usageFor(s.accounts.three)?.blocked, undefined, 'Fable-only stale block is cleared');
-  assert.equal(store.usageFor(s.accounts.main)?.blocked, true, 'spend-limit block stays held');
-
-  // A genuine whole-login block written by a fixed runner survives restart even
-  // when Weekly still reads positive and shares its reset with Weekly Fable.
-  store.record('claude-3', { windows: [], blocked: true, blockedUntil: resetMs });
-  const reloaded = s.make();
-  assert.equal(reloaded.usageFor(s.accounts.three)?.blocked, true, 'new whole-login block survives restart');
+  assert.equal(store.usageFor(s.accounts.three)?.blocked, true, 'persisted whole-login block is never cleared heuristically');
 });
 
 // What section B makes of Codex's account/rateLimits/read (the real 0.164.0

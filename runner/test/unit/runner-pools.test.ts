@@ -3320,3 +3320,39 @@ test('a "5-hour limit reached" message blocks the whole login even when Weekly F
   assert.equal(h.records.some(([, r]) => r.blocked), true, 'five-hour rejection blocks the whole login');
   assert.ok(h.runner.get(thread.id).waitingForRoom);
 });
+
+test('a strict pool schedule with a timeless 0% Weekly Fable window retries after UNKNOWN_WAIT_MS instead of looping waits forever', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const usage: NonNullable<Account['usage']> = {
+    readAt: new Date(START).toISOString(),
+    source: 'live',
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 40, resetsAt: new Date(START + 24 * 60 * MIN).toISOString() },
+      { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 0 },
+    ],
+  };
+  const accounts = [{ ...listedLogin('claude-1', 'claude', models), defaultModel: 'opus', usage }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['claude-1'] }] });
+  const { thread } = h.runner.create({ text: 'Strict timeless', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: false });
+  h.adapter.last.init();
+  limit(h.adapter.last);
+  await tick();
+  assert.ok(h.runner.get(thread.id).waitingForRoom, 'waits UNKNOWN_WAIT_MS');
+  h.clock.advance(32 * MIN);
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined, 'retries instead of renewing the wait forever');
+  assert.equal(h.adapter.last.sent.at(-1)?.text, CARRY_ON_BACK);
+});
+
+test('a model-scoped Fable message that also mentions "weekly limit" stays Fable-only and switches to Opus', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const accounts = [{ ...listedLogin('claude-1', 'claude', models), defaultModel: 'opus', usage: fableRoom(5) }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['claude-1'] }] });
+  const { thread } = h.runner.create({ text: 'Check', poolId: 'main', model: 'fable' });
+  h.adapter.last.init();
+  h.adapter.last.result('failed', undefined, "You've hit your Fable limit (weekly limit reached)", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(h.records.some(([, r]) => r.blocked), false, 'explicit Fable limit must not block whole login');
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined);
+  assert.equal(h.adapter.sessions.length, 2);
+});

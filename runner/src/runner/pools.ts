@@ -41,7 +41,7 @@ const CLAUDE_MODEL_LIMIT_FAMILY = /\bhit your (fable|opus|sonnet|haiku|mythos) l
 const CLAUDE_GENERAL_LIMIT_TEXT = /\b(?:weekly|5[- ]hour) limit\b/i;
 
 function claudeModelLimit(account: Account, model: string | undefined, now: number, message: string): { window: UsageWindow; room: number; synthetic: boolean } | undefined {
-  if (account.provider !== 'claude' || !loginOk(account) || isClaudeSpendLimit(account, message) || CLAUDE_GENERAL_LIMIT_TEXT.test(message)) return undefined;
+  if (account.provider !== 'claude' || !loginOk(account) || isClaudeSpendLimit(account, message) || isClaudeFiveHourMessage(account, message)) return undefined;
   const family = CLAUDE_MODEL_LIMIT_FAMILY.exec(message)?.[1]?.toLowerCase();
   if (family) {
     const title = `Weekly ${family[0]!.toUpperCase()}${family.slice(1)}`;
@@ -56,6 +56,7 @@ function claudeModelLimit(account: Account, model: string | undefined, now: numb
     const room = existing && !(Number.isFinite(existingEnd) && existingEnd <= now) ? existing.remainingPercent : Infinity;
     return { window: { kind: 'weekly_model', title, remainingPercent: 0, resetsAt }, room, synthetic: !(existing && existing.remainingPercent < 1 && Number.isFinite(existingEnd) && existingEnd > now) };
   }
+  if (CLAUDE_GENERAL_LIMIT_TEXT.test(message)) return undefined;
   const known = model ? exhaustedModelWindow(account, model, now) : undefined;
   if (known) return { window: known, room: known.remainingPercent, synthetic: false };
   return undefined;
@@ -986,12 +987,19 @@ export const poolsPart = {
     } else if (!current || !eligible.includes(current) || !pool.accountIds.includes(current.id) || !modelLoginOk(current, threadModel)) {
       const next = nextLogin(pool, this.modelViews(rec, eligible, now), rec, now, (id) => this.dryUntil(id));
       if ('waitUntil' in next) {
-        this.startWait(st, this.poolRoomWait(rec, pool, accounts, now, deferredSchedule === 'reset'), `Still no room in ${pool.title}.`);
-        return;
+        const exhausted = !deferredSchedule && current && threadModel && pool.accountIds.includes(current.id) && modelLoginOk(current, threadModel)
+          ? exhaustedModelWindow(current, threadModel, now)
+          : undefined;
+        const timelessRetry = Boolean(exhausted && !(exhausted.resetsAt && Date.parse(exhausted.resetsAt) > now));
+        if (!timelessRetry) {
+          this.startWait(st, this.poolRoomWait(rec, pool, accounts, now, deferredSchedule === 'reset'), `Still no room in ${pool.title}.`);
+          return;
+        }
+      } else {
+        const why = current ? `${current.title} ${pool.accountIds.includes(current.id) ? limitWhy(viewForModel(current, threadModel), now) : `isn't in ${pool.title}`}` : `${rec.accountId} isn't on this Mac`;
+        this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, why);
+        moved = true;
       }
-      const why = current ? `${current.title} ${pool.accountIds.includes(current.id) ? limitWhy(viewForModel(current, threadModel), now) : `isn't in ${pool.title}`}` : `${rec.accountId} isn't on this Mac`;
-      this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, why);
-      moved = true;
     } else if (current && this.needsScheduledFallback(rec, current)) {
       this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
       moved = true;
