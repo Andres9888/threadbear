@@ -54,7 +54,8 @@
 //               15 s after one waiting for text, 30 s after text, 60 s else),
 //               unless OpenCode's own record (opencode.db) says its loop still
 //               runs: then another window, until the quiet adds up to 20 min,
-//               then checking. A model can think past 60 s with nothing to
+//               then checking (which settles instead if OpenCode is idle by
+//               then; a locked database counts as busy). A model can think past 60 s with nothing to
 //               stream after a tool result (Gemini, 88 s), and a wake settled
 //               under it ended with no reply, and on a draining runner its CLI
 //               was let go mid-thought (thread 21cbe433, 11 Dec 2026).
@@ -311,7 +312,14 @@ export function moveWatch(state: Watch, event: WatchEvent, facts: WatchFacts, t:
       return { state: fresh(turn, facts, t) };
     }
     case 'clockJump': {
-      if (state.kind === 'settling') return { state: fresh(state.turn, facts, t) };
+      if (state.kind === 'settling') {
+        if (facts.quota || facts.wait.on !== 'nothing') return { state: fresh(state.turn, facts, t) };
+        // A fresh window, but the quiet so far stands, and a long sleep
+        // (a dropped stream) leaves only the post-sleep grace of it, so
+        // repeated sleeps can't hold a busy wake past the cap (the reviews).
+        const quiet = event.gapMs >= ACP_SLEEP_JUMP_MS ? Math.max(state.quiet, t.silence - t.wakeGrace) : state.quiet;
+        return { state: { kind: 'settling', turn: state.turn, ms: facts.settleMs, quiet } };
+      }
       if (state.kind !== 'silent') return stay;
       if (facts.quota || !sameWait(state, facts)) return { state: fresh(state.turn, facts, t) };
       const wait = facts.wait as Quiet;
@@ -386,6 +394,9 @@ export function moveWatch(state: Watch, event: WatchEvent, facts: WatchFacts, t:
     }
     case 'checked': {
       if (state.kind !== 'checking') return refuse;
+      // A busy wake's check: OpenCode may have finished meanwhile with no
+      // frame to say so. Settle it rather than fail it (the reviews).
+      if (state.turn === 'unsolicited' && facts.busy === false && !facts.quota && facts.wait.on === 'nothing') return { state: { kind: 'idle' }, out: { do: 'settle' } };
       return { state: { kind: 'idle' }, out: { do: 'fail', why: event.up ? state.why : { ...state.why, network: true } } };
     }
   }
@@ -434,7 +445,7 @@ export type TurnWatchDeps = {
   // A move nothing makes, for the log.
   refused?: (state: Watch, event: WatchEvent) => void;
   // Whether the agent's own record says its turn still runs (WatchFacts.busy),
-  // asked only when a settling timer fires.
+  // asked only when a settling timer fires or a wake's network check answers.
   busy?: () => boolean | undefined;
   // The time now and the time asleep so far (awake-timer.ts sleepClock).
   clock?: { now: () => number; slept: () => number };
@@ -463,7 +474,8 @@ export class TurnWatch {
       this.lastActivityAt = now();
     }
     const read = this.d.read();
-    const facts = this.current.kind === 'settling' && event.kind === 'timer' && this.d.busy ? { ...read, busy: this.d.busy() } : read;
+    const asks = (this.current.kind === 'settling' && event.kind === 'timer') || (this.current.kind === 'checking' && this.current.turn === 'unsolicited' && event.kind === 'checked');
+    const facts = asks && this.d.busy ? { ...read, busy: this.d.busy() } : read;
     const move = moveWatch(this.current, event, facts, this.d.timings());
     if (move.refused) this.d.refused?.(this.current, event);
     this.enter(move.state);

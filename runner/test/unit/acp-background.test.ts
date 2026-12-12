@@ -70,7 +70,7 @@ function makeRunnerRig(o: {
   extraTools?: import('../../src/adapters/codex/tools.ts').ToolDefinition[];
   clock?: FakeClock;
   env?: Record<string, string>;
-  probe?: (ids: string[]) => import('../../src/adapters/acp/opencode-subagents.ts').OpencodeSubagentProbe;
+  sessionBusy?: (id: string) => boolean | 'unsure' | undefined;
 }) {
   const root = tmp();
   made.push(root);
@@ -91,7 +91,7 @@ function makeRunnerRig(o: {
     },
     backgroundShellPollMs: o.pollMs ?? 25,
     unsolicitedSettleMs: o.settleMs ?? { endTurn: 40, text: 80, idle: 180 },
-    ...(o.probe ? { probeSubagents: o.probe } : {}),
+    ...(o.sessionBusy ? { sessionBusy: o.sessionBusy } : {}),
     ...(o.withEndTurn || o.extraTools
       ? {
           toolsFor: (threadId) => [
@@ -257,11 +257,9 @@ test('a wake whose model thinks past the settle window after a tool result is no
   // OpenCode's session row: busy from the wake until its loop ends.
   let busy = false;
   let askedBusy = 0;
-  const probe = (ids: string[]) => (askedBusy += busy ? 1 : 0, {
-    available: true,
-    sessions: new Map(ids.map((id) => [id, { id, toolUses: 0, timeBusy: 2, timeIdle: busy ? 1 : 3 }])),
-  });
-  const rig = makeRunnerRig({ alivePids: alive, withEndTurn: true, pollMs: 20, settleMs: { endTurn: 40, endTurnWaitText: 60, text: 120, idle: 120 }, probe });
+  // The second ask finds the database locked: that counts as busy too.
+  const sessionBusy = () => (busy ? (++askedBusy === 2 ? 'unsure' as const : true) : false);
+  const rig = makeRunnerRig({ alivePids: alive, withEndTurn: true, pollMs: 20, settleMs: { endTurn: 40, endTurnWaitText: 60, text: 120, idle: 120 }, sessionBusy });
   try {
     const { thread } = rig.h.runner.create({
       text: `bg_shell ${JSON.stringify({ shellId: 'sh_clippy', pid: 42090, command: 'cargo clippy', description: 'Remote clippy' })}`,

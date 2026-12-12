@@ -218,7 +218,13 @@ test('21cbe433 (11 Dec): a wake OpenCode still says is busy after its tool resul
   for (let i = 0; i < 100 && !out; i++) ({ state: s, out } = moveWatch(s, EVENTS.timer!, facts(W.nothing, { busy: true }), T));
   assert.deepEqual(out, { do: 'checkNet' });
   assert.deepEqual(s, { kind: 'checking', turn: 'unsolicited', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS }, ms: T.netCheck });
-  assert.deepEqual(moveWatch(s, EVENTS.netUp!, facts(W.nothing), T).out, { do: 'fail', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS } });
+  assert.deepEqual(moveWatch(s, EVENTS.netUp!, facts(W.nothing, { busy: true }), T).out, { do: 'fail', why: { kind: 'nothing', ms: ACP_TURN_SILENCE_MS } });
+  // OpenCode went idle during the check with no frame: settled, not failed.
+  assert.deepEqual(moveWatch(s, EVENTS.netUp!, facts(W.nothing, { busy: false }), T).out, { do: 'settle' });
+  // A sleep keeps the quiet so far, and a long one leaves only the post-sleep grace.
+  const mid: Watch = { kind: 'settling', turn: 'unsolicited', ms: 60_000, quiet: 5 * 60_000 };
+  assert.deepEqual(moveWatch(mid, { kind: 'clockJump', gapMs: 1000 }, facts(W.nothing), T).state, { ...mid });
+  assert.deepEqual(moveWatch(mid, EVENTS.clockJump!, facts(W.nothing), T).state, { ...mid, quiet: ACP_TURN_SILENCE_MS - ACP_SLEEP_GRACE_MS });
 });
 
 test('TurnWatch asks whether the agent is busy only when a settle timer fires', async () => {
