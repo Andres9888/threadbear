@@ -3265,3 +3265,58 @@ test('a new Fable thread with a Claude provider hint falls back to Opus on Claud
   assert.equal(thread.accountId, 'claude-1', 'stays on Claude with Opus instead of jumping to Codex');
   assert.equal(h.adapter.last.opts.model, undefined);
 });
+
+test('a pinned thread with a timeless 0% Weekly Fable window retries after UNKNOWN_WAIT_MS instead of looping waits forever', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const usage: NonNullable<Account['usage']> = {
+    readAt: new Date(START).toISOString(),
+    source: 'live',
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 40, resetsAt: new Date(START + 24 * 60 * MIN).toISOString() },
+      { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 0 },
+    ],
+  };
+  const accounts = [{ ...listedLogin('claude-1', 'claude', models), defaultModel: 'opus', usage }];
+  const h = poolHarness({ accounts, pools: [] });
+  const { thread } = h.runner.create({ text: 'Pinned timeless', accountId: 'claude-1', model: 'fable' });
+  h.adapter.last.init();
+  limit(h.adapter.last);
+  await tick();
+  assert.ok(h.runner.get(thread.id).waitingForRoom, 'waits UNKNOWN_WAIT_MS');
+  h.clock.advance(32 * MIN);
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom, undefined, 'retries instead of renewing the wait forever');
+  assert.equal(h.adapter.sessions.length, 2);
+});
+
+test('switching email in a Claude login folder clears its previous Claude model hold', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const resetAt = new Date(START + 24 * 60 * MIN).toISOString();
+  const base: Account = { ...listedLogin('claude-1', 'claude', models), email: 'old@example.com', defaultModel: 'opus', usage: room(90) };
+  const h = poolHarness({ accounts: [base], pools: [{ id: 'main', title: 'Main', accountIds: ['claude-1'] }] });
+  h.runner.create({ text: 'Fable', poolId: 'main', model: 'fable' });
+  h.adapter.last.init();
+  h.adapter.last.result('failed', undefined, "You've hit your Fable limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.ok(h.runner.claudeModelDry.has('claude-1'), 'hold recorded for old email');
+  let recorded: UsageReading | undefined;
+  h.runner.recordReading(
+    { record: (_id, r) => { recorded = r; } },
+    'claude-1',
+    { email: 'new@example.com', windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 90, resetsAt: resetAt }, { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 95, resetsAt: resetAt }], blocked: false },
+  );
+  assert.equal(h.runner.claudeModelDry.has('claude-1'), false, 'email switch clears old model hold');
+  assert.equal(recorded?.windows.find((w) => w.title === 'Weekly Fable')?.remainingPercent, 95, 'new email keeps healthy Fable room');
+});
+
+test('a "5-hour limit reached" message blocks the whole login even when Weekly Fable is already at 0%', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  const accounts = [{ ...listedLogin('claude-1', 'claude', models), defaultModel: 'opus', usage: fableRoom(0) }];
+  const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['claude-1'] }] });
+  const { thread } = h.runner.create({ text: 'Strict Fable', origin: 'schedule', poolId: 'main', model: 'fable', modelFallback: false });
+  h.adapter.last.init();
+  h.adapter.last.result('failed', undefined, '5-hour limit reached', { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(h.records.some(([, r]) => r.blocked), true, 'five-hour rejection blocks the whole login');
+  assert.ok(h.runner.get(thread.id).waitingForRoom);
+});

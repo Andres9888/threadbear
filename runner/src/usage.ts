@@ -172,6 +172,7 @@ type LiveAccount = {
   windows: LiveWindow[];
   blocked?: boolean;
   spendLimit?: boolean;
+  wholeLoginBlock?: boolean; // recorded by a runner that isolates model-only limits
   blockedUntil?: number; // a block ends when the windows that caused it reset
   email?: string;
   plan?: string;
@@ -229,9 +230,9 @@ export class UsageStore {
         }
         // An older runner marked the whole Claude login blocked when only a
         // model-specific weekly window (e.g. Weekly Fable) ran dry. Clear that
-        // stale whole-login block when general windows still have room so other
-        // models (Opus, Sonnet) can run immediately.
-        if (a.blocked && !a.spendLimit && a.blockedUntil !== undefined) {
+        // legacy whole-login block (which lacks wholeLoginBlock) when general
+        // windows still have room so other models (Opus, Sonnet) can run.
+        if (a.blocked && !a.spendLimit && !a.wholeLoginBlock && a.blockedUntil !== undefined) {
           const now = this.clock.now();
           const main = a.windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
           const mainExhausted = main.some((w) => {
@@ -329,13 +330,17 @@ export class UsageStore {
       next.blocked = reading.blocked;
       delete next.blockedUntil;
       if (reading.blocked) {
+        next.wholeLoginBlock = true;
         // The windows at their limit say when the block ends. Without one,
         // the block holds until a reading says otherwise.
         const ends = decidingWindows(reading).filter((w) => w.remainingPercent < 1 && w.resetsAt).map((w) => Date.parse(w.resetsAt!));
         if (ends.length) next.blockedUntil = Math.max(...ends);
         else if (reading.blockedUntil !== undefined && Number.isFinite(reading.blockedUntil)) next.blockedUntil = reading.blockedUntil;
         if (held !== undefined) next.blockedUntil = Math.max(held, next.blockedUntil ?? 0);
-      } else delete next.blocked;
+      } else {
+        delete next.blocked;
+        delete next.wholeLoginBlock;
+      }
     }
     const identityChanged = Boolean(
       (reading.email && reading.email !== have?.email) ||

@@ -38,7 +38,7 @@ function claudeFiveHourLimit(account: Account, now: number, message: string): { 
 // model's exhausted weekly_model window so the runner records only that window
 // at 0% instead of blocking the entire login (Opus/Sonnet can still run).
 const CLAUDE_MODEL_LIMIT_FAMILY = /\bhit your (fable|opus|sonnet|haiku|mythos) limit\b/i;
-const CLAUDE_GENERAL_LIMIT_TEXT = /\bhit your (?:weekly|5[- ]hour) limit\b/i;
+const CLAUDE_GENERAL_LIMIT_TEXT = /\b(?:weekly|5[- ]hour) limit\b/i;
 
 function claudeModelLimit(account: Account, model: string | undefined, now: number, message: string): { window: UsageWindow; room: number; synthetic: boolean } | undefined {
   if (account.provider !== 'claude' || !loginOk(account) || isClaudeSpendLimit(account, message) || CLAUDE_GENERAL_LIMIT_TEXT.test(message)) return undefined;
@@ -699,6 +699,8 @@ export const poolsPart = {
       if (held && held.until > until) window = { ...window, resetsAt: held.window.resetsAt };
       holds.set(key, { window, until: Math.max(until, held?.until ?? 0), room: held?.room ?? dry.room });
       this.claudeModelDry.set(accountId, holds);
+      const email = this.safeAccounts().find((a) => a.id === accountId)?.email;
+      if (email && !this.dryEmail?.has(accountId)) this.dryEmail?.set(accountId, email.toLowerCase());
     }
     if (dry.synthetic) {
       try {
@@ -965,7 +967,9 @@ export const poolsPart = {
     // judged by the model its next turn there runs (a schedule's fallback).
     const threadModel = current ? this.turnModel(rec, current, now) : rec.model;
     if (!pool) {
-      if (current && (!modelLoginOk(current, threadModel) || (threadModel && exhaustedModelWindow(current, threadModel, now)))) {
+      const exhausted = current && threadModel ? exhaustedModelWindow(current, threadModel, now) : undefined;
+      const timedModelLimit = Boolean(exhausted?.resetsAt && Date.parse(exhausted.resetsAt) > now);
+      if (current && (!modelLoginOk(current, threadModel) || timedModelLimit)) {
         this.waitForOwnLogin(st, 'is still at its limit.');
         return;
       }

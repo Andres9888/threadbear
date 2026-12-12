@@ -5985,8 +5985,8 @@ export class ConvexSync {
       },
       save: async (sc, expectedAuthority, opts) => {
         if (expectedAuthority !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_AUTHORITY_API_VERSION) throw new Error('The backend needs an update before restricted schedule edits are safe.');
-        if (sc.modelFallback === true && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          throw new Error('The backend needs an update before this schedule can fall back to another model.');
+        if (sc.modelFallback !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
+          throw new Error('The backend needs an update before this schedule can set a model fallback policy.');
         }
         const safeSave = (this.backendApiVersion ?? 0) >= SCHEDULE_SAFE_SAVE_API_VERSION;
         await call('mutation', 'sync:saveSchedule', {
@@ -6002,9 +6002,9 @@ export class ConvexSync {
       },
       adopt: async (rows) => {
         if ((this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          const held = rows.filter((row) => row.modelFallback === true).map((row) => ({
+          const held = rows.filter((row) => row.modelFallback !== undefined).map((row) => ({
             id: row.id,
-            why: 'The backend needs an update before this schedule can fall back to another model.',
+            why: 'The backend needs an update before this schedule can set a model fallback policy.',
           }));
           if (held.length) return { held };
         }

@@ -1598,6 +1598,7 @@ export class Runner {
       this.ranDry.delete(accountId);
       this.dryRoom.delete(accountId);
       this.dryEmail?.delete(accountId);
+      this.claudeModelDry.delete(accountId);
     }
     // Only windows that can decide: Gemini's Claude and GPT group out says
     // nothing about the Gemini models its threads run on. Where the login
@@ -4191,6 +4192,7 @@ export class Runner {
           this.ranDry.delete(id);
           this.dryRoom.delete(id);
           this.dryEmail?.delete(id);
+          this.claudeModelDry.delete(id);
         }
         // A login that just ran dry: the reading its CLI took after the turn
         // is what it ran dry at, if less than the reading before it.

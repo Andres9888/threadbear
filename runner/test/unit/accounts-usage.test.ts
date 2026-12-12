@@ -550,6 +550,12 @@ test('a Fable limit message without a rate_limit_event still fails as usageLimit
   const store = s.make();
   assert.equal(store.usageFor(s.accounts.three)?.blocked, undefined, 'Fable-only stale block is cleared');
   assert.equal(store.usageFor(s.accounts.main)?.blocked, true, 'spend-limit block stays held');
+
+  // A genuine whole-login block written by a fixed runner survives restart even
+  // when Weekly still reads positive and shares its reset with Weekly Fable.
+  store.record('claude-3', { windows: [], blocked: true, blockedUntil: resetMs });
+  const reloaded = s.make();
+  assert.equal(reloaded.usageFor(s.accounts.three)?.blocked, true, 'new whole-login block survives restart');
 });
 
 // What section B makes of Codex's account/rateLimits/read (the real 0.164.0
