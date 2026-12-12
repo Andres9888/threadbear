@@ -1407,7 +1407,19 @@ export class AcpSession implements AgentSession {
     now: () => this.now(),
     timings: () => this.watchTimings(),
     refused: (state, event) => this.deps.log.info('acp turn watch refused a move', { threadId: this.opts.threadId, state: state.kind, event: event.kind }),
+    busy: () => this.ownTurnBusy(),
   });
+
+  // Whether OpenCode's session row says its loop still runs: it marks the
+  // session busy when a turn starts (a wake too) and idle when it ends. A
+  // settling wake reads it before calling the turn over. undefined: no row,
+  // no database, or not OpenCode, so it settles as it always did.
+  private ownTurnBusy(): boolean | undefined {
+    if (!this.deps.agent.wakesAfterTasks || !this.sessionId) return undefined;
+    const snap = this.probeSubagentsFn([this.sessionId]).sessions.get(this.sessionId);
+    if (!snap || snap.timeBusy === undefined) return undefined;
+    return !isOpencodeSubagentIdle(snap);
+  }
 
   private checkNetworkForStall(sinceMs: number): Promise<boolean> | undefined {
     if (!this.deps.hadNetworkDisruptionSince && !this.deps.reachable) return undefined;
