@@ -9,7 +9,7 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
-import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, isClaudeSpendLimit, loginOk, nextLogin, nextSpendLimitWait, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
+import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, isClaudeSpendLimit, loginOk, nextLogin, nextSpendLimitWait, parseResetAt, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
 import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, selectHistory } from '../handoff-history.ts';
 import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
@@ -48,11 +48,14 @@ function claudeModelLimit(account: Account, model: string | undefined, now: numb
     const existing = account.usage?.windows.find((w) => w.kind === 'weekly_model' && w.title.toLowerCase() === title.toLowerCase());
     const existingEnd = existing?.resetsAt ? Date.parse(existing.resetsAt) : NaN;
     const resetIn = message ? parseResetIn(message) : undefined;
+    const resetAt = resetIn === undefined && message ? parseResetAt(message, now) : undefined;
     const resetsAt = Number.isFinite(existingEnd) && existingEnd > now
       ? existing!.resetsAt!
       : resetIn !== undefined
         ? new Date(now + resetIn).toISOString()
-        : new Date(now + UNKNOWN_WAIT_MS).toISOString();
+        : resetAt !== undefined
+          ? new Date(resetAt).toISOString()
+          : new Date(now + UNKNOWN_WAIT_MS).toISOString();
     const room = existing && !(Number.isFinite(existingEnd) && existingEnd <= now) ? existing.remainingPercent : Infinity;
     return { window: { kind: 'weekly_model', title, remainingPercent: 0, resetsAt }, room, synthetic: !(existing && existing.remainingPercent < 1 && Number.isFinite(existingEnd) && existingEnd > now) };
   }

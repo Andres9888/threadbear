@@ -3354,5 +3354,24 @@ test('a model-scoped Fable message that also mentions "weekly limit" stays Fable
   await tick();
   assert.equal(h.records.some(([, r]) => r.blocked), false, 'explicit Fable limit must not block whole login');
   assert.equal(h.runner.get(thread.id).waitingForRoom, undefined);
+  assert.equal(h.runner.get(thread.id).model, undefined, 'cleared Fable for CLI default Opus');
+  assert.equal(h.adapter.last.opts.model, undefined, 'replacement session runs Opus, not Fable');
   assert.equal(h.adapter.sessions.length, 2);
+});
+
+test('a text-only Fable limit naming an absolute reset time uses that reset instead of a 30-minute guess', async () => {
+  const models = [modelChoice('fable', 'claude-fable-5-2'), modelChoice('opus', 'claude-opus-5-5')];
+  // START is 2026-10-26T12:00:00.000Z (PDT = UTC-7); Oct 29 at 9am America/Los_Angeles is 2026-10-29T16:00:00.000Z.
+  const accounts = [{ ...listedLogin('claude-1', 'claude', models), defaultModel: 'opus', usage: room(90) }];
+  const h = poolHarness({ accounts, pools: [] });
+  const { thread } = h.runner.create({ text: 'Pinned Fable', accountId: 'claude-1', model: 'fable' });
+  h.adapter.last.init();
+  h.adapter.last.result(
+    'failed',
+    undefined,
+    "You've hit your Fable limit · resets Oct 29 at 9am (America/Los_Angeles). Switch to another model.",
+    { errorKind: 'usageLimit' },
+  );
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, '2026-10-29T16:01:00.000Z');
 });
