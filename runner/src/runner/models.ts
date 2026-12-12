@@ -128,7 +128,7 @@ export function exhaustedModelWindow(account: Account, model: string, now: numbe
   }
   if (account.provider !== 'claude') return undefined;
   const id = stripModelSuffix(modelRow(account, model)?.model ?? model).toLowerCase();
-  const family = /^(?:claude-)?(fable|opus|sonnet)(?:$|-)/.exec(id)?.[1];
+  const family = /^(?:claude-)?(fable|opus|sonnet|haiku|mythos)(?:$|-)/.exec(id)?.[1];
   if (!family) return undefined;
   return account.usage?.windows.find((w) => w.title.toLowerCase() === `weekly ${family}` && isExhaustedModelWindow(w, now));
 }

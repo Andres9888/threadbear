@@ -1911,7 +1911,7 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
   if (s.checkTimeoutSecs !== undefined && apiVersion >= SCHEDULE_CHECK_TIMEOUT_API_VERSION) out.checkTimeoutSecs = s.checkTimeoutSecs;
   if (s.provider !== undefined && apiVersion >= SCHEDULE_PROVIDER_API_VERSION) out.provider = s.provider;
   if (s.starThreads && apiVersion >= SCHEDULE_STAR_API_VERSION) out.starThreads = true;
-  if (s.modelFallback && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = true;
+  if (s.modelFallback !== undefined && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = s.modelFallback;
   if (s.lastRun) {
     out.lastRun = { at: s.lastRun.at, outcome: s.lastRun.outcome, ...(s.lastRun.threadId ? { threadId: s.lastRun.threadId } : {}), ...(s.lastRun.note ? { note: s.lastRun.note } : {}) };
   }
@@ -5985,7 +5985,7 @@ export class ConvexSync {
       },
       save: async (sc, expectedAuthority, opts) => {
         if (expectedAuthority !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_AUTHORITY_API_VERSION) throw new Error('The backend needs an update before restricted schedule edits are safe.');
-        if (sc.modelFallback && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
+        if (sc.modelFallback === true && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
           throw new Error('The backend needs an update before this schedule can fall back to another model.');
         }
         const safeSave = (this.backendApiVersion ?? 0) >= SCHEDULE_SAFE_SAVE_API_VERSION;
@@ -6002,7 +6002,7 @@ export class ConvexSync {
       },
       adopt: async (rows) => {
         if ((this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          const held = rows.filter((row) => row.modelFallback).map((row) => ({
+          const held = rows.filter((row) => row.modelFallback === true).map((row) => ({
             id: row.id,
             why: 'The backend needs an update before this schedule can fall back to another model.',
           }));

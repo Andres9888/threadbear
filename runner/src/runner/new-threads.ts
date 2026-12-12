@@ -333,9 +333,11 @@ export const newThreadsPart = {
     let accountId = params.accountId;
     let model = params.model;
     let usesFallback = false;
-    const modelFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback && !accountId);
+    const strictModel = params.origin === 'schedule' && params.modelFallback === false;
+    const scheduleFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback === true && !accountId);
+    const allowFallback = Boolean(model && !accountId && !strictModel);
     if (accountId === undefined && (params.poolId !== undefined || !peekRunnerJson(this.cfg.home).defaults?.keepAccount)) {
-      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
+      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback: allowFallback, scheduleFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
       if (picked) {
         ({ poolId, accountId } = picked);
         usesFallback = picked.useDefaultModel === true;
@@ -375,7 +377,7 @@ export const newThreadsPart = {
       cwd,
       accountId,
       ...(poolId ? { poolId } : {}),
-      ...(poolId && modelFallback ? { modelFallback: true as const } : {}),
+      ...(poolId && scheduleFallback ? { modelFallback: true as const } : poolId && strictModel && params.model ? { modelFallback: false as const } : {}),
       ...startCeiling(params, permissionMode),
       provider: account.provider,
       // None named: runner.json's default (a new install's is auto), else full.
@@ -398,7 +400,8 @@ export const newThreadsPart = {
     const checked = this.checkSettings(account, selectedModel, params.effort ?? this.defaultEffortFor(account.provider));
     if (usesFallback && fallbackModel !== null) {
       const uses = checked.model ?? account.defaultModel;
-      checked.notes.unshift(`${params.model} is unavailable in the schedule's pool, so this run uses ${uses ? modelTitle(account, uses) : "the account's default model"}.`);
+      const where = params.origin === 'schedule' ? "the schedule's pool" : 'the pool';
+      checked.notes.unshift(`${params.model} is unavailable in ${where}, so this ${params.origin === 'schedule' ? 'run' : 'thread'} uses ${uses ? modelTitle(account, uses) : "the account's default model"}.`);
     }
     if (checked.model) {
       rec.model = checked.model;

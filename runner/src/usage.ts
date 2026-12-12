@@ -227,6 +227,30 @@ export class UsageStore {
           a.blockedUntil = this.clock.now() + SHARED_BLOCK_MS;
           ended = true;
         }
+        // An older runner marked the whole Claude login blocked when only a
+        // model-specific weekly window (e.g. Weekly Fable) ran dry. Clear that
+        // stale whole-login block when general windows still have room so other
+        // models (Opus, Sonnet) can run immediately.
+        if (a.blocked && !a.spendLimit && a.blockedUntil !== undefined) {
+          const now = this.clock.now();
+          const main = a.windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
+          const mainExhausted = main.some((w) => {
+            const reset = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+            return !(Number.isFinite(reset) && reset <= now) && w.remainingPercent < MIN_ROOM_PERCENT;
+          });
+          const mainHasRoom = main.some((w) => {
+            const reset = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+            return (Number.isFinite(reset) && reset <= now) || w.remainingPercent >= MIN_ROOM_PERCENT;
+          });
+          const modelResetMatches = a.windows.some((w) =>
+            w.kind === 'weekly_model' && w.remainingPercent < 1 && w.resetsAt !== undefined && Date.parse(w.resetsAt) === a.blockedUntil,
+          );
+          if (modelResetMatches && mainHasRoom && !mainExhausted) {
+            delete a.blocked;
+            delete a.blockedUntil;
+            ended = true;
+          }
+        }
         this.live.set(id, a);
       }
     }

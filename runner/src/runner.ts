@@ -1182,6 +1182,9 @@ export class Runner {
   // The `agy` groups turns ran out of, held at 0% until their reset or a
   // reading with more room in them (recordAntigravityGroupDry).
   groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number }>>();
+  // Claude model-specific windows turns ran out of (e.g. Weekly Fable), held
+  // at 0% until their reset or a reading with more room than refused at.
+  claudeModelDry = new Map<string, Map<string, { window: UsageWindow; until: number; room: number }>>();
   // Logins limit-recheck.ts read back with room after a turn ran them dry
   // (recordReading). A pool thread waiting on its own one carries on there
   // (armRoomTimer); running dry again takes it out (markRanDry).
@@ -1585,6 +1588,7 @@ export class Runner {
     // nothing about the Gemini models its threads run on. Where the login
     // runs both groups (`agy`), either one coming back lifts a block.
     reading = this.holdAntigravityGroups(accountId, reading);
+    reading = { ...reading, windows: this.holdClaudeModelWindows(accountId, reading.windows) };
     const deciding = decidingWindows(reading);
     const account = this.safeAccounts().find((a) => a.id === accountId);
     const bothGroups = account && antigravityRunsBothGroups(account) ? antigravityBestGroupRoom(reading.windows) : undefined;
@@ -4209,7 +4213,7 @@ export class Runner {
         }
         try {
           this.usage?.record(id, {
-            windows: o.windows,
+            windows: this.holdClaudeModelWindows(id, o.windows),
             // While it's dry the store keeps it blocked until the runner's
             // end for it, whatever this session's reading says (a 402 while
             // Grok still reads room, or another session's), so limit-recheck

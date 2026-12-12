@@ -2456,7 +2456,7 @@ test('a turn finishing on a draining runner’s spawned thread reaches the coord
   c.stop();
 });
 
-test("adding a Claude coordinator on agy whose Claude and GPT group is out says when that group is back", () => {
+test("adding a Claude coordinator on agy falls back to Gemini when Claude is out, and says when the earliest group is back when both are out", () => {
   const home = tmpDir();
   const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger });
   const clock = new FakeClock();
@@ -2471,13 +2471,28 @@ test("adding a Claude coordinator on agy whose Claude and GPT group is out says 
       { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: at(2) },
     ] },
   };
-  const h = makeHarness(home, { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, { projects, accounts: new FakeAccounts([agy]), adapters: { antigravity: new FakeAdapter('antigravity') }, clock });
+  const fake = new FakeAccounts([agy]);
+  const h = makeHarness(home, { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, { projects, accounts: fake, adapters: { antigravity: new FakeAdapter('antigravity') }, clock });
   const c = new Coordinators({ home, host: h.runner, projects, clock: h.clock, enabled: () => true, log: nullLogger });
   h.runner.coordinators = c;
   projects.start(h.runner);
   c.start();
   const project = projects.create({ title: 'Pantry', goals: 'Keep food fresh', by: 'mike' });
-  assert.throws(() => c.create({ projectId: project.id, poolId: 'agy', model: 'claude-sonnet-5-5' }), /has room until/);
+  const created = c.create({ projectId: project.id, poolId: 'agy', model: 'claude-sonnet-5-5' });
+  assert.equal(created.thread.model, undefined, 'falls back to agy default (Gemini 4 Neon) while Gemini has room');
+
+  // When both groups are out, adding a coordinator fails cleanly naming when the earliest group is back.
+  fake.base = [{
+    ...agy,
+    usage: { readAt: at(0), source: 'live', windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 0, resetsAt: at(120) },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 0, resetsAt: at(4) },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: at(144) },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: at(2) },
+    ] },
+  }];
+  const project2 = projects.create({ title: 'Garden', goals: 'Water plants', by: 'mike' });
+  assert.throws(() => c.create({ projectId: project2.id, poolId: 'agy', model: 'claude-sonnet-5-5' }), /has room until/);
   c.stop();
 });
 
