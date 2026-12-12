@@ -1252,7 +1252,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   copies login tokens or the Keychain. A Codex login that reads as out of
   room is asked for its limits every 10 minutes, by starting Codex's own
   `codex app-server` for a moment (`runner/src/limit-recheck.ts`); that
-  costs no tokens. A login with no reading at all (a Codex login
+  costs no tokens. Each login's CLI is asked which models it offers when
+  the runner starts and again every hour, so a model the lab adds shows up
+  in the picker (`runner/src/runner.ts`, `probeModels`; Codex's
+  `model/list`, no thread, no tokens). A login with no reading at all (a Codex login
   that hasn't run a turn here, or a Grok one) is asked once, a minute after
   the runner starts (hourly again if that fails). A Grok login is asked the
   same way (then every 10 minutes while it reads as out), by

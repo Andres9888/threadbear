@@ -69,7 +69,7 @@ import type {
   ToolApprovalAnswer,
   TurnResult,
 } from './adapters/types.ts';
-import { MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
+import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
 import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
@@ -1147,6 +1147,8 @@ export class Runner {
   // when a list that couldn't be read is tried again (rescanAccounts).
   private probedWith = new Map<string, string | undefined>();
   private probeRetryAt = new Map<string, number>();
+  // When each login's model list was last asked for (MODEL_LIST_REFRESH_MS).
+  private probedAt = new Map<string, number>();
   private modelProbes = new Map<string, Promise<void>>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1445,6 +1447,7 @@ export class Runner {
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
     this.probedWith.set(account.id, adapter?.binaryKey?.());
+    this.probedAt.set(account.id, this.clock.now());
     this.probeRetryAt.delete(account.id);
 
     const probe = Promise.resolve().then(async () => {
@@ -1668,11 +1671,13 @@ export class Runner {
     const list = listed ?? [];
     if (listed) this.renewTokens(listed);
     // New logins, ones whose list couldn't be read once it's time to try
-    // again, and ones whose install changed (an `agy` signed in where a
-    // .par ran, which offers other models) are read.
+    // again, ones whose install changed (an `agy` signed in where a
+    // .par ran, which offers other models) and ones read over an hour ago
+    // (a model added on the lab's side) are read.
     const now = this.clock.now();
     const moved = (a: Account) => this.probedWith.has(a.id) && this.adapters[a.provider]?.binaryKey?.() !== this.probedWith.get(a.id);
-    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a)).map((a) => a.id));
+    const stale = (a: Account) => this.probed.has(a.id) && !this.modelProbes.has(a.id) && now - (this.probedAt.get(a.id) ?? now) >= MODEL_LIST_REFRESH_MS;
+    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a) || stale(a)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id), true);
     if (accountsKey(list) !== this.accountsShown) this.accountsChanged();
   }
