@@ -6485,7 +6485,8 @@ export class ConvexSync {
         // A note from the main Mac's own tools (its origin "runner", API
         // 138): this runner's note, with why it woke the thread, not Mike's
         // words (13 Dec 2026: it arrived as his).
-        const tools = a.by === 'runner';
+        // Only ever the main Mac's (the phone's never says so).
+        const tools = a.by === 'runner' && a.from === 'mac';
         // A ceiling this runner can't read (a newer main Mac's) is refused,
         // not sent at full reach.
         if ((agent || tools) && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");

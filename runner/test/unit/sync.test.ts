@@ -1586,9 +1586,13 @@ test('a send command an agent sent (by: "agent") reaches the runner as not the u
   await tick(10);
   assert.deepEqual(seen[3], { origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email' });
   assert.equal(h.runner.threads.get(t.id)!.rec.lastMikeSeq, his, "not the user's latest message");
-  push([{ commandId: 'as6', kind: 'send', threadId: t.id, args: { text: 'odd', by: 'runner', ceiling: 'root' }, createdAt: 6 }]);
+  push([{ commandId: 'as6', kind: 'send', threadId: t.id, args: { text: 'odd', by: 'runner', ceiling: 'root', from: 'mac' }, createdAt: 6 }]);
   await tick(10);
   assert.equal(seen.length, 4, "a ceiling it can't read is refused");
+  // Not the main Mac's (the phone's has no `from`): no runner note.
+  push([{ commandId: 'as7', kind: 'send', threadId: t.id, args: { text: 'phone', by: 'runner', wakeReason: 'x' }, createdAt: 7 }]);
+  await tick(10);
+  assert.deepEqual(seen[4], { origin: 'phone' });
 });
 
 // 13 Nov: Continue now on for a Pixel thread at its limit, from the Mac,
