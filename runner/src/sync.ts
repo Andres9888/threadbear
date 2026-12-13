@@ -188,7 +188,10 @@ type SyncConfig = {
 // API 136: a `create` command can say an agent's thread asked for it (`by:
 // "agent"`, `starter`). relay.ts AGENT_CREATE_API.
 // API 137: sync:artifactsList, every hosted page for the Live pages list.
-export const BACKEND_API_VERSION = 137;
+// API 138: a `create` can say its replies go back to its starter
+// (`passedBack`), and a `send` can be a note from the main Mac's own tools
+// (`by: "runner"`, `wakeReason`). relay.ts PASSED_BACK_API, RUNNER_SEND_API.
+export const BACKEND_API_VERSION = 138;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
@@ -875,7 +878,7 @@ export type CommandHost = {
   // origin: absent for a message Mike sent from the main Mac (a command `from: "mac"`).
   // notOwner, ceiling, outside: an agent on the main Mac sent it (a `send`
   // command with `by: "agent"`), as rpc-gate.ts marks one sent on this runner.
-  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone'; answers?: AskAnswer[]; askViews?: AskViews; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
+  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone' | 'runner'; wakeReason?: string; answers?: AskAnswer[]; askViews?: AskViews; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
   confirmRequestStart?(threadId: string, approvalId: string, claim: string, release: boolean): unknown;
   respondApproval(p: { threadId: string; approvalId: string; decision: ApprovalDecision; message?: string; answers?: Record<string, string>; remote?: boolean }): unknown;
   answerSecret(p: { threadId: string; approvalId: string; secret?: string; decline?: boolean }): unknown;
@@ -6479,14 +6482,19 @@ export class ConvexSync {
         // ceiling reaches (9 Dec 2026: these were dropped on the way, and
         // it arrived as his own words at this thread's full reach).
         const agent = a.by === 'agent';
+        // A note from the main Mac's own tools (its origin "runner", API
+        // 138): this runner's note, with why it woke the thread, not Mike's
+        // words (13 Dec 2026: it arrived as his).
+        const tools = a.by === 'runner';
         // A ceiling this runner can't read (a newer main Mac's) is refused,
         // not sent at full reach.
-        if (agent && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
-        const answers = agent ? undefined : phoneAnswers(a.answers);
+        if ((agent || tools) && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
+        const reach = { ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) };
+        const answers = agent || tools ? undefined : phoneAnswers(a.answers);
         const real = answers ? this.realAskAnswers(needThread(), answers) : undefined;
         await this.withPhoneMedia(a.images, a.videos, (images, videos) =>
           host.send(needThread(), text, images, {
-            ...(agent ? { notOwner: true as const, ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) } : origin),
+            ...(agent ? { notOwner: true as const, ...reach } : tools ? { origin: 'runner' as const, ...(typeof a.wakeReason === 'string' && a.wakeReason ? { wakeReason: a.wakeReason.slice(0, 200) } : {}), ...reach } : origin),
             ...(real ? { answers: real.answers, ...(real.views.partial?.length || real.views.unclear?.length ? { askViews: real.views } : {}) } : {}),
             ...(videos.length ? { videos } : {}),
           }),
@@ -6618,7 +6626,10 @@ export class ConvexSync {
           // pasting such a first line is still Mike. A row of its own
           // (detached), as nothing here says its result reaches its starter:
           // it isn't put away as a finished helper (quiet-inbox.ts).
-          ...(starter ? { startedBy: { kind: 'thread' as const, label: 'Agent', threadId: starter }, detached: true } : {}),
+          // Unless the main Mac passes its replies back (`passedBack`, API
+          // 138, far-reports.ts): then it's put away once finished, as a
+          // nested helper is (13 Dec 2026).
+          ...(starter ? { startedBy: { kind: 'thread' as const, label: 'Agent', threadId: starter, ...(a.passedBack === true ? { passedBack: true as const } : {}) }, detached: true } : {}),
           // The thread that asked is held back by outside content (API 135):
           // this one starts held back too, as one it started on its own
           // runner would (runner/outside.ts). Only ever holding back.

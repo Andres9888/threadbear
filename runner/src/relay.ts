@@ -122,6 +122,14 @@ const HELD_CREATE_API = 135;
 // A `create` command says an agent's thread asked for it, and which (`by:
 // "agent"`, `starter`).
 const AGENT_CREATE_API = 136;
+// From this one a `create` can say its replies come back to its starter
+// (`passedBack`, far-reports.ts), so it puts itself away there once it's
+// finished; one from before drops it and the thread stays out, as before.
+// And a send can be a note from this runner's own tools (`by: "runner"`,
+// origin "runner"); one from before drops the mark, and that runner takes
+// the words as Mike's.
+const PASSED_BACK_API = 138;
+const RUNNER_SEND_API = 138;
 // From this one a thread's rows can include a login's notes (role "note"),
 // for a runner that asks: one from before would draw a note as a tool call
 // and take the last turn's card away, so the backend leaves them out
@@ -2040,9 +2048,18 @@ export class Relay {
         // answers to a card, which only his apps send.
         const agent = p.notOwner === true;
         if (agent) this.needsBackend(w, AGENT_SEND_API, "An agent's message to a thread");
+        // A note from this runner's own tools (origin "runner": a red CI
+        // watch, a check-in), sent with the owner's key: that runner's note,
+        // with why it woke the thread, never Mike's words (13 Dec 2026).
+        // Never an agent's: the gate drops a thread's origin.
+        const tools = !agent && p.origin === 'runner';
+        if (tools) this.needsBackend(w, RUNNER_SEND_API, "A note from Threadbear's own tools to a thread");
+        const reach = { ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}) };
         const whose = agent
-          ? { by: 'agent', ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}) }
-          : Array.isArray(p.answers) && p.answers.length ? { answers: p.answers } : {};
+          ? { by: 'agent', ...reach }
+          : tools
+            ? { by: 'runner', ...(typeof p.wakeReason === 'string' && p.wakeReason ? { wakeReason: p.wakeReason.slice(0, 200) } : {}), ...reach }
+            : Array.isArray(p.answers) && p.answers.length ? { answers: p.answers } : {};
         const started = this.deps.clock.now();
         // The runner it was checked against (rpc.ts mustReachShown), held
         // through the uploads: the watch may follow a move meanwhile, and
@@ -2438,6 +2455,7 @@ export class Relay {
       }
       if ((src.apiVersion ?? 0) < AGENT_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `An agent's new thread on ${this.runnerName(runnerId)} works once your Convex backend is updated, which happens with the next runner update.`));
       Object.assign(args, { by: 'agent', starter: starter.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) });
+      if ((p.startedBy as { passedBack?: unknown }).passedBack === true && (src.apiVersion ?? 0) >= PASSED_BACK_API) args.passedBack = true;
     }
     // The thread asking is held back by outside content: the new one starts
     // held back there too (runner/outside.ts). A backend from before would

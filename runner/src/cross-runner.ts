@@ -51,7 +51,9 @@ export type CrossRunnerDeps = {
   createHere: (p: RunnerRequestInput & { startedBy?: { kind: 'thread'; label: string; threadId?: string; why?: string } }) => Promise<{ id: string }>;
   // `startedBy`: the thread it's for, as relay.ts create reads it, so that
   // runner knows a thread started it and not the user.
-  createThere: (runnerId: string, p: RunnerRequestInput & { startedBy: { threadId: string } }) => Promise<{ id: string }>;
+  // `passedBack`: its replies come back here (far-reports.ts), so it can put
+  // itself away there once it's finished.
+  createThere: (runnerId: string, p: RunnerRequestInput & { startedBy: { threadId: string; passedBack?: true } }) => Promise<{ id: string }>;
   // A thread started there for one here, whose replies come back to it
   // (far-reports.ts).
   // `by`: ceilingFor's answer, taken before the thread was asked for.
@@ -216,7 +218,7 @@ export class CrossRunner {
       // Lowered while the runners were looked up: nothing starts there.
       // One deleted meanwhile counts as Ask.
       if (askerMode && this.deps.savedMode && raises(ceilingMode(askerMode), ceilingMode(this.deps.savedMode(threadId) ?? 'ask'))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
-      const t = await this.deps.createThere(target.id, { ...request, text: startedHeader(threadId, this.deps.self().name) + request.text, startedBy: { threadId }, ...(outside ? { outside } : {}) });
+      const t = await this.deps.createThere(target.id, { ...request, text: startedHeader(threadId, this.deps.self().name) + request.text, startedBy: { threadId, passedBack: true }, ...(outside ? { outside } : {}) });
       this.deps.startedThere?.({ threadId: t.id, runnerId: target.id, runnerName: target.name, starter: threadId, by, ...(outside ? { outside } : {}) });
       return `Started thread ${t.id} on ${target.name}. Each reply it ends a turn with comes back here as a message, so it needn't send_message you. Use read_thread to see how it goes.`;
     }

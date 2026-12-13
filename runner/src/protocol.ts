@@ -435,6 +435,10 @@ export type ThreadStartedBy = {
   icon?: string; // an SF Symbol a tool asked for (tool only)
   threadId?: string; // the thread that started it (thread, librarian)
   threadTitle?: string; // that thread's title then
+  // kind thread, started on this runner for a thread on the main Mac, whose
+  // runner passes each reply back to it (far-reports.ts): a finished one is
+  // put away as a nested helper is (quiet-inbox.ts), though it's detached.
+  passedBack?: true;
   why?: string; // a few words: why it exists, then how it came out
   // kind schedule: the thread that made the schedule (its createdBy), absent
   // when Mike did, and the threads that changed what it sends, where or
