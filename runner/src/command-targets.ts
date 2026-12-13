@@ -53,8 +53,8 @@ let steps = STEPS;
 
 // Folders where a lookup goes to another machine (macOS's automounts),
 // checked as the walk reaches them, however the path got there (`//net`,
-// `x/../../net`).
-const REMOTE = IS_WINDOWS ? undefined : /^\/(?:System\/Volumes\/Data\/)?(?:net|Network|home)(?:\/|$)/;
+// `x/../../net`). Elsewhere `/home` is where folders are.
+const REMOTE = process.platform !== 'darwin' ? undefined : /^\/(?:System\/Volumes\/Data\/)?(?:net|Network|home)(?:\/|$)/;
 
 // One path, as a program would open it from `cwd`, walked part by part as
 // the disk has it. A link the system made is followed; one anyone else made
@@ -69,7 +69,7 @@ const REMOTE = IS_WINDOWS ? undefined : /^\/(?:System\/Volumes\/Data\/)?(?:net|N
 // `noFollowLast`: the program acts on a link at the end itself (`rm`).
 export function pathBound(word: string, cwd: string, noFollowLast = false): Bound {
   if (!word) return 'bound';
-  if (!isLocalPath(word)) return 'unknown';
+  if (!isLocalPath(word) || /^\/(?:net|Network)(?:\/|$)/.test(word)) return 'unknown';
   // The process's own files (`> /dev/stderr`).
   if (/^\/dev\/(?:std(?:in|out|err)|fd\/\d+)$/.test(word)) return 'bound';
   // Git Bash's `/c/...` is a drive on Windows.
@@ -175,9 +175,10 @@ const NO_FOLLOW_LAST = new Set(['rm', 'unlink', 'rmdir', 'readlink']);
 // A message's words aren't paths: `git commit -m`, `gh pr create --body`.
 function messageAt(argv: readonly string[], i: number): boolean {
   const n = name(argv[0] ?? '');
+  const sub = argv.slice(1).find((w) => !w.startsWith('-'));
   const prev = argv[i - 1];
-  if (n === 'git') return prev === '-m' || prev === '--message' || /^--message=/.test(argv[i]!) || (/^-m./.test(argv[i]!) && !argv[i]!.startsWith('--'));
-  if (n === 'gh') return prev === '--title' || prev === '-t' || prev === '--body' || prev === '-b';
+  if (n === 'git' && sub && ['commit', 'tag', 'merge', 'notes', 'stash'].includes(sub)) return prev === '-m' || prev === '--message' || /^--message=/.test(argv[i]!) || /^-m./.test(argv[i]!);
+  if (n === 'gh' && sub && ['pr', 'issue', 'release'].includes(sub)) return prev === '--title' || prev === '-t' || prev === '--body' || prev === '-b' || /^--(?:title|body)=/.test(argv[i]!);
   return false;
 }
 

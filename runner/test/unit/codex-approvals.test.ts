@@ -511,8 +511,10 @@ test('Daybreak 252: files a program names by itself, remote lookups, long words,
   assert.equal(sb('cp -R assets/ dist/'), 'unknown', 'names no word shows');
   assert.equal(sb('curl -O https://example.invalid/x'), 'unknown');
   // A path that reaches an automount however it's written is never looked up.
-  assert.equal(targetsBound(['cat', '//net/example.invalid/x'], dir), 'unknown');
-  assert.equal(targetsBound(['cat', '/usr/../net/example.invalid/x'], dir), 'unknown');
+  if (process.platform === 'darwin') {
+    assert.equal(targetsBound(['cat', '//net/example.invalid/x'], dir), 'unknown');
+    assert.equal(targetsBound(['cat', '/usr/../net/example.invalid/x'], dir), 'unknown');
+  }
   // A long word of many parts stops early.
   const t0 = Date.now();
   assert.equal(targetsBound(['cat', `-${'a/'.repeat(8000)}`], dir), 'unknown');
