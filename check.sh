@@ -818,12 +818,20 @@ for dir in . runner mock-runner features; do
     rm "$link"
   fi
 done
-if [ ! -d "$ROOT/runner/node_modules" ]; then
+# And a folder's own install from before package-lock.json last changed
+# (scripts/packages-stale.sh) gets npm ci again below.
+. "$ROOT/scripts/packages-stale.sh"
+for dir in . runner mock-runner features; do
+  if packages_stale "$ROOT/$dir"; then
+    echo "$dir: node_modules is older than package-lock.json, so npm ci again"
+  fi
+done
+if needs_packages "$ROOT/runner"; then
   step "runner packages" "$ROOT/runner" npm ci --no-audit --no-fund
 fi
 # The runner's tests load convex/server and the state machines library from
 # the root's packages (test/helpers/convex-memory.ts), --runner too.
-if [ "$RUNNER_ONLY" = 1 ] && [ ! -d "$ROOT/node_modules" ]; then
+if [ "$RUNNER_ONLY" = 1 ] && needs_packages "$ROOT"; then
   step "convex packages" "$ROOT" npm ci --no-audit --no-fund
 fi
 step "runner typecheck" "$ROOT/runner" npm run typecheck
@@ -832,7 +840,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   # parse. A quote slip in a tool went unnoticed until it was next run (2 Nov).
   step "mock runner parse" "$ROOT" bash -c 'for f in mock-runner/*.mjs; do node --check "$f" || exit 1; done'
   # The Convex functions (convex/), against the generated types in git.
-  if [ ! -d "$ROOT/node_modules" ]; then
+  if needs_packages "$ROOT"; then
     step "convex packages" "$ROOT" npm ci --no-audit --no-fund
   fi
   step "convex typecheck" "$ROOT" npm run convex:typecheck
@@ -913,7 +921,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
     skip "site build" "nothing the site reads changed"
   fi
   if needed '^features/|^docs/gpui-port/features\.md$|^desktop/scripts/own-folder\.ts$' \
-    && [ ! -d "$ROOT/features/node_modules" ]; then
+    && needs_packages "$ROOT/features"; then
     step "features packages" "$ROOT/features" npm ci --no-audit --no-fund
   fi
   # The Desktop workflow checks the GPUI specs' tags and step definitions
@@ -1128,7 +1136,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
       CARGO="$ROOT/desktop/scripts/shared-cargo/cargo"
     fi
     # The client's tests start the mock runner, which needs its packages.
-    if [ -n "$CARGO" ] && [ ! -d "$ROOT/mock-runner/node_modules" ]; then
+    if [ -n "$CARGO" ] && needs_packages "$ROOT/mock-runner"; then
       step "mock runner packages" "$ROOT/mock-runner" npm ci --no-audit --no-fund
     fi
     cargo_step "desktop core tests" test --locked --no-fail-fast -p threadbear-core -p threadbear-client
