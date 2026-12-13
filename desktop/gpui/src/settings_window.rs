@@ -2264,13 +2264,36 @@ impl SettingsWindow {
                 cx.refresh_windows();
             },
         );
+        let usage_on = self
+            .app
+            .upgrade()
+            .is_none_or(|a| a.read(cx).settings.shows_new_thread_usage());
+        let usage = self.switch(
+            "settings-new-thread-usage",
+            usage_on,
+            "Show the login cards and the stats strip under the message box on the new thread page",
+            cx,
+            |this, on, cx| {
+                this.app
+                    .update(cx, |app, cx| {
+                        app.settings.saved.new_thread_usage = Some(on);
+                        app.save_settings_soon(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                cx.refresh_windows();
+            },
+        );
         section_in(
             "settings-message-box",
             "Message box",
-            "The arrow beside Send offers to send the message tonight, tomorrow morning or when your tokens reset. With it hidden, right-click Send for the same menu.",
+            "The arrow beside Send offers to send the message tonight, tomorrow morning or when your tokens reset. With it hidden, right-click Send for the same menu. With usage hidden, the new thread page shows only the message box; pick a pool or login from the model chip in it.",
             "change it for you.",
             crumb,
-            vec![row("Show the Send later arrow", switch, cx)],
+            vec![
+                row("Show the Send later arrow", switch, cx),
+                row("Show usage on the new thread page", usage, cx),
+            ],
             cx,
         )
     }

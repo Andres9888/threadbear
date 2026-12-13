@@ -2305,6 +2305,9 @@ numbers above the chart add up what it shows: pick **Active** and "opened
 and an hourly chart counts its last 24 or 48 hours. Tokens are counted for
 Claude, Codex, OpenCode, Grok and Gemini (Antigravity) logins, going back
 about 90 days. Your choices are remembered across launches.
+To keep only the message box there, turn off Settings > Appearance >
+Message box > Show usage on the new thread page: the login strip and the
+activity horizon go, and the model chip in the box still picks a pool or login.
 
 Click a row to open it. Under it is a small chart of the last seven days,
 rolling, with the days along the bottom: last week's readings stay on it

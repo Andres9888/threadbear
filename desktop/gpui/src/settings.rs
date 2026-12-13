@@ -147,6 +147,11 @@ pub struct Saved {
     /// later arrow. None is shown; right-clicking Send offers the same menu
     /// either way (Mike, 5 Dec).
     pub send_later_arrow: Option<bool>,
+    /// `newThreadUsage`: Settings > Appearance > Message box's Show usage on
+    /// the new thread page. None is shown; off leaves only the message box
+    /// there, no login cards or bottom stats strip (Andres, 13 Dec).
+    #[serde(rename = "newThreadUsage")]
+    pub new_thread_usage: Option<bool>,
     /// `newThreadStats`: the new-thread page's collapsible bottom Floating
     /// Active Horizon settings (open, view, metric, breakdown, range, period).
     pub new_thread_stats: Option<threadbear_core::new_thread_stats::NewThreadStatsPrefs>,
@@ -351,6 +356,10 @@ impl Settings {
 
     pub fn shows_send_later_arrow(&self) -> bool {
         self.saved.send_later_arrow.unwrap_or(true)
+    }
+
+    pub fn shows_new_thread_usage(&self) -> bool {
+        self.saved.new_thread_usage.unwrap_or(true)
     }
 
     pub fn asks_before_quitting(&self) -> bool {

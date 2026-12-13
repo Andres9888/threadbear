@@ -982,6 +982,7 @@ impl Threadbear {
             .tip(note_tip);
         let error = self.new_thread.error.clone();
         let danger = cx.theme().danger;
+        let show_usage = self.settings.shows_new_thread_usage();
         let notes = v_flex()
             .w_full()
             .items_center()
@@ -994,7 +995,7 @@ impl Threadbear {
                 s.child(div().text_size(px(size::LABEL)).text_color(danger).child(e))
             })
             .child(note_text)
-            .when(!pool_groups.is_empty(), |s| {
+            .when(show_usage && !pool_groups.is_empty(), |s| {
                 s.child(self.render_pool_room_groups(pool_groups, cx))
             });
         // The composer's place: the box's top at 40% of the pane (lifted slightly
@@ -1004,12 +1005,12 @@ impl Threadbear {
             .page(cx.reduce_motion(), window)
             .unwrap_or((1., 0.));
         let box_marker = self.opening.box_marker();
-        let composer_top = if self.new_thread.stats.prefs.open {
+        let composer_top = if show_usage && self.new_thread.stats.prefs.open {
             0.30
         } else {
             0.40
         };
-        let stats_horizon = self.render_new_thread_stats(cx);
+        let stats_horizon = show_usage.then(|| self.render_new_thread_stats(cx));
         div()
             .relative()
             .size_full()
@@ -1040,7 +1041,7 @@ impl Threadbear {
                     )
                     .child(notes),
             )
-            .child(stats_horizon)
+            .children(stats_horizon)
             .into_any_element()
     }
 
