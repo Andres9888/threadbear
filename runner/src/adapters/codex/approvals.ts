@@ -23,6 +23,7 @@ import type {
   ToolRequestUserInputParams,
 } from './types.ts';
 import { firstLineSafely } from '../../safe-cut.ts';
+import { targetsBound } from '../../command-targets.ts';
 import { choicesFor, elicitedValue } from '../elicitation.ts';
 
 // ---- Refusals, for a request no session is there to answer
@@ -256,16 +257,21 @@ export function plainArgv(p: CommandExecutionRequestApprovalParams): string[] | 
 // showed, in the folder it showed. Codex's proposedExecpolicyAmendment is
 // never used, as it can be shorter than the command (see above).
 // `cwd` is the folder the card shows when the request names none.
+// Only while every word of it names what it reads as (targetsBound): a
+// command whose file or a folder on the way to it is a link (as a pull can
+// make it) gets no rule now and isn't answered by one later (Daybreak 252).
 export function ruleFor(p: CommandExecutionRequestApprovalParams, cwd: string): string | null {
   const argv = plainArgv(p);
-  if (!argv) return null;
-  return commandRule(argv, p.cwd || cwd);
+  const where = p.cwd || cwd;
+  if (!argv || !targetsBound(argv.slice(1), where)) return null;
+  return commandRule(argv, where);
 }
 
 export function commandAllowed(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): boolean {
   const argv = plainArgv(p);
   if (!argv) return false;
   const where = p.cwd || cwd;
+  if (!targetsBound(argv.slice(1), where)) return false;
   for (const r of rules) {
     const rule = ruleCommand(r);
     if (rule && rule.cwd === where && rule.argv.length === argv.length && rule.argv.every((w, i) => argv[i] === w)) return true;

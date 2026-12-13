@@ -25,6 +25,7 @@ import { firstLineSafely } from '../../safe-cut.ts';
 import type { SlashCommand } from '../../slash-commands.ts';
 import { cliEnv } from '../claude/adapter.ts';
 import { commandRule, ruleMayCover, shellWords } from '../codex/approvals.ts';
+import { targetsBound } from '../../command-targets.ts';
 import { toolGuidance, type ToolDefinition } from '../codex/tools.ts';
 import { fileContext, truncateResultText, type NormalizerContext } from '../context.ts';
 import { formContent, formQuestions, type FormSchema } from '../elicitation.ts';
@@ -2194,7 +2195,10 @@ export class AcpSession implements AgentSession {
     // and its card shows the lot (Gemini's tenth review, 20 Nov 2026). A tool
     // name doesn't change what a command runs.
     const saysMore = checkPaths.length > 0;
-    const rule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
+    // And only while each of its words names what it reads as, links and
+    // all (targetsBound, Daybreak 252): checked each time, so a pull that
+    // puts a link on the way to one makes it ask again.
+    const rule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) && targetsBound(argv.slice(1), where) ? commandRule(argv, where) : null;
 
     const reqContent = Array.isArray(p.toolCall?.content) ? p.toolCall.content : [];
     const dedup = <T,>(items: T[]): T[] => {

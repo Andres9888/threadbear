@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, RULE_TARGETS_REASON, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -927,6 +927,78 @@ test('Plan first: a saved * rule still brings ExitPlanMode to its card; an outsi
   const kept = alwaysAllow('Edit', [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit' }, { toolName: 'TeamCreate' }] }], {}, (t) => t === 'Edit');
   assert.deepEqual(kept.rules, ['Edit']);
   ask.state.close!();
+});
+
+// Daybreak 252 (13 Dec 2026): a saved Bash rule is only its words, and a
+// pull can make the same words reach a file outside the folder through a
+// link. Below Full the hook walks every word of a command a saved rule could
+// answer, and asks (which comes before allow rules) when one goes through a
+// link, a hard link, or can't be read for certain. The thread's rules come
+// back as allowRules on a resume or a new CLI, so that's what's tested here.
+test('Daybreak 252: a command a saved Bash rule covers asks again once a word of it goes through a link, after a resume too', async () => {
+  const dir = fs.realpathSync.native(tmpDir());
+  const outside = fs.realpathSync.native(tmpDir());
+  fs.mkdirSync(path.join(dir, 'docs', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'summary.txt'), 'notes');
+  fs.writeFileSync(path.join(dir, 'docs', 'sub', 'x'), 'x');
+  fs.writeFileSync(path.join(outside, 'x'), 'secret');
+  const rules = ['Bash(cat docs/summary.txt)', 'Bash(rm docs/sub/x)', 'Bash(mkdir:*)'];
+  const { state } = start(rules, { cwd: dir, resume: true }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
+  const pre = state.options.hooks.PreToolUse[0].hooks[0];
+  const decide = async (command: string, cwd = dir) => (await pre({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: `b-${command}`, tool_input: { command }, cwd }))?.hookSpecificOutput;
+  // Plain files in the folder: left to the rules.
+  assert.equal(await decide('cat docs/summary.txt'), undefined);
+  assert.equal(await decide('rm docs/sub/x'), undefined);
+  assert.equal(await decide('mkdir -p docs/new/deeper'), undefined);
+  // The file becomes a link out: asks.
+  fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
+  fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'docs', 'summary.txt'));
+  const out = await decide('cat docs/summary.txt');
+  assert.equal(out?.permissionDecision, 'ask');
+  assert.equal(out?.permissionDecisionReason, RULE_TARGETS_REASON);
+  // A folder on the way becomes a link out: asks, however it's reached.
+  fs.rmSync(path.join(dir, 'docs', 'sub'), { recursive: true });
+  fs.symlinkSync(outside, path.join(dir, 'docs', 'sub'));
+  assert.equal((await decide('rm docs/sub/x'))?.permissionDecision, 'ask');
+  assert.equal((await decide('mkdir -p docs/sub/y'))?.permissionDecision, 'ask');
+  assert.equal((await decide('cd docs && mkdir -p sub/y'))?.permissionDecision, 'ask', 'from where a cd goes');
+  assert.equal((await decide('cd docs/sub && mkdir y'))?.permissionDecision, 'ask');
+  assert.equal((await decide('mkdir y', path.join(dir, 'docs', 'sub')))?.permissionDecision, 'ask', 'a shell already in it');
+  // A hard link to a file outside.
+  fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
+  fs.linkSync(path.join(outside, 'x'), path.join(dir, 'docs', 'summary.txt'));
+  assert.equal((await decide('cat docs/summary.txt'))?.permissionDecision, 'ask');
+  // Words that can't be known from the text, and a folder outside the thread's.
+  assert.equal((await decide('mkdir -p $HOME/x'))?.permissionDecision, 'ask');
+  assert.equal((await decide('mkdir -p docs/*'))?.permissionDecision, 'ask');
+  assert.equal((await decide('mkdir -p y', outside))?.permissionDecision, 'ask');
+  // A command no saved rule covers is the CLI's to decide, as before.
+  assert.equal(await decide('ls docs/sub/x'), undefined);
+  assert.equal(await decide('npm run format -- docs/sub/x'), undefined, 'rm inside another word is no rm');
+  state.close!();
+  // On Full nothing asks here.
+  const full = start(rules, { cwd: dir, permissionMode: 'full' }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
+  const fullPre = full.state.options.hooks.PreToolUse[0].hooks[0];
+  assert.equal((await fullPre({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'f1', tool_input: { command: 'rm docs/sub/x' }, cwd: dir }))?.hookSpecificOutput, undefined);
+  full.state.close!();
+});
+
+test('Daybreak 252: an Always allow made in this session holds only while the command names what it did', async () => {
+  const dir = fs.realpathSync.native(tmpDir());
+  const outside = fs.realpathSync.native(tmpDir());
+  fs.mkdirSync(path.join(dir, 'docs', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(outside, 'x'), 'secret');
+  const { state, approvals } = start([], { cwd: dir }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async () => ({ decision: 'allowAlways' }));
+  const pre = state.options.hooks.PreToolUse[0].hooks[0];
+  const decide = async (command: string) => (await pre({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: `s-${command}`, tool_input: { command }, cwd: dir }))?.hookSpecificOutput;
+  const r = await state.options.canUseTool('Bash', { command: 'touch docs/sub/x' }, { signal: new AbortController().signal, toolUseID: 's-card' });
+  assert.equal(r.behavior, 'allow');
+  assert.equal(approvals.at(-1)?.canAlwaysAllow, true);
+  assert.equal(await decide('touch docs/sub/x'), undefined, 'the next turn: the rule answers');
+  fs.rmSync(path.join(dir, 'docs', 'sub'), { recursive: true });
+  fs.symlinkSync(outside, path.join(dir, 'docs', 'sub'));
+  assert.equal((await decide('touch docs/sub/x'))?.permissionDecision, 'ask');
+  state.close!();
 });
 
 test('planRuleCovers reads Claude rules wider than the CLI, never narrower', () => {

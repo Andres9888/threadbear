@@ -24,6 +24,7 @@ import { placePictures } from '../../pictures.ts';
 import { EDIT_TOOLS, cardDecisive, cardInput, toolTitle, tooLongForCard } from '../../tools.ts';
 import { agentPath, agentPaths, codeWriteNote, codeWriteReason, inPatchFolder, PATCH_FOLDER_REFUSED, patchFolderDenies, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure, sessionExposed } from '../../patch-exposure.ts';
+import { shellTargetsBound } from '../../command-targets.ts';
 import path from 'node:path';
 import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
@@ -456,7 +457,13 @@ export function planFileWrite(configDir: string, name: string, input: Record<str
   }
 }
 const shellWords = (text: string) => text.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '').replace(/\s+/g, ' ').trim();
-export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>): boolean {
+// `atWord`: a shell rule's first piece only counts where a word could start
+// (the start, or after a space, an operator or a `/`), as the CLI only
+// matches a rule from the start of a command or of one chained to it. Still
+// wider than the CLI, never narrower; for the check on what a rule's
+// command names (onRuleTargets), where `rm` in `npm run format` would only
+// cost a card.
+export function planRuleCovers(rule: string, name: string, input: Record<string, unknown>, atWord = false): boolean {
   const m = /^([^(]+?)(?:\(([\s\S]*)\))?$/.exec(rule.trim());
   if (!m) return false;
   const tool = m[1]!.trim();
@@ -481,12 +488,32 @@ export function planRuleCovers(rule: string, name: string, input: Record<string,
     return true;
   }
   let at = 0;
-  for (const piece of pieces) {
-    const i = text.indexOf(piece, at);
+  for (const [n, piece] of pieces.entries()) {
+    let i = text.indexOf(piece, at);
+    if (atWord && n === 0 && !(content ?? '').trimStart().startsWith('*')) while (i > 0 && !/[\s;&|()<>`=/{}!]/.test(text[i - 1]!)) i = text.indexOf(piece, i + 1);
     if (i < 0) return false;
     at = i + piece.length;
   }
   return true;
+}
+
+export const RULE_TARGETS_REASON = 'An Always allow rule would cover this command, but a file or folder it names is now a link (or can\'t be read for certain from its words), so it asks again.';
+
+// Whether a shell command a saved rule covers names only what it reads as
+// (command-targets.ts), run from `cwd`, which must be, as the disk has it,
+// the thread's folder or inside it: a rule is only words, and the same
+// words in another folder name other files.
+export function ruleTargetsBound(command: string, cwd: string, folder: string): boolean {
+  let real: string;
+  let root: string;
+  try {
+    real = fs.realpathSync.native(cwd);
+    root = fs.realpathSync.native(folder);
+  } catch {
+    return false;
+  }
+  if (real !== root && !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return false;
+  return shellTargetsBound(command, real);
 }
 
 export const OUTSIDE_SEND_REASON = 'This thread read something from outside (an email), so sending or posting anything needs your OK until you write here.';
@@ -940,7 +967,24 @@ class ClaudeSession implements AgentSession {
   // goes on to onPlanRule.
   private onEditOrPlanCall(input: HookInput): ReturnType<ClaudeSession['onEditCall']> {
     const edit = this.onEditCall(input);
-    return edit.hookSpecificOutput ? edit : (this.onPlanRule(input) ?? edit);
+    return edit.hookSpecificOutput ? edit : (this.onPlanRule(input) ?? this.onRuleTargets(input) ?? edit);
+  }
+
+  // Below Full access, a shell command one of the thread's saved rules
+  // could answer goes ahead on it only while every word of it names what it
+  // reads as, from a folder inside the thread's (ruleTargetsBound): a pull
+  // that puts a link where a file or folder was makes it ask again, as a
+  // hook's ask comes before allow rules (Daybreak 252).
+  private onRuleTargets(input: HookInput): { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'ask'; permissionDecisionReason: string } } | undefined {
+    if (this.mode === 'full' || input.hook_event_name !== 'PreToolUse' || !this.savedRules.size) return undefined;
+    const call = input as { tool_name?: string; tool_input?: unknown; cwd?: unknown };
+    if (call.tool_name !== 'Bash' && call.tool_name !== 'Monitor') return undefined;
+    const args = call.tool_input && typeof call.tool_input === 'object' ? (call.tool_input as Record<string, unknown>) : {};
+    const name = call.tool_name;
+    if (![...this.savedRules].some((r) => planRuleCovers(r, name, args, true))) return undefined;
+    const cwd = typeof call.cwd === 'string' && call.cwd ? call.cwd : this.opts.cwd;
+    if (typeof args.command === 'string' && ruleTargetsBound(args.command, cwd, this.opts.cwd)) return undefined;
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: RULE_TARGETS_REASON } };
   }
   // Whether a rule for this tool could be held to Plan first by a hook of
   // this session, or only lets a tool that reads through.

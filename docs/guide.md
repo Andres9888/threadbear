@@ -784,7 +784,9 @@ folder where it really is. On a Codex thread, Always allow on a command allows t
 exact command again in that folder, not anything that starts the same way,
 and it's only offered for simple commands like `ls` or `grep`: one that
 runs the repo's own code (`npm test`, `make`, `cargo run`) asks every
-time, as the repo can change what it runs.
+time, as the repo can change what it runs. On any thread, an always-allowed
+command asks again if a file or folder it names has become a link since
+(a pull can do that), so it can't be pointed at a file outside the folder.
 
 What such a thread wrote for another thread to read later stays at the
 access it was allowed at. If you raise the other thread before it arrives

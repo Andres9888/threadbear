@@ -734,6 +734,33 @@ test('a saved command rule covers its own folder only, and the card says which',
   fs.rmSync(project, { recursive: true, force: true });
 });
 
+// Daybreak 252 (13 Dec 2026): the same words can reach another file once a
+// pull puts a link on the way; each match walks them again.
+test('a saved command rule asks again once a folder its command names is a link out, and offers none for one', async () => {
+  const r = rig({ mode: 'ask', deny: true });
+  const s = r.start();
+  await s.setPermissionMode('ask');
+  const home = fs.realpathSync(r.cwd);
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-acp-outside-')));
+  fs.mkdirSync(path.join(home, 'docs', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(outside, 'x'), 'secret');
+  (s as unknown as { rules: Set<string> }).rules.add(commandRule(['rm', 'docs/sub/x'], home));
+  await ready(r, s);
+  const allowed = { outcome: { outcome: 'selected', optionId: 'once' } };
+  const a = fakeRequest(r, s, { toolCallId: 'a', kind: 'execute', rawInput: { command: 'rm docs/sub/x' } });
+  await until(() => a.length === 1);
+  assert.deepEqual(a[0], allowed, 'a real folder: the rule answers');
+  fs.rmSync(path.join(home, 'docs', 'sub'), { recursive: true });
+  fs.symlinkSync(outside, path.join(home, 'docs', 'sub'));
+  const b = fakeRequest(r, s, { toolCallId: 'b', kind: 'execute', rawInput: { command: 'rm docs/sub/x' } });
+  await until(() => b.length === 1);
+  assert.notDeepEqual(b[0], allowed);
+  assert.equal(r.cards.length, 1);
+  assert.equal(r.cards[0].canAlwaysAllow, false);
+  assert.ok(fs.existsSync(path.join(outside, 'x')));
+  fs.rmSync(outside, { recursive: true, force: true });
+});
+
 // Daybreak, 10 Nov (finding 69): an Always allow for a command in the
 // thread's folder covered the same command anywhere. A rule is for that
 // command in the folder it really runs in; a call that names two folders, or
