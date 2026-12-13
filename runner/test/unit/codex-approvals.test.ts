@@ -497,6 +497,43 @@ test('Daybreak 252: heredoc and brace tricks, wrappers, options that run program
   assert.equal(sb('command . x'), 'unknown');
 });
 
+// Opus's review of the third round (13 Dec 2026).
+test('Daybreak 252: files a program names by itself, remote lookups, long words, zsh patterns and messages', () => {
+  const { dir, outside } = repo();
+  fs.symlinkSync(outside, path.join(dir, 'docs', 'out'));
+  const sb = (cmd: string) => shellTargetsBound(cmd, dir);
+  // cp into a folder writes dest/<name>: through a link there.
+  fs.mkdirSync(path.join(dir, 'dist'));
+  fs.writeFileSync(path.join(dir, 'app.js'), 'x');
+  assert.equal(sb('cp app.js dist/'), 'bound');
+  fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'dist', 'app.js'));
+  assert.equal(sb('cp app.js dist/'), 'link');
+  assert.equal(sb('cp -R assets/ dist/'), 'unknown', 'names no word shows');
+  assert.equal(sb('curl -O https://example.invalid/x'), 'unknown');
+  // A path that reaches an automount however it's written is never looked up.
+  assert.equal(targetsBound(['cat', '//net/example.invalid/x'], dir), 'unknown');
+  assert.equal(targetsBound(['cat', '/usr/../net/example.invalid/x'], dir), 'unknown');
+  // A long word of many parts stops early.
+  const t0 = Date.now();
+  assert.equal(targetsBound(['cat', `-${'a/'.repeat(8000)}`], dir), 'unknown');
+  assert.ok(Date.now() - t0 < 5000, 'quickly');
+  // zsh's patterns aren't redirections or subshells.
+  assert.equal(shellSegments('cat log<1-3>.txt'), null);
+  assert.equal(shellSegments('cat (do|xx)cs/summary.txt'), null);
+  assert.ok(shellSegments('(cd docs && ls)'));
+  // A message's words aren't paths; a link named in other text isn't Mike's alone.
+  fs.symlinkSync('docs/summary.txt', path.join(dir, 'CLAUDE.md'));
+  assert.equal(sb('git commit -m "Point CLAUDE.md at the new rules"'), 'bound');
+  assert.equal(sb('echo "see CLAUDE.md for more"'), 'unknown');
+  // rm acts on the link itself, not where it goes (a worktree's node_modules).
+  assert.equal(sb('rm CLAUDE.md'), 'bound');
+  assert.equal(sb('rm -rf docs/out/'), 'link', 'with a / it goes through');
+  assert.equal(sb('echo hi > /dev/stderr'), 'bound');
+  // A keyword before a builtin, and a link in a command that can't be read.
+  assert.equal(sb(`if eval 'cat x'; then :; fi`), 'unknown');
+  assert.equal(sb('cat docs/out/x; ls *'), 'link');
+});
+
 // Gemini's review of the first round (13 Dec 2026).
 test('Daybreak 252: a missing folder before .., clustered options and links followed inside a folder all stop a rule', () => {
   const { dir, outside } = repo();

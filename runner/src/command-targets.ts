@@ -29,17 +29,32 @@ const worse = (a: Bound, b: Bound): Bound => (RANK[b] > RANK[a] ? b : a);
 const SEP = IS_WINDOWS ? /[\\/]/ : /\//;
 
 // A link or a second name only the system could have made: owned by root,
-// in a folder root owns that nobody else can write to (a repo's folders are
-// never that, even with root-owned files a container left in them).
+// with every folder above it, up to `/`, root's and nobody else's to write
+// to. A repo's folder never is, so a root-owned folder a container left in
+// one (Docker on Linux) isn't the system's.
 function systemMade(file: string, st: fs.Stats): boolean {
   if (IS_WINDOWS || st.uid !== 0) return false;
   try {
-    const dir = fs.statSync(path.dirname(file));
-    return dir.uid === 0 && (dir.mode & 0o002) === 0;
+    for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+      const d = fs.statSync(dir);
+      if (d.uid !== 0 || (d.mode & 0o022) !== 0) return false;
+      if (path.dirname(dir) === dir) return true;
+    }
   } catch {
     return false;
   }
 }
+
+// How much one check may look at the disk, so a command an agent proposes
+// can't keep the runner walking (a long word of many parts): past it,
+// `unknown`.
+const STEPS = 20000;
+let steps = STEPS;
+
+// Folders where a lookup goes to another machine (macOS's automounts),
+// checked as the walk reaches them, however the path got there (`//net`,
+// `x/../../net`).
+const REMOTE = IS_WINDOWS ? undefined : /^\/(?:System\/Volumes\/Data\/)?(?:net|Network|home)(?:\/|$)/;
 
 // One path, as a program would open it from `cwd`, walked part by part as
 // the disk has it. A link the system made is followed; one anyone else made
@@ -51,9 +66,12 @@ function systemMade(file: string, st: fs.Stats): boolean {
 // that isn't there is walked on as a folder the command might make (`mkdir
 // -p a/../link/x` makes `a`, then goes through `link`). A path to another
 // machine (a share, macOS's /net) is `unknown` without being looked up.
-export function pathBound(word: string, cwd: string): Bound {
+// `noFollowLast`: the program acts on a link at the end itself (`rm`).
+export function pathBound(word: string, cwd: string, noFollowLast = false): Bound {
   if (!word) return 'bound';
-  if (!isLocalPath(word) || /^\/(?:net|Network)(?:\/|$)/.test(word)) return 'unknown';
+  if (!isLocalPath(word)) return 'unknown';
+  // The process's own files (`> /dev/stderr`).
+  if (/^\/dev\/(?:std(?:in|out|err)|fd\/\d+)$/.test(word)) return 'bound';
   // Git Bash's `/c/...` is a drive on Windows.
   if (IS_WINDOWS && /^\/[A-Za-z](?:\/|$)/.test(word)) return 'unknown';
   const top = path.parse(path.resolve(cwd)).root;
@@ -64,9 +82,11 @@ export function pathBound(word: string, cwd: string): Bound {
   while (parts.length) {
     const part = parts.shift()!;
     if (part === '' || part === '.') continue;
+    if (--steps < 0 || cur.length > 4096) return 'unknown';
     if (part === '..') cur = path.dirname(cur);
     else {
       const next = path.join(cur, part);
+      if (REMOTE?.test(next)) return 'unknown';
       let st: fs.Stats | undefined;
       try {
         st = fs.lstatSync(next);
@@ -74,6 +94,7 @@ export function pathBound(word: string, cwd: string): Bound {
         const code = (e as NodeJS.ErrnoException).code;
         if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG') return 'unknown';
       }
+      if (st?.isSymbolicLink() && noFollowLast && !parts.some((p) => p !== '' && p !== '.') && !/[\\/]$/.test(word)) return 'bound';
       if (st?.isSymbolicLink()) {
         if (++hops > 40) return 'unknown';
         if (!systemMade(next, st) || st.nlink !== 1) return 'link';
@@ -92,7 +113,7 @@ export function pathBound(word: string, cwd: string): Bound {
       last = st ? { file: next, st } : undefined;
     }
   }
-  if (last && !last.st.isDirectory() && last.st.nlink > 1 && !systemMade(last.file, last.st)) return 'link';
+  if (last && !last.st.isDirectory() && last.st.nlink > 1 && !noFollowLast && !systemMade(last.file, last.st)) return 'link';
   return 'bound';
 }
 
@@ -101,10 +122,13 @@ export function pathBound(word: string, cwd: string): Bound {
 // and after any of `= @ : , ; < >` (`--file=x`, `f=@x;type=y`, `data:/x`),
 // and for a short option what follows each of its letters (options cluster:
 // `-Dox`).
-function candidates(word: string): string[] {
-  const out = new Set<string>([word]);
-  // The whole word as well as its pieces: `--file=my dir/x` names `my dir/x`.
-  for (const piece of new Set([word, ...word.split(/\s+/)])) {
+// Null for a word too long to read this way. `pieces`: those from between
+// spaces, which a plain program takes as text (a message), not a path: a
+// link there makes the command not known rather than Mike's alone, so a
+// commit message naming `CLAUDE.md -> AGENTS.md` isn't held.
+function candidates(word: string): { whole: string[]; pieces: string[] } | null {
+  if (word.length > 8192) return null;
+  const split = (piece: string, out: Set<string>) => {
     out.add(piece);
     for (let i = 0; i < piece.length; i++) {
       if (!'=@:,;<>'.includes(piece[i]!)) continue;
@@ -112,16 +136,76 @@ function candidates(word: string): string[] {
       out.add(piece.slice(i + 1));
     }
     for (const bit of piece.split(/[=@:,;<>]/)) out.add(bit);
-    if (/^-[^-]/.test(piece)) for (let i = 2; i < piece.length; i++) out.add(piece.slice(i));
-  }
+    if (/^-[^-]/.test(piece) && piece.length <= 256) for (let i = 2; i < piece.length; i++) out.add(piece.slice(i));
+  };
+  const whole = new Set<string>();
+  split(word, whole);
+  const pieces = new Set<string>();
+  // The whole word as well as its pieces: `--file=my dir/x` names `my dir/x`.
+  if (/\s/.test(word)) for (const piece of word.split(/\s+/)) split(piece, pieces);
+  for (const c of whole) pieces.delete(c);
+  if (whole.size + pieces.size > 4000) return null;
   // On Windows a `:` past a drive is a stream or a drive-relative path: its
   // pieces are walked instead.
-  return [...out].filter((c) => !IS_WINDOWS || !/:/.test(c.replace(/^[A-Za-z]:(?=[\\/])/, '')));
+  const keep = (c: string) => !IS_WINDOWS || !/:/.test(c.replace(/^[A-Za-z]:(?=[\\/])/, ''));
+  return { whole: [...whole].filter(keep), pieces: [...pieces].filter(keep) };
 }
 
-function walk(words: readonly string[], bases: readonly string[]): Bound {
+function walk(words: readonly string[], bases: readonly string[], noFollowLast = false): Bound {
   let b: Bound = 'bound';
-  for (const w of words) for (const c of candidates(w)) for (const base of bases) if ((b = worse(b, pathBound(c, base))) === 'link') return b;
+  for (const w of words) {
+    const c = candidates(w);
+    if (!c) {
+      b = worse(b, 'unknown');
+      continue;
+    }
+    for (const base of bases) {
+      for (const one of c.whole) if ((b = worse(b, pathBound(one, base, noFollowLast))) === 'link') return b;
+      for (const one of c.pieces) b = worse(b, pathBound(one, base) === 'bound' ? 'bound' : 'unknown');
+    }
+  }
+  return b;
+}
+
+// Programs that name a file by itself: into a folder given as the last word
+// (`cp a dir/` writes `dir/a`), or from a URL. `cp -R` into a folder
+// writes names no word shows.
+const INTO_FOLDER = new Set(['cp', 'ln', 'install']);
+const NO_FOLLOW_LAST = new Set(['rm', 'unlink', 'rmdir', 'readlink']);
+// A message's words aren't paths: `git commit -m`, `gh pr create --body`.
+function messageAt(argv: readonly string[], i: number): boolean {
+  const n = name(argv[0] ?? '');
+  const prev = argv[i - 1];
+  if (n === 'git') return prev === '-m' || prev === '--message' || /^--message=/.test(argv[i]!) || (/^-m./.test(argv[i]!) && !argv[i]!.startsWith('--'));
+  if (n === 'gh') return prev === '--title' || prev === '-t' || prev === '--body' || prev === '-b';
+  return false;
+}
+
+// The words of one program's command, as the files it acts on: the program
+// word itself is what runs, not a file it opens (a rule for it trusts what
+// runs, and a repo can change that without a link), and is left out.
+function walkArgv(argv: readonly string[], bases: readonly string[]): Bound {
+  const n = name(argv[0] ?? '');
+  const words = argv.slice(1).filter((_, i) => !messageAt(argv, i + 1));
+  let b = walk(words, bases, NO_FOLLOW_LAST.has(n));
+  if (b === 'link') return b;
+  const ops = argv.slice(1).filter((w) => !w.startsWith('-'));
+  if (INTO_FOLDER.has(n) && ops.length >= 2) {
+    if (argv.some((w) => /^-[^-]*t|^--target-directory/.test(w))) return worse(b, 'unknown');
+    const dest = ops.at(-1)!;
+    for (const base of bases) {
+      let isDir = false;
+      try {
+        isDir = fs.statSync(path.resolve(base, dest)).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) continue;
+      if (n === 'cp' && argv.some((w) => /^-[^-]*[rRa]|^--(?:recursive|archive)/.test(w))) return worse(b, 'unknown');
+      for (const src of ops.slice(0, -1)) b = worse(b, walk([`${dest}/${path.basename(src)}`], [base]));
+    }
+  }
+  if ((n === 'curl' && argv.some((w) => /^-[^-]*[OJ]|^--(?:remote-name|remote-header-name|output-dir)/.test(w))) || n === 'wget' || n === 'split' || n === 'csplit') return worse(b, 'unknown');
   return b;
 }
 
@@ -299,8 +383,9 @@ function beyondWords(argv: readonly string[], first = true): boolean {
 // Each place in a command a program could start, wrappers' included
 // (`timeout 5 sh -c`): a word with a `/` that isn't absolute (`src/node`) is
 // a file of the folder's, whose running a rule for the command already trusts.
+const STARTS = new Set(['builtin', 'command', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', 'time', 'exec', 'noglob', 'nocorrect', '{']);
 function anyBeyondWords(argv: readonly string[]): boolean {
-  return argv.some((w, k) => (k === 0 || !/[\\/]/.test(w) || path.isAbsolute(w)) && beyondWords(argv.slice(k), k === 0 || argv[k - 1] === 'builtin' || argv[k - 1] === 'command'));
+  return argv.some((w, k) => (k === 0 || !/[\\/]/.test(w) || path.isAbsolute(w)) && beyondWords(argv.slice(k), k === 0 || STARTS.has(argv[k - 1]!)));
 }
 
 // Whether a folder is where it says: there, and its own real path.
@@ -318,7 +403,8 @@ function realCwd(cwd: string): boolean {
 export function targetsBound(argv: readonly string[], cwd: string): Bound {
   if (!realCwd(cwd)) return 'unknown';
   if (anyBeyondWords(argv)) return 'unknown';
-  return walk(argv, [cwd]);
+  steps = STEPS;
+  return walkArgv(argv, [cwd]);
 }
 
 // ---- Claude's Bash commands, which can be any shell
@@ -426,6 +512,10 @@ export function shellSegments(command: string): Segment[] | null {
       endWord();
       continue;
     }
+    // zsh's number range glob (`log<1-3>`).
+    if (c === '<' && /^<\d*-\d*>/.test(command.slice(i))) return null;
+    // A `(` after a command's first word is zsh's pattern (`(a|b)x`).
+    if (c === '(' && (inWord || seg.words.length || seg.targets.length)) return null;
     if ((c === '<' || c === '>') || (c === '&' && command[i + 1] === '>')) {
       // `2>x`: the number is which file it redirects, not a word.
       if (inWord && /^\d+$/.test(cur)) {
@@ -467,14 +557,30 @@ const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'popd']);
 // a rule for them already trusts.
 export function shellTargetsBound(command: string, cwd: string): Bound {
   if (!realCwd(cwd)) return 'unknown';
+  steps = STEPS;
+  gaveUp = false;
+  const result = shellBound(command, cwd);
+  if (result !== 'unknown' || !gaveUp) return result;
+  // Not read to the end: still Mike's alone if any word as written goes
+  // through a link.
+  steps = STEPS;
+  return worse(result, walk(command.split(/[\s;&|()<>'"`$]+/).filter(Boolean), [cwd]) === 'link' ? 'link' : 'unknown');
+}
+
+let gaveUp = false;
+const giveUp = (b: Bound): Bound => {
+  gaveUp = true;
+  return worse(b, 'unknown');
+};
+function shellBound(command: string, cwd: string): Bound {
   const segments = shellSegments(command);
-  if (!segments) return 'unknown';
+  if (!segments) return giveUp('bound');
   const cdpath = Boolean(process.env.CDPATH) || /CDPATH/.test(command);
   const bases = [cwd];
   let result: Bound = 'bound';
   let changed = false;
   for (const { words, targets } of segments) {
-    if (changed) return worse(result, 'unknown');
+    if (changed) return giveUp(result);
     result = worse(result, walk(targets, bases));
     const at = words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
     const argv = at < 0 ? [] : words.slice(at);
@@ -483,13 +589,13 @@ export function shellTargetsBound(command: string, cwd: string): Bound {
     // A variable for one program (`GIT_PAGER=..., PATH=./bin`) can change
     // what it runs.
     if (at > 0) result = worse(result, 'unknown');
-    if (argv.slice(1).some((w) => CHANGES_FOLDER.has(w))) return worse(result, 'unknown');
+    if (argv.slice(1).some((w) => CHANGES_FOLDER.has(w))) return giveUp(result);
     if (CHANGES_FOLDER.has(argv[0]!)) {
       const args = argv.slice(1).filter((w) => w !== '-P' && w !== '-L' && w !== '--');
-      if (argv[0] === 'popd' || args.length !== 1 || args[0] === '-' || cdpath) return worse(result, 'unknown');
+      if (argv[0] === 'popd' || args.length !== 1 || args[0] === '-' || cdpath) return giveUp(result);
       const dir = args[0]!;
       // `cd -P a/..` and `cd a/..` can end in different places.
-      if (dir.split(/[\\/]/).includes('..')) return worse(result, 'unknown');
+      if (dir.split(/[\\/]/).includes('..')) return giveUp(result);
       result = worse(result, walk([dir], bases));
       if (result === 'link') return result;
       for (const b of [...bases]) {
@@ -498,13 +604,13 @@ export function shellTargetsBound(command: string, cwd: string): Bound {
           to = fs.realpathSync.native(path.resolve(b, dir));
         } catch {
           // Not there yet (a `mkdir` before it could make it).
-          return worse(result, 'unknown');
+          return giveUp(result);
         }
         if (!bases.includes(to)) bases.push(to);
       }
       continue;
     }
-    result = worse(result, walk(argv, bases));
+    result = worse(result, walkArgv(argv, bases));
     if (result === 'link') return result;
     if (anyBeyondWords(argv)) result = worse(result, 'unknown');
     if (changesTree(argv)) changed = true;
