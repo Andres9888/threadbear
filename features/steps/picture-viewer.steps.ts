@@ -73,3 +73,9 @@ Then("the viewer's picture is fitted", async function (this: ThreadbearWorld) {
     await sleep(120);
   }
 });
+
+// Drawn, not just open: the overlay's label is among what the window drew.
+Then('the picture viewer is on screen', async function (this: ThreadbearWorld) {
+  const out = String(await this.app.do({ cmd: 'label-point', label: 'Picture viewer' }));
+  assert.match(out, /^ok -?\d+ -?\d+$/, `the viewer isn't drawn: ${out}`);
+});
