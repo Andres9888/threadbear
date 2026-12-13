@@ -83,7 +83,9 @@ export const quietInboxPart = {
     // One the main Mac started here, whose replies go back to its starter
     // there (passedBack), is detached only as its starter isn't here: its
     // result reaches that thread as a nested helper's does (13 Dec 2026).
-    if (rec.startedBy?.kind !== 'thread' || (rec.detached && !rec.startedBy.passedBack) || rec.starredAt || rec.keptOut || rec.reviewOf) return false;
+    // Moved to its starter's runner, nothing passes them back any more.
+    const far = Boolean(rec.startedBy?.passedBack && rec.startedBy.threadId && !this.threads.has(rec.startedBy.threadId));
+    if (rec.startedBy?.kind !== 'thread' || (rec.detached && !far) || rec.starredAt || rec.keptOut || rec.reviewOf) return false;
     // Its first message is its starter's brief, whatever it looks like (`tb
     // new` from an agent's shell has no "Sent by the agent" line, so
     // rec.asked can't be trusted for it). Anything of Mike's after that

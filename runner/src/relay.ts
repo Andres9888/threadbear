@@ -2433,7 +2433,10 @@ export class Relay {
   /** threads.create with a runnerId that's another runner's: a `create` command, answered with the new thread's id. */
   // `beforeSend`: checked just before the command goes, after any pictures
   // are up (rpc.ts: the thread asking may have been lowered meanwhile).
-  async create(runnerId: string, p: Record<string, unknown>, beforeSend?: () => void): Promise<{ thread: Record<string, unknown> }> {
+  // `own.passedBack`: this runner passes the new thread's replies back to
+  // its starter (cross-runner.ts start, far-reports.ts). Only ever this
+  // runner's own word, never read from a caller's params.
+  async create(runnerId: string, p: Record<string, unknown>, beforeSend?: () => void, own: { passedBack?: true } = {}): Promise<{ thread: Record<string, unknown> }> {
     const args: Record<string, unknown> = { text: String(p.text ?? '') };
     for (const k of ['cwd', 'accountId', 'model', 'effort']) if (typeof p[k] === 'string') args[k] = p[k];
     // Left out, that runner would give it full access, so every mode goes
@@ -2455,7 +2458,7 @@ export class Relay {
       }
       if ((src.apiVersion ?? 0) < AGENT_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `An agent's new thread on ${this.runnerName(runnerId)} works once your Convex backend is updated, which happens with the next runner update.`));
       Object.assign(args, { by: 'agent', starter: starter.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) });
-      if ((p.startedBy as { passedBack?: unknown }).passedBack === true && (src.apiVersion ?? 0) >= PASSED_BACK_API) args.passedBack = true;
+      if (own.passedBack === true && (src.apiVersion ?? 0) >= PASSED_BACK_API) args.passedBack = true;
     }
     // The thread asking is held back by outside content: the new one starts
     // held back there too (runner/outside.ts). A backend from before would

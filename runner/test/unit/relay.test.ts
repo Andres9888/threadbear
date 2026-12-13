@@ -683,13 +683,21 @@ test("a thread started for another says which thread asked, and never through a 
 // without, and stays out as before.
 test("a thread started there whose replies come back here says so", async () => {
   const h = harness({ apiVersion: 138 });
-  const made = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123', passedBack: true } });
+  const made = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }, undefined, { passedBack: true });
   await new Promise((r) => setImmediate(r));
   h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
   await made;
   assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123', passedBack: true });
+  // Only this runner's own word (main.ts createThere), never a caller's
+  // startedBy: a thread's key naming it would have its thread put away
+  // there with nothing passing its replies back (reviews, 13 Dec 2026).
+  const forged = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123', passedBack: true }, passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'done', threadId: 'fresh3' });
+  await forged;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123' });
   const old = harness({ apiVersion: 137 });
-  const was = old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123', passedBack: true } });
+  const was = old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }, undefined, { passedBack: true });
   await new Promise((r) => setImmediate(r));
   old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
   await was;

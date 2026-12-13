@@ -119,6 +119,20 @@ test("a thread another Mac started here, whose replies go back to its starter th
   finish(h, touched);
   await settle();
   assert.equal(h.runner.get(touched).archivedAt, undefined, 'one the user wrote in stays');
+  // Moved to the runner its starter is on, nothing passes its replies back
+  // any more (far-reports.ts stops), and it's detached, so its result
+  // reaches its starter only if the user reads it: it stays (reviews).
+  const starter = mine(h);
+  const moved = h.runner.create({
+    text: 'Check the logs',
+    accountId: 'claude-main',
+    fromThread: true,
+    startedBy: { kind: 'thread', label: 'Agent', threadId: starter, passedBack: true },
+    detached: true,
+  }).thread.id;
+  finish(h, moved);
+  await settle();
+  assert.equal(h.runner.get(moved).archivedAt, undefined, 'one whose starter is here stays');
 });
 
 test('only for threads another thread started', async () => {

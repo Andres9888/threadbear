@@ -792,7 +792,8 @@ queued or running, no card waiting, no lab review of it started or owed,
 and not putting itself away with `archive`, `snooze` or `waitFor`), and the
 thread's `startedBy.kind` is `thread`, it isn't `detached` (unless
 `startedBy.passedBack` says another runner passes its replies back to its
-starter: runners.md, "New threads there"), its `next` is
+starter, and that starter isn't on this runner: runners.md, "New threads
+there"), its `next` is
 empty and Mike has had nothing to do with it, the runner gathers its loose
 ends as the done card does (above). A `detached` thread is left in the
 inbox. `create_thread`'s `nested: false` is Mike asking for a thread of his

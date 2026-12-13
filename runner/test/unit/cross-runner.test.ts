@@ -134,6 +134,15 @@ test('on the main Mac: another runner by name starts there straight away; this o
   await assert.rejects(f.cross.start('t1', { runner: 'nope', text: 'hi' }), /No runner called nope/);
 });
 
+// create_thread's nested: false is the user asking for a thread of his own:
+// it isn't put away once finished there, so it doesn't say its replies are
+// passed back (reviews, 13 Dec 2026).
+test("on the main Mac: one asked for as its own thread there (nested: false) isn't put away when it finishes", async () => {
+  const f = fake({ owner: true });
+  await f.cross.start('t1', { runner: 'cloud box', text: 'hi', nested: false });
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, startedBy: { threadId: 't1' } })}`, 'watch new-there on Cloud box for t1']);
+});
+
 test('on the main Mac: a thread an email holds back starts one there held back too, as it was when it asked', async () => {
   // Mike writes in the starter while the other runner is making the thread:
   // the brief was still written under the hold.

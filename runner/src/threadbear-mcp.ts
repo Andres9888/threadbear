@@ -2855,6 +2855,8 @@ export function buildThreadbearTools(
             ...(effort ? { effort } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(cleanWhy ? { why: cleanWhy } : {}),
+            // A thread of the user's own: not put away there once finished.
+            ...(nested === false ? { nested: false as const } : {}),
           });
           if (there !== undefined) return there;
           // That runner is this one: asked again for here, as the card said there.

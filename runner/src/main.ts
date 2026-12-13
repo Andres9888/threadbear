@@ -2257,7 +2257,8 @@ async function main(): Promise<void> {
       return { id: r.thread.id };
     },
     createThere: async (runnerId, p) => {
-      const r = (await relay.create(runnerId, { ...p })) as { thread: { id: string } };
+      const { startedBy, ...rest } = p;
+      const r = (await relay.create(runnerId, { ...rest, startedBy: { threadId: startedBy.threadId } }, undefined, startedBy.passedBack ? { passedBack: true } : {})) as { thread: { id: string } };
       return { id: r.thread.id };
     },
     // Held back as it asked (outsideOf), or since: either holds its replies back.
