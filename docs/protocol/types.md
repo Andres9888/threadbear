@@ -240,8 +240,11 @@ type ThreadSummary = {
                         // there's no commit to look for. The Updates panel
                         // lists these threads with whether the running,
                         // ready or building app has the commit.
-  startedBy?: { kind, label, icon?, threadId?, threadTitle?, why? } // who
-                        // started it when Mike didn't (Who started a thread)
+  startedBy?: { kind, label, icon?, threadId?, threadTitle?, why?, passedBack? } // who
+                        // started it when Mike didn't (Who started a thread);
+                        // passedBack: true when another runner passes its
+                        // replies back to that thread (runners.md, New
+                        // threads there), dropped when it moves
   outside?: { source: string, since: string } // outside content (an email)
                         // started its agent's work without Mike since he last
                         // wrote: until he does, it runs on no more than Auto

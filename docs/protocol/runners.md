@@ -350,7 +350,11 @@ only way the app opens another runner's thread.
   the main Mac passes back to its starter ("Reporting back"), also carries
   `passedBack: true` (API 138; dropped by an older backend), kept as
   `startedBy.passedBack`, and is put away as a finished helper (threads.md,
-  "A quiet inbox") while its starter isn't on its runner. It's only ever
+  "A quiet inbox") while its starter isn't on its runner. A move drops it
+  (the main Mac stops passing back replies of one moved onto it). If the
+  starter itself moves off the main Mac, its replies stop being passed
+  back but the helper can still be put away: it's in the archive, not
+  lost. It's only ever
   this runner's own word (`relay.create`'s own argument, never a caller's
   `startedBy`), and never with `nested: false`, the user asking for a
   thread of his own. Any other is never put away: that runner can't tell
