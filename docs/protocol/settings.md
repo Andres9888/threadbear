@@ -42,8 +42,9 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   call's `workdir`, `cwd`, `workingDirectory`, `directory` or `dir`, else the
   thread's, as the disk has it: links followed before any `..`, so a link
   pointed somewhere new isn't the folder its rule was for), and only while each
-  word of the command, walked on the disk from there, goes through no link out
-  of the thread's folder but the system's own (root's, as `/tmp` is) and ends at
+  word of the command, walked on the disk from there, goes through no link
+  but the system's own (root's, as `/tmp` is; one inside the folder counts too,
+  as it can point at `.env` or `.git/hooks`) and ends at
   no file with a second name, and the program isn't told to follow links inside
   a folder (`runner/src/command-targets.ts`; Codex's rules the same). After a
   link the card that asks instead is Mike's alone (`noReview`). A folder that

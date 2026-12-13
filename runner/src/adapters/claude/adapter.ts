@@ -497,7 +497,7 @@ export function planRuleCovers(rule: string, name: string, input: Record<string,
   return true;
 }
 
-export const RULE_TARGETS_REASON = 'An Always allow rule would cover this command, but a file or folder it names is now a link out of the folder (or a file with a second name), so it asks again.';
+export const RULE_TARGETS_REASON = 'An Always allow rule would cover this command, but a file or folder it names is now a link (or a file with a second name), so it asks again.';
 export const RULE_UNKNOWN_REASON = 'An Always allow rule would cover this command, but what it does can\'t all be read from its words (or it runs in another folder than the rule was allowed in), so it asks again.';
 
 // Which folder each of the thread's shell rules was allowed in, kept with
@@ -531,7 +531,7 @@ export function ruleTargetsBound(command: string, cwd: string, folder: string): 
     return 'unknown';
   }
   if (real !== root && !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return 'unknown';
-  return shellTargetsBound(command, real, root);
+  return shellTargetsBound(command, real);
 }
 
 export const OUTSIDE_SEND_REASON = 'This thread read something from outside (an email), so sending or posting anything needs your OK until you write here.';

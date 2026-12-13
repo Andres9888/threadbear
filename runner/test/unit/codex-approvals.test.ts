@@ -461,11 +461,10 @@ test('Daybreak 252: a missing folder before .., clustered options and links foll
   // The program itself can have second names (grep, egrep and fgrep are
   // one file): the system made those.
   assert.equal(targetsBound(['/usr/bin/grep', 'x', 'docs/summary.txt'], dir), 'bound');
-  // A link that stays in the thread's folder is fine; one out of it isn't.
-  fs.symlinkSync('summary.txt', path.join(dir, 'docs', 'alias.txt'));
-  assert.equal(targetsBound(['cat', 'docs/alias.txt'], dir, dir), 'bound');
-  assert.equal(targetsBound(['cat', 'docs/alias.txt'], dir), 'link', 'with no folder to stay in');
-  assert.equal(targetsBound(['cat', 'docs/out/x'], dir, dir), 'link');
+  // A link that stays in the folder too: pointed at .env or .git/hooks, it
+  // reaches a file the rule was never for (the final verify-fix run).
+  fs.symlinkSync('../.env', path.join(dir, 'docs', 'alias.txt'));
+  assert.equal(targetsBound(['cat', 'docs/alias.txt'], dir), 'link');
   // Another machine's path is never looked up.
   assert.equal(targetsBound(['touch', '/net/example.invalid/x'], dir), 'unknown');
 });

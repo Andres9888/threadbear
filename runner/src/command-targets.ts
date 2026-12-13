@@ -6,9 +6,8 @@
 // folder through `docs`, or `cat docs/x` reads one (Daybreak 252). So every
 // time a rule would answer a command, each word of it is walked on the disk
 // as a path, part by part, and the rule only answers when the command is
-// `bound`: no word goes through a link that leaves the thread's folder
-// (other than one the system made) or ends at a file with a second name (a
-// hard link), which is `link`, and nothing about what it names is beyond
+// `bound`: no word goes through a link (other than one the system made) or
+// ends at a file with a second name (a hard link), which is `link`, and nothing about what it names is beyond
 // the words (a variable, a glob, a program running a script of its own, a
 // link followed inside a folder), which is `unknown`. Either way it asks
 // again on a card, as a command no rule covers does; after `link` the card
@@ -29,8 +28,6 @@ const worse = (a: Bound, b: Bound): Bound => (RANK[b] > RANK[a] ? b : a);
 
 const SEP = IS_WINDOWS ? /[\\/]/ : /\//;
 
-const inside = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
-
 // A link or a second name only the system could have made: owned by root,
 // in a folder root owns that nobody else can write to (a repo's folders are
 // never that, even with root-owned files a container left in them).
@@ -46,14 +43,15 @@ function systemMade(file: string, st: fs.Stats): boolean {
 
 // One path, as a program would open it from `cwd`, walked part by part as
 // the disk has it. A link the system made is followed; one anyone else made
-// is followed only while everything after it stays in `root` (the thread's
-// folder: `CLAUDE.md -> AGENTS.md`, pnpm's node_modules), else it's `link`.
-// A file with a second name is `link` unless the system made it. `..` is
+// is `link`, even one that stays in the folder (`CLAUDE.md -> AGENTS.md`):
+// pointed at `.env`, `.git/hooks` or `.threadbear`, it reaches a file the
+// rule was never for. A file with a second name is `link` unless the system
+// made it. `..` is
 // taken as the disk does, from where the parts before it really are. A part
 // that isn't there is walked on as a folder the command might make (`mkdir
 // -p a/../link/x` makes `a`, then goes through `link`). A path to another
 // machine (a share, macOS's /net) is `unknown` without being looked up.
-export function pathBound(word: string, cwd: string, root?: string): Bound {
+export function pathBound(word: string, cwd: string): Bound {
   if (!word) return 'bound';
   if (!isLocalPath(word) || /^\/(?:net|Network)(?:\/|$)/.test(word)) return 'unknown';
   // Git Bash's `/c/...` is a drive on Windows.
@@ -63,7 +61,6 @@ export function pathBound(word: string, cwd: string, root?: string): Bound {
   const parts = (path.isAbsolute(word) ? word.slice(path.parse(word).root.length) : word).split(SEP);
   let last: { file: string; st: fs.Stats } | undefined;
   let hops = 0;
-  let confined = false;
   while (parts.length) {
     const part = parts.shift()!;
     if (part === '' || part === '.') continue;
@@ -79,11 +76,7 @@ export function pathBound(word: string, cwd: string, root?: string): Bound {
       }
       if (st?.isSymbolicLink()) {
         if (++hops > 40) return 'unknown';
-        const system = systemMade(next, st) && st.nlink === 1;
-        if (!system) {
-          if (!root) return 'link';
-          confined = true;
-        }
+        if (!systemMade(next, st) || st.nlink !== 1) return 'link';
         let to: string;
         try {
           to = fs.readlinkSync(next);
@@ -93,13 +86,11 @@ export function pathBound(word: string, cwd: string, root?: string): Bound {
         if (path.isAbsolute(to)) cur = path.parse(to).root || top;
         parts.unshift(...(path.isAbsolute(to) ? to.slice(path.parse(to).root.length) : to).split(SEP));
         last = undefined;
-        if (confined && !inside(cur, root!)) return 'link';
         continue;
       }
       cur = next;
       last = st ? { file: next, st } : undefined;
     }
-    if (confined && !inside(cur, root!)) return 'link';
   }
   if (last && !last.st.isDirectory() && last.st.nlink > 1 && !systemMade(last.file, last.st)) return 'link';
   return 'bound';
@@ -127,9 +118,9 @@ function candidates(word: string): string[] {
   return [...out].filter((c) => !IS_WINDOWS || !/:/.test(c.replace(/^[A-Za-z]:(?=[\\/])/, '')));
 }
 
-function walk(words: readonly string[], bases: readonly string[], root?: string): Bound {
+function walk(words: readonly string[], bases: readonly string[]): Bound {
   let b: Bound = 'bound';
-  for (const w of words) for (const c of candidates(w)) for (const base of bases) if ((b = worse(b, pathBound(c, base, root))) === 'link') return b;
+  for (const w of words) for (const c of candidates(w)) for (const base of bases) if ((b = worse(b, pathBound(c, base))) === 'link') return b;
   return b;
 }
 
@@ -274,11 +265,11 @@ function realCwd(cwd: string): boolean {
 
 // A plain argv (quotes already taken off) run in `cwd`, which must be a real
 // folder's own path (the folder a Codex or ACP rule was saved for, as the
-// disk has it); `root` is the thread's folder, as the disk has it.
-export function targetsBound(argv: readonly string[], cwd: string, root?: string): Bound {
+// disk has it).
+export function targetsBound(argv: readonly string[], cwd: string): Bound {
   if (!realCwd(cwd)) return 'unknown';
   if (argv.some((_, k) => beyondWords(argv.slice(k)))) return 'unknown';
-  return walk(argv, [cwd], root);
+  return walk(argv, [cwd]);
 }
 
 // ---- Claude's Bash commands, which can be any shell
@@ -405,7 +396,7 @@ const CHANGES_FOLDER = new Set(['cd', 'pushd', 'popd']);
 // option for another folder (`git -C`, `make -C`, `tar -C`) isn't followed:
 // for the ones above it's `unknown`, and the rest run the repo's code, which
 // a rule for them already trusts.
-export function shellTargetsBound(command: string, cwd: string, root?: string): Bound {
+export function shellTargetsBound(command: string, cwd: string): Bound {
   if (!realCwd(cwd)) return 'unknown';
   const segments = shellSegments(command);
   if (!segments) return 'unknown';
@@ -415,17 +406,17 @@ export function shellTargetsBound(command: string, cwd: string, root?: string): 
   let changed = false;
   for (const { words, targets } of segments) {
     if (changed) return worse(result, 'unknown');
-    result = worse(result, walk(targets, bases, root));
+    result = worse(result, walk(targets, bases));
     const at = words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
     const argv = at < 0 ? [] : words.slice(at);
-    result = worse(result, walk(at < 0 ? words : words.slice(0, at), bases, root));
+    result = worse(result, walk(at < 0 ? words : words.slice(0, at), bases));
     if (!argv.length) continue;
     if (argv.slice(1).some((w) => CHANGES_FOLDER.has(w))) return worse(result, 'unknown');
     if (CHANGES_FOLDER.has(argv[0]!)) {
       const args = argv.slice(1).filter((w) => w !== '-P' && w !== '-L' && w !== '--');
       if (argv[0] === 'popd' || args.length !== 1 || args[0] === '-' || cdpath) return worse(result, 'unknown');
       const dir = args[0]!;
-      result = worse(result, walk([dir], bases, root));
+      result = worse(result, walk([dir], bases));
       if (result === 'link') return result;
       for (const b of [...bases]) {
         let to: string;
@@ -439,7 +430,7 @@ export function shellTargetsBound(command: string, cwd: string, root?: string): 
       }
       continue;
     }
-    result = worse(result, walk(argv, bases, root));
+    result = worse(result, walk(argv, bases));
     if (result === 'link') return result;
     if (argv.some((_, k) => beyondWords(argv.slice(k)))) result = worse(result, 'unknown');
     if (changesTree(argv)) changed = true;
