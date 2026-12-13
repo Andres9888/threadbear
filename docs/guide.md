@@ -153,7 +153,7 @@ At the right of the row:
   to tell it to continue. A thread cut off mid-turn because the Mac or
   Threadbear restarted carries on by itself too, once it's back up.
 - **Stopped**: the runner restarted while the thread was busy.
-- **Waiting for room**, with a time: every login it could use has hit its
+- **Waiting for room**, with a time (on the Mac and the iPhone): every login it could use has hit its
   limit (see [Accounts, pools and Usage](#accounts)). It carries on by
   itself when one has room again. A box at the top of the message field
   says so, with Continue now, which opens the model picker on the login
@@ -1701,9 +1701,10 @@ whichever of that pool's logins it would pick then. Its model and effort
 start as the composer's too. To change any of them, click it in the list:
 its editor's Model opens the same model picker as the message box, with
 its pools, logins, models and effort. In a pool with logins of several
-kinds, each run starts on the kind you picked its model under. For a schedule with a named pool and
-model, an agent can let it fall back to another model in that pool when
-the selected model runs out of room. Tick **Star each new thread** in its
+kinds, each run starts on the kind you picked its model under. A schedule with a named pool and
+model falls back to another model in that pool when the selected one runs
+out of room, as any pool thread does. An agent can turn that off for a
+schedule that must use its model. Tick **Star each new thread** in its
 editor (or ask the agent setting it up) and each thread it starts lands in
 Starred, above the Inbox, as a daily brief might. Click a heading to fold it away (Done starts folded); a
 folded one shows how many are under it. Its page
@@ -1971,7 +1972,8 @@ thread's turn fails and a line above its messages says so, naming the login
 and its email ("claude-1 (you@example.com) is signed out."). Sign in… opens Terminal on that login's own sign-in, and Send
 again sends your last message again once you're done. A thread in a pool
 moves and carries on if another login can run it. If you picked a
-specific model, the other login has to offer it.
+specific model, it goes to a login that offers it, or falls back to another
+model in the pool when none can.
 A schedule pinned to a signed-out login runs on another login in a pool
 that login is in, and its thread says which. If no pool has another login
 for it (a login kept apart for work, say), the run fails once with the
@@ -2138,8 +2140,10 @@ quiet line in the conversation says so each time: the login it moved to,
 the one that ran out, and when that one is back (for a thread on another
 of your machines too, and on the phone and the website). When
 no eligible login has room, the thread waits for a limit to reset. If
-you picked a specific model, the thread only moves automatically to
-another login on the same provider that offers that model. A pinned
+you picked a specific model, it moves to another login that offers it.
+When none has room for that model, it falls back to the next model with
+room: first on the same provider (Opus when Claude's Weekly Fable runs out,
+say, on the same login), then the next provider in the pool. A pinned
 thread waits for its own login's limit to reset. Either
 way, the box at the top of the message field says what happened and offers
 Continue now: it opens the model picker on the pool with the most room,
