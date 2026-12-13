@@ -1708,6 +1708,12 @@ without waking a snoozed or archived one:
 - A new thread's first message gets a short list of up to three related
   recent threads, so its agent can read one instead of redoing its work.
   This needs no model call.
+- When that first message has a GitHub PR or issue, Slack or Notion link
+  another thread worked on in the last month (you sent it there, or its
+  agent wrote it in two replies), that thread comes first, archived or not,
+  and the new thread's first reply names it and says what it's up to. If
+  it's still open on the same job, the agent asks whether to carry on
+  there. Threads a schedule started, such as a daily brief, don't count.
 - After a look, the small model checks related threads for a concrete
   overlap (the same bug already fixed elsewhere, two threads editing the
   same feature, a fix for what a thread is waiting on), and Opus checks each

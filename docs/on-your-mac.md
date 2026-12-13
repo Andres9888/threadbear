@@ -1164,6 +1164,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   threads that name that thread or read alike, their open questions and
   the start of their agent's last message, to tick off any you have
   already settled.
+  Each thread's `thread.json` also keeps the GitHub PR and issue, Slack
+  and Notion links in its messages (`links`, at most 40, travelling
+  with the rest of the file), so a new thread opening with one can be told which thread
+  already worked on it. That match is made on this Mac, with no model.
   With the `askBox` experiment on, a sentence typed into the Open Anything
   box (⌘K) goes to Haiku the same way, with one line for each of this
   runner's threads that isn't archived, the 50 archived ones active most

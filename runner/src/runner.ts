@@ -106,10 +106,13 @@ import {
   formatSiblingNotesLead,
   isEligibleSiblingRecord,
   isFolderPrivate,
+  LINK_BY_MESSAGE,
+  matchLinkSiblings,
   MAX_KEPT_NOTES,
   MAX_SIBLING_NOTES,
   rankSiblingThreads,
   selectRelatedThreadsLead,
+  tallyLinks,
   type OpenAskCard,
   type RelayAction,
   type RelayDeliveryOutcome,
@@ -7105,6 +7108,10 @@ export class Runner {
       const asked = askedLine(body, st.rec.reviews);
       if (asked) st.rec.asked = asked;
     }
+    if ((body.type === 'user.message' || (body.type === 'assistant.text' && !body.summary)) && !st.rec.schedule && this.crossThreadOn?.()) {
+      const links = tallyLinks(st.rec.links, body.text, body.type === 'user.message' ? LINK_BY_MESSAGE : 1);
+      if (links) st.rec.links = links;
+    }
     this.markDirty(st);
     this.ciRunsEvent(st, body);
     this.prWatchEvent(st, body);
@@ -7955,6 +7962,7 @@ export class Runner {
       status: this.threadStatus(t.id) ?? 'inbox',
       lastActivityMs: Date.parse(t.lastActivityAt) || nowMs,
       startedBy: t.startedBy?.threadId,
+      ...(t.links && !t.schedule ? { links: t.links } : {}),
     });
     const source = toCandidate(rec);
     const candidates: SiblingCandidate[] = [];
@@ -7967,7 +7975,7 @@ export class Runner {
       candidates.push(toCandidate(other.rec));
     }
     const ranked = rankSiblingThreads(source, candidates, nowMs, { sourceExtraText: messageText });
-    const picked = selectRelatedThreadsLead(ranked);
+    const picked = selectRelatedThreadsLead(ranked, matchLinkSiblings(source, messageText, candidates, nowMs));
     if (!picked) {
       rec.siblingsTold = { seq: this.store.log(rec.id).lastSeq, inFlight: true };
       this.markDirty(st);
