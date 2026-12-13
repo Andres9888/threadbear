@@ -333,9 +333,9 @@ over the message box with a Jump ↓ button to take you back down (and any
 answers you've already picked show as chips over the box so nothing goes
 unseen). Once you reply, the card goes.
 
-To answer a Needs you card, click its buttons: your picks show on the
-card and go with your next message. A button you pick fills and hops, so
-you can see the click land. To answer an ask in your own
+Each answer on a Needs you card has its own row. The line underneath
+explains what happens if you pick it. Older cards may have only the answer.
+Click a row to tick it. Your picks go with your next message. To answer an ask in your own
 words, click Something else under it and write in the box that opens
 there. You can paste or drop screenshots in that box too, or use its
 picture button, and each goes in where the cursor is as a chip, as in
