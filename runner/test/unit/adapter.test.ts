@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, RULE_TARGETS_REASON, RULE_UNKNOWN_REASON, ruleCwdEntry, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, RULE_TARGETS_REASON, RULE_UNKNOWN_REASON, LINKED_WHILE_WAITING, ruleCwdEntry, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -944,7 +944,7 @@ test('Daybreak 252: a command a saved Bash rule covers asks again once a word of
   fs.writeFileSync(path.join(outside, 'x'), 'secret');
   const rules = ['Bash(cat docs/summary.txt)', 'Bash(rm docs/sub/x)', 'Bash(mkdir:*)', 'Bash(git commit:*)', 'Bash(git pull:*)', 'Bash(timeout:*)', 'Bash(python3:*)'];
   // As the thread keeps them: each with the folder it was allowed in.
-  const kept = [...rules, ...rules.map((r) => ruleCwdEntry(r, dir))];
+  const kept = [...rules, ...rules.map((r) => ruleCwdEntry(r, dir)), 'Bash(echo:*)', ruleCwdEntry('Bash(echo:*)', path.join(dir, 'docs'))];
   const { state } = start(kept, { cwd: dir, resume: true }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS });
   assert.ok(!state.options.allowedTools.some((r: string) => r.startsWith('threadbear:')), 'the folders are never handed to the CLI');
   const pre = state.options.hooks.PreToolUse[0].hooks[0];
@@ -994,6 +994,12 @@ test('Daybreak 252: a command a saved Bash rule covers asks again once a word of
   assert.equal((await decide("timeout 5 sh -c 'cat docs/x'"))?.permissionDecisionReason, RULE_UNKNOWN_REASON);
   assert.equal((await decide(`python3 -c "print(open('docs/x').read())"`))?.permissionDecisionReason, RULE_UNKNOWN_REASON);
   assert.equal((await decide('git pull && mkdir -p docs/y'))?.permissionDecisionReason, RULE_UNKNOWN_REASON);
+  // The third round's: every rule that could cover a part must have been
+  // allowed here (echo's was in docs), and a folder in the thread's that's
+  // really elsewhere is a link.
+  assert.equal((await decide('echo ok && mkdir -p docs/q'))?.permissionDecisionReason, RULE_UNKNOWN_REASON);
+  assert.equal((await decide('echo ok', path.join(dir, 'docs')))?.permissionDecision, undefined);
+  assert.equal((await decide('mkdir y', path.join(dir, 'docs', 'sub')))?.permissionDecisionReason, RULE_TARGETS_REASON);
   // A command no saved rule covers is the CLI's to decide, as before.
   assert.equal(await decide('ls docs/sub/x'), undefined);
   assert.equal(await decide('npm run format -- docs/sub/x'), undefined, 'rm inside another word is no rm');
@@ -1041,6 +1047,29 @@ test('Daybreak 252: an Always allow made in this session holds only while the co
   fs.rmSync(path.join(dir, 'notes.txt'));
   fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'notes.txt'));
   assert.equal((await decide('cat notes.txt'))?.permissionDecision, 'ask');
+  state.close!();
+});
+
+test('Daybreak 252: a shell command whose file becomes a link while its card waits does not run', async () => {
+  const dir = fs.realpathSync.native(tmpDir());
+  const outside = fs.realpathSync.native(tmpDir());
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'notes');
+  fs.writeFileSync(path.join(outside, 'x'), 'secret');
+  fs.symlinkSync('notes.txt', path.join(dir, 'alias.txt'));
+  const { state, outputs } = start([], { cwd: dir }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async (req) => {
+    if ((req.wholeInput as { command?: string } | undefined)?.command === 'cat notes.txt') {
+      fs.rmSync(path.join(dir, 'notes.txt'));
+      fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'notes.txt'));
+    }
+    return { decision: 'allowAlways' };
+  });
+  const ask = (command: string, id: string) => state.options.canUseTool('Bash', { command }, { signal: new AbortController().signal, toolUseID: id });
+  // A link there when the card went up is what Mike saw: his answer stands.
+  assert.equal((await ask('cat alias.txt', 'w1')).behavior, 'allow');
+  const r = await ask('cat notes.txt', 'w2');
+  assert.equal(r.behavior, 'deny');
+  assert.equal(r.message, LINKED_WHILE_WAITING);
+  assert.ok(!outputs.some((o) => o.kind === 'allowRules' && o.rules.includes('Bash(cat notes.txt)')), 'and no rule kept');
   state.close!();
 });
 

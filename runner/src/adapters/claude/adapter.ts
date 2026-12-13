@@ -498,6 +498,7 @@ export function planRuleCovers(rule: string, name: string, input: Record<string,
 }
 
 export const RULE_TARGETS_REASON = 'An Always allow rule would cover this command, but a file or folder it names is now a link (or a file with a second name), so it asks again.';
+export const LINKED_WHILE_WAITING = 'A file or folder this command names became a link while it waited for approval, so it did not run. Run it again to get a new card.';
 export const RULE_UNKNOWN_REASON = 'An Always allow rule would cover this command, but what it does can\'t all be read from its words (or it runs in another folder than the rule was allowed in), so it asks again.';
 
 // Which folder each of the thread's shell rules was allowed in, kept with
@@ -530,7 +531,9 @@ export function ruleTargetsBound(command: string, cwd: string, folder: string): 
   } catch {
     return 'unknown';
   }
-  if (real !== root && !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return 'unknown';
+  const inside = (p: string, r: string) => p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+  // A folder inside the thread's that's really somewhere else is a link.
+  if (!inside(real, root)) return inside(path.resolve(cwd), path.resolve(folder)) || inside(path.resolve(cwd), root) ? 'link' : 'unknown';
   return shellTargetsBound(command, real);
 }
 
@@ -1026,8 +1029,9 @@ class ClaudeSession implements AgentSession {
     } catch {
       real = undefined;
     }
-    // In the folder one of the rules that could cover it was allowed in.
-    const here = real !== undefined && covering.some((r) => this.ruleCwds.get(r)?.has(real));
+    // In the folder the rules that could cover it were allowed in.
+    // Each, as the CLI may take any of them for a part of the command.
+    const here = real !== undefined && covering.every((r) => this.ruleCwds.get(r)?.has(real));
     // PowerShell's words aren't a POSIX shell's: never vouched for.
     const bound: Bound = name === 'PowerShell' || typeof args.command !== 'string' ? 'unknown' : ruleTargetsBound(args.command, cwd, this.opts.cwd);
     if (bound === 'bound' && here) return undefined;
@@ -1609,6 +1613,11 @@ class ClaudeSession implements AgentSession {
     // Nor kept in Plan first, nor for a tool no hook could hold to Plan
     // first later (planOtherMatcher is fixed when the session starts).
     const offerAlways = !plan && !code && !outsideSend && !ruleHeld && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan' && this.holdable(name);
+    // A shell command whose words weren't links when the card went up and
+    // are by the answer was approved as something else (Codex's and ACP's
+    // cards do the same).
+    const shell = (name === 'Bash' || name === 'Monitor') && typeof input.command === 'string' ? { command: input.command, cwd: this.shellCwds.get(o.toolUseID) ?? this.opts.cwd } : undefined;
+    const linkedBefore = shell !== undefined && ruleTargetsBound(shell.command, shell.cwd, this.opts.cwd) === 'link';
     let ans: Awaited<ReturnType<SessionSink['requestApproval']>>;
     try {
       ans = await this.sink.requestApproval({
@@ -1634,6 +1643,9 @@ class ClaudeSession implements AgentSession {
     // one saved in Plan first (Daybreak 232), or wherever the card didn't
     // offer one (Gemini's sixth review).
     const decision = (code || this.mode === 'plan' || !offerAlways) && ans.decision === 'allowAlways' ? 'allow' : ans.decision;
+    if ((decision === 'allow' || decision === 'allowAlways') && shell && !linkedBefore && this.mode !== 'full' && ruleTargetsBound(shell.command, shell.cwd, this.opts.cwd) === 'link') {
+      return { behavior: 'deny', message: LINKED_WHILE_WAITING, toolUseID: o.toolUseID };
+    }
     switch (decision) {
       case 'allow':
         if (plan && ans.mode) {

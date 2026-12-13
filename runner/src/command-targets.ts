@@ -103,7 +103,8 @@ export function pathBound(word: string, cwd: string): Bound {
 // `-Dox`).
 function candidates(word: string): string[] {
   const out = new Set<string>([word]);
-  for (const piece of word.split(/\s+/)) {
+  // The whole word as well as its pieces: `--file=my dir/x` names `my dir/x`.
+  for (const piece of new Set([word, ...word.split(/\s+/)])) {
     out.add(piece);
     for (let i = 0; i < piece.length; i++) {
       if (!'=@:,;<>'.includes(piece[i]!)) continue;
@@ -124,7 +125,7 @@ function walk(words: readonly string[], bases: readonly string[]): Bound {
   return b;
 }
 
-const name = (w: string): string => (w.split(/[\\/]/).pop() ?? '').toLowerCase();
+const name = (w: string): string => (w.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '');
 const shortHas = (w: string, letters: string): boolean => /^-[^-]/.test(w) && [...letters].some((c) => w.slice(1).includes(c));
 // A long option or any prefix of it GNU's getopt would take (`--deref`).
 const longIs = (w: string, names: readonly string[]): boolean => {
@@ -152,15 +153,39 @@ const FOLLOWS_INSIDE: Record<string, { short: string; long: string[]; noDash?: t
   chgrp: { short: 'LH', long: ['--dereference'] },
   rsync: { short: 'LkK', long: ['--copy-links', '--copy-dirlinks', '--copy-unsafe-links', '--keep-dirlinks'] },
   tar: { short: 'hL', long: ['--dereference'], noDash: true },
+  bsdtar: { short: 'hL', long: ['--dereference'], noDash: true },
+  gtar: { short: 'hL', long: ['--dereference'], noDash: true },
   diff: { short: 'r', long: ['--recursive'] },
 };
+
+// Options that have a program run another one, named in its words or
+// config (`rg --pre`, `fd -x`, `rsync -e`, `tar -I`).
+const RUNS_OTHER: Record<string, { short: string; long: string[]; noDash?: true }> = {
+  rg: { short: '', long: ['--pre'] },
+  fd: { short: 'xX', long: ['--exec', '--exec-batch'] },
+  sort: { short: '', long: ['--compress-program'] },
+  sdiff: { short: '', long: ['--diff-program'] },
+  rsync: { short: 'e', long: ['--rsh', '--rsync-path'] },
+  tar: { short: 'IF', long: ['--use-compress-program', '--to-command', '--info-script', '--new-volume-script', '--checkpoint-action', '--rsh-command'], noDash: true },
+  bsdtar: { short: 'IF', long: ['--use-compress-program', '--to-command', '--info-script', '--new-volume-script', '--checkpoint-action', '--rsh-command'], noDash: true },
+  gtar: { short: 'IF', long: ['--use-compress-program', '--to-command', '--info-script', '--new-volume-script', '--checkpoint-action', '--rsh-command'], noDash: true },
+};
+const optionHit = (args: readonly string[], f: { short: string; long: string[]; noDash?: true }): boolean =>
+  args.some((w, i) => longIs(w, f.long) || shortHas(w, f.short) || (f.noDash === true && i === 0 && !w.startsWith('-') && [...f.short].some((c) => w.includes(c))));
+
+// Shell builtins that run text: only a program where a command starts (or
+// after `builtin` or `command`), so `ls .` isn't one.
+const BUILTINS = new Set(['eval', 'source', '.', 'alias']);
 
 // Programs that run text of their own (another shell's script, an
 // interpreter's, names read from input, a command as another user), whose
 // files no word shows.
 const RUNS_TEXT = new Set(['eval', 'source', '.', 'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'xargs', 'parallel', 'pwsh', 'powershell', 'sudo', 'doas', 'su', 'alias', 'awk', 'gawk', 'mawk', 'nawk', 'sqlite3', 'vi', 'vim', 'nvim', 'ex', 'emacs', 'watch', 'script']);
 // Interpreters: running a file (the repo's code, which a rule for it already
-// trusts) is fine; code given inline or on their input isn't.
+// trusts) is fine; code given inline or on their input isn't. Only a file
+// straight after the program counts (`python -m mod` too): an option before
+// it may take the next word as its value (`python -W ignore`), leaving the
+// code on stdin.
 const INLINE_CODE: Record<string, RegExp> = {
   node: /^-(?:[a-z]*[ep][a-z]*)$|^--(?:eval|print)/,
   nodejs: /^-(?:[a-z]*[ep][a-z]*)$|^--(?:eval|print)/,
@@ -186,7 +211,7 @@ const INLINE_CODE: Record<string, RegExp> = {
 // it, nothing run).
 function plainSed(script: string): boolean {
   return script.split(/[;\n]/).every((cmd) => {
-    const m = /^\s*(?:(?:\d+|\$)(?:,(?:\d+|\$))?)?\s*(.*)$/s.exec(cmd)!;
+    const m = /^\s*(?:(?:\d+|\$|\/(?:[^/\\\n]|\\.)*\/)(?:,(?:\d+|\$|\/(?:[^/\\\n]|\\.)*\/))?)?\s*(.*)$/s.exec(cmd)!;
     const rest = m[1]!.trim();
     if (/^[pdq=]?$/.test(rest)) return true;
     if (rest[0] !== 's' || rest.length < 2) return false;
@@ -202,56 +227,80 @@ function plainSed(script: string): boolean {
   });
 }
 
+// A script from a file (`-f`) isn't in the words. On a Mac `-i` takes the
+// next word as its suffix (BSD), elsewhere not (GNU): on a Mac both words
+// after it are read as the script.
 function sedUnknown(args: readonly string[]): boolean {
   const scripts: string[] = [];
-  let files = false;
+  let given = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '-e' || a === '--expression') scripts.push(args[++i] ?? '');
     else if (a.startsWith('--expression=')) scripts.push(a.slice(13));
+    else if (a === '-f' || longIs(a, ['--file']) || /^-[^-]*f/.test(a)) return true;
     else if (/^-[^-]*e/.test(a)) scripts.push(a.slice(a.indexOf('e') + 1) || args[++i] || '');
-    else if (a === '-f' || a.startsWith('--file') || /^-[^-]*f/.test(a)) files = true;
-    else if (a === '') continue; // BSD sed -i's suffix
-    else if (!a.startsWith('-') && !scripts.length && !files) {
+    else if (a === '' && args[i - 1] === '-i') continue; // BSD sed -i's suffix
+    else if (!a.startsWith('-') && !scripts.length && !given) {
+      given = true;
       scripts.push(a);
-      files = true;
+      if (process.platform === 'darwin' && args[i - 1] === '-i') scripts.push(args[i + 1] ?? '');
     }
   }
   return !scripts.length || !scripts.every(plainSed);
 }
 
-const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'ls-files', 'ls-tree', 'rev-parse', 'blame', 'grep', 'shortlog', 'describe', 'cat-file', 'rev-list', 'reflog', 'fetch', 'remote', 'branch', 'tag', 'config', 'worktree', 'merge-base', 'name-rev', 'for-each-ref', 'show-ref', 'count-objects', 'help', 'version']);
+const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'ls-files', 'ls-tree', 'rev-parse', 'blame', 'grep', 'shortlog', 'describe', 'cat-file', 'rev-list', 'reflog', 'fetch', 'remote', 'branch', 'tag', 'merge-base', 'name-rev', 'for-each-ref', 'show-ref', 'count-objects', 'help', 'version']);
 // Programs that can put links in the folder from data, not code (git
 // bringing in a branch, an archive unpacked): a word checked before one of
 // these runs may be a link by the time a later command reads it.
 const TREE_CHANGERS = new Set(['tar', 'bsdtar', 'gtar', 'unzip', 'ditto', 'cpio', 'pax', 'ln', 'cp', 'mv', 'rsync', 'patch', 'svn', 'hg', 'jj', 'gh', '7z', '7za', 'unar', 'curl', 'wget', 'install']);
+// Any word of the command counts, so a wrapper (`timeout 9 git pull`,
+// `command ln`) doesn't hide one.
 function changesTree(argv: readonly string[]): boolean {
-  const n = name(argv[0] ?? '');
-  if (n === 'git') {
-    const sub = argv.slice(1).find((w) => !w.startsWith('-'));
-    return argv.includes('-C') || argv.includes('-c') || !sub || !GIT_READS.has(sub);
-  }
-  return TREE_CHANGERS.has(n);
+  return argv.some((w, k) => {
+    const n = name(w);
+    if (n === 'git') {
+      const sub = argv.slice(k + 1).find((a) => !a.startsWith('-'));
+      return argv.includes('-C') || argv.includes('-c') || !sub || !GIT_READS.has(sub);
+    }
+    return TREE_CHANGERS.has(n);
+  });
 }
 
 // Whether a program, given these words (its own first), does something its
 // words don't show: see the tables above.
-function beyondWords(argv: readonly string[]): boolean {
+// `first`: where a command starts, so a shell builtin could be what runs.
+function beyondWords(argv: readonly string[], first = true): boolean {
   const n = name(argv[0] ?? '');
   const args = argv.slice(1);
+  if (BUILTINS.has(n)) return first;
   if (RUNS_TEXT.has(n) || n === 'zip') return true;
-  if (n === 'env' && args.some((w) => w.startsWith('-S') || longIs(w, ['--split-string']))) return true;
-  if (n === 'find' && args.some((w) => /^-(?:L|H|follow|exec|execdir|ok|okdir)$/.test(w))) return true;
+  if (n === 'env' && args.some((w) => /^-[^-]*S/.test(w) || longIs(w, ['--split-string']))) return true;
+  if (n === 'find' && args.some((w) => /^-(?:[A-Za-z]*[LH][A-Za-z]*|follow|exec|execdir|ok|okdir)$/.test(w))) return true;
   if (n === 'sed' && sedUnknown(args)) return true;
+  // git's own config for this run (`-c core.fsmonitor=...`) runs programs.
+  if (n === 'git') {
+    const sub = args.findIndex((w) => !w.startsWith('-'));
+    if ((sub < 0 ? args : args.slice(0, sub)).some((w) => w === '-c' || /^-c./.test(w) || longIs(w, ['--config-env', '--exec-path']))) return true;
+  }
   const interp = n.replace(/[\d.]+$/, '');
   const code = INLINE_CODE[interp];
   if (code) {
     if (args.some((w) => w === '-' || code.test(w))) return true;
-    if (!args.some((w) => !w.startsWith('-'))) return true;
+    const file = /^python|^pypy/.test(interp) && args[0] === '-m' ? args[1] : args[0];
+    if (file === undefined || file.startsWith('-')) return true;
   }
+  const runs = RUNS_OTHER[n];
+  if (runs && optionHit(args, runs)) return true;
   const f = FOLLOWS_INSIDE[n];
-  if (f) return args.some((w, i) => longIs(w, f.long) || shortHas(w, f.short) || (f.noDash === true && i === 0 && !w.startsWith('-') && [...f.short].some((c) => w.includes(c))));
-  return false;
+  return f ? optionHit(args, f) : false;
+}
+
+// Each place in a command a program could start, wrappers' included
+// (`timeout 5 sh -c`): a word with a `/` that isn't absolute (`src/node`) is
+// a file of the folder's, whose running a rule for the command already trusts.
+function anyBeyondWords(argv: readonly string[]): boolean {
+  return argv.some((w, k) => (k === 0 || !/[\\/]/.test(w) || path.isAbsolute(w)) && beyondWords(argv.slice(k), k === 0 || argv[k - 1] === 'builtin' || argv[k - 1] === 'command'));
 }
 
 // Whether a folder is where it says: there, and its own real path.
@@ -268,7 +317,7 @@ function realCwd(cwd: string): boolean {
 // disk has it).
 export function targetsBound(argv: readonly string[], cwd: string): Bound {
   if (!realCwd(cwd)) return 'unknown';
-  if (argv.some((_, k) => beyondWords(argv.slice(k)))) return 'unknown';
+  if (anyBeyondWords(argv)) return 'unknown';
   return walk(argv, [cwd]);
 }
 
@@ -278,8 +327,17 @@ type Segment = { words: string[]; targets: string[] };
 
 // Claude's own way of passing a commit or PR message: a heredoc with a
 // quoted delimiter (nothing in it expands) that `cat` prints into a quoted
-// word. Its text is a word, not commands.
-const MESSAGE = /"\$\(cat <<-?\s*'([A-Za-z_]+)'\n([\s\S]*?)\n\s*\1\n?\s*\)"/g;
+// word. Its text is a word, not commands: only where a word could start
+// outside quotes, and only up to the first line that ends the heredoc (any
+// line that is its delimiter, give or take blanks, and it isn't this).
+const MESSAGE = /"\$\(cat <<(-?)'([A-Za-z_]+)'\n([\s\S]*?)\n(\t*)\2\n\)"/y;
+function message(command: string, at: number): { text: string; end: number } | undefined {
+  MESSAGE.lastIndex = at;
+  const m = MESSAGE.exec(command);
+  if (!m || (m[4] && !m[1])) return undefined;
+  if (m[3]!.split('\n').some((line) => line.trim() === m[2])) return undefined;
+  return { text: m[3]!, end: at + m[0].length - 1 };
+}
 
 // A shell command's simple commands, split at `;`, `&`, `|`, `(`, `)`,
 // `&&`, `||` and newlines, each with its words (quotes taken off) and the
@@ -289,7 +347,6 @@ const MESSAGE = /"\$\(cat <<-?\s*'([A-Za-z_]+)'\n([\s\S]*?)\n\s*\1\n?\s*\)"/g;
 // extglob and zsh's qualifiers read it), a heredoc or `<(`, or a quote left
 // open. A `#` starting a word starts a comment.
 export function shellSegments(command: string): Segment[] | null {
-  command = command.replace(MESSAGE, (_, _d: string, body: string) => `'${body.replace(/'/g, '')}'`);
   const segments: Segment[] = [];
   let seg: Segment = { words: [], targets: [] };
   let cur = '';
@@ -319,6 +376,13 @@ export function shellSegments(command: string): Segment[] | null {
       continue;
     }
     if (c === '"') {
+      const msg = message(command, i);
+      if (msg) {
+        cur += msg.text;
+        inWord = true;
+        i = msg.end;
+        continue;
+      }
       let j = i + 1;
       for (; j < command.length && command[j] !== '"'; j++) {
         const d = command[j]!;
@@ -351,7 +415,7 @@ export function shellSegments(command: string): Segment[] | null {
     if (c === '{') {
       // `stash@{0}` is a word; `{a,b}` and `{1..3}` are lists.
       const end = command.indexOf('}', i);
-      if (end < 0 || /[,\s]|\.\./.test(command.slice(i + 1, end)) || !inWord) return null;
+      if (end < 0 || !/^[\w@.^:\/+-]*$/.test(command.slice(i + 1, end)) || command.slice(i + 1, end).includes('..') || !inWord) return null;
       cur += command.slice(i, end + 1);
       i = end;
       continue;
@@ -363,6 +427,11 @@ export function shellSegments(command: string): Segment[] | null {
       continue;
     }
     if ((c === '<' || c === '>') || (c === '&' && command[i + 1] === '>')) {
+      // `2>x`: the number is which file it redirects, not a word.
+      if (inWord && /^\d+$/.test(cur)) {
+        cur = '';
+        inWord = false;
+      }
       endWord();
       let op = '';
       while (i < command.length && '<>&|'.includes(command[i]!)) op += command[i++];
@@ -383,7 +452,7 @@ export function shellSegments(command: string): Segment[] | null {
   return segments;
 }
 
-const CHANGES_FOLDER = new Set(['cd', 'pushd', 'popd']);
+const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'popd']);
 
 // A shell command run from `cwd` (which must be its own real path), read
 // from there and from every folder a `cd` or `pushd` in it could move to
@@ -411,11 +480,16 @@ export function shellTargetsBound(command: string, cwd: string): Bound {
     const argv = at < 0 ? [] : words.slice(at);
     result = worse(result, walk(at < 0 ? words : words.slice(0, at), bases));
     if (!argv.length) continue;
+    // A variable for one program (`GIT_PAGER=..., PATH=./bin`) can change
+    // what it runs.
+    if (at > 0) result = worse(result, 'unknown');
     if (argv.slice(1).some((w) => CHANGES_FOLDER.has(w))) return worse(result, 'unknown');
     if (CHANGES_FOLDER.has(argv[0]!)) {
       const args = argv.slice(1).filter((w) => w !== '-P' && w !== '-L' && w !== '--');
       if (argv[0] === 'popd' || args.length !== 1 || args[0] === '-' || cdpath) return worse(result, 'unknown');
       const dir = args[0]!;
+      // `cd -P a/..` and `cd a/..` can end in different places.
+      if (dir.split(/[\\/]/).includes('..')) return worse(result, 'unknown');
       result = worse(result, walk([dir], bases));
       if (result === 'link') return result;
       for (const b of [...bases]) {
@@ -432,7 +506,7 @@ export function shellTargetsBound(command: string, cwd: string): Bound {
     }
     result = worse(result, walk(argv, bases));
     if (result === 'link') return result;
-    if (argv.some((_, k) => beyondWords(argv.slice(k)))) result = worse(result, 'unknown');
+    if (anyBeyondWords(argv)) result = worse(result, 'unknown');
     if (changesTree(argv)) changed = true;
   }
   return result;

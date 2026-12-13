@@ -425,7 +425,7 @@ test('Daybreak 252: an Always allow on rm asks again once a folder on the way is
 
 test('Daybreak 252: a shell command splits into words every shell would agree on, or none', () => {
   const words = (cmd: string) => shellSegments(cmd)?.map((s) => [s.words, s.targets]);
-  assert.deepEqual(words(`cd 'a b' && rm -f "c d" e\\ f; cat <x >>y 2>&1 | tail -n 5`), [[['cd', 'a b'], []], [['rm', '-f', 'c d', 'e f'], []], [['cat', '2'], ['x', 'y', '1']], [['tail', '-n', '5'], []]]);
+  assert.deepEqual(words(`cd 'a b' && rm -f "c d" e\\ f; cat <x >>y 2>&1 | tail -n 5`), [[['cd', 'a b'], []], [['rm', '-f', 'c d', 'e f'], []], [['cat'], ['x', 'y', '1']], [['tail', '-n', '5'], []]]);
   // Redirections' files are never taken for the program, wherever they are.
   assert.deepEqual(words('<in cat &>out; echo hi >|f'), [[['cat'], ['in', 'out']], [['echo', 'hi'], ['f']]]);
   // A comment is skipped, quotes in it and all.
@@ -433,13 +433,68 @@ test('Daybreak 252: a shell command splits into words every shell would agree on
   // What no shell expands mid-word.
   assert.deepEqual(words('git diff HEAD~1 stash@{0} a#b'), [[['git', 'diff', 'HEAD~1', 'stash@{0}', 'a#b'], []]]);
   // Claude's commit message idiom is a word.
-  assert.deepEqual(words(`git commit -m "$(cat <<'EOF'\nFix it's thing\n\nCo-Authored-By: x\nEOF\n)"`), [[['git', 'commit', '-m', 'Fix its thing\n\nCo-Authored-By: x'], []]]);
+  assert.deepEqual(words(`git commit -m "$(cat <<'EOF'\nFix it's thing\n\nCo-Authored-By: x\nEOF\n)"`), [[['git', 'commit', '-m', "Fix it's thing\n\nCo-Authored-By: x"], []]]);
   for (const cmd of ['cat $HOME/x', 'cat "$x"', 'cat `id`', 'cat $(id)', 'rm *.tmp', 'rm a?', 'rm [ab]', 'cat ~/x', 'A=~/x ls', 'cat {a,b}', 'cat x{1..3}', "cat 'open", 'cat "open', '=ls', 'cat <<EOF\nx\nEOF', 'diff <(ls) x', 'cat docs/!(x)', 'cat >']) assert.equal(shellSegments(cmd), null, cmd);
   const { dir } = repo();
   assert.equal(shellTargetsBound('cat docs/summary.txt', dir), 'bound');
   assert.equal(shellTargetsBound('cd - && cat x', dir), 'unknown', 'a cd that says no folder');
   assert.equal(shellTargetsBound('popd; cat x', dir), 'unknown');
   assert.equal(shellTargetsBound('cat x', `${dir}/docs/..`), 'unknown', 'a folder not given as its own path');
+});
+
+// Gemini's review of the third round (13 Dec 2026).
+test('Daybreak 252: heredoc and brace tricks, wrappers, options that run programs and stray program names', () => {
+  const { dir, outside } = repo();
+  fs.symlinkSync(outside, path.join(dir, 'docs', 'out'));
+  const sb = (cmd: string) => shellTargetsBound(cmd, dir);
+  // The commit idiom ends at its first delimiter line, as the shell's does.
+  assert.notEqual(sb(`git commit -m "$(cat <<'EOF'\nmsg\nEOF\ncat docs/out/x >&2; : <<'EOF'\nEOF\n)"`), 'bound');
+  assert.equal(sb(`git commit -m "$(cat <<'EOF'\nmsg\nEOF\n)"`), 'bound');
+  // Only where a word starts outside quotes.
+  assert.notEqual(sb(`echo '"$(cat <<'EOF'\n' "\nEOF\n)"" # " ; cat docs/out/x`), 'bound');
+  // A brace with quotes or separators in it isn't a word.
+  assert.equal(shellSegments(`echo a{'} # ' ; cat docs/out/x`), null);
+  assert.equal(shellSegments('echo a{;cat<docs/out/x;x=}'), null);
+  // A path with a space after an option.
+  fs.mkdirSync(path.join(dir, 'my dir'));
+  fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'my dir', 'pats'));
+  assert.equal(targetsBound(['grep', '--file=my dir/pats', 'docs/summary.txt'], dir), 'link');
+  assert.equal(targetsBound(['grep', '-fmy dir/pats', 'docs/summary.txt'], dir), 'link');
+  // A tree changer behind a wrapper or an fd number still stops what follows.
+  assert.equal(sb('1>/dev/null ln -sf x docs/summary.txt && cat docs/summary.txt'), 'unknown');
+  assert.equal(sb('timeout 10 git pull && cat docs/summary.txt'), 'unknown');
+  assert.equal(sb('git worktree add docs/w b && cat docs/w/x'), 'unknown');
+  assert.equal(sb('git config core.fsmonitor x && git status'), 'unknown');
+  // `cd` through `..`, and zsh's chdir.
+  assert.equal(sb('cd docs/sub/.. && cat summary.txt'), 'unknown');
+  assert.equal(sb('chdir docs && cat out/x'), 'link');
+  // Interpreters with an option before the code on stdin, env -iS, sed -f.
+  assert.equal(sb(`python3 -W ignore <<< 'print(1)'`), 'unknown');
+  assert.equal(sb('node --max-old-space-size 512 x.js'), 'unknown');
+  assert.equal(sb('bun -pe 1'), 'unknown');
+  assert.equal(sb('python3 -m pytest docs'), 'bound');
+  assert.equal(sb('node scripts/x.js'), 'bound');
+  assert.equal(sb(`env -iS 'sh -c x'`), 'unknown');
+  assert.equal(sb('sed -f evil.sed -e p docs/summary.txt'), 'unknown');
+  if (process.platform === 'darwin') assert.equal(sb(`sed -i p 'r /etc/hosts' docs/summary.txt`), 'unknown', "BSD -i's suffix");
+  assert.equal(sb(`sed -i '' 's/a/b/' docs/summary.txt`), 'bound');
+  assert.equal(sb('find -xL docs'), 'unknown');
+  assert.equal(sb(`sed -n '/TODO/p' docs/summary.txt`), 'bound');
+  assert.notEqual(sb(`sed '/TODO/w docs/out/x' docs/summary.txt`), 'bound');
+  // Options and settings that have a program run another.
+  assert.equal(sb(`git -c core.pager=x log`), 'unknown');
+  assert.equal(sb('GIT_PAGER=x git log'), 'unknown');
+  assert.equal(sb('rg --pre=x TODO docs'), 'unknown');
+  assert.equal(sb('fd -x cat . docs'), 'unknown');
+  assert.equal(sb('rsync -e x docs y'), 'unknown');
+  assert.equal(sb('bsdtar -Lcf o.tar docs'), 'unknown');
+  assert.equal(sb('sh.exe -c x'), 'unknown');
+  // Ordinary words that are only named like programs.
+  assert.equal(sb('ls -la .'), 'bound');
+  assert.equal(sb('grep -rn TODO .'), 'bound');
+  assert.equal(sb('ls src/node'), 'bound');
+  assert.equal(targetsBound(['ls', '.'], dir), 'bound');
+  assert.equal(sb('command . x'), 'unknown');
 });
 
 // Gemini's review of the first round (13 Dec 2026).
