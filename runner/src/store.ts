@@ -454,7 +454,7 @@ export type ThreadRecord = {
   handoff?: { fromCwd: string; fromAccountId: string; rebuilt?: boolean; lost?: boolean };
   copied?: true; // a copy of a real thread on a dev runner's --clone-real data: never runs (real-copy.ts)
   sample?: true; // one of the tour's sample threads (Runner.samples): made up, never sent to
-  allowRules?: string[]; // "Always allow" rules, in the CLI's syntax
+  allowRules?: string[]; // "Always allow" rules, in the CLI's syntax (and a Claude shell rule's folder as `threadbear:cwd:`)
   queue: QueuedSend[];
   // User message seqs in the event log, saved by an early Stop for the next send.
   interruptedMessages?: number[];

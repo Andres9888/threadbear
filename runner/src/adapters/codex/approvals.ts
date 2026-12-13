@@ -260,28 +260,34 @@ export function plainArgv(p: CommandExecutionRequestApprovalParams): string[] | 
 // Only while every word of it names what it reads as (targetsBound): a
 // command whose file or a folder on the way to it is a link (as a pull can
 // make it) gets no rule now and isn't answered by one later (Daybreak 252).
-export function ruleFor(p: CommandExecutionRequestApprovalParams, cwd: string): string | null {
+// `root`: the thread's folder as the disk has it, which a link may lead
+// around inside.
+export function ruleFor(p: CommandExecutionRequestApprovalParams, cwd: string, root?: string): string | null {
   const argv = plainArgv(p);
   const where = p.cwd || cwd;
-  if (!argv || !targetsBound(argv, where)) return null;
+  if (!argv || targetsBound(argv, where, root) !== 'bound') return null;
   return commandRule(argv, where);
 }
 
-export function commandAllowed(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): boolean {
-  return ruleMatch(p, rules, cwd) === 'allowed';
+export function commandAllowed(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string, root?: string): boolean {
+  return ruleMatch(p, rules, cwd, root) === 'allowed';
 }
 
 // 'allowed' when a saved rule answers the command; 'held' when one has its
-// words and folder but a word of it no longer names what it did
-// (targetsBound): its card is Mike's alone, never Auto's reviewer, which
-// sees only the same words.
-export function ruleMatch(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): 'allowed' | 'held' | undefined {
+// words and folder but a word of it now goes through a link out of the
+// folder or names a file with a second name (targetsBound): its card is
+// Mike's alone, never Auto's reviewer, which sees only the same words. A
+// rule whose command does more than its words show ('unknown') just doesn't
+// answer.
+export function ruleMatch(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string, root?: string): 'allowed' | 'held' | undefined {
   const argv = plainArgv(p);
   if (!argv) return undefined;
   const where = p.cwd || cwd;
   for (const r of rules) {
     const rule = ruleCommand(r);
-    if (rule && rule.cwd === where && rule.argv.length === argv.length && rule.argv.every((w, i) => argv[i] === w)) return targetsBound(argv, where) ? 'allowed' : 'held';
+    if (!rule || rule.cwd !== where || rule.argv.length !== argv.length || !rule.argv.every((w, i) => argv[i] === w)) continue;
+    const bound = targetsBound(argv, where, root);
+    return bound === 'bound' ? 'allowed' : bound === 'link' ? 'held' : undefined;
   }
   return undefined;
 }
@@ -470,9 +476,14 @@ export class CodexApprovals {
     const resolvedCwd = resolveCommandCwd(rawCwd, baseCwd);
     const where = resolvedCwd ?? rawCwd;
     const withWhere = { ...p, cwd: where };
-    const rule = stdin || network ? null : ruleFor(withWhere, where);
-    const match = stdin || network ? undefined : ruleMatch(withWhere, this.savedRules(), where);
-    if (this.deps.fullAccess?.() || match === 'allowed') {
+    if (this.deps.fullAccess?.()) {
+      this.deps.reply(id, { decision: 'accept' });
+      return;
+    }
+    const root = realFolder(baseCwd);
+    const rule = stdin || network ? null : ruleFor(withWhere, where, root);
+    const match = stdin || network ? undefined : ruleMatch(withWhere, this.savedRules(), where, root);
+    if (match === 'allowed') {
       this.deps.reply(id, { decision: 'accept' });
       return;
     }
@@ -505,7 +516,7 @@ export class CodexApprovals {
         }
         // A word that named a plain file when the card showed it and is a
         // link now: what was allowed isn't what would run (Daybreak 252).
-        if (allow && rule && !this.deps.fullAccess?.() && !ruleFor(withWhere, where)) {
+        if (allow && rule && !this.deps.fullAccess?.() && !ruleFor(withWhere, where, root)) {
           this.deps.note(`A file or folder "${firstLine(inner, 80) || 'this command'}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: 'decline' };
         }
@@ -879,14 +890,19 @@ export class CodexApprovals {
       cwd: where,
       reason: p.reason,
     };
-    const match = ruleMatch(asV2, this.savedRules(), where);
-    if (this.deps.fullAccess?.() || match === 'allowed') {
+    if (this.deps.fullAccess?.()) {
+      this.deps.reply(id, { decision: 'approved' });
+      return;
+    }
+    const root = realFolder(baseCwd);
+    const match = ruleMatch(asV2, this.savedRules(), where, root);
+    if (match === 'allowed') {
       this.deps.reply(id, { decision: 'approved' });
       return;
     }
     const held = match === 'held';
     if (held) this.deps.note(RULE_HELD_NOTE(firstLine(asV2.command ?? '', 80)));
-    const rule = ruleFor(asV2, where);
+    const rule = ruleFor(asV2, where, root);
     const input: Record<string, unknown> = { command: asV2.command, cwd: where };
     if (resolvedCwd && resolvedCwd !== rawCwd) input['cwd as given'] = rawCwd;
     if (p.reason) input.reason = p.reason;
@@ -903,7 +919,7 @@ export class CodexApprovals {
           this.deps.note(`The folder for "${firstLine(asV2.command ?? '', 80) || 'this command'}" changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: { denied: { rejection: 'The folder changed while waiting for approval.' } } };
         }
-        if (allow && rule && !this.deps.fullAccess?.() && !ruleFor(asV2, where)) {
+        if (allow && rule && !this.deps.fullAccess?.() && !ruleFor(asV2, where, root)) {
           this.deps.note(`A file or folder "${firstLine(asV2.command ?? '', 80) || 'this command'}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: { denied: { rejection: 'A file or folder the command names changed while waiting for approval.' } } };
         }

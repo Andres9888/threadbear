@@ -2199,11 +2199,12 @@ export class AcpSession implements AgentSession {
     // all (targetsBound, Daybreak 252): checked each time, so a pull that
     // puts a link on the way to one makes it ask again.
     const textRule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
-    const rule = textRule && targetsBound(argv!, where) ? textRule : null;
+    const bound = textRule ? targetsBound(argv!, where, baseReal) : 'unknown';
+    const rule = textRule && bound === 'bound' ? textRule : null;
     // A saved rule with its words whose files have moved under it: the card
     // that follows is Mike's alone, never Auto's reviewer, which sees only
     // the same words.
-    const ruleHeld = Boolean(textRule && !rule && this.mode !== 'plan' && this.rules.has(textRule));
+    const ruleHeld = Boolean(textRule && bound === 'link' && this.mode !== 'plan' && this.rules.has(textRule));
 
     const reqContent = Array.isArray(p.toolCall?.content) ? p.toolCall.content : [];
     const dedup = <T,>(items: T[]): T[] => {
@@ -2482,7 +2483,7 @@ export class AcpSession implements AgentSession {
     }
     // A word that named a plain file when the card showed it and is a link
     // now: what was allowed isn't what would run (Daybreak 252).
-    if (allow && !fullAllow && rule && !targetsBound(argv!, where)) {
+    if (allow && !fullAllow && rule && targetsBound(argv!, where, realFolder(this.opts.cwd)) !== 'bound') {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `A file or folder "${firstLineSafely(command, 80, '…')}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.` } });
       return this.answer(id, options, false, callId);
     }

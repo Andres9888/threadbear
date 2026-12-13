@@ -24,7 +24,7 @@ import { placePictures } from '../../pictures.ts';
 import { EDIT_TOOLS, cardDecisive, cardInput, toolTitle, tooLongForCard } from '../../tools.ts';
 import { agentPath, agentPaths, codeWriteNote, codeWriteReason, inPatchFolder, PATCH_FOLDER_REFUSED, patchFolderDenies, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure, sessionExposed } from '../../patch-exposure.ts';
-import { shellTargetsBound } from '../../command-targets.ts';
+import { shellTargetsBound, type Bound } from '../../command-targets.ts';
 import path from 'node:path';
 import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
@@ -497,23 +497,41 @@ export function planRuleCovers(rule: string, name: string, input: Record<string,
   return true;
 }
 
-export const RULE_TARGETS_REASON = 'An Always allow rule would cover this command, but a file or folder it names is now a link (or can\'t be read for certain from its words), so it asks again.';
+export const RULE_TARGETS_REASON = 'An Always allow rule would cover this command, but a file or folder it names is now a link out of the folder (or a file with a second name), so it asks again.';
+export const RULE_UNKNOWN_REASON = 'An Always allow rule would cover this command, but what it does can\'t all be read from its words (or it runs in another folder than the rule was allowed in), so it asks again.';
+
+// Which folder each of the thread's shell rules was allowed in, kept with
+// its rules as `threadbear:cwd:{"rule","cwd"}` (never handed to the CLI):
+// a rule is only words, and the same words in another folder name other
+// files. A rule from before this has none, and asks once more.
+export const RULE_CWD_TAG = 'threadbear:cwd:';
+export function ruleCwdEntry(rule: string, cwd: string): string {
+  return RULE_CWD_TAG + JSON.stringify({ rule, cwd });
+}
+function parseRuleCwd(entry: string): { rule: string; cwd: string } | undefined {
+  if (!entry.startsWith(RULE_CWD_TAG)) return undefined;
+  try {
+    const v = JSON.parse(entry.slice(RULE_CWD_TAG.length)) as { rule?: unknown; cwd?: unknown };
+    return typeof v.rule === 'string' && typeof v.cwd === 'string' ? { rule: v.rule, cwd: v.cwd } : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // Whether a shell command a saved rule covers names only what it reads as
 // (command-targets.ts), run from `cwd`, which must be, as the disk has it,
-// the thread's folder or inside it: a rule is only words, and the same
-// words in another folder name other files.
-export function ruleTargetsBound(command: string, cwd: string, folder: string): boolean {
+// the thread's folder or inside it.
+export function ruleTargetsBound(command: string, cwd: string, folder: string): Bound {
   let real: string;
   let root: string;
   try {
     real = fs.realpathSync.native(cwd);
     root = fs.realpathSync.native(folder);
   } catch {
-    return false;
+    return 'unknown';
   }
-  if (real !== root && !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return false;
-  return shellTargetsBound(command, real);
+  if (real !== root && !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return 'unknown';
+  return shellTargetsBound(command, real, root);
 }
 
 export const OUTSIDE_SEND_REASON = 'This thread read something from outside (an email), so sending or posting anything needs your OK until you write here.';
@@ -650,8 +668,13 @@ class ClaudeSession implements AgentSession {
   // The thread's saved Always allow rules this session has (planRuleCovers),
   // and the tools Plan first's second hook is for, fixed at the start.
   private savedRules = new Set<string>();
-  // Shell calls a saved rule would have answered but onRuleTargets held.
+  // Shell calls a saved rule would have answered but onRuleTargets held
+  // for a link (a card for Mike alone).
   private ruleHeld = new Set<string>();
+  // The folder each shell rule was allowed in (RULE_CWD_TAG), and the
+  // folder each shell call below Full ran in, for the rule its card makes.
+  private ruleCwds = new Map<string, Set<string>>();
+  private shellCwds = new Map<string, string>();
   private planOther = '';
   private planOtherRe = /^$/;
   // Plan files this session wrote (planFileWrite).
@@ -731,7 +754,12 @@ class ClaudeSession implements AgentSession {
     // why, as failIfUnavailable would refuse the whole CLI instead.
     this.sandboxProblem = this.nativeSandbox ? (deps.sandboxProblem ?? (() => nativeSandboxProblem(deps.platform ?? process.platform)))() : undefined;
     if (this.sandboxProblem) this.secretsSandbox = false;
-    this.planOther = planOtherMatcher((opts.allowRules ?? []).filter((r) => !isTbPrefixRule(r)));
+    const cliRules = (opts.allowRules ?? []).filter((r) => !isTbPrefixRule(r) && !r.startsWith(RULE_CWD_TAG));
+    for (const r of opts.allowRules ?? []) {
+      const bound = parseRuleCwd(r);
+      if (bound) this.ruleCwds.set(bound.rule, new Set([...(this.ruleCwds.get(bound.rule) ?? []), bound.cwd]));
+    }
+    this.planOther = planOtherMatcher(cliRules);
     this.planOtherRe = new RegExp(`^(?:${this.planOther})$`);
     const options: Options = {
       cwd: opts.cwd,
@@ -807,8 +835,8 @@ class ClaudeSession implements AgentSession {
     // through before its own checks (Auto's classifier included) rather
     // than relying on canUseTool being reached. They're not the thread's
     // rules, so they're never saved with them.
-    for (const r of opts.allowRules ?? []) if (!isTbPrefixRule(r)) this.savedRules.add(r);
-    const allowed = [...(opts.allowRules ?? []).filter((r) => !isTbPrefixRule(r)), ...[...(deps.neverAsk ?? [])].filter((n) => !deps.alwaysAsk?.has(n))];
+    for (const r of cliRules) this.savedRules.add(r);
+    const allowed = [...cliRules, ...[...(deps.neverAsk ?? [])].filter((n) => !deps.alwaysAsk?.has(n))];
     if (allowed.length) options.allowedTools = [...new Set(allowed)];
     if (opts.resume) {
       options.resume = opts.sessionId;
@@ -978,22 +1006,39 @@ class ClaudeSession implements AgentSession {
   // that puts a link where a file or folder was makes it ask again, as a
   // hook's ask comes before allow rules (Daybreak 252).
   private onRuleTargets(input: HookInput): { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'ask'; permissionDecisionReason: string } } | undefined {
-    if (this.mode === 'full' || input.hook_event_name !== 'PreToolUse' || !this.savedRules.size) return undefined;
+    if (this.mode === 'full' || input.hook_event_name !== 'PreToolUse') return undefined;
     const call = input as { tool_name?: string; tool_use_id?: unknown; tool_input?: unknown; cwd?: unknown };
     if (typeof call.tool_name !== 'string' || !SHELL_TOOLS.has(call.tool_name)) return undefined;
+    const cwd = typeof call.cwd === 'string' && call.cwd ? call.cwd : this.opts.cwd;
+    const id = typeof call.tool_use_id === 'string' ? call.tool_use_id : undefined;
+    if (id) {
+      this.shellCwds.set(id, cwd);
+      while (this.shellCwds.size > 500) this.shellCwds.delete(this.shellCwds.keys().next().value!);
+    }
+    if (!this.savedRules.size) return undefined;
     const args = call.tool_input && typeof call.tool_input === 'object' ? (call.tool_input as Record<string, unknown>) : {};
     const name = call.tool_name;
-    if (![...this.savedRules].some((r) => planRuleCovers(r, name, args, true))) return undefined;
-    const cwd = typeof call.cwd === 'string' && call.cwd ? call.cwd : this.opts.cwd;
-    // PowerShell's words aren't a POSIX shell's: always asks.
-    if (name !== 'PowerShell' && typeof args.command === 'string' && ruleTargetsBound(args.command, cwd, this.opts.cwd)) return undefined;
-    // Its card is Mike's alone (no Auto reviewer, which sees only the same
-    // words, no answer from an earlier card's queue, no Always allow).
-    if (typeof call.tool_use_id === 'string') {
-      this.ruleHeld.add(call.tool_use_id);
+    const covering = [...this.savedRules].filter((r) => planRuleCovers(r, name, args, true));
+    if (!covering.length) return undefined;
+    let real: string | undefined;
+    try {
+      real = fs.realpathSync.native(cwd);
+    } catch {
+      real = undefined;
+    }
+    // In the folder one of the rules that could cover it was allowed in.
+    const here = real !== undefined && covering.some((r) => this.ruleCwds.get(r)?.has(real));
+    // PowerShell's words aren't a POSIX shell's: never vouched for.
+    const bound: Bound = name === 'PowerShell' || typeof args.command !== 'string' ? 'unknown' : ruleTargetsBound(args.command, cwd, this.opts.cwd);
+    if (bound === 'bound' && here) return undefined;
+    // A link: its card is Mike's alone (no Auto reviewer, which sees only
+    // the same words, no answer from an earlier card's queue, no Always
+    // allow).
+    if (bound === 'link' && id) {
+      this.ruleHeld.add(id);
       while (this.ruleHeld.size > 500) this.ruleHeld.delete(this.ruleHeld.values().next().value!);
     }
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: RULE_TARGETS_REASON } };
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: bound === 'link' ? RULE_TARGETS_REASON : RULE_UNKNOWN_REASON } };
   }
   // Whether a rule for this tool could be held to Plan first by a hook of
   // this session, or only lets a tool that reads through.
@@ -1607,7 +1652,17 @@ class ClaudeSession implements AgentSession {
         // suggestions can name other tools).
         const { updates, rules } = alwaysAllow(name, o.suggestions, input, (tool) => this.holdable(tool));
         for (const r of rules) this.savedRules.add(r);
-        if (rules.length) this.sink.output({ kind: 'allowRules', rules });
+        // A shell rule keeps the folder it was allowed in (RULE_CWD_TAG).
+        const ran = this.shellCwds.get(o.toolUseID) ?? this.opts.cwd;
+        let where: string | undefined;
+        try {
+          where = fs.realpathSync.native(ran);
+        } catch {
+          where = undefined;
+        }
+        const tagged = where ? rules.filter((r) => /^(?:Bash|Monitor|PowerShell)(?:\(|$)/.test(r)).map((r) => ruleCwdEntry(r, where)) : [];
+        for (const r of rules) if (where && /^(?:Bash|Monitor|PowerShell)(?:\(|$)/.test(r)) this.ruleCwds.set(r, new Set([...(this.ruleCwds.get(r) ?? []), where]));
+        if (rules.length) this.sink.output({ kind: 'allowRules', rules: [...rules, ...tagged] });
         return {
           behavior: 'allow',
           updatedInput: input,

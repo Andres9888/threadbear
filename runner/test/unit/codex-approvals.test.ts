@@ -424,31 +424,50 @@ test('Daybreak 252: an Always allow on rm asks again once a folder on the way is
 });
 
 test('Daybreak 252: a shell command splits into words every shell would agree on, or none', () => {
-  assert.deepEqual(shellSegments(`cd 'a b' && rm -f "c d" e\\ f; cat <x >>y 2>&1 | tail -n 5`), [['cd', 'a b'], ['rm', '-f', 'c d', 'e f'], ['cat', 'x', 'y', '2'], ['1'], ['tail', '-n', '5']]);
-  for (const cmd of ['cat $HOME/x', 'cat "$x"', 'cat `id`', 'rm *.tmp', 'rm a?', 'rm [ab]', 'cat ~/x', 'cat {a,b}', "cat 'open", 'cat "open', '=ls']) assert.equal(shellSegments(cmd), null, cmd);
+  const words = (cmd: string) => shellSegments(cmd)?.map((s) => [s.words, s.targets]);
+  assert.deepEqual(words(`cd 'a b' && rm -f "c d" e\\ f; cat <x >>y 2>&1 | tail -n 5`), [[['cd', 'a b'], []], [['rm', '-f', 'c d', 'e f'], []], [['cat', '2'], ['x', 'y', '1']], [['tail', '-n', '5'], []]]);
+  // Redirections' files are never taken for the program, wherever they are.
+  assert.deepEqual(words('<in cat &>out; echo hi >|f'), [[['cat'], ['in', 'out']], [['echo', 'hi'], ['f']]]);
+  // A comment is skipped, quotes in it and all.
+  assert.deepEqual(words("ls # it's\nls x"), [[['ls'], []], [['ls', 'x'], []]]);
+  // What no shell expands mid-word.
+  assert.deepEqual(words('git diff HEAD~1 stash@{0} a#b'), [[['git', 'diff', 'HEAD~1', 'stash@{0}', 'a#b'], []]]);
+  // Claude's commit message idiom is a word.
+  assert.deepEqual(words(`git commit -m "$(cat <<'EOF'\nFix it's thing\n\nCo-Authored-By: x\nEOF\n)"`), [[['git', 'commit', '-m', 'Fix its thing\n\nCo-Authored-By: x'], []]]);
+  for (const cmd of ['cat $HOME/x', 'cat "$x"', 'cat `id`', 'cat $(id)', 'rm *.tmp', 'rm a?', 'rm [ab]', 'cat ~/x', 'A=~/x ls', 'cat {a,b}', 'cat x{1..3}', "cat 'open", 'cat "open', '=ls', 'cat <<EOF\nx\nEOF', 'diff <(ls) x', 'cat docs/!(x)', 'cat >']) assert.equal(shellSegments(cmd), null, cmd);
   const { dir } = repo();
-  assert.equal(shellTargetsBound('cat docs/summary.txt', dir), true);
-  assert.equal(shellTargetsBound('cd - && cat x', dir), false, 'a cd that says no folder');
-  assert.equal(shellTargetsBound('popd; cat x', dir), false);
-  assert.equal(shellTargetsBound('cat x', `${dir}/docs/..`), false, 'a folder not given as its own path');
+  assert.equal(shellTargetsBound('cat docs/summary.txt', dir), 'bound');
+  assert.equal(shellTargetsBound('cd - && cat x', dir), 'unknown', 'a cd that says no folder');
+  assert.equal(shellTargetsBound('popd; cat x', dir), 'unknown');
+  assert.equal(shellTargetsBound('cat x', `${dir}/docs/..`), 'unknown', 'a folder not given as its own path');
 });
 
 // Gemini's review of the first round (13 Dec 2026).
 test('Daybreak 252: a missing folder before .., clustered options and links followed inside a folder all stop a rule', () => {
   const { dir, outside } = repo();
   fs.symlinkSync(outside, path.join(dir, 'docs', 'out'));
-  assert.equal(targetsBound(['mkdir', '-p', 'docs/tmp/../out/pwn'], dir), false, 'mkdir -p makes docs/tmp, then goes through the link');
-  assert.equal(targetsBound(['mkdir', '-p', 'docs/tmp/../sub/new'], dir), true);
-  assert.equal(targetsBound(['base64', '-Dodocs/out/x', '-i', 'docs/summary.txt'], dir), false, '-D and -o clustered');
-  assert.equal(targetsBound(['grep', '-ifdocs/out/x', 'docs/summary.txt'], dir), false);
-  assert.equal(targetsBound(['curl', '-F', 'f=@docs/out/x'], dir), false);
-  assert.equal(targetsBound(['grep', '-Rn', 'TODO', 'docs/sub'], dir), false, 'grep -R follows links inside');
-  assert.equal(targetsBound(['grep', '-rn', 'TODO', 'docs/sub'], dir), true);
-  assert.equal(targetsBound(['du', '-L', 'docs/sub'], dir), false);
-  assert.equal(targetsBound(['tree', '-l', 'docs/sub'], dir), false);
-  assert.equal(targetsBound(['ls', '-la', 'docs/sub'], dir), true);
-  // The program itself can have second names (grep, egrep and fgrep).
-  assert.equal(targetsBound(['/usr/bin/grep', 'x', 'docs/summary.txt'], dir), true);
+  assert.equal(targetsBound(['mkdir', '-p', 'docs/tmp/../out/pwn'], dir), 'link', 'mkdir -p makes docs/tmp, then goes through the link');
+  assert.equal(targetsBound(['mkdir', '-p', 'docs/tmp/../sub/new'], dir), 'bound');
+  assert.equal(targetsBound(['base64', '-Dodocs/out/x', '-i', 'docs/summary.txt'], dir), 'link', '-D and -o clustered');
+  assert.equal(targetsBound(['grep', '-ifdocs/out/x', 'docs/summary.txt'], dir), 'link');
+  assert.equal(targetsBound(['curl', '-F', 'f=@docs/out/x;type=text/plain'], dir), 'link');
+  assert.equal(targetsBound(['file', '-m', 'docs/out:other', 'docs/summary.txt'], dir), 'link', 'what comes before a :');
+  assert.equal(targetsBound(['grep', '-Rn', 'TODO', 'docs/sub'], dir), 'unknown', 'grep -R follows links inside');
+  assert.equal(targetsBound(['grep', '--deref', 'TODO', 'docs/sub'], dir), 'unknown', "getopt's abbreviation");
+  assert.equal(targetsBound(['grep', '-rn', 'TODO', 'docs/sub'], dir), 'bound');
+  assert.equal(targetsBound(['du', '-L', 'docs/sub'], dir), 'unknown');
+  assert.equal(targetsBound(['tree', '-l', 'docs/sub'], dir), 'unknown');
+  assert.equal(targetsBound(['ls', '-la', 'docs/sub'], dir), 'bound');
+  // The program itself can have second names (grep, egrep and fgrep are
+  // one file): the system made those.
+  assert.equal(targetsBound(['/usr/bin/grep', 'x', 'docs/summary.txt'], dir), 'bound');
+  // A link that stays in the thread's folder is fine; one out of it isn't.
+  fs.symlinkSync('summary.txt', path.join(dir, 'docs', 'alias.txt'));
+  assert.equal(targetsBound(['cat', 'docs/alias.txt'], dir, dir), 'bound');
+  assert.equal(targetsBound(['cat', 'docs/alias.txt'], dir), 'link', 'with no folder to stay in');
+  assert.equal(targetsBound(['cat', 'docs/out/x'], dir, dir), 'link');
+  // Another machine's path is never looked up.
+  assert.equal(targetsBound(['touch', '/net/example.invalid/x'], dir), 'unknown');
 });
 
 test('Daybreak 252: the card after a held rule is Mike\'s alone, and a link made while it waits stops the command', async () => {
