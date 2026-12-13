@@ -972,6 +972,14 @@ test('Daybreak 252: a command a saved Bash rule covers asks again once a word of
   assert.equal((await decide('mkdir -p $HOME/x'))?.permissionDecision, 'ask');
   assert.equal((await decide('mkdir -p docs/*'))?.permissionDecision, 'ask');
   assert.equal((await decide('mkdir -p y', outside))?.permissionDecision, 'ask');
+  // Gemini's review of the first round: a comment hiding a quote, a folder
+  // made before a cd, a cd behind something else, a shell's own script.
+  assert.equal((await decide("mkdir -p docs/ok # '\nmkdir -p docs/sub/y\n# '"))?.permissionDecision, 'ask');
+  assert.equal((await decide('mkdir t && cd t && mkdir -p ../docs/sub/y'))?.permissionDecision, 'ask');
+  assert.equal((await decide('FOO=1 cd docs && mkdir sub/y'))?.permissionDecision, 'ask');
+  assert.equal((await decide('builtin cd docs && mkdir sub/y'))?.permissionDecision, 'ask');
+  assert.equal((await decide("bash -c 'mkdir docs/sub/y'"))?.permissionDecision, 'ask');
+  assert.equal((await decide('mkdir docs/!(x)'))?.permissionDecision, 'ask');
   // A command no saved rule covers is the CLI's to decide, as before.
   assert.equal(await decide('ls docs/sub/x'), undefined);
   assert.equal(await decide('npm run format -- docs/sub/x'), undefined, 'rm inside another word is no rm');
@@ -998,6 +1006,18 @@ test('Daybreak 252: an Always allow made in this session holds only while the co
   fs.rmSync(path.join(dir, 'docs', 'sub'), { recursive: true });
   fs.symlinkSync(outside, path.join(dir, 'docs', 'sub'));
   assert.equal((await decide('touch docs/sub/x'))?.permissionDecision, 'ask');
+  // Its card is Mike's alone: no Auto reviewer, no Always allow, and says why.
+  await state.options.canUseTool('Bash', { command: 'touch docs/sub/x' }, { signal: new AbortController().signal, toolUseID: 's-touch docs/sub/x' });
+  assert.equal(approvals.at(-1)?.noReview, true);
+  assert.equal(approvals.at(-1)?.canAlwaysAllow, false);
+  assert.equal(approvals.at(-1)?.reason, RULE_TARGETS_REASON);
+  // The same for cat, Always allowed here and its file swapped for a link.
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'notes');
+  await state.options.canUseTool('Bash', { command: 'cat notes.txt' }, { signal: new AbortController().signal, toolUseID: 's-cat-card' });
+  assert.equal(await decide('cat notes.txt'), undefined);
+  fs.rmSync(path.join(dir, 'notes.txt'));
+  fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'notes.txt'));
+  assert.equal((await decide('cat notes.txt'))?.permissionDecision, 'ask');
   state.close!();
 });
 

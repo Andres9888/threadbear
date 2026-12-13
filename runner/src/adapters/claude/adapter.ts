@@ -650,6 +650,8 @@ class ClaudeSession implements AgentSession {
   // The thread's saved Always allow rules this session has (planRuleCovers),
   // and the tools Plan first's second hook is for, fixed at the start.
   private savedRules = new Set<string>();
+  // Shell calls a saved rule would have answered but onRuleTargets held.
+  private ruleHeld = new Set<string>();
   private planOther = '';
   private planOtherRe = /^$/;
   // Plan files this session wrote (planFileWrite).
@@ -977,13 +979,20 @@ class ClaudeSession implements AgentSession {
   // hook's ask comes before allow rules (Daybreak 252).
   private onRuleTargets(input: HookInput): { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'ask'; permissionDecisionReason: string } } | undefined {
     if (this.mode === 'full' || input.hook_event_name !== 'PreToolUse' || !this.savedRules.size) return undefined;
-    const call = input as { tool_name?: string; tool_input?: unknown; cwd?: unknown };
-    if (call.tool_name !== 'Bash' && call.tool_name !== 'Monitor') return undefined;
+    const call = input as { tool_name?: string; tool_use_id?: unknown; tool_input?: unknown; cwd?: unknown };
+    if (typeof call.tool_name !== 'string' || !SHELL_TOOLS.has(call.tool_name)) return undefined;
     const args = call.tool_input && typeof call.tool_input === 'object' ? (call.tool_input as Record<string, unknown>) : {};
     const name = call.tool_name;
     if (![...this.savedRules].some((r) => planRuleCovers(r, name, args, true))) return undefined;
     const cwd = typeof call.cwd === 'string' && call.cwd ? call.cwd : this.opts.cwd;
-    if (typeof args.command === 'string' && ruleTargetsBound(args.command, cwd, this.opts.cwd)) return undefined;
+    // PowerShell's words aren't a POSIX shell's: always asks.
+    if (name !== 'PowerShell' && typeof args.command === 'string' && ruleTargetsBound(args.command, cwd, this.opts.cwd)) return undefined;
+    // Its card is Mike's alone (no Auto reviewer, which sees only the same
+    // words, no answer from an earlier card's queue, no Always allow).
+    if (typeof call.tool_use_id === 'string') {
+      this.ruleHeld.add(call.tool_use_id);
+      while (this.ruleHeld.size > 500) this.ruleHeld.delete(this.ruleHeld.values().next().value!);
+    }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: RULE_TARGETS_REASON } };
   }
   // Whether a rule for this tool could be held to Plan first by a hook of
@@ -1499,8 +1508,10 @@ class ClaudeSession implements AgentSession {
       return { behavior: 'deny', message: ans.message || 'The user dismissed the question without answering.', toolUseID: o.toolUseID };
     }
     // Answered on an earlier card, with the call it was queued behind.
+    const ruleHeld = this.ruleHeld.delete(o.toolUseID);
     const answered = sub ? undefined : this.queuedAnswers.get(o.toolUseID);
-    if (answered) {
+    if (answered && ruleHeld) this.queuedAnswers.delete(o.toolUseID);
+    else if (answered) {
       this.queuedAnswers.delete(o.toolUseID);
       if (answered.decision === 'deny') return { behavior: 'deny', message: QUEUED_DENIED, toolUseID: o.toolUseID, decisionClassification: 'user_reject' };
       // Allowed only as it was shown (Codex review): a hook that changed
@@ -1541,7 +1552,7 @@ class ClaudeSession implements AgentSession {
     if (!sub) for (const out of this.normalizer.beforeApproval(o.toolUseID, name, input)) this.sink.output(out);
     const title = toolTitle(name, input, this.opts.cwd);
     // A code write's title already says why it asks.
-    const reason = outsideSend ? (name.startsWith('mcp__threadbear__') ? OUTSIDE_TB_REASON : OUTSIDE_SEND_REASON) : code ? undefined : askReason(o.decisionReason, o.decisionReasonType);
+    const reason = outsideSend ? (name.startsWith('mcp__threadbear__') ? OUTSIDE_TB_REASON : OUTSIDE_SEND_REASON) : code ? undefined : ruleHeld ? RULE_TARGETS_REASON : askReason(o.decisionReason, o.decisionReasonType);
     // The rest of the reply's calls that will ask, on the same card.
     let waiting: WaitingCard | undefined;
     if (!sub && !plan) {
@@ -1552,7 +1563,7 @@ class ClaudeSession implements AgentSession {
     // "Always allow" would defeat a tool that's meant to ask every time.
     // Nor kept in Plan first, nor for a tool no hook could hold to Plan
     // first later (planOtherMatcher is fixed when the session starts).
-    const offerAlways = !plan && !code && !outsideSend && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan' && this.holdable(name);
+    const offerAlways = !plan && !code && !outsideSend && !ruleHeld && !o.suppressAlwaysAllowRule && !this.deps.alwaysAsk?.has(name) && this.mode !== 'plan' && this.holdable(name);
     let ans: Awaited<ReturnType<SessionSink['requestApproval']>>;
     try {
       ans = await this.sink.requestApproval({
@@ -1566,7 +1577,7 @@ class ClaudeSession implements AgentSession {
         // Full access (with no hold) lets everything through but a plan and
         // the tools that always ask, so picking it answers the rest.
         ...(name !== 'ExitPlanMode' && !this.deps.alwaysAsk?.has(name) ? { fullAllows: true } : {}),
-        ...(outsideSend ? { noReview: true as const, outsideHold: true as const } : {}),
+        ...(outsideSend ? { noReview: true as const, outsideHold: true as const } : ruleHeld ? { noReview: true as const } : {}),
         signal: o.signal,
         ...(waiting?.queued.length ? { queued: waiting.queued } : {}),
       });

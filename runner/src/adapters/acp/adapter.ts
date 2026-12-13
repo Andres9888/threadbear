@@ -2198,7 +2198,12 @@ export class AcpSession implements AgentSession {
     // And only while each of its words names what it reads as, links and
     // all (targetsBound, Daybreak 252): checked each time, so a pull that
     // puts a link on the way to one makes it ask again.
-    const rule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) && targetsBound(argv.slice(1), where) ? commandRule(argv, where) : null;
+    const textRule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
+    const rule = textRule && targetsBound(argv!, where) ? textRule : null;
+    // A saved rule with its words whose files have moved under it: the card
+    // that follows is Mike's alone, never Auto's reviewer, which sees only
+    // the same words.
+    const ruleHeld = Boolean(textRule && !rule && this.mode !== 'plan' && this.rules.has(textRule));
 
     const reqContent = Array.isArray(p.toolCall?.content) ? p.toolCall.content : [];
     const dedup = <T,>(items: T[]): T[] => {
@@ -2268,6 +2273,7 @@ export class AcpSession implements AgentSession {
     // A saved rule doesn't stand in for a file that runs as code, nor apply
     // in Plan first, where every change waits on Mike (Daybreak 232).
     if (!code && rule && this.mode !== 'plan' && this.rules.has(rule)) return this.answer(id, options, true, callId);
+    if (ruleHeld) this.sink.output({ kind: 'event', event: { type: 'system.note', text: `An Always allow rule covers "${firstLineSafely(command, 80, '…')}", but a file or folder it names is now a link (or has a second name), so it asks again.` } });
 
     const title = command
       ? firstLineSafely(command, 200, '…')
@@ -2384,6 +2390,7 @@ export class AcpSession implements AgentSession {
         return (this.inFolder(abs) && !hasExtraLinks(fileId(abs))) || isExplicitDiskPath(s);
       });
     const opaque =
+      ruleHeld ||
       relative ||
       ((reachesOut || readSearchReachesOut) && !readOnlyExplicitOutside) ||
       !consistent ||
@@ -2471,6 +2478,12 @@ export class AcpSession implements AgentSession {
     // isn't where it would run now (Codex's second look, 10 Nov).
     if (allow && !fullAllow && !external && kind === 'execute' && (named.length ? JSON.stringify(resolve()) !== JSON.stringify(places) : realFolder(this.opts.cwd) !== baseReal)) {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `The folder for "${firstLineSafely(command, 80, '…')}" changed while it waited for an answer, so it wasn't run. The agent can ask again.` } });
+      return this.answer(id, options, false, callId);
+    }
+    // A word that named a plain file when the card showed it and is a link
+    // now: what was allowed isn't what would run (Daybreak 252).
+    if (allow && !fullAllow && rule && !targetsBound(argv!, where)) {
+      this.sink.output({ kind: 'event', event: { type: 'system.note', text: `A file or folder "${firstLineSafely(command, 80, '…')}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.` } });
       return this.answer(id, options, false, callId);
     }
     if (a.decision === 'allowAlways' && !code && this.mode !== 'plan') {

@@ -757,7 +757,20 @@ test('a saved command rule asks again once a folder its command names is a link 
   assert.notDeepEqual(b[0], allowed);
   assert.equal(r.cards.length, 1);
   assert.equal(r.cards[0].canAlwaysAllow, false);
+  assert.equal(r.cards[0].noReview, true, "Mike's alone, never Auto's reviewer");
   assert.ok(fs.existsSync(path.join(outside, 'x')));
+  // A file swapped for a link, the same.
+  fs.writeFileSync(path.join(home, 'notes.txt'), 'notes');
+  (s as unknown as { rules: Set<string> }).rules.add(commandRule(['cat', 'notes.txt'], home));
+  const c = fakeRequest(r, s, { toolCallId: 'c', kind: 'execute', rawInput: { command: 'cat notes.txt' } });
+  await until(() => c.length === 1);
+  assert.deepEqual(c[0], allowed);
+  fs.rmSync(path.join(home, 'notes.txt'));
+  fs.symlinkSync(path.join(outside, 'x'), path.join(home, 'notes.txt'));
+  const d = fakeRequest(r, s, { toolCallId: 'd', kind: 'execute', rawInput: { command: 'cat notes.txt' } });
+  await until(() => d.length === 1);
+  assert.notDeepEqual(d[0], allowed);
+  assert.equal(r.cards.length, 2);
   fs.rmSync(outside, { recursive: true, force: true });
 });
 

@@ -23,7 +23,7 @@ import { PATCH_FOLDER_REFUSED } from '../../src/code-writes.ts';
 import { remoteCardShowsAll } from '../../src/tools.ts';
 import type { QuestionAnswer, QuestionRequest, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import type { CommandExecutionRequestApprovalParams } from '../../src/adapters/codex/types.ts';
-import { shellSegments, shellTargetsBound } from '../../src/command-targets.ts';
+import { shellSegments, shellTargetsBound, targetsBound } from '../../src/command-targets.ts';
 
 // A real folder: a rule only answers a command whose folder is there, as
 // its own path (command-targets.ts).
@@ -431,6 +431,53 @@ test('Daybreak 252: a shell command splits into words every shell would agree on
   assert.equal(shellTargetsBound('cd - && cat x', dir), false, 'a cd that says no folder');
   assert.equal(shellTargetsBound('popd; cat x', dir), false);
   assert.equal(shellTargetsBound('cat x', `${dir}/docs/..`), false, 'a folder not given as its own path');
+});
+
+// Gemini's review of the first round (13 Dec 2026).
+test('Daybreak 252: a missing folder before .., clustered options and links followed inside a folder all stop a rule', () => {
+  const { dir, outside } = repo();
+  fs.symlinkSync(outside, path.join(dir, 'docs', 'out'));
+  assert.equal(targetsBound(['mkdir', '-p', 'docs/tmp/../out/pwn'], dir), false, 'mkdir -p makes docs/tmp, then goes through the link');
+  assert.equal(targetsBound(['mkdir', '-p', 'docs/tmp/../sub/new'], dir), true);
+  assert.equal(targetsBound(['base64', '-Dodocs/out/x', '-i', 'docs/summary.txt'], dir), false, '-D and -o clustered');
+  assert.equal(targetsBound(['grep', '-ifdocs/out/x', 'docs/summary.txt'], dir), false);
+  assert.equal(targetsBound(['curl', '-F', 'f=@docs/out/x'], dir), false);
+  assert.equal(targetsBound(['grep', '-Rn', 'TODO', 'docs/sub'], dir), false, 'grep -R follows links inside');
+  assert.equal(targetsBound(['grep', '-rn', 'TODO', 'docs/sub'], dir), true);
+  assert.equal(targetsBound(['du', '-L', 'docs/sub'], dir), false);
+  assert.equal(targetsBound(['tree', '-l', 'docs/sub'], dir), false);
+  assert.equal(targetsBound(['ls', '-la', 'docs/sub'], dir), true);
+  // The program itself can have second names (grep, egrep and fgrep).
+  assert.equal(targetsBound(['/usr/bin/grep', 'x', 'docs/summary.txt'], dir), true);
+});
+
+test('Daybreak 252: the card after a held rule is Mike\'s alone, and a link made while it waits stops the command', async () => {
+  const { dir, sentinel } = repo();
+  const rule = commandRule(['cat', 'docs/summary.txt'], dir);
+  fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
+  fs.symlinkSync(sentinel, path.join(dir, 'docs', 'summary.txt'));
+  const h = harness([rule]);
+  h.answerWith(async () => ({ decision: 'deny' }));
+  h.a.handle(0, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  h.a.handle(1, 'execCommandApproval', { conversationId: 't', callId: 'c1', command: ['cat', 'docs/summary.txt'], cwd: dir, reason: null }, { fromChild: false });
+  await flush();
+  assert.deepEqual(h.asked.map((a) => a.noReview), [true, true], "never Auto's reviewer");
+  assert.match(h.notes[0] ?? '', /Always allow rule covers "cat docs\/summary\.txt"/);
+  // A plain file when the card showed it, a link by the time it's answered.
+  fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
+  fs.writeFileSync(path.join(dir, 'docs', 'summary.txt'), 'notes');
+  const w = harness();
+  let release!: (a: ToolApprovalAnswer) => void;
+  w.answerWith(() => new Promise((r) => (release = r)));
+  w.a.handle(2, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  await flush();
+  assert.equal(w.asked[0]?.canAlwaysAllow, true);
+  fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
+  fs.symlinkSync(sentinel, path.join(dir, 'docs', 'summary.txt'));
+  release({ decision: 'allowAlways' });
+  await flush();
+  assert.deepEqual(w.replies.map((r) => r.result), [{ decision: 'decline' }]);
+  assert.deepEqual(w.added, [], 'and no rule kept');
 });
 
 test('Daybreak 252: a changed folder, a hard link, a link in an option or behind -f, and a folder that is not its own path all stop a rule', async (t) => {

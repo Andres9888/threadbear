@@ -263,21 +263,30 @@ export function plainArgv(p: CommandExecutionRequestApprovalParams): string[] | 
 export function ruleFor(p: CommandExecutionRequestApprovalParams, cwd: string): string | null {
   const argv = plainArgv(p);
   const where = p.cwd || cwd;
-  if (!argv || !targetsBound(argv.slice(1), where)) return null;
+  if (!argv || !targetsBound(argv, where)) return null;
   return commandRule(argv, where);
 }
 
 export function commandAllowed(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): boolean {
+  return ruleMatch(p, rules, cwd) === 'allowed';
+}
+
+// 'allowed' when a saved rule answers the command; 'held' when one has its
+// words and folder but a word of it no longer names what it did
+// (targetsBound): its card is Mike's alone, never Auto's reviewer, which
+// sees only the same words.
+export function ruleMatch(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): 'allowed' | 'held' | undefined {
   const argv = plainArgv(p);
-  if (!argv) return false;
+  if (!argv) return undefined;
   const where = p.cwd || cwd;
-  if (!targetsBound(argv.slice(1), where)) return false;
   for (const r of rules) {
     const rule = ruleCommand(r);
-    if (rule && rule.cwd === where && rule.argv.length === argv.length && rule.argv.every((w, i) => argv[i] === w)) return true;
+    if (rule && rule.cwd === where && rule.argv.length === argv.length && rule.argv.every((w, i) => argv[i] === w)) return targetsBound(argv, where) ? 'allowed' : 'held';
   }
-  return false;
+  return undefined;
 }
+
+export const RULE_HELD_NOTE = (command: string) => `An Always allow rule covers "${command}", but a file or folder it names is now a link (or has a second name), so it asks again.`;
 
 // ---- Handling requests
 
@@ -462,10 +471,13 @@ export class CodexApprovals {
     const where = resolvedCwd ?? rawCwd;
     const withWhere = { ...p, cwd: where };
     const rule = stdin || network ? null : ruleFor(withWhere, where);
-    if (this.deps.fullAccess?.() || commandAllowed(withWhere, this.savedRules(), where)) {
+    const match = stdin || network ? undefined : ruleMatch(withWhere, this.savedRules(), where);
+    if (this.deps.fullAccess?.() || match === 'allowed') {
       this.deps.reply(id, { decision: 'accept' });
       return;
     }
+    const held = match === 'held';
+    if (held) this.deps.note(RULE_HELD_NOTE(firstLine(inner, 80)));
     let title = firstLine(inner) || 'Run a command';
     if (stdin) title = `Send input to a running command${inner ? `: ${firstLine(inner)}` : ''}`;
     else if (network) title = `Allow network access to ${network.host}${inner ? ` for ${firstLine(inner)}` : ''}`;
@@ -480,7 +492,7 @@ export class CodexApprovals {
     // writeStdin hides the bytes sent, a missing command string omits what runs,
     // an unresolvable/ambiguous cwd hides where it runs, and any extra
     // permissions field widens the grant past this one command.
-    const opaque = (p.kind ?? 'command') !== 'command' || !raw.trim() || !resolvedCwd || Boolean((p as Record<string, unknown>).additionalPermissions);
+    const opaque = held || (p.kind ?? 'command') !== 'command' || !raw.trim() || !resolvedCwd || Boolean((p as Record<string, unknown>).additionalPermissions);
     this.ask(
       id,
       'item/commandExecution/requestApproval',
@@ -489,6 +501,12 @@ export class CodexApprovals {
         const allow = a.decision === 'allow' || a.decision === 'allowAlways';
         if (allow && resolveCommandCwd(rawCwd, baseCwd) !== resolvedCwd) {
           this.deps.note(`The folder for "${firstLine(inner, 80) || 'this command'}" changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
+          return { decision: 'decline' };
+        }
+        // A word that named a plain file when the card showed it and is a
+        // link now: what was allowed isn't what would run (Daybreak 252).
+        if (allow && rule && !this.deps.fullAccess?.() && !ruleFor(withWhere, where)) {
+          this.deps.note(`A file or folder "${firstLine(inner, 80) || 'this command'}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: 'decline' };
         }
         if (a.decision === 'allowAlways' && rule && !this.deps.planFirst?.()) this.deps.addRules([rule]);
@@ -861,17 +879,20 @@ export class CodexApprovals {
       cwd: where,
       reason: p.reason,
     };
-    if (this.deps.fullAccess?.() || commandAllowed(asV2, this.savedRules(), where)) {
+    const match = ruleMatch(asV2, this.savedRules(), where);
+    if (this.deps.fullAccess?.() || match === 'allowed') {
       this.deps.reply(id, { decision: 'approved' });
       return;
     }
+    const held = match === 'held';
+    if (held) this.deps.note(RULE_HELD_NOTE(firstLine(asV2.command ?? '', 80)));
     const rule = ruleFor(asV2, where);
     const input: Record<string, unknown> = { command: asV2.command, cwd: where };
     if (resolvedCwd && resolvedCwd !== rawCwd) input['cwd as given'] = rawCwd;
     if (p.reason) input.reason = p.reason;
     const card = cardInput(input, ['command', 'cwd', 'cwd as given']);
     if (card.tooLong) return this.tooLong(id, card.tooLong, { decision: 'abort' });
-    const opaque = !allStrings || argv.length === 0 || !(asV2.command ?? '').trim() || !resolvedCwd;
+    const opaque = held || !allStrings || argv.length === 0 || !(asV2.command ?? '').trim() || !resolvedCwd;
     this.ask(
       id,
       'execCommandApproval',
@@ -881,6 +902,10 @@ export class CodexApprovals {
         if (allow && resolveCommandCwd(rawCwd, baseCwd) !== resolvedCwd) {
           this.deps.note(`The folder for "${firstLine(asV2.command ?? '', 80) || 'this command'}" changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: { denied: { rejection: 'The folder changed while waiting for approval.' } } };
+        }
+        if (allow && rule && !this.deps.fullAccess?.() && !ruleFor(asV2, where)) {
+          this.deps.note(`A file or folder "${firstLine(asV2.command ?? '', 80) || 'this command'}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
+          return { decision: { denied: { rejection: 'A file or folder the command names changed while waiting for approval.' } } };
         }
         if (a.decision === 'allowAlways' && rule && !this.deps.planFirst?.()) this.deps.addRules([rule]);
         return { decision: legacyDecision(a) };
