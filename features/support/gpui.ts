@@ -263,7 +263,11 @@ export class GpuiDriver implements Driver {
     const fixtures = process.env.TB_MOCK_FIXTURES ? ['--fixtures', process.env.TB_MOCK_FIXTURES] : [];
     if (!process.env.TB_RUNNER_HOME) {
       this.child(process.execPath, [path.join(root, 'mock-runner/server.mjs'), '--data-dir', this.home, '--port', '0', '--quiet', '--ready-file', ready, ...fixtures], { TB_MOCK_NO_REMOTE: process.env.TB_MOCK_REMOTE ? '' : '1' });
-      await waitForFile(ready, 'The mock runner', 15_000);
+      try {
+        await waitForFile(ready, 'The mock runner', 15_000);
+      } catch (error) {
+        throw new Error(`${(error as Error).message}. It said:\n${printed(this.log).slice(-4000)}`);
+      }
     }
     await this.launchApp();
   }
