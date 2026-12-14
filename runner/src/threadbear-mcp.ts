@@ -35,7 +35,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -67,6 +67,7 @@ type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 export type ThreadControl = {
   hello: Runner['hello'];
+  getReview?: (threadId: string, reviewId: string) => Aw<ReturnType<Runner['getReview']>>;
   createReview?: (...args: Parameters<Runner['createReview']>) => Aw<ReturnType<Runner['createReview']>>;
   createButton?: (...args: Parameters<Runner['createButton']>) => Aw<ReturnType<Runner['createButton']>>;
   folderPanel?: (...args: Parameters<Runner['folderPanel']>) => ReturnType<Runner['folderPanel']>;
@@ -491,6 +492,27 @@ export function buildThreadbearTools(
     if (me && !work.size) return;
     markNoted('away', events);
     throw new Error(awayNudge(how, [...work]));
+  };
+  const hasPendingComparison = async (ask: Ask): Promise<boolean> => {
+    for (const { url } of ask.links ?? []) {
+      if (!/^review:/i.test(url)) continue;
+      try {
+        const lookup = control.getReview?.(selfId, url.slice('review:'.length));
+        const result = await inTime(Promise.resolve(lookup), ID_LIST_TIMEOUT_MS, 'Could not read the comparison');
+        if (result?.review.status === 'pending') return true;
+      } catch {
+        // A missing or ambiguous review link can't supply the choices.
+      }
+    }
+    return false;
+  };
+  const checkApprovalChoices = async (asks: Ask[]): Promise<void> => {
+    // Active coordinators can inherit answers from a task (coordinatorNote).
+    if (opts.coordinators?.()?.isActive(selfId)) return;
+    for (const [index, ask] of asks.entries()) {
+      if (!isMissingApprovalChoices(ask) || await hasPendingComparison(ask)) continue;
+      throw new Error(`${APPROVAL_CHOICES_REQUIRED} Give asks[${index}].options at least two { label, does } answers, including a way to decline. If you need them to write or attach something, state the step directly, like “Attach a screenshot.” Keep any links and the other questions. Then call end_turn again.`);
+    }
   };
   const checkPlainCard = (needs: string, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): void => {
     if (opts.plainCardNote === false || alreadyNoted('plainCard', events, plainCardNudged(events))) return;
@@ -2056,7 +2078,7 @@ export function buildThreadbearTools(
   const answerOptions = z.array(z.object({
     label: z.string().trim().min(1).describe('Answer in 1 to 4 words.'),
     does: z.string({ error: ANSWER_DESCRIPTION_REQUIRED }).trim().min(1, ANSWER_DESCRIPTION_REQUIRED).describe('What picking it does, up to 90 characters.'),
-  }, { error: ANSWER_DESCRIPTION_REQUIRED })).max(6).optional().describe('Give 2 to 4 answers per decision. The user can also write their own.');
+  }, { error: ANSWER_DESCRIPTION_REQUIRED })).max(6).optional().describe('Give 2 to 4 options per decision, even yes/no or with a link.');
 
   // end_turn with one reply (docs/protocol/needs-you.md, "One reply"): the card and
   // a headline; the reply is the message the agent writes next. Nothing to
@@ -2127,6 +2149,7 @@ export function buildThreadbearTools(
         checkKeepsAnswer(input);
         const repeat = repeatEndTurn(events, input);
         if (repeat) return repeat;
+        if (needs === 'you') await checkApprovalChoices(asks);
         checkFindings(input, needs, events);
         const signIns = await turnSignIns(events, opts.gateway?.(), opts.gatewayHealth);
         const missing = uncovered(signIns, needs === 'you' ? asks : []);
@@ -2254,7 +2277,9 @@ export function buildThreadbearTools(
         const asks = parsed?.asks;
         // Before NO_REPLY: a first call refused for that stands as the card,
         // put-away and all, if the agent writes its reply and stops.
-        await checkAway({ ...args, needs }, await turnEvents());
+        const initialEvents = await turnEvents();
+        await checkAway({ ...args, needs }, initialEvents);
+        if (needs === 'you' && (!takenEndTurn(initialEvents, SERVER_NAME) || control.cardReopened?.(selfId))) await checkApprovalChoices(asks ?? []);
         checkKeepsAnswer(args);
         // A summary is the reply (the runner writes it into the thread).
         // No reply yet: refused, so the agent writes one. An error result

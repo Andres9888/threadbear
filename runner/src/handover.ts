@@ -1196,6 +1196,11 @@ export class ThreadRouter implements ThreadControl {
     return e ? e.call('threads.send', { threadId, text, images, ...own, ...(opts.answers ? { answers: opts.answers } : {}), ...(opts.ceiling ? { ceiling: opts.ceiling } : {}), ...(opts.notOwner ? { notOwner: true } : {}), ...(opts.outside ? { outside: opts.outside } : {}), ...(opts.sender ? { sender: opts.sender } : {}) }) : this.runner.send(threadId, text, images, opts);
   }
 
+  async getReview(threadId: string, reviewId: string): Promise<ReturnType<Runner['getReview']>> {
+    const e = this.away(threadId);
+    return e ? e.call('reviews.get', {threadId, reviewId}) : this.runner.getReview(threadId, reviewId);
+  }
+
   async createReview(threadId: string, input: Parameters<Runner['createReview']>[1]): Promise<ReturnType<Runner['createReview']>> {
     const e = this.away(threadId);
     return e ? e.call('reviews.create', {threadId, ...input}) : this.runner.createReview(threadId, input);

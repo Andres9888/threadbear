@@ -47,8 +47,14 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   with a stale schema. A rejected call missing descriptions cannot become
   the fallback card if the model stops there. The same check covers choices
   a coordinator inherits from a saved question. The coordinator adds a
-  description to its own “Not now” answer. An ask without choices can
-  still omit options.
+  description to its own “Not now” answer.
+  For ordinary threads the runner checks each direct approval question
+  ("Merge PR #407?", "Should I send it?") on every call. It asks the agent
+  to supply at least two answers on that question, even if it links to a PR
+  or another question already has answers. A refused card with missing
+  choices cannot become the fallback. Free-form questions and steps can
+  omit options. A comparison can carry the choices in its review window.
+  Coordinators check their own choices, including answers from saved tasks.
   `suggested` is the index of the
   agent's own pick (dropped unless it points at an option). `links` (up
   to three) are where to go to do it or judge it, `{ title, url }`: a web
