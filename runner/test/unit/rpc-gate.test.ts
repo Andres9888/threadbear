@@ -200,6 +200,8 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['cloudTokens.make', { accountId: 'claude-3' }, /cloud token is the user's/],
   ['cloudTokens.set', { accountId: 'claude-3', token: 'x' }, /cloud token is the user's/],
   ['cloudTokens.useMac', { accountId: 'claude-3' }, /cloud token is the user's/],
+  ['threads.create', { text: 'x', persistentOnce: true }, /Only the user can choose Persistent/],
+  ['threads.send', { threadId: THEM.ask, text: 'x', persistentOnce: true }, /Only the user can choose Persistent/],
   ['threads.create', { text: 'x', fastOnce: 'claude' }, /Only the user can choose Send fast once/],
   ['threads.send', { threadId: THEM.ask, text: 'x', fastOnce: 'codex' }, /Only the user can choose Send fast once/],
   ['threads.create', { text: 'x', serviceId: 'virtual-1' }, /virtual runner is the user's/],

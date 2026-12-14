@@ -3117,6 +3117,55 @@ test('markSeen on an already-seen thread is a no-op and does not emit thread.upd
 
 
 
+test('Persistent once follows one local Codex message, never a steering message or another provider', () => {
+  const accounts = new FakeAccounts(withCodex([{ id: 'astra', model: 'astra', title: 'Astra', effortLevels: ['high', 'persistent'] }]));
+  const h = makeHarness(tmpDir(), {}, { accounts });
+  const { thread } = create(h, { accountId: 'codex-main', model: 'astra', effort: 'high', persistentOnce: true });
+  const s = h.codex.last;
+  assert.equal(s.sent[0].persistentOnce, true);
+  s.init();
+  assert.throws(() => h.runner.send(thread.id, 'steer', [], { persistentOnce: true }), /running/);
+  s.result('interrupted');
+  h.runner.send(thread.id, 'ordinary');
+  assert.equal(s.sent.at(-1)?.persistentOnce, undefined);
+  assert.equal(h.runner.get(thread.id).effort, 'high');
+  s.result();
+  h.runner.send(thread.id, 'one more', [], { persistentOnce: true });
+  assert.equal(s.sent.at(-1)?.persistentOnce, true);
+  const other = create(h, { persistentOnce: true });
+  assert.equal(h.adapter.last.sent[0].persistentOnce, undefined);
+  assert.ok(h.events(other.thread.id).some(e => e.type === 'system.note' && e.text.includes('Persistent')));
+});
+
+test('Persistent once checks the new default after clearing an explicit model', () => {
+  const accounts = new FakeAccounts(withCodex([
+    { id: 'astra', model: 'astra', title: 'Astra', effortLevels: ['high', 'persistent'] },
+    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'Sol', effortLevels: ['high'] },
+  ]));
+  const h = makeHarness(tmpDir(), {}, { accounts });
+  const { thread } = create(h, { accountId: 'codex-main', model: 'astra' });
+  const s = h.codex.last;
+  s.init(undefined, 'astra');
+  s.result();
+  h.runner.update({ threadId: thread.id, model: null });
+  h.runner.send(thread.id, 'ordinary', [], { persistentOnce: true });
+  assert.equal(s.sent.at(-1)?.persistentOnce, undefined);
+});
+
+test('Persistent once survives a fresh retry of the same message after a missing Codex session', async () => {
+  const accounts = new FakeAccounts(withCodex([{ id: 'astra', model: 'astra', title: 'Astra', effortLevels: ['high', 'persistent'] }]));
+  const h = makeHarness(tmpDir(), {}, { accounts });
+  const { thread } = await folderGone(h, { accountId: 'codex-main', model: 'astra' }, h.codex);
+  h.runner.send(thread.id, 'keep checking', [], { persistentOnce: true });
+  await tick();
+  const resumed = h.codex.last;
+  assert.equal(resumed.sent[0].persistentOnce, true);
+  resumed.sink.exited(new SessionNotFoundError('gone'));
+  await tick();
+  assert.notEqual(h.codex.last, resumed);
+  assert.equal(h.codex.last.sent[0].persistentOnce, true);
+});
+
 test('Send fast once follows only the requested turn and provider', () => {
   const home = tmpDir();
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { sendFastOnce: true } }));

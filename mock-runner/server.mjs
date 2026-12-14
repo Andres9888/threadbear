@@ -94,7 +94,7 @@ const codexModels = [
   { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Frontier model for complex work', effortLevels: CODEX_EFFORTS, defaultEffort: 'low' },
   { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: CODEX_EFFORTS.slice(0, 5), defaultEffort: 'medium' },
   // Codex lists Persistent mode as a level of its own for the models that have it.
-  { id: 'gpt-6.3-astra', model: 'gpt-6.3-astra', title: 'GPT-6.3-Astra', description: 'Our most capable and intuitive model', effortLevels: [...CODEX_EFFORTS, 'persistent'], defaultEffort: 'medium' },
+  { id: 'gpt-6.3-astra', supportsFastMode: true, model: 'gpt-6.3-astra', title: 'GPT-6.3-Astra', description: 'Our most capable and intuitive model', effortLevels: [...CODEX_EFFORTS, 'persistent'], defaultEffort: 'medium' },
 ];
 // Usage as the runner reports it from Token Stats' limits.json and live
 // readings, relative to now so reset times stay in the future. `extra`
@@ -1294,7 +1294,7 @@ async function dispatch(client, method, p) {
       }
       return {
         runnerVersion, protocol: 1, accounts: publicAccounts(),
-        defaults: oldRunner ? { ...defaults, poolId: undefined } : defaults, ...(oldRunner ? {} : { clis, updates, pools, experiments: mockExperiments() }),
+        defaults: oldRunner ? { ...defaults, poolId: undefined } : defaults, ...(oldRunner ? {} : { clis, updates, pools, supportsPersistentOnce: true, experiments: mockExperiments() }),
       };
     // Moving a thread to another runner (docs/protocol.md): a guess from
     // "that runner", and a move that only marks the row, for the app's
@@ -1610,7 +1610,7 @@ async function dispatch(client, method, p) {
     }
     case 'threads.send': {
       const t = need(p.threadId);
-      lastSendSpeed = { text: p.text, speed: p.fastOnce ?? 'ordinary' };
+      lastSendSpeed = { text: p.text, speed: p.persistentOnce ? 'persistent' : p.fastOnce ?? 'ordinary' };
       // A message declines any secret card still open, first (docs/
       // protocol/threads.md, "Secrets"), as the real runner does.
       const resolved = new Set(t.events.filter((e) => e.type === 'approval.resolved').map((e) => e.approvalId));

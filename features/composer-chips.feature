@@ -174,24 +174,25 @@ Feature: The chips under the message box
     Then the "model" menu has no row "[ ] High"
     And the "model" menu has no row "[x] High"
 
-  # Codex's Persistent mode (12 Dec 2026): a switch under the effort bar, only
-  # for a model whose model list offers it. Off goes back to the level the
-  # thread runs at with none picked: this login's own, High.
-  @composer.modelpicker
-  Scenario: Persistent mode is a switch for a Codex model that offers it
+  @composer.modelpicker @composer.schedulefromsend @composer.sendfastonce
+  Scenario: Send once in Persistent mode leaves the next Return at normal effort
+    When I type "Keep checking the build" in the composer
+    Then right-clicking Send doesn't offer "Send once in Persistent mode"
     When I open the model picker
     And I click "Pool: Personal" in the model picker
     And I click "Provider: Codex" in the model picker
     And I click "GPT-6.3-Astra" in the model picker
-    Then the "model" menu has a row "[ ] Persistent mode"
-    When I pick "Persistent mode" from the "model" menu
-    Then the model chip says "Personal · GPT-6.3-Astra · Persistent"
-    And the "model" menu has a row "[x] Persistent mode"
-    When I pick "Persistent mode" from the "model" menu
-    Then the model chip says "Personal · GPT-6.3-Astra · High"
-    When I open the model picker
-    And I click "GPT-6.1-Sol" in the model picker
     Then the "model" menu has no row "[ ] Persistent mode"
+    And the model chip says "Personal · GPT-6.3-Astra · Low"
+    And right-clicking Send offers "Send fast once | Send once in Persistent mode | Schedule…"
+    When I open the Send menu from the corner arrow
+    Then the Send menu offers "Send once in Persistent mode" and a time for when tokens reset
+    When I press Escape
+    And I right-click Send and choose "Send once in Persistent mode"
+    Then the runner received "Keep checking the build" at "persistent" speed
+    When I type "How did it go?" in the composer
+    And I press Return
+    Then the runner received "How did it go?" at "ordinary" speed
 
   # The Login line under the effort levels (Mike's pick, 12 Nov): the Swift
   # app is frozen with its "Pinned to … · Unpin" line, so these are GPUI's.
@@ -286,20 +287,18 @@ Feature: The chips under the message box
     And I press Return
     Then the runner received "And the line?" at "ordinary" speed
 
-  # The arrow beside Send and its quick times are the GPUI app's; the Swift
-  # app is frozen.
   @composer.schedulefromsend
-  Scenario: The arrow beside Send offers quick times to send the message later
-    When I open the Send later menu beside Send
-    Then the Send later menu offers "Send tomorrow at 9 am…" and a time for when tokens reset
+  Scenario: The corner arrow on Send offers quick times to send the message later
+    When I open the Send menu from the corner arrow
+    Then the Send menu offers "Send tomorrow at 9 am…" and a time for when tokens reset
 
   # Settings > Appearance > Message box (Mike, 5 Dec): the arrow goes, the
   # right-click menu stays.
   @composer.schedulefromsend
-  Scenario: Turning off the Send later arrow hides it but keeps Send's right-click menu
+  Scenario: Turning off the corner arrow hides it but keeps Send's right-click menu
     When I open Settings on "appearance"
-    And I press "Show the arrow beside Send" in Settings
-    Then there's no Send later arrow beside Send
+    And I press "Show the corner arrow on Send" in Settings
+    Then there's no corner arrow on Send
     And right-clicking Send offers "Schedule…"
 
   @composer.schedulefromsend

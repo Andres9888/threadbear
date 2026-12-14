@@ -1757,8 +1757,9 @@ project id and time, so a rewrite that lost something can be put back.
 A schedule sends a message at a set time, once or over and over: to a
 thread, or to a new thread each time (a morning summary, say). Make one in
 the Scheduled view (⌘2), or ask an agent ("look at this again every weekday
-at 9"). To send what's in the message box later, click the arrow beside
-Send, or right-click Send: **Send tonight at 9 pm…** (until 9 pm), **Send
+at 9"). To send what's in the message box later, click the small arrow in
+the bottom right of Send or right-click Send. **Send tonight at 9 pm…**
+(until 9 pm), **Send
 tomorrow at 9 am…** and **Send when tokens reset…** each open the schedule
 editor on Once with that time filled in, ready to check and save, and
 **Schedule…** opens it for any other time or a repeat. When tokens reset is
@@ -1766,10 +1767,10 @@ a minute after the thread's login has room again (or, on a pool, the first
 of its logins of that kind), or with room left, after the next reset of a
 limit it has used. With old readings, or none saying when, it's greyed out.
 To hide the arrow, turn off Settings > Appearance > Message box > Show
-the Send later arrow; right-clicking Send still offers the same menu.
+the corner arrow on Send. Right-clicking Send still opens the same menu.
 A schedule sends only words, so pictures in the box stay there.
 
-With the **Send fast once** experiment, right-click Send on a local, idle
+With the **Send fast once** experiment, open the Send menu on a local, idle
 thread or a new one with a draft. If the model supports Fast, **Send fast
 once** sends immediately and applies only to that reply. Claude uses paid
 credits and Codex uses more of your allowance. Return sends as usual.
@@ -2129,15 +2130,16 @@ on their current version. Opening the desktop model picker refreshes local Codex
 models in the background, at most once a minute. For another machine the picker
 reads its latest synced list.
 
-Codex models that have **Persistent mode** (GPT-6.3-Astra, when it came out)
-show a Persistent mode switch under the effort levels in the model picker.
-Turn it on and the thread's next turn keeps working on your request for as
-long as it needs, which can be hours or more than a day, and uses your login's
-limits as it goes. The model chip says "Persistent" while it's on. Turn it off,
-or pick an effort level, and the next turn goes back to that level. Which
-models have it comes from Codex's own model list, so the switch only shows for
-those. On the new-thread page it's for that one thread, not every new thread
-after it. Agents can't turn it on for a thread they start.
+For a long task, choose a Codex model that offers Persistent mode, such as
+GPT-6.3-Astra. Type your message, then click the small arrow on Send or
+right-click Send and choose **Send once in Persistent mode**. This sends
+the message immediately. It can run for hours and use more of your login's
+allowance. The next message uses your usual effort.
+
+The option appears when starting a turn on this computer, including the
+first message of a new thread. If an older thread already has Persistent
+set as its effort, choose an ordinary effort in the model picker to turn
+it off.
 
 OpenCode, Cursor and Grok, and other agent CLIs that speak the Agent Client
 Protocol, get threads of their own too. If one is installed and logged in

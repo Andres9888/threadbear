@@ -73,6 +73,15 @@ Claude uses a temporary flag cleared at the result, Codex uses
 `turn/start.serviceTierForTurn`. Neither changes the user's saved settings.
 Older runners advertise no support and ignore the field.
 
+The desktop can also send `persistentOnce: true` on either request when
+`hello.supportsPersistentOnce` is true. The two one-turn options are
+mutually exclusive. The same local user and fresh turn rules apply.
+Only a Codex model listing `persistent` can run it. The runner checks
+again after pool selection and announces a fallback to normal effort.
+The option travels with the queued message. Codex remembers effort, so
+the next turn explicitly restores the normal level, including on resume.
+An existing thread's explicit effort stays unchanged.
+
 ## Queued calls
 
 Claude Code asks about one tool call at a time, and only asks about the

@@ -701,6 +701,8 @@ export class CodexSession implements AgentSession {
   private modelChanged = false;
   private effort?: EffortLevel;
   private effortChanged = false;
+  private initialEffort?: EffortLevel;
+  private restoreEffort?: EffortLevel;
   private mode: PermissionMode;
   // This session's tools include end_turn: a turn that ends without it is
   // sent back once (turnCompleted), as Claude's Stop hook does.
@@ -895,7 +897,16 @@ export class CodexSession implements AgentSession {
     this.inPlan = res.collaborationMode?.mode === 'plan';
     this.sink.output({ kind: 'session', nativeSessionId: thread.id, ...(typeof res.model === 'string' ? { model: res.model } : {}) });
     if (this.proc.version) this.sink.output({ kind: 'cliVersion', version: this.proc.version });
-    if (isEffortLevel(res.reasoningEffort)) this.sink.output({ kind: 'effort', level: res.reasoningEffort });
+    if (isEffortLevel(res.reasoningEffort)) {
+      // A resumed rollout may still carry the last turn's override.
+      const previous = this.effort ?? opts.previousEffort;
+      if (opts.resume && res.reasoningEffort === 'persistent' && previous && previous !== 'persistent') {
+        this.initialEffort = this.restoreEffort = previous;
+      } else {
+        this.initialEffort = res.reasoningEffort;
+      }
+      this.sink.output({ kind: 'effort', level: this.restoreEffort ?? res.reasoningEffort });
+    }
     this.state = 'ready';
     // Traffic that came before we knew our id, through the router now.
     const early = this.early;
@@ -1356,7 +1367,10 @@ export class CodexSession implements AgentSession {
     if (!this.sentCwd || realOrSelf(this.cwd) !== realOrSelf(this.sentCwd)) params.cwd = this.cwd;
     const model = this.model ?? (this.modelChanged ? this.opts.account.defaultModel : undefined);
     if (model) params.model = model;
-    const effort = this.effort ?? (this.effortChanged ? this.ownEffort(model) : undefined);
+    // Codex remembers effort across turns. Send the ordinary level explicitly
+    // on subsequent requests too, even if a command or a failed start intervenes.
+    if (input.persistentOnce) this.restoreEffort = this.normalEffort(model ?? this.liveModel);
+    const effort = input.persistentOnce ? 'persistent' : this.effort ?? this.restoreEffort ?? (this.effortChanged ? this.ownEffort(model) : undefined);
     if (effort) params.effort = effort;
     // "Plan first" is Codex's plan collaboration mode (with the read-only
     // sandbox turnPolicy gives it); its settings need a model by name.
@@ -1367,6 +1381,11 @@ export class CodexSession implements AgentSession {
       this.inPlan = plan;
     }
     return params;
+  }
+
+  private normalEffort(model: string | undefined): EffortLevel {
+    const level = (!this.modelChanged && !this.effortChanged ? this.initialEffort : undefined) ?? this.ownEffort(model);
+    return level && level !== 'persistent' ? level : 'medium';
   }
 
   // Back to "the model's own level" after an effort was set in this
@@ -1417,6 +1436,11 @@ export class CodexSession implements AgentSession {
     const cmd = parseCommand(input.text);
     if (!cmd || !this.threadId) return this.turnStart(params);
     const name = cmd.name.toLowerCase();
+    // These native commands bypass turn/start and inherit the thread's effort.
+    if (this.restoreEffort && (name === 'compact' || (name === 'review' && !params.cwd))) {
+      await this.proc.request('thread/settings/update', { threadId: this.threadId, effort: params.effort });
+      if (turn.interruptRequested) throw new Error('Stopped before the command started.');
+    }
     if (name === 'compact' && params.cwd) {
       this.sentCwd = sentBefore;
       turn.cwd = sentBefore;
@@ -1844,11 +1868,13 @@ export class CodexSession implements AgentSession {
   async setModel(model: string | undefined): Promise<void> {
     if (model !== this.model) this.modelChanged = true;
     this.model = model;
+    if (this.restoreEffort) this.restoreEffort = this.normalEffort(model);
   }
 
   async setEffort(effort: EffortLevel | undefined): Promise<void> {
     if (effort !== this.effort) this.effortChanged = true;
     this.effort = effort;
+    if (this.restoreEffort) this.restoreEffort = this.normalEffort(this.model ?? this.liveModel);
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {

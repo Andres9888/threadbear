@@ -172,7 +172,7 @@ pub(crate) struct OutgoingMessage {
     pub text: String,
     pub images: Vec<ImageRef>,
     pub answers: Value,
-    pub fast_once: Option<&'static str>,
+    pub send_once: Option<crate::composer_send::SendOnce>,
 }
 
 /// What a refused send gives back: the words and pictures, and the picks that
@@ -922,12 +922,12 @@ impl Composer {
     /// at the end of the transcript until the runner has it; it comes back
     /// if the runner doesn't take it.
     pub(crate) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_with_speed(None, window, cx);
+        self.send_with_option(None, window, cx);
     }
 
-    pub(crate) fn send_with_speed(
+    pub(crate) fn send_with_option(
         &mut self,
-        fast_once: Option<&'static str>,
+        send_once: Option<crate::composer_send::SendOnce>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -949,7 +949,7 @@ impl Composer {
             return;
         }
         if self.thread_id.is_none() {
-            return self.send_new_thread(fast_once, window, cx);
+            return self.send_new_thread(send_once, window, cx);
         }
         if self.editing.is_some() {
             return self.send_edit(cx);
@@ -1033,7 +1033,7 @@ impl Composer {
                     text,
                     images: images_to_send,
                     answers,
-                    fast_once,
+                    send_once,
                 },
                 Some(restore),
                 composer,
@@ -1122,7 +1122,7 @@ impl Composer {
     /// stay (greyed, locked) until the thread exists; a failure leaves them.
     fn send_new_thread(
         &mut self,
-        fast_once: Option<&'static str>,
+        send_once: Option<crate::composer_send::SendOnce>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1134,7 +1134,7 @@ impl Composer {
         let stored = self.input.read(cx).value().to_string();
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| {
-                app.send_new_thread(text, images, stored, fast_once, window, cx)
+                app.send_new_thread(text, images, stored, send_once, window, cx)
             });
         }
     }
@@ -2495,8 +2495,8 @@ impl Composer {
             "Resume this coordinator before sending work"
         } else if running {
             "Send (into this turn)"
-        } else if self.fast_provider(cx).is_some() {
-            "Send (Return). Right-click to send fast once"
+        } else if self.schedules_from_send(cx) || !self.send_choices(cx).is_empty() {
+            "Send (Return). Right-click for more options"
         } else {
             "Send (Return)"
         };
@@ -2776,7 +2776,9 @@ impl Render for Composer {
         let locked = creating || moving.is_some();
         let send_button = self.render_send_button(running, creating, cx);
         // Right-click it to send the message later (composer_send.rs).
-        let send_button = self.with_send_menu(send_button, cx);
+        let show_corner =
+            !creating && !self.loading_pictures(cx) && (!running || self.can_send(cx));
+        let send_button = self.with_send_menu(send_button, show_corner, cx);
         let controls = self.render_controls(send_button, window, cx);
         // The box: the limit box, paused coordinator banner and open card, each
         // over a line, then the message.

@@ -47,6 +47,7 @@ function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStarte
 
 export const newThreadsPart = {
   create(this: Runner, params: {
+    persistentOnce?: true;
     fastOnce?: 'claude' | 'codex';
     text: string;
     images?: ImageRef[];
@@ -117,7 +118,7 @@ export const newThreadsPart = {
     const starters = [by?.threadId ?? (by?.kind === 'schedule' ? by.scheduledBy : undefined), ...(by?.kind === 'schedule' ? (by.editedBy ?? []) : [])];
     const outside = params.outside ?? starters.map((id) => (id ? this.threads.get(id)?.rec.outside?.source : undefined)).find(Boolean);
     const turnId = this.sendTo(st, params.text ?? '', params.images ?? [], {
-      fastOnce: params.fastOnce,
+      fastOnce: params.fastOnce, persistentOnce: params.persistentOnce,
       origin: params.origin, wakeReason: params.wakeReason, scheduleId: params.scheduleId,
       ceiling: st.rec.scheduleStartCeiling,
       // Another Mac's thread's words, whatever line they start with (a

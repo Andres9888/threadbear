@@ -361,6 +361,8 @@ export type PendingApproval =
 
 export type Turn = {
   turnId: string;
+  // Retained only for a retry of this same turn on a missing session.
+  persistentOnce?: true;
   // Links its agent's replies have already counted (tallyLinks).
   linksTallied?: Set<string>;
   helperRunId?: string;
@@ -2950,7 +2952,7 @@ export class Runner {
     // before the pack it waits in the queue and moves with the thread.
     if (movingPacked(st.rt.moving)) throw new RpcError(ErrorCode.busy, PACKED_REFUSAL);
     if (!text && images.length === 0 && !opts.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
-    if (opts.fastOnce && st.rt.turn) throw new RpcError(ErrorCode.busy, 'A turn is already running. Send normally to add to it.');
+    if ((opts.fastOnce || opts.persistentOnce) && st.rt.turn) throw new RpcError(ErrorCode.busy, 'A turn is already running. Send normally to add to it.');
     if (opts.sender) this.checkSender(opts.sender);
     // Its turn was made up; a real agent picking it up would only be lost.
     if (st.rec.sample) throw new RpcError(ErrorCode.badParams, "This is one of the tour's sample threads, so nothing can be sent to it. Start a new thread to try it for real.");
@@ -3080,6 +3082,7 @@ export class Runner {
     const turnId = opts.messageId ?? crypto.randomUUID();
     const msg: QueuedSend = { turnId, text: bodyText, images: refs, ...(videoRefs.length ? { videos: videoRefs } : {}) };
     if (opts.fastOnce) msg.fastOnce = opts.fastOnce;
+    if (opts.persistentOnce) msg.persistentOnce = true;
     if (opts.origin) msg.origin = opts.origin;
     // Kept on the message and its event, so it still isn't his once it's
     // queued: the turn it starts, the card reviewer's "latest message" and
@@ -3416,6 +3419,17 @@ export class Runner {
     return `[Sent from the phone app${where}]\n${msg.text}`;
   }
 
+  private applyPersistentOnce(st: ThreadState, input: UserInput, turnId: string): void {
+    const rec = st.rec;
+    const login = this.accounts.get(rec.accountId);
+    if (login?.provider === 'codex' && rec.provider === 'codex' &&
+        modelRow(login, rec.model ?? rec.modelInUse ?? login.defaultModel)?.effortLevels?.includes('persistent')) {
+      input.persistentOnce = true;
+    } else {
+      this.emit(st, { type: 'system.note', text: 'Persistent mode is unavailable here. Sending at the usual effort.' }, turnId);
+    }
+  }
+
   // Writes the turn's first events before changing any state, so if the
   // disk refuses (full, permissions) the thread is left as it was rather
   // than stuck on a turn that never started.
@@ -3484,6 +3498,7 @@ export class Runner {
     rt.turn = { turnId: msg.turnId, startedAt: this.clock.now(), interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: this.modeOf(rec) };
     // Set as the prompt goes (deliver), after any move or wait before it.
     rt.ranWith = undefined;
+    if (msg.persistentOnce) rt.turn.persistentOnce = true;
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
     // Holds switched off: nothing this turn passes on is held (runner/outside.ts).
@@ -3856,6 +3871,7 @@ export class Runner {
           this.emit(st, { type: 'system.note', text: 'Fast is unavailable here. Sending at the usual speed.' }, msg.turnId);
         }
       }
+      if (msg.persistentOnce) this.applyPersistentOnce(st, input, msg.turnId);
       this.sendWithInstructionsNews(st, { ...input, text, images });
       told(input.id ?? msg.turnId);
       held.told(input.id ?? msg.turnId);
@@ -3947,6 +3963,7 @@ export class Runner {
       account,
       model: rec.model,
       effort: rec.effort,
+      ...(resume && rec.provider === 'codex' && rec.effortInUse ? { previousEffort: rec.effortInUse } : {}),
       permissionMode: this.modeOf(rec),
       ...(rec.outside ? { outside: true } : {}),
       sessionId: rec.nativeSessionId!,
@@ -4213,6 +4230,8 @@ export class Runner {
         this.markDirty(st);
         break;
       case 'effort':
+        // A one-turn override mustn't become the chip's implicit setting.
+        if (o.level === 'persistent' && rt.turn?.persistentOnce && rec.effort !== 'persistent') break;
         if (rec.effortInUse !== o.level) {
           rec.effortInUse = o.level;
           this.markDirty(st);
@@ -5615,6 +5634,7 @@ export class Runner {
               turn.noSteer = false;
             }
             const input = this.withInterruptedMessages(st, { turnId: turn.turnId, text: first.text, images: first.images, origin: first.origin, ...(first.notOwner ? { notOwner: true as const } : {}) }, this.forAgent(first));
+            if (turn.persistentOnce) this.applyPersistentOnce(st, input, turn.turnId);
             const command = this.commandPlan(st, first.text);
             let text = command ? first.text : input.text;
             let images = input.images;
@@ -5982,7 +6002,12 @@ export class Runner {
     }
     if (model !== rec.model) {
       if (model) rec.model = model;
-      else delete rec.model;
+      else {
+        delete rec.model;
+        // Codex now targets the login default, even while the last session
+        // still reports the explicitly chosen model.
+        if (rec.provider === 'codex') delete rec.modelInUse;
+      }
       if (rt.session && !release) {
         const gen = rt.generation;
         rt.session.setModel(model).catch(() => {
@@ -8459,7 +8484,7 @@ for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, c
 // allowed at; lowered since, the send is refused here, where it's queued, so
 // no wait after the tool's own check (a handover's reconnect) lets it through
 // (finding 226, checkSender).
-export type SendOptions = { fastOnce?: 'claude' | 'codex'; outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
+export type SendOptions = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[] };
 
 type ScheduledDelivery = { seq: number; started: boolean; text: string; images: ImageRef[]; superseded?: false } | { superseded: true; started: true };
 

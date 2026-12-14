@@ -201,6 +201,7 @@ pub struct Threadbear {
     /// The runner's website, from `runner.status` (`websiteURL`).
     pub(crate) website_url: Option<String>,
     pub(crate) schedules_supported: bool,
+    pub(crate) supports_persistent_once: bool,
     /// The Scheduled view: the list, its folded headings, what's on the way
     /// (scheduled.rs).
     pub(crate) scheduled: crate::scheduled::ScheduledState,
@@ -727,6 +728,7 @@ impl Threadbear {
             continuing_refusal: HashSet::new(),
             website_url: None,
             schedules_supported: false,
+            supports_persistent_once: false,
             scheduled,
             schedule_editor: None,
             shows_home: false,
@@ -1121,6 +1123,7 @@ impl Threadbear {
                 let connected = matches!(status, Status::Connected { .. });
                 if let Status::Connected { hello, .. } = &status {
                     self.logins = RunnerLogins::from_hello(hello);
+                    self.supports_persistent_once = hello["supportsPersistentOnce"] == true;
                     self.remote.experiments = hello["experiments"]
                         .as_array()
                         .into_iter()

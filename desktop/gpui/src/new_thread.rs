@@ -223,7 +223,7 @@ impl Threadbear {
         text: String,
         images: Vec<ImageRef>,
         stored: String,
-        fast_once: Option<&'static str>,
+        send_once: Option<crate::composer_send::SendOnce>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -249,8 +249,8 @@ impl Threadbear {
         let mut params = self.with_draft(&logins, |d| {
             d.create_params(&text, image_json, !logins_known)
         });
-        if let Some(provider) = fast_once {
-            params["fastOnce"] = json!(provider);
+        if let Some(choice) = send_once {
+            choice.apply_to(&mut params);
         }
         if let Some(runner) = &runner {
             params["runnerId"] = json!(runner);
@@ -386,8 +386,7 @@ impl Threadbear {
         }
         // The folder and a picked login or pool were for this thread; the
         // next one starts from the defaults again. The model, effort and mode
-        // stick (Remembered), but not Persistent mode, which was for this one.
-        self.new_thread.prefs.remembered.persistent_for = None;
+        // stick (Remembered). One-turn options only go on the outgoing message.
         let picks = &mut self.new_thread.picks;
         *picks = NewThreadPicks {
             runner: None,

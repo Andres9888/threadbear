@@ -143,10 +143,9 @@ pub struct Saved {
     /// 13 Nov). A panel with its title hidden moves from its background
     /// either way. The GPUI app's own.
     pub panel_background_drag: Option<bool>,
-    /// `sendLaterArrow`: Settings > Appearance > Message box's Show the Send
-    /// later arrow. None is shown; right-clicking Send offers the same menu
-    /// either way (Mike, 5 Dec).
-    pub send_later_arrow: Option<bool>,
+    /// The corner chevron uses no row space. The retired sendLaterArrow
+    /// preference was for the separate button beside Send.
+    pub send_menu_arrow: Option<bool>,
     /// `newThreadStats`: the new-thread page's collapsible bottom Floating
     /// Active Horizon settings (open, view, metric, breakdown, range, period).
     pub new_thread_stats: Option<threadbear_core::new_thread_stats::NewThreadStatsPrefs>,
@@ -349,8 +348,8 @@ impl Settings {
         self.saved.panel_background_drag.unwrap_or(false)
     }
 
-    pub fn shows_send_later_arrow(&self) -> bool {
-        self.saved.send_later_arrow.unwrap_or(true)
+    pub fn shows_send_menu_arrow(&self) -> bool {
+        self.saved.send_menu_arrow.unwrap_or(true)
     }
 
     pub fn asks_before_quitting(&self) -> bool {

@@ -1437,7 +1437,7 @@ impl ThreadPane {
                 text,
                 images: Vec::new(),
                 answers: answers.unwrap_or(Value::Null),
-                fast_once: None,
+                send_once: None,
             },
             None,
             WeakEntity::new_invalid(),
@@ -1502,7 +1502,7 @@ impl ThreadPane {
             text,
             images,
             answers,
-            fast_once,
+            send_once,
         } = message;
         // Sending moves on from whatever went wrong before; a send that
         // fails says so again.
@@ -1572,8 +1572,8 @@ impl ThreadPane {
         // runner refuses it rather than passing it to any other (Daybreak 113).
         let mut params =
             json!({ "threadId": thread_id, "text": text, "runnerId": self.summary.runner_id });
-        if let Some(provider) = fast_once {
-            params["fastOnce"] = json!(provider);
+        if let Some(choice) = send_once {
+            choice.apply_to(&mut params);
         }
         if !images.is_empty() {
             params["images"] = json!(images
