@@ -229,8 +229,7 @@ function readJson(path: string): unknown {
 }
 
 export type ConfigDirs = { configDir: string; examplesDir: string };
-const CONFIG_FILES = ["upstreams", "agents", "policy"] as const;
-type ConfigName = (typeof CONFIG_FILES)[number];
+type ConfigName = "upstreams" | "agents" | "policy";
 
 /** The install's own <name>.json if it exists, else the shipped example. */
 function configFile(dirs: ConfigDirs, name: ConfigName): string {
