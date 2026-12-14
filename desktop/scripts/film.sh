@@ -106,7 +106,7 @@ use_dir "${FILM_DIR:-${last_dir:-$default_dir}}"
 # opens behind a removable-volume prompt. Test both actors before sourcing
 # anything from the folder, and bound the open in each actor's own process.
 probe_film_dir() {
-  local probe
+  local probe status=0
   probe="$(q perl -MFile::Path=make_path -MFile::Temp=tempfile -e '
     $SIG{ALRM} = sub { die "timed out opening the film directory\n" };
     alarm 15;
@@ -117,7 +117,11 @@ probe_film_dir() {
     unlink $temp or die "remove $temp: $!\n";
   ' -- "$1")"
   if [ "$2" = desk ]; then probe="~/.local/bin/desk $(q "$probe")"; fi
-  "${SSH[@]}" "$host" "$probe" >/dev/null 2>&1
+  # A Perl failure can itself return 255. Normalize the remote exit so SSH
+  # can use 255 exclusively to say it could not run the command.
+  "${SSH[@]}" "$host" "$probe || exit 1" >/dev/null 2>&1 || status=$?
+  [ "$status" -ne 255 ] || die "lost the SSH connection to $host while checking $1"
+  return "$status"
 }
 # Keep an executable already on the home disk if the SSD can't be read.
 # Desk Runner may still be able to read it when SSH's own process can't.
@@ -154,8 +158,19 @@ has_cached_film_build() {
   "${SSH[@]}" "$host" "[ -f $base/bin/threadbear-gpui ] && [ -x $base/bin/threadbear-gpui ]"
 }
 # Check for a previous take without opening its checkout or its mock.env.
+film_path_pattern() {
+  printf '%s' "$base" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
+active_stage_check() {
+  printf 'pgrep -f %s >/dev/null' "$(q "^$(film_path_pattern)/[s]tage ")"
+}
 active_take_check() {
-  printf '%s' "pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || pgrep -f '^perl desktop/scripts/film/hold.pl $base ' >/dev/null || pgrep -f '$base/checkout/desktop/scripts/[d]ev-app.ts supervise film$' >/dev/null"
+  local path_pattern
+  path_pattern="$(film_path_pattern)"
+  printf '%s || pgrep -f %s >/dev/null || pgrep -f %s >/dev/null' \
+    "$(active_stage_check)" \
+    "$(q "^perl desktop/scripts/film/hold[.]pl $path_pattern ")" \
+    "$(q "$path_pattern/checkout/desktop/scripts/[d]ev-app[.]ts supervise film$")"
 }
 has_active_take() {
   local status=0
@@ -210,7 +225,10 @@ case "$cmd" in
     w="${size%x*}" h="${size#*x}"
     # The display has room round the window, so it's never pushed off an edge.
     stage_size="$(( w + 360 > 1600 ? w + 360 : 1600 ))x$(( h + 180 > 1000 ? h + 180 : 1000 ))"
-    if "${SSH[@]}" "$host" "pgrep -f '[t]hreadbear-film/.*/stage ' >/dev/null && ! pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null"; then
+    # FILM_DIR selects the new take. Stop the previous take in the directory
+    # recorded by its own start, even when the new one goes somewhere else.
+    use_dir "${last_dir:-$default_dir}"
+    if "${SSH[@]}" "$host" "pgrep -f '/[[:xdigit:]]{10}/[s]tage [0-9]+ /' >/dev/null && ! $(active_stage_check)"; then
       die "another checkout is filming on $host (one at a time, as there's one stage)"
     fi
     # Stop a live take before taking the lock again. A leftover checkout by
@@ -260,7 +278,7 @@ case "$cmd" in
         fi
       fi
       echo "film: $why Meanwhile it films from $base on $host's own disk, and the other film.sh commands find it there." >&2
-    elif [ "$last_how" = fallback ] && [ "$last_base" != "$base" ]; then
+    elif [ "$last_how" = fallback ] && [ "$base" = "$default_dir/$key" ] && [ "$last_base" != "$base" ]; then
       # Back on the SSD: the copy on the small disk goes.
       "${SSH[@]}" "$host" "rm -rf $last_base"
     fi
