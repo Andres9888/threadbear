@@ -2550,7 +2550,7 @@ test('the librarian closes stale project tasks the model says are settled, and l
   // One changed meanwhile isn't touched.
   h.clock.advance(STALE_MS);
   tasksClock.advance(1000);
-  close = { [flown.id]: { state: 'dropped', why: 'the trip is over' }, [q.id]: { state: 'done', why: 'Used the office Elgato' }, [film.id]: { state: 'done' }, t_unknown: { state: 'done', why: 'x' } };
+  close = { [flown.id]: { state: 'dropped', why: 'the trip is over' }, [q.id]: { state: 'done', why: 'Used the office Elgato' }, [film.id]: { state: 'done' }, [dated.id]: { state: 'done', why: 'Already booked' }, t_unknown: { state: 'done', why: 'x' } };
   const real = s.librarian.keepTasks();
   store.update(dated.id, { title: 'Book the bus home' });
   await real;
@@ -2573,6 +2573,49 @@ test('the librarian closes stale project tasks the model says are settled, and l
   assert.equal(prompts.length, 3);
   assert.doesNotMatch(prompts[2].prompt, /\): Film the videos/);
   assert.match(prompts[2].prompt, /Book the bus home/);
+  s.librarian.stop();
+  const again = new Librarian({ host: h.runner, projects, models: { generate: async (p) => { prompts.push(p); return reply({}); } }, tasks: store, clock: h.clock, log: nullLogger, home: h.home });
+  again.start();
+  await again.keepTasks();
+  assert.equal(prompts.length, 3, 'a runner update keeps the seven-day cooldown');
+  again.stop();
+});
+
+test('stale task cleanup retries a malformed response and preserves full details', async () => {
+  let store!: ProjectTaskStore;
+  let close: unknown = null;
+  const { projects, librarian } = setup({
+    models: () => reply({ close }),
+    tasks: (projects, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, publish: () => {}, source: () => undefined, projectExists: (id) => Boolean(projects.find(id)) })),
+  });
+  const projectId = projects.create({ title: 'Trip', by: 'mike' }).id;
+  const details = 'x'.repeat(2000);
+  const t = store.create({ projectId, title: 'Book tickets', details, by: 'agent', due: '2026-10-20' });
+  await librarian.keepTasks();
+  assert.equal(store.get(t.id)?.state, 'todo');
+  close = { [t.id]: { state: 'done', why: 'Tickets purchased' } };
+  await librarian.keepTasks();
+  assert.equal(store.get(t.id)?.state, 'done');
+  assert.equal(store.get(t.id)?.details, details);
+  assert.match(store.get(t.id)?.answer ?? '', /Tickets purchased/);
+  librarian.stop();
+});
+
+test('stale task cleanup leaves new subtasks alone even if they appeared during the look', async () => {
+  let store!: ProjectTaskStore;
+  let parentId = '';
+  const { projects, librarian } = setup({
+    models: () => reply({ close: { [parentId]: { state: 'dropped', why: 'Superseded' } } }),
+    tasks: (projects, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, publish: () => {}, source: () => undefined, projectExists: (id) => Boolean(projects.find(id)) })),
+  });
+  const projectId = projects.create({ title: 'Trip', by: 'mike' }).id;
+  parentId = store.create({ projectId, title: 'Travel', by: 'agent', due: '2026-10-20' }).id;
+  const look = librarian.keepTasks();
+  const child = store.create({ projectId, title: 'Claim the refund', parentId, by: 'you' });
+  await look;
+  assert.equal(store.get(child.id)?.state, 'todo');
+  assert.equal(store.get(parentId)?.state, 'todo');
+  librarian.stop();
 });
 
 // Daybreak finding 219 (Codex's review of the fix): the librarian's state

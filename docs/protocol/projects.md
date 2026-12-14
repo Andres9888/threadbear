@@ -363,10 +363,13 @@ runner starts) the librarian takes each project's open tasks and questions
 nobody has changed in 7 days, or 12 hours past their `due`, at most 25 a
 project, and asks the small model with the project's brief, notes and its 12
 latest threads which are settled (`done`) or overtaken (`dropped`), each with
-a few words why. Those still at the `rev` it showed are closed, the why added
+a few words why. Only unchanged tasks are closed, the why added
 to `details` as "Closed by the librarian on <date>: ..." (and as a question's
 `answer` when done), and a Librarian entry with reason `tasks` names them.
-One it leaves open isn't asked about again for 7 days unless it changes.
+When the details are full the note goes in a free resolution field instead.
+Tasks with open descendants stay open. For other tasks left open,
+`librarian.json` keeps a task digest and review time so a runner update
+doesn't repeat a review within 7 days unless the task changes.
 
 | Method | Params | Reply |
 | --- | --- | --- |
