@@ -415,7 +415,15 @@ defines, a `.env` beside `bun` that sets `NODE_OPTIONS` or the like (read
 for the names only, never kept), `npm start` with no start script, an
 import of a file that isn't there (Bun and tsx load `x.ts` for `./x.js`),
 and `this` in a plain function of a script that isn't an ES module
-(globalThis, in sloppy mode). `node:process` imported whole,
+(globalThis, in sloppy mode). Whether a `.js` is one is read from the
+nearest `package.json`, only for such a script, through the look's own
+reads: hashed with the script, watched (one turning up nearer counts),
+and one over 1 MB isn't read at all and fails closed (Daybreak 254).
+Every read of a file for trust (`readUpTo` in `src/script-trust.ts`) takes
+at most the cap and a byte from one open file, whatever its size says,
+opened without waiting, and reads nothing but a plain file (a pipe or
+device fails closed); the settings, `.mcp.json` and agent and skill files
+are held to 32 MB, and a tsconfig's comments come out in one pass. `node:process` imported whole,
 `globalThis.process` as a value, `process.mainModule`, `module.children`,
 `module.parent`, `require.main` and `require.cache`, `import.meta` handed
 on whole, and `node:sqlite` count as loading code by a name worked out as
