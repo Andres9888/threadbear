@@ -505,7 +505,7 @@ export const RULE_UNKNOWN_REASON = 'An Always allow rule would cover this comman
 // its rules as `threadbear:cwd:{"rule","cwd"}` (never handed to the CLI):
 // a rule is only words, and the same words in another folder name other
 // files. A rule from before this has none, and asks once more.
-export const RULE_CWD_TAG = 'threadbear:cwd:';
+const RULE_CWD_TAG = 'threadbear:cwd:';
 export function ruleCwdEntry(rule: string, cwd: string): string {
   return RULE_CWD_TAG + JSON.stringify({ rule, cwd });
 }
@@ -522,7 +522,7 @@ function parseRuleCwd(entry: string): { rule: string; cwd: string } | undefined 
 // Whether a shell command a saved rule covers names only what it reads as
 // (command-targets.ts), run from `cwd`, which must be, as the disk has it,
 // the thread's folder or inside it.
-export function ruleTargetsBound(command: string, cwd: string, folder: string): Bound {
+function ruleTargetsBound(command: string, cwd: string, folder: string): Bound {
   let real: string;
   let root: string;
   try {

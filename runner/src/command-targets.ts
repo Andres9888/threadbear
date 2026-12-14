@@ -68,7 +68,7 @@ const REMOTE = process.platform !== 'darwin' ? undefined : /^\/(?:System\/Volume
 // -p a/../link/x` makes `a`, then goes through `link`). A path to another
 // machine (a share, macOS's /net) is `unknown` without being looked up.
 // `noFollowLast`: the program acts on a link at the end itself (`rm`).
-export function pathBound(word: string, cwd: string, noFollowLast = false): Bound {
+function pathBound(word: string, cwd: string, noFollowLast = false): Bound {
   if (!word) return 'bound';
   if (!isLocalPath(word) || /^\/(?:net|Network)(?:\/|$)/i.test(word)) return 'unknown';
   // The process's own files (`> /dev/stderr`).

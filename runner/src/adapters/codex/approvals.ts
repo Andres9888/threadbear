@@ -277,7 +277,7 @@ export function commandAllowed(p: CommandExecutionRequestApprovalParams, rules: 
 // Mike's alone, never Auto's reviewer, which sees only the same words. A
 // rule whose command does more than its words show ('unknown') just doesn't
 // answer.
-export function ruleMatch(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): 'allowed' | 'held' | undefined {
+function ruleMatch(p: CommandExecutionRequestApprovalParams, rules: Iterable<string>, cwd: string): 'allowed' | 'held' | undefined {
   const argv = plainArgv(p);
   if (!argv) return undefined;
   const where = p.cwd || cwd;
@@ -290,7 +290,7 @@ export function ruleMatch(p: CommandExecutionRequestApprovalParams, rules: Itera
   return undefined;
 }
 
-export const RULE_HELD_NOTE = (command: string) => `An Always allow rule covers "${command}", but a file or folder it names is now a link (or has a second name), so it asks again.`;
+const RULE_HELD_NOTE = (command: string) => `An Always allow rule covers "${command}", but a file or folder it names is now a link (or has a second name), so it asks again.`;
 
 // ---- Handling requests
 
