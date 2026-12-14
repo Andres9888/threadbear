@@ -173,7 +173,8 @@ fn send_menu(
         };
         menu = menu.item(
             PopupMenuItem::new("Send fast once")
-                .icon(crate::icons::symbol("bolt").text_color(crate::style::recommended_star(cx)))
+                .icon(crate::icons::symbol("bolt"))
+                .detail_color(crate::style::recommended_star(cx))
                 .shortcut(cost)
                 .on_click(move |_, window, cx| {
                     let composer = composer.clone();

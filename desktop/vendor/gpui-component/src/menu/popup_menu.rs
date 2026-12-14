@@ -62,6 +62,8 @@ pub enum PopupMenuItem {
         // Threadbear's change: a shortcut label shown on the right when the item
         // uses an on_click handler instead of a bound GPUI action.
         shortcut: Option<SharedString>,
+        // Threadbear: tint the icon and the label on the right together.
+        accent: Option<gpui::Hsla>,
     },
     /// A menu item with custom element render.
     ElementItem {
@@ -96,7 +98,16 @@ impl PopupMenuItem {
             handler: None,
             trailing: None,
             shortcut: None,
+            accent: None,
         }
+    }
+
+    /// A detail that needs attention, such as a cost beside an action.
+    pub fn detail_color(mut self, color: gpui::Hsla) -> Self {
+        if let PopupMenuItem::Item { accent, .. } = &mut self {
+            *accent = Some(color);
+        }
+        self
     }
 
     /// Threadbear's change: a shortcut display string ("⌘E") shown right-aligned
@@ -264,6 +275,7 @@ impl PopupMenuItem {
             handler: Some(Rc::new(move |_, _, cx| cx.open_url(&href))),
             trailing: None,
             shortcut: None,
+            accent: None,
         }
     }
 
@@ -1347,6 +1359,10 @@ impl PopupMenu {
         const EDGE_PADDING: Pixels = px(4.);
         let item_height = mac_look::ROW_HEIGHT;
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
+        let accent = match item {
+            PopupMenuItem::Item { disabled: false, accent, .. } => *accent,
+            _ => None,
+        };
         // A key is grey, and white on the highlight with the title.
         let secondary = if selected { look.highlight_label } else { look.secondary };
 
@@ -1406,7 +1422,7 @@ impl PopupMenu {
                     .into_any_element()
             });
             let icon = columns.icon.zip(icon).map(|(x, icon)| {
-                let color = if disabled { look.disabled } else { look.icon };
+                let color = if disabled { look.disabled } else { accent.unwrap_or(look.icon) };
                 at(x - mac_look::ICON_BEARING).child(icon.with_size(mac_look::ICON_SIZE).text_color(color)).into_any_element()
             });
             check.into_iter().chain(icon).collect()
@@ -1490,7 +1506,7 @@ impl PopupMenu {
                         shortcut.clone().map(|text| {
                             div()
                                 .flex_none()
-                                .text_color(secondary)
+                                .text_color(accent.unwrap_or(secondary))
                                 .whitespace_nowrap()
                                 .child(text)
                                 .into_any_element()
