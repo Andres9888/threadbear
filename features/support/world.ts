@@ -192,6 +192,8 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // The projectTasks experiment, on in the mock unless @project-tasks-off (or
   // @coordinators without @projects.tasks, since coordinator specs test the
   // legacy coordinator task board that projectTasks replaces).
+  if (pickle.tags.some((t) => t.name === '@task-workspace')) process.env.TB_MOCK_TASK_WORKSPACE = '1';
+  else delete process.env.TB_MOCK_TASK_WORKSPACE;
   const hasTasks = pickle.tags.some((t) => t.name === '@projects.tasks');
   if (pickle.tags.some((t) => t.name === '@project-tasks-off' || (t.name === '@coordinators' && !hasTasks))) {
     process.env.TB_MOCK_TASKS_OFF = '1';

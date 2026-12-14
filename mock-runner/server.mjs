@@ -2018,6 +2018,10 @@ async function dispatch(client, method, p) {
       broadcastSummary(t.summary.id);
       return { keyRequests: t.convexKeyRequests };
     }
+    case 'mock.taskByTitle':
+      return { task: tasksOf().find((task) => task.title === p.title) };
+    case 'mock.taskActivity':
+      return listTaskActivity(p);
     case 'mock.threadByTitle': {
       // A thread's summary as the mock runner has it, found by title. Not
       // `mock.thread`, which makes one (further down): a second case of that
@@ -2552,6 +2556,7 @@ async function dispatch(client, method, p) {
       return projectRequest(method, p);
     // Project tasks (docs/protocol/projects.md, "Tasks"): a canned list on the
     // Threadbear demo project, kept in memory.
+    case 'tasks.activity':
     case 'tasks.list':
     case 'tasks.create':
     case 'tasks.update':
@@ -4522,6 +4527,18 @@ function addDemoSchedules() {
 
 // ---------------------------------------------------------------- project tasks
 
+const taskComments = [];
+function listTaskActivity(p) {
+  const threadId = 'demo_sqlite_vs_files';
+  const base = { threadId, taskId: 't_demo0006', by: 'agent', createdAt: threads.get(threadId)?.events.at(-1)?.ts ?? iso() };
+  const items = [
+    { ...base, id: 'comparison', kind: 'created', body: 'Created Compare SQLite and plain files' },
+    { ...base, id: 'files', kind: 'comment', body: 'Plain files keep one thread per file and are easier to inspect.' },
+    ...taskComments,
+  ];
+  return { items: items.filter((item) => p.taskId ? item.taskId === p.taskId : item.threadId === p.threadId) };
+}
+
 let projectTasks;
 function demoTasks() {
   const t = (n, title, state, extra = {}) => ({
@@ -4546,17 +4563,23 @@ function tasksOf(projectId) {
 // off answers (no list, and changes refused).
 function taskRequest(method, p) {
   projectTasks ??= demoTasks();
+  if (method === 'tasks.activity') {
+    if (!process.env.TB_MOCK_TASK_WORKSPACE || process.env.TB_MOCK_TASKS_OFF) throw rpcError(-32602, 'Tasks is off here.');
+    return listTaskActivity(p);
+  }
   if (process.env.TB_MOCK_TASKS_OFF) {
     if (method === 'tasks.list') return { on: false, tasks: [] };
     throw rpcError(-32602, 'Project tasks are an experiment that is off here.');
   }
-  if (method === 'tasks.list') return { on: true, tasks: tasksOf(p.projectId) };
+  const workspace = process.env.TB_MOCK_TASK_WORKSPACE === '1';
+  if (method === 'tasks.list') return { on: true, workspace, tasks: tasksOf(p.projectId) };
   let task;
   if (method === 'tasks.create') {
-    needProject(p.projectId);
+    if (workspace) p = { ...p, projectId: p.projectId ?? p.projectIds?.[0] ?? 'unfiled' };
+    if (!workspace || p.projectId !== 'unfiled') needProject(p.projectId);
     const n = Math.max(0, ...tasksOf(p.projectId).map((x) => x.number)) + 1;
     task = { id: 't_' + crypto.randomBytes(5).toString('hex'), number: n, projectId: p.projectId, type: p.type ?? 'task', title: String(p.title ?? '').trim(), state: p.state ?? 'todo', threadIds: [], order: n, by: 'you', rev: 1, createdAt: iso(), updatedAt: iso() };
-    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links']) {
+    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags']) {
       if (p[key] !== undefined && p[key] !== null) task[key] = p[key];
     }
     if (!task.title) throw rpcError(-32602, 'A task needs a title.');
@@ -4565,17 +4588,19 @@ function taskRequest(method, p) {
     task = projectTasks.find((x) => x.id === p.taskId);
     if (!task) throw rpcError(-32602, `No task ${p.taskId}.`);
     if (p.rev !== undefined && p.rev !== task.rev) throw rpcError(-32000, `Task #${task.number} changed meanwhile. Load it again.`);
-    for (const key of ['title', 'type', 'state', 'owner', 'parentId', 'details', 'answer', 'due', 'list', 'priority', 'kind', 'links']) {
+    for (const key of ['title', 'type', 'state', 'owner', 'parentId', 'details', 'answer', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags']) {
       if (p[key] === null) delete task[key];
       else if (p[key] !== undefined) task[key] = p[key];
     }
     if (typeof p.addThread === 'string' && p.addThread && !task.threadIds.includes(p.addThread)) {
       task.threadIds.push(p.addThread);
     }
+    if (workspace && p.removeThread) task.threadIds = task.threadIds.filter((id) => id !== p.removeThread);
     if (p.state) task.closedAt = p.state === 'done' || p.state === 'dropped' ? iso() : undefined;
     task.rev += 1;
     task.updatedAt = iso();
   }
+  if (p.comment) taskComments.push({ id: crypto.randomUUID(), taskId: task.id, body: p.comment, createdAt: task.updatedAt, by: 'you', kind: 'comment' });
   broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
   return { task };
 }

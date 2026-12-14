@@ -44,6 +44,7 @@ impl EventEmitter<OpenThreadRequest> for ThreadPane {}
 /// stay plain data from the reducer.
 #[derive(Default)]
 pub(crate) struct RowsState {
+    pub(crate) task_receipts: crate::task_receipts::Receipts,
     /// Parsed markdown by row id, so scrolling a row away and back doesn't
     /// parse it again and a streaming reply only parses what's new.
     pub(crate) documents: HashMap<String, Entity<gpui_kit::base::TextViewState>>,
@@ -276,6 +277,11 @@ impl ThreadPane {
             RowContent::Background(status) => self.background_row(status, cx),
             RowContent::Gap(gap) => self.gap_row(&row, gap, cx),
             RowContent::LabReview(review) => self.lab_review_row(ix, &row, review, cx),
+        };
+        let body = if let Some(line) = self.render_task_receipt(ix, &row, cx) {
+            v_flex().w_full().child(line).child(body).into_any_element()
+        } else {
+            body
         };
         // A step a work link went to: an accent rail and tint for a moment
         // (`TranscriptController.light`). The right-click menu goes over

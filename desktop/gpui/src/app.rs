@@ -2708,6 +2708,7 @@ impl Threadbear {
             "homePage": match self.home_page() {
                 Some(SidebarMode::Scheduled) => self.scheduled_home_dump(),
                 Some(SidebarMode::Projects) => json!({ "title": "Projects" }),
+                Some(SidebarMode::Tasks) => json!({"title":"Tasks"}),
                 Some(SidebarMode::LivePages) => json!({ "title": threadbear_core::live_pages::TITLE }),
                 Some(_) => self.librarian_home_dump(),
                 None => Value::Null,

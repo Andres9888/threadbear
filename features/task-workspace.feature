@@ -1,0 +1,74 @@
+Feature: Tasks across projects
+  Background:
+    Given the app is connected to a runner with the demo threads
+
+  @projects.tasks @task-workspace
+  Scenario: The Tasks rail opens on all work grouped by status
+    When I click "Tasks" in the activity bar
+    Then the sidebar shows the "tasks" view
+    And the activity bar's "Tasks" button is lit
+    And the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    When I press the control "Show Needs you in Tasks"
+    Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    And the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Show task columns"
+    Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    When I press the control "Show recently changed tasks first"
+    Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+
+  @projects.tasks @task-workspace
+  Scenario: A new task can be saved, planned and drafted without sending anything
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Try out the new mailbox" where the cursor is
+    And I press Return
+    Then the thread has 0 task controls named "Choose projects for this task"
+    When I press the control "Show No project in Tasks"
+    Then the thread has 1 task control named "Open task Try out the new mailbox"
+    When I press the control "Open task Try out the new mailbox"
+    And I press the control "Move to Up next without starting a thread"
+    And I press the control "Show Up next in Tasks"
+    Then the thread has 1 task control named "Open task Try out the new mailbox"
+    When I press the control "Draft a thread for #1"
+    Then the composer says "Try out the new mailbox"
+    And the thread has 1 task control named "Remove this task from the draft"
+    And the task "Try out the new mailbox" is todo with 0 linked threads
+    When I press Return
+    Then the task "Try out the new mailbox" is doing with 1 linked thread
+
+  @projects.tasks
+  Scenario: Project tasks alone leave the global Tasks rail hidden
+    When I open the project "Threadbear"
+    Then the project's Tasks say 5 open
+    And the activity bar has no Tasks button
+
+  @projects.tasks @task-workspace
+  Scenario: A mistaken thread link can be removed
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    And I press the control "Open task Compare SQLite and plain files"
+    Then the thread has 1 task control named "Unlink Compare SQLite and plain files for the runner from this task"
+    When I press the control "Unlink Compare SQLite and plain files for the runner from this task"
+    Then the thread has 0 task controls named "Unlink Compare SQLite and plain files for the runner from this task"
+    And the task "Compare SQLite and plain files" is todo with 0 linked threads
+
+  @projects.tasks @task-workspace
+  Scenario: One tagged task appears in two projects and once in All tasks
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Decide on an offline format" where the cursor is
+    And I press the control "Choose projects for this task"
+    And I press the control "Toggle Threadbear"
+    And I press the control "Toggle Photo sync"
+    And I press the control "Separate tags with commas"
+    And I type "Offline, Design" where the cursor is
+    And I press Return
+    Then the task "Decide on an offline format" is todo with 0 linked threads
+    When I press the control "Show Threadbear in Tasks"
+    Then the thread has 1 task control named "Open task Decide on an offline format"
+    When I press the control "Show Photo sync in Tasks"
+    Then the thread has 1 task control named "Open task Decide on an offline format"
+    When I press the control "Show Offline in Tasks"
+    Then the thread has 1 task control named "Open task Decide on an offline format"
+    When I press the control "Show All tasks in Tasks"
+    Then the thread has 1 task control named "Open task Decide on an offline format"

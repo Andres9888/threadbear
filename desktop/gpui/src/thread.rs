@@ -2779,6 +2779,7 @@ impl ThreadPane {
 
 impl Render for ThreadPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_task_receipts(window, cx);
         // The first frame drawn with its rows, for the read's timings: once
         // this frame is on screen.
         // Its read done, not only rows showing: a reload under rows already

@@ -34,6 +34,8 @@ pub(crate) const FULL_PAGE_WIDTH: f32 = 900.;
 
 /// Everything about the new thread being written; the app holds one.
 pub(crate) struct NewThreadState {
+    /// Linked only once a staged task draft is successfully sent.
+    pub(crate) task: Option<(String, String)>,
     /// The page's message box, made the first time the page shows.
     pub(crate) composer: Option<Entity<Composer>>,
     pub(crate) picks: NewThreadPicks,
@@ -60,6 +62,7 @@ impl NewThreadState {
     pub(crate) fn new(saved_stats: Option<NewThreadStatsPrefs>) -> Self {
         NewThreadState {
             composer: None,
+            task: None,
             picks: NewThreadPicks::default(),
             prefs: prefs::load(),
             creating: false,
@@ -360,6 +363,9 @@ impl Threadbear {
             cx.notify();
             return;
         };
+        if let Some((id, _)) = self.new_thread.task.take() {
+            self.link_sent_task(id, &thread.id, cx);
+        }
         // Only what was sent goes; the box was locked meanwhile.
         if let Some(composer) = self.new_thread.composer.clone() {
             composer.update(cx, |c, cx| c.clear_sent_draft(&stored, window, cx));
@@ -1003,6 +1009,28 @@ impl Threadbear {
             .items_center()
             .gap(px(14.))
             .mt(px(-2.))
+            .when_some(self.new_thread.task.clone(), |s, (_, title)| {
+                s.child(
+                    crate::highlights::tipped(
+                        div()
+                            .id("draft-task-link")
+                            .rounded(px(6.))
+                            .bg(style::chip_fill(cx))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .cursor_pointer()
+                            .text_size(px(size::LABEL))
+                            .child(format!("Task · {title}   ×")),
+                        "Remove this task from the draft",
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if !this.new_thread.creating {
+                            this.new_thread.task = None;
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
             .when_some(project, |s, project| {
                 s.child(self.render_project_chip(project, cx))
             })

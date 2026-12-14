@@ -1651,6 +1651,13 @@ pub(crate) fn automation(
     };
     match cmd["cmd"].as_str().unwrap_or("") {
         "project" => {
+            if cmd["scrollTaskToEnd"].as_bool() == Some(true) {
+                app.update(cx, |t, cx| {
+                    t.tasks.drawer_scroll.scroll_to_bottom();
+                    cx.notify();
+                });
+                return Ok(json!("ok"));
+            }
             // `scrollBy`: the open page scrolled down that many points, as a
             // wheel would, for a spec to reach what's below a small screen's fold.
             if let Some(by) = cmd["scrollBy"].as_f64() {

@@ -284,6 +284,12 @@ impl Composer {
                             // settings changed since the page opened (warm start).
                             if new_thread {
                                 app.warm_new_thread(cx);
+                            } else if this.thread_id.is_none()
+                                && !app.new_thread.creating
+                                && app.new_thread.task.take().is_some()
+                            {
+                                // An empty draft no longer belongs to the task it was staged from.
+                                cx.notify();
                             }
                         });
                     }
