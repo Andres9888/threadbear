@@ -862,6 +862,8 @@ pub fn by_provider(accounts: &[Account]) -> Vec<&Account> {
 pub struct NewThreadPicks {
     pub cwd: Option<String>,
     pub account: Option<String>,
+    /// Display only. A pinned login can appear in more than one pool.
+    pub pin_source: Option<String>,
     pub pool: Option<String>,
     pub provider: Option<String>,
     pub permission: Option<String>,
@@ -999,6 +1001,27 @@ pub struct PoolRoomGroup {
     pub title: String,
     pub active: bool,
     pub cards: Vec<RoomCard>,
+}
+
+impl PoolRoomGroup {
+    /// Leave one line of cards, reserving space for +N only when needed.
+    /// A login pinned from the menu replaces the last visible card.
+    pub fn take_overflow(&mut self, width: f32) -> Vec<RoomCard> {
+        const STEP: f32 = 86.; // 80 for a card and 6 for the gap
+        if self.cards.len() as f32 * STEP <= width + 6. {
+            return Vec::new();
+        }
+        let count = ((width - 40.).max(0.) / STEP) as usize;
+        if count == 0 {
+            return std::mem::take(&mut self.cards);
+        }
+        if let Some(index) = self.cards.iter().position(|c| c.selected) {
+            if index >= count {
+                self.cards[count - 1..=index].rotate_right(1);
+            }
+        }
+        self.cards.split_off(count)
+    }
 }
 
 /// The bar's colour (AccountRoomCard.fill): grey with room, orange under a
@@ -1712,6 +1735,30 @@ mod tests {
         assert!(groups[0].active);
         assert_eq!(groups[0].cards.len(), 2);
         assert!(!groups[1].active);
+    }
+
+    #[test]
+    fn narrow_pool_rows_keep_the_pin_visible_and_account_for_every_login() {
+        let l = no_pools();
+        let picks = NewThreadPicks {
+            account: Some("codex-main".into()),
+            ..Default::default()
+        };
+        let now = FixedOffset::east_opt(0)
+            .unwrap()
+            .timestamp_millis_opt(0)
+            .unwrap();
+        let mut group = draft(&l, &picks, &Remembered::default())
+            .pool_room_groups(&now)
+            .remove(0);
+        assert!(group.take_overflow(636.).is_empty());
+        let hidden = group.take_overflow(220.);
+        assert_eq!(group.cards.len(), 2);
+        assert!(group.cards.iter().any(|c| c.selected));
+        assert_eq!(hidden.len(), 2);
+        assert!(hidden.iter().all(|c| !c.selected));
+        assert_eq!(group.take_overflow(52.).len(), 2);
+        assert!(group.cards.is_empty());
     }
 
     #[test]

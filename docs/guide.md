@@ -840,6 +840,15 @@ thread as leaked and replace it, since the AI provider has seen it too.
 Press ⌘N, or click New thread (the pencil beside the search at the top of
 the list), type a message and press Return.
 
+When the pane is narrow, the cards below the box show one pool at a time.
+Click its name to change pools, or **+N** to see the other logins in that
+pool. Clicking a login pins this thread to it.
+
+The activity chart starts collapsed. Click the summary at the bottom to
+open it. In a narrow pane, click the chart type to change it and **…** to
+choose the time interval or breakdown. Threadbear remembers whether you
+left the chart open or clicked **Hide**.
+
 New threads start in the `ThreadbearThreads` folder in your home folder
 (`~/ThreadbearThreads`), which setup makes for you. You can pick another folder for
 one thread from the composer's + menu, or change the default in Settings

@@ -3494,6 +3494,11 @@ pub(crate) fn login_pick(login: Option<String>, pool: &str, data: &ChipData) -> 
             json!({ "poolId": pool }),
         );
     };
+    // Only the local draft needs to remember which pool a shared login
+    // was pinned from. A running thread still sends just its account id.
+    if data.is_new && data.logins.pool(pool).is_some() {
+        return pick_change(|_| {}, json!({ "accountId": login, "pinSource": pool }));
+    }
     if settings.pool().is_none() && settings.account == login {
         return None;
     }
