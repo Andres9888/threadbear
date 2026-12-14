@@ -145,6 +145,9 @@ pub(crate) struct Editing {
     pub(crate) input: Entity<TextareaState>,
     pub(crate) baseline: String,
     pub(crate) saving: bool,
+    /// Back on this project with the draft kept: the next frame puts the
+    /// caret back in it, so typing and ⌘Return reach it again.
+    pub(crate) refocus: bool,
     _events: Subscription,
 }
 
@@ -277,6 +280,7 @@ impl Threadbear {
         }
         let prev = self.projects.open.clone();
         if prev.as_deref() != Some(id) {
+            self.refocus_kept_draft(id);
             self.refresh_task_board(id, cx);
             if self.project_tasks_on() {
                 if let Some(old_id) = prev {
@@ -307,6 +311,7 @@ impl Threadbear {
         }
         let prev = self.projects.open.clone();
         if prev.as_deref() != Some(id) {
+            self.refocus_kept_draft(id);
             self.refresh_task_board(id, cx);
             if self.project_tasks_on() {
                 if let Some(old_id) = prev {
@@ -1317,9 +1322,34 @@ impl Threadbear {
             input,
             baseline: text,
             saving: false,
+            refocus: false,
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Opening the project whose goals, state or notes are still being
+    /// edited (kept across a visit elsewhere) asks for the box's focus back.
+    fn refocus_kept_draft(&mut self, id: &str) {
+        if let Some(edit) = self.projects.editing.as_mut().filter(|e| e.project == id) {
+            edit.refocus = true;
+        }
+    }
+
+    /// The focus `refocus_kept_draft` asked for, given once its project is open.
+    pub(crate) fn take_draft_refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.projects.open.clone();
+        let Some(edit) = self
+            .projects
+            .editing
+            .as_mut()
+            .filter(|e| e.refocus && open.as_deref() == Some(e.project.as_str()))
+        else {
+            return;
+        };
+        edit.refocus = false;
+        edit.input.clone().update(cx, |s, cx| s.focus(window, cx));
+        crate::web_panels::keyboard_to_app(window);
     }
 
     /// Save or Cancel. A save that changes nothing sends nothing.

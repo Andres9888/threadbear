@@ -3274,6 +3274,7 @@ impl Render for Threadbear {
         if std::mem::take(&mut self.menus_stale) {
             self.sync_menus(cx);
         }
+        self.take_draft_refocus(window, cx);
         let search_placeholder: SharedString = self.search_placeholder().into();
         if self.shown_search_placeholder != search_placeholder {
             self.shown_search_placeholder = search_placeholder.clone();
