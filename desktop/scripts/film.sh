@@ -157,6 +157,10 @@ copy_cached_film_bins() {
 has_cached_film_build() {
   "${SSH[@]}" "$host" "[ -f $base/bin/threadbear-gpui ] && [ -x $base/bin/threadbear-gpui ]"
 }
+find_existing_film_checkout() {
+  "${SSH[@]}" "$host" "if [ -d $base/checkout ]; then printf yes; fi" ||
+    die "couldn't check for a previous checkout in $base on $host"
+}
 # Check for a previous take without opening its checkout or its mock.env.
 film_path_pattern() {
   printf '%s' "$base" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
@@ -243,9 +247,11 @@ case "$cmd" in
         exit 1" || die "the previous take on $host didn't stop"
     fi
     last_base="$base"
+    last_active_check="$(active_take_check)"
     # Each take tries the SSD (or FILM_DIR) again, as the prompt may have
     # been answered since.
     use_dir "${FILM_DIR:-$default_dir}"
+    had_checkout="$(find_existing_film_checkout)"
     # Desk Runner has to be able to open $base. On 19 Nov an unanswered
     # "would like to access files on a removable volume" prompt for another
     # app (bun, 18 Nov 19:23) had macOS hold every later removable-volume
@@ -267,6 +273,7 @@ case "$cmd" in
       # binaries, the scripts and the takes go there, never cargo's target.
       home="$("${SSH[@]}" "$host" 'printf %s "$HOME"')"
       use_dir "$home/threadbear-film"
+      had_checkout="$(find_existing_film_checkout)"
       probe_film_dir "$base" ssh && probe_film_dir "$base" desk || die "$why Its own disk's $base didn't open either"
       how=fallback
       if [ "$build" = 0 ]; then
@@ -280,10 +287,22 @@ case "$cmd" in
       echo "film: $why Meanwhile it films from $base on $host's own disk, and the other film.sh commands find it there." >&2
     elif [ "$last_how" = fallback ] && [ "$base" = "$default_dir/$key" ] && [ "$last_base" != "$base" ]; then
       # Back on the SSD: the copy on the small disk goes.
-      "${SSH[@]}" "$host" "rm -rf $last_base"
+      "${SSH[@]}" "$host" "if ! ($last_active_check); then rm -rf $last_base; fi"
     fi
+    # A fresh checkout has no old markers to clear. Recheck right before
+    # touching a reused checkout in case another take started during probing.
+    clear_markers=:
+    if [ "$had_checkout" = yes ]; then
+      clear_markers="rm -f $base/stage.stop $base/stage.json $base/locked $base/go"
+    fi
+    rc=0
+    "${SSH[@]}" "$host" "if ($(active_take_check)); then exit 10; fi; $clear_markers" || rc=$?
+    case "$rc" in
+      0) ;;
+      10) die "another take for this checkout started on $host while checking $base" ;;
+      *) die "couldn't prepare the take's stage files in $base on $host" ;;
+    esac
     remember "${base%/"$key"}" "$how"
-    "${SSH[@]}" "$host" "rm -f $base/stage.stop $base/stage.json $base/locked $base/go"
     [ "$build" = 1 ] || has_cached_film_build || die "no build in $base yet: film.sh start without --no-build"
     if [ "$build" = 1 ]; then
       echo "Building on $host..." >&2
@@ -494,8 +513,8 @@ The whole log: $host:$base/stage.log"
     ;;
   stop)
     # The stage goes when the app does, and the lock with it. Also clean up
-    # an orphaned hold.pl still waiting on the lock (which never sees
-    # stage.stop while blocked in flock).
+    # an orphaned holder from an older checkout that cannot see stage.stop
+    # while waiting for the lock.
     there "desktop/scripts/dev-app.sh stop --id film; [ ! -d $base ] || touch $base/stage.stop; for i in \$(seq 1 20); do pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || break; sleep 0.5; done; if [ -f $base/locked ]; then for i in \$(seq 1 10); do pgrep -f '^perl desktop/scripts/film/hold.pl $base ' >/dev/null || break; sleep 0.2; done; fi; pkill -f '^perl desktop/scripts/film/hold.pl $base ' || true; rm -f $base/stage.stop $base/stage.json $base/locked $base/go; rm -rf $base/rec/*" || true
     ;;
   help|--help|-h) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed -E 's/^# ?//' ;;
