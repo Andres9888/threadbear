@@ -1033,9 +1033,11 @@ export class CodexSession implements AgentSession {
     if (method === 'account/rateLimits/updated') return this.toNormalizer(method, this.rateLimits.update(p));
     if (method === 'configWarning') {
       const text = [p.summary, p.details].filter((x) => typeof x === 'string' && x).join(': ');
-      // Codex 0.172 emits this deprecation as configWarning; keep it as a
-      // session note rather than a runner-wide warning banner.
-      if (text && !text.startsWith('`[features].multi_agent` is deprecated.')) this.hooks.notice(`Codex config: ${text}`);
+      // Not a broken config.toml, so not a runner-wide warning banner: Codex
+      // 0.172's multi_agent deprecation, and its note that an untrusted
+      // folder's own .codex config is skipped (Codex still runs there).
+      const benign = text.startsWith('`[features].multi_agent` is deprecated.') || text.includes('until the project is trusted');
+      if (text && !benign) this.hooks.notice(`Codex config: ${text}`);
     }
     this.toNormalizer(method, p);
   }

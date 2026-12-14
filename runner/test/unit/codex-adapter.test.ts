@@ -916,6 +916,10 @@ test('notifications with no thread id belong to the session; configWarning is a 
   const multiAgentDeprecation = '`[features].multi_agent` is deprecated. It still controls the V1 fallback.';
   h.conn.notify('configWarning', { summary: 'bad key in config.toml', details: 'line 3' });
   h.conn.notify('configWarning', { summary: multiAgentDeprecation, details: null });
+  // Codex's note that an untrusted folder's .codex config is skipped is how
+  // it treats a folder nobody has trusted, not a broken config.toml.
+  const untrusted = 'Project-local config, hooks, and exec policies are disabled in the following folders until the project is trusted, but skills still load.\n    1. /tmp/x/.codex\n       To load project-local config, hooks, and exec policies, add /tmp/x as a trusted project in /tmp/.codex/config.toml.';
+  h.conn.notify('configWarning', { summary: untrusted, details: null });
   await started(h);
   const read = await h.conn.request('account/rateLimits/read');
   h.conn.notify('warning', { threadId: null, message: 'something' });
