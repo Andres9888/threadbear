@@ -53,6 +53,7 @@
 //          leaves the running app alone.
 // log      the app's own log (connection, RPC errors, automation commands);
 //          --mock the mock runner's.
+// instance-dir  prints this checkout's running instance directory for --id.
 // stop     quits the app and its mock and deletes the instance's files.
 //
 // What keeps it off Mike's own things: the app refuses the real data folder
@@ -834,6 +835,14 @@ async function main(argv: string[]): Promise<void> {
       const file = path.join(dirOf(i.id), has(a, '--mock') ? 'mock.log' : 'app.log');
       const n = flag(a, '-n') ?? '40';
       spawnSync('tail', [...(has(a, '-f') ? ['-f'] : []), '-n', n, file], { stdio: 'inherit' });
+      return;
+    }
+    case 'instance-dir': {
+      const id = flag(a, '--id');
+      if (!id) die('instance-dir needs --id');
+      const i = readInstance(id);
+      if (!i || i.checkout !== who.checkout || !running(i)) die(`no running instance ${id} in this checkout`);
+      console.log(dirOf(i.id));
       return;
     }
     case 'stop': {

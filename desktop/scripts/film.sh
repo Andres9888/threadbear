@@ -98,6 +98,9 @@ q() { printf '%q ' "$@"; }
 there() { "${SSH[@]}" "$host" "$env_there; $1"; }
 desk() { "${SSH[@]}" "$host" "~/.local/bin/desk $(q "$env_there; $1")"; }
 devapp() { there "desktop/scripts/dev-app.sh $(q "$@") --id film"; }
+format_film_app_pid_command() {
+  printf 'sed -nE %s %s' "$(q 's/.*"app":([0-9]+).*/\1/p')" "$(q "$1/app.json")"
+}
 die() { echo "film: $*" >&2; exit 1; }
 lock_film_start() {
   local status=0 lock_file
@@ -431,8 +434,12 @@ EOF
       there "touch $base/stage.stop"
       die "the app didn't start"
     fi
-    pid="$(there "cat \"\$(find \"\$TMPDIR\" -path '*/film/app.json' 2>/dev/null | head -1)\"" | sed -E 's/.*"app":([0-9]+).*/\1/')"
-    [[ "$pid" =~ ^[0-9]+$ ]] || { there "touch $base/stage.stop"; die "couldn't find the app's pid"; }
+    if ! instance_dir="$(devapp instance-dir)" ||
+      ! pid="$(there "$(format_film_app_pid_command "$instance_dir")")" ||
+      ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      there "touch $base/stage.stop"
+      die "couldn't find the app's pid"
+    fi
     # Long enough for all the stage's own waits (making the display 20s, the
     # window on it 30s, moving it 10s), as an error line ends it at once.
     there "echo $pid > $base/go; for i in \$(seq 1 375); do [ -f $base/stage.json ] && break; grep -q '^error' $base/stage.log && break; sleep 0.2; done; cat $base/stage.log"
@@ -495,15 +502,21 @@ The whole log: $host:$base/stage.log"
     # the app, window_menu.rs): the supervisor starts it again instead of
     # ending the mock with it, and --caught then hands the new window to the
     # stage. Unarmed, a quit takes the mock and the stage down with the app.
-    app_json="\$(find \"\$TMPDIR\" -path '*/film/app.json' 2>/dev/null | head -1)"
+    instance_dir="$(devapp instance-dir)" || die "couldn't find the running film instance"
+    read_app_pid="$(format_film_app_pid_command "$instance_dir")"
     mode="${1:-}"
     if [ "$mode" = "--caught" ]; then
-      old="$(there "cat $base/relaunch.old 2>/dev/null")"
-      [ -n "$old" ] || die "relaunch --arm first"
-      there "for i in \$(seq 1 150); do p=\$(sed -E 's/.*\"app\":([0-9]+).*/\\1/' \"$app_json\"); [ \"\$p\" != $old ] && [ -f \"\$(dirname \"$app_json\")/automation.json\" ] && break; sleep 0.2; done"
+      if ! old="$(there "cat $(q "$base/relaunch.old") 2>/dev/null")" || ! [[ "$old" =~ ^[0-9]+$ ]]; then
+        die "relaunch --arm first"
+      fi
+      there "for i in \$(seq 1 150); do
+        p=\$($read_app_pid 2>/dev/null)
+        if [ -n \"\$p\" ] && [ \"\$p\" != $old ] && [ -f $(q "$instance_dir/automation.json") ]; then exit 0; fi
+        sleep 0.2
+      done; exit 1" || die "the new app didn't become ready after the quit"
       # The supervisor's relaunch skips what dev-app.sh's start and rebuild
       # do once it's up (ready()): the look and the window size it was given.
-      inst="$(there "cat \"\$(dirname \"$app_json\")/instance.json\"")"
+      inst="$(there "cat $(q "$instance_dir/instance.json")")"
       look="$(sed -nE 's/.*"appearance": *"([a-z]+)".*/\1/p' <<<"$inst")"
       size="$(sed -nE 's/.*"size": *"([0-9]+)x([0-9]+)".*/\1 \2/p' <<<"$inst")"
       devapp do '{"cmd":"waitFor","ready":true,"timeout":30}' >/dev/null
@@ -511,17 +524,18 @@ The whole log: $host:$base/stage.log"
       [ -z "$size" ] || devapp do "{\"cmd\":\"resize\",\"w\":${size% *},\"h\":${size#* }}" >/dev/null
       there "rm -f $base/stage.json"
     else
-      old="$(there "cat \"$app_json\"" | sed -E 's/.*"app":([0-9]+).*/\1/')"
+      old="$(there "$read_app_pid")"
+      [[ "$old" =~ ^[0-9]+$ ]] || die "couldn't find the app's pid"
       if [ "$mode" != "--arm" ]; then there "rm -f $base/stage.json"; fi
       there "echo 0 > $base/relaunch.pid"
       if [ "$mode" = "--arm" ]; then
-        there "echo $old > $base/relaunch.old; touch \"\$(dirname \"$app_json\")/relaunch\""
+        there "echo $old > $base/relaunch.old; touch $(q "$instance_dir/relaunch")"
         exit 0
       fi
       there "desktop/scripts/dev-app.sh rebuild --no-build --id film" || { there "rm -f $base/relaunch.pid"; die "the app didn't start again"; }
     fi
     there "rm -f $base/relaunch.old"
-    pid="$(there "cat \"$app_json\"" | sed -E 's/.*"app":([0-9]+).*/\1/')"
+    pid="$(there "$read_app_pid")"
     [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$old" ] || die "couldn't find the new app's pid"
     there "echo $pid > $base/relaunch.pid; for i in \$(seq 1 375); do [ -f $base/stage.json ] && break; grep -q '^error' $base/stage.log && break; sleep 0.2; done; tail -2 $base/stage.log"
     there "[ -f $base/stage.json ]" || die "the stage didn't take the new window (film.sh stop, then start again)"
