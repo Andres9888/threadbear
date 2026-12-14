@@ -71,7 +71,12 @@ echo checked >> '${root}/checks'
   const common = path.join(main, '.git');
   const old = joinQueue(common, { branch: t.branch, path: t.path, base: sh(main, 'git rev-parse main'), commit: sh(t.path, 'git rev-parse HEAD') });
   writeEntry(common, { ...old, pid: 2 ** 22 + 12345, inCheckAt: Date.now() });
-  assert.equal(await queued(), 1);
+  setRunning(common, { branches: [t.branch], startedAt: Date.now(), entries: [old.id] });
+  try {
+    assert.equal(await queued(), 1);
+  } finally {
+    setRunning(common, undefined);
+  }
   assert.equal(readEntry(common, old.id), undefined, 'a stopped tb cannot keep submitting the rejected change');
   write(t.path, { 'runner/src/local.ts': 'broken syntax !' });
   commit(t.path, { 'runner/src/helper.ts': '' }, 'Remove the unused helper');

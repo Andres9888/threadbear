@@ -1499,7 +1499,9 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       const carried = opts.dryRun ? [] : waiting(common, Date.now(), { dropSuperseded: false });
       for (const old of carried) {
         if (old.branch !== t.branch || old.path !== t.path || (await ownerWaiting(common, old))) continue;
-        if (!readRunning(common)?.entries.includes(old.id)) leaveQueue(common, old.id);
+        // A holder already checking it finishes that check. If it times
+        // out, this entry must not be picked up again.
+        leaveQueue(common, old.id);
       }
       err(problem);
       return 1;
@@ -2596,6 +2598,15 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
   const scanner = path.join(import.meta.dirname, 'unused-exports.mjs');
   const result = await runCheck('--tracked', t.path, [process.execPath, scanner, '--root', t.path], {}, 60_000, 120_000);
   if (result.ok) return;
+  // A newer scanner may already be on main while this runner catches up.
+  // Only the full check can decide a disagreement between versions.
+  const source = await gitOut(t.path, ['show', `${ready.commit}:runner/src/unused-exports.mjs`]);
+  if (source !== undefined && source !== fs.readFileSync(scanner, 'utf8').trim()) return;
+  const packages = await gitOut(t.path, ['show', `${ready.commit}:runner/package.json`]);
+  if (packages) {
+    const parserVersion = (text: string) => /"oxc-parser"\s*:\s*"([^"]+)"/.exec(text)?.[1];
+    if (parserVersion(packages) !== parserVersion(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8'))) return;
+  }
   return `Unused exports check failed before the full check${result.stopped ? ' (timed out)' : ''}. Nothing landed.\n${result.text.trim()}`;
 }
 

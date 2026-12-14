@@ -111,15 +111,23 @@ const parseNameOf = (file) => (MODULE.test(file) ? file : `${file}.mjs`);
 
 /** Every file under root this reads, as paths from root with forward slashes. */
 function listFiles(root, tracked) {
+  // Git supplies the same spelling the check host receives, even on Macs
+  // where readdir returns decomposed Unicode.
+  const readsFile = (dir, name) => MODULE.test(name) || name.endsWith('.html') || name === 'package.json' || (path.posix.basename(dir) === 'bin' && !name.includes('.'));
+  const skipsDir = (name) => SKIP_DIRS.has(name) || (name.startsWith('.') && !DOT_DIRS.has(name));
+  if (tracked) return [...tracked].filter((rel) => {
+    const parts = rel.split('/');
+    const name = parts.pop();
+    return !parts.some(skipsDir) && readsFile(path.posix.dirname(rel), name);
+  }).sort();
   const out = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
       const rel = dir ? `${dir}/${entry.name}` : entry.name;
-      if (tracked && !tracked.has(rel)) continue;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name) || (entry.name.startsWith('.') && !DOT_DIRS.has(entry.name))) continue;
+        if (skipsDir(entry.name)) continue;
         walk(rel);
-      } else if (entry.isFile() && (MODULE.test(entry.name) || entry.name.endsWith('.html') || entry.name === 'package.json' || (path.posix.basename(dir) === 'bin' && !entry.name.includes('.')))) {
+      } else if (entry.isFile() && readsFile(dir, entry.name)) {
         out.push(rel);
       }
     }
@@ -378,7 +386,7 @@ function findTarget(from, spec, files) {
 }
 
 /** The files a package.json names as what it runs or hands out. */
-function listPackageEntries(file, text) {
+function listPackageEntries(text) {
   let json;
   try {
     json = JSON.parse(text);
@@ -433,7 +441,7 @@ export function scanExports(root, tracked) {
   for (const file of all) {
     const src = fs.readFileSync(path.join(root, file), 'utf8');
     if (file.endsWith('.html') || file.endsWith('package.json')) {
-      const entries = file.endsWith('.html') ? listPageScripts(src) : listPackageEntries(file, src);
+      const entries = file.endsWith('.html') ? listPageScripts(src) : listPackageEntries(src);
       for (const spec of entries) {
         const target = findTarget(file, spec, files);
         if (target) entryFiles.add(target);
@@ -588,9 +596,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
   let tracked;
   if (args.includes('--tracked')) {
     const { untrustedGitRunSync } = await import('./safe-git.ts');
-    const tree = untrustedGitRunSync(process.cwd(), ['ls-tree', '-r', '-t', '-z', '--name-only', 'HEAD']);
+    const tree = untrustedGitRunSync(process.cwd(), ['ls-tree', '-r', '-z', 'HEAD']);
     if (!tree.ok) throw Error(`Couldn't list files to check: ${tree.stderr}`);
-    tracked = new Set(tree.stdout.split('\0'));
+    tracked = new Set();
+    for (const row of tree.stdout.split('\0')) {
+      if (/^100(?:644|755) blob /.test(row)) tracked.add(row.slice(row.indexOf('\t') + 1));
+    }
   }
   process.exitCode = checkUnusedExports(args, tracked);
 }
