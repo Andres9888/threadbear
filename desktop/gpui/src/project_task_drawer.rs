@@ -1198,7 +1198,14 @@ impl Threadbear {
         let secondary = style::secondary_text(cx);
         let hover = style::hover_fill(cx);
         let link_color = style::link_text(cx);
-        let mut threads_wrap = h_flex().flex_wrap().gap(px(5.)).items_center();
+        let workspace = self.task_workspace_on();
+        // Even in the narrowest dock the unlink button needs its own space.
+        // The title takes the remainder and truncates inside the chip.
+        let mut threads_wrap = if workspace {
+            v_flex().w_full().min_w_0().gap(px(5.)).items_start()
+        } else {
+            h_flex().flex_wrap().gap(px(5.)).items_center()
+        };
         for (i, tid) in task.thread_ids.iter().enumerate() {
             let summary = self.threads.get(tid);
             if summary.is_none() && !self.task_workspace_on() {
@@ -1228,7 +1235,9 @@ impl Threadbear {
                         .role(Role::Button)
                         .gap(px(5.))
                         .items_center()
-                        .max_w(px(180.))
+                        .min_w_0()
+                        .when(workspace, |el| el.flex_1())
+                        .when(!workspace, |el| el.max_w(px(180.)))
                         .px(px(7.))
                         .py(px(3.))
                         .rounded(px(5.))
@@ -1254,14 +1263,20 @@ impl Threadbear {
                 .into_any_element()
             } else {
                 div()
-                    .max_w(px(180.))
+                    .min_w_0()
+                    .when(workspace, |el| el.flex_1())
+                    .when(!workspace, |el| el.max_w(px(180.)))
                     .truncate()
                     .text_size(px(style::size::SMALL))
                     .text_color(faint)
                     .child(title.clone())
                     .into_any_element()
             };
-            let mut row = h_flex().min_w_0().gap(px(3.)).child(thread_label);
+            let mut row = h_flex()
+                .min_w_0()
+                .when(workspace, |el| el.w_full())
+                .gap(px(3.))
+                .child(thread_label);
             if self.task_workspace_on() {
                 let task_id = task.id.clone();
                 let project_id = task.project_id.clone();
@@ -1270,6 +1285,7 @@ impl Threadbear {
                     crate::highlights::tipped(
                         div()
                             .id(("unlink-task-thread", i))
+                            .flex_none()
                             .rounded(px(4.))
                             .p(px(4.))
                             .cursor_pointer()

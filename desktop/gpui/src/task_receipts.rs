@@ -367,7 +367,7 @@ impl ThreadPane {
             .gap(px(5.))
             .py(px(5.))
             .text_size(px(style::size::SMALL))
-            .text_color(style::secondary_text(cx))
+            .text_color(style::label_text(cx))
             .child(line)
             .when(expanded, |s| {
                 s.child(

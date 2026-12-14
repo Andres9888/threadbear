@@ -431,12 +431,16 @@ impl Threadbear {
             .gap(px(6.))
             .w_full()
             .text_color(style::secondary_text(cx))
-            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(who))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(!comment, |s| s.child(item.body.clone())),
+                    .when(comment, |s| {
+                        s.font_weight(FontWeight::MEDIUM)
+                            .text_color(style::label_text(cx))
+                            .child(who)
+                    })
+                    .when(!comment, |s| s.child(format!("{who} · {}", item.body))),
             )
             .child(
                 div()
@@ -511,6 +515,7 @@ impl Threadbear {
         let post = tipped(
             div()
                 .id("task-post")
+                .flex_none()
                 .px(px(9.))
                 .py(px(4.))
                 .rounded(px(5.))
@@ -553,7 +558,8 @@ impl Threadbear {
                     .child(
                         div()
                             .flex_1()
-                            .text_color(style::faint_text(cx))
+                            .min_w_0()
+                            .text_color(style::secondary_text(cx))
                             .child("Won’t start or wake a thread"),
                     )
                     .child(post),
