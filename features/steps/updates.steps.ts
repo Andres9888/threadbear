@@ -26,10 +26,12 @@ When('Mike has a release of 10 Nov with 3 new changes', async function (this: Th
 // and 15 Nov with no entry yet, so its notes show.
 When('Mike has releases of 14 to 16 Nov with cards on the What\'s new page', async function (this: ThreadbearWorld) {
   const site = 'https://threadbear.mikecann.app';
+  // The panel shows local dates. Keep each fixture on its named day wherever it runs.
+  const localNoon = (day: number) => new Date(2026, 10, day, 12).toISOString();
   const card = (kind: string, title: string, file: string, clip = false) => ({ kind, title, text: `What ${title} does.`, picture: `${site}/media/changelog/${file}`, ...(clip ? { clip: true } : {}) });
   const release = {
     tag: 'release/2026-11-16',
-    date: '2026-11-16T09:00:00+08:00',
+    date: localNoon(16),
     commit: '0123456789abcdef0123456789abcdef01234567',
     changes: 41,
     subjects: ['Pairing: a one-use code'],
@@ -39,9 +41,9 @@ When('Mike has releases of 14 to 16 Nov with cards on the What\'s new page', asy
       { commit: '3', why: 'Pairing used a reusable token' },
     ],
     notes: [
-      { tag: 'release/2026-11-16', date: '2026-11-16T09:00:00+08:00', lines: ['Code review picks its reviewers'] },
-      { tag: 'release/2026-11-15', date: '2026-11-15T09:00:00+08:00', lines: ["A note for a day the page hasn't got yet"] },
-      { tag: 'release/2026-11-14', date: '2026-11-14T09:00:00+08:00', lines: ['Open Anything'] },
+      { tag: 'release/2026-11-16', date: localNoon(16), lines: ['Code review picks its reviewers'] },
+      { tag: 'release/2026-11-15', date: localNoon(15), lines: ["A note for a day the page hasn't got yet"] },
+      { tag: 'release/2026-11-14', date: localNoon(14), lines: ['Open Anything'] },
     ],
     changelog: {
       page: `${site}/changelog`,
@@ -236,4 +238,8 @@ When('the web runtime needs a security update', async function (this: Threadbear
 
 When('the web runtime is behind but waiting on cef-rs', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'mock', method: 'updates', params: { state: 'idle', webRuntimeNote: "Web runtime: CEF is over two weeks behind stable. Waiting on cef-rs to support it. Chromium's sandbox is off." } });
+});
+
+Then('the Updates panel has no old app changes left', async function (this: ThreadbearWorld) {
+  await this.until('no old app changes', (d) => d.updates?.shown && !d.updates.lines.includes('# Not in the new app yet'));
 });

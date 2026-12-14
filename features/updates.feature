@@ -71,7 +71,9 @@ Feature: The Updates panel
     Then the Updates panel lists "You changed the old app in 1 place that isn't in this one yet. Port it to rebuild it here, or dismiss it."
     When I press "Start a thread that rebuilds this change in the new app" in the Updates panel
     Then a thread called 'Rebuild "Orange dock badge" in the new app' opens
-    And the Updates panel lists '  > Being rebuilt in Rebuild "Orange dock badge" in the new app'
+    And the Updates panel lists '  > Being rebuilt in Rebuild "Orange dock badge" in the new app [Dismiss]'
+    When I press "Leave this change out of the new app" in the Updates panel
+    Then the Updates panel has no old app changes left
 
   # The app's own update is made up (`updates` with `preview`): a scripted
   # app never follows main, as only the installed one does.

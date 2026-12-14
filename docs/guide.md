@@ -3564,7 +3564,8 @@ and asks whether to rebuild them. It changes nothing until you say yes, then
 rebuilds each one in `desktop/` and shows you the new app before and after.
 Whatever's still to do is in the Updates panel under Not in the new app
 yet: Port this starts a thread for that one change, and Dismiss leaves it
-out. A change leaves the list once a commit that rebuilds it says so with a
+out. You can still dismiss a change after starting a port. The thread stays
+open. A change leaves the list once a commit that rebuilds it says so with a
 `Ports: <commit>` line at the end of its message (the threads add one), or
 once you dismiss it. A change you made in both apps at once (its commit
 changed `desktop/` too) is already in the new app, so it isn't listed. In
