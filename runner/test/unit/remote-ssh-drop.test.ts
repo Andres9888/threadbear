@@ -37,7 +37,10 @@ esac
   assert.match(update.stderr, /Too little free space/);
   const fallback = path.join(home, '.cache/threadbear-check/gpui-update');
   assert.deepEqual(fs.readdirSync(fallback), []);
-  fs.rmdirSync(fallback);
+  fs.mkdirSync(path.join(fallback, 'shared-1/target'), { recursive: true });
+  const interrupted = run(true);
+  assert.equal(interrupted.status, 3, interrupted.stderr);
+  fs.rmSync(fallback, { recursive: true });
   fs.symlinkSync('..', fallback);
   const unsafe = run(true);
   assert.equal(unsafe.status, 255, unsafe.stderr);

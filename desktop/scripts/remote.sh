@@ -197,9 +197,14 @@ setup_secs="${THREADBEAR_REMOTE_SETUP_SECONDS:-60}"
 setup_timed_out=0
 setup_timer='
   my $seconds = shift;
+  # Keep ssh in the foreground so it can prompt on a first connection.
+  my $group = $ARGV[0] ne "ssh";
   my $pid = fork // die "fork: $!";
-  if (!$pid) { setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV; die "exec: $!" }
-  $SIG{HUP} = $SIG{TERM} = $SIG{INT} = $SIG{ALRM} = sub { kill "KILL", -$pid; exit 124 };
+  if (!$pid) {
+    die "setpgrp: $!" if $group && !setpgrp(0, 0);
+    exec @ARGV; die "exec: $!";
+  }
+  $SIG{HUP} = $SIG{TERM} = $SIG{INT} = $SIG{ALRM} = sub { kill "KILL", ($group ? -$pid : $pid); exit 124 };
   alarm $seconds;
   waitpid $pid, 0;
   my $status = $?;
@@ -245,7 +250,7 @@ if [ "$setup_timed_out" = 1 ] && [ -n "${THREADBEAR_REMOTE_TRY:-}" ]; then
   # extra space for a new cache. Normal warm/cold limits still apply.
   echo "Trying a separate app build folder on $host." >&2
   base=".cache/threadbear-check/gpui-update"
-  prepare_folder "([ -d $base/shared-1/target ] || df -Pk $base | awk 'END {exit !(\$4+0 >= 20971520)}' || { echo 'Too little free space for a separate app build.' >&2; exit 3; }) &&" \
+  prepare_folder "([ -s $base/target-$key/release/threadbear-gpui ] || df -Pk $base | awk 'END {exit !(\$4+0 >= 20971520)}' || { echo 'Too little free space for a separate app build.' >&2; exit 3; }) &&" \
     || { [ "$?" = 3 ] && exit 3; exit 255; }
 elif [ "$rc" != 0 ]; then
   exit "$rc"
@@ -313,7 +318,13 @@ while IFS= read -r l; do links+=("$l"); done < <(bash "$root/scripts/fix-link-ki
 setup_ssh "bash -c $(printf '%q' "$(cat "$root/scripts/fix-link-kinds.sh")") _ $(printf '%q ' "$src" ${links[@]+"${links[@]}"})" </dev/null
 rsync -rlpDcz --timeout=180 -e "${SSH[*]}" --delete --exclude .git --exclude node_modules --exclude .build --exclude target --exclude reports \
   --exclude .fixtures --exclude .swiftpm --exclude dist --exclude DerivedData --exclude .DS_Store \
-  "$root/" "$host:$src/" || { rc=$?; case "$rc" in 30|35) exit 255 ;; *) exit "$rc" ;; esac; }
+  "$root/" "$host:$src/" || {
+    rc=$?
+    # macOS openrsync reports even a timeout as exit 1. A failed copy
+    # means the app never built, so let the updater try another host.
+    [ -z "${THREADBEAR_REMOTE_TRY:-}" ] || exit 255
+    exit "$rc"
+  }
 
 printf -v cmd '%q ' "$@"
 # The run's first argument, with --desk, is its pidfile (hangup-guard.sh):
