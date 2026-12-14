@@ -2772,8 +2772,9 @@ export function memoryVaultMethods(deps: {
       deps.publish();
       return { memoryVault: status() };
     },
-    // A pass is a model call that can outlast the app's 120 s wait: start it
-    // and answer with it running; memoryVault.updated says when it's done.
+    // A Dreamer pass is a model call that can outlast the app's 120 s RPC wait:
+    // kick it off and return the running status immediately; memoryVault.updated
+    // refreshes the panel once the pass finishes.
     'memoryVault.dream': () => {
       if (!deps.on()) throw new RpcError(ErrorCode.badParams, 'Memory vault experiment is not enabled.');
       deps.dreamNow?.().catch((e: unknown) => deps.onDreamError?.(e));
