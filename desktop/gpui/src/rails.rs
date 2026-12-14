@@ -570,8 +570,8 @@ impl Threadbear {
         self.shortcuts.key(command).map(|k| k.display())
     }
 
-    /// The Inbox's thread count, for the Threads button's badge.
-    fn inbox_count(&self, cx: &App) -> usize {
+    /// The Inbox's thread count, for the Threads badge and pinned Inbox heading.
+    pub(crate) fn inbox_count(&self, cx: &App) -> usize {
         if let Some(count) = self.inbox_count_cache.get() {
             return count;
         }

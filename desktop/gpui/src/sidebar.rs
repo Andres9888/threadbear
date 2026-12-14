@@ -2952,6 +2952,8 @@ impl Threadbear {
         let title = SharedString::from(sticky.title);
         let key = sticky.key;
         let (fg, secondary, faint) = (p.fg, p.secondary, p.faint);
+        let inbox_count = (key == "inbox")
+            .then(|| render_inbox_count(self.inbox_count(cx), p, cx.reduce_motion()));
         let leading = if foldable {
             let group = SharedString::from("sidebar-sticky-fold-group");
             tipped!(
@@ -2988,6 +2990,7 @@ impl Threadbear {
                 )
                 .child(title),
             )
+            .children(inbox_count)
             .child(icon("chevron.down", 9., faint).flex_none())
             .into_any_element()
         } else {
@@ -3009,6 +3012,7 @@ impl Threadbear {
                         .text_color(fg)
                         .child(title),
                 )
+                .children(inbox_count)
                 .into_any_element()
         };
         let top_btn = icon_button(
@@ -3184,10 +3188,10 @@ impl Threadbear {
         let chevron_group = group.clone();
         let hover_group = group.clone();
         let title = SharedString::from(title.to_owned());
-        // Folded, its count rolls to a new number as threads come and go
-        // (row_motion.rs), as the Swift heading's does.
+        // Inbox keeps its count beside the title. Other sections show it
+        // at the far end of the divider only while folded.
         let count_line = style::natural_line(style::size::SIDEBAR_META);
-        let count_el = (folded && count > 0).then(|| {
+        let count_el = (key != "inbox" && folded && count > 0).then(|| {
             crate::row_motion::rolling(
                 &format!("heading-{key}"),
                 count,
@@ -3244,6 +3248,9 @@ impl Threadbear {
                 )
                 .child(title.clone()),
             )
+            .when(key == "inbox", |s| {
+                s.child(render_inbox_count(count, p, cx.reduce_motion()))
+            })
             .child(div().flex_1().min_w_0().h(px(1.)).mx(px(4.)).bg(hairline))
             .when_some(count_el, |s, n| {
                 s.child(
@@ -4566,7 +4573,7 @@ impl Threadbear {
             .iter()
             .map(|s| {
                 let folded = self.folded.contains(s.key) || (!searching && drag_active);
-                let count = (!searching && folded && !s.rows.is_empty()).then_some(s.rows.len());
+                let count = (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len());
                 let drawn = (s.key == "archived")
                     .then(|| rows::archive_rows(s.rows.len(), self.sidebar.archive_limit, searching).0);
                 let threads: Vec<Value> = s
@@ -5366,6 +5373,21 @@ pub(crate) fn fill_menu(
         menu = menu.item(item);
     }
     menu
+}
+
+fn render_inbox_count(count: usize, p: &Palette, reduce_motion: bool) -> impl IntoElement {
+    div()
+        .flex_none()
+        .text_size(px(style::size::SIDEBAR_META))
+        .font_medium()
+        .text_color(p.secondary)
+        .child(crate::row_motion::rolling(
+            "heading-inbox",
+            count,
+            style::natural_line(style::size::SIDEBAR_META),
+            reduce_motion,
+            |n| div().child(format!("({n})")).into_any_element(),
+        ))
 }
 
 fn section_symbol(key: &str) -> &'static str {
