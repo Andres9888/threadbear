@@ -1121,7 +1121,7 @@ export const SORT_SYSTEM = [
   'Reply with JSON only, no prose and no code fence: {"emails": [{"id": "<email id>", "wake": ["<thread id>"], "start": ["<thread id>"], "tell": ["<thread id>"], "act": {"what": "what to do, in a few words", "decision": "the decision, quoted", "thread": "<thread id> or null"} or null, "pile": "suggested action, or null", "why": "a few words"}]}. Thread ids are the 8-character ids given.',
 ].join('\n\n');
 
-function sortPrompt(batch: Email[], threads: MailThread[], decisions: string, now: number, timeZone: string, hasDigest = true): string {
+export function sortPrompt(batch: Email[], threads: MailThread[], decisions: string, now: number, timeZone: string, hasDigest = true): string {
   const parts: string[] = [`Now: ${new Date(now).toLocaleString('en-GB', { timeZone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })} (${timeZone})`];
   const lines = threads.map((t) => {
     const state = t.working ? ' WORKING |' : t.waiting ? ` WAITING ON USER: ${cutSafely(t.waiting.replace(/\s+/g, ' '), 160)} |` : '';

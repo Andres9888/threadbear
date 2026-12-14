@@ -10,6 +10,7 @@ import { mailWatchStatus, setMailWatchEnabled } from '../../src/mail-watch.ts';
 import { buildEvalPrompt, checkDeterministic, parseJudgeVerdict, parseRecipeEvals, readRecipeEvals } from '../../src/recipe-evals.ts';
 import { EXPERIMENTS } from '../../src/experiments.ts';
 import type { Schedule, ThreadSummary } from '../../src/protocol.ts';
+import { listComparisons, buildTrial, scoreTrial, countChanges } from '../../evals/recipes/compare.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const DAY = 86_400_000;
@@ -680,4 +681,50 @@ test('recipes: eval helpers validate schema, deterministic checks and judge verd
   assert.equal(checkDeterministic(skipCase, 'Option A: patch it.').ok, false);
   assert.deepEqual(parseJudgeVerdict('```json\n{"pass": true, "reason": "Nailed it."}\n```'), { pass: true, reason: 'Nailed it.' });
   assert.throws(() => parseJudgeVerdict('no json here'), /no JSON/);
+});
+
+test('recipe comparisons cover every built-in, plus three unshipped habits, with controls', () => {
+  const all = listComparisons();
+  const builtins = readRecipes(BUILTIN_RECIPES_DIR, undefined);
+  assert.deepEqual(all.filter(s => !s.draft).map(s => s.id).sort(), builtins.map(r => r.id).sort());
+  assert.equal(all.filter(s => s.draft).length, 3);
+  for (const s of all) {
+    assert.ok(s.cases.some(c => c.control) && s.cases.some(c => !c.control), s.id);
+    assert.equal(new Set(s.cases.map(c => c.id)).size, s.cases.length);
+    const off = buildTrial(s, false);
+    const on = buildTrial(s, true);
+    assert.equal(off.user, on.user);
+    assert.ok(on.system.includes(s.instruction) && !off.system.includes(s.instruction));
+    assert.equal(on.system.replace(s.instruction, '').trim(), off.system.trim());
+  }
+});
+
+test('recipe comparisons distinguish regressions, wins, ties and invalid model output', () => {
+  const suite = listComparisons().find(s => s.id === 'preview-before-coding')!;
+  const expected = suite.cases.map(c => c.want);
+  const on = scoreTrial(suite, JSON.stringify(expected));
+  assert.ok(on.every(c => c.pass));
+  const off = scoreTrial(suite, JSON.stringify(['other', ...expected.slice(1)]));
+  assert.equal(countChanges(off, on).wins, 1);
+  assert.equal(countChanges(on, off).losses, 1);
+  assert.equal(countChanges(on, on).bothPass, expected.length);
+  assert.equal(countChanges(off, off).bothFail, 1);
+  assert.throws(() => scoreTrial(suite, '[]'));
+  assert.throws(() => scoreTrial(suite, 'not an answer'));
+  const mail = listComparisons().find(s => s.id === 'email-watcher')!;
+  assert.throws(() => scoreTrial(mail, '{"emails":[]}'));
+});
+
+test('recipe comparisons accept harmless formatting but flag extra actions and reordered names', () => {
+  const all = listComparisons();
+  const birthday = all.find(s => s.id === 'birthday-reminders')!;
+  const answer = birthday.cases.map(c => c.want.replaceAll(',', ', '));
+  assert.ok(scoreTrial(birthday, JSON.stringify(answer)).every(c => c.pass));
+  answer[1] = 'Eli,May,Ray';
+  assert.equal(scoreTrial(birthday, JSON.stringify(answer))[1].pass, false);
+  const mail = all.find(s => s.id === 'email-watcher')!;
+  const emails = mail.cases.map(c => ({ id: c.id, wake: c.id === 'refund' ? ['refund51'] : [], pile: c.id === 'decision' ? 'Reply' : null }));
+  assert.ok(scoreTrial(mail, JSON.stringify({ emails })).every(c => c.pass));
+  emails[0].pile = 'Reply';
+  assert.equal(scoreTrial(mail, JSON.stringify({ emails }))[0].pass, false);
 });

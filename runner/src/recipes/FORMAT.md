@@ -150,3 +150,36 @@ model:
 npm run eval:recipes -- show-a-few-options
 npm run eval:recipes -- show-a-few-options --provider claude --model sonnet
 ```
+
+### Does the recipe change anything?
+
+For a paired comparison, run these from `runner/`. The first command only
+lists coverage. The others use your signed-in Codex CLI.
+
+```sh
+bash evals/recipes/clean.sh --list
+bash evals/recipes/clean.sh --runs 3 preview-before-coding dictation small-calls
+bash evals/recipes/clean.sh --runs 3
+```
+
+Each round uses two fresh calls per recipe on the same invented situations.
+One gets the task alone and one also gets the Habit or Each run text.
+Email watcher uses the mail sorter's actual prompt and parser, compared with
+a short routing task. The three draft habits live only in the eval. Built-ins
+are read from source, without local overrides. Add a case where the recipe
+helps and a control where it should stay quiet in `evals/recipes/cases.ts`
+for each new recipe. Keep expected answers out of the task.
+
+A win means only the run with the instructions got the decision right.
+Check losses and cases both missed before interpreting totals. A tie can
+mean that the model already knows what to do. Cases share a call within
+each recipe, so repeated decisions aren't independent samples. These are
+simulated decisions. They don't test setup, scheduling, actual tool use,
+draft quality or whether a person found the result useful.
+
+The default model is `gpt-6-luna`. Use `--model` to choose another.
+The command prints the path to a JSONL file with inputs, answers and scores
+for each complete pair. Pass `--out /absolute/new/file.jsonl` to keep it
+elsewhere. Incomplete pairs make the command fail. On macOS the script hides
+personal Codex instructions from both calls. Elsewhere use a login without
+global AGENTS files. The model calls never run as part of a landing.
