@@ -3251,7 +3251,7 @@ const SHOT_MAX_SIDE = 16384;
 // reviewPage experiment); on 21 Nov he went back to the window, with the
 // words under the picture. In the tool's answer, not its description, so it
 // costs nothing until used.
-const REVIEW_NOTE = " The user reads each option's note under its pictures in the review window, and picks there, so don't list or describe the options again in your reply: say they're up and anything that isn't about one option. An ask that links the review needs no answers of its own.";
+const REVIEW_NOTE = " The user reads each option's note under its pictures in the review window, so don't list or describe the options again in your reply. For up to six choices, put each pickable option on the end_turn ask alongside the review link, with a short label and what picking it does. Leave out references.";
 
 // A line for show_options' answer naming the shots over SHOT_MAX_SIDE.
 function oversizeShotsNote(review: { options: { id: string; image: ImageRef; shots?: { image: ImageRef }[] }[] }): string {
