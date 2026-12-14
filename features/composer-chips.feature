@@ -273,7 +273,7 @@ Feature: The chips under the message box
     When I right-click Send and choose "Schedule…"
     Then the schedule editor is open on a new schedule that sends "Check the backups tonight"
 
-  @composer.schedulefromsend @send-fast-once
+  @composer.schedulefromsend @composer.sendfastonce
   Scenario: One fast reply from the Send menu leaves Return alone
     When I type "Which file is it?" in the composer
     Then right-clicking Send doesn't offer "Send fast once"

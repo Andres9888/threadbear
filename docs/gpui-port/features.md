@@ -253,6 +253,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `composer.contextring` | Context ring | Fill ring, orange near full, popover with tokens, login, cost; on a Claude thread, Claude's breakdown of what fills it (`threads.contextUsage`: stacked bar, a row per category, deferred tools, its age and a refresh button) | Drawn ring and `Popover`. | build | S | `ComposerControls` (`ContextRing`, `ContextPopover`) |
 | `composer.send` | Send and Stop | Send, Stop (⌘.), spinner when starting | Drawn button with the busy pattern. The arrow hops 3 points as Return sends (`composer.rs` `hopping`; Mike picked it 13 Nov). | build | S | `ComposerControls` (`SendButton`) |
 | `composer.schedulefromsend` | Schedule from send | Right-click Send | gpui-kit menu. | kit | S | `ComposerControls` |
+| `composer.sendfastonce` | Send fast once | Right-click Send on a supported local model to request Fast for this reply only | Existing Send menu with the cost beside the action. | kit | S | `composer_send.rs` |
 | `composer.editing` | Editing banner | Cancel returns the old draft | Drawn. | build | S | `ComposerView` (`EditingBanner`) |
 | `composer.starting` | Starting state | Greyed draft with spinner until the thread exists | Drawn. | build | S | `ComposerView` |
 | `composer.slash` | Slash palette | Floating, categories, Recent, details pane, Open file | Drawn in-window above the composer, using `Input` and a list. | build | L | `SlashPaletteView`, `SlashPalettePanel`, `SlashCommands` |
