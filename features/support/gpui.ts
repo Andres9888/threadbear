@@ -1,7 +1,7 @@
 // The GPUI app: the debug build with the `automation` feature, on the mock
 // runner, driven over a local socket that only that build opens. On a Linux
 // server with no display it gets a virtual one.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -428,6 +428,22 @@ export class GpuiDriver implements Driver {
     const r = await this.ask({ cmd: 'dump' }, 30);
     if (r.error) throw new Error(`dump: ${r.error as string}${(await this.evidenceFor(r)) || `\n${this.log.slice(-3000)}`}`);
     return r.result as Dump;
+  }
+
+  // tools/shot.ts wants the visible window. Linux GPUI can't render to an
+  // image, so use desktop/scripts/shot.sh's window capture on our own Xvfb.
+  // Leave the specs' shot() testing the app's screenshot command itself.
+  async saveWindowShot(file: string): Promise<void> {
+    if (!this.display) return this.shot(file);
+    const server = this.children.find(c => this.commands.get(c) === 'Xvfb');
+    if (!server?.pid || server.exitCode !== null || server.signalCode !== null) {
+      throw new Error('The private display stopped before the screenshot.');
+    }
+    const env = { ...process.env, DISPLAY: this.display };
+    const id = execFileSync('xdotool', ['search', '--onlyvisible', '--class', '^threadbear$'], { env, encoding: 'utf8' }).trim();
+    if (!/^\d+$/.test(id)) throw new Error('Expected one visible Threadbear window on the private display.');
+    const png = execFileSync('import', ['-window', id, 'png:-'], { env, maxBuffer: 16 * 1024 * 1024 });
+    fs.writeFileSync(file, png);
   }
 
   async shot(file: string): Promise<void> {
