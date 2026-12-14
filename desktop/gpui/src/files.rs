@@ -184,8 +184,6 @@ pub(crate) struct FilesState {
     /// Each panel's latest read, so an older one finishing later (a big
     /// picture still being shrunk) doesn't replace it.
     reads: HashMap<String, u64>,
-    /// Each panel's picture, which zooms and pans (zoom_picture.rs).
-    pictures: HashMap<String, Entity<crate::zoom_picture::ZoomPicture>>,
 }
 
 impl Default for FilesState {
@@ -198,7 +196,6 @@ impl Default for FilesState {
             last_query: String::new(),
             window: None,
             reads: HashMap::new(),
-            pictures: HashMap::new(),
         }
     }
 }
@@ -235,6 +232,7 @@ pub(crate) enum FileBody {
     Picture {
         image: Arc<Image>,
         size: Option<(u32, u32)>,
+        picture: Entity<crate::zoom_picture::ZoomPicture>,
     },
     /// Something only its own app can show.
     Opaque {
@@ -791,8 +789,6 @@ impl SidePane {
         self.file_panels.remove(panel_id);
         self.navs.remove(panel_id);
         self.files.reads.remove(panel_id);
-        // Its picture's bytes go with it.
-        self.files.pictures.remove(panel_id);
         if self
             .menu
             .as_ref()
@@ -1794,7 +1790,6 @@ impl SidePane {
                         this.files.known_folders.insert(path.clone());
                         let meta = this.file_panels.remove(&panel_id);
                         this.files.open.remove(&panel_id);
-                        this.files.pictures.remove(&panel_id);
                         if let (Some(app), Some(meta)) = (this.app.upgrade(), meta) {
                             let old_panel = panel_id.clone();
                             cx.defer(move |cx| {
@@ -1923,10 +1918,24 @@ impl SidePane {
                 Some(format) => {
                     // encoded: the file's own bytes; drawn through the picture budget.
                     let image = Arc::new(Image::from_bytes(format, read.data));
+                    let size = crate::fit_picture::size_of(image.bytes())
+                        .or_else(|| picture_size(image.bytes()));
+                    // Keep the zoom with this read. A new file starts fitted
+                    // and replacing the body releases the old picture.
+                    let picture = cx.new(|cx| {
+                        let mut view = crate::zoom_picture::ZoomPicture::new(true, true, cx);
+                        view.show(
+                            path,
+                            crate::fit_picture::file_bytes_source(image.clone()),
+                            size,
+                            "Couldn't show this picture.",
+                        );
+                        view
+                    });
                     FileBody::Picture {
-                        size: crate::fit_picture::size_of(image.bytes())
-                            .or_else(|| picture_size(image.bytes())),
                         image,
+                        size,
+                        picture,
                     }
                 }
                 None if !whole => FileBody::Opaque {
@@ -2780,22 +2789,7 @@ impl SidePane {
                     Err(why) => pane_note(&why, p).into_any_element(),
                 }
             }
-            FileBody::Picture { image, size } => {
-                let source = crate::fit_picture::file_bytes_source(image.clone());
-                // It zooms and pans; a new read starts fitted. Fitted, a
-                // drag is still the file's own.
-                let picture = self
-                    .files
-                    .pictures
-                    .entry(panel_key.clone())
-                    .or_insert_with(|| {
-                        cx.new(|cx| crate::zoom_picture::ZoomPicture::new(true, true, cx))
-                    })
-                    .clone();
-                let key = format!("{}:{path}", open.opened);
-                picture.update(cx, |z, _| {
-                    z.show(&key, source, *size, "Couldn't show this picture.")
-                });
+            FileBody::Picture { picture, .. } => {
                 let (path2, menu_owner, entity) =
                     (path.to_owned(), panel_key.clone(), cx.entity().downgrade());
                 // Dragged, it's the file itself, from this Mac's own threads
@@ -2820,7 +2814,7 @@ impl SidePane {
                     })
                     // An id inside, which GPUI only plays a GIF's frames with.
                     // Mike, 19 Nov: "GIFs don't play in Threadbear".
-                    .child(picture)
+                    .child(picture.clone())
                     // Found by scripts, for a drag from it.
                     .test_support()
                     .into_any_element()
