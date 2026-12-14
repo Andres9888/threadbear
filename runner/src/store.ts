@@ -527,7 +527,7 @@ export type ThreadRecord = {
   // GitHub PR/issue, Slack and Notion links in its messages, normalised
   // (linkKeys), with how much each mattered: 2 a user message, 1 an agent
   // reply. A fresh thread opening with one hears of this thread
-  // (matchLinkSiblings, crossThreadSharing experiment).
+  // (matchLinkSiblings in cross-thread.ts).
   links?: Record<string, number>;
   // Highest event seq of a direct user message from Mike, for anti-ping-pong
   // checks in cross-thread relays (cross-thread.ts).
