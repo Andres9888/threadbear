@@ -1197,7 +1197,17 @@ export class AgentPluginsStore {
       // straight after the move.
       lockTree(tmp, false);
       fs.renameSync(tmp, dest);
-      fs.chmodSync(dest, 0o500);
+      try {
+        fs.chmodSync(dest, 0o500);
+      } catch (error) {
+        // The outer cleanup only knows about tmp, which has already moved.
+        try {
+          removeTree(dest);
+        } catch (cleanupError) {
+          this.deps.log.warn('agent-plugins: could not remove an unfinished snapshot', { error: (cleanupError as Error).message });
+        }
+        throw error;
+      }
       return expected;
     } catch (e) {
       if (fs.existsSync(tmp)) removeTree(tmp);
