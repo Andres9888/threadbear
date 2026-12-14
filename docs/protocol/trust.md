@@ -785,6 +785,44 @@ patch trust's store and rules.
 - What a command reaches is hashed up to the top of the repo, or of the
   outer repo when an `.mcp.json` or `.claude` folder above the thread's
   folder is in one (a thread in a submodule).
+- They load only on Full access (Daybreak 253). Their hooks run in the
+  session as soon as they fire, before the next message's look at the
+  folder, and below Full the shell, which runs in Claude's sandbox, could
+  rewrite what a hook runs (a helper, a module it imports, a link, a
+  helper not there yet), so the hook would run bytes nobody trusted. So
+  a thread in Ask, Auto or Plan first starts without a folder's settings
+  that run something by themselves or set what runs (hooks, a status
+  line, a key or auth helper, an `.mcp.json` server, an agent's or
+  skill's hooks or servers, `env`: `ClaudeCommands.runs`), as an
+  untrusted folder's CLI starts (`claudeHeld` in `src/runner.ts`: the
+  SDK leaves a folder's settings out only whole, so its skills, agents
+  and commands too, with CLAUDE.md still read), and says so once; a
+  folder whose settings only allow tools, or whose skills, agents and
+  commands have no hooks or servers of their own, loads as before in
+  every mode. Moving
+  into or out of Full starts the next message on a CLI with or without
+  them (`deliver`). A session that loaded them on Full and is switched
+  below it mid-turn (an email held, the mode changed) takes nothing more
+  (not even a steered message) and refuses every tool but those that
+  read, a sub-agent and Threadbear's own that read or end the turn until
+  then (`onLiveProjectCommands` in `src/adapters/claude/adapter.ts`); one
+  started on Full before the folder ran anything gets a fresh CLI with
+  that hold once trusted settings that do arrive. The slash-command list
+  for a thread below Full is made without them too. Whatever
+  a shell below Full changed is in the next look at the folder before a
+  Full session loads them, so a changed or new helper waits to be trusted
+  again. This holds on every platform, as it doesn't rest on the sandbox.
+  A folder trusted whatever it holds (Threadbear's own checkout) is
+  looked at for this too, and held the same way. Not covered: your own
+  login's hooks and plugins
+  load in every mode; and a shell below Full in another thread, or a
+  process a shell below Full left running, can still write a folder after
+  the look a Full session started from (as it can write your shell's
+  startup files: Claude's sandbox there keeps only the runner's secrets
+  and patch folders from it). A CLI started without the project source
+  still names the folder as an extra directory, for its CLAUDE.md, and
+  loads none of its skills, agents or commands from there (CLI 2.1.346,
+  13 Dec).
 - An agent's Edit or Write to one of the settings files trusts them as it
   leaves them; to a script they name, only when an earlier version was
   trusted, as with a patch's helpers. Either only with the file as that

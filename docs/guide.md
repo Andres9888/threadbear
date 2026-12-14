@@ -3339,6 +3339,17 @@ a name worked out as it runs), or allow Threadbear's own tools,
 can't be trusted at all, and Patches says why. Settings with none of this
 in them never ask.
 
+Trusted or not, those settings that run something load only on Full
+access: in Ask, Auto or Plan first, Claude starts without them (and, in
+that folder, its skills, agents and slash commands too), and the thread
+says so. A folder with only skills, agents, slash commands or permission
+rules, and none of these, keeps them in every mode.
+Their hooks run as soon as they fire, so below Full a shell command could
+change what a hook runs before anything looked again. Switch to Full and
+your next message starts Claude with them; anything changed meanwhile
+asks first. Switched below Full in the middle of a turn, the thread only
+reads until your next message.
+
 A project's page has its own panels and Patches on the right-hand rail:
 the ones its folders give its threads.
 
