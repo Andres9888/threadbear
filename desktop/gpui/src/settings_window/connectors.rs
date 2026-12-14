@@ -43,7 +43,7 @@ impl SettingsWindow {
         if external || sections.is_empty() {
             sections.push(section(
                 "settings-connectors",
-                "Connectors",
+                "Other connections",
                 &about,
                 ASK,
                 rows,

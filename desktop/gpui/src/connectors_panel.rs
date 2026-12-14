@@ -287,7 +287,12 @@ impl Threadbear {
                 lines.push(field(s, "title").to_owned());
             }
             for m in items(shared, "matches") {
-                lines.push(format!("{} [{}]", match_label(m), match_button(m).0));
+                lines.push(format!(
+                    "{} · Same account in Codex [{}]",
+                    field(m, "service"),
+                    match_button(m).0
+                ));
+                lines.push(field(m, "action").to_owned());
             }
         }
         json!({
@@ -357,9 +362,6 @@ fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 }
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
-}
-fn match_label(m: &Value) -> String {
-    format!("{} · {}", field(m, "provider"), field(m, "action"))
 }
 fn match_button(m: &Value) -> (&'static str, &'static str) {
     if m["applied"] == true {
@@ -493,10 +495,10 @@ impl Threadbear {
         let buttons = || h_flex().gap(px(8.)).items_center();
         let mut rows = vec![(
             words(
-                "Services".into(),
+                "Use the same account across agents".into(),
                 shared["error"]
                     .as_str()
-                    .unwrap_or("Only services you add are shared.")
+                    .unwrap_or("Available to Claude and Codex on this runner.")
                     .into(),
             ),
             buttons()
@@ -563,12 +565,12 @@ impl Threadbear {
             let effect = if action == "undo" {
                 "New sessions use the Codex label list."
             } else {
-                "Keep the Codex label list and hide the shared copy in new sessions?"
+                "Apply to keep the Codex list and hide the shared copy in new sessions."
             };
             rows.push((
                 words(
-                    match_label(m),
-                    format!("{}\n{} {effect}", field(m, "service"), field(m, "evidence")),
+                    format!("{} · Same account in Codex", field(m, "service")),
+                    effect.to_owned(),
                 ),
                 self.shared_button(
                     action,
@@ -577,6 +579,22 @@ impl Threadbear {
                     "Change which tools new sessions see for this account",
                     cx,
                 ),
+            ));
+            rows.push((
+                words(field(m, "action").into(), field(m, "evidence").into()),
+                text_line(
+                    if action == "undo" { "Codex" } else { "Both" },
+                    12.,
+                    style::secondary_text(cx),
+                )
+                .into_any_element(),
+            ));
+            rows.push((
+                words(
+                    "All other tools".into(),
+                    "Attachment, draft and new mail tools stay as they are.".into(),
+                ),
+                text_line("Unchanged", 12., style::secondary_text(cx)).into_any_element(),
             ));
         }
         Some(rows)

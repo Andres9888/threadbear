@@ -28,5 +28,6 @@ Feature: Settings › Connectors
     When I open Settings on "connectors"
     Then Settings › Connectors lists "Shared connections"
     And Settings › Connectors lists "Gmail · Personal"
-    And Settings › Connectors lists "Codex · List labels [Apply]"
+    And Settings › Connectors lists "Gmail · Personal · Same account in Codex [Apply]"
+    And Settings › Connectors lists "List labels"
     And Settings › Connectors lists "Notion: Signed in"
