@@ -2520,7 +2520,8 @@ not everyone wants.
   instruction or memory that should have caught it.
 - **Weekly step back** (Sundays at 19:00, on a stronger model): looks over
   the whole week for problems that keep coming back, fixes that didn't hold,
-  and things that have stopped being worth having.
+  what is burning the most weekly quota, and things that have stopped being
+  worth having.
 - **Birthday reminders** (Mondays at 8:00): the birthdays coming up, family
   three weeks out with gift ideas, friends that week.
 - **Stay in touch** (Saturdays at 9:00): picks a friend you haven't spoken to
@@ -2532,6 +2533,9 @@ not everyone wants.
 - **Split separate threads** (a habit): when a message mixes two jobs that
   don't depend on each other, the agent offers a button that starts the side
   job in a thread of its own.
+- **Cheaper research subagents** (a habit): uses smaller, faster models for
+  read-only search, exploration, web lookup and log-gathering subagents while
+  keeping your top model on coding, debugging, security and architecture.
 
 None of them send, post or buy anything by themselves. The standup, the
 birthday and stay in touch messages are drafts for you to send.
