@@ -56,6 +56,7 @@ import { SECRET_TIMEOUT_DEFAULT_MIN, SECRET_TIMEOUT_MAX_MIN } from './secrets.ts
 import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
 import { above, ceilingMode, higherMode, LEAST, leavesPlan, LOWERED_SINCE, PLAN_EXIT_REFUSED, raises, type Authority } from './access.ts';
+import { listMemberships } from './task-activity.ts';
 import { TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
@@ -1717,7 +1718,7 @@ export function buildThreadbearTools(
           `Goals: ${p.goals || '(none yet)'}`,
           `State: ${p.state || '(none yet)'}`,
           `Links: ${(p.links ?? []).map((l) => `${l.title} ${l.url}`).join(' · ') || 'none'}`,
-          ...(opts.tasks?.()?.on() ? ['', taskLines(await opts.tasks()!.list({ projectId: p.id }), p.title)] : []),
+          ...(opts.tasks?.()?.on() ? ['', taskLines(await opts.tasks()!.list({ projectId: p.id }), p.title, false, workspace)] : []),
           '',
           'Notes:',
           p.notes || '(none yet)',
@@ -2444,9 +2445,16 @@ export function buildThreadbearTools(
 
   // Project tasks and open questions (experiments/projectTasks.md).
   const taskStore = opts.tasks?.();
+  const workspace = taskStore?.workspace?.() === true;
+  // These schema fields are all optional. Leave them out of the model's
+  // tool descriptions entirely on runners using only Project tasks.
+  const workspaceFields = <T extends Record<string, z.ZodOptional<z.ZodTypeAny>>>(fields: T): T => workspace ? fields : {} as T;
+  const belongs = (t: ProjectTask, id: string) => id === 'unfiled' ? !listMemberships(t).length : listMemberships(t).includes(id);
   const taskProject = async (q: string | undefined): Promise<{ id: string; title: string }> => {
+    if (workspace && q === 'unfiled') return { id: 'unfiled', title: 'Unfiled' };
     if (q) return project(q);
     const mine = (await control.get(selfId)).projects ?? [];
+    if (workspace && !mine.length) return { id: 'unfiled', title: 'Unfiled' };
     if (mine.length === 1) return { id: mine[0].id, title: mine[0].title };
     throw new Error(mine.length ? `This thread is in ${mine.length} projects (${mine.map((p) => p.title).join(', ')}): say which with project.` : 'This thread is in no project: join_project first, or say which with project.');
   };
@@ -2455,6 +2463,7 @@ export function buildThreadbearTools(
   const optionsArg = z.array(z.object({ label: z.string(), does: z.string().optional() })).describe("A question's choices.");
   const taskLinksArg = z.array(z.object({ title: z.string().optional(), url: z.string() })).describe('Reference links (up to 8).');
   const taskFields = {
+    ...workspaceFields({ tags: z.array(z.string()).optional(), projectIds: z.array(z.string()).optional().describe('All project ids, [] for none.') }),
     state: z.enum(TASK_STATES).optional().describe('A question is open in todo and solved in done. dropped drops its subtasks too.'),
     owner: ownerArg.nullable().optional(),
     parent: z.string().nullable().optional().describe('#number or id of the task to nest under; for add, also "+N" for the Nth task in this add (1-based).'),
@@ -2470,23 +2479,30 @@ export function buildThreadbearTools(
     ? [
         tool(
           'list_tasks',
-          "Lists a project's tasks and open questions, nested, open ones first, by #number. Read them before planning work on a project.",
-          { project: whichProject, all: z.boolean().optional().describe('Include done and dropped ones.') },
-          handle(async ({ project: q, all }) => {
+          workspace ? 'Read tasks before planning. Use project "unfiled" for standalone tasks or task id for recent comments and history.' : "Lists a project's tasks and open questions, nested, open ones first, by #number. Read them before planning work on a project.",
+          { project: whichProject, all: z.boolean().optional().describe('Include done and dropped ones.'), ...workspaceFields({ task: z.string().optional() }) },
+          handle(async ({ project: q, all, task }) => {
+            if (workspace && task) {
+              const t = await taskStore.find(task, (q || task.startsWith('#')) ? (await taskProject(q)).id : undefined);
+              if (!t) throw new Error('Task not found. Use the full id.');
+              const page = await taskStore.activity?.({ taskId: t.id });
+              return [taskLines([t], 'Threadbear', true, true), 'Recent activity (context only):',
+                ...(page?.items.slice(-25).map(i => i.createdAt + ' ' + i.by + ' ' + i.kind + ' ' + i.body) ?? [])].join('\n');
+            }
             const p = await taskProject(q);
-            return taskLines(await taskStore.list({ projectId: p.id, all: all === true }), p.title, all === true);
+            return taskLines(await taskStore.list({ projectId: p.id, all: all === true }), p.title, all === true, workspace);
           }),
         ),
         tool(
           'update_tasks',
-          `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.`,
+          `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.` + (workspace ? ' Use unfiled for no project. Track real follow-ups as subtasks. Comment on decisions, blockers and verified outcomes. Skip play-by-play. Edits link this thread.' : ''),
           {
             project: whichProject,
             add: z
               .array(z.object({ title: z.string(), type: z.enum(TASK_TYPES).optional().describe('Default task.'), ...taskFields }))
               .optional(),
             edit: z
-              .array(z.object({ task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
+              .array(z.object({ ...workspaceFields({ comment: z.string().optional() }), task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
               .optional(),
           },
           handle(async ({ project: q, add, edit }) => {
@@ -2495,6 +2511,7 @@ export function buildThreadbearTools(
             if (ownCoord && p.id !== ownCoord.projectId) {
               throw new Error(`Update tasks only on this coordinator's own project (project: "${ownCoord.projectId}").`);
             }
+            if (ownCoord && [...(add ?? []), ...(edit ?? [])].some(e => e.projectIds !== undefined)) throw new Error('A coordinator cannot move tasks between projects.');
             const made: ProjectTask[] = [];
             const ref = async (r: string | null | undefined): Promise<string | null | undefined> => {
               if (r === undefined || r === null) return r;
@@ -2505,12 +2522,14 @@ export function buildThreadbearTools(
                 return t.id;
               }
               const t = await taskStore.find(r.trim(), p.id);
-              if (!t || t.projectId !== p.id) throw new Error(`No task ${r} in ${p.title}.`);
+              if (!t || (!belongs(t, p.id) && !(workspace && !ownCoord && !q && t.threadIds.includes(selfId)))) throw new Error(`No task ${r} in ${p.title}.`);
               return t.id;
             };
             const lines: string[] = [];
             for (const a of add ?? []) {
-              const t = await taskStore.create({ projectId: p.id, title: a.title, type: a.type, state: a.state, owner: ownerOf(a.owner), parentId: await ref(a.parent), details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent' });
+              const parentId = await ref(a.parent);
+              const parent = parentId ? await taskStore.find(parentId) : undefined;
+              const t = await taskStore.create({ projectId: parent?.projectId ?? p.id, projectIds: a.projectIds, tags: a.tags, title: a.title, type: a.type, state: a.state, owner: ownerOf(a.owner), parentId, details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent' });
               made.push(t);
               lines.push(`Added #${t.number} ${t.title}`);
             }
@@ -2519,7 +2538,7 @@ export function buildThreadbearTools(
               const t = await taskStore.update(id, {
                 title: e.title, type: e.type, state: e.state, owner: ownerOf(e.owner), parentId: e.parent === undefined ? undefined : await ref(e.parent),
                 details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
-                ...(e.state === 'doing' ? { addThread: selfId } : {}),
+                ...(workspace ? { by: 'agent' as const, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId } : e.state === 'doing' ? { addThread: selfId } : {}),
               });
               lines.push(`#${t.number} ${t.title}: ${t.state}`);
             }
@@ -3400,7 +3419,7 @@ export function threadbearMcpServer(control: ThreadControl, selfId: string, sche
 
 // A project's tasks for list_tasks and read_project: nested two spaces a
 // level, open ones before closed, questions marked.
-export function taskLines(tasks: ProjectTask[], title: string, all = false): string {
+export function taskLines(tasks: ProjectTask[], title: string, all = false, workspace = false): string {
   if (!tasks.length) return `${title} has no ${all ? '' : 'open '}tasks or questions.`;
   const ids = new Set(tasks.map((t) => t.id));
   const closed = (t: ProjectTask) => t.state === 'done' || t.state === 'dropped';
@@ -3408,7 +3427,7 @@ export function taskLines(tasks: ProjectTask[], title: string, all = false): str
   const out: string[] = [];
   const line = (t: ProjectTask, depth: number) => {
     const owner = t.owner ? (t.owner.kind === 'person' ? t.owner.name : t.owner.kind) : '';
-    const bits = [t.type === 'question' ? 'question' : t.kind ?? '', t.list ?? '', t.priority ?? '', t.state, owner, t.due ? `due ${t.due}` : '', t.threadIds.length ? `threads ${t.threadIds.map((id) => id.slice(0, 8)).join(' ')}` : ''].filter(Boolean);
+    const bits = [workspace ? t.id : '', ...(workspace ? t.tags ?? [] : []), t.type === 'question' ? 'question' : t.kind ?? '', t.list ?? '', t.priority ?? '', t.state, owner, t.due ? `due ${t.due}` : '', t.threadIds.length ? `threads ${t.threadIds.map((id) => id.slice(0, 8)).join(' ')}` : ''].filter(Boolean);
     out.push(`${'  '.repeat(depth)}#${t.number} ${t.title} (${bits.join(' · ')})`);
     if (t.details) out.push(`${'  '.repeat(depth + 1)}${t.details.replace(/\s+/g, ' ').slice(0, 300)}`);
     if (t.options?.length) out.push(`${'  '.repeat(depth + 1)}Options: ${t.options.map((o) => o.label).join(' | ')}`);

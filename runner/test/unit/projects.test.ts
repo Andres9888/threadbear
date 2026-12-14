@@ -2774,3 +2774,53 @@ test('a folder change allowed for one folder takes only that folder into the bri
   assert.deepEqual(projects.briefAt(p.id, 'full')?.folders, [a]);
   assert.equal(projects.record(p.id)?.briefCeiling, 'auto');
 });
+
+test('workspace librarian links only an open task shown for this project, once, with its reason', async () => {
+  let answer: unknown = {};
+  let store!: ProjectTaskStore;
+  const s = setup({
+    models: () => reply(answer),
+    tasks: (projects, home) =>
+      (store = new ProjectTaskStore({
+        home,
+        clock: new FakeClock(),
+        log: nullLogger,
+        on: () => true,
+        workspace: () => true,
+        publish: () => {},
+        source: () => undefined,
+        projectExists: (id) => Boolean(projects.find(id)),
+      })),
+  });
+  const { h, repo, create, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], by: 'mike' });
+  const other = projects.create({ title: 'Other', by: 'mike' });
+  const t = store.create({ projectId: p.id, title: 'Restore saved drafts', by: 'you' });
+  const alien = store.create({ projectId: other.id, title: 'Also restore drafts', by: 'you' });
+  const { thread } = create('Fix saved drafts');
+  const pick = { projects: [p.id], reasons: { [p.id]: 'Fixes saved drafts' } };
+  answer = pick;
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(8);
+  answer = {
+    ...pick,
+    taskLinks: [
+      { id: t.id, reason: 'Reproduced on the phone' },
+      { id: t.id, reason: 'Again' },
+      { id: alien.id, reason: 'Wrong' },
+    ],
+  };
+  await finish(thread.id, [path.join(app, 'storage.ts')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.deepEqual(store.get(t.id)?.threadIds, [thread.id]);
+  assert.equal(store.get(t.id)?.state, 'todo');
+  assert.deepEqual(store.get(alien.id)?.threadIds, []);
+  const events = await store.activity({ threadId: thread.id });
+  assert.deepEqual(
+    events.items.map((i) => i.kind),
+    ['updated', 'comment'],
+  );
+  assert.ok(events.items.every((i) => i.by === 'librarian'));
+});

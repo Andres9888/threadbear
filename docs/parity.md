@@ -60,6 +60,13 @@ reads every kind of thing the desktop draws from `desktop/core` and fails when o
 (printing the line to paste), and checks each Yes against that app's code. A row still as
 pasted (`Desktop only for now.` for all three) is left out of this table.
 
+## Task activity inside a thread (Tasks experiment)
+
+| What | Kind | iPhone | Android | Website |
+|---|---|---|---|---|
+| Task changes grouped under one reply | `task.receipt` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
+| Open tasks in the current thread | `task.tasks` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
+
 ## Transcript rows and cards (RowKind, reducer/row.rs)
 
 | What | Kind | iPhone | Android | Website |

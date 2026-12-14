@@ -17,6 +17,14 @@ normal thread storage hidden from lists and sync; work records retain the brief,
 helper identity and latest result without copying every helper transcript into
 each wake.
 
+The optional `taskWorkspace` experiment enables Project tasks too. It keeps
+task changes and comments in `tasks.json` until Convex accepts them, or
+locally for a standalone runner. Connected runners advertise the switch in
+their heartbeat. Convex stores task history in `taskActivity`, including the
+source thread id for agent changes. The signed-in website and phone can write
+there while the runner sleeps. The librarian can send open task titles and
+ids from relevant projects to its small model to match a thread to work.
+
 With the optional `projectTasks` experiment on (`runner/src/project-tasks-store.ts`),
 each project's tasks and open questions are kept in `tasks.json` in the runner
 data folder and, with sync on and a backend of API 122 or later, in your Convex

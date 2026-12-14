@@ -1559,6 +1559,26 @@ others wait behind Show all, as in Links and Changes, and Show fewer
 folds them away again. Pinning the same file or link again moves it to
 the top, not into a second row.
 
+## Tasks
+
+With the Tasks experiment on, choose **Tasks** on the left to see work
+across projects grouped by status. Filter by project, tag or **No project**.
+Press Shift-Command-N on Mac to capture a task from anywhere. Save puts
+it in **Backlog**. Add it to one or more projects now or leave that for later.
+A task can also have subtasks. Starting work opens a draft you can edit.
+Only sending the draft starts a thread.
+
+Open a task to read its changes and comments together. A comment stays on
+the task without waking a thread. On desktop, a line in the conversation
+groups changes from the same reply. The thread header shows outstanding work.
+Agents can link themselves and leave updates. The librarian can link a thread
+when it recognises an open task in its project. If the match is wrong,
+unlink that thread in the task details to prevent automatic relinking.
+
+With a connected runner, open the checklist in the iPhone Inbox or **Tasks**
+on the signed-in website. With an internet connection you can save a task
+or comment there even while the Mac sleeps.
+
 ## Projects
 <!-- slug: projects -->
 

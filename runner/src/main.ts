@@ -623,7 +623,8 @@ async function main(): Promise<void> {
     home: cfg.home,
     clock: realClock,
     log,
-    on: () => !box && experimentOn(cfg.home, 'projectTasks'),
+    on: () => !box && (experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace')),
+    workspace: () => experimentOn(cfg.home, 'taskWorkspace'),
     publish: (n) => runner.publish(n),
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
@@ -741,6 +742,7 @@ async function main(): Promise<void> {
         }),
     }),
     projects,
+    taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
     crossThreadOn: () => !box,
     atMac: () => atMac,
     config: cfg,
@@ -1353,7 +1355,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, screen: () => screen.info() }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), screen: () => screen.info() }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {

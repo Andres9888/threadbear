@@ -301,6 +301,8 @@ after a card it refuses the call if the notes aren't the ones judged.
 
 ### Tasks
 
+See [Tasks workspace](task-workspace.md) for the optional global view and activity.
+
 With the `projectTasks` experiment on, every project has its own tasks, a
 Linear-style list that threads, the librarian, sweepers and Mike all keep.
 They're kept in Convex (`projectTasks`, API 122), so the phone and the web

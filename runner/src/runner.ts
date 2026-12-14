@@ -967,6 +967,7 @@ export type RunnerDeps = {
   // Projects (projects.ts): their folders' patches, the brief a session
   // starts with, and the summary's `projects`. Started by start().
   projects?: Projects;
+  taskNews?: (threadId: string) => string | undefined;
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
   standingInstructions?: () => string;
   /**
@@ -1115,6 +1116,7 @@ export class Runner {
   models?: Pick<Models, 'generate'> & { isPrivateFolder?(cwd: string): boolean };
   crossThreadOn?: () => boolean;
   projects?: Projects;
+  taskNews?: (threadId: string) => string | undefined;
   standingInstructions?: () => string;
   memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
   memoryViewInUse?: (view: string) => boolean;
@@ -1286,6 +1288,7 @@ export class Runner {
     this.models = deps.models;
     this.crossThreadOn = deps.crossThreadOn;
     this.projects = deps.projects;
+    this.taskNews = deps.taskNews;
     this.standingInstructions = deps.standingInstructions;
     this.memoryBrief = deps.memoryBrief;
     this.memoryViewInUse = deps.memoryViewInUse;
@@ -3861,6 +3864,8 @@ export class Runner {
     // Projects the session hasn't been told about: one it was put in while
     // live, or since it last ran. A fresh session got them as instructions.
     // Kept for the next message when this one is a command.
+    const tasks = !command && !rec.outside && !rec.coordinatorHelperFor && !this.coordinators?.forThread(rec.id) ? this.taskNews?.(rec.id) : undefined;
+    if (tasks) text = tasks + '\n\n' + text;
     const news = command ? undefined : this.projectNews(rec);
     if (news) text = `${news}\n\n${text}`;
     if (rec.moved) {

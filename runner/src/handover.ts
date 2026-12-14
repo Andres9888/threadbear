@@ -1479,6 +1479,8 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
   };
   return {
     on: () => local.on(),
+    workspace: () => local.workspace(),
+    activity: (query) => local.activity(query),
     list: (o) => via('list', [o ?? {}]),
     // No such task comes back as null.
     find: async (ref, projectId) => (await via('find', projectId === undefined ? [ref] : [ref, projectId])) ?? undefined,

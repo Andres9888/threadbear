@@ -25,6 +25,7 @@ export type DrawRow = { what: string; ios: Drawn; android: Drawn; web: Drawn; si
 
 /** Where each family's kinds are read from, and its heading in the doc. */
 export const FAMILIES: Record<string, string> = {
+  task: 'Task activity inside a thread (Tasks experiment)',
   row: 'Transcript rows and cards (RowKind, reducer/row.rs)',
   origin: "Who sent a message, when it isn't the user (reducer/row.rs)",
   message: "A message's fields (TextFields, reducer/event.rs)",
@@ -42,6 +43,8 @@ const NOT_YET = { no: 'Not drawn yet.' };
 const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake.' };
 
 export const DRAWN: Record<string, DrawRow> = {
+  'task.receipt': { what: 'Task changes grouped under one reply', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
+  'task.tasks': { what: 'Open tasks in the current thread', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'row.user': { what: "The user's message", ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'UserBubble' } },
   'row.assistant': { what: "The agent's reply", ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'MessageView' } },
   'row.reasoning': { what: 'Thinking', ios: NOT_YET, android: NOT_YET, web: 'yes' },

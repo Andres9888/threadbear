@@ -1,0 +1,49 @@
+# Tasks experiment
+
+With the `taskWorkspace` experiment on, the existing project task store also
+serves Tasks. It implies projectTasks. The new fields are optional. A task's
+id is stable, its number is a display label scoped to its original project.
+A string `projectId` is retained for legacy grouping, with `unfiled` for a
+standalone task. `projectIds?: string[]` gives all current memberships when
+present (including the primary if still associated). When absent, use
+projectId except for unfiled. `tags?: string[]` are labels. Both allow up to
+12 entries, tags up to 40 characters. Backlog and Up next are todo tasks
+in lists named Backlog and Up next. Saving or commenting never starts work.
+
+- `tasks.list` also returns `workspace: true` when enabled. With no project
+  filter it returns each row once. `tasks.updated` continues to replace one
+  storage group, keyed by the original projectId.
+- `tasks.create` also takes projectIds and tags. Omit projectId to use
+  the first projectIds entry or unfiled. `tasks.update` also takes
+  projectIds and tags (empty clears), or comment (a nonempty string, up
+  to 2,000 characters). A user can removeThread by id to detach a match.
+  The last 20 unlinkedThreadIds prevent automatic relinking until the user
+  explicitly adds one back. It returns the task as before.
+- `tasks.activity` takes taskId or threadId and returns `{items: TaskActivity[]}`
+  oldest first. Each item has id, taskId, kind (created, updated or comment),
+  body (plain text), by (you, agent or librarian), createdAt (ISO string),
+  optional threadId (source thread). A timeline can include changes to
+  subtasks. The desktop groups a thread's activity by reply. Historical
+  changes keep their original wording and current status comes from tasks.list.
+- API 141 adds optional projectIds and tags on projectTasks. Each entry in
+  sync:putProjectTasks.tasks can also carry `activity?: TaskActivity[]`.
+  Insert activity once alongside accepted changes, never on conflict.
+  `sync:taskActivity` takes key, runnerId, taskId or threadId and returns
+  `{items: TaskActivity[]}`. Local mode keeps history on disk.
+- Phone and web use the signed-in backend directly when a runner has
+  opted in, even when it sleeps. Older clients keep their project views.
+
+The first page contains the newest 200 cloud activity records, ordered oldest
+first. Pass the response's optional `before` string back for the previous
+page. The runner also merges pending changes into the first page by id.
+The runner advertises `taskWorkspace: true` from API 141 in its heartbeat.
+A sleeping runner retains its last setting. `phone:runners` exposes the flag.
+On the signed-in phone and website, `phone:allTasks` reads that runner's
+tasks. `phone:createTask` with projectIds saves to Backlog.
+`phone:taskActivity` takes runnerId, taskId and optional before.
+`phone:commentTask` takes runnerId, taskId and body and writes an activity
+without changing the task revision. These calls require the phone token.
+
+With the experiment enabled, agents can pass a task id to list_tasks for
+recent activity, choose project "unfiled", and use projectIds and tags on
+add or edit and comment on edit in update_tasks. Edits link the current thread.
