@@ -575,6 +575,10 @@ type LibrarianReason =
                         // were rewritten shorter (an entry only: threadId is
                         // "", projectIds has the project; the old notes are
                         // kept in <data dir>/project-notes, the last 5 each)
+  | "tasks"             // a project's open tasks or questions nobody had
+                        // changed in a week, or past their date, were closed
+                        // as already settled or overtaken (an entry only:
+                        // threadId is "", projectIds has the project)
 
 type LibrarianJob = {
   threadId: string

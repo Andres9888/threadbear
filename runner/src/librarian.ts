@@ -160,6 +160,18 @@ const RECENT_KEPT = 50;
 // Open questions a look is shown, and the most it adds (applyQuestions).
 const QUESTIONS_SHOWN = 20;
 const QUESTIONS_ADDED = 2;
+// Project tasks (experiments/projectTasks.md): once a day, open tasks and
+// questions nobody has changed in STALE_MS, or past their date by
+// PAST_DUE_MS, go to the model with the project's brief and its recent
+// threads, and the ones already settled or overtaken get closed (5 to 11
+// Dec 2026: trips' dated tasks and 1 Dec questions sat open for a week).
+// One left open isn't asked about again for STALE_MS unless it changes.
+export const TASKS_SWEEP_MS = 24 * 3600_000;
+export const TASKS_FIRST_MS = 15 * 60_000;
+export const STALE_MS = 7 * 24 * 3600_000;
+const PAST_DUE_MS = 12 * 3600_000;
+const STALE_SHOWN = 25;
+const STALE_THREADS = 12;
 
 // What the librarian needs of the project task store (project-tasks-store.ts).
 export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'>;
@@ -214,7 +226,7 @@ type DreamState = {
 };
 
 // Which reason wins when a thread is queued twice.
-const RANK: Record<LibrarianReason, number> = { asked: 0, 'waited-on': 1, moved: 1, 'new-folder': 2, 'first-turn': 3, 'first-message': 4, 'catch-up': 5, notes: 6 };
+const RANK: Record<LibrarianReason, number> = { asked: 0, 'waited-on': 1, moved: 1, 'new-folder': 2, 'first-turn': 3, 'first-message': 4, 'catch-up': 5, notes: 6, tasks: 6 };
 
 // `early`: the look was from the first message alone, so the first turn's
 // end still gets a look of its own.
@@ -340,6 +352,10 @@ export class Librarian {
   private iconFullDue = 0;
   private notesTimer?: TimerHandle;
   private notesRun?: Promise<void>;
+  private tasksTimer?: TimerHandle;
+  private tasksRun?: Promise<void>;
+  // Stale tasks the model left open: their rev then, and when.
+  private tasksJudged = new Map<string, { rev: number; at: number }>();
   // Notes it already tried and couldn't shorten, by project, so the same
   // notes aren't sent again on every change to the project.
   private notesTried = new Map<string, string>();
@@ -427,6 +443,7 @@ export class Librarian {
     this.notesSoon();
     this.keywordsSoon();
     this.dreamSoon();
+    this.tasksSoon(TASKS_FIRST_MS);
   }
 
   stop(): void {
@@ -435,6 +452,7 @@ export class Librarian {
     this.sweepTimer?.cancel();
     this.iconTimer?.cancel();
     this.notesTimer?.cancel();
+    this.tasksTimer?.cancel();
     this.keywordTimer?.cancel();
     this.dreamTimer?.cancel();
     this.wakeRetryTimer?.cancel();
@@ -2131,6 +2149,118 @@ export class Librarian {
     return this.keywordRun;
   }
 
+  // --------------------------------------------------- stale project tasks
+
+  private tasksSoon(ms: number): void {
+    if (this.stopped || this.tasksTimer) return;
+    this.tasksTimer = this.clock.setTimeout(() => {
+      this.tasksTimer = undefined;
+      void this.keepTasks()
+        .catch((e: unknown) => this.log.warn('librarian stale tasks pass failed', { error: String(e) }))
+        .finally(() => this.tasksSoon(TASKS_SWEEP_MS));
+    }, ms);
+  }
+
+  // Each project's stale open tasks and questions, one model call a project.
+  keepTasks(): Promise<void> {
+    if (this.tasksRun) return this.tasksRun;
+    this.tasksRun = (async () => {
+      const store = this.taskStore;
+      if (this.stopped || this.paused || !this.models || this.off || !store?.on()) return;
+      const now = this.clock.now();
+      const byProject = new Map<string, ProjectTask[]>();
+      for (const t of store.list()) {
+        if (t.state === 'done' || t.state === 'dropped' || !isStale(t, now)) continue;
+        const judged = this.tasksJudged.get(t.id);
+        if (judged && judged.rev === t.rev && now - judged.at < STALE_MS) continue;
+        const list = byProject.get(t.projectId) ?? [];
+        list.push(t);
+        byProject.set(t.projectId, list);
+      }
+      for (const [projectId, items] of byProject) {
+        if (this.stopped || this.paused || !store.on()) return;
+        const rec = this.projects.record(projectId);
+        if (!rec) continue;
+        try {
+          await this.tidyTasks(rec, items.slice(0, STALE_SHOWN));
+        } catch (e) {
+          this.log.warn('librarian could not tidy stale tasks', { projectId, error: String(e) });
+        }
+      }
+    })().finally(() => {
+      this.tasksRun = undefined;
+    });
+    return this.tasksRun;
+  }
+
+  private async tidyTasks(rec: ProjectRecord, items: ProjectTask[]): Promise<void> {
+    const store = this.taskStore!;
+    const models = this.models!;
+    const now = this.clock.now();
+    const day = (iso: string): string => iso.slice(0, 10);
+    const threads = this.host
+      .threadRecords()
+      .filter((t) => (t.projects ?? []).some((m) => m.id === rec.id) && !models.isPrivateFolder?.(t.cwd))
+      .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+      .slice(0, STALE_THREADS);
+    const lines = [`Today: ${new Date(now).toISOString().slice(0, 10)}`, `Project "${rec.title}"`];
+    if (rec.goals) lines.push(`Goals: ${rec.goals}`);
+    if (rec.state) lines.push(`State: ${rec.state}`);
+    if (rec.notes) lines.push('', 'Notes:', rec.notes.slice(0, 6000));
+    lines.push('', 'Its threads, the latest first:');
+    for (const t of threads) {
+      const last = [...this.host.threadGist(t.id, { recent: 2, chars: 400 }).recent].reverse().find((m) => m.who === 'assistant');
+      lines.push(`- [${t.id.slice(0, 8)}] "${t.title}", last active ${day(t.lastActivityAt)}${t.archivedAt ? ', archived' : ''}${last ? `. Last reply: ${last.text.replace(/\s+/g, ' ')}` : ''}`);
+    }
+    lines.push('', 'Open tasks and questions nobody has changed lately:');
+    for (const t of items) {
+      const about = [t.type, t.state, t.due && `due ${day(t.due)}`, `added ${day(t.createdAt)}`, `last changed ${day(t.updatedAt)}`, t.threadIds.length && `threads ${t.threadIds.map((x) => x.slice(0, 8)).join(', ')}`].filter(Boolean).join(', ');
+      lines.push(`- ${t.id} (${about}): ${t.title}${t.details ? `. ${t.details.replace(/\s+/g, ' ').slice(0, 400)}` : ''}`);
+    }
+    const res = await models.generate({ feature: 'projects', cwd: rec.folders[0], system: TASKS_SYSTEM, prompt: lines.join('\n'), maxTokens: 1500 });
+    if (this.stopped) return;
+    if (!res.ok) {
+      // No pool or no room: tomorrow's pass tries again.
+      this.log.info('librarian could not judge stale tasks', { projectId: rec.id, reason: res.reason });
+      return;
+    }
+    this.rollDay();
+    this.used(res);
+    const close = (parseAnswer(res.value) as { close?: unknown } | undefined)?.close;
+    const verdicts = close && typeof close === 'object' && !Array.isArray(close) ? (close as Record<string, unknown>) : {};
+    const closed: { t: ProjectTask; why: string }[] = [];
+    for (const shown of items) {
+      const v = verdicts[shown.id] as { state?: unknown; why?: unknown } | undefined;
+      const state = v?.state === 'done' || v?.state === 'dropped' ? v.state : undefined;
+      const why = typeof v?.why === 'string' ? v.why.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      // Changed while the model was reading: its verdict was on the old one.
+      const live = store.list().find((t) => t.id === shown.id);
+      if (!live || live.rev !== shown.rev || live.state === 'done' || live.state === 'dropped') continue;
+      if (!state || !why) {
+        this.tasksJudged.set(shown.id, { rev: shown.rev, at: now });
+        continue;
+      }
+      const note = `Closed by the librarian on ${new Date(now).toISOString().slice(0, 10)}: ${why}`;
+      try {
+        store.update(shown.id, { rev: shown.rev, state, details: live.details ? `${live.details}\n\n${note}` : note, ...(shown.type === 'question' && state === 'done' ? { answer: why } : {}) });
+        closed.push({ t: shown, why });
+      } catch (e) {
+        this.log.info('librarian could not close a stale task', { projectId: rec.id, task: shown.id, error: String(e) });
+      }
+    }
+    this.log.info('librarian judged stale tasks', { projectId: rec.id, shown: items.length, closed: closed.length });
+    if (!closed.length) return;
+    this.entry({
+      threadId: '',
+      threadTitle: '',
+      reason: 'tasks',
+      outcome: 'updated',
+      text: `Closed ${closed.length === 1 ? 'an old task' : `${closed.length} old tasks`} in ${rec.title}: ${closed.map((c) => `"${c.t.title}" (${c.why})`).join('; ').slice(0, 600)}`,
+      projectIds: [rec.id],
+    });
+    this.changed(false);
+  }
+
   // ------------------------------------------------------- memory dreamer
 
   dreamStatus(): VaultDreamerStatus {
@@ -2719,6 +2849,12 @@ The thread bullets are for the user glancing at the thread later: concrete, in t
 // card (including asks deferred behind background jobs that will surface on
 // this thread once those jobs finish). While it does, the thread itself tracks
 // the ask, so the librarian shouldn't duplicate it as a project question.
+// Open, and untouched for a week or past its date.
+function isStale(t: ProjectTask, now: number): boolean {
+  if (now - Date.parse(t.updatedAt) >= STALE_MS) return true;
+  return Boolean(t.due && Date.parse(t.due) + PAST_DUE_MS <= now);
+}
+
 function threadWaitsOnUser(rec: ThreadRecord): boolean {
   if (rec.pendingApprovals.length > 0) return true;
   if (rec.needs?.needs === 'you' && rec.needs.seq === rec.lastTurnCompletedSeq) {
@@ -2773,6 +2909,12 @@ Say yes only when the user's own messages in this thread are about that: working
 Say no when this thread is about something else, even when it shares a person, a tool or a word with it, when it comes up only in passing or only from the agent, or when you can't tell. Most threads are about something else, so no is the usual answer.
 
 Reply with JSON only, no prose and no code fence: {"shows": true or false, "why": "under 12 words"}`;
+
+const TASKS_SYSTEM = `You keep a project's task list honest in Threadbear, the user's app for running AI coding agents in threads. ${userLine()}Agents and a librarian add tasks (work) and questions (things the user must settle) as they go, but often don't close them, so the list fills with ones that are already done, overtaken or past their moment. You get the project's brief and notes, its recent threads, and its open tasks and questions that nobody has changed lately.
+
+Close only what the brief, notes or threads show is settled, or what has plainly lost its point: work shown done, a dated plan whose date has passed with no sign it's still wanted, a question the user has answered or a later decision has made moot, or something a later item repeats. Keep anything that may still be wanted, anything you can't tell about, and anything someone is still working on. Most items stay open; when in doubt, keep it.
+
+Reply with JSON only: {"close": {"<task id>": {"state": "done" or "dropped", "why": "a few plain words the user will read, e.g. 'shipped in 6596446c6' or 'the trip is over'"}}}, or {"close": {}}. "done" when it happened or the user settled it; "dropped" when it no longer matters.`;
 
 const NOTES_SYSTEM = `You tidy a project's notes in Threadbear, the user's app for running AI coding agents in threads. ${userLine()}Agents add to a project's notes as they work, and these have grown into a log. Rewrite them as short markdown notes that a later agent reads before working on the project.
 

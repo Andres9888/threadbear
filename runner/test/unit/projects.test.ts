@@ -6,7 +6,7 @@ import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { Projects, drainProjectMethods, projectMethods, applyNoteEdits, BRIEF_MAX, NOTES_LONG, type ProjectHost } from '../../src/projects.ts';
 import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
-import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, WAIT_MET_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, type LibrarianTasks } from '../../src/librarian.ts';
+import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, WAIT_MET_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, TASKS_FIRST_MS, TASKS_SWEEP_MS, STALE_MS, type LibrarianTasks } from '../../src/librarian.ts';
 import { ProjectTaskStore } from '../../src/project-tasks-store.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { PROJECT_STEP_NUDGE } from '../../src/needs.ts';
@@ -2511,6 +2511,68 @@ test('with project tasks on, the librarian adds open questions and ticks them of
   assert.equal(store.list({ projectId: p.id }).some((q) => q.title === 'Drop patches?'), false);
   assert.equal(store.get(qs[2].id)?.state, 'done');
   assert.equal(store.get(qs[2].id)?.answer, 'Skip third');
+});
+
+// 5 to 11 Dec 2026: dated trip tasks and week-old questions sat open with
+// nobody closing them. Once a day the librarian puts a project's stale ones
+// to the model and closes those it says are settled, noting why.
+test('the librarian closes stale project tasks the model says are settled, and leaves the rest', async () => {
+  const tasksClock = new FakeClock();
+  let store!: ProjectTaskStore;
+  const prompts: GenerateParams[] = [];
+  let close: Record<string, unknown> = {};
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('nobody has changed lately')) return reply({});
+      prompts.push(p);
+      return reply({ close });
+    },
+    tasks: (projects, home) => (store = new ProjectTaskStore({ home, clock: tasksClock, log: nullLogger, on: () => true, publish: () => {}, source: () => undefined, projectExists: (id) => Boolean(projects.find(id)) })),
+  });
+  const { h, projects } = s;
+  const p = projects.create({ title: 'Trip', goals: 'Film the videos', state: 'Back home, footage copied', by: 'mike' });
+  const flown = store.create({ projectId: p.id, title: 'Before you fly: packing', by: 'agent' });
+  const film = store.create({ projectId: p.id, title: 'Film the videos', by: 'agent' });
+  const q = store.create({ projectId: p.id, title: 'Which camera?', type: 'question', by: 'librarian' });
+  const dated = store.create({ projectId: p.id, title: 'Book the bus', due: '2026-10-27', by: 'agent' });
+  // Nothing is stale yet: no call.
+  h.clock.advance(TASKS_FIRST_MS);
+  await tick(6);
+  assert.equal(prompts.length, 0);
+  // Two days on, only the one past its date is shown.
+  h.clock.advance(2 * 24 * 3600_000 - TASKS_FIRST_MS);
+  await s.librarian.keepTasks();
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].prompt, /Book the bus/);
+  assert.doesNotMatch(prompts[0].prompt, /\): Film the videos/);
+  // A week on, all four; it closes the task and answers the question, leaves
+  // one, and a verdict for an id it wasn't shown or without a why is ignored.
+  // One changed meanwhile isn't touched.
+  h.clock.advance(STALE_MS);
+  tasksClock.advance(1000);
+  close = { [flown.id]: { state: 'dropped', why: 'the trip is over' }, [q.id]: { state: 'done', why: 'Used the office Elgato' }, [film.id]: { state: 'done' }, t_unknown: { state: 'done', why: 'x' } };
+  const real = s.librarian.keepTasks();
+  store.update(dated.id, { title: 'Book the bus home' });
+  await real;
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].prompt, /Today: \d{4}-\d\d-\d\d\nProject "Trip"\nGoals: Film the videos\nState: Back home/);
+  assert.equal(store.get(flown.id)!.state, 'dropped');
+  assert.match(store.get(flown.id)!.details!, /Closed by the librarian on \d{4}-\d\d-\d\d: the trip is over/);
+  assert.equal(store.get(q.id)!.state, 'done');
+  assert.equal(store.get(q.id)!.answer, 'Used the office Elgato');
+  assert.equal(store.get(film.id)!.state, 'todo');
+  assert.equal(store.get(dated.id)!.state, 'todo');
+  const entry = s.librarian.status().recent[0];
+  assert.equal(entry.reason, 'tasks');
+  assert.deepEqual(entry.projectIds, [p.id]);
+  assert.match(entry.text, /Closed 2 old tasks in Trip: "Before you fly: packing" \(the trip is over\)/);
+  // The one it left isn't asked about again the next day, unless it changes.
+  close = {};
+  h.clock.advance(TASKS_SWEEP_MS);
+  await s.librarian.keepTasks();
+  assert.equal(prompts.length, 3);
+  assert.doesNotMatch(prompts[2].prompt, /\): Film the videos/);
+  assert.match(prompts[2].prompt, /Book the bus home/);
 });
 
 // Daybreak finding 219 (Codex's review of the fix): the librarian's state

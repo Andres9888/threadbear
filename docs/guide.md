@@ -1609,7 +1609,9 @@ resolution note or subtasks, or start a linked thread. Use Up/Down to step
 between tasks and Escape to close the drawer. Agents add and move them as they
 work, and open questions about where a project goes next fill in by themselves
 as you talk them through in its threads, then tick themselves off once you've
-answered. They're kept in your Convex deployment, so the phone and the website
+answered. Once a day the librarian also looks over any left untouched for a
+week or past their date, and closes the ones its project's threads show are
+done or no longer matter, saying why in the task and in its log. They're kept in your Convex deployment, so the phone and the website
 have the same list; on a project's page on the website you can add one in New
 task and tick them off too. (They replaced the Notion task boards projects
 could show until December 2026.)

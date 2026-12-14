@@ -358,6 +358,16 @@ and close them too, with `update_tasks`. Mike can resolve any of them with an
 optional note, drop them, or start a linked discussion thread directly from
 Highlights or the project page.
 
+**Stale ones get closed.** Once a day (the first pass 15 minutes after the
+runner starts) the librarian takes each project's open tasks and questions
+nobody has changed in 7 days, or 12 hours past their `due`, at most 25 a
+project, and asks the small model with the project's brief, notes and its 12
+latest threads which are settled (`done`) or overtaken (`dropped`), each with
+a few words why. Those still at the `rev` it showed are closed, the why added
+to `details` as "Closed by the librarian on <date>: ..." (and as a question's
+`answer` when done), and a Librarian entry with reason `tasks` names them.
+One it leaves open isn't asked about again for 7 days unless it changes.
+
 | Method | Params | Reply |
 | --- | --- | --- |
 | `tasks.list` | `{ projectId? }` | `{ tasks: ProjectTask[], on: boolean }` |

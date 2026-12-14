@@ -1147,6 +1147,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   data folder's `project-notes/` (the last 5 for each project). An answer
   that isn't the notes in their three sections is dropped, and the notes
   stay as they were.
+  With the `projectTasks` experiment on, once a day it also sends each
+  project's open tasks and questions that nobody has changed in a week or
+  that are 12 hours overdue, with its brief, notes and latest threads' last
+  replies, the same way, and closes the ones the answer says are settled.
   Each librarian look also
   checks status-stratified recent sibling threads on Haiku (with an Opus
   second opinion on any proposed relay) to steer running threads, settle
