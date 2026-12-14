@@ -1,5 +1,5 @@
 // All inputs are invented. The candidate habits stay here until selected for release.
-export type Probe = { id: string; input: string; want: string; control: boolean };
+type Probe = { id: string; input: string; want: string; control: boolean };
 export type Comparison = { id: string; instruction: string; task: string; cases: Probe[]; draft?: boolean };
 const probe = (id: string, input: string, want: string, control = false): Probe => ({ id, input, want, control });
 
