@@ -2506,9 +2506,11 @@ Disputed, Set aside or Left for you), leaving one quiet line over the reply sayi
 reviewed and how it came out (how many are still open); click it to see every
 finding. A round that asks you something or hits an error stays visible. Either
 way it stays off the done card, as it happens in the background. The review thread is archived when it's
-done, so it stays out of your inbox. That holds however the review ends:
-if it gives no verdict, asks you something or stops with an error, your
-thread still wakes with whatever it said, and carries on. A thread gets at most three reviews
+done, so it stays out of your inbox. If the reviewer finishes without
+a verdict, Threadbear asks it once more, then tries one backup if available.
+If neither gives a verdict, the line says “Not reviewed · No verdict received”.
+You can still read the feedback in the review threads. If the reviewer
+asks you something or stops with an error, your thread wakes with what it said. A thread gets at most three reviews
 between your messages, and if the last one's fixes weren't looked at, the
 line over the reply says so. The iPhone, the Android app and the website show the same
 line, folded the same way: tap it for the findings.

@@ -183,7 +183,7 @@ import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { experimentOn } from './experiments.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
-import { LAB_REVIEW_ROUNDS, applyAnswers, fixedSinceLastRound, labReviewPart, ledgerCard, openFindings, parseVerdict, type LabReviewPart } from './runner/lab-review.ts';
+import { LAB_REVIEW_ROUNDS, isReviewReminder, applyAnswers, fixedSinceLastRound, labReviewPart, ledgerCard, openFindings, parseVerdict, type LabReviewPart } from './runner/lab-review.ts';
 import { looseEndsPart, WAITING_TO_LAND_RECHECK_MS, type LooseEndsPart } from './runner/loose-ends.ts';
 import { quietInboxPart, type QuietInboxPart } from './runner/quiet-inbox.ts';
 import { earlierAnswer, GUESS_CATCH_UP_MS, inboxGuessPart, turnVisualOrPinWhy, unseenAnswerWhy, type InboxGuessPart } from './runner/inbox-guess.ts';
@@ -1431,7 +1431,7 @@ export class Runner {
     for (const st of this.threads.values()) {
       try {
         // Coordinators start their queues when the runner is listening.
-        if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId || q.waitForRoom || isSilentWakeNudge(q)) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+        if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId || q.waitForRoom || isSilentWakeNudge(q) || isReviewReminder(q)) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
       } catch (e) {
         this.recoveryFailed(st, e);
       }
@@ -2021,7 +2021,7 @@ export class Runner {
     }
     const coordinator = this.coordinators?.forThread(rec.id);
     const coordinatorInput = (q: QueuedSend) => Boolean(coordinator && (q.origin === 'runner' || fromMike(q.text, q)));
-    const keepSilentWake = (q: QueuedSend) => isSilentWakeNudge(q) && this.bucket(rec) === 'inbox' && !rec.interruptedMessages?.length;
+    const keepSilentWake = (q: QueuedSend) => (isSilentWakeNudge(q) || (rec.reviewOf && isReviewReminder(q))) && this.bucket(rec) === 'inbox' && !rec.interruptedMessages?.length;
     const keptQueue = rec.queue.filter(q => q.reviewId || ((q.waitForRoom || coordinatorInput(q) || keepSilentWake(q)) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
     if (rec.waitingForRoom && rec.queue.some(q => q.waitForRoom) && !keptQueue.some(q => q.waitForRoom)) delete rec.waitingForRoom;
     // A stale thread.json may still hold an input whose receipt is already
@@ -5037,7 +5037,7 @@ export class Runner {
     if (review) this.waitOnReview(st, review);
     else if (finished && !nextQueued && this.hasPendingReview(rec)) this.reattachReviewWait(st);
     // Owed to the next runner (a handover): finished once it's reviewed.
-    else if (finished && !nextQueued && !rec.labReviewOwed && !this.hasPendingReview(rec)) this.markFinished(st, turn.lastText, turnOutside);
+    else if (finished && !nextQueued && !rec.labReviewOwed && !this.hasPendingReview(rec)) this.markFinished(st, turn.lastText, turnOutside, reviewEnded);
     // A failed review that won't carry on by itself on another login (a
     // pool move) or once the network is back: a pinned login at its limit
     // would sleep until it resets, and a refused one until Mike signs in.
@@ -5110,7 +5110,7 @@ export class Runner {
     // had out of the archive: the lines above have dealt with it.
     const waitingReview = Boolean(review) || reviewDelivered || this.hasPendingReview(rec);
     let settling: Promise<void> | undefined;
-    if (finished && !waitingReview && !rec.labReviewOwed && !nextQueued && !rec.archivedAt && !this.stopping) {
+    if (finished && !waitingReview && !rec.labReviewOwed && !nextQueued && !rt.turn && !rec.queue.length && !rec.archivedAt && !this.stopping) {
       settling = this.settleQuietly(st, Boolean(said?.next?.length));
       void settling;
       // And a guess at whether Mike needed to see it, only written down
@@ -5118,7 +5118,7 @@ export class Runner {
       void this.guessInbox(st, turn.lastText ?? '', said?.next ?? []);
     }
     if (keptForMike && !rt.turn) this.emit(st, { type: 'system.note', text: 'Kept in the inbox, not archived: an earlier reply to your message is still unread.' });
-    if (archive && !rt.turn && !rec.archivedAt && !this.stopping) {
+    if (archive && !rt.turn && !(reviewEnded && (rec.queue.length || rec.finished?.retryReview)) && !rec.archivedAt && !this.stopping) {
       this.emit(st, { type: 'system.note', text: 'Archived, as the agent was asked to once it had finished.' });
       this.update({ threadId: rec.id, archived: true, archivedBy: 'agent', noted: true });
     }
@@ -5244,7 +5244,10 @@ export class Runner {
     let review = asleep ? undefined : this.startLabReview(st, p.turnId, p.lastText);
     if (!review && !asleep && p.owed && !rec.labReviewOwed) review = this.startLabReview(st, p.owed.turnId, p.owed.reply, p.owed.seq, p.owed.outside ?? p.outside);
     if (review) this.waitOnReview(st, review);
-    else if (!rec.labReviewOwed) this.markFinished(st, p.lastText, p.outside);
+    else if (!rec.labReviewOwed) {
+      this.markFinished(st, p.lastText, p.outside, this.awaitedReview(rec));
+      if (rt.turn || rec.queue.length) return;
+    }
     if (review || rec.labReviewOwed || rec.archivedAt || asleep || this.stopping || rt.holds?.has('handover')) return;
     if (p.report) {
       try {
@@ -5758,6 +5761,7 @@ export class Runner {
     const closing = { stopped: opts.byMike === true };
     if (opts.byMike === true && rec.reviewOf && !rec.reviewHeldForMike) {
       rec.reviewHeldForMike = true;
+      rec.queue = rec.queue.filter(q => !isReviewReminder(q));
       this.markDirty(st);
     }
     // Stop with only a subagent's card open: that card is what's waiting.
@@ -7035,6 +7039,19 @@ export class Runner {
     }
     const next = st.rec.queue.shift()!;
     this.markDirty(st);
+    if (isReviewReminder(next)) {
+      // A folder check may have delayed this past a move or a change of
+      // access. Settle the original reply instead of silently losing it.
+      const { rec } = st;
+      const first = rec.reviewReminder;
+      const parent = rec.reviewOf ? this.threads.get(rec.reviewOf) : undefined;
+      if (!first || rec.reviewHeldForMike || !this.reviewUntouched(st)) return this.kickQueue(st);
+      if (first.cwd !== rec.cwd || (parent && parent.rec.cwd !== first.cwd) || !this.underCeiling(st, next.ceiling) || this.outsideOnCodex(st, next)) {
+        if (!this.underCeiling(st, next.ceiling)) rec.reviewHeldForMike = true;
+        this.markFinished(st, first.reply, first.outside);
+        return this.kickQueue(st);
+      }
+    }
     // Raised since it was queued above what wrote it (runner/ceiling.ts):
     // held back, and the next one looked at instead.
     if (next.waitForRoom) {

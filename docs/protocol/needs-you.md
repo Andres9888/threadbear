@@ -682,11 +682,16 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   Since backend API 76 the thread's row carries it, scrubbed and cut,
   while that turn is the last word (sync's `lastEnd`), and another Mac
   draws it the same way (the relay puts it on that turn's
-  `turn.completed`). `phone:thread` returns it too, but the phone and the
-  website don't draw it yet: they show the agent's reply, which says what
-  was found and what it did about each. A reviewer that gives no
-  verdict (after the refusals) is handled as before: its reply goes
-  across and nothing is enforced.
+  `turn.completed`). The phones and website draw the same result.
+  If an automatic reviewer finishes without a verdict, ask it once more
+  in the same thread. If it still gives none, try at most one backup
+  per round under the usual login and folder rules. Keep the original
+  feedback available. A backup gets no reminder or further replacement.
+  A stopped review, one Mike took over, one asking him a question or
+  one that edited files gets no automatic reminder. A missing verdict
+  leaves `unstructured` set and never passes. The line says
+  “Not reviewed · No verdict received” and any findings from other
+  reviewers or rounds stay visible. An explicit `findings: []` passes.
 - **Waiting on threads.** `end_turn` also takes `waitFor?: string[]`, up
   to 5 thread ids (or unique prefixes) on this runner, with `needs:
   "nothing"`. Once the turn is over it hibernates on the same terms as

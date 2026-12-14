@@ -240,6 +240,15 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'a review that finished without a verdict',
+    shows: ['The reviewer gave no verdict.', 'Not reviewed · No verdict received'],
+    play: (p) => {
+      p.reviewed({ reviewer: 'Codex', independent: true, rounds: 1, threadId: 'review-1', passed: false, unstructured: true, findings: [] });
+      p.say('The reviewer gave no verdict.');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
     // Plan first: the plan in full goes to the phone as a plan row (API 72).
     name: 'a Plan first plan',
     shows: ['Bots and webhook triggers', 'Add a bots table'],

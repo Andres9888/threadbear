@@ -185,6 +185,17 @@ test('a coordinator and its questions, reads and replies are the same on every r
   }
 });
 
+test('a missing verdict stays distinct from a pass on every route', async () => {
+  const scenario = SCENARIOS.find(s => s.name === 'a review that finished without a verdict')!;
+  const { views } = await threeWays(scenario.play);
+  for (const view of Object.values(views)) {
+    const review = view.review as LabReviewLedger;
+    assert.equal(review.unstructured, true);
+    assert.equal(review.passed, false);
+    assert.deepEqual(review.findings, []);
+  }
+});
+
 // Nightly pictures capture the initial folded review, not its hidden findings.
 test('review parity checks the folded heading while every route keeps finding details', async () => {
   const scenario = SCENARIOS.find(s => s.name.includes("another lab's review findings"))!;

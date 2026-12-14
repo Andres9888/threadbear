@@ -174,6 +174,12 @@ Feature: The open card in the composer
     And the done card lists "2 files in the worktree aren't committed" as still open
 
   @card.review
+  Scenario: A missing verdict is visible above the reply
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes a turn without a review verdict
+    Then the transcript's review line says "Not reviewed · No verdict received"
+
+  @card.review
   Scenario: Another lab's findings show in the transcript, not on the done card
     When I open the thread "Tidy the imports in the uploader"
     And the agent there finishes a turn another lab reviewed

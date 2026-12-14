@@ -475,7 +475,7 @@ export const hibernationPart = {
 
   // A turn finished with nothing needed and nothing left running: kept with
   // its reply, then any thread waiting on it hears.
-  markFinished(this: Runner, st: ThreadState, lastText: string | undefined, turnOutside?: string): void {
+  markFinished(this: Runner, st: ThreadState, lastText: string | undefined, turnOutside?: string, completedReview = false): void {
     // A review's findings are the point, so more of them go across.
     const max = st.rec.reviewOf ? LAB_REVIEW_REPLY_CHARS : WAIT_FOR_REPLY_CHARS;
     let reply = lastText?.trim() ?? '';
@@ -486,9 +486,13 @@ export const hibernationPart = {
         reply = '';
       }
     }
+    const first = st.rec.reviewReminder?.reply;
+    if (this.awaitedReview(st.rec) && typeof first === 'string' && first && first !== reply) {
+      reply = reply ? `${cutSafely(reply, max / 2)}\n\nBefore the reminder:\n${first}` : first;
+    }
     if (reply.length > max) reply = reply.slice(0, safeEnd(reply, max)) + '…';
     const outside = st.rec.outside?.source ?? turnOutside;
-    st.rec.finished = { at: this.isoNow(), ...(reply ? { reply } : {}), ...(outside ? { outside } : {}) };
+    st.rec.finished = { at: this.isoNow(), ...(reply ? { reply } : {}), ...(outside ? { outside } : {}), ...(completedReview && !st.rec.reviewVerdict ? { retryReview: true } : {}) };
     this.markDirty(st);
     this.reconcileWaits();
   },
@@ -573,9 +577,9 @@ export const hibernationPart = {
     for (const w of waits) {
       if (w.done) {
         // One finished under the release before verdicts were kept here.
-        const t = w.done.how === 'finished' && !w.done.verdict ? this.threads.get(w.threadId) : undefined;
-        if (t?.rec.reviewVerdict) {
-          w.done.verdict = structuredClone(t.rec.reviewVerdict);
+        const t = w.done.how === 'finished' && w.done.verdict === undefined ? this.threads.get(w.threadId) : undefined;
+        if (t) {
+          w.done.verdict = t.rec.reviewVerdict && t.rec.finished?.at === w.done.at ? structuredClone(t.rec.reviewVerdict) : null;
           this.markDirty(st);
         }
         continue;
@@ -587,10 +591,17 @@ export const hibernationPart = {
       // while the others still work (or while the parent finishes a turn)
       // keeps its findings.
       if (fin) {
+        // Only a completed turn is eligible. Reconcile on the new runner
+        // if it took over while the review was still running.
+        if (fin.retryReview && this.draining) continue;
+        if (fin.retryReview && this.retryMissingVerdict(t, fin.reply, fin.outside)) continue;
         const edited = [...reviewEdits(this, t)];
-        w.done = { at: fin.at, how: 'finished', ...(fin.reply ? { reply: fin.reply } : {}), ...(t.rec.reviewVerdict ? { verdict: structuredClone(t.rec.reviewVerdict) } : {}), ...(edited.length ? { edited } : {}), ...(fin.outside ? { outside: fin.outside } : outsideOf(t.rec)) };
+        w.done = { at: fin.at, how: 'finished', ...(fin.reply ? { reply: fin.reply } : {}), verdict: t.rec.reviewVerdict ? structuredClone(t.rec.reviewVerdict) : null, ...(edited.length ? { edited } : {}), ...(fin.outside ? { outside: fin.outside } : outsideOf(t.rec)) };
       } else if (t.rec.archivedAt) {
-        w.done = { at: t.rec.archivedAt, how: 'archived' };
+        const first = t.rec.reviewReminder;
+        w.done = first
+          ? { at: t.rec.archivedAt, how: 'finished', reply: first.reply, verdict: null, ...(first.outside ? { outside: first.outside } : outsideOf(t.rec)) }
+          : { at: t.rec.archivedAt, how: 'archived' };
       } else {
         continue;
       }
@@ -651,6 +662,23 @@ export const hibernationPart = {
       this.emit(st, { type: 'system.note', text: `${names} ${one ? 'has' : 'have'} less access than this thread, so what ${one ? 'it' : 'they'} said wasn't passed to this thread's agent without you. Read ${one ? 'it' : 'them'}, and send a message here to carry on.` });
       this.log.info('woke without passing on a reply from a thread with less access', { threadId: st.rec.id, held: held.map((x) => x.threadId) });
       return;
+    }
+    // A backup put away before it finished still owes the original
+    // review's missing verdict. Keep the first reply available, without
+    // giving it to a different reviewer or a thread with more access.
+    const backup = st.rec.labReviewSource?.backup;
+    if (backup && typeof backup.from === 'string') {
+      const w = waits.find(x => x.threadId === backup.to);
+      if (w?.done) {
+        const first = this.threads.get(backup.from)?.rec;
+        const original = first?.reviewOf === st.rec.id && first.lastTurnCompletedSeq === backup.seq;
+        const feedback = original && !first.finished?.outside && !first.reviewReminder?.outside && !first.outside && this.mayTellOf(me, backup.from)
+          ? first.finished?.reply ?? first.reviewReminder?.reply : undefined;
+        const note = `The first reviewer gave no verdict (thread ${backup.from.slice(0, 8)}).`;
+        const latest = w.done.how === 'finished' ? w.done.reply : 'The backup was put away before it finished.';
+        const reply = [note, latest && cutSafely(latest, LAB_REVIEW_REPLY_CHARS / 2), feedback && `Earlier feedback:\n${feedback}`].filter(Boolean).join('\n\n');
+        w.done = { ...w.done, how: 'finished', reply: cutSafely(reply, LAB_REVIEW_REPLY_CHARS), verdict: w.done.verdict ?? null };
+      }
     }
     if (waits.length > 1) return this.deliverPanel(st, waits);
     return this.deliverReview(st, waits[0]);
@@ -761,7 +789,7 @@ export const hibernationPart = {
       // Its verdict, numbered into the ledger (lab-review.ts): the agent
       // answers each by id in end_turn, and can't end the turn without.
       const ledger = st.rec.labReview;
-      const added = ledger ? addVerdict(ledger, w.done.verdict ?? reviewer?.rec.reviewVerdict) : [];
+      const added = ledger ? addVerdict(ledger, w.done.verdict ?? undefined) : [];
       if (ledger) this.markDirty(st);
       const round = ledger && ledger.rounds > 1 ? ` (review round ${ledger.rounds})` : '';
       if (ledger && !ledger.unstructured && !added.length) {
@@ -770,14 +798,14 @@ export const hibernationPart = {
         text = `${who} reviewed the change you just made${round} (thread ${id8}). Its findings, numbered:\n\n${added.map(findingLine).join('\n')}\n\nIts reply, with the detail:\n\n${findings}${edits}\n\n` +
           answerEach(added[0].id);
       } else {
-        text = `${who} reviewed the change you just made (thread ${id8}). Its findings:\n\n${findings}${edits}\n\n` +
-          'Check each finding against the code: fix what holds up and run the tests again. In your reply, say briefly what it found, what you fixed, and anything you left and why. If it found nothing, say so in a line and finish as you were.';
+        text = `The review of your change (thread ${id8}) ended with no verdict from ${who}. Its reply:\n\n${findings}${edits}\n\n` +
+          'Check any feedback against the code, fix what holds up and run the tests again. Say that the review was incomplete. Do not report a pass.';
       }
     } else {
       text = `The review of your change (thread ${id8}) ${w.done?.how === 'deleted' ? 'was deleted' : 'was archived'} before it finished, so it wasn't reviewed. Say so in a line in your reply and finish as you were.`;
     }
     if (placeOf(st.rec).kind === 'snoozed') {
-      this.wake(st, { why: `${who} reviewed the change` });
+      this.wake(st, { why: st.rec.labReview?.unstructured ? 'the review ended without a verdict' : `${who} reviewed the change` });
       this.armSnoozeTimer();
     }
     // Checked against its access now (deliverWaits): raised again while it
@@ -799,7 +827,7 @@ export const hibernationPart = {
       const reviewer = this.threads.get(w.threadId);
       const by = ledger?.panel?.find((p) => p.threadId === w.threadId)?.reviewer ?? (reviewer ? providerName(reviewer.rec.provider) : 'A reviewer');
       const reviewed = w.done?.how === 'finished' || w.done?.how === 'met';
-      return { w, reviewer, by, reviewed, verdict: reviewed ? (w.done?.verdict ?? reviewer?.rec.reviewVerdict) : undefined };
+      return { w, reviewer, by, reviewed, verdict: reviewed ? w.done?.verdict ?? undefined : undefined };
     });
     const done = parts.filter((x) => x.reviewed);
     // None came back: the change wasn't reviewed, and the round isn't
@@ -814,6 +842,7 @@ export const hibernationPart = {
         by: x.by,
         threadId: x.w.threadId,
         reviewed: x.reviewed,
+        noVerdict: x.reviewed && !x.verdict,
         reply: x.w.done?.reply,
         // As it was when it finished, kept in case it's gone since.
         edited: !x.reviewed ? [] : Array.isArray(x.w.done?.edited) ? x.w.done.edited : x.reviewer ? [...reviewEdits(this, x.reviewer)] : [],
@@ -823,7 +852,7 @@ export const hibernationPart = {
       leftOut,
     );
     if (placeOf(st.rec).kind === 'snoozed') {
-      this.wake(st, { why: 'the review panel reviewed the change' });
+      this.wake(st, { why: ledger?.unstructured ? 'the review ended without a verdict' : 'the review panel reviewed the change' });
       this.armSnoozeTimer();
     }
     // Checked against its access now (deliverWaits): raised again while it

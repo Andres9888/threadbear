@@ -74,7 +74,7 @@ function cleanPresses(raw: unknown): PressNote[] | undefined {
 const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
 const STRING_LISTS = ['reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
 const NUMBER_LISTS = ['interruptedMessages', 'withheldSeqs'];
-const OBJECTS = ['wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
+const OBJECTS = ['wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
 const NESTED: [string, string, 'object' | 'string' | 'number'][] = [
   ['needs', 'asks', 'object'],
   ['needs', 'ticked', 'number'],
@@ -89,6 +89,8 @@ const NESTED: [string, string, 'object' | 'string' | 'number'][] = [
   ['labReview', 'findings', 'object'],
   ['labReview', 'panel', 'object'],
   ['reviewVerdict', 'findings', 'object'],
+  ['labReviewSource', 'reviewers', 'object'],
+  ['labReviewSource', 'tried', 'string'],
   ['ruleAsks', 'items', 'object'],
 ];
 // The longest a wake's line for the agent is (wake-when.ts, lateNews: the
@@ -165,6 +167,12 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   if (isObject(rec.finished) && rec.finished.reply !== undefined && typeof rec.finished.reply !== 'string') delete rec.finished.reply;
   if (isObject(rec.finished) && rec.finished.outside !== undefined && typeof rec.finished.outside !== 'string') delete rec.finished.outside;
   if (isObject(rec.reviewVerdict) && !Array.isArray(rec.reviewVerdict.findings)) delete rec.reviewVerdict;
+  if (!isObject(rec.reviewReminder) || typeof rec.reviewReminder.reply !== 'string' ||
+    typeof rec.reviewReminder.cwd !== 'string' || (rec.reviewReminder.outside !== undefined && typeof rec.reviewReminder.outside !== 'string')) delete rec.reviewReminder;
+  const source = rec.labReviewSource;
+  if (isObject(source) && (typeof source.turnId !== 'string' || !Number.isInteger(source.seq) ||
+    [source.ask, source.reply, source.cwd, source.outside].some(x => x !== undefined && typeof x !== 'string') ||
+    (source.backup !== undefined && (!isObject(source.backup) || typeof source.backup.from !== 'string' || typeof source.backup.to !== 'string')))) delete rec.labReviewSource;
   if (rec.presses !== undefined) {
     const presses = cleanPresses(rec.presses);
     if (presses) rec.presses = presses;
@@ -319,9 +327,10 @@ export type ThreadRecord = {
   // only what it says after that counts (hibernation.ts, waitMet). None on
   // a wait from before 3 Dec 2026, where all of it counts, as it did then.
   // `review`: the thread is a review of this one's change (runner/lab-review.ts).
+  // A null verdict records a missing one. Only old waits omit the field.
   // `by`: the waiting thread's access when it said to wait (hibernation.ts,
   // mayHear): what it asked to hear isn't passed on once it has more.
-  waitingOn?: { threadId: string; title: string; until?: string; seq?: number; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict; edited?: string[]; outside?: string } }[];
+  waitingOn?: { threadId: string; title: string; until?: string; seq?: number; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict | null; edited?: string[]; outside?: string } }[];
   // Hibernating until Mike's app restarts onto what its turn landed
   // (wait_for_app_restart), not for him: sent as awaitingAppRestart, so the
   // app keeps it under Running. Cleared with the rest of a wait.
@@ -336,7 +345,7 @@ export type ThreadRecord = {
   // turn's reply, for threads waiting on it, including on a runner it
   // moves to (runner/hibernation.ts, reconcileWaits). Cleared by any new
   // work (a message, a turn its CLI opens), so no clock is compared.
-  finished?: { at: string; reply?: string; outside?: string };
+  finished?: { at: string; reply?: string; outside?: string; retryReview?: true };
   // Review by another lab (runner/lab-review.ts): reviewOf is set on a
   // review thread (the thread whose change it checks), which never gets a
   // review of its own; labReviews counts the reviews since Mike last wrote.
@@ -350,6 +359,8 @@ export type ThreadRecord = {
   // On a review thread: the verdict its end_turn gave (findings), for the
   // thread it reviewed.
   reviewVerdict?: ReviewVerdict;
+  // First reply before asking once more for a verdict. Empty still counts.
+  reviewReminder?: { reply: string; cwd: string; outside?: string };
   // On a review thread: Mike stepped in (stopped it) or an authority/control-
   // ceiling check held it for him, so automatic review cleanup must never
   // archive it behind his back.
@@ -370,8 +381,9 @@ export type ThreadRecord = {
   // (lab-review.ts, replaceReviewer). `ask`: Mike's message it answered,
   // as the brief gave it; `cwd`: its folder then (moved since, it isn't
   // handed on); `reviewers`: who the round is on now; `tried`:
-  // logins that turned out out of usage or wouldn't start, this round.
-  labReviewSource?: { turnId: string; seq: number; cwd?: string; reply?: string; ask?: string; reviewers?: { threadId: string; accountId: string; provider: Provider }[]; tried?: string[] };
+  // logins already tried this round. One backup for a missing verdict
+  // across the panel. Only the original turn can supply earlier feedback.
+  labReviewSource?: { turnId: string; seq: number; cwd?: string; outside?: string; reply?: string; ask?: string; reviewers?: { threadId: string; accountId: string; provider: Provider }[]; tried?: string[]; backup?: { from: string; to: string; seq?: number } };
   snoozedByAgent?: true; // its snooze until a time was its agent's, not Mike's (place.ts)
   wakeOnEmptyInbox?: true; // Mike's "or if inbox empties": the Inbox emptying wakes it before its time (inbox-empty.ts)
   snoozedAt?: string; // when it was last put away, for how long it slept; may be stale once awake
