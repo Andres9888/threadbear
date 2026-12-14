@@ -647,25 +647,21 @@ With the `livePagesList` experiment on ([Experiments](#experiments)), the app
 keeps one list of every HTML page an agent has shown you in a reply or pinned,
 and every one you've opened, so you can find a page again without remembering
 its thread. **Live pages** in the left bar (⌘6) shows it where the threads
-usually are, with the pages under their projects, the newest first, and the
-ones in no project last. Each row says whether the page is **Shared** (anyone
-with the link), **Private** or **Not on the web**, whether it holds data, and
-when it was last opened; hover for where the file is and the threads it came
-from. Type in the search box to narrow the list by title. The icon beside the
-search hides the pages you only opened once, and stays how you left it.
+usually are. The most recently opened, shown or saved page comes first.
+The project name sits below the title when Threadbear knows it. Hover over
+a row for sharing details, its file and the threads it came from. Search by
+title or use the filter beside the search box to hide one-offs.
 
-Click a page and it shows in the main area with the same bar it has in the
-side pane, so **Copy link**, the visibility menu, **Data** and **Open on web**
-are all there. A page whose file isn't on this Mac, or has been moved or
-deleted, opens its web copy in your browser instead, and can have that copy
-removed from there. One with no file and no web copy can only be taken off
-the list. Right-click a row to open it beside the thread you're in, copy its
-link, show its file in Finder, or remove it from the list (only when it has
-no web copy).
+Click a page to use it in Threadbear. If the file is missing or on another
+Mac, Threadbear loads the saved web copy into the same viewer. Use **Open on
+web** to open it in your browser, including when you want to use the page's
+online data. **Copy link** copies the address. For pages linked to a file,
+the visibility menu lets you share the page, make it private or remove the
+web copy. If both copies are gone, you can remove the row from the list.
 
-A thread in a project also gets that project's pages on the right-edge rail,
-when it has any: click one to open it as a tab beside the thread. And Open
-Anything finds a page by its title.
+A project's Live pages panel opens local files beside the thread. A page
+with only a web copy opens in the main area. Open Anything (⌘K) finds a
+page by title too.
 
 Looking at a page from the list doesn't count as opening it, so a page you
 opened once stays hidden by the filter however often you check on it there.

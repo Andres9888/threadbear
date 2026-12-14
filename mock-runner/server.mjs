@@ -927,6 +927,11 @@ function livePagesRequest(method, p) {
   if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
   if (!process.env.TB_MOCK_PAGES_LIST) return method === 'artifacts.list' ? { on: false, pages: [] } : method === 'artifacts.forget' ? { forgotten: false } : {};
   switch (method) {
+    case 'artifacts.preview': {
+      const page = livePagesNow().find((row) => row.url === p.url);
+      if (!page) throw rpcError(-32602, 'Page no longer available.');
+      return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><script>document.title = 'Party invite ready'</script>` };
+    }
     case 'artifacts.list':
       return { on: true, pages: livePagesNow() };
     case 'artifacts.recordOpen': {
@@ -967,6 +972,7 @@ function manageLivePage(p) {
     // Nothing left of one that was only a web copy.
     if (!page.path) livePages.delete(p.source);
   } else throw rpcError(-32602, 'Open the HTML file to change its web copy.');
+  page.at = Date.now();
   livePagesChanged();
   return { ...now(), changed: true };
 }
@@ -1184,6 +1190,12 @@ async function dispatch(client, method, p) {
     return coordinatorRequest(method, p);
   }
   switch (method) {
+    case 'mock.moveLivePage': {
+      const file = [...livePages.values()].find((row) => row.title === 'Walk sharing RSVP')?.path;
+      if (!file || !file.startsWith(path.join(os.tmpdir(), 'tb-mock-live-pages-')) || path.basename(file) !== 'walk-rsvp.html') throw rpcError(-32602, 'No demo file.');
+      fs.renameSync(file, file + '.moved');
+      return {};
+    }
     case 'mock.artifacts':
       mockArtifacts = new Map();
       mockAccessRequests = [];
@@ -1224,6 +1236,7 @@ async function dispatch(client, method, p) {
       return { ok: true, slug: req.slug, changed: true };
     }
     case 'artifacts.list':
+    case 'artifacts.preview':
     case 'artifacts.recordOpen':
     case 'artifacts.forget':
       return livePagesRequest(method, p);

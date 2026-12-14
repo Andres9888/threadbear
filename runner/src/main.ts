@@ -1961,6 +1961,10 @@ async function main(): Promise<void> {
     if (livePagesOn()) livePages.managed(source, { ...(file !== undefined ? { path: file } : {}), result: r });
     return r;
   };
+  methods['artifacts.preview'] = (p) => {
+    if (!livePagesOn() || typeof p.url !== 'string') throw new RpcError(ErrorCode.badParams, 'Choose a live page.');
+    return sync.fetchArtifactPreview(p.url);
+  };
   methods['artifacts.manage'] = (p) => {
     // A web copy whose file isn't on this Mac (a row of the Live pages list
     // with no path) is named by the hash of that path: it can be looked up,

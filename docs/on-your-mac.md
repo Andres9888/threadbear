@@ -62,7 +62,10 @@ it came up in and how many times you opened it. None of that is uploaded: the
 path, the threads and the count stay on this Mac. To show each page's link the
 owner runner reads the list of your web copies from your own deployment
 (`sync:artifactsList`: link, title, visibility, size and the hash of the path)
-when it starts and when the list is refreshed.
+when it starts and when the list is refreshed. If the local file is missing,
+opening the page asks the runner for that page alone (`sync:artifactPreview`).
+The viewer keeps the HTML in memory and runs it as a single file without
+network access.
 
 ## What setup and install add
 

@@ -807,6 +807,18 @@ impl SidePane {
             .map(|meta| (meta.path.as_str(), meta.live))
     }
 
+    /// A file may disappear between listing it and the viewer's actual read.
+    pub(crate) fn hosted_page_failed(&self, cx: &App) -> bool {
+        self.files
+            .open
+            .get(HOSTED_PAGE)
+            .is_some_and(|file| match &file.body {
+                FileBody::Opaque { .. } | FileBody::Failed { .. } => true,
+                FileBody::Page(page) => crate::web_panels::local_page_failed(&page.real, cx),
+                _ => false,
+            })
+    }
+
     /// Puts `path` in the Live pages page's viewer, in place of the page it
     /// had, or with None empties it. The page is read and drawn as any HTML
     /// file panel's is (`show_local_page`, `render_file_panel`), bar and all.
@@ -942,6 +954,9 @@ impl SidePane {
                         open.body = FileBody::Opaque {
                             note: "Threadbear couldn't read that page.".into(),
                         };
+                        if panel_id == HOSTED_PAGE {
+                            cx.refresh_windows();
+                        }
                     }
                 }
                 cx.notify();
@@ -1423,29 +1438,7 @@ impl SidePane {
         }
         let mut row = h_flex().flex_wrap().gap(px(6.)).items_center();
         if let Some(open_link) = url {
-            let open_button = crate::highlights::tipped(
-                div()
-                    .id("hl-page-open-web")
-                    .flex_none()
-                    .h(px(26.))
-                    .px(px(11.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .bg(p.accent)
-                    .text_size(px(style::size::LABEL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap()
-                    .text_color(gpui::white())
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .active(|s| s.opacity(0.8))
-                    .child(icons::symbol("arrow.up.right").with_size(px(12.)))
-                    .child("Open on web"),
-                "Open this page on the web",
-            )
-            .on_click(move |_, _, cx| open_web(&open_link, cx));
+            let open_button = open_web_button(open_link, p);
             row = row
                 .child(open_button)
                 .child(self.artifact_visibility_menu(thread_id, opened, visibility, working, cx));
@@ -1594,7 +1587,7 @@ impl SidePane {
     /// The bar over a page with scripts when Chromium isn't sandboxed in this
     /// copy (`!web_runtime::pages_may_run`): says why its scripts aren't
     /// running yet.
-    fn scripts_bar(&self, p: Palette) -> AnyElement {
+    pub(crate) fn scripts_bar(&self, p: Palette) -> AnyElement {
         use threadbear_core::local_preview::words;
         v_flex()
             .flex_none()
@@ -4287,9 +4280,36 @@ pub(crate) fn preview_command(
     Ok(json!(format!("ok {shown}")))
 }
 
+pub(crate) fn open_web_button(open_link: String, p: Palette) -> AnyElement {
+    crate::highlights::tipped(
+        div()
+            .id("hl-page-open-web")
+            .flex_none()
+            .h(px(26.))
+            .px(px(11.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .bg(p.accent)
+            .text_size(px(style::size::LABEL))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .text_color(gpui::white())
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.8))
+            .child(icons::symbol("arrow.up.right").with_size(px(12.)))
+            .child("Open on web"),
+        "Open this page on the web",
+    )
+    .on_click(move |_, _, cx| open_web(&open_link, cx))
+    .into_any_element()
+}
+
 /// The top bar when an HTML page is shown in the Live pages page's main area
 /// (`HOSTED_PAGE`): its title on the left, the publish/data controls on the right.
-fn hosted_page_header(
+pub(crate) fn hosted_page_header(
     title: &str,
     controls: Option<AnyElement>,
     error: Option<String>,

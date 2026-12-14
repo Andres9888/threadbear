@@ -192,7 +192,9 @@ type SyncConfig = {
 // (`passedBack`), and a `send` can be a note from the main Mac's own tools
 // (`by: "runner"`, `wakeReason`). relay.ts PASSED_BACK_API, RUNNER_SEND_API.
 // API 139: a Claude login's spend-limit retry time travels with its usage.
-export const BACKEND_API_VERSION = 139;
+// API 140: read one hosted page into the desktop viewer.
+export const BACKEND_API_VERSION = 140;
+const ARTIFACT_PREVIEW_API_VERSION = 140;
 const SPEND_LIMIT_API_VERSION = 139;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
@@ -2597,6 +2599,23 @@ export class ConvexSync {
     if (!this.backendHeard || (this.backendApiVersion ?? 0) < ARTIFACT_LIST_API_VERSION) return undefined;
     const rows = (await this.backend('query', 'sync:artifactsList', { key })) as HostedPage[];
     return rows.map((row) => ({ ...row, url: this.rewriteArtifactUrl(row.url) ?? row.url }));
+  }
+
+  // The app names the page. Only the owner's backend supplies a download address.
+  async fetchArtifactPreview(url: string): Promise<{ html: string }> {
+    const key = this.deps.key;
+    const slug = this.artifactSlugFromUrl(url);
+    if (!slug) throw new Error('Choose a live page link.');
+    if (this.off || !key || !this.ownerKey()) throw new Error('Connect Threadbear to its backend to open this page.');
+    if (this.backendHeard && (this.backendApiVersion ?? 0) < ARTIFACT_PREVIEW_API_VERSION) {
+      throw new Error('Update the Threadbear backend to open this page here.');
+    }
+    const page = await this.backend('query', 'sync:artifactPreview', { key, slug }) as { html: string } | { download: string } | null;
+    if (!page) throw new Error('This page is no longer on the web.');
+    if ('html' in page) return page;
+    const bytes = await (this.deps.download ?? convexDownloader())(page.download);
+    if (bytes.byteLength > 10 * 1024 * 1024) throw new Error('Live pages can be up to 10 MB.');
+    return { html: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
   }
 
   // A hosted page's own tables, for its owner's Data view in the app

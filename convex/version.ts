@@ -644,4 +644,6 @@
 //    backend before it drops both.
 // 139: accounts and usageReadings take usage.spendLimitUntil, the time
 //    Claude can be tried again after an individual spend limit.
-export const API_VERSION = 139;
+// 140: sync:artifactPreview gives the owner's runner a single hosted page
+//    for the desktop viewer. Earlier backends still offer Open on web.
+export const API_VERSION = 140;

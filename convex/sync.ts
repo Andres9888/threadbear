@@ -192,6 +192,21 @@ export const artifactsList = query({
   },
 });
 
+// Fetch one page on selection. File storage keeps large pages out of the query.
+export const artifactPreview = query({
+  args: { key: v.string(), slug: v.string() },
+  returns: v.union(v.null(), v.object({ html: v.string() }), v.object({ download: v.string() })),
+  handler: async (ctx, { key, slug }) => {
+    await runnerAuth(ctx, key, 'artifactPreview');
+    const page = await readPublishedArtifact(ctx, slug);
+    if (page?.storageId) {
+      const download = await ctx.storage.getUrl(page.storageId);
+      return download ? { download } : null;
+    }
+    return page?.html ? { html: page.html } : null;
+  },
+});
+
 export const artifactVisibilityOf = query({
   args: { key: v.string(), slug: v.string() },
   returns: v.union(artifactVisibility, v.null()),
