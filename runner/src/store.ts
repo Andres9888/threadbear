@@ -512,11 +512,11 @@ export type ThreadRecord = {
   // completes, and `seq` so an edit back past that message tells it again.
   presses?: PressNote[];
   // Related recent threads handed to a fresh thread with its first message
-  // (cross-thread.ts, crossThreadSharing experiment). `inFlight` until that
+  // (cross-thread.ts). `inFlight` until that
   // turn completes; `text`/`ceiling` kept only while inFlight for session retry.
   siblingsTold?: { seq: number; inFlight?: true; text?: string; ceiling?: PermissionMode };
   // Passive cross-thread updates queued by the librarian for this thread's
-  // next message (cross-thread.ts, crossThreadSharing experiment).
+  // next message (cross-thread.ts).
   siblingNotes?: SiblingNote[];
   // Highest event seq of a direct user message from Mike, for anti-ping-pong
   // checks in cross-thread relays (cross-thread.ts).

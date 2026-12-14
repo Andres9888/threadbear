@@ -1675,6 +1675,30 @@ login in the pool is out of room it waits, and with no pool picked or no
 supported login in it, it doesn't run. Threads in a private folder
 (Settings › Models) are never sent to it.
 
+### Between related threads
+<!-- slug: between-related-threads -->
+
+The librarian also passes news between threads working on the same thing,
+without waking a snoozed or archived one:
+
+- A new thread's first message gets a short list of up to three related
+  recent threads, so its agent can read one instead of redoing its work.
+  This needs no model call.
+- After a look, the small model checks related threads for a concrete
+  overlap (the same bug already fixed elsewhere, two threads editing the
+  same feature, a fix for what a thread is waiting on), and Opus checks each
+  one first. A running thread hears it straight away; an idle one gets a
+  quiet note its agent reads with your next message there, and a line in
+  its transcript. Opus is shown the last update passed between the same
+  two threads, so a repeat is dropped.
+- A few seconds after you write in a thread, the same two models check
+  whether you've just answered a question another waiting thread is
+  asking. If so it's ticked off that thread's card with a line saying
+  which thread handled it, and no turn starts there.
+
+It never crosses into a thread with lower access, a private folder, or
+one an outsider wrote in.
+
 The Librarian view lists what it did and what it will look at next. Click a
 project name in its log to open that project's page. Hover
 a row to see why it filed a thread where it did. Turn

@@ -266,7 +266,7 @@ export type RunnerUpdates = {
 // and a folder move.
 export type ThreadActivity =
   | { kind: 'turn.start'; threadId: string }
-  // Mike wrote in it (crossThreadSharing: asks his words settle on other
+  // Mike wrote in it (cross-thread sharing: asks his words settle on other
   // threads' cards, cross-thread.ts).
   | { kind: 'owner-message'; threadId: string }
   // A turn its CLI opened by itself (after a background job) completed: it
@@ -938,7 +938,7 @@ export type RunnerDeps = {
   // The runner's own small-model calls (models/index.ts), for titles.
   // Absent in most tests, which then keep the first-line title.
   models?: Pick<Models, 'generate'> & { isPrivateFolder?(cwd: string): boolean };
-  // Cross-thread sharing (cross-thread.ts, crossThreadSharing experiment).
+  // Cross-thread sharing (cross-thread.ts).
   crossThreadOn?: () => boolean;
   // Projects (projects.ts): their folders' patches, the brief a session
   // starts with, and the summary's `projects`. Started by start().
@@ -7701,7 +7701,7 @@ export class Runner {
   }
 
   // Delivers an Opus-approved cross-thread relay strictly by the receiver's
-  // live status (cross-thread.ts, crossThreadSharing experiment):
+  // live status (cross-thread.ts):
   // - running (steerable, Full ceiling): steers mid-turn
   // - inbox + settled_elsewhere (idle, Full ceiling): sends a check message so
   //   stale duplicates can auto-archive
@@ -7900,7 +7900,7 @@ export class Runner {
   }
 
   // Related recent threads prepended once to a fresh thread's first message
-  // (cross-thread.ts, crossThreadSharing experiment). Runs locally in O(N)
+  // (cross-thread.ts). Runs locally in O(N)
   // with zero LLM calls and preserves prompt-cache identity on the system prompt.
   takeTurnStartSiblings(st: ThreadState, messageText: string): { text: string; ceiling: PermissionMode } | undefined {
     const { rec } = st;
