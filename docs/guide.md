@@ -2805,7 +2805,7 @@ A send held by the built-in service asks for your approval in the thread.
 
 Sharing is optional. Google needs a Google Cloud client, and sharing with
 another runner needs a host that runner can reach. See
-[Shared connections](shared-connectors.md) for setup. An existing
+[Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing
 [PlugBear](https://github.com/mikecann/plugbear) gateway keeps working.
 
 Once there's a gateway, Settings > Connectors lists its services and
