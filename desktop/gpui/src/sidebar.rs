@@ -948,6 +948,11 @@ impl Threadbear {
                 self.refresh_dock_badge();
             }
             Err(e) => {
+                if e.code == threadbear_client::runner::THREAD_NOT_FOUND {
+                    // Recover from a stale row without dropping a thread that moved.
+                    self.load_list(cx);
+                    self.load_remote(cx);
+                }
                 self.show_error(e.message, cx);
                 if let Some(tok) = token {
                     let rollback = self.pending_updates.fail(id, tok, crate::now_ms());

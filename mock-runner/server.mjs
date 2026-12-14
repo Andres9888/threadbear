@@ -1658,7 +1658,11 @@ async function dispatch(client, method, p) {
       if (t.interrupt) t.interrupt();
       return {};
     }
+    case 'mock.vanishOnUpdate':
+      need(p.threadId).vanishOnUpdate = true;
+      return {};
     case 'threads.update': {
+      if (threads.get(p.threadId)?.vanishOnUpdate) threads.delete(p.threadId);
       const t = need(p.threadId);
       const s = t.summary;
       // Like the runner: an account of the other provider switches provider
