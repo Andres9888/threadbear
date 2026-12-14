@@ -116,6 +116,8 @@ export const MAX_THREAD_LINKS = 40;
 // so a link its agent named once in passing isn't enough.
 export const LINK_BY_MESSAGE = 2;
 const LINK_WORKED_ON = 2;
+// normaliseRecord drops a tally with a longer key, so none is made.
+export const MAX_LINK_KEY = 200;
 const MAX_RELAYS_PER_LOOK = 2;
 export const MAX_SIBLING_NOTES = 5;
 // Notes that an ask was ticked off the card (SiblingNote.keep) have more
@@ -193,7 +195,7 @@ export function linkKeys(text: string): string[] {
   // Copied out of an email or Slack's HTML, a link's & can come as &amp;.
   for (const raw of text.replace(/&amp;/g, '&').match(URL_RE) ?? []) {
     const key = linkKey(raw.replace(/[.,;:!?*_>]+$/, ''));
-    if (key && !out.includes(key)) out.push(key);
+    if (key && key.length <= MAX_LINK_KEY && !out.includes(key)) out.push(key);
   }
   return out;
 }
@@ -249,7 +251,9 @@ export function tallyLinks(tally: Record<string, number> | undefined, text: stri
   const all = Object.keys(next);
   const drop = all.length - MAX_THREAD_LINKS;
   if (drop > 0) {
-    const order = all.map((k, i) => ({ k, i, w: next[k] })).sort((a, b) => a.w - b.w || a.i - b.i);
+    // Never the links this message brought, or a full tally of well-used
+    // links would drop each new one as it arrived.
+    const order = all.filter((k) => !keys.includes(k)).map((k, i) => ({ k, i, w: next[k] })).sort((a, b) => a.w - b.w || a.i - b.i);
     for (const { k } of order.slice(0, drop)) delete next[k];
   }
   return next;
@@ -261,8 +265,7 @@ export function tallyLinks(tally: Record<string, number> | undefined, text: stri
  * length alone), then live before put away, then the newest. Skips schedule-started threads (`links` left off) and parent/child
  * pairs, as the ranker does.
  */
-export function matchLinkSiblings(source: SiblingCandidate, sourceText: string, candidates: readonly SiblingCandidate[], nowMs: number): LinkSibling[] {
-  const keys = linkKeys(sourceText);
+export function matchLinkSiblings(source: SiblingCandidate, keys: readonly string[], candidates: readonly SiblingCandidate[], nowMs: number): LinkSibling[] {
   if (!keys.length) return [];
   const out: (LinkSibling & { weight: number })[] = [];
   for (const cand of candidates) {

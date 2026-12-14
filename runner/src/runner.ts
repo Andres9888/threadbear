@@ -107,6 +107,7 @@ import {
   isEligibleSiblingRecord,
   isFolderPrivate,
   LINK_BY_MESSAGE,
+  linkKeys,
   matchLinkSiblings,
   MAX_KEPT_NOTES,
   MAX_SIBLING_NOTES,
@@ -663,6 +664,10 @@ export type Runtime = {
   // removed when its setup ends.
   trashed?: boolean;
   turn?: Turn;
+  // The links in its latest user message as typed or sent, before the
+  // runner puts anything in front of it (same-link matching, cross-thread.ts).
+  // In memory only: a restart before the first send just skips the match.
+  typedLinks?: string[];
   // When the live CLI last said anything, and whether it looks frozen
   // (frozen-cli.ts): the check's clock, and what an interrupt has to know.
   lastOutputAt?: number;
@@ -7113,6 +7118,7 @@ export class Runner {
     // Same-link matching (cross-thread.ts): a message typed or sent by a
     // thread counts 2, a schedule's or the runner's 1, like an agent's reply,
     // which counts once a turn however often it names the link.
+    if (body.type === 'user.message') st.rt.typedLinks = body.text.includes('://') ? linkKeys(body.text) : undefined;
     if ((body.type === 'user.message' || (body.type === 'assistant.text' && !body.summary)) && body.text.includes('://') && !st.rec.schedule && this.crossThreadOn?.()) {
       const byMessage = body.type === 'user.message' && body.origin !== 'schedule' && body.origin !== 'runner';
       const seen = body.type === 'assistant.text' && st.rt.turn ? (st.rt.turn.linksTallied ??= new Set()) : undefined;
@@ -7984,10 +7990,7 @@ export class Runner {
     const ranked = rankSiblingThreads(source, candidates, nowMs, { sourceExtraText: messageText });
     // Links only from what was typed or sent, not what the runner put in
     // front of it (held mail, a handoff's transcript, project news).
-    const log = this.store.log(rec.id);
-    const typed = log.read(Math.max(1, log.lastSeq - 20), log.lastSeq).findLast((e) => e.type === 'user.message');
-    const sameLink = typed?.type === 'user.message' ? matchLinkSiblings(source, typed.text, candidates, nowMs) : [];
-    const picked = selectRelatedThreadsLead(ranked, sameLink);
+    const picked = selectRelatedThreadsLead(ranked, matchLinkSiblings(source, st.rt.typedLinks ?? [], candidates, nowMs));
     if (!picked) {
       rec.siblingsTold = { seq: this.store.log(rec.id).lastSeq, inFlight: true };
       this.markDirty(st);

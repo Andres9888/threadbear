@@ -180,7 +180,8 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
       (told === undefined || (isObject(told) && Number.isFinite(told.seq) && (told.inFlight === undefined || told.inFlight === true) && (told.deferred === undefined || told.deferred === true)));
     if (!ok) delete rec.wakeNews;
   }
-  // A link tally another runner wrote (a move): counts only, never too many.
+  // A link tally another runner wrote (a move): counts only, never too many
+  // (MAX_THREAD_LINKS and MAX_LINK_KEY in cross-thread.ts).
   if (rec.links !== undefined) {
     const ok = isObject(rec.links) && Object.keys(rec.links).length <= 40 && Object.entries(rec.links).every(([k, v]) => k.length <= 200 && Number.isFinite(v));
     if (!ok) delete rec.links;

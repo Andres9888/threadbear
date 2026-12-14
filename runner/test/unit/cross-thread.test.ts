@@ -166,6 +166,9 @@ test('same link: GitHub, Slack and Notion links normalise to exact keys', () => 
   assert.equal(tally!['github.com/a/b#1'], 3, 'the most-counted link stays, however old');
   assert.ok(!tally!['github.com/a/b#2'], 'the least-counted goes first');
   assert.ok(!tally!['github.com/a/b#3'], 'then the oldest of the rest');
+  const full = Object.fromEntries(Array.from({ length: MAX_THREAD_LINKS }, (_, i) => [`github.com/a/b#${i + 100}`, 5]));
+  assert.equal(tallyLinks(full, 'https://github.com/a/b/pull/1', 1)!['github.com/a/b#1'], 1, 'a new link is never the one dropped');
+  assert.deepEqual(linkKeys(`https://github.com/a/${'r'.repeat(250)}/pull/1`), [], 'an overlong key is not kept');
 
   const now = 50 * 86_400_000;
   const source = makeCand({ id: '00000000-0000-0000-0000-000000000001', title: 'Fresh' });
@@ -178,7 +181,7 @@ test('same link: GitHub, Slack and Notion links normalise to exact keys', () => 
     makeCand({ id: 'eeeeeeee-0000-0000-0000-000000000000', title: 'Parent', status: 'running', lastActivityMs: now, links: { 'github.com/c/d#5': 8 } }),
   ];
   const child = { ...source, startedBy: 'eeeeeeee-0000-0000-0000-000000000000' };
-  const matched = matchLinkSiblings(child, 'help with https://github.com/c/d/pull/5#discussion_r1', cands, now);
+  const matched = matchLinkSiblings(child, linkKeys('help with https://github.com/c/d/pull/5#discussion_r1'), cands, now);
   assert.deepEqual(
     matched.map((m) => m.candidate.title),
     ['Archived fixer', 'Open reviewer'],
@@ -189,7 +192,7 @@ test('same link: GitHub, Slack and Notion links normalise to exact keys', () => 
   assert.ok(lead?.text.includes('Start your first reply by naming them'), 'asks the first reply to name them');
   assert.ok(lead?.text.includes('same github.com/c/d#5'), 'says which link');
   assert.deepEqual(lead?.ids, ['bbbbbbbb-0000-0000-0000-000000000000', 'cccccccc-0000-0000-0000-000000000000']);
-  assert.equal(matchLinkSiblings(source, 'no link at all', cands, now).length, 0);
+  assert.equal(matchLinkSiblings(source, [], cands, now).length, 0);
 });
 
 test('a fresh thread opening with a PR link another thread worked on hears of it first, even days later and archived; schedule threads never count', async () => {
