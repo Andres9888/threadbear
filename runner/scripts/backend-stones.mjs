@@ -23,7 +23,7 @@
 // Node built-ins only, like deploy-backend.mjs.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { Fail } from './deploy-steps.mjs';
+import { Fail, networkDropped } from './deploy-steps.mjs';
 import { gitResult, verifyRepositoryObjects } from './deploy-git.mjs';
 
 export const MIGRATIONS_FILE = 'convex/migrations.json';
@@ -65,7 +65,11 @@ export function isBackfillDone(name, target, { cwd, env }, timeoutMs = 60_000) {
   }
   // Deployments older than migrations.ts have never run this backfill.
   if (r.status === 1 && /Could not find (?:public )?function[^\n]*migrations:done|^No functions found\.$/m.test(r.stderr)) return false;
-  throw new BackfillStatusError(`Could not check ${name} with migrations:done (${r.error?.code ?? r.signal ?? (r.status === 0 ? 'invalid reply' : `exit ${r.status}`)}).`);
+  // Keep credentials and response bodies out of the updater's log.
+  let reason = r.error?.code ?? r.signal ?? (r.status === 0 ? 'invalid reply' : `exit ${r.status}`);
+  if (/invalid authorization header|unauthorized|invalid deploy key/i.test(r.stderr)) reason = 'authorization failed, check the Convex deploy key';
+  else if (networkDropped(r.stderr)) reason = 'network connection failed';
+  throw new BackfillStatusError(`Could not check ${name} with migrations:done (${reason}).`);
 }
 
 /** convex/stepping.ts's text naming these backfills, from the file as the release has it. */

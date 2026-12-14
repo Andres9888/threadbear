@@ -80,6 +80,8 @@ test('only a confirmed pending backfill or a deployment without migrations:done 
   assert.equal(check(`console.error("Could not find function for 'migrations:done'"); process.exit(1)`), false);
   assert.equal(check(`console.error("No functions found."); process.exit(1)`), false);
   assert.throws(() => check('console.error("request timed out"); process.exit(1)'), /could not check tokenState/i);
+  assert.throws(() => check('console.error("Invalid authorization header: private-value"); process.exit(1)'), (e: Error) =>
+    /check the Convex deploy key/i.test(e.message) && !e.message.includes('private-value'));
   assert.throws(() => check('console.log("no answer")'), /could not check tokenState/i);
   // Even a CLI that printed true and then hung must release the deploy lock.
   assert.throws(() => check('console.log(true); process.on("SIGTERM", () => {}); setTimeout(() => {}, 1500)', 150), /timed out/i);
