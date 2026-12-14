@@ -180,6 +180,11 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
       (told === undefined || (isObject(told) && Number.isFinite(told.seq) && (told.inFlight === undefined || told.inFlight === true) && (told.deferred === undefined || told.deferred === true)));
     if (!ok) delete rec.wakeNews;
   }
+  // A link tally another runner wrote (a move): counts only, never too many.
+  if (rec.links !== undefined) {
+    const ok = isObject(rec.links) && Object.keys(rec.links).length <= 40 && Object.entries(rec.links).every(([k, v]) => k.length <= 200 && Number.isFinite(v));
+    if (!ok) delete rec.links;
+  }
   if (rec.title !== undefined && typeof rec.title !== 'string') rec.title = String(rec.title);
   // A mark that isn't the shape the runner writes still marks it: the
   // thread is held to less until Mike writes, never let off by a bad file.

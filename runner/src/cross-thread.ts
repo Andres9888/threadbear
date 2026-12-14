@@ -190,7 +190,8 @@ const URL_RE = /https?:\/\/[^\s<>()[\]"'`|]+/g;
  */
 export function linkKeys(text: string): string[] {
   const out: string[] = [];
-  for (const raw of text.match(URL_RE) ?? []) {
+  // Copied out of an email or Slack's HTML, a link's & can come as &amp;.
+  for (const raw of text.replace(/&amp;/g, '&').match(URL_RE) ?? []) {
     const key = linkKey(raw.replace(/[.,;:!?*_>]+$/, ''));
     if (key && !out.includes(key)) out.push(key);
   }
@@ -221,32 +222,43 @@ function linkKey(raw: string): string | undefined {
   if (host === 'notion.so' || host.endsWith('.notion.so') || host.endsWith('.notion.site')) {
     const peek = u.searchParams.get('p');
     if (peek && /^[0-9a-f]{32}$/i.test(peek)) return `notion:${peek.toLowerCase()}`;
-    const ids = u.pathname.toLowerCase().match(/[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}/g);
-    const last = ids?.at(-1);
-    return last ? `notion:${last.replace(/-/g, '')}` : undefined;
+    // The page id ends the last path segment, after any slug (which can
+    // hold hex of its own, a date or a hash).
+    const m = /(?:^|-)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(parts.at(-1)?.toLowerCase() ?? '');
+    return m ? `notion:${m[1].replace(/-/g, '')}` : undefined;
   }
   return undefined;
 }
 
 /**
  * Adds the links in one message to a thread's tally (`weight` LINK_BY_MESSAGE
- * for a user message, 1 for an agent's reply). Returns the same object when
- * nothing changed, so the caller can skip a save.
+ * for a user message, 1 for an agent's reply). Links in `seen` are skipped and
+ * added to it, so an agent's narration, reply and a restated reply count once
+ * a turn. Over MAX_THREAD_LINKS, the least-counted go first (the oldest of
+ * those). Returns the same object when nothing changed, so the caller can
+ * skip a save.
  */
-export function tallyLinks(tally: Record<string, number> | undefined, text: string, weight: number): Record<string, number> | undefined {
-  const keys = linkKeys(text);
+export function tallyLinks(tally: Record<string, number> | undefined, text: string, weight: number, seen?: Set<string>): Record<string, number> | undefined {
+  const keys = linkKeys(text).filter((k) => !seen?.has(k));
   if (!keys.length) return tally;
   const next = { ...tally };
-  for (const k of keys) next[k] = (next[k] ?? 0) + weight;
+  for (const k of keys) {
+    next[k] = (next[k] ?? 0) + weight;
+    seen?.add(k);
+  }
   const all = Object.keys(next);
-  for (const k of all.slice(0, Math.max(0, all.length - MAX_THREAD_LINKS))) delete next[k];
+  const drop = all.length - MAX_THREAD_LINKS;
+  if (drop > 0) {
+    const order = all.map((k, i) => ({ k, i, w: next[k] })).sort((a, b) => a.w - b.w || a.i - b.i);
+    for (const { k } of order.slice(0, drop)) delete next[k];
+  }
   return next;
 }
 
 /**
  * Threads that worked on a link in the fresh thread's first message, best
- * first: live before put away, then the one it mattered to most, then the
- * newest. Skips schedule-started threads (`links` left off) and parent/child
+ * first: the one it mattered to most (capped, so a long thread doesn't win on
+ * length alone), then live before put away, then the newest. Skips schedule-started threads (`links` left off) and parent/child
  * pairs, as the ranker does.
  */
 export function matchLinkSiblings(source: SiblingCandidate, sourceText: string, candidates: readonly SiblingCandidate[], nowMs: number): LinkSibling[] {
@@ -264,7 +276,7 @@ export function matchLinkSiblings(source: SiblingCandidate, sourceText: string, 
     out.push({ candidate: cand, links, ageHours: ageMs / 3_600_000, weight });
   }
   const live = (c: SiblingCandidate) => (c.status === 'running' || c.status === 'inbox' ? 1 : 0);
-  out.sort((a, b) => live(b.candidate) - live(a.candidate) || Math.min(b.weight, 4) - Math.min(a.weight, 4) || a.ageHours - b.ageHours);
+  out.sort((a, b) => Math.min(b.weight, 4) - Math.min(a.weight, 4) || live(b.candidate) - live(a.candidate) || a.ageHours - b.ageHours);
   return out.map(({ weight: _w, ...rest }) => rest);
 }
 
@@ -392,7 +404,7 @@ export function selectRelatedThreadsLead(
           ...linked.map((l) => {
             const c = l.candidate;
             const summary = oneLineSummary(c.brief, c.preview);
-            return `- thread:${c.id} "${title(c)}" (${c.status}, ${formatAgeLabel(l.ageHours)}; same ${l.links.join(', ')})${summary ? `: ${summary}` : ''}`;
+            return `- thread:${c.id} "${title(c)}" (${c.status}, ${formatAgeLabel(l.ageHours)}; same ${l.links.slice(0, 2).join(', ')})${summary ? `: ${summary}` : ''}`;
           }),
         ]
       : []),

@@ -140,15 +140,32 @@ test('same link: GitHub, Slack and Notion links normalise to exact keys', () => 
     ['notion:0123456789abcdef0123456789abcdef', 'notion:fedcba9876543210fedcba9876543210'],
   );
   assert.deepEqual(linkKeys('nothing here, or https://example.com/pull/5'), []);
+  assert.deepEqual(
+    linkKeys('https://www.notion.so/team/Standup-20261213-0123456789abcdef0123456789abcdef'),
+    ['notion:0123456789abcdef0123456789abcdef'],
+    'hex in the slug (a date) is not part of the page id',
+  );
+  assert.deepEqual(
+    linkKeys('https://x.slack.com/archives/C1/p1700000000000200?cid=C1&amp;thread_ts=1700000000.000100'),
+    ['slack:C1/1700000000.000100'],
+    'an HTML-escaped & still finds the thread',
+  );
+  const seen = new Set<string>();
+  let turnTally = tallyLinks(undefined, 'narrating https://github.com/a/b/pull/9', 1, seen);
+  turnTally = tallyLinks(turnTally, 'final reply https://github.com/a/b/pull/9', 1, seen);
+  assert.deepEqual(turnTally, { 'github.com/a/b#9': 1 }, "an agent's link counts once a turn");
 
   let tally = tallyLinks(undefined, 'https://github.com/a/b/pull/1', 2);
   tally = tallyLinks(tally, 'again https://github.com/a/b/pull/1 https://github.com/a/b/pull/1', 1);
   assert.deepEqual(tally, { 'github.com/a/b#1': 3 }, 'a link counts once per message');
   const same = tallyLinks(tally, 'no links', 2);
   assert.equal(same, tally, 'unchanged tally is the same object');
-  for (let i = 2; i <= MAX_THREAD_LINKS + 5; i++) tally = tallyLinks(tally, `https://github.com/a/b/pull/${i}`, 2);
+  tally = tallyLinks(tally, 'https://github.com/a/b/pull/2', 1);
+  for (let i = 3; i <= MAX_THREAD_LINKS + 5; i++) tally = tallyLinks(tally, `https://github.com/a/b/pull/${i}`, 2);
   assert.equal(Object.keys(tally!).length, MAX_THREAD_LINKS, 'tally is capped');
-  assert.ok(!tally!['github.com/a/b#1'], 'oldest links go first');
+  assert.equal(tally!['github.com/a/b#1'], 3, 'the most-counted link stays, however old');
+  assert.ok(!tally!['github.com/a/b#2'], 'the least-counted goes first');
+  assert.ok(!tally!['github.com/a/b#3'], 'then the oldest of the rest');
 
   const now = 50 * 86_400_000;
   const source = makeCand({ id: '00000000-0000-0000-0000-000000000001', title: 'Fresh' });
@@ -164,14 +181,14 @@ test('same link: GitHub, Slack and Notion links normalise to exact keys', () => 
   const matched = matchLinkSiblings(child, 'help with https://github.com/c/d/pull/5#discussion_r1', cands, now);
   assert.deepEqual(
     matched.map((m) => m.candidate.title),
-    ['Open reviewer', 'Archived fixer'],
-    'one passing agent mention, older than 30 days and parent threads are left out; open ones first',
+    ['Archived fixer', 'Open reviewer'],
+    'one passing agent mention, older than 30 days and parent threads are left out; the one it mattered to most first',
   );
   const lead = selectRelatedThreadsLead([], matched);
   assert.ok(lead?.text.includes('thread:cccccccc-0000-0000-0000-000000000000'), 'names the thread with a full thread: link');
   assert.ok(lead?.text.includes('Start your first reply by naming them'), 'asks the first reply to name them');
   assert.ok(lead?.text.includes('same github.com/c/d#5'), 'says which link');
-  assert.deepEqual(lead?.ids, ['cccccccc-0000-0000-0000-000000000000', 'bbbbbbbb-0000-0000-0000-000000000000']);
+  assert.deepEqual(lead?.ids, ['bbbbbbbb-0000-0000-0000-000000000000', 'cccccccc-0000-0000-0000-000000000000']);
   assert.equal(matchLinkSiblings(source, 'no link at all', cands, now).length, 0);
 });
 
