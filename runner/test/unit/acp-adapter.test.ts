@@ -3759,7 +3759,8 @@ test('Runner + ACP: a bare internal error after an accepted end_turn and its rep
     log: nullLogger,
     env: { PATH: process.env.PATH, FAKE_ACP_NAME: 'Cursor', FAKE_ACP_LOG: path.join(root, 'agent.log') },
     timings: { closeWaitMs: 300 },
-    toolsFor: (threadId) => buildThreadbearTools(runnerRef!, threadId, Date.now, undefined, undefined, undefined, { provider: 'codex', oneReply: () => true }),
+    // The fake calls once. Skip the wording reminder so it gets an accepted card.
+    toolsFor: (threadId) => buildThreadbearTools(runnerRef!, threadId, Date.now, undefined, undefined, undefined, { provider: 'codex', oneReply: () => true, plainCardNote: false }),
   });
   const startAcp = acp.start.bind(acp);
   acp.start = (opts, sink) => {
@@ -3774,7 +3775,7 @@ test('Runner + ACP: a bare internal error after an accepted end_turn and its rep
   const internal = { code: -32603, message: 'Internal error' };
   try {
     const { thread } = h.runner.create({
-      text: say({ endTurn: { headline: 'Landed fix and ready to push', needs: 'you', asks: [{ question: 'Push main to GitHub?' }] }, reply: 'All checks passed and landed.', error: internal }),
+      text: say({ endTurn: { headline: 'Landed fix and ready to push', needs: 'you', asks: [{ question: 'Push main to GitHub?', options: [{ label: 'Push', does: 'Push main to GitHub' }, { label: 'Wait', does: 'Keep the commit local' }] }] }, reply: 'All checks passed and landed.', error: internal }),
       accountId: 'cursor-main',
       permissionMode: 'full',
     });
@@ -3785,6 +3786,7 @@ test('Runner + ACP: a bare internal error after an accepted end_turn and its rep
     assert.equal(completed?.needs, 'you');
     assert.equal(completed?.needsFrom, 'tool');
     assert.equal(completed?.asks?.[0]?.action, 'Push main to GitHub?');
+    assert.deepEqual(completed?.asks?.[0]?.options, ['Push', 'Wait']);
     assert.equal(evs.some((e) => e.type === 'error'), false);
     assert.equal(h.runner.get(thread.id).preview, 'Landed fix and ready to push');
 
