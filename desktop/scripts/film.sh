@@ -100,11 +100,16 @@ desk() { "${SSH[@]}" "$host" "~/.local/bin/desk $(q "$env_there; $1")"; }
 devapp() { there "desktop/scripts/dev-app.sh $(q "$@") --id film"; }
 die() { echo "film: $*" >&2; exit 1; }
 lock_film_start() {
-  local status=0
-  [ -n "$state" ] || die "couldn't find this checkout's git directory for the start lock"
+  local status=0 lock_file
+  if [ -n "$state" ]; then
+    lock_file="${state%/*}/film-start.lock"
+  else
+    lock_file="${XDG_CACHE_HOME:-$HOME/.cache}/threadbear/film-start/$key.lock"
+    (umask 077 && mkdir -p "${lock_file%/*}") || die "couldn't make the folder for the start lock"
+  fi
   # Perl locks the file descriptor inherited from Bash. Bash keeps it open
   # through the whole start, including any SSH retries. Stop needs no lock.
-  exec 9>>"${state%/*}/film-start.lock" || die "couldn't open this checkout's start lock"
+  exec 9>>"$lock_file" || die "couldn't open this checkout's start lock"
   perl -MFcntl=:flock -e '
     open(my $lock, ">&=9") or die "open inherited start lock: $!\n";
     exit 0 if flock($lock, LOCK_EX | LOCK_NB);
@@ -118,8 +123,6 @@ lock_film_start() {
   esac
 }
 [ -n "$host" ] || die "set FILM_HOST to an ssh host of yours (a Mac with a screen to film on); tinker-desk is Mike's own"
-read -r last_dir last_how <<<"$(remembered)" || true
-use_dir "${FILM_DIR:-${last_dir:-$default_dir}}"
 # Check by opening a file. The SSD can still answer stat while macOS holds
 # opens behind a removable-volume prompt. Test both actors before sourcing
 # anything from the folder, and bound the open in each actor's own process.
@@ -173,7 +176,9 @@ copy_cached_film_bins() {
   "${SSH[@]}" "$host" "$copy"
 }
 has_cached_film_build() {
-  "${SSH[@]}" "$host" "[ -f $base/bin/threadbear-gpui ] && [ -x $base/bin/threadbear-gpui ]"
+  local binary
+  binary="$(q "$base/bin/threadbear-gpui")"
+  "${SSH[@]}" "$host" "[ -f $binary ] && [ -x $binary ]"
 }
 # Check for a previous take without opening its checkout or its mock.env.
 film_path_pattern() {
@@ -218,6 +223,9 @@ console_not_ours() {
 
 cmd="${1:-help}"
 [ $# -eq 0 ] || shift
+if [ "$cmd" = start ]; then lock_film_start; fi
+read -r last_dir last_how <<<"$(remembered)" || true
+use_dir "${FILM_DIR:-${last_dir:-$default_dir}}"
 case "$cmd" in
   start)
     turns="" size=1240x820 appearance=dark build=1 fixtures=() fix_src=() live_page="" mock_env=()
@@ -237,7 +245,6 @@ case "$cmd" in
       esac
     done
     [ -z "$turns" ] || [ -f "$turns" ] || die "no turns file $turns"
-    lock_film_start
     # Before anything slow: the stage needs our session on the screen.
     why="$(console_not_ours)"
     [ -z "$why" ] || die "$why"
@@ -300,12 +307,12 @@ case "$cmd" in
       echo "film: $why Meanwhile it films from $base on $host's own disk, and the other film.sh commands find it there." >&2
     elif [ "$last_how" = fallback ] && [ "$base" = "$default_dir/$key" ] && [ "$last_base" != "$base" ]; then
       # Back on the SSD: the copy on the small disk goes.
-      "${SSH[@]}" "$host" "if ! ($last_active_check); then rm -rf $last_base; fi"
+      "${SSH[@]}" "$host" "if ! ($last_active_check); then rm -rf -- $(q "$last_base"); fi"
     fi
     # A failed earlier start may have left markers even without a checkout.
     # Only clear them on the selected, tested disk, with one last active check.
     rc=0
-    "${SSH[@]}" "$host" "if ($(active_take_check)); then exit 10; fi; rm -f $base/stage.stop $base/stage.json $base/locked $base/go" || rc=$?
+    "${SSH[@]}" "$host" "if ($(active_take_check)); then exit 10; fi; rm -f -- $(q "$base/stage.stop" "$base/stage.json" "$base/locked" "$base/go")" || rc=$?
     case "$rc" in
       0) ;;
       10) die "another take for this checkout started on $host while checking $base" ;;
