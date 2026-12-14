@@ -2265,8 +2265,9 @@ gives a reset time. The spending cap can still refuse that attempt: each
 refusal in a row doubles the wait, up to six hours. The wait covers the
 whole login, whichever model the turn ran on, and lasts its full length:
 usage readings measure the plan's windows, not the cap, so one that shows
-room doesn't end it. Another of your machines sharing the login shows the
-spend limit too.
+room doesn't end it. Other machines that get this Mac's readings for the
+same Claude login use the same retry time once they pick up the reading.
+They check every five minutes.
 
 Threadbear learns these numbers from the threads it runs, so a login's bars
 fill in once it has run something. When the newest reading behind a row is

@@ -39,6 +39,14 @@ export function decidingWindows(reading: { windows: UsageWindow[]; aside?: strin
 // No runnerId for a runner key's runner, which isn't told whose it is.
 export type SharedReading = { runnerId?: string; provider: Provider; email: string; usage: AccountUsage; byOwnerKey?: boolean };
 
+// Claude can name an absolute overage reset beyond the week, even though
+// relative durations in a refusal message are capped at a week.
+function findSpendLimitEnd(row: SharedReading, readAt: number): number | undefined {
+  if (row.provider !== 'claude' || !row.usage.blocked || !row.usage.spendLimitUntil) return undefined;
+  const end = Date.parse(row.usage.spendLimitUntil);
+  return end > readAt ? end : undefined;
+}
+
 // Token Stats hasn't written limits.json for this long: its numbers are old.
 const STALE_MS = 15 * 60_000;
 // limits.json is replaced by rename and watched; this catches a missed event.
@@ -177,7 +185,15 @@ type LiveAccount = {
   plan?: string;
   resets?: UsageResets; // Codex: the resets its latest read said were left
 };
-type UsageFile = { version: 1; accounts: Record<string, LiveAccount> };
+// The largest time Date can serialize. Discard invalid times from disk
+// or the CLI instead of failing to list every account.
+const MAX_DATE_MS = 8.64e15;
+type SharedLimit = { at: number; until: number };
+type UsageFile = {
+  version: 1;
+  accounts: Record<string, LiveAccount>;
+  shared?: { scope: string; limits: Record<string, SharedLimit> };
+};
 
 // What the store knows about an account it was asked about, so a change to
 // the baseline can be reported by account id.
@@ -186,6 +202,7 @@ type KnownAccount = Pick<Account, 'id' | 'provider' | 'configDir' | 'email'>;
 export class UsageStore {
   private limitsFile: string;
   private usageFile: string;
+  private sharedScope?: string;
   private clock: Clock;
   private log: Logger;
   private baseline?: Baseline;
@@ -198,6 +215,8 @@ export class UsageStore {
   private sentHint = new Map<string, string>();
   // The newest reading the main Mac's key wrote of each login, by provider:email.
   private shared = new Map<string, { at: number; usage: AccountUsage }>();
+  // A newer plan reading cannot clear a spend limit on the same login.
+  private sharedSpendLimits = new Map<string, SharedLimit>();
   private listeners = new Set<(ids: string[]) => void>();
   private watcher?: fs.FSWatcher;
   private pollTimer?: TimerHandle;
@@ -207,7 +226,8 @@ export class UsageStore {
   // Samples what each login shows over time (usage-history.ts).
   private history?: UsageHistory;
 
-  constructor(o: { limitsFile: string; dataDir: string; clock: Clock; log: Logger; history?: UsageHistory }) {
+  constructor(o: { limitsFile: string; dataDir: string; clock: Clock; log: Logger; history?: UsageHistory; sharedScope?: string }) {
+    this.sharedScope = o.sharedScope;
     this.limitsFile = o.limitsFile;
     this.history = o.history;
     this.usageFile = path.join(o.dataDir, 'usage.json');
@@ -216,6 +236,14 @@ export class UsageStore {
     const saved = readJsonSync<UsageFile>(this.usageFile);
     let ended = false;
     if (saved?.version === 1 && saved.accounts && typeof saved.accounts === 'object') {
+      // Waits resume before sync starts. Only restore deadlines from the
+      // same deployment, and let the first successful poll replace them.
+      if (this.sharedScope && saved.shared?.scope === this.sharedScope) {
+        for (const [key, limit] of Object.entries(saved.shared.limits ?? {})) {
+          if (!key.startsWith('claude:') || !Number.isFinite(limit?.at) || !Number.isFinite(limit.until)) continue;
+          if (limit.until > this.clock.now() && limit.until > limit.at && limit.until <= MAX_DATE_MS) this.sharedSpendLimits.set(key, limit);
+        }
+      }
       for (const [id, a] of Object.entries(saved.accounts)) {
         if (!a || typeof a.at !== 'number' || !Array.isArray(a.windows)) continue;
         // A block saved with no end: a runner before 4 Dec 2026 could save
@@ -328,17 +356,34 @@ export class UsageStore {
   }
 
   // Other runners' readings (setShared from sync.ts, with this runner's own
-  // rows left out). Only the newest per login is kept, and none Token
-  // Stats called stale, and none without `byOwnerKey` (SharedReading).
+  // rows left out). Only owner readings count. Keep the newest non-stale
+  // windows and, separately, the latest active spend deadline per login.
   setShared(rows: SharedReading[]): void {
     const next = new Map<string, { at: number; usage: AccountUsage }>();
+    const limits = new Map<string, SharedLimit>();
+    const now = this.clock.now();
     for (const r of rows) {
       const at = Date.parse(r.usage?.readAt ?? '');
-      if (r.byOwnerKey !== true || !r.email || !Number.isFinite(at) || r.usage.stale || !Array.isArray(r.usage.windows)) continue;
+      if (r.byOwnerKey !== true || !r.email || !Number.isFinite(at) || !Array.isArray(r.usage.windows)) continue;
       const key = `${r.provider}:${r.email.toLowerCase()}`;
+      // Stale refers to Token Stats' windows. The absolute end of a
+      // refusal still stands even when those numbers have gone stale.
+      const end = findSpendLimitEnd(r, at);
+      if (end !== undefined && end > (limits.get(key)?.until ?? now)) limits.set(key, { at, until: end });
+      if (r.usage.stale) continue;
       const have = next.get(key);
-      if (!have || at > have.at) next.set(key, { at, usage: r.usage });
+      // At equal times prefer the original over an older runner's copy
+      // that lost the deadline, even after the real deadline passes.
+      if (!have || at > have.at || (at === have.at && end !== undefined)) {
+        // A valid spend limit is timed separately even after it expires.
+        // Other blocks, including an unreadable deadline, use the old estimate.
+        const usage = end === undefined ? r.usage : { ...r.usage, blocked: false };
+        next.set(key, { at, usage });
+      }
     }
+    const changed = limits.size !== this.sharedSpendLimits.size || [...limits].some(([key, limit]) => this.sharedSpendLimits.get(key)?.until !== limit.until);
+    this.sharedSpendLimits = limits;
+    if (this.sharedScope && changed) this.persist();
     this.shared = next;
     this.changed(false);
   }
@@ -377,6 +422,18 @@ export class UsageStore {
     return live.blockedUntil > this.clock.now() ? live.blockedUntil : undefined;
   }
 
+  // Keep shared timers separate from blockedUntil. A new local reading
+  // must never copy another Mac's wait into this Mac's persisted block.
+  sharedSpendLimitUntil(accountId: string): number | undefined {
+    const account = this.known.get(accountId);
+    if (!account || account.provider !== 'claude' || !this.sharedSpendLimits.size) return undefined;
+    const live = this.live.get(accountId);
+    const email = live?.email ?? account.email ?? this.effectiveBaseline(account, live)?.email;
+    if (!email) return undefined;
+    const end = this.sharedSpendLimits.get(`claude:${email.toLowerCase()}`)?.until;
+    return end !== undefined && end > this.clock.now() ? end : undefined;
+  }
+
   // Whether the live block is a Claude spend limit's (markRanDry), still on.
   spendLimitHeld(accountId: string): boolean {
     return !!this.live.get(accountId)?.spendLimit && this.blockedUntil(accountId) !== undefined;
@@ -394,7 +451,10 @@ export class UsageStore {
     const live = this.live.get(account.id);
     const base = this.effectiveBaseline(account, live);
     const email = (live?.email ?? account.email ?? base?.email)?.toLowerCase();
-    const shared = email ? this.shared.get(`${account.provider}:${email}`) : undefined;
+    const key = email && `${account.provider}:${email}`;
+    const shared = key ? this.shared.get(key) : undefined;
+    const limit = key ? this.sharedSpendLimits.get(key) : undefined;
+    const spendEnd = Math.max(live?.spendLimit && live.blocked ? live.blockedUntil ?? 0 : 0, limit?.until ?? 0);
     // Newer wins, window by window: Token Stats, this runner's own turns,
     // then other runners' readings of the same login.
     type From = 'tokenStats' | 'live' | 'shared';
@@ -419,7 +479,7 @@ export class UsageStore {
         const ends = shared.usage.windows.filter((w) => w.remainingPercent < 1 && w.resetsAt).map((w) => Date.parse(w.resetsAt!));
         return ends.length === 0 ? now < shared.at + SHARED_BLOCK_MS : ends.some((t) => t > now);
       })();
-    const blocked = (!!live?.blocked && (live.blockedUntil === undefined || now < live.blockedUntil)) || sharedBlocked;
+    const blocked = spendEnd > now || (!!live?.blocked && (live.blockedUntil === undefined || now < live.blockedUntil)) || sharedBlocked;
     if (merged.size === 0 && !blocked) return undefined;
     // When the account was last read at all, by any source.
     const latest = Math.max(base?.readAt ?? 0, live?.at ?? 0, shared?.at ?? 0);
@@ -439,6 +499,7 @@ export class UsageStore {
       windows.push(afterReset(m.w, now));
     }
     if (live && live.at > newest.at) newest = { at: live.at, from: 'live' };
+    if (limit && limit.until > now && limit.at > newest.at) newest = { at: limit.at, from: 'shared' };
     windows.sort((a, b) => WINDOW_KINDS.indexOf(a.kind) - WINDOW_KINDS.indexOf(b.kind));
     const usage: AccountUsage = {
       windows,
@@ -453,7 +514,8 @@ export class UsageStore {
     // Another machine's block for the spend limit says so here too, or this
     // one would name a window's reset the login isn't waiting on.
     const sharedSpendLimit = sharedBlocked && !!shared?.usage.notice?.startsWith(SPEND_LIMIT_NOTICE);
-    if ((live?.spendLimit && live.blockedUntil && live.blockedUntil > now && blocked) || sharedSpendLimit) {
+    if (spendEnd > now && spendEnd <= MAX_DATE_MS) usage.spendLimitUntil = new Date(spendEnd).toISOString();
+    if (spendEnd > now || sharedSpendLimit) {
       usage.notice = [SPEND_LIMIT_NOTICE, usage.notice].filter(Boolean).join(' · ');
     }
     // The newest read of the login's resets, this runner's or another's
@@ -530,6 +592,7 @@ export class UsageStore {
       times.push(...resetHintTimes(u));
     }
     if (this.baseline) times.push(this.baseline.generatedAt + STALE_MS + 1);
+    for (const limit of this.sharedSpendLimits.values()) times.push(limit.until);
     for (const s of this.shared.values()) if (s.usage.blocked) times.push(s.at + SHARED_BLOCK_MS);
     const next = Math.min(...times.filter((t) => t > now));
     if (!Number.isFinite(next)) return;
@@ -587,6 +650,7 @@ export class UsageStore {
   private persist(): void {
     if (!this.writes) return;
     const doc: UsageFile = { version: 1, accounts: Object.fromEntries(this.live) };
+    if (this.sharedScope && this.sharedSpendLimits.size) doc.shared = { scope: this.sharedScope, limits: Object.fromEntries(this.sharedSpendLimits) };
     try {
       atomicWriteFileSync(this.usageFile, JSON.stringify(doc, null, 2) + '\n');
     } catch (err) {
@@ -616,7 +680,7 @@ function afterReset(w: UsageWindow, now: number): UsageWindow {
 
 function sameUsage(a: AccountUsage | undefined, b: AccountUsage | undefined, exact: boolean): boolean {
   if (!a || !b) return a === b;
-  if (!!a.blocked !== !!b.blocked || !!a.stale !== !!b.stale || a.notice !== b.notice) return false;
+  if (!!a.blocked !== !!b.blocked || a.spendLimitUntil !== b.spendLimitUntil || !!a.stale !== !!b.stale || a.notice !== b.notice) return false;
   if (a.resets?.available !== b.resets?.available || a.resets?.nextExpiresAt !== b.resets?.nextExpiresAt) return false;
   if (a.windows.length !== b.windows.length) return false;
   return a.windows.every((w, i) => {

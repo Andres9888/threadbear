@@ -2711,6 +2711,7 @@ const accountDoc = v.object({
       source: v.string(),
       stale: v.optional(v.boolean()),
       blocked: v.optional(v.boolean()),
+      spendLimitUntil: v.optional(v.string()),
       notice: v.optional(v.string()),
       resets: v.optional(usageResets),
     }),

@@ -228,9 +228,9 @@ export const poolsPart = {
   dryUntil(this: Runner, accountId: string): number | undefined {
     const now = this.clock.now();
     const mem = this.ranDry.get(accountId);
-    if (mem !== undefined && mem > now) return mem;
-    const stored = this.usage?.blockedUntil?.(accountId);
-    return stored !== undefined && stored > now ? stored : undefined;
+    const local = mem !== undefined && mem > now ? mem : this.usage?.blockedUntil?.(accountId);
+    const end = Math.max(local ?? 0, this.usage?.sharedSpendLimitUntil?.(accountId) ?? 0);
+    return end > now ? end : undefined;
   },
 
   poolById(this: Runner, id: string | undefined): Pool | undefined {
@@ -1097,6 +1097,14 @@ export const poolsPart = {
       for (const st of [...this.threads.values()]) {
         const w = st.rec.waitingForRoom;
         if (!w) continue;
+        // A wait made before sync knew the spend deadline may name a
+        // later weekly reset. Look again at the retry time. endWait still
+        // checks the login and the selected model before sending anything.
+        const retryAt = this.usage?.sharedSpendLimitUntil?.(w.accountId ?? st.rec.accountId);
+        if (retryAt !== undefined && retryAt + WAIT_SLACK_MS < Date.parse(w.until)) {
+          st.rec.waitingForRoom = { ...w, until: new Date(retryAt + WAIT_SLACK_MS).toISOString() };
+          this.markDirty(st);
+        }
         const t = Date.parse(w.until);
         if (!(t > now)) this.endWait(st);
         else {

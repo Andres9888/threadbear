@@ -540,7 +540,7 @@ const OTHER_HORIZON_MS = 31 * DAY;
 const SKEW_MS = HOUR;
 
 type UsageWindowDoc = { kind: string; title: string; remainingPercent: number; resetsAt?: string; detail?: string };
-export type UsageDoc = { windows: UsageWindowDoc[]; readAt: string; source: string; stale?: boolean; blocked?: boolean; notice?: string };
+export type UsageDoc = { windows: UsageWindowDoc[]; readAt: string; source: string; stale?: boolean; blocked?: boolean; spendLimitUntil?: string; notice?: string };
 
 /**
  * A runner key's usage reading as it may stand: read no later than now

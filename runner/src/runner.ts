@@ -287,6 +287,7 @@ export type UsageSink = {
   record(accountId: string, reading: UsageReading): void;
   // When a live timed block expires, if still active (UsageStore.blockedUntil).
   blockedUntil?(accountId: string): number | undefined;
+  sharedSpendLimitUntil?(accountId: string): number | undefined;
   // Whether that block is a Claude spend limit's (UsageStore.spendLimitHeld).
   spendLimitHeld?(accountId: string): boolean;
   // Fired when what it knows changes enough to tell clients (UsageStore's

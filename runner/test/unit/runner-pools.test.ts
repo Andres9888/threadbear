@@ -1431,11 +1431,67 @@ function storeHarness() {
       const usage = store?.usageFor(a);
       return usage ? { ...a, usage } : a;
     });
-  const usage: UsageSink = { record: (id, r) => store!.record(id, r), blockedUntil: (id) => store!.blockedUntil(id), spendLimitHeld: (id) => store!.spendLimitHeld(id) };
+  const usage: UsageSink = {
+    record: (id, r) => store!.record(id, r),
+    blockedUntil: (id) => store!.blockedUntil(id),
+    sharedSpendLimitUntil: (id) => store!.sharedSpendLimitUntil(id),
+    spendLimitHeld: (id) => store!.spendLimitHeld(id),
+  };
   const h = makeHarness(tmpDir(), {}, { accounts: fake, usage });
   store = new UsageStore({ limitsFile: path.join(dataDir, 'limits.json'), dataDir, clock: h.clock, log: nullLogger });
   return { h, store, fake, blocked: (id: string) => store.usageFor(fake.get(id)!)?.blocked };
 }
+
+test('the runner waits for the shared Claude retry time even when its own block ends sooner', async () => {
+  const { h, store, fake } = storeHarness();
+  const id = 'claude-3';
+  const email = 'three@example.com';
+  fake.base = fake.base.map((a) => a.id === id ? { ...a, email } : a);
+  const { thread } = h.runner.create({ text: 'x', accountId: id });
+  h.adapter.last.init();
+  h.adapter.last.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 31 * MIN).toISOString());
+  const until = START + 240 * MIN;
+  store.setShared([{ provider: 'claude', email, byOwnerKey: true, usage: {
+    windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 80, resetsAt: new Date(START + 1440 * MIN).toISOString() }],
+    source: 'live', readAt: new Date(START).toISOString(), blocked: true, spendLimitUntil: new Date(until).toISOString(),
+  } }]);
+  assert.equal(h.runner.dryUntil(id), until);
+  h.clock.advance(31 * MIN);
+  await tick();
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(until + MIN).toISOString());
+  assert.equal(h.runner.dryUntil(id), until);
+  assert.equal(fake.get(id)?.usage?.blocked, true);
+  h.clock.advance(209 * MIN);
+  assert.equal(h.runner.dryUntil(id), undefined);
+  assert.equal(fake.get(id)?.usage?.blocked, undefined);
+  assert.equal(h.adapter.last.sent.length, 1);
+  h.clock.advance(MIN);
+  await tick();
+  assert.equal(h.adapter.last.sent.at(-1)?.text, CARRY_ON_BACK);
+});
+
+test('a queued schedule updates its weekly reset estimate when the shared spend retry arrives', async () => {
+  const { h, store, fake } = storeHarness();
+  const email = 'three@example.com';
+  fake.base = [{ ...listedLogin('claude-3', 'claude', [modelChoice('opus')]), email }];
+  const readAt = new Date(START).toISOString();
+  const row = { provider: 'claude' as const, email, byOwnerKey: true };
+  const usage = {
+    windows: [{ kind: 'weekly' as const, title: 'Weekly', remainingPercent: 80, resetsAt: new Date(START + 1440 * MIN).toISOString() }],
+    source: 'live' as const, readAt, blocked: true, notice: 'Individual spend limit reached',
+  };
+  store.setShared([{ ...row, usage }]);
+  const { thread } = h.runner.create({ text: 'Weekly review', origin: 'schedule', poolId: 'claude', model: 'opus', modelFallback: true });
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 1441 * MIN).toISOString());
+  store.setShared([{ ...row, usage: { ...usage, spendLimitUntil: new Date(START + 240 * MIN).toISOString() } }]);
+  h.runner.armRoomTimer();
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 241 * MIN).toISOString());
+  h.clock.advance(241 * MIN);
+  await tick();
+  assert.equal(h.adapter.last.sent.at(-1)?.text, 'Weekly review');
+});
 
 test('Claude individual spend limit with a full week retries after the unknown wait', async () => {
   const { h, store, fake } = storeHarness();

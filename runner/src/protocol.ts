@@ -106,6 +106,7 @@ export type AccountUsage = {
   source: 'tokenStats' | 'live' | 'shared';
   stale?: boolean; // Token Stats has gone quiet and there's no live reading since
   blocked?: boolean; // the provider says this login is at its limit
+  spendLimitUntil?: string; // ISO time to retry this Claude login after a spend limit
   notice?: string; // Token Stats' own note
   // Codex: the usage-limit resets the login has left (docs/protocol/settings.md,
   // "Usage resets"), from its last account/rateLimits/read.

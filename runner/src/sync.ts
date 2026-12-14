@@ -191,7 +191,9 @@ type SyncConfig = {
 // API 138: a `create` can say its replies go back to its starter
 // (`passedBack`), and a `send` can be a note from the main Mac's own tools
 // (`by: "runner"`, `wakeReason`). relay.ts PASSED_BACK_API, RUNNER_SEND_API.
-export const BACKEND_API_VERSION = 138;
+// API 139: a Claude login's spend-limit retry time travels with its usage.
+export const BACKEND_API_VERSION = 139;
+const SPEND_LIMIT_API_VERSION = 139;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
@@ -1953,6 +1955,7 @@ export function toAccountDoc(a: Account, apiVersion = 0) {
       source: u.source,
       ...(u.stale ? { stale: true } : {}),
       ...(u.blocked ? { blocked: true } : {}),
+      ...(u.spendLimitUntil && apiVersion >= SPEND_LIMIT_API_VERSION ? { spendLimitUntil: u.spendLimitUntil } : {}),
       ...(u.notice ? { notice: u.notice } : {}),
       ...(u.resets && apiVersion >= RESET_HINT_API_VERSION ? { resets: { available: u.resets.available, ...(u.resets.nextExpiresAt ? { nextExpiresAt: u.resets.nextExpiresAt } : {}), ...(u.resets.readAt ? { readAt: u.resets.readAt } : {}) } } : {}),
     };

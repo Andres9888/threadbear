@@ -306,6 +306,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   lately refused on and when (ids, times and, for Codex, `auth.json`'s
   modification time only, never its contents), so pools still skip them after a
   restart,
+  `usage.json`, local usage readings and shared Claude spend-limit retry
+  times by login, so an update can resume waits before the next sync,
   `shared-pools.json`, the last pools your Convex backend had, which every
   runner shares, so one starts with them while the backend can't be reached,
   `profiles/`, the last ten CPU profiles of the runner, made only when

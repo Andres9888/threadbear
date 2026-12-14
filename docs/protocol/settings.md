@@ -549,13 +549,17 @@ thread to another login when the one it's on runs out of room.
   and counts one of the same provider and email as a third source beside
   Token Stats and its own turns: the newest reading wins, window by
   window, and `usage.source` is `"shared"` when another runner's was the
-  newest. A shared reading Token Stats called stale is left out, and one
+  newest. Stale Token Stats windows are left out. A reading
   that says `blocked`, taken after this runner last read the login,
   blocks it here too until a window at its limit resets, or, with none
   at its limit to say, for 30 minutes after it was read (that runner's
-  row can say blocked for good once it's away). Only readings
-  marked `byOwnerKey` (backend API 53) count, the ones the main Mac's key
-  wrote; a runner key's go to nobody, and a runner takes no unmarked one
+  row can say blocked for good once it's away). From API 139, a Claude
+  spend limit carries the absolute retry time in `usage.spendLimitUntil`.
+  It replaces that estimate. The latest such deadline for the login
+  holds even if the plan's windows go stale or a newer reading shows room.
+  Active shared deadlines survive a restart in `usage.json` until the next
+  successful poll replaces them. Only readings marked `byOwnerKey` (backend
+  API 53) count, the ones the main Mac's key wrote; a runner key's go to nobody, and a runner takes no unmarked one
   (all of them, from an older backend). Which logins a runner key's
   runner gets them for is the owner's word (Runner keys, "Shared
   logins").

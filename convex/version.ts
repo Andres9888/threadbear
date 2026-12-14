@@ -642,4 +642,6 @@
 //    `wakeReason`, `ceiling` and `outside`: a note from the main Mac's own
 //    tools, which the runner takes as its own note, not Mike's words. A
 //    backend before it drops both.
-export const API_VERSION = 138;
+// 139: accounts and usageReadings take usage.spendLimitUntil, the time
+//    Claude can be tried again after an individual spend limit.
+export const API_VERSION = 139;

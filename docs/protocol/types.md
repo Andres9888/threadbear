@@ -116,6 +116,7 @@ type AccountUsage = {
   stale?: boolean       // Token Stats hasn't written for 15 minutes and
                         // there's no live reading since
   blocked?: boolean     // the provider says this login is at its limit
+  spendLimitUntil?: string // Claude spend limit, ISO time to retry this login
   notice?: string       // Token Stats' own note ("64,390 credits · 2 limit resets available")
   resets?: { available: number, nextExpiresAt?: string, readAt?: string }
                         // Codex: the usage resets it has left, from the newest
