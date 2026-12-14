@@ -173,6 +173,14 @@ impl Threadbear {
     /// was merged or deleted has nothing to show, so it closes.
     pub(crate) fn receive_projects(&mut self, value: &Value) {
         self.projects.list = Project::list(value);
+        if self
+            .projects
+            .editing
+            .as_ref()
+            .is_some_and(|e| self.project(&e.project).is_none())
+        {
+            self.projects.editing = None;
+        }
         if let Some(open) = &self.projects.open {
             if !self.projects.list.iter().any(|p| &p.id == open) {
                 self.projects.open = None;
@@ -269,7 +277,6 @@ impl Threadbear {
         }
         let prev = self.projects.open.clone();
         if prev.as_deref() != Some(id) {
-            self.projects.editing = None;
             self.refresh_task_board(id, cx);
             if self.project_tasks_on() {
                 if let Some(old_id) = prev {
@@ -300,7 +307,6 @@ impl Threadbear {
         }
         let prev = self.projects.open.clone();
         if prev.as_deref() != Some(id) {
-            self.projects.editing = None;
             self.refresh_task_board(id, cx);
             if self.project_tasks_on() {
                 if let Some(old_id) = prev {
@@ -1261,6 +1267,26 @@ impl Threadbear {
         let Some(text) = self.project(id).map(|p| field.text(p).to_owned()) else {
             return;
         };
+        if let Some(edit) = self.projects.editing.as_ref() {
+            if edit.project == id && edit.field == field {
+                edit.input.clone().update(cx, |s, cx| s.focus(window, cx));
+                crate::web_panels::keyboard_to_app(window);
+                return;
+            }
+            if edit.saving || edit.input.read(cx).value().as_ref() != edit.baseline.as_str() {
+                if let Some(project) = self.project(&edit.project) {
+                    self.show_error(
+                        format!(
+                            "Finish editing {} in {} first. Your draft is still there.",
+                            edit.field.title(),
+                            project.title
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+            }
+        }
         let rows = if field == TextField::Notes {
             (10, 30)
         } else {
