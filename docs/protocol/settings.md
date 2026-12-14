@@ -614,9 +614,10 @@ thread to another login when the one it's on runs out of room.
   its `loginEndsAt` is `madeAt` plus 365 days, and the usual warning comes
   three days ahead, with New token…. A refused turn holds it out as for
   any login, until a new token. A token only runs models: claude.ai's own
-  connectors and Remote Control don't work on it. Usage readings come from
-  turns as before. Deleting the file goes back to the sign-in. When a
-  login's `yearToken` changes, its CLIs let go of their sessions once
+  connectors and Remote Control don't work on it. Usage still comes from
+  turns and, when available, a matching Claude sign-in on this machine
+  (see below). Deleting the file goes back to the sign-in. When a login's
+  `yearToken` changes, its CLIs let go of their sessions once
   their turns end, so the next turn runs on the new token, and a refusal
   on it is taken back. Each token read, whole and without its prefix, is
   a known value to the secret scrubbing, and the file a secrets file.
@@ -878,8 +879,17 @@ thread to another login when the one it's on runs out of room.
   still never spends one by itself. The hint changes on its own at the
   moment a reset comes within 3 days of expiring and when it expires, so the
   usage store wakes then and clients get `accounts.updated`.
-- **Rechecking a login that's out** (since 17 Nov 2026). Readings only
-  come from turns, and pools skip a login that reads as out, so a login
+- **Claude plan usage.** A minute after startup and every ten minutes,
+  the runner checks Claude logins due for a reading. Opening Usage or
+  pressing Refresh can bring that forward. Claude Code answers `get_usage`
+  without a prompt, with tools and transcript scanning off. A turn already
+  reports usage, so it triggers no extra read. A year-long token can only
+  run models. For usage the CLI uses the folder's regular sign-in, and the
+  runner checks the email before applying a reading to a token login here.
+  A missing or unsupported reply leaves the previous numbers in place.
+  Newer turn readings win, and a model's own week never blocks the login.
+- **Rechecking a login that's out** (since 17 Nov 2026). Pools skip a login
+  that reads as out, so a login
   reset outside Threadbear (a reset used in Codex) read 0% until its old
   reset time. Every 10 minutes (the first a minute after start) the runner
   reads each login whose reading says blocked or under 1% again, if that

@@ -1605,7 +1605,8 @@ export class Runner {
     // Another email signed into the same login folder doesn't inherit the
     // previous email's ran-dry block or room threshold.
     const prevEmail = this.dryEmail?.get(accountId) ?? this.safeAccounts().find((a) => a.id === accountId)?.email;
-    if (reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase()) {
+    const switched = reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase();
+    if (switched) {
       this.ranDry.delete(accountId);
       this.dryRoom.delete(accountId);
       this.dryEmail?.delete(accountId);
@@ -1616,6 +1617,12 @@ export class Runner {
     // runs both groups (`agy`), either one coming back lifts a block.
     reading = this.holdAntigravityGroups(accountId, reading);
     reading = { ...reading, windows: this.holdClaudeModelWindows(accountId, reading.windows) };
+    // The plan endpoint cannot measure a separate spend cap. Update the
+    // bars without moving its retry time or waking waiting threads early.
+    if (!switched && usage.spendLimitHeld?.(accountId)) {
+      usage.record(accountId, { ...reading, blocked: undefined });
+      return;
+    }
     const deciding = decidingWindows(reading);
     const account = this.safeAccounts().find((a) => a.id === accountId);
     const bothGroups = account && antigravityRunsBothGroups(account) ? antigravityBestGroupRoom(reading.windows) : undefined;
@@ -4212,12 +4219,12 @@ export class Runner {
         const was = this.dryRoom.get(id);
         const now = this.clock.now();
         const provider = rt.sessionProvider ?? rec.provider;
-        const noRecheck = !this.adapters[provider]?.readLimits;
+        // Claude's plan read is optional. A year token alone has none.
+        const needsFallbackEnd = provider === 'claude' || !this.adapters[provider]?.readLimits;
         let dry = was !== undefined && (this.ranDry.get(id) ?? 0) > now;
         // A Claude login told by its own CLI that it's allowed again (extra
-        // usage switched on, a limit lifted early): back. Nothing rechecks
-        // it, so nothing else would lift an end markRanDry took, which can be
-        // a reset days off. Not Grok's: its CLI can read room while billing
+        // usage switched on, a limit lifted early): back. Its plan read
+        // may be unavailable for days. Not Grok's: its CLI can read room while billing
         // refuses (a 402), so its block holds until its own end. Nor a
         // spend limit's: the reading is of the plan's windows, which that
         // cap isn't one of, so another session's "allowed" says nothing.
@@ -4229,14 +4236,14 @@ export class Runner {
         }
         // When a block no window explains ends, if the CLI said and it's ahead.
         const ownEnd = o.blocked && o.blockedUntil !== undefined && o.blockedUntil > now ? o.blockedUntil : undefined;
-        // Else, on a login no limit recheck reads (Claude), the documented 30
+        // Else, if a recheck may be unavailable, the documented 30
         // minutes: markRanDry may never come (a pinned thread doesn't mark,
         // a restart or a turn that completes skips it), and nothing else
         // would end it. A window at its limit still wins (UsageStore.record).
         // An end an earlier reading named (days off, say) stands: a later
         // rejection naming none doesn't cut it to those 30 minutes.
-        const named = o.blocked && noRecheck ? this.usage?.blockedUntil?.(id) : undefined;
-        const end = ownEnd ?? (o.blocked && noRecheck ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
+        const named = o.blocked && needsFallbackEnd ? this.usage?.blockedUntil?.(id) : undefined;
+        const end = ownEnd ?? (o.blocked && needsFallbackEnd ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
         if (dry && was !== undefined) {
           const deciding = decidingWindows(o);
           const least = o.blocked ? 0 : deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : was;

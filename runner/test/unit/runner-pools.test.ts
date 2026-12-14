@@ -1576,6 +1576,14 @@ test("a Claude spend limit's wait holds through another session's allowed readin
   refused.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
   await tick();
   assert.equal(store.blockedUntil(id), START + 30 * MIN);
+  // A background plan read can neither wake a waiting thread nor extend
+  // its wait to a weekly reset, even when a second read shows more room.
+  for (const remainingPercent of [0, 100]) {
+    h.runner.recordReading(store, id, { windows: [{ ...week, remainingPercent }], blocked: remainingPercent === 0 });
+    assert.equal(store.blockedUntil(id), START + 30 * MIN);
+    assert.equal(h.runner.readBack.has(id), false);
+    assert.equal(store.usageFor(fake.get(id)!)?.windows[0]?.remainingPercent, remainingPercent);
+  }
   // The other session's reading is of the plan's windows, not the cap.
   other.out({ kind: 'limits', windows: [week], blocked: false });
   await tick();

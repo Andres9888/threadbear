@@ -2300,15 +2300,16 @@ room doesn't end it. Other machines that get this Mac's readings for the
 same Claude login use the same retry time once they pick up the reading.
 They check every five minutes.
 
-Threadbear learns these numbers from the threads it runs, so a login's bars
-fill in once it has run something. When the newest reading behind a row is
-more than fifteen minutes old, the row says when it was taken ("Numbers from
-11:55 am"). Without Token Stats polling in the background, a reading only
-moves when one of the login's own turns runs, so usage spent in other apps
-shows up here only at the next one. Codex, Grok, Gemini and Cursor logins
-can be read without a turn: opening Usage reads any not read in the last
-minute, and the refresh button beside the settings button at the top reads
-them now, along with the token counts.
+Threadbear checks Claude usage a minute after it starts, then about
+every ten minutes if the numbers need updating. This picks up work in
+other apps without spending tokens. A year-long token needs a regular
+Claude sign-in with the same email on this machine for background checks.
+Without one, its bars still update from turns and shared readings.
+
+Opening Usage checks Claude, Codex, Grok, Gemini and Cursor logins it
+hasn't read in the last minute. The refresh button at the top checks
+again and updates the token counts. When a reading is over fifteen
+minutes old, the row says when it was taken ("Numbers from 11:55 am").
 
 At the top it shows what you've spent: tokens today (and what a usual day
 had spent by this time), in the last hour and over the last 7 days, with a
@@ -2377,8 +2378,7 @@ on a Mac), readable only by you. Threadbear only uses it to read your usage.
 Without one, the Cursor row says "Needs a Cursor API key".
 
 A login with no number yet says why on its row, with a dashed ring: a
-Claude login that hasn't run a turn here yet; a Codex or Grok login
-Threadbear hasn't read yet (it reads one a minute after it starts); Gemini,
+Claude, Codex or Grok login Threadbear hasn't read yet; Gemini,
 before its first reading; Cursor, with no API key; or OpenCode, before any
 spend is recorded. Once
 OpenCode has run turns, its row replaces the dashed ring with today's

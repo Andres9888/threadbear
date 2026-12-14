@@ -805,7 +805,7 @@ export const poolsPart = {
     }
     // The reading may already say so, with when it ends: that end stands. A
     // block with none (a rejection that named no reset) gets this one, or
-    // nothing would end it on a login no recheck reads (Claude).
+    // nothing would end it if plan reads are unavailable (a year token).
     const hasEnd = this.usage?.blockedUntil?.(account.id) !== undefined || (account.usage?.windows ?? []).some((w) => w.remainingPercent < 1 && w.resetsAt && Date.parse(w.resetsAt) > now);
     if (account.usage?.blocked && hasEnd && !spendLimit) return;
     try {
