@@ -124,7 +124,8 @@ test('guide wording keeps the cached instruction link, but a missing guide or a 
     '  return `Read ${file}`;',
     '}',
     'export function patchesLine(guide = guidePath(), exists: (p: string) => boolean = fs.existsSync): string {',
-    "  return path.join(path.dirname(guide), 'protocol', 'patches.md');",
+    "  const protocol = path.join(path.dirname(guide), 'protocol', 'patches.md');",
+    '  return protocol;',
     '}',
   ].join('\n');
   put(mcp, instructions);
@@ -146,15 +147,25 @@ test('guide wording keeps the cached instruction link, but a missing guide or a 
   check([true, false, false]);
   fs.unlinkSync(path.join(root, 'docs/guide.md'));
   check([false, false, false]);
+  put('docs/guide.md', 'See docs/detail.md');
+  put('docs/detail.md', 'keep this dependency');
+  put('runner/test/unit/path.test.ts', "guidePath(); readFileSync('docs/guide.md');");
+  const both = testKeys(root, treeOf(root), files, { withFiles: true }).get(files[2]);
+  assert.ok(both.files.includes('docs/detail.md'));
   // A fork may include the guide text in its instructions.
-  put(mcp, instructions.replace('return `Read ${file}`', 'return fs.readFileSync(`${file}`, "utf8")'));
-  put('docs/guide.md', 'first');
-  const fork = treeOf(root);
-  const before = testKeys(root, fork, files).get(files[0]);
-  put('docs/guide.md', 'second');
-  const after = testKeys(root, treeOf(root), files, { withFiles: true }).get(files[0]);
-  assert.notEqual(after.key, before);
-  assert.equal(sameAsRelease(treeOf(root), { tree: fork }, after.files), false);
+  for (const reader of [
+    'fs.readFileSync(`${file}`, "utf8")',
+    'fs.readFileSync(path.join(path.dirname(file), "guide.md"))',
+  ]) {
+    put(mcp, instructions.replace('return `Read ${file}`', 'return ' + reader));
+    put('docs/guide.md', 'first');
+    const fork = treeOf(root);
+    const before = testKeys(root, fork, files).get(files[0]);
+    put('docs/guide.md', 'second');
+    const after = testKeys(root, treeOf(root), files, { withFiles: true }).get(files[0]);
+    assert.notEqual(after.key, before);
+    assert.equal(sameAsRelease(treeOf(root), { tree: fork }, after.files), false);
+  }
 });
 
 test("a test file's key follows its imports and the files it names, and the test helpers change them all", () => {

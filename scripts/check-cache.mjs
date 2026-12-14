@@ -635,9 +635,11 @@ function linksGuideOnly(text) {
   const patches = text.match(/^export function patchesLine\(guide = guidePath\(\), exists: [^\n]* = fs\.existsSync\).*?^\}/ms)?.[0];
   if (!line || !patches) return false;
   const other = text.replace(line, '').replace(patches, '').replace('function guidePath(', '(');
-  return !/\bguidePath\b/.test(other)
-    && !/\b(?:file|guidePath)\b/.test(line.replace('file = guidePath()', '').replace('!exists(file)', '').replace(/return\s*\(?\s*`[^`$]*\$\{file\}/, '').replace('path.dirname(file)', ''))
-    && !/\b(?:guide|guidePath)\b/.test(patches.replace('guide = guidePath()', '').replace('path.dirname(guide)', ''));
+  const link = line.replace('file = guidePath()', '').replace('!exists(file)', '')
+    .replace(/return\s*\(?\s*`[^`$]*\$\{file\}([^`$]*\$\{path\.dirname\(path\.dirname\(file\)\)\})?[^`$]*`/, '');
+  const protocol = patches.replace('guide = guidePath()', '')
+    .replace("const protocol = path.join(path.dirname(guide), 'protocol', 'patches.md');", '');
+  return !/\bguidePath\b/.test(other) && !/\b(?:file|guidePath)\b/.test(link) && !/\b(?:guide|guidePath)\b/.test(protocol);
 }
 
 export function makeReader(root, tree) {
@@ -684,15 +686,6 @@ export function makeReader(root, tree) {
     // theirs so widely that following them reached nearly every file
     // (remote.sh's "the rule test-remote-freshness.sh keeps").
     text = MODULE.test(file) ? text.replace(/^[ \t]*(?:\/\/|\/\*|\*(?!\/)|\*\/).*$/gm, '') : text.replace(/^[ \t]*#(?!!).*$/gm, '');
-    if (/\bguidePath\b/.test(text)) {
-      const link = "return path.join(release?.checkout ?? sourceRepo, 'docs', 'guide.md');";
-      if (file === 'runner/src/threadbear-mcp.ts' && text.includes(link) && linksGuideOnly(text)) {
-        text = text.replace(link, '');
-        out.set(GUIDE_LINK, 'leaf');
-      } else {
-        out.set(GUIDE, 'leaf');
-      }
-    }
     const here = path.posix.dirname(file);
     const testSide = mode === 'test';
     // How a file this one reaches is read in turn (above).
@@ -715,6 +708,15 @@ export function makeReader(root, tree) {
       out.set(f, m);
       if (testSide && !had && !runsAsProgram(f)) named(f, out);
     };
+    if (/\bguidePath\b|\b(?:guideLine|patchesLine)\(\s*undefined\s*,/.test(text)) {
+      const link = "return path.join(release?.checkout ?? sourceRepo, 'docs', 'guide.md');";
+      if (file === 'runner/src/threadbear-mcp.ts' && text.includes(link) && linksGuideOnly(text)) {
+        text = text.replace(link, '');
+        out.set(GUIDE_LINK, 'leaf');
+      } else {
+        addFile(GUIDE);
+      }
+    }
     // Not a folder the file is in (join(import.meta.dirname, '..') is
     // where it starts from, not what it reads), nor the checkout's top.
     // What's in a folder it names is read, as text, not run: a test that
