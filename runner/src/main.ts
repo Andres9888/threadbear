@@ -10,6 +10,7 @@ import './trusted-fs.ts';
 import { onYearToken } from './year-token.ts';
 import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -59,6 +60,7 @@ import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } fro
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Coordinators, coordinatorMethods } from './coordinators.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
+import { SharedConnectors } from './shared-connectors.ts';
 import { ConnectorsMonitor, connectorsMethods } from './connectors.ts';
 import { DEFAULT_RECIPES_FOLDER, Recipes, recipeMethods } from './recipes.ts';
 import { createLogger } from './log.ts';
@@ -494,13 +496,41 @@ async function main(): Promise<void> {
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
   });
   agentPlugins.syncSkills();
-  const sessionMcpServers = (opts?: { coordinator?: boolean }): Record<string, RunnerMcpServer> => {
+  const shared = new SharedConnectors({
+    home: cfg.home,
+    canUse: (id) => {
+      const st = runner?.threads.get(id);
+      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt && !st.rec.coordinatorHelperFor) || runner?.spare?.id === id);
+    },
+    open: (url) =>
+      new Promise<void>((resolve, reject) => {
+        const command = process.platform === 'win32' ? 'rundll32.exe' : process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open';
+        const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
+        execFile(command, args, { timeout: 15_000 }, (err) => (err ? reject(new Error('Could not open the browser.')) : resolve()));
+      }),
+    ask: async (id, record, signal) => {
+      const st = runner.threads.get(id);
+      if (!st?.rt.turn) return 'expired';
+      const answer = await runner.requestApproval(st, st.rt.generation, {
+        name: 'mcp__threadbear_shared__' + record.tool,
+        title: record.tool.endsWith('__send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
+        input: JSON.parse(record.argsJson),
+        signal,
+        canAlwaysAllow: false,
+        noReview: true,
+        reason: 'Shared connection · ' + record.upstream + ' · ' + record.upstreamTool,
+      });
+      return answer.decision === 'allow' ? 'allow' : answer.decision === 'expired' ? 'expired' : 'deny';
+    },
+  });
+  const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
     if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
     if (opts?.coordinator) {
       agentPlugins.checkSkills();
     } else {
+      if (opts?.threadId && opts.provider) Object.assign(out, shared.servers(opts.threadId, opts.provider, opts.login));
       for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
         if (!(name in out)) out[name] = server;
       }
@@ -514,7 +544,7 @@ async function main(): Promise<void> {
     mcpServersFor: (threadId, opts) => ({
       [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => runner.coordinators, vaultTools, () => taskControl),
       ...Object.fromEntries(
-        Object.entries(sessionMcpServers(opts)).map(([name, server]) => [
+        Object.entries(sessionMcpServers({...opts,threadId,provider:'claude'})).map(([name, server]) => [
           name,
           server.kind === 'stdio'
             ? { type: 'stdio' as const, ...wrapStdioWithCwd(server) }
@@ -544,6 +574,7 @@ async function main(): Promise<void> {
     log,
     toolsFor: codexStyleTools,
     mcpServers: sessionMcpServers,
+    sharedConnectors: shared,
     // An extra Codex login gets ~/.codex's instructions, hooks, skills and
     // config.toml, linked, and the trust its hooks have there.
     codexMainDir: cfg.codexMainDir,
@@ -970,6 +1001,7 @@ async function main(): Promise<void> {
     : undefined;
   // The Connectors gateway's /health, for the app's Settings > Connectors
   // (docs/protocol/panels.md, "Connectors"). Off when there's no gateway.
+  if (!copyOfReal && !box) await shared.start();
   const connectors = new ConnectorsMonitor({
     url: cfg.connectorsUrl,
     ...(cfg.connectorsRefused ? { offReason: cfg.connectorsRefused } : {}),
@@ -1870,6 +1902,12 @@ async function main(): Promise<void> {
     } finally {
       fs.closeSync(fd);
     }
+  };
+  methods['connectors.shared'] = () => copyOfReal || box ? { state: 'unavailable', offered: false } : shared.status();
+  methods['connectors.configure'] = (params) => {
+    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    if (params.action === 'enable' || params.action === 'disable') runner.dropSpare('shared connections changed');
+    return shared.configure(params);
   };
   // The Data view of a page with tables (API 123): its tables with their row
   // counts, a page of one table's rows, or removing one row. The app only;
@@ -2782,6 +2820,7 @@ async function main(): Promise<void> {
     macScreen?.stop();
     keepAwake.stop();
     connectors.stop();
+    void shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
     projects.stop();
     // Not after an uncaught error, which may have been a helper's doing
     // (coordinators.ts, start()).
@@ -2887,6 +2926,7 @@ async function main(): Promise<void> {
       macScreen?.stop();
     keepAwake.stop();
       connectors.stop();
+      void shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
       projects.freeze();
       taskStore.freeze();
       livePages.stop();

@@ -1431,6 +1431,17 @@ output cannot renew image work. Rejected oversized output imports no images.
 
 ## Who it talks to
 
+If you add a service in Settings > Connectors, the runner starts its own
+MCP server on 127.0.0.1 port 8796. It connects to the services you select
+and opens sign-in in your browser. Its choices, keys, sign-ins and SQLite
+call history live under `secrets/shared-connectors` in the runner data
+folder. The log includes arguments, which can include message text, for
+up to 90 days before pruning. For a connected Gmail account, Threadbear
+checks the Codex Gmail profile and compares label names and IDs when a
+Codex session starts. [Sharing across runners](shared-connectors.md)
+requires a separate opt-in on the host and each client.
+
+
 | Service | Whose | What goes there |
 |---|---|---|
 | A browser picture's URL | the site you drag from | When a picture dropped on the GPUI composer offers only an HTTP or HTTPS URL, the app downloads it directly without browser cookies, credentials or a proxy (30-second timeout, at most 25 MB). Only public internet addresses outside this Mac and its directly connected networks are used, including after DNS lookups and redirects. It is staged privately until the runner imports it. |

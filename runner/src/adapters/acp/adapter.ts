@@ -157,7 +157,7 @@ export type AcpAdapterDeps = {
   dataDir?: string;
   // Extra MCP servers for every session, for an agent that takes them
   // (AcpAgent.takesMcpServers): Agent Archive and trusted Agent Plugins.
-  mcpServers?: (opts?: { coordinator?: boolean }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
+  mcpServers?: (opts?: { coordinator?: boolean; threadId?: string; provider?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // Test overrides for background liveness polling and unsolicited turn settle windows.
   shellPidAlive?: (pid: number) => boolean;
   probeSubagents?: (ids: string[]) => OpencodeSubagentProbe;
@@ -970,8 +970,9 @@ export class AcpSession implements AgentSession {
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
       this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear', scan));
     }
-    if (deps.agent.takesMcpServers) {
-      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator }) ?? {})) {
+    if (deps.agent.takesMcpServers || deps.agent.provider === 'cursor') {
+      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator, threadId: opts.threadId, provider: deps.agent.provider }) ?? {})) {
+        if (!deps.agent.takesMcpServers && (name !== 'threadbear_shared' || !('url' in s) || s.kind !== 'http')) continue;
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
         // The same check as threadbear's: escapes read, and one it can't

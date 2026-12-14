@@ -31,7 +31,7 @@ const ALLOWED_MCP_ROOT_KEYS = new Set(['$schema', 'mcpServers']);
 const ALLOWED_STDIO_KEYS = new Set(['type', 'command', 'args', 'env', 'cwd']);
 const ALLOWED_REMOTE_KEYS = new Set(['type', 'url', 'headers']);
 const RESERVED_ENV_KEYS = new Set(['PLUGIN_ROOT', 'PLUGIN_DATA']);
-const RESERVED_SERVER_NAMES = new Set(['threadbear', 'agent-archive']);
+const RESERVED_SERVER_NAMES = new Set(['threadbear', 'agent-archive', 'threadbear_shared']);
 
 const STDIO_LAUNCHER = path.join(import.meta.dirname, 'agent-plugin-stdio.mjs');
 

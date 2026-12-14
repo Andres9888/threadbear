@@ -2790,14 +2790,23 @@ themselves so it stays true.
 
 <!-- picture: /docs-img/connectors.webp alt: Connectors: each service and whether it's signed in -->
 
-Agents get services like Notion, Sentry and Cloudflare from your Connectors
-gateway, and Gmail, Drive and the like from claude.ai's connectors on each
-login. Now and then one needs signing in again.
+In **Settings > Connectors**, choose **Add service**, add the services you
+want agents to use, then click **Connect** to sign in. Refresh after signing
+in. New sessions on this runner can use the same connection across Claude,
+Codex and agents that accept HTTP MCP servers. You can skip this during
+setup or in Updates. Both suggestions go away once you choose or skip.
 
-The gateway is optional: it's a small server of your own
-([plugbear](https://github.com/mikecann/plugbear)) that signs in to each
-service once for all your logins and Macs. Without one, agents use
-claude.ai's connectors alone.
+Threadbear leaves your provider settings alone. When Codex and the built-in
+Gmail connection identify the same mailbox and agree on its labels, **Apply**
+hides the shared List labels action for that Codex login in new sessions.
+Codex keeps its own label list, including its extra fields.
+**Undo** brings it back. Other actions and other mailboxes stay available.
+A send held by the built-in service asks for your approval in the thread.
+
+Sharing is optional. Google needs a Google Cloud client, and sharing with
+another runner needs a host that runner can reach. See
+[Shared connections](shared-connectors.md) for setup. An existing
+[PlugBear](https://github.com/mikecann/plugbear) gateway keeps working.
 
 Once there's a gateway, Settings > Connectors lists its services and
 whether each is signed in. A blue dot on the Settings gear at the bottom of

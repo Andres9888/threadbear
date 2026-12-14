@@ -225,6 +225,7 @@ export class CallerGate {
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {
       throw new RpcError(ErrorCode.notAllowed, "Approving or dismissing Memory Vault rule proposals is the user's to do from the Memory panel in the app.");
     }
+    if (method === 'connectors.configure' || method === 'connectors.shared') throw new RpcError(ErrorCode.notAllowed, 'Manage shared connections from Settings › Connectors.');
     // Adding, trusting, enabling, reloading or removing Agent Plugins runs
     // MCP servers and links skills across harnesses: strictly the user's click
     // in Settings > Plugins, Full access or not.

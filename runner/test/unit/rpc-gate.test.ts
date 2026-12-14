@@ -188,6 +188,8 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['screen.somethingAddedLater', {}, /runner's screen is the user's/],
   ['memoryVault.approveProposal', { id: 'm1' }, /Memory panel/],
   ['memoryVault.dismissProposal', { id: 'm1' }, /Memory panel/],
+  ['connectors.configure', { action: 'enable', id: 'gmail' }, /Settings › Connectors/],
+  ['connectors.shared', {}, /Settings › Connectors/],
   ['plugins.add', { source: 'x' }, /Settings > Plugins/],
   ['plugins.remove', { id: 'x' }, /Settings > Plugins/],
   ['plugins.trust', { id: 'x' }, /Settings > Plugins/],

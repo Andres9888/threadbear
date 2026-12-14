@@ -2576,6 +2576,14 @@ async function dispatch(client, method, p) {
     case 'ask.warm':
     case 'ask.threads':
       return askRequest(method, p);
+    case 'connectors.shared':
+    case 'connectors.configure':
+      if (oldRunner) throw rpcError(-32601, 'Unknown method');
+      return {
+        state: 'running', offered: false,
+        services: [{id:'gmail',title:'Gmail · Personal',enabled:true,state:'connected',message:'Signed in'}],
+        matches: [{id:'demo',service:'Gmail · Personal',provider:'Codex',action:'List labels',evidence:'Both connections found the same 34 labels.',applied:p.action==='apply'}],
+      };
     case 'connectors.status':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       if (p.refresh) connectors = { ...connectors, checkedAt: iso() };

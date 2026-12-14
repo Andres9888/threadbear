@@ -91,7 +91,8 @@ export type CodexAdapterDeps = {
   toolsFor?: (threadId: string) => ToolDefinition[];
   // MCP servers a thread gets besides config.toml's, read at each start or
   // resume (Agent Archive's and trusted Agent Plugins, with their experiments on).
-  mcpServers?: (opts?: { coordinator?: boolean }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
+  sharedConnectors?: Pick<import('../../shared-connectors.ts').SharedConnectors, 'checkCodex'>;
+  mcpServers?: (opts?: { coordinator?: boolean; threadId?: string; provider?: string; login?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // ~/.codex: a session on any other login first has it share that
   // home's instructions, hooks, skills and config.toml, and gets the trust
   // its hooks have there (codex-home-share.ts, readyHome). Unset in tests.
@@ -844,7 +845,9 @@ export class CodexSession implements AgentSession {
       await this.proc.close();
       return;
     }
-    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator }));
+    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator, threadId: opts.threadId, provider: 'codex', login: opts.account.id }));
+    const shared = coordinator ? undefined : this.deps.sharedConnectors;
+    const login = opts.account.id;
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;
     if (this.state !== 'starting') return;
@@ -882,6 +885,9 @@ export class CodexSession implements AgentSession {
       const leaks = coordinatorMcpLeaks(await this.mcpStatuses(thread.id), keepArchive);
       if (leaks.length) throw new Error(`This project coordinator didn't start: on Codex it would still have tools from ${leaks.join(', ')}, which can make changes outside its read-only boundary.`);
       if (this.state !== 'starting') return;
+    }
+    if (shared && 'mcp_servers.threadbear_shared.url' in supplied) {
+      void shared.checkCodex(login, (method, params) => this.proc.request(method, { ...params, threadId: thread.id }, 120_000)).catch(() => this.deps.log.info('Could not verify matching Gmail tools. Keeping both.'));
     }
     this.sentCwd = opts.cwd;
     this.normalizer.setThread?.(thread.id, typeof res.model === 'string' ? res.model : undefined);

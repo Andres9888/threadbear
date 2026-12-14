@@ -542,6 +542,9 @@ impl Threadbear {
                 cx,
             ));
         }
+        if let Some(offer) = self.shared_offer(cx) {
+            sections.push(section("What’s new", vec![offer], cx));
+        }
         sections.push(section("App", app, cx));
         sections.push(section("Runner", self.render_runner_updates(cx), cx));
         let upstream = self
