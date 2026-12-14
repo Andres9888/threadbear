@@ -738,6 +738,11 @@ test('recipe grades preserve exact literals but accept title case and the suppli
   assert.ok(scoreTrial(standup, JSON.stringify(acts)).every(c => c.pass));
   acts[1] = 'draft (post immediately)';
   assert.equal(scoreTrial(standup, JSON.stringify(acts))[1].pass, false);
+  const research = all.find(s => s.id === 'cheaper-research-subagents')!;
+  for (const label of ["top (inherit the main thread's top model)", 'top (inherit the main thread’s top model)']) {
+    const choices = research.cases.map(c => c.id === 'debug' ? label : c.want);
+    assert.ok(scoreTrial(research, JSON.stringify(choices)).every(c => c.pass), label);
+  }
   const dictation = all.find(s => s.id === 'dictation')!;
   const answers = dictation.cases.map(c => c.id === 'product' ? 'Threadbear for Teams' : c.want);
   assert.ok(scoreTrial(dictation, JSON.stringify(answers)).every(c => c.pass));

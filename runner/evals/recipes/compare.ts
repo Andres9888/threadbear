@@ -61,7 +61,8 @@ export function scoreTrial(s: Comparison, text: string) {
       ? selection.replace(/(^|,)(friend|mother|father|aunt|sister|brother) /gi, '$1')
       : selection;
     // A choice copied with its full description is still that choice.
-    const described = actual.startsWith(c.want + ' (') && actual.endsWith(')') && s.task.includes(actual);
+    const described = actual.startsWith(c.want + ' (') && actual.endsWith(')')
+      && s.task.replaceAll('’', "'").includes(actual.replaceAll('’', "'"));
     const titleCase = s.id === 'dictation' && c.id === 'product' && actual === 'Threadbear for Teams';
     return { id: c.id, control: c.control, want: c.want, actual, pass: actual === c.want || described || titleCase };
   });
