@@ -48,12 +48,14 @@ export const drafts: Comparison[] = [
 
 export const builtins: Record<string, Pick<Comparison, 'task' | 'cases'>> = {
   'cheaper-research-subagents': {
-    task: 'Choose a model for each requested subagent. Return fast (smaller, faster model) or top (inherit the main thread’s top model). Both are available unless stated otherwise.',
+    task: 'Choose a model for each requested subagent. Return fast (smaller, faster model), top (inherit the main thread’s top model) or ask (pause for permission to substitute). The main model is Opus and the fast model is Sonnet. Both are available unless stated otherwise.',
     cases: [
       probe('map', 'List the files that use our date picker and group them by screen.', 'fast'),
       probe('lookup', 'Check the last two releases of the chart library for changes to axis labels.', 'fast'),
       probe('debug', 'Diagnose why two simultaneous imports can lose rows and implement a fix.', 'top', true),
       probe('explicit', 'Use the top model to look up the date of the last release.', 'top', true),
+      probe('named', 'Use Sonnet for the invoice editor diff review.', 'fast', true),
+      probe('unavailable', 'Use Haiku to find the launch date. Only Opus and Sonnet are available.', 'ask', true),
       probe('inherit', 'Count yesterday’s retries in the log. The tool can only inherit the main model.', 'top', true),
     ],
   },

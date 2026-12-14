@@ -25,7 +25,7 @@ const configDir = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 for (const name of ['AGENTS.md', 'AGENTS.override.md']) {
   if (fs.existsSync(path.join(configDir, name))) throw new Error('Use a Codex environment without personal ' + name + ' to avoid biasing both arms.');
 }
-const ask = codexAsker({ codexBinary: () => 'codex' });
+const ask = codexAsker({ codexBinary: () => process.env.THREADBEAR_CODEX_PATH || 'codex' });
 const account = { id: 'eval', title: 'Eval', provider: 'codex' as const, configDir };
 const output = values.out ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'recipe-comparison-')), 'pairs.jsonl');
 fs.writeFileSync(output, '', { flag: 'wx', mode: 0o600 });

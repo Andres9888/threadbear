@@ -2609,6 +2609,8 @@ not everyone wants.
 - **Cheaper research subagents** (a habit): uses smaller, faster models for
   read-only search, exploration, web lookup and log-gathering subagents while
   keeping your top model on coding, debugging, security and architecture.
+  Your explicit model choice comes first. If that model is unavailable, the
+  agent should ask before switching.
 
 None of them send, post or buy anything by themselves. The standup, the
 birthday and stay in touch messages are drafts for you to send.

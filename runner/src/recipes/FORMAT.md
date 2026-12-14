@@ -185,3 +185,35 @@ with its original order using e.g. `--from 2 daily-brief` for round two.
 On macOS the script hides
 personal Codex instructions from both calls. Elsewhere use a login without
 global AGENTS files. The model calls never run as part of a landing.
+
+### Scheduled comparisons
+
+To watch the built-in recipes and three drafts, use a Threadbear schedule
+check from the main checkout. The example uses the Mac's Codex login and
+a private directory outside the checkout. Give the check 300 seconds and
+run it every five minutes. It prints a message only for a score drop or
+a problem running the comparison.
+
+```sh
+cd runner && taskpolicy -b node evals/recipes/check.ts "$HOME/Library/Caches/Threadbear/recipe-eval"
+```
+
+The first check records the models available on codex-main. The reference
+model (gpt-6-luna) runs on first use, each calendar month and after changes
+to a recipe's effective instructions or test cases. A newly listed Codex
+model that supports low effort runs the same pairs once. Each tick runs
+at most one pair, saving progress between ticks. Three complete pairs make
+one score. A full pass over 13 recipes uses 78 Codex calls before retries.
+
+The folder holds the raw answers, history.md and state.json. A lower score
+with the recipe, or fewer correct controls, triggers an alert. For edits
+we compare the reference model with its previous score on the same test.
+For a new model we compare with the reference and the last tested model
+on identical instructions and questions. We rerun the previous model when
+an edit has made its last result incomparable and the model is still available. Changing a question or the grader
+starts a fresh baseline. An incomplete pair retries separately and never
+scores as a miss. After three failures the check reports the problem, skips that comparison
+for a new model and retries a failed reference pair the next day. A missing reference model pauses comparisons.
+
+This schedule is opt-in. It uses the paired decision cases above. The
+separate open-ended evals.json prompts remain available on demand.
