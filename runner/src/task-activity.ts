@@ -21,7 +21,7 @@ export function listMemberships(t: Pick<ProjectTask, 'projectId' | 'projectIds'>
   return t.projectIds ?? (t.projectId === 'unfiled' ? [] : [t.projectId]);
 }
 
-export function listTaskChanges(t: ProjectTask, before?: ProjectTask): string[] {
+function listTaskChanges(t: ProjectTask, before?: ProjectTask): string[] {
   if (!before) return ['Created ' + t.title];
   const changes: string[] = [];
   if (before.state !== t.state) changes.push(labels[before.state] + ' → ' + labels[t.state]);

@@ -96,7 +96,7 @@ pub(crate) struct TaskActivityState {
     rev: u64,
     request: u64,
     loading: bool,
-    loading_older: bool,
+    fetching_earlier_activity: bool,
     error: Option<String>,
     page: Page,
     filter: Filter,
@@ -228,7 +228,7 @@ impl Threadbear {
             params["before"] = json!(state.page.before);
         }
         state.loading = true;
-        state.loading_older = older;
+        state.fetching_earlier_activity = older;
         state.error = None;
         state.request += 1;
         let request = state.request;
@@ -370,7 +370,7 @@ impl Threadbear {
             } else {
                 "Show earlier activity"
             };
-            let older = state.error.is_none() || state.loading_older;
+            let older = state.error.is_none() || state.fetching_earlier_activity;
             col = col
                 .children(state.error.clone().map(|error| div().child(error)))
                 .child(
