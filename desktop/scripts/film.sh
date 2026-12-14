@@ -133,6 +133,13 @@ get_film_instance_field() (
 format_film_app_pid_command() {
   printf 'sed -nE %s %s' "$(q 's/.*"app":([0-9]+).*/\1/p')" "$(q "$1/app.json")"
 }
+clear_failed_film_handoff() {
+  # If --caught was called early, the old window and its armed relaunch
+  # are still usable. Once it quits, these files refer to a dead window.
+  there "if ! kill -0 $(q "$1") 2>/dev/null; then
+    rm -f -- $(q "$base/stage.json" "$base/relaunch.pid" "$base/relaunch.old")
+  fi" || true
+}
 die() { echo "film: $*" >&2; exit 1; }
 lock_film_start() {
   local status=0 lock_file
@@ -534,13 +541,16 @@ The whole log: $host:$base/stage.log"
     # the app, window_menu.rs): the supervisor starts it again instead of
     # ending the mock with it, and --caught then hands the new window to the
     # stage. Unarmed, a quit takes the mock and the stage down with the app.
-    instance_dir="$(get_film_instance_field dir)" || die "couldn't find the running film instance"
-    read_app_pid="$(format_film_app_pid_command "$instance_dir")"
     mode="${1:-}"
     if [ "$mode" = "--caught" ]; then
       if ! old="$(there "cat $(q "$base/relaunch.old") 2>/dev/null")" || ! [[ "$old" =~ ^[0-9]+$ ]]; then
         die "relaunch --arm first"
       fi
+      trap 'clear_failed_film_handoff "$old"' EXIT
+    fi
+    instance_dir="$(get_film_instance_field dir)" || die "couldn't find the running film instance"
+    if [ "$mode" = "--caught" ]; then
+      read_app_pid="$(format_film_app_pid_command "$instance_dir")"
       there "for i in \$(seq 1 150); do
         p=\$($read_app_pid 2>/dev/null)
         if [ -n \"\$p\" ] && [ \"\$p\" != $old ] && [ -f $(q "$instance_dir/automation.json") ]; then exit 0; fi
@@ -563,6 +573,7 @@ The whole log: $host:$base/stage.log"
         there "echo $old > $base/relaunch.old; touch $(q "$instance_dir/relaunch")"
         exit 0
       fi
+      trap 'clear_failed_film_handoff "$old"' EXIT
       there "desktop/scripts/dev-app.sh rebuild --no-build --id film" || { there "rm -f $base/relaunch.pid"; die "the app didn't start again"; }
     fi
     if ! pid="$(get_film_instance_field pid)" || ! [[ "$pid" =~ ^[0-9]+$ ]] || [ "$pid" = "$old" ]; then
@@ -570,6 +581,7 @@ The whole log: $host:$base/stage.log"
     fi
     there "rm -f -- $(q "$base/relaunch.old" "$base/stage.json") && echo $pid > $base/relaunch.pid || exit; for i in \$(seq 1 375); do [ -f $base/stage.json ] && break; grep -q '^error' $base/stage.log && break; sleep 0.2; done; tail -2 $base/stage.log"
     there "[ -f $base/stage.json ]" || die "the stage didn't take the new window (film.sh stop, then start again)"
+    trap - EXIT
     devapp do '{"cmd":"focus"}' >/dev/null
     ;;
   stop)
