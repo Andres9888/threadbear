@@ -98,6 +98,31 @@ q() { printf '%q ' "$@"; }
 there() { "${SSH[@]}" "$host" "$env_there; $1"; }
 desk() { "${SSH[@]}" "$host" "~/.local/bin/desk $(q "$env_there; $1")"; }
 devapp() { there "desktop/scripts/dev-app.sh $(q "$@") --id film"; }
+get_film_instance_field() {
+  local field="$1" result
+  if result="$(devapp "instance-$field" 2>&1)"; then
+    printf '%s\n' "$result"
+  elif [ "$result" = "dev-app: unknown command instance-$field (--help lists them)" ]; then
+    # An active take can still be running the old checkout. Its dev-app
+    # already exports the helpers for the exact, account-owned state folder.
+    there ". runner/scripts/find-node.sh && film_node=\$(threadbear_find_node) &&
+      FILM_INSTANCE_FIELD=$(q "$field") \"\$film_node\" --input-type=module -e $(q '
+        import { join } from "node:path";
+        import { alive, CHECKOUT, readInstance, running, stateRoot } from "./desktop/scripts/dev-app.ts";
+        const instance = readInstance("film");
+        if (!instance || instance.checkout !== CHECKOUT || !running(instance)) process.exit(1);
+        if (process.env.FILM_INSTANCE_FIELD === "dir") {
+          console.log(join(stateRoot(), "film"));
+        } else {
+          if (!alive(instance.app, instance.appSince)) process.exit(1);
+          console.log(instance.app);
+        }
+      ')"
+  else
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+}
 format_film_app_pid_command() {
   printf 'sed -nE %s %s' "$(q 's/.*"app":([0-9]+).*/\1/p')" "$(q "$1/app.json")"
 }
@@ -430,14 +455,14 @@ EOF
         *) die "waiting for $host's build-and-measurement lock failed (exit $rc)" ;;
       esac
     done
+    there "rm -f -- $(q "$base/relaunch.old" "$base/relaunch.pid")"
     if ! desk "desktop/scripts/dev-app.sh start --film --mock --id film --no-build --appearance $(q "$appearance") --size $(q "$size") ${fixtures[*]+${fixtures[*]}}"; then
       there "touch $base/stage.stop"
       die "the app didn't start"
     fi
-    if ! instance_dir="$(devapp instance-dir)" ||
-      ! pid="$(there "$(format_film_app_pid_command "$instance_dir")")" ||
-      ! [[ "$pid" =~ ^[0-9]+$ ]]; then
-      there "touch $base/stage.stop"
+    if ! pid="$(get_film_instance_field pid)" || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      there "touch $(q "$base/stage.stop")" || true
+      if get_film_instance_field dir >/dev/null 2>&1; then devapp stop >/dev/null 2>&1 || true; fi
       die "couldn't find the app's pid"
     fi
     # Long enough for all the stage's own waits (making the display 20s, the
@@ -502,7 +527,7 @@ The whole log: $host:$base/stage.log"
     # the app, window_menu.rs): the supervisor starts it again instead of
     # ending the mock with it, and --caught then hands the new window to the
     # stage. Unarmed, a quit takes the mock and the stage down with the app.
-    instance_dir="$(devapp instance-dir)" || die "couldn't find the running film instance"
+    instance_dir="$(get_film_instance_field dir)" || die "couldn't find the running film instance"
     read_app_pid="$(format_film_app_pid_command "$instance_dir")"
     mode="${1:-}"
     if [ "$mode" = "--caught" ]; then
@@ -522,11 +547,10 @@ The whole log: $host:$base/stage.log"
       devapp do '{"cmd":"waitFor","ready":true,"timeout":30}' >/dev/null
       [ -z "$look" ] || devapp do "{\"cmd\":\"appearance\",\"mode\":\"$look\"}" >/dev/null
       [ -z "$size" ] || devapp do "{\"cmd\":\"resize\",\"w\":${size% *},\"h\":${size#* }}" >/dev/null
-      there "rm -f $base/stage.json"
     else
-      old="$(there "$read_app_pid")"
-      [[ "$old" =~ ^[0-9]+$ ]] || die "couldn't find the app's pid"
-      if [ "$mode" != "--arm" ]; then there "rm -f $base/stage.json"; fi
+      if ! old="$(get_film_instance_field pid)" || ! [[ "$old" =~ ^[0-9]+$ ]]; then
+        die "couldn't find the app's pid"
+      fi
       there "echo 0 > $base/relaunch.pid"
       if [ "$mode" = "--arm" ]; then
         there "echo $old > $base/relaunch.old; touch $(q "$instance_dir/relaunch")"
@@ -534,10 +558,10 @@ The whole log: $host:$base/stage.log"
       fi
       there "desktop/scripts/dev-app.sh rebuild --no-build --id film" || { there "rm -f $base/relaunch.pid"; die "the app didn't start again"; }
     fi
-    there "rm -f $base/relaunch.old"
-    pid="$(there "$read_app_pid")"
-    [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$old" ] || die "couldn't find the new app's pid"
-    there "echo $pid > $base/relaunch.pid; for i in \$(seq 1 375); do [ -f $base/stage.json ] && break; grep -q '^error' $base/stage.log && break; sleep 0.2; done; tail -2 $base/stage.log"
+    if ! pid="$(get_film_instance_field pid)" || ! [[ "$pid" =~ ^[0-9]+$ ]] || [ "$pid" = "$old" ]; then
+      die "couldn't find the new app's pid"
+    fi
+    there "rm -f -- $(q "$base/relaunch.old" "$base/stage.json") && echo $pid > $base/relaunch.pid || exit; for i in \$(seq 1 375); do [ -f $base/stage.json ] && break; grep -q '^error' $base/stage.log && break; sleep 0.2; done; tail -2 $base/stage.log"
     there "[ -f $base/stage.json ]" || die "the stage didn't take the new window (film.sh stop, then start again)"
     devapp do '{"cmd":"focus"}' >/dev/null
     ;;

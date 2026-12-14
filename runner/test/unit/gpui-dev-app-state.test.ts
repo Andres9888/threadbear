@@ -67,7 +67,7 @@ test('an instance is the folder it was read from, with the fields start writes',
   assert.equal(readInstance('a/b'), null);
 });
 
-test('instance-dir finds the exact running instance even while its app is relaunching', { skip: !POSIX }, () => {
+test('instance lookup keeps the exact directory across relaunch and rejects a stale app PID', { skip: !POSIX }, () => {
   const tmp = fs.realpathSync(tmpDir('gpui-state-instance-'));
   const dir = path.join(stateRoot(tmp), 'film');
   fs.mkdirSync(dir, { mode: 0o700 });
@@ -78,6 +78,15 @@ test('instance-dir finds the exact running instance even while its app is relaun
   const live = status(tmp, 'instance-dir', '--id', 'film');
   assert.equal(live.status, 0, live.out);
   assert.equal(live.out.trim(), dir);
+  const appFile = path.join(dir, 'app.json');
+  fs.writeFileSync(appFile, JSON.stringify({ app: process.pid, appSince: 'different process' }));
+  const staleApp = status(tmp, 'instance-pid', '--id', 'film');
+  assert.notEqual(staleApp.status, 0, staleApp.out);
+  assert.match(staleApp.out, /no live app for film/);
+  fs.writeFileSync(appFile, JSON.stringify({ app: process.pid, appSince: since(process.pid) }));
+  const liveApp = status(tmp, 'instance-pid', '--id', 'film');
+  assert.equal(liveApp.status, 0, liveApp.out);
+  assert.equal(liveApp.out.trim(), String(process.pid));
   fs.writeFileSync(file, JSON.stringify({ ...instance, checkout: '/elsewhere' }));
   const foreign = status(tmp, 'instance-dir', '--id', 'film');
   assert.notEqual(foreign.status, 0, foreign.out);
