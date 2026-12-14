@@ -373,3 +373,14 @@ Then("the done card's button is {string}", async function (this: ThreadbearWorld
   }
   assert.fail(`the done card's button wasn't "${label}": ${seen.filter((l) => l.endsWith('this thread')).join(', ')}`);
 });
+
+When('the next turn asks about the beta group again before a new question', async function (this: ThreadbearWorld) {
+  const { selection } = await this.app.dump();
+  const asks = [
+    { action: 'Check who gets the beta', why: 'My picks are in brackets:\n- Just the internal testers first? (yes)\n- Send the external group a day later? (yes)' },
+    { action: 'When should the beta go out?' },
+  ];
+  await this.app.do({ cmd: 'mock', method: 'stream', params: {
+    threadId: selection?.id, text: 'The agreement is sorted.', hz: 60, completed: { needs: 'you', asks },
+  } });
+});

@@ -26,6 +26,8 @@ use threadbear_core::reducer::{Ask, AskNote, AsksCard, RowContent};
 #[derive(Default)]
 pub(crate) struct CardState {
     pub(crate) source_seq: Option<i64>,
+    // Unsent notes belong to the question, even if the next turn moves it.
+    questions: Vec<Ask>,
     /// The card these are for.
     pub(crate) seq: Option<i64>,
     pub(crate) picks: BTreeMap<i64, i64>,
@@ -181,14 +183,44 @@ impl Composer {
     /// back (drafts.rs).
     fn sync_card(&mut self, card: &AsksCard, cx: &mut Context<Self>) {
         if self.card.source_seq != Some(card.source_seq) {
-            let offscreen = self.card.offscreen;
+            let previous = std::mem::take(&mut self.card);
             self.card = CardState {
                 seq: Some(card.seq),
                 source_seq: Some(card.source_seq),
-                offscreen,
+                questions: card.asks.clone(),
+                offscreen: previous.offscreen,
                 ..Default::default()
             };
-            if self.restore_card_notes(card.source_seq) {
+            let restored = self.restore_card_notes(card.source_seq);
+            // Keep only drafts for identical, unambiguous open questions. Never
+            // carry an approval or overwrite an answer saved for this card.
+            for (&index, note) in &previous.notes {
+                let Some(question) = previous.questions.get(index as usize) else {
+                    continue;
+                };
+                if note.is_empty()
+                    || previous.picks.get(&index) != Some(&OWN_ANSWER)
+                    || previous.questions.iter().filter(|q| *q == question).count() != 1
+                {
+                    continue;
+                }
+                let mut matches = card.asks.iter().enumerate().filter(|(_, q)| *q == question);
+                let Some((i, _)) = matches.next() else {
+                    continue;
+                };
+                let target = i as i64;
+                if matches.next().is_some()
+                    || card.resolved.contains(&target)
+                    || card.ticked.contains(&target)
+                    || self.card.picks.contains_key(&target)
+                    || card.picks.contains_key(&target)
+                {
+                    continue;
+                }
+                self.card.notes.insert(target, note.clone());
+                self.card.picks.insert(target, OWN_ANSWER);
+            }
+            if restored || !self.card.notes.is_empty() {
                 // Told to the transcript once this draw is done.
                 let this = cx.weak_entity();
                 cx.defer(move |cx| {
