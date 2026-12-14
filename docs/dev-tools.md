@@ -756,7 +756,11 @@ rollback covers a release that doesn't come up.
   `update.json` when a rerun is all it takes), watches `tb status` until
   main goes through and archives itself, so Mike only sees it when it needs
   him. One at a time: a failure at a newer commit goes to the open thread.
-  A failed backend deploy does the same. Only when no thread can be started
+  A failed backend deploy does the same. The read that checks each backfill
+  (`migrations:done`) gets one minute. If it times out or gives no usable
+  answer the deploy stops before changing the schema and releases the lock.
+  The updater retries on its next two checks before reporting the failure.
+  Only when no thread can be started
   (a release that doesn't record its checkout) is it a `runner.notice`
   warning instead. Either way `tb status` shows it. The failure is
   kept in `<home>/runner/update.json`, and not tried again until

@@ -765,6 +765,35 @@ test('the backend is deployed at main before the runner is built, once per commi
   assert.deepEqual(h.backendDeploys, ['c2']);
 });
 
+test('a failed migration status read holds the runner and retries the same commit on the next check', async () => {
+  const h = harness({}, { deployBackend: undefined });
+  const script = path.join(updateDir(h.home), 'src', 'runner', 'scripts', 'deploy-backend.mjs');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, 'console.error("migration status timed out"); process.exitCode = 74;');
+  h.u.start();
+  await h.u.check();
+  assert.equal(h.deploys, 0);
+  assert.equal(h.notices.length, 0);
+  assert.match(h.u.status().reason ?? '', /Retrying at the next check/);
+  fs.writeFileSync(script, 'process.exitCode = 0;');
+  await h.u.check();
+  assert.equal(h.deploys, 1);
+});
+
+test('repeated migration status failures eventually report the problem once', async () => {
+  let attempts = 0;
+  const h = harness({}, { deployBackend: async () => {
+    attempts++;
+    return { ok: false, error: 'migration status timed out', retryable: true };
+  } });
+  h.u.start();
+  for (let i = 0; i < 4; i++) await h.u.check();
+  assert.equal(attempts, 3);
+  assert.equal(h.deploys, 0);
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0], /migration status timed out/);
+});
+
 test('a failed backend deploy holds the runner back until main changes', async () => {
   const h = harness();
   h.backendResult = { ok: false, error: 'convex deploy failed' };
