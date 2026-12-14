@@ -69,7 +69,7 @@ pub(crate) struct CardState {
 struct TranscriptCardRenderCtx {
     origin: crate::open_gate::Origin,
     cwd: String,
-    is_coordinator: bool,
+    hides_done_archive: bool,
     is_archived: bool,
     link_cards: std::cell::RefCell<HashMap<(String, String), AnyElement>>,
 }
@@ -871,7 +871,7 @@ impl Composer {
         card: &AsksCard,
         origin: crate::open_gate::Origin,
         cwd: String,
-        is_coordinator: bool,
+        hides_done_archive: bool,
         is_archived: bool,
         link_cards: HashMap<(String, String), AnyElement>,
         window: &mut Window,
@@ -886,7 +886,7 @@ impl Composer {
         self.card.render_ctx = Some(TranscriptCardRenderCtx {
             origin,
             cwd,
-            is_coordinator,
+            hides_done_archive,
             is_archived,
             link_cards: std::cell::RefCell::new(link_cards),
         });
@@ -1208,20 +1208,21 @@ impl Composer {
     /// falling back to reading the pane directly outside transcript rendering.
     fn thread_flags(&self, cx: &App) -> Option<(bool, bool)> {
         if let Some(ctx) = &self.card.render_ctx {
-            return Some((ctx.is_coordinator, ctx.is_archived));
+            return Some((ctx.hides_done_archive, ctx.is_archived));
         }
         let pane = self.pane.upgrade()?;
         let summary = &pane.read(cx).summary;
-        Some((summary.is_coordinator(), summary.is_archived()))
+        Some((summary.hides_done_archive(), summary.is_archived()))
     }
 
+    /// A watch replaces the Done heading and archive button while it waits.
     /// A coordinator is never archived, so its done card has no Done
     /// heading (26 Nov: Mike saw a lone "Done" on one), and with no
     /// follow-ups or loose ends it has nothing to show at all. Waiting on
     /// its own work, it still says what for.
     fn done_heading_dropped(&self, cx: &App) -> bool {
         self.thread_flags(cx)
-            .is_some_and(|(is_coordinator, _)| is_coordinator)
+            .is_some_and(|(hides_done_archive, _)| hides_done_archive)
             && self.waiting_on_work(cx).is_none()
     }
 
@@ -1244,8 +1245,8 @@ impl Composer {
     }
 
     fn render_done_archive(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (is_coordinator, is_archived) = self.thread_flags(cx)?;
-        if is_coordinator {
+        let (hides_done_archive, is_archived) = self.thread_flags(cx)?;
+        if hides_done_archive {
             return None;
         }
         // Already archived, it offers the way back instead (26 Nov: an
@@ -2898,7 +2899,7 @@ impl Composer {
 /// Summary-based check matching `Composer::done_heading_dropped`, safe to call
 /// from `ThreadPane` without borrowing `Composer`.
 pub(crate) fn done_heading_dropped_for(summary: &threadbear_core::inbox::ThreadSummary) -> bool {
-    summary.is_coordinator()
+    summary.hides_done_archive()
         && (!summary.waiting_on_work()
             || threadbear_core::sidebar::work_wait_row(
                 summary,

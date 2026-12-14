@@ -3862,13 +3862,24 @@ impl Threadbear {
             }
             _ => None,
         };
+        let watch = t
+            .event_watch
+            .as_ref()
+            .filter(|watch| mode == RowMode::Hibernating && !watch.stopped && !t.is_remote());
         let second_line = h_flex()
             .items_baseline()
             .gap(px(6.))
-            .child(match child {
+            .child(match (watch, child) {
+                (Some(watch), _) => div()
+                    .id(place_id)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .tip(watch.title.clone())
+                    .child(crate::scheduled::render_watch_sources(watch, p, cx))
+                    .into_any_element(),
                 // A nested thread: its question in orange while it waits on
                 // Mike, else where it's up to.
-                Some((line, question)) => div()
+                (_, Some((line, question))) => div()
                     .id(place_id)
                     .min_w_0()
                     .truncate()
@@ -3878,7 +3889,7 @@ impl Threadbear {
                     .tip(line.clone())
                     .child(line)
                     .into_any_element(),
-                None => h_flex()
+                (_, None) => h_flex()
                     .id(place_id)
                     .min_w_0()
                     .items_baseline()
@@ -3949,7 +3960,7 @@ impl Threadbear {
                         .child(crate::spinner::TurningArc::new(10., p.faint).layered()),
                 )
             })
-            .when(!show_buttons, |s| {
+            .when(!show_buttons && watch.is_none(), |s| {
                 s.child(render_trailing(
                     &trailing,
                     id.clone(),

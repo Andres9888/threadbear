@@ -3540,3 +3540,25 @@ test('end_turn nudges at most once per turn even when tool.result text is empty,
   assert.match(third.text, /read this card as the user will/);
 });
 
+
+test('watch_for_event is opt-in, can replace a staged watch and rejects conflicting waits', async () => {
+  const off = makeHarness();
+  assert.equal(tools(off, start(off).thread.id).list.some(t => t.name === 'watch_for_event'), false);
+  const home = tmpDir();
+  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { eventWatches: true } }));
+  const h = makeHarness(home);
+  const { thread, s } = start(h, 'Watch the build', { permissionMode: 'full' });
+  const { call } = tools(h, thread.id);
+  const request = {
+    title: 'Run check', until: '1h',
+    sources: [{ kind: 'github', label: 'Tests', url: 'https://github.com/example/demo/actions/runs/42' }],
+  };
+  assert.equal((await call('watch_for_event', request)).error, false);
+  assert.equal((await call('watch_for_event', { ...request, title: 'Desktop tests' })).error, false);
+  assert.equal(h.runner.get(thread.id).eventWatch, undefined);
+  s.text('m', 'I will watch the tests.');
+  toolCall(s, 'e1', END_TURN, { needs: 'nothing', snooze: '3h' });
+  const conflict = await call('end_turn', { needs: 'nothing', snooze: '3h' });
+  assert.match(conflict.text, /a watch needs a quiet turn/);
+  assert.equal(conflict.error, true);
+});

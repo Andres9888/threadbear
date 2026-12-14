@@ -45,6 +45,7 @@ impl EventEmitter<OpenThreadRequest> for ThreadPane {}
 #[derive(Default)]
 pub(crate) struct RowsState {
     pub(crate) task_receipts: crate::task_receipts::Receipts,
+    pub(crate) watch: crate::event_watch::WatchDisplay,
     /// Parsed markdown by row id, so scrolling a row away and back doesn't
     /// parse it again and a streaming reply only parses what's new.
     pub(crate) documents: HashMap<String, Entity<gpui_kit::base::TextViewState>>,
@@ -227,6 +228,15 @@ impl ThreadPane {
         let Some(row) = self.feed.model().rows().get(ix).cloned() else {
             return div().into_any_element();
         };
+        // The live watch has its own menu. Keep the transcript's generic
+        // right-click actions off the chips.
+        if matches!(&row.content, RowContent::Note(_) | RowContent::Asks(_))
+            && self.find_watch_row() == Some(ix)
+        {
+            if let Some(watch) = self.render_event_watch(cx) {
+                return row_wrap(&row, watch);
+            }
+        }
         let body: AnyElement = match &row.content {
             RowContent::User(message) => self.user_row(ix, &row, message, window, cx),
             RowContent::Assistant(item) => self.assistant_row(ix, &row, item, cx),
@@ -269,6 +279,21 @@ impl ThreadPane {
                 }
             }
             RowContent::Asks(asks) => self.asks_row(ix, asks, cx),
+            RowContent::Note(note)
+                if self.subagent_id.is_none()
+                    && self
+                        .summary
+                        .find_local_watch()
+                        .is_some_and(|w| w.covers_note(note))
+                    && !self.feed.model().rows()[ix + 1..].iter().any(|later| {
+                        matches!(
+                            &later.content,
+                            RowContent::User(_) | RowContent::Assistant(_)
+                        )
+                    }) =>
+            {
+                div().into_any_element()
+            }
             RowContent::Note(note) if row.in_group => self.grouped_note_row(ix, &row, note, cx),
             RowContent::Note(note) => self.note_row(&row, note, cx),
             RowContent::Error { message, kind } => self.error_row(message, *kind, cx),
@@ -1122,7 +1147,7 @@ impl ThreadPane {
             crate::open_gate::Origin::ThisMac
         };
         let cwd = self.summary.cwd.clone();
-        let is_coordinator = self.summary.is_coordinator();
+        let hides_done_archive = self.summary.hides_done_archive();
         let is_archived = self.summary.is_archived();
         let mut link_cards = HashMap::new();
         if !asks.is_done() {
@@ -1151,7 +1176,7 @@ impl ThreadPane {
                 asks,
                 origin,
                 cwd,
-                is_coordinator,
+                hides_done_archive,
                 is_archived,
                 link_cards,
                 window,

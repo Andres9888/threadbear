@@ -109,3 +109,27 @@ Feature: Scheduled messages
     When I tick "Star each new thread" in the schedule editor and save it
     And I open the schedule "Weekly dependency check" in the editor
     Then the schedule editor stars each new thread
+
+  @schedule.list @schedule.page
+  Scenario: A watch links the conversation to Scheduled and stops in both places
+    Given I open the thread "Morning brief"
+    When "Morning brief" is watching for Ian’s reply
+    Then the "Hibernating" section lists "Morning brief"
+    When I click the watch chip "Ian Macartney"
+    And I click the watch chip "Watch actions…"
+    And I click the watch chip "View watch in Scheduled"
+    Then the "Watching" section lists "Ian’s reply"
+    And the row "Ian’s reply" is in "Slack, Email"
+    When I press the row button "Open thread Morning brief"
+    Then the open thread is "Morning brief"
+    When I click the watch chip "Slack"
+    And I click the watch chip "Watch actions…"
+    And I click the watch chip "Only watch Slack"
+    Then the row "Ian’s reply" is in "Slack"
+    When I press the row button "Show watch for Ian’s reply"
+    And I press the row button "Undo the change to Ian’s reply"
+    Then the row "Ian’s reply" is in "Slack, Email"
+    When I press the row button "Stop watching for Ian’s reply"
+    Then the "Watching" section doesn't list "Ian’s reply"
+    When I press the row button "Undo the change to Ian’s reply"
+    Then the "Watching" section lists "Ian’s reply"

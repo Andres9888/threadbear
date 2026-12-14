@@ -104,6 +104,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'turn.nextPick': { what: "Done card's pick-one follow-up mode", ios: 'yes', android: 'yes', web: 'yes' },
   'turn.nextSuggested': { what: "Done card's recommended follow-up", ios: 'yes', android: 'yes', web: 'yes' },
   'turn.review': { what: "Another lab's review ledger", ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'LabReviewText', android: 'LabReviewText', web: 'LabReviewLedger' } },
+  'turn.eventWatch': { what: 'Event watch and source controls', ios: { no: 'Local desktop experiment.' }, android: { no: 'Local desktop experiment.' }, web: { no: 'Local desktop experiment.' } },
   'turn.looseEnds': { what: "Done card's loose ends", ios: 'yes', android: 'yes', web: 'yes' },
   'section.starred': { what: 'Starred section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'STARRED' } },
   'section.inbox': { what: 'Inbox section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'INBOX' } },

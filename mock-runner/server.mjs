@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 // The tour's sample threads, the runner's own (it runs TypeScript as it is).
 import { SAMPLE_THREADS } from '../runner/src/samples.ts';
+import { localWhen } from '../runner/src/wake-when.ts';
 import { fileURLToPath } from 'node:url';
 import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
@@ -1664,6 +1665,50 @@ async function dispatch(client, method, p) {
     case 'mock.vanishOnUpdate':
       need(p.threadId).vanishOnUpdate = true;
       return {};
+    case 'mock.watch': {
+      const t = [...threads.values()].find((entry) => entry.summary.title === p.title);
+      if (!t) throw rpcError(-32602, 'No such thread');
+      const until = new Date(Date.now() + 86_400_000).toISOString();
+      const eventWatch = {
+        id: crypto.randomUUID(), title: 'Ian’s reply', person: 'Ian Macartney', until, since: new Date().toISOString(),
+        sources: [
+          { kind: 'slack', label: '#support · SSH approval prompts', url: 'https://example.slack.com/archives/C0123/p1700000000000000' },
+          { kind: 'email', label: 'Work inbox · SSH approvals', url: 'https://mail.google.com/mail/u/0/#inbox/abc' },
+        ],
+      };
+      if (p.message) {
+        const id = t.summary.id;
+        const turn = 'turn_watch';
+        persist(id, { type: 'user.message', text: 'Let me know when Ian replies about the SSH approval prompts, on Slack or by email.', images: [] }, turn);
+        persist(id, { type: 'turn.started' }, turn);
+        persist(id, { type: 'assistant.text', itemId: 'watch_reply', text: p.message, final: true }, turn);
+        armEventWatch(t, eventWatch);
+        persist(id, { type: 'turn.completed', outcome: 'completed', needs: 'nothing', durationMs: 1400 }, turn);
+      } else armEventWatch(t, eventWatch);
+      return { thread: t.summary };
+    }
+    case 'threads.editWatch': {
+      const t = need(p.threadId);
+      const watch = t.summary.eventWatch;
+      if (!watch || watch.id !== p.id) throw rpcError(-32602, 'Watch changed');
+      if (p.action === 'undo') {
+        if (!t.previousWatch) throw rpcError(-32602, 'Nothing to undo');
+        t.summary.eventWatch = { ...t.previousWatch, id: crypto.randomUUID(), undo: false };
+        delete t.previousWatch;
+      } else {
+        t.previousWatch = watch;
+        const sources = watch.sources.filter((_, i) => p.action !== 'stop' && p.indices.includes(i) === (p.action === 'only'));
+        t.summary.eventWatch = { ...watch, id: crypto.randomUUID(), undo: true, stopped: !sources.length, sources: sources.length ? sources : watch.sources };
+      }
+      const next = t.summary.eventWatch;
+      if (next.stopped) {
+        delete t.summary.snoozedUntil;
+        t.summary.waitState = 'done';
+        persist(t.summary.id, { type: 'system.note', text: 'Stopped watching.' });
+      } else if (watch.stopped) armEventWatch(t, next);
+      else broadcastSummary(t.summary.id);
+      return { thread: t.summary };
+    }
     case 'threads.update': {
       if (threads.get(p.threadId)?.vanishOnUpdate) threads.delete(p.threadId);
       const t = need(p.threadId);
@@ -3974,6 +4019,12 @@ function updateReviewCount(t) {
 }
 
 // ---------------------------------------------------------------- events
+
+function armEventWatch(t, watch) {
+  Object.assign(t.summary, { eventWatch: watch, snoozedUntil: watch.until, waitState: 'hibernating' });
+  const at = localWhen(Date.parse(watch.until), Intl.DateTimeFormat().resolvedOptions().timeZone);
+  persist(t.summary.id, { type: 'system.note', text: `Hibernating until the first match for “${watch.title}”, or ${at} at the latest.` });
+}
 
 function persist(threadId, fields, turnId) {
   const t = threads.get(threadId);

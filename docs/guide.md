@@ -1098,6 +1098,19 @@ about it in another thread, it wakes this one and says where. Give it a
 limit as well ("or Saturday at the latest") and, if you haven't brought it
 up by then, it comes back saying so.
 
+With **Event watches** enabled under Settings > Advanced > Experiments, ask a
+thread to wait for the first of several events. For example, “Wake me when Alex
+replies on this Slack thread or by email, or when this build finishes. Check back
+tomorrow at the latest.” Include the conversations and the GitHub Actions run
+link. You can also wait for another thread on this computer to report something.
+Click a name or source to see the details. Right-click to keep just that source
+or remove it. **Scheduled** lists all your watches on this computer. You can undo
+the last change. The first match, the deadline or a new message ends the watch.
+
+Slack checks run about every five minutes through slack-read. Email needs the
+email watcher running. Incoming replies have the same restrictions as incoming
+mail, so the thread may wait for your next message before its agent continues.
+
 Whenever a thread is hibernated, woken, archived or brought back, a grey
 line in it says who did it (you, an agent or Threadbear), when, and why
 if there's more to say: "Hibernated by you on Tue 24 Nov, 3:32 pm, until

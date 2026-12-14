@@ -1622,6 +1622,7 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
     host: {
+      matchWatchEmail: (email, text) => runner.matchWatchEmail(email, text),
       mailThreads: () => runner.mailThreads(),
       wakeForMail: (id, text) => runner.wakeForMail(id, text),
       holdMail: (id, text, line) => runner.holdMail(id, text, line),

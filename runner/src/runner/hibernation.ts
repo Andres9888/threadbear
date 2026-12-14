@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { providerName } from '../providers.ts';
 import { LAB_REVIEW_REPLY_CHARS, addVerdict, addVerdicts, answerEach, findingLine, panelWake, reviewEdits } from './lab-review.ts';
 import { cutSafely, safeEnd } from '../safe-cut.ts';
+import { listWatchWaits } from './event-watches.ts';
 import { above, LEAST, raises, type Authority } from '../threadbear-mcp.ts';
 import { ceilingMode } from './ceiling.ts';
 import { heldMode, outsideOf } from './outside.ts';
@@ -373,7 +374,7 @@ export const hibernationPart = {
     // Hibernating ones only, as waitedOnFor lists for the look.
     for (const t of st ? [st] : this.threads.values()) {
       if (t.rt.deleted || t.rec.archivedAt || this.bucket(t.rec) !== 'snoozed') continue;
-      for (const x of t.rec.waitingOn ?? []) if (x.until && !x.done) ask(x.threadId, x.seq);
+      for (const x of [...(t.rec.waitingOn ?? []), ...listWatchWaits(t.rec)]) if (x.until && !x.done) ask(x.threadId, x.seq);
     }
     if (st) for (const x of this.waitedOnFor(st.rec.id)) ask(st.rec.id, x.seq);
   },
@@ -873,7 +874,7 @@ export const hibernationPart = {
     const out: { threadId: string; title: string; until: string; seq?: number }[] = [];
     for (const { rec, rt } of this.threads.values()) {
       if (rt.deleted || rec.archivedAt || this.bucket(rec) !== 'snoozed') continue;
-      for (const w of rec.waitingOn ?? []) if (w.threadId === threadId && w.until && !w.done) out.push({ threadId: rec.id, title: rec.title, until: w.until, ...(w.seq !== undefined ? { seq: w.seq } : {}) });
+      for (const w of [...(rec.waitingOn ?? []), ...listWatchWaits(rec)]) if (w.threadId === threadId && w.until && !w.done) out.push({ threadId: rec.id, title: rec.title, until: w.until, ...(w.seq !== undefined ? { seq: w.seq } : {}) });
     }
     return out;
   },
@@ -893,7 +894,8 @@ export const hibernationPart = {
   waitMet(this: Runner, waiterId: string, targetId: string, why: string, until: string, shown?: { seq?: number; said?: number[] }): boolean {
     const st = this.threads.get(waiterId);
     // The same condition the look was shown, not one set since.
-    const w = st?.rec.waitingOn?.find((x) => x.threadId === targetId && x.until === until && !x.done && (!shown || x.seq === shown.seq));
+    if (st?.rec.eventWatch && Date.parse(st.rec.eventWatch.until) <= this.clock.now()) return false;
+    const w = st && (st.rec.eventWatch ? listWatchWaits(st.rec) : st.rec.waitingOn)?.find((x) => x.threadId === targetId && x.until === until && !x.done && (!shown || x.seq === shown.seq));
     if (!st || !w || st.rt.deleted || this.bucket(st.rec) !== 'snoozed') return false;
     if (!this.saidSince(targetId, w.seq)) {
       this.log.info('a wait was judged met with nothing said since it began; still waiting', { waiterId, targetId });
@@ -912,6 +914,10 @@ export const hibernationPart = {
     }
     w.done ={ at: this.isoNow(), how: 'met', ...(reply ? { reply } : {}), ...(why ? { why: cutSafely(why, 200) } : {}), ...(target ? outsideOf(target.rec) : {}) };
     this.markDirty(st);
+    if (st.rec.eventWatch) {
+      this.deliverWaits(st, [w]);
+      return true;
+    }
     this.log.info('a wait was met', { waiterId, targetId, why });
     this.reconcileWaits();
     return true;
@@ -937,6 +943,14 @@ export const hibernationPart = {
     // one). The thread sleeps on, its time passed, and is looked at again.
     const noTurns = this.holdWaits || Boolean(this.draining) || Boolean(this.refusing);
     for (const st of this.threads.values()) {
+      if (st.rec.eventWatch?.phase === 'stopped') {
+        const deadline = Date.parse(st.rec.eventWatch.until);
+        if (deadline > now) next = Math.min(next, deadline);
+        else {
+          delete st.rec.eventWatch;
+          this.markDirty(st);
+        }
+      }
       if (!st.rec.snoozedUntil) continue;
       const t = Date.parse(st.rec.snoozedUntil);
       if (t > now) next = Math.min(next, t);
@@ -1052,6 +1066,7 @@ export const hibernationPart = {
   // itself instead of sitting in the inbox, LATE_CHECKS_MAX times in a row.
   wakeAtTime(this: Runner, st: ThreadState): void {
     const { rec } = st;
+    if (rec.eventWatch?.phase === 'watching') return this.wake(st, { why: 'the watch reached its deadline without a match' });
     const wait = this.lateWaitOf(rec);
     // Archived since it went to sleep: its sleep just ends, quietly (wake).
     if (!wait || rec.archivedAt || st.rt.turn) return this.wake(st, 'time');
@@ -1192,6 +1207,11 @@ export const hibernationPart = {
     if (!res.ok) {
       this.log.warn('a thread move refused', { threadId: st.rec.id, event: e.kind, why: res.reason });
       return false;
+    }
+    if (st.rec.eventWatch && ['snooze', 'unsnooze', 'wake', 'message', 'archive', 'reviewAnswered'].includes(e.kind)) {
+      st.rt.eventTimer?.cancel();
+      delete st.rt.eventTimer;
+      delete st.rec.eventWatch;
     }
     // A new sleep: why it last woke by itself is old news (wakeAtTime).
     if (e.kind === 'snooze') delete st.rec.wakeNews;

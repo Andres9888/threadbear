@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { watchFields } from './event-watch.ts';
 import { z } from 'zod';
 import type { Runner } from './runner.ts';
 import { diffLines, splitLines } from './diff.ts';
@@ -67,6 +68,9 @@ import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, ref
 type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 export type ThreadControl = {
+  eventWatchesEnabled?: Runner['eventWatchesEnabled'];
+  hasStagedWatch?: Runner['hasStagedWatch'];
+  stageEventWatch?: Runner['stageEventWatch'];
   hello: Runner['hello'];
   getReview?: (threadId: string, reviewId: string) => Aw<ReturnType<Runner['getReview']>>;
   createReview?: (...args: Parameters<Runner['createReview']>) => Aw<ReturnType<Runner['createReview']>>;
@@ -469,6 +473,9 @@ export function buildThreadbearTools(
   // does (Runner.ownWorkRunning).
   const checkAway = async (input: Record<string, unknown>, events: PersistedEvent[]): Promise<void> => {
     const taken = control.cardReopened?.(selfId) ? undefined : takenEndTurn(events, SERVER_NAME);
+    if (control.hasStagedWatch?.(selfId) && input.needs !== 'you' && (appRestarts?.isWatching(selfId) || input.archive || input.snooze || input.waitFor || input.waitForRuns || control.ownWorkRunning?.(selfId))) {
+      throw new Error('Not ended: a watch needs a quiet turn. Finish background work and use needs "nothing" without archive or another wait, or remove the conflicting wait. A needs-you card discards this watch.');
+    }
     const how: string[] = [];
     if (taken) {
       if (input.needs === 'you' || needsFromTool(taken)?.needs === 'you') return;
@@ -532,7 +539,7 @@ export function buildThreadbearTools(
     if (opts.coordinators?.()?.forThread(selfId)) return undefined;
     if (opts.projectStepNote === false || needs !== 'nothing' || !projects) return undefined;
     if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length) || (input.waitForRuns !== undefined && input.waitForRuns !== false) || alreadyNoted('project', events, projectStepNudged(events))) return undefined;
-    if (appRestarts?.isWatching(selfId)) return undefined;
+    if (appRestarts?.isWatching(selfId) || control.hasStagedWatch?.(selfId)) return undefined;
     // Nor when it has done what the note asks, and something will run it
     // again: a background job or sub-agent of its own still going, or a
     // live schedule sending to this thread. On 23 Nov 2026 a thread fixing
@@ -2700,6 +2707,16 @@ export function buildThreadbearTools(
         return JSON.stringify(service.get(own.projectId));
       }),
     )] : []),
+    ...(control.eventWatchesEnabled?.() && control.stageEventWatch ? [tool(
+      'watch_for_event',
+      'Wake this thread once on the first matching Slack or email reply, GitHub Actions run finishing, another thread reporting a condition, or the deadline. Use exact conversations, one person per watch. Replaces a watch requested this turn. Then end_turn needing nothing, without another wait. Asking the user discards the watch.',
+      watchFields,
+      handle(async (input, extra) => {
+        if (appRestarts?.isWatching(selfId)) throw new Error('This thread is already waiting for an app restart.');
+        if (await restricted()) await confirm('watch_for_event', ['Watch for a reply or event on this computer'], input, extra?.signal);
+        return control.stageEventWatch!(selfId, input);
+      }),
+    )] : []),
     ...(appRestarts
       ? [
           tool(
@@ -2712,6 +2729,7 @@ export function buildThreadbearTools(
             handle(async ({ text, commit }) => {
               // Its words come back to it later: held to its access now.
               const caller = await restricted();
+              if (control.hasStagedWatch?.(selfId)) throw new Error('This thread already has an event watch for this turn.');
               const { running, waitingFor } = appRestarts.watch(selfId, text, commit, caller ? asCeiling(caller.mode) : 'full');
               return `You'll get a message here when the app restarts onto a build other than the one running now${running ? ` (${running})` : ''}${waitingFor ? ` that contains ${waitingFor}` : ''}. End your turn when you've nothing else to do: a turn that ends needing nothing hibernates until then.`;
             }),

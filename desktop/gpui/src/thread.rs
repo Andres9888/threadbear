@@ -1256,7 +1256,12 @@ impl ThreadPane {
             let card_summary_changed = self.summary.is_archived() != t.is_archived()
                 || self.summary.waiting_on_work() != t.waiting_on_work()
                 || self.summary.waiting_on != t.waiting_on
-                || self.summary.is_coordinator() != t.is_coordinator();
+                || self.summary.hides_done_archive() != t.hides_done_archive();
+            let watch_changed = self.summary.event_watch.as_ref().map(|w| &w.id)
+                != t.event_watch.as_ref().map(|w| &w.id);
+            if watch_changed {
+                self.rows.watch = Default::default();
+            }
             self.summary = t.clone();
             if self.load.is_shown() {
                 self.mark_seen();
@@ -1266,6 +1271,21 @@ impl ThreadPane {
                 // finishing) or none (a turn starting): AppModel+Connection.
                 let change = self.feed.set_loose_ends(self.summary.loose_ends_check());
                 self.apply(change, cx);
+                if watch_changed {
+                    // A note may arrive before the summary that replaces it.
+                    // Restore the history when the rich watch goes away.
+                    let rows = self.feed.model().rows();
+                    let first = rows
+                        .iter()
+                        .rposition(|r| {
+                            matches!(&r.content, RowContent::User(_) | RowContent::Assistant(_))
+                        })
+                        .map_or(0, |i| i + 1);
+                    if first < rows.len() {
+                        self.scroller
+                            .update(cx, |s, cx| s.remeasure_items(first..rows.len(), cx));
+                    }
+                }
                 if card_summary_changed {
                     self.remeasure_open_asks_row(cx);
                     self.sync_asks_card_offscreen(cx);
@@ -2940,6 +2960,12 @@ impl Render for ThreadPane {
                     }
                 }
             })
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.rows.watch.dismiss_popup() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .child(crate::selection_bar::watch(cx.weak_entity()))
             // Whether the left button's down, so asking which link is under
             // the pointer never lands in a click (reply_links.rs).
@@ -2984,6 +3010,8 @@ impl Render for ThreadPane {
                     entering,
                 )),
             })
+            .children(self.render_watch_fallback(cx))
+            .children(self.render_watch_popup(cx))
             // A sub-agent can't be written to: it takes its brief from the
             // agent that started it.
             // Dropping from the new-thread page, when it was started there.

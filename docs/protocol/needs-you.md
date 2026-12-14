@@ -1031,3 +1031,20 @@ the summary for older apps.
 
 The inbox guess archives through the quiet inbox (docs/protocol/threads.md,
 "A quiet inbox" and "Inbox guess"); a thread it archives is then `archived` like any other.
+
+### Event watches (eventWatches desktop experiment)
+
+The `watch_for_event` tool registers one watch for its own thread. The next successful
+end_turn with nothing pending puts the thread to sleep. The first matching event or deadline
+ends the whole watch. A manual wake or new message cancels it. The runner owns the watch
+and only its local desktop receives the controls. Older clients see the ordinary sleep and
+wake notes. External replies follow the same restrictions as incoming mail.
+
+ThreadSummary.eventWatch is optional. It has id (revision string), title, since and until (ISO), sources
+and optional person (display name), photo (local thumbnail path), undo (true when undo is
+available) and stopped (true for a cancelled watch that can be restored). Each source has
+kind (slack, email, github or thread), label (target name), optional url, threadId, condition, status and
+checkedAt (ISO). The local desktop sends threads.editWatch with threadId, id, action
+(only, remove, stop or undo) and indices (zero-based source positions for only/remove).
+The runner refuses stale revisions. Removing the last source stops the watch. It returns
+`{ thread: ThreadSummary }` and broadcasts the change.

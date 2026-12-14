@@ -1111,6 +1111,10 @@ export class ThreadRouter implements ThreadControl {
     return this.runner.threadMessages(threadId);
   }
 
+  eventWatchesEnabled(): boolean { return this.runner.eventWatchesEnabled(); }
+  hasStagedWatch(threadId: string): boolean { return this.runner.hasStagedWatch(threadId); }
+  stageEventWatch(threadId: string, input: unknown): string { return this.runner.stageEventWatch(threadId, input); }
+
   cardReopened(threadId: string): boolean {
     return this.runner.cardReopened(threadId);
   }

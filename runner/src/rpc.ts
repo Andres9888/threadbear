@@ -118,6 +118,7 @@ export const THREAD_METHODS = new Set([
   'threads.commands',
   'threads.contextUsage',
   'threads.explain',
+  'threads.editWatch',
   'threads.hibernateWhen',
   'threads.removeHighlight',
   'threads.panelShown',
@@ -1129,6 +1130,8 @@ export class RpcServer {
           accountId: p.accountId === undefined ? undefined : reqString(p, 'accountId'),
           permissionMode: optMode(p),
         });
+      case 'threads.editWatch':
+        return { thread: r.editWatch(reqString(p, 'threadId'), reqString(p, 'id'), reqString(p, 'action'), p.indices) };
       case 'threads.hibernateWhen':
         return r.hibernateWhen({ threadId: reqString(p, 'threadId'), said: reqString(p, 'said') });
       case 'threads.removeHighlight':

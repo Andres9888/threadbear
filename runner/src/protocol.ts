@@ -2,6 +2,7 @@
 // file in step with it. Both sides ignore unknown fields, so extra internal
 // fields never leak out: summaries are built explicitly by toSummary().
 
+import type { WatchView } from './event-watch.ts';
 import type { WaitState } from './wait-state.ts';
 
 export const PROTOCOL_VERSION = 1;
@@ -295,6 +296,7 @@ export type ThreadSummary = {
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
+  eventWatch?: WatchView;
   snoozedUntil?: string;
   snoozedUntilRestart?: boolean; // hibernating until the runner next starts
   snoozedUntilRelease?: true; // with snoozedUntilRestart: until it starts on a new release

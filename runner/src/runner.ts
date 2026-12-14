@@ -178,6 +178,8 @@ import { titlesPart, type TitlesPart } from './runner/titles.ts';
 import { commandsPart, type CommandsPart } from './runner/commands.ts';
 import { contextUsagePart, type ContextUsageAnswer, type ContextUsagePart } from './runner/context-usage.ts';
 import type { SlashCommand } from './slash-commands.ts';
+import { describeWatch, type EventWatch } from './event-watch.ts';
+import { eventWatchesPart, type EventWatchesPart } from './runner/event-watches.ts';
 import { hibernationPart, leastAuthority, type HibernationPart } from './runner/hibernation.ts';
 import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { experimentOn } from './experiments.ts';
@@ -510,6 +512,8 @@ export type Turn = {
   // waitFor's `by` (hibernation.ts, mayHear): raised between the call and
   // the turn's end, it still asked with what it had (Codex's review of the
   // Daybreak fix, 12 Nov 2026).
+  stagedWatch?: EventWatch;
+  watchMail?: { revision: string; text: string };
   endTurnBy?: { mode: PermissionMode };
   // Where each thread an end_turn's waitFor waits on for something in
   // particular was as the call came in, by that call's waitFor list
@@ -836,6 +840,7 @@ export type Runtime = {
   // GitHub Actions runs (runner/ci-runs.ts): itemIds of push/workflow commands,
   // the next look timer, and whether a look is in flight.
   ciCalls?: Set<string>;
+  eventTimer?: TimerHandle;
   ciTimer?: TimerHandle;
   ciChecking?: boolean;
   // `gh pr create` commands whose result is awaited, by itemId (runner/pr-watch.ts).
@@ -1049,7 +1054,7 @@ const ACCOUNT_RESCAN_MS = 10_000;
 // this often, always ending on the latest list.
 const ACCOUNTS_THROTTLE_MS = 5_000;
 // Parts of the Runner that live in runner/ (see each file's top).
-export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart {}
+export interface Runner extends EventWatchesPart, LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart {}
 export class Runner {
   // While main.ts is still starting up: waking a thread for its waits
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
@@ -1441,6 +1446,7 @@ export class Runner {
     this.armPrWatch();
     // Threads hibernating until GitHub workflow runs finish (runner/ci-runs.ts).
     this.resumeRunsWaits();
+    for (const st of this.threads.values()) if (st.rec.eventWatch) this.resumeEventWatch(st);
     // Connect the saved spend deadlines to local login ids before the
     // first check of waits restored from thread.json.
     this.accountsShown = accountsKey(this.safeAccounts());
@@ -2103,6 +2109,7 @@ export class Runner {
       rt.deleted = true;
       rt.idleTimer?.cancel();
       rt.deltaTimer?.cancel();
+      rt.eventTimer?.cancel();
       rt.ciTimer?.cancel();
       rt.wakeTimer?.cancel();
       rt.queueRetry?.cancel();
@@ -2118,6 +2125,7 @@ export class Runner {
     const { rec, rt } = st;
     rt.idleTimer?.cancel();
     rt.deltaTimer?.cancel();
+    rt.eventTimer?.cancel();
     rt.ciTimer?.cancel();
     rt.queueRetry?.cancel();
     rt.queueRetry = undefined;
@@ -4945,6 +4953,7 @@ export class Runner {
     // Not while work of its own still runs: hibernating would stop it, and
     // the turn that work wakes ends here again (threadbear-mcp.ts, checkAway).
     const forApp = away && !archive && !keptForMike && !snooze && !waitFor && !forRuns && !!this.awaitingAppRestart?.(rec.id) && !this.ownWorkRunning(rec.id);
+    const eventWatch = away && !archive && !keptForMike && !snooze && !waitFor && !forRuns && !forApp && turn.stagedWatch && !this.ownWorkRunning(rec.id) ? turn.stagedWatch : undefined;
     // Done, with nothing left running: any thread waiting on this one hears.
     // Not if it put itself away to wait too, as it hasn't finished. An auto
     // turn counts (the one after a sub-agent or background job ends is
@@ -4961,7 +4970,7 @@ export class Runner {
     // released after endTurn (releaseFailedReview).
     const reviewEnded = !turn.local && outcome === 'completed' && !netHeld && this.awaitedReview(rec) &&
       !waitForFromTool(turn.endTurn) && !snoozeFromTool(turn.endTurn) && !runsFromTool(turn.endTurn);
-    const done = (reviewEnded || (outcome === 'completed' && said?.needs === 'nothing' && !archive && !forApp &&
+    const done = !eventWatch && (reviewEnded || (outcome === 'completed' && said?.needs === 'nothing' && !archive && !forApp &&
       !snoozeFromTool(turn.endTurn) && !waitForFromTool(turn.endTurn) && !runsFromTool(turn.endTurn))) && !rec.queue.length &&
       !rec.subagents?.some((a) => a.status === 'running') && !rt.tasks.length && !rt.approvals.size;
     // A job that ended mid-turn or just before: the CLI may open a turn to
@@ -4971,7 +4980,7 @@ export class Runner {
     // unfinished, unguessed and their waiters asleep (19-22 Nov 2026).
     const finished = done && !rt.taskEndedInTurn && !rt.finished.length;
     this.dropPendingFinish(st);
-    const holdQueue = Boolean(rec.queue.length && (archive || snooze || waitFor || forRuns || forApp));
+    const holdQueue = Boolean(rec.queue.length && (archive || snooze || waitFor || forRuns || forApp || eventWatch));
     const loginBefore = rec.accountId;
     this.endTurn(st, ev.seq, outcome === 'failed' ? 'error' : 'idle', outcome, limitHit, netLost, holdQueue, signedOut, limitHit ? r.error : undefined);
     if (rec.coordinatorHelperFor) {
@@ -5126,6 +5135,10 @@ export class Runner {
     if (waitFor && !rt.turn && !rec.archivedAt && !this.stopping) waitingOnProjectWork = this.waitOn(st, waitFor, snooze, turn.endTurnBy, undefined, Array.isArray(turn.endTurn?.waitFor) ? turn.waitSeqs?.get(turn.endTurn.waitFor) : undefined);
     else if (forRuns && !rt.turn && !rec.archivedAt && !this.stopping) waitingOnProjectWork = this.waitRuns(st, forRuns, snooze);
     else if (snooze && !rt.turn && !rec.archivedAt && !this.stopping) this.snoozeAfterTurn(st, snooze, turn.endTurnBy, turn.wakeCheck);
+    else if (eventWatch && !rt.turn && !rec.archivedAt && !this.stopping) {
+      this.armEventWatch(st, eventWatch);
+      if (rec.eventWatch === eventWatch && turn.watchMail?.revision === eventWatch.id) this.wakeForMail(rec.id, turn.watchMail.text, 'Email');
+    }
     else if (forApp && !rt.turn && !rec.archivedAt && !this.stopping) {
       this.emit(st, { type: 'system.note', text: 'Hibernating until the Threadbear app restarts onto the new build, a day at most.' });
       this.update({ threadId: rec.id, snoozedUntil: new Date(this.clock.now() + APP_RESTART_MAX_AGE_MS).toISOString(), noted: true }, { thenPark: [{ kind: 'forApp' }] });
@@ -6352,6 +6365,7 @@ export class Runner {
     this.defer(() => this.checkInboxEmpty());
     rt.idleTimer?.cancel();
     rt.deltaTimer?.cancel();
+    rt.eventTimer?.cancel();
     rt.ciTimer?.cancel();
     rt.wakeTimer?.cancel();
     rt.queueRetry?.cancel();
@@ -7467,6 +7481,7 @@ export class Runner {
     if (rec.effort) s.effort = rec.effort;
     if (rec.modelInUse) s.modelInUse = rec.modelInUse;
     if (rec.effortInUse) s.effortInUse = rec.effortInUse;
+    if (rec.eventWatch) s.eventWatch = describeWatch(rec.eventWatch);
     if (rec.snoozedUntil) s.snoozedUntil = rec.snoozedUntil;
     if (rec.snoozedUntilRestart) s.snoozedUntilRestart = true;
     if (rec.snoozedUntilRestart && rec.untilRelease) s.snoozedUntilRelease = true;
@@ -8514,7 +8529,7 @@ export class Runner {
 
 // The Runner's other methods live in parts under runner/, one area each;
 // they go onto its prototype here, as the class's own methods would be.
-for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart]) {
+for (const part of [eventWatchesPart, looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart]) {
   for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
     Object.defineProperty(Runner.prototype, key, { ...d, enumerable: false });
   }

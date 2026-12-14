@@ -422,6 +422,15 @@ output cannot renew image work. Rejected oversized output imports no images.
 
 ## What runs in the background
 
+The **Event watches** experiment stores the sources you specify in the
+thread's own file until the watch ends. The runner checks a GitHub Actions run
+with gh every 30 seconds and a Slack conversation via `~/.local/bin/slack-read`
+about every five minutes. This starts a read-only Codex request with workspace,
+channel, thread timestamp and member ID. Small Slack profile photos are fetched
+from Slack's CDN and cached under `watch-photos/` in the runner data folder.
+Email comes from the existing email watcher. Other Threadbear reports use the
+same checks as waiting for a thread. The first match stops the remaining checks.
+
 - **Landing work** (`runner/src/worktrees.ts`): `tb land` keeps an empty
   `threadbear-land.lock` in the repo's common git directory. It runs
   macOS's `lockf` (Linux's `flock`) with a small Node child to hold an OS
