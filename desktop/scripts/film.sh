@@ -107,17 +107,59 @@ use_dir "${FILM_DIR:-${last_dir:-$default_dir}}"
 # anything from the folder, and bound the open in each actor's own process.
 probe_film_dir() {
   local probe
-  probe="$(q perl -e 'alarm 15; exec @ARGV' /bin/sh -c '
-    mkdir -p "$1/bin" "$1/rec" "$1/fixtures" &&
-      probe=$(mktemp "$1/.film-probe.XXXXXX") && rm -f "$probe"
-  ' film-probe "$1")"
+  probe="$(q perl -MFile::Path=make_path -MFile::Temp=tempfile -e '
+    $SIG{ALRM} = sub { die "timed out opening the film directory\n" };
+    alarm 15;
+    my ($dir) = @ARGV;
+    make_path(map { "$dir/$_" } qw(bin rec fixtures));
+    my ($file, $temp) = tempfile(".film-probe.XXXXXX", DIR => $dir, UNLINK => 1);
+    close $file or die "close $temp: $!\n";
+    unlink $temp or die "remove $temp: $!\n";
+  ' -- "$1")"
   if [ "$2" = desk ]; then probe="~/.local/bin/desk $(q "$probe")"; fi
   "${SSH[@]}" "$host" "$probe" >/dev/null 2>&1
 }
+# Keep an executable already on the home disk if the SSD can't be read.
+# Desk Runner may still be able to read it when SSH's own process can't.
+copy_cached_film_bins() {
+  local copy
+  copy="$(q perl -MFile::Copy=copy -MFile::Temp=tempfile -e '
+    $SIG{ALRM} = sub { die "timed out reading the cached film build\n" };
+    alarm 15;
+    my ($source_dir, $dest_dir) = @ARGV;
+    for my $name (qw(threadbear-gpui threadbear-web-helper)) {
+      my $source = "$source_dir/$name";
+      my $dest = "$dest_dir/$name";
+      my @source = stat $source;
+      unless (@source) {
+        next if $!{ENOENT};
+        die "stat $source: $!\n";
+      }
+      next unless -f _ && -x _;
+      my @dest = stat $dest;
+      next if @dest && -f _ && -x _ && $dest[9] >= $source[9];
+
+      my ($file, $temp) = tempfile("$name.XXXXXX", DIR => $dest_dir, UNLINK => 1);
+      close $file or die "close $temp: $!\n";
+      copy($source, $temp) or die "copy $source: $!\n";
+      chmod($source[2] & 0777, $temp) or die "chmod $temp: $!\n";
+      utime($source[8], $source[9], $temp) or die "utime $temp: $!\n";
+      rename($temp, $dest) or die "replace $dest: $!\n";
+    }
+  ' -- "$1/bin" "$2/bin")"
+  if [ "$3" = desk ]; then copy="~/.local/bin/desk $(q "$copy")"; fi
+  "${SSH[@]}" "$host" "$copy"
+}
+has_cached_film_build() {
+  "${SSH[@]}" "$host" "[ -f $base/bin/threadbear-gpui ] && [ -x $base/bin/threadbear-gpui ]"
+}
 # Check for a previous take without opening its checkout or its mock.env.
+active_take_check() {
+  printf '%s' "pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || pgrep -f '^perl desktop/scripts/film/hold.pl $base ' >/dev/null || pgrep -f '$base/checkout/desktop/scripts/[d]ev-app.ts supervise film$' >/dev/null"
+}
 has_active_take() {
   local status=0
-  "${SSH[@]}" "$host" "pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || pgrep -f '^perl desktop/scripts/film/hold.pl $base ' >/dev/null || pgrep -f '$base/checkout/desktop/scripts/[d]ev-app.ts supervise film$' >/dev/null" || status=$?
+  "${SSH[@]}" "$host" "$(active_take_check)" || status=$?
   [ "$status" -le 1 ] || die "couldn't check whether the previous take on $host was still running"
   return "$status"
 }
@@ -175,8 +217,12 @@ case "$cmd" in
     # itself never needs stopping, and may no longer be readable.
     if has_active_take; then
       probe_film_dir "$base" ssh || die "can't open the folder of the active take on $host: $base"
-      "${SSH[@]}" "$host" "cd $base/checkout && export TMPDIR=\$(getconf DARWIN_USER_TEMP_DIR) || exit; desktop/scripts/dev-app.sh stop --id film >/dev/null 2>&1; touch $base/stage.stop; for i in \$(seq 1 20); do pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || break; sleep 0.5; done; pkill -f '^perl desktop/scripts/film/hold.pl $base ' || true"
-      ! has_active_take || die "the previous take on $host didn't stop"
+      # The stage can take up to a minute to make the display, find the
+      # app's window and move it. Let the holder release the lock itself.
+      "${SSH[@]}" "$host" "cd $base/checkout && export TMPDIR=\$(getconf DARWIN_USER_TEMP_DIR) && touch $base/stage.stop || exit
+        desktop/scripts/dev-app.sh stop --id film >/dev/null 2>&1
+        for i in \$(seq 1 130); do if ! ($(active_take_check)); then exit 0; fi; sleep 0.5; done
+        exit 1" || die "the previous take on $host didn't stop"
     fi
     last_base="$base"
     # Each take tries the SSD (or FILM_DIR) again, as the prompt may have
@@ -205,8 +251,13 @@ case "$cmd" in
       use_dir "$home/threadbear-film"
       probe_film_dir "$base" ssh && probe_film_dir "$base" desk || die "$why Its own disk's $base didn't open either"
       how=fallback
-      if [ "$build" = 0 ] && [ "$failed_probe" = "Desk Runner" ]; then
-        "${SSH[@]}" "$host" "for b in threadbear-gpui threadbear-web-helper; do s=$ssd_base/bin/\$b d=$base/bin/\$b; if [ -f \$s ] && { [ ! -f \$d ] || [ \$s -nt \$d ]; }; then cp -p \$s \$d.new && mv \$d.new \$d; fi; done"
+      if [ "$build" = 0 ]; then
+        copy_first=ssh copy_other=desk
+        if [ "$failed_probe" = SSH ]; then copy_first=desk copy_other=ssh; fi
+        if ! copy_cached_film_bins "$ssd_base" "$base" "$copy_first" || ! has_cached_film_build; then
+          copy_cached_film_bins "$ssd_base" "$base" "$copy_other" ||
+            echo "film: couldn't refresh the cached build from $ssd_base, checking for one in $base" >&2
+        fi
       fi
       echo "film: $why Meanwhile it films from $base on $host's own disk, and the other film.sh commands find it there." >&2
     elif [ "$last_how" = fallback ] && [ "$last_base" != "$base" ]; then
@@ -215,7 +266,7 @@ case "$cmd" in
     fi
     remember "${base%/"$key"}" "$how"
     "${SSH[@]}" "$host" "rm -f $base/stage.stop $base/stage.json $base/locked $base/go"
-    [ "$build" = 1 ] || "${SSH[@]}" "$host" "[ -x $base/bin/threadbear-gpui ]" || die "no build in $base yet: film.sh start without --no-build"
+    [ "$build" = 1 ] || has_cached_film_build || die "no build in $base yet: film.sh start without --no-build"
     if [ "$build" = 1 ]; then
       echo "Building on $host..." >&2
       log="$(mktemp -t film-build)"
