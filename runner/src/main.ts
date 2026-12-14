@@ -502,12 +502,14 @@ async function main(): Promise<void> {
       const st = runner?.threads.get(id);
       return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt && !st.rec.coordinatorHelperFor) || runner?.spare?.id === id);
     },
-    open: (url) =>
-      new Promise<void>((resolve, reject) => {
-        const command = process.platform === 'win32' ? 'rundll32.exe' : process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open';
+    open: (url) => {
+      if (process.platform === 'darwin') return runner.openUrl(url);
+      return new Promise<void>((resolve, reject) => {
+        const command = process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
         const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
         execFile(command, args, { timeout: 15_000 }, (err) => (err ? reject(new Error('Could not open the browser.')) : resolve()));
-      }),
+      });
+    },
     ask: async (id, record, signal) => {
       const st = runner.threads.get(id);
       if (!st?.rt.turn) return 'expired';
