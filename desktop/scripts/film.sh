@@ -99,6 +99,24 @@ there() { "${SSH[@]}" "$host" "$env_there; $1"; }
 desk() { "${SSH[@]}" "$host" "~/.local/bin/desk $(q "$env_there; $1")"; }
 devapp() { there "desktop/scripts/dev-app.sh $(q "$@") --id film"; }
 die() { echo "film: $*" >&2; exit 1; }
+lock_film_start() {
+  local status=0
+  [ -n "$state" ] || die "couldn't find this checkout's git directory for the start lock"
+  # Perl locks the file descriptor inherited from Bash. Bash keeps it open
+  # through the whole start, including any SSH retries. Stop needs no lock.
+  exec 9>>"${state%/*}/film-start.lock" || die "couldn't open this checkout's start lock"
+  perl -MFcntl=:flock -e '
+    open(my $lock, ">&=9") or die "open inherited start lock: $!\n";
+    exit 0 if flock($lock, LOCK_EX | LOCK_NB);
+    exit 1 if $!{EWOULDBLOCK} || $!{EAGAIN};
+    die "lock this checkout: $!\n";
+  ' || status=$?
+  case "$status" in
+    0) ;;
+    1) die "another start for this checkout is already running" ;;
+    *) die "couldn't lock this checkout for filming" ;;
+  esac
+}
 [ -n "$host" ] || die "set FILM_HOST to an ssh host of yours (a Mac with a screen to film on); tinker-desk is Mike's own"
 read -r last_dir last_how <<<"$(remembered)" || true
 use_dir "${FILM_DIR:-${last_dir:-$default_dir}}"
@@ -156,10 +174,6 @@ copy_cached_film_bins() {
 }
 has_cached_film_build() {
   "${SSH[@]}" "$host" "[ -f $base/bin/threadbear-gpui ] && [ -x $base/bin/threadbear-gpui ]"
-}
-find_existing_film_checkout() {
-  "${SSH[@]}" "$host" "if [ -d $base/checkout ]; then printf yes; fi" ||
-    die "couldn't check for a previous checkout in $base on $host"
 }
 # Check for a previous take without opening its checkout or its mock.env.
 film_path_pattern() {
@@ -223,6 +237,7 @@ case "$cmd" in
       esac
     done
     [ -z "$turns" ] || [ -f "$turns" ] || die "no turns file $turns"
+    lock_film_start
     # Before anything slow: the stage needs our session on the screen.
     why="$(console_not_ours)"
     [ -z "$why" ] || die "$why"
@@ -251,7 +266,6 @@ case "$cmd" in
     # Each take tries the SSD (or FILM_DIR) again, as the prompt may have
     # been answered since.
     use_dir "${FILM_DIR:-$default_dir}"
-    had_checkout="$(find_existing_film_checkout)"
     # Desk Runner has to be able to open $base. On 19 Nov an unanswered
     # "would like to access files on a removable volume" prompt for another
     # app (bun, 18 Nov 19:23) had macOS hold every later removable-volume
@@ -273,7 +287,6 @@ case "$cmd" in
       # binaries, the scripts and the takes go there, never cargo's target.
       home="$("${SSH[@]}" "$host" 'printf %s "$HOME"')"
       use_dir "$home/threadbear-film"
-      had_checkout="$(find_existing_film_checkout)"
       probe_film_dir "$base" ssh && probe_film_dir "$base" desk || die "$why Its own disk's $base didn't open either"
       how=fallback
       if [ "$build" = 0 ]; then
@@ -289,14 +302,10 @@ case "$cmd" in
       # Back on the SSD: the copy on the small disk goes.
       "${SSH[@]}" "$host" "if ! ($last_active_check); then rm -rf $last_base; fi"
     fi
-    # A fresh checkout has no old markers to clear. Recheck right before
-    # touching a reused checkout in case another take started during probing.
-    clear_markers=:
-    if [ "$had_checkout" = yes ]; then
-      clear_markers="rm -f $base/stage.stop $base/stage.json $base/locked $base/go"
-    fi
+    # A failed earlier start may have left markers even without a checkout.
+    # Only clear them on the selected, tested disk, with one last active check.
     rc=0
-    "${SSH[@]}" "$host" "if ($(active_take_check)); then exit 10; fi; $clear_markers" || rc=$?
+    "${SSH[@]}" "$host" "if ($(active_take_check)); then exit 10; fi; rm -f $base/stage.stop $base/stage.json $base/locked $base/go" || rc=$?
     case "$rc" in
       0) ;;
       10) die "another take for this checkout started on $host while checking $base" ;;
