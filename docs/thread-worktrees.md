@@ -355,6 +355,14 @@ waiting over 40 minutes, and two were killed by their agents' time limits
 still in the line. So landings that have to wait don't each get a check of
 their own.
 
+- In Threadbear's own repo, `tb land` checks the rebased branch for unused
+  exports before it joins the queue when code or the allow list changed.
+  If it finds one, fix it in that branch, commit and run `tb land` again.
+  The runner uses its own copy of the scanner. The combined check still
+  runs the checkout's version because another branch can remove an import.
+  Changes to the scanner itself go straight to that check. An approved
+  landing from below Full access runs the early scan in its sealed copy
+  under the lock, before setup and the full check.
 - Before waiting for the lock, a landing writes an entry in
   `threadbear-land-queue/` (beside the lock): its branch, worktree, the
   main it's rebased on, its commit and the check its patch asks for

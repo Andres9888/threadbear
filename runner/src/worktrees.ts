@@ -1191,6 +1191,8 @@ async function landPinned(
     if (skipCheck) out(`No files changed from ${MAIN}; skipping the check.`);
 
     if (check && !skipCheck) {
+      const problem = await findUnusedExportsProblem(sealedTarget, ready, check);
+      if (problem) return fail(rewriteMsg(problem));
       if (opts.setup) {
         const setupRes = await runCheck(opts.setup, runDir, opts.shell, {}, landLimits.checkMaxMs, landLimits.checkWallMaxMs);
         if (!setupRes.ok) {
@@ -1483,6 +1485,26 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     const ready = await prepare(t, out, err, opts.despiteRed ? undefined : opts.hold, opts.allowFormat);
     if (typeof ready === 'number') return ready;
 
+    let check: string | undefined;
+    try {
+      check = opts.readCheck ? await opts.readCheck() : t.check;
+    } catch (e) {
+      err(`Couldn't read the repo's patches for its check: ${(e as Error).message}`);
+      return 1;
+    }
+    const problem = await findUnusedExportsProblem(t, ready, check);
+    if (problem) {
+      // A stopped tb may have left this very commit for another holder.
+      // Don't let it rejoin a later batch after we refused it here.
+      const carried = opts.dryRun ? [] : waiting(common, Date.now(), { dropSuperseded: false });
+      for (const old of carried) {
+        if (old.branch !== t.branch || old.path !== t.path || (await ownerWaiting(common, old))) continue;
+        if (!readRunning(common)?.entries.includes(old.id)) leaveQueue(common, old.id);
+      }
+      err(problem);
+      return 1;
+    }
+
     // A dry run, and a branch with a merge on it (it's merged with main,
     // never replayed onto others), are never put in someone else's check.
     // The entry carries the check this branch asks for: only landings that
@@ -1491,7 +1513,6 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     if (!opts.dryRun && !ready.hasMerge) {
       let pendingId: string | undefined;
       try {
-        const check = opts.readCheck ? await opts.readCheck() : t.check;
         const checkHost = askedHosts(opts.checkHost ?? process.env.THREADBEAR_CHECK_HOST).join(',');
         // Inspect any dead carried entries for this branch BEFORE publishing
         // our live JSON entry, so a concurrent waiting() cannot drop the old
@@ -2554,6 +2575,28 @@ async function carryFormatted(t: LandTarget, main: string, cross: FormatCommit[]
     out(`Couldn't carry it across with formatting (${e instanceof Error ? e.message : String(e)}), so it's rebased as it is.`);
   }
   return undefined;
+}
+
+// Threadbear's own quick check takes minutes even when it spots an unused
+// export in seconds. Check the rebased branch before publishing its entry.
+// Use the runner's scanner and parser, never a command from the checkout.
+// check.sh still checks the whole stack, where imports can change again.
+async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; commit: string }, check?: string): Promise<string | undefined> {
+  if (check !== './check.sh --quick' && check !== './check.sh') return;
+  if (!fs.existsSync(path.join(t.mainCheckout, 'scripts/unused-exports.mjs')) ||
+      !fs.existsSync(path.join(t.mainCheckout, 'scripts/unused-exports-allow.txt'))) return;
+
+  // Match check.sh's inputs. A rename can remove the last import too.
+  const changed = await git(t.path, ['diff', '--no-renames', '--name-only', '-z', ready.base, ready.commit]);
+  const relevant = /\.(?:[cm]?[jt]s|[jt]sx|html)$|(?:^|\/)package\.json$|^scripts\/unused-exports-allow\.txt$/;
+  const files = changed.stdout.split('\0');
+  // Let the combined check decide a change to the scanner itself. An
+  // older runner may not yet recognise an import the new scanner supports.
+  if (changed.ok && (!files.some((f) => relevant.test(f)) || files.includes('runner/src/unused-exports.mjs'))) return;
+  const scanner = path.join(import.meta.dirname, 'unused-exports.mjs');
+  const result = await runCheck('--tracked', t.path, [process.execPath, scanner, '--root', t.path], {}, 60_000, 120_000);
+  if (result.ok) return;
+  return `Unused exports check failed before the full check${result.stopped ? ' (timed out)' : ''}. Nothing landed.\n${result.text.trim()}`;
 }
 
 // Why what `from...to` changes can't land now (opts.hold), or undefined.
