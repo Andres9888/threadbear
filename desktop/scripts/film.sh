@@ -102,12 +102,24 @@ die() { echo "film: $*" >&2; exit 1; }
 [ -n "$host" ] || die "set FILM_HOST to an ssh host of yours (a Mac with a screen to film on); tinker-desk is Mike's own"
 read -r last_dir last_how <<<"$(remembered)" || true
 use_dir "${FILM_DIR:-${last_dir:-$default_dir}}"
-# Whether Desk Runner there can make and open a file in a folder, with a time
-# limit: ssh reads it while Desk Runner's every open there can sit forever.
-# Without desk()'s cd into it, which nothing could time out.
-desk_can_open() {
-  "${SSH[@]}" "$host" "mkdir -p $1/bin $1/rec $1/fixtures" &&
-    "${SSH[@]}" "$host" "~/.local/bin/desk $(q "perl -e 'alarm 15; exec @ARGV' /bin/sh -c ': > $1/.desk-probe && rm -f $1/.desk-probe'")" >/dev/null 2>&1
+# Check by opening a file. The SSD can still answer stat while macOS holds
+# opens behind a removable-volume prompt. Test both actors before sourcing
+# anything from the folder, and bound the open in each actor's own process.
+probe_film_dir() {
+  local probe
+  probe="$(q perl -e 'alarm 15; exec @ARGV' /bin/sh -c '
+    mkdir -p "$1/bin" "$1/rec" "$1/fixtures" &&
+      probe=$(mktemp "$1/.film-probe.XXXXXX") && rm -f "$probe"
+  ' film-probe "$1")"
+  if [ "$2" = desk ]; then probe="~/.local/bin/desk $(q "$probe")"; fi
+  "${SSH[@]}" "$host" "$probe" >/dev/null 2>&1
+}
+# Check for a previous take without opening its checkout or its mock.env.
+has_active_take() {
+  local status=0
+  "${SSH[@]}" "$host" "pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || pgrep -f '^perl desktop/scripts/film/hold.pl $base ' >/dev/null || pgrep -f '$base/checkout/desktop/scripts/[d]ev-app.ts supervise film$' >/dev/null" || status=$?
+  [ "$status" -le 1 ] || die "couldn't check whether the previous take on $host was still running"
+  return "$status"
 }
 # Who has the host's screen: with fast user switching another account's
 # session can be on the console while ours sits behind it, and then the
@@ -137,7 +149,7 @@ case "$cmd" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --turns) turns="$2"; shift 2 ;;
-        --fixtures) fixtures+=(--fixtures "$base/fixtures/$(basename "$2")"); fix_src+=("$2"); shift 2 ;;
+        --fixtures) fix_src+=("$2"); shift 2 ;;
         --size) size="$2"; shift 2 ;;
         --appearance) appearance="$2"; shift 2 ;;
         --no-build) build=0; shift ;;
@@ -159,9 +171,13 @@ case "$cmd" in
     if "${SSH[@]}" "$host" "pgrep -f '[t]hreadbear-film/.*/stage ' >/dev/null && ! pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null"; then
       die "another checkout is filming on $host (one at a time, as there's one stage)"
     fi
-    # A previous take's app and stage go first, from wherever it was, and
-    # with them its hold on the lock, which the build below waits for.
-    [ "$("${SSH[@]}" "$host" "[ -d $base/checkout ] && echo yes")" != yes ] || there "desktop/scripts/dev-app.sh stop --id film >/dev/null 2>&1; touch $base/stage.stop; for i in \$(seq 1 20); do pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || break; sleep 0.5; done; pkill -f '^perl desktop/scripts/film/hold.pl $base ' || true; rm -f $base/stage.stop $base/stage.json $base/locked $base/go"
+    # Stop a live take before taking the lock again. A leftover checkout by
+    # itself never needs stopping, and may no longer be readable.
+    if has_active_take; then
+      probe_film_dir "$base" ssh || die "can't open the folder of the active take on $host: $base"
+      "${SSH[@]}" "$host" "cd $base/checkout && export TMPDIR=\$(getconf DARWIN_USER_TEMP_DIR) || exit; desktop/scripts/dev-app.sh stop --id film >/dev/null 2>&1; touch $base/stage.stop; for i in \$(seq 1 20); do pgrep -f '[t]hreadbear-film/$key/stage ' >/dev/null || break; sleep 0.5; done; pkill -f '^perl desktop/scripts/film/hold.pl $base ' || true"
+      ! has_active_take || die "the previous take on $host didn't stop"
+    fi
     last_base="$base"
     # Each take tries the SSD (or FILM_DIR) again, as the prompt may have
     # been answered since.
@@ -173,18 +189,23 @@ case "$cmd" in
     # screen asleep so nobody saw it, and start waited 20 minutes on a
     # hold.pl that never ran (23 Nov: ruby's). Checked first, so it fails in
     # seconds rather than after the build.
-    how=""
-    if ! desk_can_open "$base"; then
+    how="" failed_probe=""
+    if ! probe_film_dir "$base" ssh; then
+      failed_probe=SSH
+    elif ! probe_film_dir "$base" desk; then
+      failed_probe="Desk Runner"
+    fi
+    if [ -n "$failed_probe" ]; then
       ssd_base="$base"
-      why="Desk Runner on $host can't open $base (gave up after 15 seconds). Most likely macOS has an unanswered \"would like to access files on a removable volume\" prompt on its screen, for Desk Runner or any other app, and every later request for that disk waits behind it. See it with ssh $host '~/.local/bin/desk \"screencapture -x /tmp/s.png\"' and copy /tmp/s.png back, then answer it on $host."
+      why="$failed_probe on $host can't open $base (gave up after 15 seconds). Most likely macOS has an unanswered \"would like to access files on a removable volume\" prompt on its screen, for Desk Runner or any other app, and every later request for that disk waits behind it. See it with ssh $host '~/.local/bin/desk \"screencapture -x /tmp/s.png\"' and copy /tmp/s.png back, then answer it on $host."
       [ -z "${FILM_DIR:-}" ] || die "$why Or leave FILM_DIR out, and film.sh films from $host's own disk"
       # Its own disk is small (about 47 GB free on Tinker Desk): only the
       # binaries, the scripts and the takes go there, never cargo's target.
       home="$("${SSH[@]}" "$host" 'printf %s "$HOME"')"
       use_dir "$home/threadbear-film"
-      desk_can_open "$base" || die "$why Its own disk's $base didn't open either"
+      probe_film_dir "$base" ssh && probe_film_dir "$base" desk || die "$why Its own disk's $base didn't open either"
       how=fallback
-      if [ "$build" = 0 ]; then
+      if [ "$build" = 0 ] && [ "$failed_probe" = "Desk Runner" ]; then
         "${SSH[@]}" "$host" "for b in threadbear-gpui threadbear-web-helper; do s=$ssd_base/bin/\$b d=$base/bin/\$b; if [ -f \$s ] && { [ ! -f \$d ] || [ \$s -nt \$d ]; }; then cp -p \$s \$d.new && mv \$d.new \$d; fi; done"
       fi
       echo "film: $why Meanwhile it films from $base on $host's own disk, and the other film.sh commands find it there." >&2
@@ -193,6 +214,7 @@ case "$cmd" in
       "${SSH[@]}" "$host" "rm -rf $last_base"
     fi
     remember "${base%/"$key"}" "$how"
+    "${SSH[@]}" "$host" "rm -f $base/stage.stop $base/stage.json $base/locked $base/go"
     [ "$build" = 1 ] || "${SSH[@]}" "$host" "[ -x $base/bin/threadbear-gpui ]" || die "no build in $base yet: film.sh start without --no-build"
     if [ "$build" = 1 ]; then
       echo "Building on $host..." >&2
@@ -209,7 +231,11 @@ case "$cmd" in
     "${SSH[@]}" "$host" "rm -f $base/live-page.html"
     if [ ${#mock_env[@]} -gt 0 ]; then printf 'export %q\n' "${mock_env[@]}" | "${SSH[@]}" "$host" "cat > $base/mock.env"; else "${SSH[@]}" "$host" "rm -f $base/mock.env"; fi
     [ -z "$live_page" ] || rsync -c -e "${SSH[*]}" "$live_page" "$host:$base/live-page.html"
-    for f in "${fix_src[@]+"${fix_src[@]}"}"; do rsync -rlpc --delete -e "${SSH[*]}" "${f%/}/" "$host:$base/fixtures/$(basename "$f")/"; done
+    for f in "${fix_src[@]+"${fix_src[@]}"}"; do
+      fixture="$base/fixtures/$(basename "$f")"
+      rsync -rlpc --delete -e "${SSH[*]}" "${f%/}/" "$host:$fixture/"
+      fixtures+=(--fixtures "$fixture")
+    done
     if [ -n "$turns" ]; then scp -q "$turns" "$host:$base/turns.json"; else "${SSH[@]}" "$host" "rm -f $base/turns.json"; fi
     # The pictures a turns file's threads name (a review's options, paths
     # relative to the file), from a mockups folder beside it.
