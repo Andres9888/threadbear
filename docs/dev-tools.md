@@ -402,6 +402,13 @@ rest, and `tb <command> --help` explains one.
   that a host's system lacks (ImageMagick on a Linux box, installed without
   sudo) goes in `~/.cache/threadbear-check/bin` there: a run's PATH has it
   after the system's own folders.
+- The short ssh setup commands in `desktop/scripts/remote.sh` each have a
+  minute. A timeout returns 255 so an installed app can try another host
+  or retry later. If the first folder setup stalls, the automatic app
+  updater first tries `~/.cache/threadbear-check/gpui-update` on that
+  same trusted Mac. A new cache needs 20 GiB free. This keeps the app building
+  if the main cache volume is waiting on a permission prompt. A transfer
+  times out after three minutes without data. The host queue and the build have their usual time to finish.
 - Tinker Desk's GPUI build folder (`~/.cache/threadbear-check/gpui`) is a
   volume on its external SSD mounted there, not a link (remote.sh refuses
   links on that path). A `--desk` run that sits with no output may be waiting
