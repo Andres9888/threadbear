@@ -589,7 +589,13 @@ mode snapshot can only be lowered by ordinary thread notifications, never raised
 Restricted Claude shells also cannot write the runner data directory directly.
 The shell hook checks the CLI's effective merged sandbox settings on every call;
 inherited exclusions or read exceptions that defeat isolation require Full access
-or removal of the exception. Native settings and instruction sources still load.
+or removal of the exception. `filesystem.allowRead` accepts concrete `~/...`
+paths (such as `~/.ssh`, unless effective `env.HOME` differs from the user's
+home folder) as well as absolute paths when provably disjoint from the runner's
+secrets, while bare `~`, `~/`, `~user/...`, `.` or `..` segments, wildcards,
+variable syntax, dangling or `/proc`/`/dev/fd` symlink chains, paths overlapping
+the runner's secrets, and `~/...` paths widening back to the home folder are
+refused. Native settings and instruction sources still load.
 
 Signed draining authority is a short lease: refreshed each second and capped at
 Ask after five seconds without a valid response, using a monotonic local clock.

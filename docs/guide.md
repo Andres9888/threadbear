@@ -730,6 +730,23 @@ it's a command built from something only known as it runs, like
 URLs, patterns and prompt text in a patch don't count, only what it runs. Even
 once you allow it, a patch from a repo you haven't trusted waits for you in Patches.
 
+On macOS and Linux, shell commands in Ask before edits, Auto and Plan first run
+inside Claude Code's OS sandbox so they can't reach Threadbear's secrets, its
+self-updating checkout or its protected `.threadbear` patch folders (everywhere
+on macOS; the thread's folder, its parents and home on Linux). Claude's sandbox
+also blocks reading `~/.ssh` and other credential stores by default and keeps
+`.git/config` read-only (so `git push -u` fails even when
+`git push origin HEAD` works). To let restricted threads use SSH keys, add
+`"sandbox": { "filesystem": { "allowRead": ["~/.ssh"] } }` to your Claude
+`settings.json` (`~/.claude/settings.json`, or that login's own config folder if
+it isn't linked); setting `"sandbox": { "credentials": { "preset": "none" } }`
+turns off Claude's default read blocks for every credential store (SSH, AWS,
+gcloud, GnuPG and so on), while keeping Threadbear's own secrets locked.
+`sandbox.excludedCommands` isn't allowed below Full access. Separate from the
+sandbox, Auto mode also guards extra folders outside the thread's folder: add
+them to `permissions.additionalDirectories` in Claude's settings, or switch the
+thread to Full access.
+
 The mode belongs to one thread. On the Mac a new thread starts on the
 mode you last picked for one, as it does the model (Plan first aside, which
 is for one task), so if you're unsure about a task, switch it to Ask before
