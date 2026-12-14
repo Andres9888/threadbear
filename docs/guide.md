@@ -647,7 +647,11 @@ With the `livePagesList` experiment on ([Experiments](#experiments)), the app
 keeps one list of every HTML page an agent has shown you in a reply or pinned,
 and every one you've opened, so you can find a page again without remembering
 its thread. **Live pages** in the left bar (⌘6) shows it where the threads
-usually are. The most recently opened, shown or saved page comes first.
+usually are. The overview counts all your pages and projects, even while you
+search. It also shows how many pages are shared, have private links, use data
+tables or only have a web copy. Click **Live pages** again to return to it.
+
+The most recently opened, shown or saved page comes first.
 The project name sits below the title when Threadbear knows it. Hover over
 a row for sharing details, its file and the threads it came from. Search by
 title or use the filter beside the search box to hide one-offs.

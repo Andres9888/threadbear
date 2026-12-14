@@ -50,12 +50,18 @@ Feature: Live pages
     Then the Live pages list in order reads "Share button colours, Settings tabs mockup, Release notes 0.4 preview, Scratch chart, Walk sharing RSVP, Storage options compared, Launch party invite"
 
   @livepages.page @live-pages
-  Scenario: The first page shows until another is picked, each in the main panel
+  Scenario: Live pages opens on the overview and the rail returns to it
     When I open the Live pages page
+    Then the Live pages overview shows "7 Pages, 2 Projects, 2 Shared, 1 Private links, 2 With data tables, 1 Web only"
+    When I pick the live page "Share button colours"
     Then the main panel shows the live page "Share button colours" from "share-button-colours.html"
     When I pick the live page "Release notes 0.4 preview"
     Then the main panel shows the live page "Release notes 0.4 preview" from "release-notes.html"
     And the page "Release notes 0.4 preview" is still counted as opened 4 times
+    When I search the Live pages list for "rsvp"
+    Then the main panel shows the live page "Release notes 0.4 preview" from "release-notes.html"
+    When I click "Live pages" in the activity bar
+    Then the Live pages overview shows "7 Pages, 2 Projects, 2 Shared, 1 Private links, 2 With data tables, 1 Web only"
 
   @livepages.page @live-pages
   Scenario: A saved copy opens inside the app and only opens externally on request
@@ -69,6 +75,7 @@ Feature: Live pages
     And I choose "Remove web copy" in the menu
     Then the Live pages list doesn't show "Launch party invite"
     And the activity bar's "Live pages" button counts 6
+    And the Live pages overview shows "6 Pages, 2 Projects, 1 Shared, 1 Private links, 1 With data tables, 0 Web only"
 
   @livepages.page @live-pages
   Scenario: A file moves after the list arrives and the web copy takes its place
