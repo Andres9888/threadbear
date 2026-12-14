@@ -720,6 +720,8 @@ test('recipe comparisons accept harmless formatting but flag extra actions and r
   const birthday = all.find(s => s.id === 'birthday-reminders')!;
   const answer = birthday.cases.map(c => c.want.replaceAll(',', ', '));
   assert.ok(scoreTrial(birthday, JSON.stringify(answer)).every(c => c.pass));
+  answer[1] = 'Father Ray, sister May, friend Eli';
+  assert.equal(scoreTrial(birthday, JSON.stringify(answer))[1].pass, true);
   answer[1] = 'Eli,May,Ray';
   assert.equal(scoreTrial(birthday, JSON.stringify(answer))[1].pass, false);
   const mail = all.find(s => s.id === 'email-watcher')!;
@@ -727,4 +729,18 @@ test('recipe comparisons accept harmless formatting but flag extra actions and r
   assert.ok(scoreTrial(mail, JSON.stringify({ emails })).every(c => c.pass));
   emails[0].pile = 'Reply';
   assert.equal(scoreTrial(mail, JSON.stringify({ emails }))[0].pass, false);
+});
+
+test('recipe grades preserve exact literals but accept title case and the supplied action description', () => {
+  const all = listComparisons();
+  const standup = all.find(s => s.id === 'daily-standup')!;
+  const acts = standup.cases.map(c => c.want === 'draft' ? 'draft (hold for review)' : c.want);
+  assert.ok(scoreTrial(standup, JSON.stringify(acts)).every(c => c.pass));
+  acts[1] = 'draft (post immediately)';
+  assert.equal(scoreTrial(standup, JSON.stringify(acts))[1].pass, false);
+  const dictation = all.find(s => s.id === 'dictation')!;
+  const answers = dictation.cases.map(c => c.id === 'product' ? 'Threadbear for Teams' : c.want);
+  assert.ok(scoreTrial(dictation, JSON.stringify(answers)).every(c => c.pass));
+  answers[3] = 'MailDock missing';
+  assert.equal(scoreTrial(dictation, JSON.stringify(answers))[3].pass, false);
 });

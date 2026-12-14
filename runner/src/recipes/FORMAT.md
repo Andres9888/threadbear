@@ -180,6 +180,8 @@ draft quality or whether a person found the result useful.
 The default model is `gpt-6-luna`. Use `--model` to choose another.
 The command prints the path to a JSONL file with inputs, answers and scores
 for each complete pair. Pass `--out /absolute/new/file.jsonl` to keep it
-elsewhere. Incomplete pairs make the command fail. On macOS the script hides
+elsewhere. Incomplete pairs make the command fail. Retry a missing pair
+with its original order using e.g. `--from 2 daily-brief` for round two.
+On macOS the script hides
 personal Codex instructions from both calls. Elsewhere use a login without
 global AGENTS files. The model calls never run as part of a landing.

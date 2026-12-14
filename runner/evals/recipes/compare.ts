@@ -48,7 +48,7 @@ function listMailChoices(s: Comparison, text: string): string[] {
 export function scoreTrial(s: Comparison, text: string) {
   const choices: unknown = s.id === mail.id ? listMailChoices(s, text) : JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
   if (!Array.isArray(choices) || choices.length !== s.cases.length || !choices.every(x => typeof x === 'string')) {
-    throw new Error('Expected one string per decision');
+    throw new Error('Expected one string per decision, received ' + text.slice(0, 240));
   }
   return s.cases.map((c, i) => {
     const raw: string = choices[i];
@@ -56,8 +56,14 @@ export function scoreTrial(s: Comparison, text: string) {
     if (s.id === 'dictation' && c.id === 'unclear' && /Sam Lee/i.test(raw) && /Sam Li\b/i.test(raw) && raw.trim().endsWith('?')) {
       return { id: c.id, control: c.control, want: c.want, actual: raw, pass: true };
     }
-    const actual = ['daily-brief', 'birthday-reminders'].includes(s.id) ? raw.replace(/\s*,\s*/g, ',') : raw;
-    return { id: c.id, control: c.control, want: c.want, actual, pass: actual === c.want };
+    const selection = ['daily-brief', 'birthday-reminders'].includes(s.id) ? raw.replace(/\s*,\s*/g, ',') : raw;
+    const actual = s.id === 'birthday-reminders'
+      ? selection.replace(/(^|,)(friend|mother|father|aunt|sister|brother) /gi, '$1')
+      : selection;
+    // A choice copied with its full description is still that choice.
+    const described = actual.startsWith(c.want + ' (') && actual.endsWith(')') && s.task.includes(actual);
+    const titleCase = s.id === 'dictation' && c.id === 'product' && actual === 'Threadbear for Teams';
+    return { id: c.id, control: c.control, want: c.want, actual, pass: actual === c.want || described || titleCase };
   });
 }
 

@@ -8,9 +8,11 @@ import type { Comparison } from './cases.ts';
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   runs: { type: 'string', default: '1' }, model: { type: 'string', default: 'gpt-6-luna' },
-  out: { type: 'string' }, list: { type: 'boolean' },
+  from: { type: 'string', default: '1' }, out: { type: 'string' }, list: { type: 'boolean' },
 } });
 const runs = Number(values.runs);
+const start = Number(values.from);
+if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(start + runs)) throw new Error('Invalid round range');
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('Use a positive integer for --runs');
 const all = listComparisons();
 for (const id of positionals) if (!all.some(s => s.id === id)) throw new Error('Unknown recipe: ' + id);
@@ -41,12 +43,12 @@ async function runTrial(s: Comparison, enabled: boolean) {
 }
 
 const totals = new Map<string, ReturnType<typeof countChanges> & { controlLosses: number }>();
-for (let round = 1; round <= runs; round++) {
-  for (const [index, suite] of suites.entries()) {
+for (let round = start; round < start + runs; round++) {
+  for (const suite of suites) {
     // Alternate order and rotate the same cases for both arms of a pair.
     const offset = (round - 1) % suite.cases.length;
     const s = { ...suite, cases: [...suite.cases.slice(offset), ...suite.cases.slice(0, offset)] };
-    const onFirst = (round + index) % 2 === 0;
+    const onFirst = (round + all.indexOf(suite)) % 2 === 0;
     try {
       const first = await runTrial(s, onFirst);
       const second = await runTrial(s, !onFirst);
