@@ -79,7 +79,7 @@ const quiet = Boolean(args.quiet);
 // default its settings name.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const models = [
-  { id: 'opus', model: 'claude-opus-5-5', title: 'Opus 5.5', description: 'For complex work and everyday tasks', effortLevels: EFFORTS },
+  { id: 'opus', model: 'claude-opus-5-5', supportsFastMode: true, title: 'Opus 5.5', description: 'For complex work and everyday tasks', effortLevels: EFFORTS },
   { id: 'claude-fable-5-1[1m]', model: 'claude-fable-5-1', title: 'Fable 5.1', description: 'For your toughest challenges', effortLevels: EFFORTS },
   { id: 'sonnet', model: 'claude-sonnet-5-5', title: 'Sonnet 5.5', description: 'Most efficient for simpler tasks', effortLevels: EFFORTS },
   { id: 'haiku', model: 'claude-haiku-5-5', title: 'Haiku 5.5', description: 'Fastest for quick answers', effortLevels: EFFORTS },
@@ -460,6 +460,7 @@ let moveLeftBehind = ['1 background job, which gets stopped'];
 // the last threads.move's params, for the specs (mock.moveClone, mock.lastMove).
 let moveClone;
 let lastMove;
+let lastSendSpeed = {};
 // The last archive's thread and verdict, for the specs (mock.lastArchive).
 let lastArchive;
 // The quiet inbox's "Should have shown me" (docs/protocol/threads.md, "Inbox
@@ -567,6 +568,7 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
+    ...(process.env.TB_MOCK_SEND_FAST ? ['sendFastOnce'] : []),
     // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK (ASK_ANSWERS).
     ...(process.env.TB_MOCK_ASK ? ['askBox'] : []),
     // The Live pages list, with TB_MOCK_PAGES_LIST (addLivePagesList).
@@ -1608,6 +1610,7 @@ async function dispatch(client, method, p) {
     }
     case 'threads.send': {
       const t = need(p.threadId);
+      lastSendSpeed = { text: p.text, speed: p.fastOnce ?? 'ordinary' };
       // A message declines any secret card still open, first (docs/
       // protocol/threads.md, "Secrets"), as the real runner does.
       const resolved = new Set(t.events.filter((e) => e.type === 'approval.resolved').map((e) => e.approvalId));
@@ -2905,6 +2908,7 @@ async function dispatch(client, method, p) {
       return { clone: moveClone ?? null };
     case 'mock.lastMove':
       return { params: lastMove ?? null };
+    case 'mock.lastSendSpeed': return lastSendSpeed;
     case 'mock.lastArchive':
       return { params: lastArchive ?? null };
     case 'mock.asked':

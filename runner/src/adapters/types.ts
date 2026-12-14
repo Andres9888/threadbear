@@ -272,7 +272,7 @@ export interface SessionSink {
 
 // id is the runner's turnId; the CLI echoes it so its turns can be told
 // apart from ones it starts by itself.
-export type UserInput = { id?: string; text: string; images: ImageRef[] };
+export type UserInput = { fastOnce?: true; id?: string; text: string; images: ImageRef[] };
 
 // Passed to SessionSink.exited when the session to resume doesn't
 // exist (never started, deleted in the CLI's own app, a moved home): the

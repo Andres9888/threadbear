@@ -264,6 +264,19 @@ When('I right-click Send and choose {string}', async function (this: ThreadbearW
   await this.app.do({ cmd: 'composer-menu', menu: 'send', click: item });
 });
 
+Then('the runner received {string} at {string} speed', async function (this: ThreadbearWorld, text: string, speed: string) {
+  const end = Date.now() + 5000;
+  for (;;) {
+    const out = await this.app.do({ cmd: 'mock', method: 'lastSendSpeed', params: {} });
+    const sent = JSON.parse(out.slice(out.indexOf('{')));
+    if (sent.text === text || Date.now() > end) {
+      assert.deepEqual(sent, { text, speed });
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+});
+
 Then('the schedule editor is open on a new schedule that sends {string}', async function (this: ThreadbearWorld, text: string) {
   type Editor = { isNew: boolean; text: string };
   const editor = await this.until('the schedule editor', (d) => (d as unknown as { scheduleEditor?: Editor }).scheduleEditor);

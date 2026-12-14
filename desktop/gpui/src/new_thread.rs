@@ -223,6 +223,7 @@ impl Threadbear {
         text: String,
         images: Vec<ImageRef>,
         stored: String,
+        fast_once: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -248,6 +249,9 @@ impl Threadbear {
         let mut params = self.with_draft(&logins, |d| {
             d.create_params(&text, image_json, !logins_known)
         });
+        if let Some(provider) = fast_once {
+            params["fastOnce"] = json!(provider);
+        }
         if let Some(runner) = &runner {
             params["runnerId"] = json!(runner);
         }

@@ -1750,6 +1750,51 @@ test('fullNow says Full only once the CLI took it with the sandbox off', async (
   await session.end();
 });
 
+test('Claude Fast is cleared at the result before the next prompt', async () => {
+  assert.equal(modelChoices([{ value: 'opus', displayName: 'Opus', description: '', supportsFastMode: true }])[0].supportsFastMode, true);
+  const { session, state } = start();
+  session.send({ text: 'quick', images: [], fastOnce: true });
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(state.flags, [{ fastMode: true }]);
+  assert.equal(state.sent.length, 1);
+  await state.frame!({ type: 'result', subtype: 'success', fast_mode_state: 'on' });
+  session.send({ text: 'ordinary', images: [] });
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(state.flags, [{ fastMode: true }, { fastMode: null }]);
+  assert.equal(state.sent.length, 2);
+  state.close!();
+});
+
+test('Claude Fast stopped before dispatch never hands over the prompt', async () => {
+  const { session, state } = start();
+  session.send({ text: 'quick', images: [], fastOnce: true });
+  await session.interrupt();
+  await new Promise(r => setImmediate(r));
+  assert.equal(state.sent.length, 0);
+  assert.deepEqual(state.flags, []);
+  state.close!();
+});
+
+test('Claude Fast clears on error and reports unavailable speed', async () => {
+  const { session, state, outputs } = start();
+  session.send({ text: 'quick', images: [], fastOnce: true });
+  await new Promise(r => setImmediate(r));
+  await state.frame!({ type: 'result', subtype: 'error_during_execution', is_error: true, fast_mode_state: 'off' });
+  assert.deepEqual(state.flags, [{ fastMode: true }, { fastMode: null }]);
+  assert.ok(outputs.some(o => o.kind === 'event' && o.event.type === 'system.note' && o.event.text.includes('Fast')));
+  state.close!();
+});
+
+test('Claude Fast retires a session if it cannot restore the usual speed', async () => {
+  const { session, state } = start();
+  session.send({ text: 'quick', images: [], fastOnce: true });
+  await new Promise(r => setImmediate(r));
+  state.failFlags = 1;
+  await state.frame!({ type: 'result', subtype: 'success' });
+  assert.equal(state.options.abortController.signal.aborted, true);
+  await session.end();
+});
+
 test('Claude plan usage uses the matching regular sign-in without sending a turn, even for a year token', async () => {
   const dir = tmpDir();
   const { fn, state } = fakeQuery();

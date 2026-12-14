@@ -3117,6 +3117,37 @@ test('markSeen on an already-seen thread is a no-op and does not emit thread.upd
 
 
 
+test('Send fast once follows only the requested turn and provider', () => {
+  const home = tmpDir();
+  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { sendFastOnce: true } }));
+  const accounts = new FakeAccounts();
+  accounts.learn('claude-3', { models: [{ id: 'opus', model: 'claude-opus-5-5', title: 'Opus', supportsFastMode: true }] });
+  const h = makeHarness(home, {}, { accounts });
+  const { thread } = create(h, { model: 'opus', fastOnce: 'claude' });
+  const s = h.adapter.last;
+  assert.equal(s.sent[0].fastOnce, true);
+  s.init();
+  assert.throws(() => h.runner.send(thread.id, 'steer', [], { fastOnce: 'claude' }), /running/);
+  s.result('interrupted');
+  h.runner.send(thread.id, 'ordinary');
+  assert.equal(s.sent.at(-1)?.fastOnce, undefined);
+  s.result();
+  h.runner.send(thread.id, 'other billing', [], { fastOnce: 'codex' });
+  assert.equal(s.sent.at(-1)?.fastOnce, undefined);
+  assert.ok(h.events(thread.id).some(e => e.type === 'system.note' && e.text.includes('Fast')));
+  s.result();
+  h.runner.send(thread.id, 'fast again', [], { fastOnce: 'claude' });
+  assert.equal(s.sent.at(-1)?.fastOnce, true);
+});
+
+test('Send fast once cannot enable paid speed when the experiment is off', () => {
+  const accounts = new FakeAccounts();
+  accounts.learn('claude-3', { models: [{ id: 'opus', model: 'claude-opus-5-5', title: 'Opus', supportsFastMode: true }] });
+  const h = makeHarness(tmpDir(), {}, { accounts });
+  create(h, { model: 'opus', fastOnce: 'claude' });
+  assert.equal(h.adapter.last.sent[0].fastOnce, undefined);
+});
+
 test('opening the picker refreshes Codex in the background and shares recent reads', async () => {
   const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
   let reads = 0;

@@ -805,6 +805,11 @@ export class RpcServer {
   // its live stream happen in the same tick and nothing can slip between.
   private dispatch(conn: Conn, method: string, p: Record<string, unknown>): unknown {
     const r = this.opts.runner;
+    const fastOnce = p.fastOnce;
+    if ((method === 'threads.create' || method === 'threads.send') && fastOnce !== undefined &&
+        ((fastOnce !== 'claude' && fastOnce !== 'codex') || p.runnerId != null || p.serviceId !== undefined || p.notOwner || p.startedBy || p.origin || p.sender)) {
+      throw bad('Send fast once needs a local message from the user and a supported provider.');
+    }
     // A local tool needs to know whether its handoff can reach the Mac app.
     // Check on the primary, before forwarding to the runner owning the thread.
     if (method === 'threads.showPanel' && !this.opts.onlyOwn) {
@@ -925,6 +930,7 @@ export class RpcServer {
         // (taken out 16 Nov 2026), and it mustn't start outside one.
         if (p.confined === true) throw bad("This asks for a thread shut in a sandbox, which Threadbear no longer has, so it wasn't started.");
         return r.createAfterModelProbe({
+          ...optFastOnce(p),
           text: optString(p, 'text') ?? '',
           images: optImages(p),
           cwd: optString(p, 'cwd'),
@@ -993,7 +999,7 @@ export class RpcServer {
         // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts),
         // as are `notOwner` (it's not Mike's) and `outside` (the sender is
         // held back by outside content, so the receiver is too: runner/outside.ts).
-        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}), ...optSender(p) });
+        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optFastOnce(p), ...optAnswers(p), ...optAskViews(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}), ...optSender(p) });
       case 'threads.edit':
         return r.editMessage(reqString(p, 'threadId'), reqNumber(p, 'seq'), optString(p, 'text') ?? '', optImages(p) ?? [], { stopBackground: p.stopBackground === true });
       case 'threads.interrupt':
@@ -1499,6 +1505,10 @@ function optSendOrigin(p: Record<string, unknown>): { origin?: 'phone' | 'runner
 function optSender(p: Record<string, unknown>): { sender?: { threadId: string; mode: PermissionMode } } {
   const v = p.sender as { threadId?: unknown; mode?: unknown } | undefined;
   return v && typeof v.threadId === 'string' && v.threadId && isPermissionMode(v.mode) ? { sender: { threadId: v.threadId, mode: v.mode } } : {};
+}
+
+function optFastOnce(p: Record<string, unknown>): { fastOnce?: 'claude' | 'codex' } {
+  return p.fastOnce === 'claude' || p.fastOnce === 'codex' ? { fastOnce: p.fastOnce } : {};
 }
 
 // threads.send's answers (Needs you, Answering): short, and only for the

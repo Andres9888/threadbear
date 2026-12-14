@@ -168,6 +168,13 @@ pub(crate) struct SavedBox {
     history: InputHistory,
 }
 
+pub(crate) struct OutgoingMessage {
+    pub text: String,
+    pub images: Vec<ImageRef>,
+    pub answers: Value,
+    pub fast_once: Option<&'static str>,
+}
+
 /// What a refused send gives back: the words and pictures, and the picks that
 /// went with them (AppModel.restoreDraft and the `failed` closure in `send`).
 #[derive(Clone)]
@@ -816,7 +823,7 @@ impl Composer {
     }
 
     /// Whether there's anything to send (ComposerView.canSend).
-    fn can_send(&self, cx: &App) -> bool {
+    pub(crate) fn can_send(&self, cx: &App) -> bool {
         !self.loading_pictures(cx)
             && self.has_send_content(cx)
             && self.paused_coordinator(cx).is_none()
@@ -915,6 +922,15 @@ impl Composer {
     /// at the end of the transcript until the runner has it; it comes back
     /// if the runner doesn't take it.
     pub(crate) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_with_speed(None, window, cx);
+    }
+
+    pub(crate) fn send_with_speed(
+        &mut self,
+        fast_once: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading_pictures(cx) || self.refuse_dead_chip(cx) {
             return;
         }
@@ -933,7 +949,7 @@ impl Composer {
             return;
         }
         if self.thread_id.is_none() {
-            return self.send_new_thread(window, cx);
+            return self.send_new_thread(fast_once, window, cx);
         }
         if self.editing.is_some() {
             return self.send_edit(cx);
@@ -1012,7 +1028,17 @@ impl Composer {
         };
         let is_command = text.trim_start().starts_with('/');
         pane.update(cx, |p, cx| {
-            p.send_message(text, images_to_send, answers, Some(restore), composer, cx)
+            p.send_message(
+                OutgoingMessage {
+                    text,
+                    images: images_to_send,
+                    answers,
+                    fast_once,
+                },
+                Some(restore),
+                composer,
+                cx,
+            )
         });
         if !edits.is_empty() {
             crate::draft_boxes::note_edits_sent(&thread, cx);
@@ -1094,7 +1120,12 @@ impl Composer {
 
     /// `AppModel.send(threadId: nil)`: the new-thread page's box. The words
     /// stay (greyed, locked) until the thread exists; a failure leaves them.
-    fn send_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_new_thread(
+        &mut self,
+        fast_once: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (draft_text, images) = self.draft(cx);
         let text = composer::sent_text(&draft_text, 1).trim().to_string();
         if text.is_empty() && images.is_empty() {
@@ -1103,7 +1134,7 @@ impl Composer {
         let stored = self.input.read(cx).value().to_string();
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| {
-                app.send_new_thread(text, images, stored, window, cx)
+                app.send_new_thread(text, images, stored, fast_once, window, cx)
             });
         }
     }
@@ -2464,6 +2495,8 @@ impl Composer {
             "Resume this coordinator before sending work"
         } else if running {
             "Send (into this turn)"
+        } else if self.fast_provider(cx).is_some() {
+            "Send (Return). Right-click to send fast once"
         } else {
             "Send (Return)"
         };

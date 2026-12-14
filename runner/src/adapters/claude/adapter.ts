@@ -118,13 +118,13 @@ const PENDING_CAP = 1000;
 // Streaming input for query(): the runner pushes one user message per turn
 // and ends it to let the CLI exit.
 class InputQueue implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = [];
+  private items: { message: SDKUserMessage; beforeSend?: () => Promise<boolean> }[] = [];
   private wake: (() => void) | null = null;
   private ended = false;
 
-  push(m: SDKUserMessage): void {
+  push(message: SDKUserMessage, beforeSend?: () => Promise<boolean>): void {
     if (this.ended) throw new Error('input already ended');
-    this.items.push(m);
+    this.items.push({ message, beforeSend });
     this.wake?.();
   }
 
@@ -139,7 +139,10 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 
   async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
     for (;;) {
-      while (this.items.length) yield this.items.shift()!;
+      while (this.items.length) {
+        const { message, beforeSend } = this.items.shift()!;
+        if (!beforeSend || await beforeSend()) yield message;
+      }
       if (this.ended) return;
       await new Promise<void>((r) => (this.wake = r));
       this.wake = null;
@@ -390,6 +393,7 @@ export function modelChoices(rows: ModelInfo[]): ModelChoice[] {
       const levels = row.supportedEffortLevels.filter(isEffortLevel);
       if (levels.length) choice.effortLevels = levels;
     }
+    if (row.supportsFastMode === true) choice.supportsFastMode = true;
     out.push(choice);
   }
   return out;
@@ -618,6 +622,7 @@ class ClaudeSession implements AgentSession {
   private sink: SessionSink;
   private deps: ClaudeAdapterDeps;
   private input = new InputQueue();
+  private speed: 'ordinary' | 'enabling' | 'fast' | 'clearing' = 'ordinary';
   private q!: Query;
   private abort = new AbortController();
   private normalizer: ClaudeNormalizer;
@@ -1355,6 +1360,21 @@ class ClaudeSession implements AgentSession {
         // has coming, and that sent a turn which had called end_turn back
         // to call it (1 Nov 2026, thread cdfccbc3).
         if ((msg as { type?: string }).type === 'result') {
+          // Clear before publishing the result: the runner can synchronously
+          // send the next queued message from its result handler.
+          if (this.speed === 'fast') {
+            this.speed = 'clearing';
+            try {
+              await this.q.applyFlagSettings({ fastMode: null });
+            } catch (error) {
+              this.kill();
+              throw error;
+            }
+            this.speed = 'ordinary';
+            const state = (msg as { fast_mode_state?: string }).fast_mode_state;
+            if (state === 'off' || state === 'cooldown') this.sink.output({ kind: 'event', event: { type: 'system.note', text: 'Claude reported that Fast was unavailable for this reply.' } });
+          }
+
           this.forgetEndTurn();
           this.wake.reset();
           this.owedReply = undefined;
@@ -1742,6 +1762,7 @@ class ClaudeSession implements AgentSession {
     // Far more than a turn is sent, so a restricted one still waiting isn't
     // pushed out of unstarted() by those after it (Codex's third review).
     while (this.notStarted.size > PENDING_CAP) this.handedOver(this.notStarted.keys().next().value!);
+    if (input.fastOnce) this.speed = 'enabling';
     this.input.push({
       type: 'user',
       message: { role: 'user', content: content.length === 1 && content[0].type === 'text' ? input.text : (content as never) },
@@ -1752,7 +1773,21 @@ class ClaudeSession implements AgentSession {
       // With a uuid the CLI reports command_lifecycle frames for the
       // message, which is how its own turns are told apart from this one.
       uuid,
-    } as SDKUserMessage);
+    } as SDKUserMessage, input.fastOnce ? () => this.enableFastOnce() : undefined);
+  }
+
+  // Await the overlay before handing off the prompt. It affects only
+  // this CLI. Never let a refused or interrupted change reach another send.
+  private async enableFastOnce(): Promise<boolean> {
+    if (this.exited || this.input.isEnded || this.abort.signal.aborted) return false;
+    try {
+      await this.q.applyFlagSettings({ fastMode: true });
+      this.speed = 'fast';
+      return !this.exited && !this.abort.signal.aborted;
+    } catch {
+      this.kill();
+      return false;
+    }
   }
 
   // Stop means stop: a message pushed in while the turn ran and still
@@ -1761,6 +1796,7 @@ class ClaudeSession implements AgentSession {
   // the option yet; the CLI advertises it as interrupt_cancel_queued_v1.)
   async interrupt(): Promise<void> {
     if (this.exited) return;
+    if (this.speed === 'enabling') return this.kill();
     await (this.q.interrupt as (opts?: { cancelQueued?: boolean }) => Promise<unknown>)({ cancelQueued: true });
   }
 

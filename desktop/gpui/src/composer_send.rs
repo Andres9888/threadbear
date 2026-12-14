@@ -28,6 +28,47 @@ pub(crate) const SCHEDULE_TITLE: &str = "Schedule…";
 const SEND_BUTTON_NAMES: [&str; 4] = ["Send", "Stop", "Stopping", "Starting the thread"];
 
 impl Composer {
+    /// Only a fresh, local turn. Never offer paid speed on Stop, an edit,
+    /// a command, or a follow-up going into a turn already in progress.
+    pub(crate) fn fast_provider(&self, cx: &App) -> Option<&'static str> {
+        let app = self.app.upgrade()?;
+        let app = app.read(cx);
+        if !app.experiment_on("sendFastOnce")
+            || self.editing.is_some()
+            || self.chips_busy(cx) != (false, false)
+            || self.has_review_pane_picks(cx)
+            || !self.can_send(cx)
+            || self.thread_id.is_none()
+                && (app.new_thread.creating || app.new_thread.picks.service.is_some())
+            || self
+                .thread_id
+                .as_deref()
+                .is_some_and(|id| crate::thread::sending_now(id, cx))
+        {
+            return None;
+        }
+        let data = self.chip_data(cx);
+        if data.away.is_some() || data.summary.as_ref()?.busy() {
+            return None;
+        }
+        let text = self.input.read(cx).value();
+        if text.trim_start().starts_with('/')
+            || threadbear_core::terminal::bang_command(&text).is_some()
+        {
+            return None;
+        }
+        let settings = data.settings()?;
+        let model = settings.effective_model()?;
+        if !threadbear_core::logins::choice_for(&model, settings.choices())?.supports_fast_mode {
+            return None;
+        }
+        match settings.provider.as_str() {
+            "claude" => Some("claude"),
+            "codex" => Some("codex"),
+            _ => None,
+        }
+    }
+
     /// Whether Send offers to send later: the runner keeps schedules, and
     /// the box's thread (or new one) is on this Mac's.
     pub(crate) fn schedules_from_send(&self, cx: &App) -> bool {
@@ -61,7 +102,8 @@ impl Composer {
     /// right-click menu and the arrow beside it, when there's something
     /// for them to offer.
     pub(crate) fn with_send_menu(&self, button: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        if !self.schedules_from_send(cx) {
+        let schedules = self.schedules_from_send(cx);
+        if !schedules && self.fast_provider(cx).is_none() {
             return button;
         }
         let composer = cx.entity().downgrade();
@@ -77,7 +119,7 @@ impl Composer {
             .app
             .upgrade()
             .is_none_or(|a| a.read(cx).settings.shows_send_later_arrow());
-        if !shows_arrow {
+        if !shows_arrow || !schedules {
             return menu_on_button.into_any_element();
         }
         let for_arrow = composer;
@@ -111,7 +153,7 @@ impl Composer {
     }
 }
 
-/// The quick times, then Schedule…, for the arrow and the right-click alike.
+/// Send fast once, then the quick times and Schedule…, on both menus.
 fn send_menu(
     menu: PopupMenu,
     composer: &WeakEntity<Composer>,
@@ -121,8 +163,43 @@ fn send_menu(
     let Some(c) = composer.upgrade() else {
         return menu;
     };
-    let reset = c.read(cx).token_reset_at(cx);
     let mut menu = menu;
+    if let Some(provider) = c.read(cx).fast_provider(cx) {
+        let composer = composer.clone();
+        let cost = if provider == "claude" {
+            "Paid credits"
+        } else {
+            "More usage"
+        };
+        menu = menu.item(
+            PopupMenuItem::new("Send fast once")
+                .icon(crate::icons::symbol("bolt").text_color(crate::style::recommended_star(cx)))
+                .shortcut(cost)
+                .on_click(move |_, window, cx| {
+                    let composer = composer.clone();
+                    let run = move |window: &mut Window, cx: &mut App| {
+                        if let Some(c) = composer
+                            .upgrade()
+                            .filter(|c| c.read(cx).fast_provider(cx) == Some(provider))
+                        {
+                            c.update(cx, |c, cx| c.send_with_speed(Some(provider), window, cx));
+                        }
+                    };
+                    if let Some(owner) = owner_window {
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |_, window, cx| run(window, cx));
+                        });
+                    } else {
+                        run(window, cx);
+                    }
+                }),
+        );
+        if !c.read(cx).schedules_from_send(cx) {
+            return menu;
+        }
+        menu = menu.separator();
+    }
+    let reset = c.read(cx).token_reset_at(cx);
     for choice in send_later::choices(&Local::now(), reset) {
         let composer = composer.clone();
         let preset = choice.preset;

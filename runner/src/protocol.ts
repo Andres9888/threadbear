@@ -80,6 +80,7 @@ export function isEffortLevel(v: unknown): v is EffortLevel {
 // One row of a CLI's model picker: `id` is what to send as a thread's model,
 // `model` the full id it runs as.
 export type ModelChoice = {
+  supportsFastMode?: true;
   id: string;
   model: string;
   title: string;

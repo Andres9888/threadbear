@@ -273,6 +273,19 @@ Feature: The chips under the message box
     When I right-click Send and choose "Schedule…"
     Then the schedule editor is open on a new schedule that sends "Check the backups tonight"
 
+  @composer.schedulefromsend @send-fast-once
+  Scenario: One fast reply from the Send menu leaves Return alone
+    When I type "Which file is it?" in the composer
+    Then right-clicking Send doesn't offer "Send fast once"
+    When I pick "Opus 5.5" from the "model" menu
+    Then the model chip says "Claude · Opus 5.5"
+    And right-clicking Send offers "Send fast once | Schedule…"
+    When I right-click Send and choose "Send fast once"
+    Then the runner received "Which file is it?" at "claude" speed
+    When I type "And the line?" in the composer
+    And I press Return
+    Then the runner received "And the line?" at "ordinary" speed
+
   # The arrow beside Send and its quick times are the GPUI app's; the Swift
   # app is frozen.
   @composer.schedulefromsend

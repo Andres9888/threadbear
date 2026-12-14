@@ -2023,3 +2023,20 @@ test('unstarted names a message held while starting, a steer in flight or refuse
   complete(h, 'u2');
   await h.session.end();
 });
+
+test('Codex Fast uses the one-turn override and leaves the thread tier alone', async () => {
+  const [fast, other] = codexModelChoices([{ id: 'sol', serviceTiers: [{ id: 'priority' }] }, { id: 'other', serviceTiers: [{ id: 'ultrafast' }] }]);
+  assert.equal(fast.supportsFastMode, true);
+  assert.equal(other.supportsFastMode, undefined);
+  const h = await open({});
+  await started(h);
+  for (const id of ['first', 'second']) {
+    h.session.send({ id, text: id, images: [], ...(id === 'first' ? { fastOnce: true } : {}) });
+    const { params } = await turnStarts(h, id);
+    assert.equal(params.serviceTierForTurn, id === 'first' ? 'priority' : undefined);
+    assert.equal(params.serviceTier, undefined);
+    complete(h, id);
+    await waitFor(() => h.rec.results().length === (id === 'first' ? 1 : 2));
+  }
+  await h.session.end();
+});

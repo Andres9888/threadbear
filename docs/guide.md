@@ -1765,6 +1765,11 @@ To hide the arrow, turn off Settings > Appearance > Message box > Show
 the Send later arrow; right-clicking Send still offers the same menu.
 A schedule sends only words, so pictures in the box stay there.
 
+With the **Send fast once** experiment, right-click Send on a local, idle
+thread or a new one with a draft. If the model supports Fast, **Send fast
+once** sends immediately and applies only to that reply. Claude uses paid
+credits and Codex uses more of your allowance. Return sends as usual.
+
 The Scheduled view lists them under Active, Paused and Done, with
 when each runs next. One that starts a new thread each time keeps the
 pool the composer was on when you made it, so each run starts on

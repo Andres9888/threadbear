@@ -56,7 +56,7 @@ pub(crate) struct AwayRunner {
 }
 
 impl ChipData {
-    fn settings(&self) -> Option<ChipSettings<'_>> {
+    pub(crate) fn settings(&self) -> Option<ChipSettings<'_>> {
         let thread = self.summary.as_ref()?;
         Some(ChipSettings {
             logins: &self.logins,

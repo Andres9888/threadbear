@@ -61,6 +61,18 @@ can play them in the transcript; larger ones stay on the Mac and appear as
 video file chips. All chunk files in Convex are tracked in `commandFiles` and
 deleted when the command finishes, cancels, expires or lapses.
 
+## Send fast once
+
+With the sendFastOnce experiment, the desktop may give a local
+`threads.create` or `threads.send` the provider in `fastOnce`. Only the
+owner can request it. An ordinary send omits it. It applies to one new
+turn, never to steering, a thread preference, a schedule or a different
+provider a pool picked. At dispatch the actual login and model must still
+offer Fast. Otherwise the message goes at normal speed with a note.
+Claude uses a temporary flag cleared at the result, Codex uses
+`turn/start.serviceTierForTurn`. Neither changes the user's saved settings.
+Older runners advertise no support and ignore the field.
+
 ## Queued calls
 
 Claude Code asks about one tool call at a time, and only asks about the

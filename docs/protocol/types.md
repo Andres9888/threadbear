@@ -95,6 +95,7 @@ type ModelChoice = {
   model: string         // the full id it runs as ("claude-opus-5-5")
   title: string         // "Opus 5.5"
   description?: string
+  supportsFastMode?: true // the login offers Fast for this model (local desktop only)
   effortLevels?: EffortLevel[] // absent when the model takes no effort level
   defaultEffort?: EffortLevel  // the model's own level, when the CLI says (Codex)
 }

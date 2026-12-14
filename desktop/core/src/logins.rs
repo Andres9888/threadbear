@@ -23,6 +23,8 @@ pub struct ModelChoice {
     #[serde(default, deserialize_with = "crate::wire::list")]
     pub effort_levels: Vec<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
+    pub supports_fast_mode: bool,
+    #[serde(default, deserialize_with = "crate::wire::field")]
     pub default_effort: Option<String>,
 }
 

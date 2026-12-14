@@ -467,6 +467,7 @@ export function codexModelChoices(rows: unknown[]): ModelChoice[] {
       const levels = row.supportedReasoningEfforts.map((e) => (e as { reasoningEffort?: unknown })?.reasoningEffort).filter(isEffortLevel);
       if (levels.length) choice.effortLevels = levels;
     }
+    if (Array.isArray(row.serviceTiers) && row.serviceTiers.some(tier => tier?.id === 'priority')) choice.supportsFastMode = true;
     if (isEffortLevel(row.defaultReasoningEffort)) choice.defaultEffort = row.defaultReasoningEffort;
     out.push(choice);
   }
@@ -1341,6 +1342,8 @@ export class CodexSession implements AgentSession {
       ...turnPolicy(this.opts.coordinator?.role === 'coordinator' ? 'ask' : this.mode),
       summary: 'detailed',
     };
+    // serviceTier would also change every subsequent turn.
+    if (input.fastOnce) params.serviceTierForTurn = 'priority';
     if (input.id) params.clientUserMessageId = input.id;
     // Codex keeps the folder, model and effort set on a turn for the turns
     // after it, so each is sent when it's set (the folder only when it moved).

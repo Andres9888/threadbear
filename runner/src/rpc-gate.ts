@@ -196,6 +196,7 @@ export class CallerGate {
     // runner or another (runner/reviews.ts, byOwner). Never a thread's,
     // Full access or not (Codex's review, 9 Dec 2026).
     if (method === 'reviews.respond') throw new RpcError(ErrorCode.notAllowed, "Answering a design review is the user's to do, in the review beside the thread.");
+    if ((method === 'threads.create' || method === 'threads.send') && p.fastOnce !== undefined) throw new RpcError(ErrorCode.notAllowed, 'Only the user can choose Send fast once.');
     if (method === 'threads.create' && p.warmId !== undefined) {
       const { warmId: _w, ...rest } = p;
       p = rest;

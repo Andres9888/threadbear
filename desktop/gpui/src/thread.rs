@@ -1433,9 +1433,12 @@ impl ThreadPane {
 
     pub(crate) fn send(&mut self, text: String, answers: Option<Value>, cx: &mut Context<Self>) {
         self.send_message(
-            text,
-            Vec::new(),
-            answers.unwrap_or(Value::Null),
+            crate::composer::OutgoingMessage {
+                text,
+                images: Vec::new(),
+                answers: answers.unwrap_or(Value::Null),
+                fast_once: None,
+            },
             None,
             WeakEntity::new_invalid(),
             cx,
@@ -1490,13 +1493,17 @@ impl ThreadPane {
     /// restarting. Sends when it's back."). `draft` is what to give back.
     pub(crate) fn send_message(
         &mut self,
-        text: String,
-        images: Vec<ImageRef>,
-        answers: Value,
+        message: crate::composer::OutgoingMessage,
         draft: Option<crate::composer::RestoreDraft>,
         composer: WeakEntity<Composer>,
         cx: &mut Context<Self>,
     ) {
+        let crate::composer::OutgoingMessage {
+            text,
+            images,
+            answers,
+            fast_once,
+        } = message;
         // Sending moves on from whatever went wrong before; a send that
         // fails says so again.
         self.error = None;
@@ -1565,6 +1572,9 @@ impl ThreadPane {
         // runner refuses it rather than passing it to any other (Daybreak 113).
         let mut params =
             json!({ "threadId": thread_id, "text": text, "runnerId": self.summary.runner_id });
+        if let Some(provider) = fast_once {
+            params["fastOnce"] = json!(provider);
+        }
         if !images.is_empty() {
             params["images"] = json!(images
                 .iter()
