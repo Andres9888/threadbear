@@ -98,14 +98,20 @@ q() { printf '%q ' "$@"; }
 there() { "${SSH[@]}" "$host" "$env_there; $1"; }
 desk() { "${SSH[@]}" "$host" "~/.local/bin/desk $(q "$env_there; $1")"; }
 devapp() { there "desktop/scripts/dev-app.sh $(q "$@") --id film"; }
-get_film_instance_field() {
-  local field="$1" result
-  if result="$(devapp "instance-$field" 2>&1)"; then
+get_film_instance_field() (
+  local field="$1" result errors fallback status=0 unsupported
+  errors="$(mktemp -t film-instance)" || return 1
+  trap 'rm -f -- "$errors"' EXIT
+  unsupported="dev-app: unknown command instance-$field (--help lists them)"
+  result="$(devapp "instance-$field" 2>"$errors")" || status=$?
+  if [ "$status" -eq 0 ]; then
+    cat "$errors" >&2
     printf '%s\n' "$result"
-  elif [ "$result" = "dev-app: unknown command instance-$field (--help lists them)" ]; then
+  elif [ "$status" -eq 1 ] && grep -Fxq -- "$unsupported" "$errors"; then
+    grep -Fxv -- "$unsupported" "$errors" >&2 || true
     # An active take can still be running the old checkout. Its dev-app
     # already exports the helpers for the exact, account-owned state folder.
-    there ". runner/scripts/find-node.sh && film_node=\$(threadbear_find_node) &&
+    fallback=". runner/scripts/find-node.sh && film_node=\$(threadbear_find_node) &&
       FILM_INSTANCE_FIELD=$(q "$field") \"\$film_node\" --input-type=module -e $(q '
         import { join } from "node:path";
         import { alive, CHECKOUT, readInstance, running, stateRoot } from "./desktop/scripts/dev-app.ts";
@@ -118,11 +124,12 @@ get_film_instance_field() {
           console.log(instance.app);
         }
       ')"
+    there "/bin/bash -c $(q "$fallback")"
   else
-    printf '%s\n' "$result" >&2
-    return 1
+    cat "$errors" >&2
+    return "$status"
   fi
-}
+)
 format_film_app_pid_command() {
   printf 'sed -nE %s %s' "$(q 's/.*"app":([0-9]+).*/\1/p')" "$(q "$1/app.json")"
 }
@@ -376,6 +383,7 @@ case "$cmd" in
     fi
     there "[ -d mock-runner/node_modules ] || (. runner/scripts/find-node.sh && n=\"\$(threadbear_find_node)\" && PATH=\"\${n%/*}:\$PATH\" npm ci --silent --prefix mock-runner)
       clang -fobjc-arc -O -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework IOKit desktop/scripts/film/stage.m -o $base/stage"
+    there "rm -f -- $(q "$base/relaunch.old" "$base/relaunch.pid")" || die "couldn't clear the previous relaunch markers"
     # The host's build-and-measurement lock first (film/hold.pl), so the app's
     # window and the stage never land in another thread's --desk run.
     desk "(perl desktop/scripts/film/hold.pl $base $base/stage $stage_size >$base/stage.log 2>&1 </dev/null &)"
@@ -455,14 +463,13 @@ EOF
         *) die "waiting for $host's build-and-measurement lock failed (exit $rc)" ;;
       esac
     done
-    there "rm -f -- $(q "$base/relaunch.old" "$base/relaunch.pid")"
     if ! desk "desktop/scripts/dev-app.sh start --film --mock --id film --no-build --appearance $(q "$appearance") --size $(q "$size") ${fixtures[*]+${fixtures[*]}}"; then
       there "touch $base/stage.stop"
       die "the app didn't start"
     fi
     if ! pid="$(get_film_instance_field pid)" || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
       there "touch $(q "$base/stage.stop")" || true
-      if get_film_instance_field dir >/dev/null 2>&1; then devapp stop >/dev/null 2>&1 || true; fi
+      devapp stop >/dev/null 2>&1 || true
       die "couldn't find the app's pid"
     fi
     # Long enough for all the stage's own waits (making the display 20s, the
