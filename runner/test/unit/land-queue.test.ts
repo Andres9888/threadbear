@@ -48,9 +48,10 @@ test('Threadbear checks for unused exports before joining the queue and still ch
   const { root, main } = makeRepo();
   commit(main, {
     'scripts/unused-exports-allow.txt': '',
-    'scripts/unused-exports.mjs': 'throw Error("the early check must use the runner’s scanner");',
+    'scripts/unused-exports.mjs': "export * from '../runner/src/unused-exports.mjs'; throw Error('use the shipped scanner');",
+    'runner/src/unused-exports.mjs': fs.readFileSync(path.resolve(import.meta.dirname, '../../src/unused-exports.mjs'), 'utf8'),
     'runner/src/helper.ts': 'export const helper = 1;',
-    'runner/src/use.ts': "import { helper } from './helper.ts'; console.log(helper);",
+    'runner/bin/tb': "#!/usr/bin/env node\nimport { helper } from '../src/helper.ts'; console.log(helper);",
     'check.sh': `#!/bin/sh
 echo checked >> '${root}/checks'
 `,
@@ -59,7 +60,7 @@ echo checked >> '${root}/checks'
   const t = makeBranch(main);
   const opts = capture();
   const queued = () => land(t, { ...opts.opts, readCheck: async () => './check.sh --quick' });
-  commit(t.path, { 'runner/src/use.ts': 'console.log(1);' }, 'Remove the last import');
+  commit(t.path, { 'runner/bin/tb': '#!/usr/bin/env node\nconsole.log(1);' }, 'Remove the last import');
   // The local checkout can have ignored files that the remote check never sees.
   fs.appendFileSync(path.join(main, '.git', 'info', 'exclude'), '\nrunner/src/local.ts\n');
   write(t.path, { 'runner/src/local.ts': "import { helper } from './helper.ts';" });

@@ -2588,9 +2588,9 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
   if (!fs.existsSync(path.join(t.mainCheckout, 'scripts/unused-exports.mjs')) ||
       !fs.existsSync(path.join(t.mainCheckout, 'scripts/unused-exports-allow.txt'))) return;
 
-  // Match check.sh's inputs. A rename can remove the last import too.
+  // Include extensionless Node commands, and both sides of renames.
   const changed = await git(t.path, ['diff', '--no-renames', '--name-only', '-z', ready.base, ready.commit]);
-  const relevant = /\.(?:[cm]?[jt]s|[jt]sx|html)$|(?:^|\/)package\.json$|^scripts\/unused-exports-allow\.txt$/;
+  const relevant = /\.(?:[cm]?[jt]s|[jt]sx|html)$|(?:^|\/)package\.json$|(?:^|\/)bin\/[^./]+$|^scripts\/unused-exports-allow\.txt$/;
   const files = changed.stdout.split('\0');
   // Let the combined check decide a change to the scanner itself. An
   // older runner may not yet recognise an import the new scanner supports.
@@ -2601,7 +2601,7 @@ async function findUnusedExportsProblem(t: LandTarget, ready: { base: string; co
   // A newer scanner may already be on main while this runner catches up.
   // Only the full check can decide a disagreement between versions.
   const source = await gitOut(t.path, ['show', `${ready.commit}:runner/src/unused-exports.mjs`]);
-  if (source !== undefined && source !== fs.readFileSync(scanner, 'utf8').trim()) return;
+  if (source !== fs.readFileSync(scanner, 'utf8').trim()) return;
   const packages = await gitOut(t.path, ['show', `${ready.commit}:runner/package.json`]);
   if (packages) {
     const parserVersion = (text: string) => /"oxc-parser"\s*:\s*"([^"]+)"/.exec(text)?.[1];
