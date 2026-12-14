@@ -134,6 +134,20 @@ test("another Mac gets a message's pictures, and each file from the backend", as
 });
 
 
+test('a scheduled coordinator stays in Hibernating after idle compaction on every route', async () => {
+  const { views, refused } = await threeWays((p) => {
+    p.coordinate('p_pantry');
+    p.looseEnds({ title: 'Daily check', at: '2099-01-01T00:00:00Z' });
+    p.endTurn({ needs: 'nothing' });
+    p.compactWhileIdle();
+  });
+  assert.deepEqual(refused, []);
+  for (const view of Object.values(views)) {
+    assert.equal(view.waitState, 'scheduled');
+    assert.equal(view.needs, 'nothing');
+  }
+});
+
 test('a coordinator and its questions, reads and replies are the same on every route', async () => {
   for (const read of [false, true]) {
     const { views, refused } = await threeWays((p) => {

@@ -2826,6 +2826,10 @@ export class Coordinators {
       if (!cur || cur.rt.turn || row.tasks.some((t) => t.run && ['queued', 'running'].includes(t.run.status))) return;
       if (cur.rec.provider !== 'claude' && cur.rec.provider !== 'codex') return;
       if (row.state !== 'active' || !this.deps.enabled() || (cur.rec.contextTokens ?? 0) < 100_000) return;
+      // A failed command could replace the open card. Try again after
+      // the next turn, when there is no decision or queued work to displace.
+      const { card, cleared } = this.deps.host.getCardState(cur.rec);
+      if (cur.rec.queue.length || (card?.needs === 'you' && !cleared)) return;
       this.wake(row, '/compact Keep the project charter, current task identities, open questions, decisions and unfinished user requests. The runner supplies the current shared project records on the next message.');
     }, tokens >= 150_000 ? 0 : COMPACT_MS));
   }

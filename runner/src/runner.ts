@@ -368,6 +368,8 @@ export type Turn = {
   command?: boolean;
   // A compaction or clear cannot schedule another compaction on this context.
   skipIdleCompaction?: boolean;
+  // Only the runner's own /compact can carry a quiet result forward.
+  idleCompaction?: true;
   // A compaction, review or clear: the CLI can't take words into it, so
   // they wait for the next turn. A skill's turn is an ordinary one.
   noSteer?: boolean;
@@ -3459,7 +3461,9 @@ export class Runner {
     if (msg.outside) rt.turn.outside = msg.outside;
     // Holds switched off: nothing this turn passes on is held (runner/outside.ts).
     if ((msg.outside || rec.outside) && this.outsideHoldOn()) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
-    rt.turn.skipIdleCompaction = /^\/(compact|clear)(?:\s|$)/i.test(msg.text.trimStart());
+    const maintenance = /^\/(compact|clear)(?:\s|$)/i.exec(msg.text.trimStart());
+    rt.turn.skipIdleCompaction = Boolean(maintenance);
+    if (msg.origin === 'runner' && maintenance?.[1]?.toLowerCase() === 'compact') rt.turn.idleCompaction = true;
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
     if (!isCarryOn(msg)) rt.turn.newWork = true;
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
@@ -4715,6 +4719,15 @@ export class Runner {
       if (said.nextPick) body.nextPick = said.nextPick;
       if (said.nextSuggested !== undefined) body.nextSuggested = said.nextSuggested;
       body.needsFrom = said.from;
+    } else if (outcome === 'completed' && turn.idleCompaction && !turn.sawText) {
+      // An empty completion would look like a new reply until the first read.
+      // Use the effective card (a postponed decision can be quiet now), or
+      // the read position for a plain reply. Never mark the conversation read.
+      const { card, cleared } = this.getCardState(rec);
+      if (card ? cleared || card.needs === 'nothing' : rec.lastSeenSeq >= rec.lastTurnCompletedSeq) {
+        body.needs = 'nothing';
+        if (prevNext) Object.assign(body, prevNext);
+      }
     }
     // Here rather than only in end_turn's handler: a refused end_turn
     // leaves the asks in the reply's text, and that thread never heard
@@ -7258,6 +7271,16 @@ export class Runner {
     this.checkInboxEmpty();
   }
 
+  getCardState(rec: ThreadRecord) {
+    const card = rec.needs?.seq === rec.lastTurnCompletedSeq ? rec.needs : undefined;
+    const asks = card?.asks;
+    const active = card && asks && this.coordinators?.activeAsks(rec.id, asks, card.seq);
+    // Every ask settled elsewhere (a coordinator's task board, a rule
+    // approved or dismissed in Librarian): nothing is left on it for him.
+    const cleared = Boolean(asks?.length && (active?.length === 0 || (!this.coordinators?.forThread(rec.id) && asks.every((_, i) => card!.resolved?.includes(i)))));
+    return { card, asks, active, cleared };
+  }
+
   summary(st: ThreadState, opts?: { loadPatches?: boolean }): ThreadSummary {
     const { rec, rt } = st;
     const running = rec.status === 'running' || rec.status === 'starting';
@@ -7266,13 +7289,8 @@ export class Runner {
     // phone push until they're done and the agent has had its say on them.
     // Asks the agent said wait for its shell jobs count them too.
     const afterJobs = this.asksHeld(st);
-    const card = rec.needs?.seq === rec.lastTurnCompletedSeq ? rec.needs : undefined;
+    const { card, asks, active, cleared } = this.getCardState(rec);
     const unfinished = running || this.awaitingShells(st, Boolean(card)) || (this.coordinators?.forThread(rec.id) ? afterJobs : agentsStillWorking(background, afterJobs));
-    const asks = card?.asks;
-    const active = card && asks && this.coordinators?.activeAsks(rec.id, asks, card.seq);
-    // Every ask settled elsewhere (a coordinator's task board, a rule
-    // approved or dismissed in Librarian): nothing is left on it for him.
-    const cleared = Boolean(asks?.length && (active?.length === 0 || (!this.coordinators?.forThread(rec.id) && asks.every((_, i) => card!.resolved?.includes(i)))));
     const pendingReviews = rec.reviews?.filter((review) => review.status === 'pending' && this.coordinators?.reviewAskVisible(rec.id, review.id) !== false);
     // A coordinator can do background work while the same decision is open.
     // Keep that attention signal steady instead of retracting and pushing it again.
