@@ -1057,9 +1057,11 @@ test('Daybreak 252: a shell command whose file becomes a link while its card wai
   fs.writeFileSync(path.join(outside, 'x'), 'secret');
   fs.symlinkSync('notes.txt', path.join(dir, 'alias.txt'));
   const { state, outputs } = start([], { cwd: dir }, { neverAsk: NEVER_ASK_TOOLS, alwaysAsk: ALWAYS_ASK_TOOLS }, async (req) => {
-    if ((req.wholeInput as { command?: string } | undefined)?.command === 'cat notes.txt') {
-      fs.rmSync(path.join(dir, 'notes.txt'));
-      fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'notes.txt'));
+    const command = (req.wholeInput as { command?: string } | undefined)?.command;
+    if (command === 'cat notes.txt' || command === 'cat alias.txt more.txt') {
+      const file = path.join(dir, command === 'cat notes.txt' ? 'notes.txt' : 'more.txt');
+      fs.rmSync(file);
+      fs.symlinkSync(path.join(outside, 'x'), file);
     }
     return { decision: 'allowAlways' };
   });
@@ -1070,6 +1072,9 @@ test('Daybreak 252: a shell command whose file becomes a link while its card wai
   assert.equal(r.behavior, 'deny');
   assert.equal(r.message, LINKED_WHILE_WAITING);
   assert.ok(!outputs.some((o) => o.kind === 'allowRules' && o.rules.includes('Bash(cat notes.txt)')), 'and no rule kept');
+  // A word that was a link already doesn't hide one that became one.
+  fs.writeFileSync(path.join(dir, 'more.txt'), 'more');
+  assert.equal((await ask('cat alias.txt more.txt', 'w3')).behavior, 'deny');
   state.close!();
 });
 

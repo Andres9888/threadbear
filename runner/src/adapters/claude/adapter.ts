@@ -24,7 +24,7 @@ import { placePictures } from '../../pictures.ts';
 import { EDIT_TOOLS, cardDecisive, cardInput, toolTitle, tooLongForCard } from '../../tools.ts';
 import { agentPath, agentPaths, codeWriteNote, codeWriteReason, inPatchFolder, PATCH_FOLDER_REFUSED, patchFolderDenies, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure, sessionExposed } from '../../patch-exposure.ts';
-import { shellTargetsBound, type Bound } from '../../command-targets.ts';
+import { linkedWords, shellTargetsBound, type Bound } from '../../command-targets.ts';
 import path from 'node:path';
 import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
@@ -1559,7 +1559,10 @@ class ClaudeSession implements AgentSession {
     // Answered on an earlier card, with the call it was queued behind.
     const ruleHeld = this.ruleHeld.delete(o.toolUseID);
     const answered = sub ? undefined : this.queuedAnswers.get(o.toolUseID);
-    if (answered && ruleHeld) this.queuedAnswers.delete(o.toolUseID);
+    const shell = (name === 'Bash' || name === 'Monitor') && typeof input.command === 'string' ? { command: input.command, cwd: this.shellCwds.get(o.toolUseID) ?? this.opts.cwd } : undefined;
+    // A queued shell command naming a link now (an earlier call in the reply
+    // may have made it) gets a card of its own.
+    if (answered && (ruleHeld || (shell && this.mode !== 'full' && this.shellLinks(shell).size))) this.queuedAnswers.delete(o.toolUseID);
     else if (answered) {
       this.queuedAnswers.delete(o.toolUseID);
       if (answered.decision === 'deny') return { behavior: 'deny', message: QUEUED_DENIED, toolUseID: o.toolUseID, decisionClassification: 'user_reject' };
@@ -1616,8 +1619,7 @@ class ClaudeSession implements AgentSession {
     // A shell command whose words weren't links when the card went up and
     // are by the answer was approved as something else (Codex's and ACP's
     // cards do the same).
-    const shell = (name === 'Bash' || name === 'Monitor') && typeof input.command === 'string' ? { command: input.command, cwd: this.shellCwds.get(o.toolUseID) ?? this.opts.cwd } : undefined;
-    const linkedBefore = shell !== undefined && ruleTargetsBound(shell.command, shell.cwd, this.opts.cwd) === 'link';
+    const linkedBefore = shell ? this.shellLinks(shell) : undefined;
     let ans: Awaited<ReturnType<SessionSink['requestApproval']>>;
     try {
       ans = await this.sink.requestApproval({
@@ -1643,7 +1645,7 @@ class ClaudeSession implements AgentSession {
     // one saved in Plan first (Daybreak 232), or wherever the card didn't
     // offer one (Gemini's sixth review).
     const decision = (code || this.mode === 'plan' || !offerAlways) && ans.decision === 'allowAlways' ? 'allow' : ans.decision;
-    if ((decision === 'allow' || decision === 'allowAlways') && shell && !linkedBefore && this.mode !== 'full' && ruleTargetsBound(shell.command, shell.cwd, this.opts.cwd) === 'link') {
+    if ((decision === 'allow' || decision === 'allowAlways') && shell && linkedBefore && this.mode !== 'full' && [...this.shellLinks(shell)].some((w) => !linkedBefore.has(w))) {
       return { behavior: 'deny', message: LINKED_WHILE_WAITING, toolUseID: o.toolUseID };
     }
     switch (decision) {
@@ -1697,6 +1699,18 @@ class ClaudeSession implements AgentSession {
           toolUseID: o.toolUseID,
           decisionClassification: 'user_reject',
         };
+    }
+  }
+
+  // The words of a shell call that go through a link, from where it runs in
+  // the thread's folder (none from outside it, which a rule never covers).
+  private shellLinks(shell: { command: string; cwd: string }): Set<string> {
+    if (this.mode === 'full') return new Set();
+    if (ruleTargetsBound('true', shell.cwd, this.opts.cwd) === 'link') return new Set(['.']);
+    try {
+      return linkedWords(shell.command, fs.realpathSync.native(shell.cwd));
+    } catch {
+      return new Set();
     }
   }
 

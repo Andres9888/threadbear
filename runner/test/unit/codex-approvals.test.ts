@@ -536,6 +536,48 @@ test('Daybreak 252: files a program names by itself, remote lookups, long words,
   assert.equal(sb('cat docs/out/x; ls *'), 'link');
 });
 
+// Opus's review of the fourth round (13 Dec 2026).
+test('Daybreak 252: quoted numbers, .. paths, builtins after options, sed and git options, gh values, cp abbreviations', () => {
+  const { dir, outside } = repo();
+  fs.symlinkSync(outside, path.join(dir, 'docs', 'out'));
+  fs.symlinkSync(path.join(outside, 'x'), path.join(dir, '1'));
+  const sb = (cmd: string) => shellTargetsBound(cmd, dir);
+  // Only unquoted digits right before < or > are a file number.
+  assert.equal(sb('cp payload 1&>/dev/null'), 'link');
+  assert.equal(sb(`cat '1'>out`), 'link');
+  assert.equal(sb('cat docs/summary.txt 2>/dev/null'), 'bound');
+  // A program reached through .. is a program, not a file of the folder's.
+  assert.equal(sb(`timeout 5 ../../../../../../bin/sh -c 'cat x'`), 'unknown');
+  assert.equal(sb('ls src/node'), 'bound');
+  // eval anywhere, a builtin after a start word's options, coproc, repeat.
+  assert.equal(sb(`time -p eval 'cat x'`), 'unknown');
+  assert.equal(sb('command -p . ./x'), 'unknown');
+  assert.equal(sb(`coproc eval 'cat x'`), 'unknown');
+  assert.equal(sb(`repeat 2 cat x`), 'unknown');
+  // sed: only the options it knows.
+  if (process.platform === 'darwin') assert.equal(sb(`sed -I '' 's/^/x/w docs/y' docs/summary.txt`), 'unknown');
+  assert.equal(sb(`sed --e='1e id' docs/summary.txt`), 'unknown');
+  assert.equal(sb('sed --fi=evil.sed docs/summary.txt'), 'unknown');
+  assert.equal(sb(`sed -l 5 '1e id' docs/summary.txt`), 'unknown');
+  assert.equal(sb(`sed -n 's/a/b/p' docs/summary.txt`), 'bound');
+  if (process.platform === 'darwin') assert.equal(sb(`sed -i .bak 's/a/b/' docs/summary.txt`), 'bound');
+  // git: -c after a global option's value, options that run programs.
+  assert.equal(sb(`git -C . -c core.fsmonitor=x status`), 'unknown');
+  assert.equal(sb(`git fetch --upload-pack=x .`), 'unknown');
+  assert.equal(sb(`git grep -Ox foo`), 'unknown');
+  assert.equal(sb('rg --hostname-bin=x foo'), 'unknown');
+  // A gh option's value that's itself the value of another isn't a message.
+  fs.symlinkSync(path.join(outside, 'x'), path.join(dir, 'notes.txt'));
+  assert.equal(sb('gh release create v1 -t -t notes.txt'), 'link');
+  assert.equal(sb('gh pr create -t notes.txt'), 'bound', 'a title');
+  // cp's long options by any prefix.
+  fs.mkdirSync(path.join(dir, 'build'));
+  assert.equal(sb('cp --targ=build docs/summary.txt'), 'unknown');
+  assert.equal(sb('cp --rec docs build'), 'unknown');
+  // A carriage return is part of a word.
+  assert.deepEqual(shellSegments('cat a\rb')?.map((g) => g.words), [['cat', 'a\rb']]);
+});
+
 // Gemini's review of the first round (13 Dec 2026).
 test('Daybreak 252: a missing folder before .., clustered options and links followed inside a folder all stop a rule', () => {
   const { dir, outside } = repo();
