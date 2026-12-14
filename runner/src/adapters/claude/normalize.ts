@@ -654,7 +654,7 @@ export function rateLimitReading(info: AnyMsg | undefined): { windows: UsageWind
   // rateLimitType not listed above, like "overage", or no utilization):
   // the event's own reset does, or the block would never end, as a Claude
   // login is never rechecked (UsageStore.record).
-  const resetsAt = info.resetsAt;
+  const resetsAt = info.resetsAt ?? (info.rateLimitType === 'overage' ? info.overageResetsAt : undefined);
   const unexplained = blocked && !windows.some((w) => w.remainingPercent < 1 && w.resetsAt);
   if (unexplained && typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0) return { windows, blocked, blockedUntil: resetsAt * 1000 };
   return { windows, blocked };

@@ -357,11 +357,10 @@ export class UsageStore {
 
   // Other runners' readings (setShared from sync.ts, with this runner's own
   // rows left out). Only owner readings count. Keep the newest non-stale
-  // windows and, separately, the latest active spend deadline per login.
+  // windows and, separately, the latest spend deadline per login.
   setShared(rows: SharedReading[]): void {
     const next = new Map<string, { at: number; usage: AccountUsage }>();
     const limits = new Map<string, SharedLimit>();
-    const now = this.clock.now();
     for (const r of rows) {
       const at = Date.parse(r.usage?.readAt ?? '');
       if (r.byOwnerKey !== true || !r.email || !Number.isFinite(at) || !Array.isArray(r.usage.windows)) continue;
@@ -369,23 +368,35 @@ export class UsageStore {
       // Stale refers to Token Stats' windows. The absolute end of a
       // refusal still stands even when those numbers have gone stale.
       const end = findSpendLimitEnd(r, at);
-      if (end !== undefined && end > (limits.get(key)?.until ?? now)) limits.set(key, { at, until: end });
+      if (end !== undefined && end > (limits.get(key)?.until ?? 0)) limits.set(key, { at, until: end });
       if (r.usage.stale) continue;
       const have = next.get(key);
-      // At equal times prefer the original over an older runner's copy
-      // that lost the deadline, even after the real deadline passes.
-      if (!have || at > have.at || (at === have.at && end !== undefined)) {
-        // A valid spend limit is timed separately even after it expires.
-        // Other blocks, including an unreadable deadline, use the old estimate.
-        const usage = end === undefined ? r.usage : { ...r.usage, blocked: false };
-        next.set(key, { at, usage });
+      // A legacy echo may still say blocked after the sender woke.
+      const original = at === have?.at && have.usage.source === 'shared' && r.usage.source !== 'shared';
+      if (!have || at > have.at || original) next.set(key, { at, usage: r.usage });
+    }
+    // Keep even an elapsed deadline in memory. An older runner may echo
+    // that same reading without its deadline, and an existing wait may
+    // still name the weekly reset when the receiving Mac comes online.
+    for (const [key, limit] of limits) {
+      const row = next.get(key);
+      if (row?.usage.blocked && (row.at === limit.at || row.usage.spendLimitUntil || (row.usage.source === 'shared' && row.at <= limit.until && spendLimited(row.usage)))) {
+        row.usage = { ...row.usage, blocked: false };
       }
     }
     const changed = limits.size !== this.sharedSpendLimits.size || [...limits].some(([key, limit]) => this.sharedSpendLimits.get(key)?.until !== limit.until);
+    const previous = this.sharedSpendLimits;
     this.sharedSpendLimits = limits;
     if (this.sharedScope && changed) this.persist();
     this.shared = next;
-    this.changed(false);
+    // A late poll can be the first news of an already elapsed deadline.
+    // The login still looks available, but its queued turn needs a recheck.
+    const forced: string[] = [];
+    if (changed) for (const id of this.known.keys()) {
+      const retryAt = this.sharedSpendRetryAt(id);
+      if (retryAt !== undefined && retryAt <= this.clock.now() && retryAt !== this.sharedSpendRetryAt(id, previous)) forced.push(id);
+    }
+    this.changed(false, [], forced);
   }
 
   // Email and plan for titles: limits.json first (it comes from the
@@ -424,14 +435,13 @@ export class UsageStore {
 
   // Keep shared timers separate from blockedUntil. A new local reading
   // must never copy another Mac's wait into this Mac's persisted block.
-  sharedSpendLimitUntil(accountId: string): number | undefined {
+  sharedSpendRetryAt(accountId: string, limits = this.sharedSpendLimits): number | undefined {
     const account = this.known.get(accountId);
-    if (!account || account.provider !== 'claude' || !this.sharedSpendLimits.size) return undefined;
+    if (!account || account.provider !== 'claude' || !limits.size) return undefined;
     const live = this.live.get(accountId);
     const email = live?.email ?? account.email ?? this.effectiveBaseline(account, live)?.email;
     if (!email) return undefined;
-    const end = this.sharedSpendLimits.get(`claude:${email.toLowerCase()}`)?.until;
-    return end !== undefined && end > this.clock.now() ? end : undefined;
+    return limits.get(`claude:${email.toLowerCase()}`)?.until;
   }
 
   // Whether the live block is a Claude spend limit's (markRanDry), still on.
@@ -650,7 +660,10 @@ export class UsageStore {
   private persist(): void {
     if (!this.writes) return;
     const doc: UsageFile = { version: 1, accounts: Object.fromEntries(this.live) };
-    if (this.sharedScope && this.sharedSpendLimits.size) doc.shared = { scope: this.sharedScope, limits: Object.fromEntries(this.sharedSpendLimits) };
+    if (this.sharedScope && this.sharedSpendLimits.size) {
+      const active = [...this.sharedSpendLimits].filter(([, limit]) => limit.until > this.clock.now());
+      if (active.length) doc.shared = { scope: this.sharedScope, limits: Object.fromEntries(active) };
+    }
     try {
       atomicWriteFileSync(this.usageFile, JSON.stringify(doc, null, 2) + '\n');
     } catch (err) {

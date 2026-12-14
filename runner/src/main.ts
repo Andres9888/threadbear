@@ -719,7 +719,7 @@ async function main(): Promise<void> {
     usage: {
       record: (accountId, reading) => (draining ? runner.publish({ method: 'drain.usage', params: { accountId, reading } }) : usage.record(accountId, reading)),
       blockedUntil: (accountId) => usage.blockedUntil(accountId),
-      sharedSpendLimitUntil: (accountId) => usage.sharedSpendLimitUntil(accountId),
+      sharedSpendRetryAt: (accountId) => usage.sharedSpendRetryAt(accountId),
       spendLimitHeld: (accountId) => usage.spendLimitHeld(accountId),
       onChange: (fn) => usage.onChange(fn),
     },

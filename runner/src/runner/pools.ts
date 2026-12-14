@@ -229,7 +229,7 @@ export const poolsPart = {
     const now = this.clock.now();
     const mem = this.ranDry.get(accountId);
     const local = mem !== undefined && mem > now ? mem : this.usage?.blockedUntil?.(accountId);
-    const end = Math.max(local ?? 0, this.usage?.sharedSpendLimitUntil?.(accountId) ?? 0);
+    const end = Math.max(local ?? 0, this.usage?.sharedSpendRetryAt?.(accountId) ?? 0);
     return end > now ? end : undefined;
   },
 
@@ -1081,6 +1081,40 @@ export const poolsPart = {
     return !!current && modelLoginOk(current, this.turnModel(rec, current, now));
   },
 
+  // A wait made before sync may name the weekly reset or the wrong
+  // login. Reuse the usual pool calculation so local and model limits
+  // still apply. The scheduled prompt may already be due after a sleep.
+  refreshSpendWait(this: Runner, st: ThreadState, now: number): number {
+    const { rec } = st;
+    const wait = rec.waitingForRoom!;
+    const until = Date.parse(wait.until);
+    if (until <= now || !this.usage?.sharedSpendRetryAt || st.rt.deleted || st.rt.turn || this.bucket(rec) !== 'inbox' || rec.carryOnAtReset === false) return until;
+    const pool = this.poolById(rec.poolId) ?? { id: '', title: 'this login', accountIds: [rec.accountId] };
+    // If a peer stops sharing, the remaining local hold may now end earlier.
+    const active = pool.accountIds.some(id => (this.usage?.sharedSpendRetryAt?.(id) ?? 0) > now || this.usage?.spendLimitHeld?.(id));
+    const own = this.usage.sharedSpendRetryAt(rec.accountId);
+    if (own !== undefined && own <= now && own + WAIT_SLACK_MS < until && rec.queue[0]?.waitForRoom === 'reset' && pool.accountIds.includes(rec.accountId)) {
+      const account = this.poolTurnAccounts(rec, pool, this.usableAccounts(), true).find(a => a.id === rec.accountId);
+      if (account && modelLoginOk(account, this.turnModel(rec, account, now))) {
+        const due = own + WAIT_SLACK_MS;
+        if (due > now) {
+          rec.waitingForRoom = { until: new Date(due).toISOString(), accountId: rec.accountId };
+          this.markDirty(st);
+        }
+        return due;
+      }
+    }
+    if (!active) return until;
+    const next = this.poolRoomWait(rec, pool, this.usableAccounts(), now, true);
+    if (!next.accountId || (next.waitUntil === wait.until && next.accountId === wait.accountId)) return until;
+    // Never postpone a check on an unrelated login that may now be back.
+    const nextAt = Date.parse(next.waitUntil);
+    if (nextAt > until && (this.usage.sharedSpendRetryAt(wait.accountId ?? rec.accountId) ?? 0) <= now) return until;
+    rec.waitingForRoom = { until: next.waitUntil, accountId: next.accountId };
+    this.markDirty(st);
+    return nextAt;
+  },
+
   // One timer for every thread waiting for room, at the earliest `until`
   // (looked at again at least hourly, like snoozes). Also run when the
   // logins, their usage or the pools change, and when a thread comes over
@@ -1097,15 +1131,7 @@ export const poolsPart = {
       for (const st of [...this.threads.values()]) {
         const w = st.rec.waitingForRoom;
         if (!w) continue;
-        // A wait made before sync knew the spend deadline may name a
-        // later weekly reset. Look again at the retry time. endWait still
-        // checks the login and the selected model before sending anything.
-        const retryAt = this.usage?.sharedSpendLimitUntil?.(w.accountId ?? st.rec.accountId);
-        if (retryAt !== undefined && retryAt + WAIT_SLACK_MS < Date.parse(w.until)) {
-          st.rec.waitingForRoom = { ...w, until: new Date(retryAt + WAIT_SLACK_MS).toISOString() };
-          this.markDirty(st);
-        }
-        const t = Date.parse(w.until);
+        const t = this.refreshSpendWait(st, now);
         if (!(t > now)) this.endWait(st);
         else {
           const early = this.earlyLogin(st);

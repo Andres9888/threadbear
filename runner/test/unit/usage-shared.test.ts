@@ -130,7 +130,7 @@ test('a shared spend deadline stands on its own when the plan readings have gone
   assert.equal(account?.spendLimitUntil, iso(130));
   usage.setShared([]);
   assert.equal(usage.usageFor(GMAIL), undefined);
-  assert.equal(usage.sharedSpendLimitUntil(GMAIL.id), undefined);
+  assert.equal(usage.sharedSpendRetryAt(GMAIL.id), undefined);
 });
 
 test('a shared spend limit survives a restart before sync, until its original end or removal', () => {
@@ -143,19 +143,43 @@ test('a shared spend limit survives a restart before sync, until its original en
   assert.equal(restart('elsewhere').usageFor(GMAIL), undefined);
   const again = restart();
   assert.equal(again.usageFor(GMAIL)?.spendLimitUntil, until);
-  assert.equal(again.sharedSpendLimitUntil(GMAIL.id), Date.parse(until));
+  assert.equal(again.sharedSpendRetryAt(GMAIL.id), Date.parse(until));
   again.setShared([]);
   assert.equal(restart().usageFor(GMAIL), undefined);
 });
 
-test('an older runner echoing the same reading cannot extend a short spend limit', () => {
+for (const stale of [true, false]) test(`an older runner echoing the same reading cannot extend a short spend limit (stale: ${stale})`, () => {
   const { usage, clock } = store();
   const row = { provider: 'claude' as const, email: GMAIL.email, byOwnerKey: true };
   usage.setShared([
     { ...row, usage: reading(0, 80, { blocked: true, source: 'shared', notice: 'Individual spend limit reached' }) },
-    { ...row, usage: reading(0, 80, { blocked: true, spendLimitUntil: iso(10) }) },
+    { ...row, usage: reading(0, 80, { blocked: true, stale, spendLimitUntil: iso(10) }) },
   ]);
   clock.advance(10 * 60_000);
+  assert.equal(usage.usageFor(GMAIL)?.blocked, undefined);
+});
+
+for (const source of ['live', 'tokenStats'] as const) test(`the original unblocked ${source} reading beats a legacy spend-limit copy with the same timestamp`, () => {
+  const { usage, clock } = store();
+  clock.advance(11 * 60_000);
+  const row = { provider: 'claude' as const, email: GMAIL.email, byOwnerKey: true };
+  usage.setShared([
+    { ...row, usage: reading(0, 80, { blocked: true, source: 'shared', notice: 'Individual spend limit reached' }) },
+    { ...row, usage: reading(0, 80, { source }) },
+  ]);
+  assert.equal(usage.usageFor(GMAIL)?.blocked, undefined);
+});
+
+test('a later independent refusal on an older runner keeps its own estimate', () => {
+  const { usage, clock } = store();
+  const row = { provider: 'claude' as const, email: GMAIL.email, byOwnerKey: true };
+  usage.setShared([
+    { ...row, usage: reading(0, 80, { blocked: true, spendLimitUntil: iso(30) }) },
+    { ...row, usage: reading(25, 75, { blocked: true, source: 'live', notice: 'Individual spend limit reached' }) },
+  ]);
+  clock.advance(31 * 60_000);
+  assert.equal(usage.usageFor(GMAIL)?.blocked, true);
+  clock.advance(24 * 60_000);
   assert.equal(usage.usageFor(GMAIL)?.blocked, undefined);
 });
 

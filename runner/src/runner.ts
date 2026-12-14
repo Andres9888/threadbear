@@ -287,7 +287,7 @@ export type UsageSink = {
   record(accountId: string, reading: UsageReading): void;
   // When a live timed block expires, if still active (UsageStore.blockedUntil).
   blockedUntil?(accountId: string): number | undefined;
-  sharedSpendLimitUntil?(accountId: string): number | undefined;
+  sharedSpendRetryAt?(accountId: string): number | undefined;
   // Whether that block is a Claude spend limit's (UsageStore.spendLimitHeld).
   spendLimitHeld?(accountId: string): boolean;
   // Fired when what it knows changes enough to tell clients (UsageStore's
@@ -1415,7 +1415,9 @@ export class Runner {
     this.armPrWatch();
     // Threads hibernating until GitHub workflow runs finish (runner/ci-runs.ts).
     this.resumeRunsWaits();
-    // Waits for room are in thread.json, so they outlive a restart.
+    // Connect the saved spend deadlines to local login ids before the
+    // first check of waits restored from thread.json.
+    this.accountsShown = accountsKey(this.safeAccounts());
     this.armRoomTimer();
     // So are waits for the network.
     this.armNetTimer(true);
@@ -1426,7 +1428,6 @@ export class Runner {
       this.log.warn('could not look over the rule cards', { error: String((e as Error)?.message ?? e) });
     }
     this.log.info('runner loaded threads', { count: this.threads.size });
-    this.accountsShown = accountsKey(this.safeAccounts());
     this.poolsShown = JSON.stringify(this.pools());
     if (!opts.deferBackground) this.startBackground();
   }
