@@ -339,6 +339,12 @@ export class CodexCopies {
     return (await this.gate(v.binary)).result;
   }
 
+  async checkKept(version: string): Promise<InstallOutcome> {
+    const gate = await this.regate(version);
+    if (!gate) return { kind: 'failed', message: `Could not check Codex ${version}`, output: '' };
+    return gate.missing.length ? { kind: 'held', ...gate, output: '' } : { kind: 'ready', added: gate.added, output: '' };
+  }
+
   // Updates the hold in place (its missing list, its thread), if it's
   // still that version's.
   updateHold(version: string, patch: Partial<CodexHold>): void {

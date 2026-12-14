@@ -77,7 +77,7 @@ export type CliUpdatesDeps = {
   acp?: { providers: Provider[]; binary(p: Provider): string | undefined; updateArgs(p: Provider): string[] };
 };
 
-type UpdateOptions = { automatic?: boolean; version?: string; force?: boolean; bootstrap?: boolean };
+type UpdateOptions = { skipCandidate?: boolean; automatic?: boolean; version?: string; force?: boolean; bootstrap?: boolean };
 
 const ACP_UPDATE_TIMEOUT_MS = 5 * 60_000;
 // How long an ACP agent's "nothing newer" stands before Update is offered again.
@@ -259,12 +259,14 @@ export class CliUpdates {
       if (this.acpProviders().includes(p) && !this.configOff(p)) this.track(p, this.updateAcp(p));
       return this.list();
     }
+    if (p === 'codex') this.cancelCodexRetry();
     this.startUpdate(p, o);
     return this.list();
   }
 
   setPolicy(p: Provider, policy: CliPolicy): CliStatus[] {
     if (!MANAGED.includes(p)) return this.list();
+    if (p === 'codex' && policy !== 'auto' && this.retryOptions.codex?.automatic) this.cancelCodexRetry();
     this.ps(p).policy = policy;
     this.save();
     this.changed();
@@ -512,6 +514,15 @@ export class CliUpdates {
     if (p === 'codex' && this.managedCodex() && this.policy(p) !== 'off') await this.recheckHold();
     if (this.policy(p) !== 'auto') return;
     const latest = this.st[p]?.latestVersion;
+    if (p === 'codex' && !asked && latest) {
+      // A successful fallback overwrites the displayed status, but the
+      // install history remembers which candidate failed across restarts.
+      const last = this.copies.state().installs.findLast((row) => row.version === latest);
+      if (last?.result === 'failed' && this.d.clock.now() - Date.parse(last.at) < 30 * 60_000) {
+        if (!this.copies.currentVersion()) this.startUpdate('codex', { automatic: true, bootstrap: true, skipCandidate: true });
+        return;
+      }
+    }
     if (p === 'codex' && this.managedCodex() && !this.copies.currentVersion()) {
       // First start with updates on: install a copy of our own.
       this.startUpdate('codex', { bootstrap: true, automatic: true });
@@ -520,9 +531,6 @@ export class CliUpdates {
     const installed = this.installed[p];
     if (!latest || !installed || compareVersions(installed, latest) >= 0) return;
     if (p === 'codex' && this.copies.state().hold?.version === latest) return;
-    const last = this.st[p]?.update;
-    if (p === 'codex' && !asked && last?.state === 'failed' && last.targetVersion === latest &&
-        last.finishedAt && this.d.clock.now() - Date.parse(last.finishedAt) < 30 * 60_000) return;
     this.startUpdate(p, { automatic: true });
   }
 
@@ -606,12 +614,18 @@ export class CliUpdates {
 
   // ---- updating
 
+  private cancelCodexRetry(): void {
+    if (!this.retryOptions.codex) return;
+    delete this.retryOptions.codex;
+    const name = 'retry:codex:1';
+    this.timers.get(name)?.cancel();
+    this.timers.delete(name);
+    this.setUpdate('codex', { state: 'unchanged', finishedAt: this.iso() });
+  }
+
   private startUpdate(p: Provider, o: UpdateOptions, attempt = 1): void {
     if (this.running[p] || this.stopped) return;
-    if (p === 'codex' && o.automatic && this.policy(p) !== 'auto') {
-      this.finish(p, { state: 'unchanged' });
-      return;
-    }
+    if (p === 'codex' && o.automatic && this.policy(p) !== 'auto') return;
     const target = o.version ?? this.st[p]?.latestVersion;
     if (this.d.hooks.restartPending()) {
       this.setUpdate(p, { state: 'waiting', targetVersion: target, waitingFor: ['the runner restart'] });
@@ -682,7 +696,8 @@ export class CliUpdates {
       return;
     }
     try {
-      await this.installCodex(target, o);
+      if (o.skipCandidate) await this.installFallback(target, o);
+      else await this.installCodex(target, o);
     } finally {
       this.copies.unlock();
     }
@@ -695,7 +710,7 @@ export class CliUpdates {
   }
 
   private async installCodex(target: string, o: UpdateOptions): Promise<void> {
-    if (o.automatic && (this.stopped || this.policy('codex') !== 'auto')) return this.finish('codex', { state: 'unchanged' });
+    if (o.automatic && (this.stopped || this.policy('codex') !== 'auto')) return this.setUpdate('codex', { state: 'unchanged', finishedAt: this.iso() });
     const state = this.copies.state();
     // "Go back": an older version asked for by name. The one left behind
     // is held, or the next check would put it straight back from its kept
@@ -706,13 +721,14 @@ export class CliUpdates {
       this.finish('codex', { state: 'unchanged', targetVersion: target });
       return;
     }
-    // A kept version ("Go back", or a held one being forced) is already
-    // here: no download, and it passed the checks when it was installed.
-    if (this.copies.has(target) && (o.force || state.hold?.version !== target)) {
+    // Several kept versions may have failed the protocol check. Only the
+    // newest hold is displayed, so recheck before reusing any other copy.
+    const kept = this.copies.has(target);
+    if (kept && o.force) {
       this.activateCodex(target, [], wentBackFrom);
       return;
     }
-    if (this.copies.has(target) && state.hold?.version === target) {
+    if (kept && state.hold?.version === target) {
       // A first start whose latest was held and kept, and whose tested
       // version didn't install then: that's still the one to try.
       if (o.bootstrap && target !== this.d.codex.testedVersion && !this.copies.currentVersion()) return this.installFallback(target, o);
@@ -720,10 +736,11 @@ export class CliUpdates {
       return;
     }
     this.setUpdate('codex', { state: 'running', targetVersion: target, message: `Installing Codex ${target}` });
-    const r = await this.copies.install(target, { force: o.force });
+    const r = kept ? await this.copies.checkKept(target) : await this.copies.install(target, { force: o.force });
+    if (o.automatic && (this.stopped || this.policy('codex') !== 'auto')) return this.setUpdate('codex', { state: 'unchanged', finishedAt: this.iso() });
     if (r.kind === 'failed') {
       this.copies.cleanPartials();
-      this.copies.recordFailure(target, r.message);
+      if (!unpublished(r.output, target)) this.copies.recordFailure(target, r.message);
       this.history.append({ at: this.iso(), provider: 'codex', action: 'install', ok: false, version: target, message: r.message, output: r.output });
       // On a first start, a latest that won't install still leaves the
       // tested version to try.
@@ -739,6 +756,11 @@ export class CliUpdates {
     }
     this.history.append({ at: this.iso(), provider: 'codex', action: 'install', ok: true, version: target, output: r.output });
     if (r.kind === 'held') {
+      // A fallback that also fails must not replace the newer hold.
+      if (state.hold && compareVersions(state.hold.version, target) > 0) {
+        if (o.bootstrap && target !== this.d.codex.testedVersion) return this.installFallback(target, o);
+        return this.finish('codex', { state: 'unchanged', targetVersion: target, message: `Codex ${target} is incompatible` });
+      }
       const reason = 'the app-server protocol changed';
       this.copies.setHold({ version: target, reason, missing: r.missing, ...(r.added.length ? { added: r.added } : {}) });
       this.regated.add(target);
@@ -749,7 +771,6 @@ export class CliUpdates {
       this.finish('codex', { state: 'unchanged', targetVersion: target, message: `Codex ${target} is held back because ${reason}.` });
       return;
     }
-    if (o.automatic && (this.stopped || this.policy('codex') !== 'auto')) return this.finish('codex', { state: 'unchanged', targetVersion: target });
     this.activateCodex(target, r.added, wentBackFrom);
   }
 

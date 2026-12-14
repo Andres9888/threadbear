@@ -1027,6 +1027,11 @@ test('Codex bootstrap tries the newest known good release if a newer one cannot 
   t.u.check('codex');
   await t.u.settled();
   assert.equal(of(t.u.list(), 'codex').installedVersion, latestPin);
+  t.u.start();
+  t.clock.advance(60_000);
+  await t.u.settled();
+  t.u.stop();
+  assert.deepEqual(t.npm.installs(), ['9.9.9', latestPin]);
 });
 
 test('automatic Codex retries respect Notify and back off only the failed version', async () => {
@@ -1064,4 +1069,40 @@ test('a Codex release whose signed bundles are still publishing waits for the ne
   assert.equal(fetch.mock.callCount(), 2);
   assert.equal(of(t.u.list(), 'codex').update?.state, 'unchanged');
   assert.match(of(t.u.list(), 'codex').update?.message ?? '', /next check/);
+});
+
+test('an incompatible bootstrap fallback cannot displace a newer hold', async () => {
+  const t = setup({ latest: { codex: '9.9.9' }, cfg: { cliUpdates: { claude: 'off', codex: 'auto', checkMinutes: 60, keepCodexVersions: 4 } } });
+  for (const version of ['9.9.9', latestPin]) fs.writeFileSync(path.join(t.root, 'drop-' + version), '');
+  t.u.start();
+  await t.u.settled();
+  t.clock.advance(60_000);
+  await t.u.settled();
+  t.u.stop();
+  assert.equal(of(t.u.list(), 'codex').installedVersion, '0.164.0');
+  assert.equal(of(t.u.list(), 'codex').hold?.version, '9.9.9');
+  const again = t.make();
+  again.start();
+  await again.settled();
+  again.update('codex', { version: latestPin });
+  await again.settled();
+  assert.equal(of(again.list(), 'codex').installedVersion, '0.164.0');
+  assert.equal(of(again.list(), 'codex').hold?.version, '9.9.9');
+  again.stop();
+});
+
+test('cancelling a deferred automatic Codex install leaves manual updates alone', async () => {
+  const t = setup();
+  t.hooks.pending = true;
+  t.u.check('codex');
+  await t.u.settled();
+  assert.equal(of(t.u.list(), 'codex').update?.state, 'waiting');
+  t.u.setPolicy('codex', 'notify');
+  t.hooks.pending = false;
+  t.u.update('codex', { version: '0.164.0' });
+  await t.u.settled();
+  t.clock.advance(60_000);
+  await t.u.settled();
+  assert.equal(of(t.u.list(), 'codex').update?.state, 'succeeded');
+  assert.deepEqual(t.notices, []);
 });
