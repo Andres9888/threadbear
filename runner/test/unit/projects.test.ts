@@ -2824,3 +2824,37 @@ test('workspace librarian links only an open task shown for this project, once, 
   );
   assert.ok(events.items.every((i) => i.by === 'librarian'));
 });
+
+
+test('Tasks keeps ideas saved for later out of stale cleanup and attributes other closures', async () => {
+  let store!: ProjectTaskStore;
+  const prompts: string[] = [];
+  let close: Record<string, unknown> = {};
+  const s = setup({
+    models: (p) => {
+      if (!p.prompt.includes('nobody has changed lately')) return reply({});
+      prompts.push(p.prompt);
+      return reply({ close });
+    },
+    tasks: (projects, home) => (store = new ProjectTaskStore({
+      home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true,
+      publish: () => {}, source: () => undefined, projectExists: (id) => Boolean(projects.find(id)),
+    })),
+  });
+  const p = s.projects.create({ title: 'Trip', by: 'mike' });
+  const saved = store.create({ projectId: p.id, list: 'Backlog', title: 'Try kayaking', by: 'you' });
+  const next = store.create({ projectId: p.id, list: 'Up next', title: 'Pack shoes', by: 'you' });
+  const old = store.create({ projectId: p.id, state: 'doing', title: 'Book a room', by: 'agent' });
+  close = Object.fromEntries([saved, next, old].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
+  s.h.clock.advance(STALE_MS + TASKS_FIRST_MS);
+  await tick(8);
+  await s.librarian.keepTasks();
+  assert.match(prompts.join(' '), /Book a room/);
+  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes/);
+  assert.equal(store.get(saved.id)?.state, 'todo');
+  assert.equal(store.get(next.id)?.state, 'todo');
+  assert.equal(store.get(old.id)?.state, 'done');
+  const page = await store.activity({ taskId: old.id });
+  assert.equal(page.items.at(-1)?.by, 'librarian');
+  assert.equal(page.items.at(-1)?.body, 'Room is booked');
+});

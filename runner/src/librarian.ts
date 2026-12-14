@@ -2207,6 +2207,10 @@ export class Librarian {
       const parents = getOpenTaskAncestors(tasks);
       for (const t of tasks) {
         if (t.state === 'done' || t.state === 'dropped' || parents.has(t.id) || !isStale(t, now)) continue;
+        // Captured ideas can sit for weeks by design. Also never judge
+        // a task against a project it has since been moved out of.
+        if (store.workspace?.() && t.type === 'task' && t.state === 'todo' && (t.list === 'Backlog' || t.list === 'Up next')) continue;
+        if (t.projectIds && !t.projectIds.includes(t.projectId)) continue;
         const judged = this.tasksJudged.get(t.id);
         if (judged && judged.snapshot === getTaskSnapshot(t) && now - judged.at < STALE_MS) continue;
         const list = byProject.get(t.projectId) ?? [];
@@ -2287,7 +2291,10 @@ export class Librarian {
         const details = live.details ? `${live.details}\n\n${note}` : note;
         const fits = details.length <= TASK_TEXT_MAX;
         const answer = shown.type === 'question' && state === 'done' ? why : !fits && !live.answer ? note : undefined;
-        store.update(shown.id, { rev: shown.rev, state, ...(fits ? { details } : {}), ...(answer ? { answer } : {}) });
+        store.update(shown.id, {
+          rev: shown.rev, state, by: 'librarian', ...(store.workspace?.() ? { comment: why } : {}),
+          ...(fits ? { details } : {}), ...(answer ? { answer } : {}),
+        });
         closed.push({ t: shown, why });
       } catch (e) {
         this.log.info('librarian could not close a stale task', { projectId: rec.id, task: shown.id, error: String(e) });

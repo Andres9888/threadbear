@@ -1574,6 +1574,8 @@ groups changes from the same reply. The thread header shows outstanding work.
 Agents can link themselves and leave updates. The librarian can link a thread
 when it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.
+The librarian leaves unstarted work in **Backlog** and **Up next** alone
+during cleanup, however long ago you saved it.
 
 With a connected runner, open the checklist in the iPhone Inbox or **Tasks**
 on the signed-in website. With an internet connection you can save a task

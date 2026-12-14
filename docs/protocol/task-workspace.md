@@ -47,3 +47,8 @@ without changing the task revision. These calls require the phone token.
 With the experiment enabled, agents can pass a task id to list_tasks for
 recent activity, choose project "unfiled", and use projectIds and tags on
 add or edit and comment on edit in update_tasks. Edits link the current thread.
+
+The librarian skips unstarted Backlog and Up next tasks in stale cleanup.
+Its automatic closures have the librarian as author and include the reason
+as a comment. A task removed from its original project is never judged
+against that project's later history.

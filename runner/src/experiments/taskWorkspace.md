@@ -2,7 +2,7 @@
 id: taskWorkspace
 name: Tasks
 title: Capture work across projects and see its history inside each thread
-added: 2026-12-14
+added: 2026-12-15
 on: false
 reminder: 3dba35db
 ---
