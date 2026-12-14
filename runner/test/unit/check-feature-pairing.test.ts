@@ -31,11 +31,11 @@ function checkout(feature: string, typecheck = 'true', stepCheck = '') {
   copy('features/verify-pairing.mjs');
   // Every other step check.sh --quick runs, passing.
   put('runner/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
-  put('runner/node_modules/.keep', '');
+  put('runner/node_modules/.package-lock.json', '{}');
   put('runner/test/helpers/clean-env.ts', '');
   put('runner/test/unit/ok.test.ts', "import { test } from 'node:test';\ntest('ok', () => {});\n");
   put('package.json', JSON.stringify({ scripts: { 'convex:typecheck': 'true', 'web:typecheck': 'true', 'web:test': 'true', lint: 'true', 'lint:files': 'true', 'lint:mock-runner': 'true' } }));
-  put('node_modules/.keep', '');
+  put('node_modules/.package-lock.json', '{}');
   put('mock-runner/ok.mjs', '');
   put('scripts/unused-exports.mjs', '');
   put('docs/gpui-port/features.md', '| `highlights.board` | The board |\n');
@@ -46,7 +46,7 @@ function checkout(feature: string, typecheck = 'true', stepCheck = '') {
   const { scripts: { check } } = JSON.parse(fs.readFileSync(path.join(repo, 'features/package.json'), 'utf8'));
   put('features/package.json', JSON.stringify({ scripts: { check, typecheck } }));
   put('features/check-steps.mjs', stepCheck);
-  put('features/node_modules/.keep', '');
+  put('features/node_modules/.package-lock.json', '{}');
   return root;
 }
 

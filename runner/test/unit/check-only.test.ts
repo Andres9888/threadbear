@@ -32,14 +32,14 @@ function checkout(webTest = 'true') {
   copy('scripts/limit-step.mjs');
   copy('runner/test/helpers/failed-files-reporter.mjs');
   put('runner/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
-  put('runner/node_modules/.keep', '');
+  put('runner/node_modules/.package-lock.json', '{}');
   put('runner/test/helpers/clean-env.ts', '');
   put('runner/test/unit/ok.test.ts', PASSES);
   put('package.json', JSON.stringify({ scripts: { 'convex:typecheck': 'true', 'web:typecheck': 'true', 'web:test': webTest, lint: 'true', 'lint:files': 'true', 'lint:mock-runner': 'true' } }));
-  put('node_modules/.keep', '');
+  put('node_modules/.package-lock.json', '{}');
   put('mock-runner/ok.mjs', '');
   put('scripts/unused-exports.mjs', '');
-  put('mock-runner/node_modules/.keep', '');
+  put('mock-runner/node_modules/.package-lock.json', '{}');
   put('desktop/.keep', '');
   // swift and cargo that pass at once.
   put('bin/swift', '#!/bin/bash\n', 0o755);
@@ -214,6 +214,19 @@ test('a run that is for a check host or nowhere never runs on this Mac', () => {
     assert.equal(here.status, 0, here.out);
     assert.match(here.out, /So the checks run on this Mac instead/);
     assert.match(step(here.out, 'web tests') ?? '', /^ok/, here.out);
+  } finally {
+    fs.rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+test('an interrupted package install is retried before the next check', { skip: process.platform === 'win32' }, () => {
+  const c = checkout();
+  try {
+    fs.rmSync(path.join(c.root, 'runner/node_modules/.package-lock.json'), { force: true });
+    c.put('runner/package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+    const result = run(c.root, ['--quick', '--only', 'runner packages']);
+    assert.equal(result.status, 0, result.out);
+    assert.ok(fs.existsSync(path.join(c.root, 'runner/node_modules/.package-lock.json')), result.out);
   } finally {
     fs.rmSync(c.root, { recursive: true, force: true });
   }

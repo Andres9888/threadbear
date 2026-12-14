@@ -637,6 +637,11 @@ runner_unit_tests() {
         return
       fi
       targets=("${ran[@]}")
+      # Older Node 24 reports the helper as the file that passed.
+      case "$("$NODE" --version)" in
+        v24.[0-9].*|v24.1[0-9].*|v24.2[01].*)
+          echo "Use Node 24.22 or later to cache passes for tests declared in helpers. Those files may run again." >&2 ;;
+      esac
       record=(--test-reporter=./test/helpers/passed-files-reporter.mjs --test-reporter-destination="$passed")
       if [ "$skipped" -gt 0 ]; then
         note="  (skipped $skipped test files that passed with what they read now)"
@@ -818,12 +823,19 @@ for dir in . runner mock-runner features; do
     rm "$link"
   fi
 done
-if [ ! -d "$ROOT/runner/node_modules" ]; then
+# npm writes the hidden lock at the end. An interrupted install can leave
+# the directory behind without any binaries. Never run ci through a link.
+packages_ready() {
+  [ -f "$1/node_modules/.package-lock.json" ] && return 0
+  if [ -L "$1/node_modules" ]; then rm "$1/node_modules"; fi
+  return 1
+}
+if ! packages_ready "$ROOT/runner"; then
   step "runner packages" "$ROOT/runner" npm ci --no-audit --no-fund
 fi
 # The runner's tests load convex/server and the state machines library from
 # the root's packages (test/helpers/convex-memory.ts), --runner too.
-if [ "$RUNNER_ONLY" = 1 ] && [ ! -d "$ROOT/node_modules" ]; then
+if [ "$RUNNER_ONLY" = 1 ] && ! packages_ready "$ROOT"; then
   step "convex packages" "$ROOT" npm ci --no-audit --no-fund
 fi
 step "runner typecheck" "$ROOT/runner" npm run typecheck
@@ -832,7 +844,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   # parse. A quote slip in a tool went unnoticed until it was next run (2 Nov).
   step "mock runner parse" "$ROOT" bash -c 'for f in mock-runner/*.mjs; do node --check "$f" || exit 1; done'
   # The Convex functions (convex/), against the generated types in git.
-  if [ ! -d "$ROOT/node_modules" ]; then
+  if ! packages_ready "$ROOT"; then
     step "convex packages" "$ROOT" npm ci --no-audit --no-fund
   fi
   step "convex typecheck" "$ROOT" npm run convex:typecheck
@@ -913,7 +925,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
     skip "site build" "nothing the site reads changed"
   fi
   if needed '^features/|^docs/gpui-port/features\.md$|^desktop/scripts/own-folder\.ts$' \
-    && [ ! -d "$ROOT/features/node_modules" ]; then
+    && ! packages_ready "$ROOT/features"; then
     step "features packages" "$ROOT/features" npm ci --no-audit --no-fund
   fi
   # The Desktop workflow checks the GPUI specs' tags and step definitions
@@ -1128,7 +1140,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
       CARGO="$ROOT/desktop/scripts/shared-cargo/cargo"
     fi
     # The client's tests start the mock runner, which needs its packages.
-    if [ -n "$CARGO" ] && [ ! -d "$ROOT/mock-runner/node_modules" ]; then
+    if [ -n "$CARGO" ] && ! packages_ready "$ROOT/mock-runner"; then
       step "mock runner packages" "$ROOT/mock-runner" npm ci --no-audit --no-fund
     fi
     cargo_step "desktop core tests" test --locked --no-fail-fast -p threadbear-core -p threadbear-client

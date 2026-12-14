@@ -690,6 +690,10 @@ ok    runner unit tests      94s  (skipped 301 test files that passed with what 
   all go the files that failed last time (`test-times.failed`), until they
   pass.
 
+On Node 24, use 24.22 or later for pass records. Earlier versions report
+a test declared in a helper under the helper's name, so the file that
+imports it can run again on every check.
+
 A runner unit test file reaches about 248 files on median (down from ~592
 before `release.ts`/`restart.ts`/`patches.ts` false edges and `tmp.ts` /
 `worktrees-git.ts` helper splits), so a typical commit reruns ~35% of runner
