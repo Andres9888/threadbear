@@ -89,6 +89,7 @@ const models = [
 // Codex's list, as its model/list gives it: its own levels (up to ultra;
 // the luna models stop at max) and a default level per model.
 const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+let nextCodexModel;
 const codexModels = [
   { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Frontier model for complex work', effortLevels: CODEX_EFFORTS, defaultEffort: 'low' },
   { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: CODEX_EFFORTS.slice(0, 5), defaultEffort: 'medium' },
@@ -1534,6 +1535,18 @@ async function dispatch(client, method, p) {
     // The Usage panel's Find work for it (protocol `accounts.findWork`): a
     // thread pinned to that login, or the one already open for it. A moment's
     // wait, so the button's spinner shows.
+    case 'mock.nextCodexModel':
+      nextCodexModel = p;
+      return {};
+    case 'accounts.refreshModels': {
+      const login = accounts.find((a) => a.id === 'codex-main');
+      if (login && nextCodexModel) {
+        login.models = [nextCodexModel, ...login.models];
+        nextCodexModel = undefined;
+        broadcast('accounts.updated', { accounts: publicAccounts() });
+      }
+      return {};
+    }
     case 'accounts.findWork': {
       const accountId = p.accountId;
       if (!accounts.some((a) => a.id === accountId)) throw rpcError(-32010, `No login ${accountId} on this runner.`);

@@ -1450,6 +1450,13 @@ export class Runner {
     this.armRescan();
   }
 
+  // Keep the current choices available while a picker is open. A new CLI
+  // bypasses the cooldown through clisChanged, even during an older read.
+  refreshPickerModels(): void {
+    const now = this.clock.now();
+    void this.probeModels((a) => a.provider === 'codex' && now - (this.probedAt.get(a.id) ?? -Infinity) >= 60_000);
+  }
+
   // Each login has an independent, bounded read. Concurrent callers
   // share the same in-flight read for that login.
   async probeModels(only?: (a: Account) => boolean, refresh = false): Promise<void> {

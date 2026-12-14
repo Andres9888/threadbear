@@ -2092,6 +2092,13 @@ and asks it to continue, with the conversation carried across. It pins the
 thread to that Codex login. Anything you've typed in the message field stays
 there. The switch happens only when you click.
 
+Threadbear checks for a new stable version of its own Codex every five minutes.
+With automatic updates on, it verifies the download and checks that Codex still
+supports the commands Threadbear uses before switching. Running turns finish
+on their current version. Opening the desktop model picker refreshes local Codex
+models in the background, at most once a minute. For another machine the picker
+reads its latest synced list.
+
 Codex models that have **Persistent mode** (GPT-6.3-Astra, when it came out)
 show a Persistent mode switch under the effort levels in the model picker.
 Turn it on and the thread's next turn keeps working on your request for as

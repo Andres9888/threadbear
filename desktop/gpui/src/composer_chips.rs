@@ -516,7 +516,13 @@ impl Composer {
             model_trigger.into_any_element()
         } else {
             let picker = self.picker_state(window, cx);
+            let app = self.app.clone();
             Popover::new("coordinator-model")
+                .on_open_change(move |open, _, cx| {
+                    if *open {
+                        refresh_picker_models(&app, None, cx);
+                    }
+                })
                 .trigger_style(StyleRefinement::default().w_full().min_w_0())
                 .anchor(Anchor::BottomCenter)
                 .trigger(model_trigger)
@@ -1041,7 +1047,14 @@ impl Composer {
             return trigger.into_any_element();
         }
         let picker = self.picker_state(window, cx);
+        let app = self.app.clone();
+        let runner = data.runner.clone();
         Popover::new("composer-model")
+            .on_open_change(move |open, _, cx| {
+                if *open {
+                    refresh_picker_models(&app, runner.clone(), cx);
+                }
+            })
             // Its chip's title may shrink to fit a narrow box.
             .trigger_style(StyleRefinement::default().min_w_0())
             // Centred over its chip, as an NSPopover opens.
@@ -1566,7 +1579,13 @@ pub(crate) fn picker_button(
         .icon(model_chip_icon(&settings))
         .dropdown_caret(true)
         .tooltip(settings.model_chip_help());
+    let app = host.app(cx);
     Popover::new(id)
+        .on_open_change(move |open, _, cx| {
+            if let Some(app) = app.as_ref().filter(|_| *open) {
+                refresh_picker_models(app, data.runner.clone(), cx);
+            }
+        })
         .anchor(Anchor::TopLeft)
         .trigger(button)
         .content(move |_, window, cx| div().m(gpui_kit::px(-12.)).child(picker(window, cx)))
@@ -1977,6 +1996,26 @@ struct PickerListing {
     starred_rows: Vec<StarredPickerRow>,
 }
 
+// The popover keeps its view between openings. Read on open, never on
+// construction or render. Remote choices come from the runner's mirror.
+pub(crate) fn refresh_picker_models(
+    app: &WeakEntity<Threadbear>,
+    runner: Option<String>,
+    cx: &mut App,
+) {
+    let Some(app) = app.upgrade() else { return };
+    if let Some(runner) = runner {
+        app.update(cx, |app, cx| app.load_remote_logins(runner, cx));
+        return;
+    }
+    let client = app.read(cx).client.clone();
+    cx.spawn(async move |_| {
+        // accounts.updated brings the list. Older runners keep their hourly sweep.
+        let _ = crate::call(client, "accounts.refreshModels", json!({})).await;
+    })
+    .detach();
+}
+
 impl ModelPickerView {
     pub(crate) fn new(host: PickerHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
@@ -2013,6 +2052,9 @@ impl ModelPickerView {
         carry_on: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(app) = self.host.app(cx) {
+            refresh_picker_models(&app, self.host.data(cx).runner, cx);
+        }
         self.from_limit = carry_on;
         self.pool = target.pool;
         self.provider = target.provider;

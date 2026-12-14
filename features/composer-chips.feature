@@ -26,6 +26,14 @@ Feature: The chips under the message box
     And the "permission" menu shows "Full access" ticked
 
   @composer.modelpicker
+  Scenario: Opening the picker brings in newly available Codex models
+    Given Codex will list a new model on the next refresh
+    Then the "model" menu has no row "[ ] GPT-6.4-Sol"
+    When I open the model picker
+    Then the "model" menu has a row "[ ] GPT-6.4-Sol"
+    And the model chip says "Claude · Fable 5.1"
+
+  @composer.modelpicker
   Scenario: The model picker lists the models, marking the default
     Then the "model" menu has a row "[x] Fable 5.1 *"
     And the "model" menu has a row "[ ] Opus 5.5"
