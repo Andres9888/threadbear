@@ -322,6 +322,8 @@ TXT records shown there, then wait for verification and test HTTPS before
 changing any links. Override `CONVEX_SITE_URL` on that page and set `sync.site`
 in each runner's runner.json to `https://<your-domain>`. Runners read that
 configuration at startup. `npm run web:sign-in` uses `sync.site` too.
+Push registration still uses the deployment's original `.convex.site`
+address, which Threadbear gets from `CONVEX_CLOUD_URL` on Convex Cloud.
 
 The iPhone and Android apps get the website address from `phone:me.site`,
 which reads `CONVEX_SITE_URL`. Their Convex API address, and each runner's
