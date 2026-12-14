@@ -110,14 +110,14 @@ const PAST_CANDIDATES_MAX = 3;
 const TURN_START_SIBLINGS_MAX = 3;
 // How far back a thread that worked on the same link still counts, and how
 // many links a thread keeps (the oldest go first).
-export const LINK_WINDOW_MS = 30 * 24 * 3_600_000;
+const LINK_WINDOW_MS = 30 * 24 * 3_600_000;
 export const MAX_THREAD_LINKS = 40;
 // A user message counts this much towards a link; an agent's reply counts 1,
 // so a link its agent named once in passing isn't enough.
 export const LINK_BY_MESSAGE = 2;
 const LINK_WORKED_ON = 2;
 // normaliseRecord drops a tally with a longer key, so none is made.
-export const MAX_LINK_KEY = 200;
+const MAX_LINK_KEY = 200;
 const MAX_RELAYS_PER_LOOK = 2;
 export const MAX_SIBLING_NOTES = 5;
 // Notes that an ask was ticked off the card (SiblingNote.keep) have more
