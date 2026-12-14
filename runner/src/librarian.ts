@@ -2880,7 +2880,11 @@ function getOpenTaskAncestors(tasks: ProjectTask[]): Set<string> {
 // Open, and untouched for a week or past its date.
 function isStale(t: ProjectTask, now: number): boolean {
   if (now - Date.parse(t.updatedAt) >= STALE_MS) return true;
-  return Boolean(t.due && Date.parse(t.due) + PAST_DUE_MS <= now);
+  if (!t.due) return false;
+  // Date.parse treats a bare date as the start of that day in UTC.
+  // A day on the task calendar runs up to the next local midnight.
+  const dueAt = Date.parse(/^\d{4}-\d\d-\d\d$/.test(t.due) ? `${t.due}T24:00:00` : t.due);
+  return dueAt + PAST_DUE_MS <= now;
 }
 
 // Whether a thread already owns an open Needs-you ask or pending approval

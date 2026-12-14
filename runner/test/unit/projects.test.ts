@@ -2539,8 +2539,13 @@ test('the librarian closes stale project tasks the model says are settled, and l
   h.clock.advance(TASKS_FIRST_MS);
   await tick(6);
   assert.equal(prompts.length, 0);
-  // Two days on, only the one past its date is shown.
-  h.clock.advance(2 * 24 * 3600_000 - TASKS_FIRST_MS);
+  // A date with no hour includes that whole day in the runner's time zone.
+  const eligibleAt = new Date(2026, 9, 28, 0).getTime() + 12 * 3600_000;
+  h.clock.advance(eligibleAt - h.clock.now() - 1);
+  await tick(6);
+  await s.librarian.keepTasks();
+  assert.equal(prompts.length, 0);
+  h.clock.advance(1);
   await s.librarian.keepTasks();
   assert.equal(prompts.length, 1);
   assert.match(prompts[0].prompt, /Book the bus/);
@@ -2549,6 +2554,7 @@ test('the librarian closes stale project tasks the model says are settled, and l
   // one, and a verdict for an id it wasn't shown or without a why is ignored.
   // One changed meanwhile isn't touched.
   h.clock.advance(STALE_MS);
+  await tick(6);
   tasksClock.advance(1000);
   close = { [flown.id]: { state: 'dropped', why: 'the trip is over' }, [q.id]: { state: 'done', why: 'Used the office Elgato' }, [film.id]: { state: 'done' }, [dated.id]: { state: 'done', why: 'Already booked' }, t_unknown: { state: 'done', why: 'x' } };
   const real = s.librarian.keepTasks();

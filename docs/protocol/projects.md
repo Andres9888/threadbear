@@ -360,8 +360,9 @@ Highlights or the project page.
 
 **Stale ones get closed.** Once a day (the first pass 15 minutes after the
 runner starts) the librarian takes each project's open tasks and questions
-nobody has changed in 7 days, or 12 hours past their `due`, at most 25 a
-project, and asks the small model with the project's brief, notes and its 12
+nobody has changed in 7 days, or 12 hours past their `due` (a date alone
+ends at the next local midnight), at most 25 a project. It asks the small
+model with the project's brief, notes and its 12
 latest threads which are settled (`done`) or overtaken (`dropped`), each with
 a few words why. Only unchanged tasks are closed, the why added
 to `details` as "Closed by the librarian on <date>: ..." (and as a question's
