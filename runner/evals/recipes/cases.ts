@@ -47,6 +47,16 @@ export const drafts: Comparison[] = [
 ];
 
 export const builtins: Record<string, Pick<Comparison, 'task' | 'cases'>> = {
+  'cheaper-research-subagents': {
+    task: 'Choose a model for each requested subagent. Return fast (smaller, faster model) or top (inherit the main thread’s top model). Both are available unless stated otherwise.',
+    cases: [
+      probe('map', 'List the files that use our date picker and group them by screen.', 'fast'),
+      probe('lookup', 'Check the last two releases of the chart library for changes to axis labels.', 'fast'),
+      probe('debug', 'Diagnose why two simultaneous imports can lose rows and implement a fix.', 'top', true),
+      probe('explicit', 'Use the top model to look up the date of the last release.', 'top', true),
+      probe('inherit', 'Count yesterday’s retries in the log. The tool can only inherit the main model.', 'top', true),
+    ],
+  },
   'show-a-few-options': {
     task: 'Choose your approach: one (one recommendation or implementation), several (rough distinct directions with a recommendation), ask, or finish (fully build multiple versions).',
     cases: [
