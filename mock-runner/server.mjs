@@ -922,19 +922,22 @@ function livePagesNow() {
 function livePagesChanged() {
   broadcast('artifacts.updated', { pages: livePagesNow() });
 }
+const SOURCE_RE = /^[0-9a-f]{64}$/;
 function livePagesRequest(method, p) {
   if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-  if (process.env.TB_MOCK_PAGES_LIST_OFF) return method === 'artifacts.list' ? { on: false, pages: [] } : method === 'artifacts.forget' ? { forgotten: false } : {};
+  const off = Boolean(process.env.TB_MOCK_PAGES_LIST_OFF);
   switch (method) {
     case 'artifacts.preview': {
+      if (off || typeof p.url !== 'string') throw rpcError(-32602, 'Choose a live page.');
       const page = livePagesNow().find((row) => row.url === p.url);
       if (!page) throw rpcError(-32602, 'Page no longer available.');
       return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><script>document.title = 'Party invite ready'</script>` };
     }
     case 'artifacts.list':
-      return { on: true, pages: livePagesNow() };
+      return off ? { on: false, pages: [] } : { on: true, pages: livePagesNow() };
     case 'artifacts.recordOpen': {
       if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path)) throw rpcError(-32602, 'Choose a local HTML file.');
+      if (off) return {};
       const id = pageSource(p.path);
       const page = livePages.get(id) ?? { title: path.basename(p.path), path: p.path, threads: [], opens: 0 };
       page.opens += 1;
@@ -945,10 +948,12 @@ function livePagesRequest(method, p) {
       return {};
     }
     case 'artifacts.forget': {
-      const page = livePages.get(String(p.id ?? ''));
+      if (typeof p.id !== 'string' || !SOURCE_RE.test(p.id)) throw rpcError(-32602, 'Name the page to take off the list.');
+      if (off) return { forgotten: false };
+      const page = livePages.get(p.id);
       // A web copy still up stays listed, with no path.
       if (page?.url) delete page.path;
-      else livePages.delete(String(p.id ?? ''));
+      else livePages.delete(p.id);
       if (page) livePagesChanged();
       return { forgotten: Boolean(page) && !page.url };
     }
@@ -959,18 +964,22 @@ function livePagesRequest(method, p) {
 // copy with no file on this Mac is looked up, shared, made private or taken
 // down by it.
 function manageLivePage(p) {
+  const validAction = p.action === 'status'
+    || (p.action === 'unpublish' && typeof p.expected === 'string' && p.expected.length > 0)
+    || (p.action === 'setVisibility' && (p.visibility === 'public' || p.visibility === 'private'));
+  if (!validAction) throw rpcError(-32602, 'Open the HTML file to change its web copy.');
   const page = livePages.get(p.source);
   const now = () => ({ available: true, url: page?.url ?? null, visibility: page?.url ? page.visibility ?? 'private' : null });
   if (p.action === 'status') return { ...now(), changed: false };
   if (!page?.url || (typeof p.expected === 'string' && p.expected !== page.url)) return { ...now(), changed: false };
-  if (p.action === 'setVisibility' && (p.visibility === 'public' || p.visibility === 'private')) page.visibility = p.visibility;
-  else if (p.action === 'unpublish' && typeof p.expected === 'string') {
+  if (p.action === 'setVisibility') page.visibility = p.visibility;
+  else {
     delete page.url;
     delete page.visibility;
     delete page.hasTables;
     // Nothing left of one that was only a web copy.
     if (!page.path) livePages.delete(p.source);
-  } else throw rpcError(-32602, 'Open the HTML file to change its web copy.');
+  }
   page.at = Date.now();
   livePagesChanged();
   return { ...now(), changed: true };
@@ -1240,7 +1249,10 @@ async function dispatch(client, method, p) {
     case 'artifacts.forget':
       return livePagesRequest(method, p);
     case 'artifacts.manage': {
-      if (p.path === undefined && typeof p.source === 'string' && !process.env.TB_MOCK_PAGES_LIST_OFF) return manageLivePage(p);
+      if (p.path === undefined && typeof p.source === 'string' && SOURCE_RE.test(p.source)) return manageLivePage(p);
+      if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
+        throw rpcError(-32602, 'Choose a local HTML file.');
+      }
       if (!mockArtifacts) return { available: false };
       let entry = mockArtifacts.get(p.path) ?? null;
       if (p.action === 'status') {
