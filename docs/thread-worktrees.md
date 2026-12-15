@@ -962,8 +962,10 @@ sync-main couldn't borrow one and main wasn't pushed. Now:
   slot numbers git still has registered after their folder went. Taken back is what `--give-back`
   does: detached, its branch deleted, locked as a spare, or removed when
   there are six spares already. `thread/borrow-*` branches with no
-  checkout and all on main are deleted too. The runner's log says what it
-  took back and why.
+  checkout and all on main are deleted too, unless a borrow record or
+  a detached group check still names the branch. A failed group check
+  needs it to put the borrower back on its own commits. The runner's log
+  says what it took back and why.
 
 ### A folder a thread works in is never lent
 
