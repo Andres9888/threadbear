@@ -672,7 +672,9 @@ page by title too.
 Looking at a page from the list doesn't count as opening it, so a page you
 opened once stays hidden by the filter however often you check on it there.
 The list is kept by the runner on your Mac. Only the web copies come from your
-deployment.
+deployment. Local files are recorded from the time you upgrade on (older local
+files appear once you open or pin them again); hosted web copies from before
+show up straight away.
 
 ## Full access or Ask before edits
 <!-- slug: full-access -->

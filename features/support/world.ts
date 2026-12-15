@@ -185,9 +185,12 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_RECIPES;
   if (pickle.tags.some((t) => t.name === '@composer.sendfastonce')) process.env.TB_MOCK_SEND_FAST = '1';
   else delete process.env.TB_MOCK_SEND_FAST;
-  // The Live pages list: seeds the mock's made-up pages.
+  // The Live pages list: seeds the mock's made-up pages (@live-pages), or
+  // answers `{ on: false, pages: [] }` as a box runner does (@live-pages-off).
   if (pickle.tags.some((t) => t.name === '@live-pages')) process.env.TB_MOCK_PAGES_LIST = '1';
   else delete process.env.TB_MOCK_PAGES_LIST;
+  if (pickle.tags.some((t) => t.name === '@live-pages-off')) process.env.TB_MOCK_PAGES_LIST_OFF = '1';
+  else delete process.env.TB_MOCK_PAGES_LIST_OFF;
   // The projectTasks experiment, on in the mock unless @project-tasks-off (or
   // @coordinators without @projects.tasks, since coordinator specs test the
   // legacy coordinator task board that projectTasks replaces).

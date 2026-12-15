@@ -25,6 +25,12 @@ When('I open the Live pages page', async function (this: ThreadbearWorld) {
   await this.until('the Live pages page', (d) => d.sidebar.mode === 'livepages' && Boolean(pages(d)?.loaded));
 });
 
+// As ⌘6 or its menu item would: nothing while the runner keeps no list.
+When('I ask for the Live pages page', async function (this: ThreadbearWorld) {
+  await this.until('the runner said whether it keeps the list', (d) => Boolean(pages(d)?.loaded));
+  await this.app.do({ cmd: 'mode', mode: 'livepages' });
+});
+
 Then('the Live pages overview shows {string}', async function (this: ThreadbearWorld, want: string) {
   await this.until(`the overview with ${want}`, (d) => pages(d)?.picked === null && pages(d)?.overview?.join(', ') === want);
 });
@@ -141,6 +147,10 @@ Then('the page file {string} is open in a tab beside the thread', async function
     const panel = filePanels(d).find((p) => p.kind === 'file' && p.path.replaceAll('\\', '/').endsWith(`/${file}`));
     return Boolean(panel?.showing && panel.perThread);
   });
+});
+
+Then('the runner keeps no Live pages list', async function (this: ThreadbearWorld) {
+  await this.until('the runner keeping no Live pages list', (d) => pages(d)?.loaded === true && pages(d)?.on === false);
 });
 
 Then("the project's Live pages panel lists only {string}", async function (this: ThreadbearWorld, titles: string) {

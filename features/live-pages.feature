@@ -179,3 +179,16 @@ Feature: Live pages
     And I click the live page bar
     Then the page "drawn.html" is counted as opened 1 times
     And the activity bar's "Live pages" button counts 8
+
+  @livepages.page @live-pages-off
+  Scenario: When the runner keeps no Live pages list there is no button, no panel and no group
+    When I open the thread "Add dark mode to the dashboard"
+    Then the runner keeps no Live pages list
+    And the right rail has a "Files" button
+    And the activity bar has no "Live pages" button
+    And the right rail has no "This project's live pages" button
+    When I ask for the Live pages page
+    Then the sidebar shows the "inbox" view
+    When I press "k" with "cmd"
+    And I type "rsvp" in the Open Anything box
+    Then the box has no "Live pages" group

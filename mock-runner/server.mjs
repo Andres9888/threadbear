@@ -924,6 +924,7 @@ function livePagesChanged() {
 }
 function livePagesRequest(method, p) {
   if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+  if (process.env.TB_MOCK_PAGES_LIST_OFF) return method === 'artifacts.list' ? { on: false, pages: [] } : method === 'artifacts.forget' ? { forgotten: false } : {};
   switch (method) {
     case 'artifacts.preview': {
       const page = livePagesNow().find((row) => row.url === p.url);
@@ -1239,7 +1240,7 @@ async function dispatch(client, method, p) {
     case 'artifacts.forget':
       return livePagesRequest(method, p);
     case 'artifacts.manage': {
-      if (p.path === undefined && typeof p.source === 'string') return manageLivePage(p);
+      if (p.path === undefined && typeof p.source === 'string' && !process.env.TB_MOCK_PAGES_LIST_OFF) return manageLivePage(p);
       if (!mockArtifacts) return { available: false };
       let entry = mockArtifacts.get(p.path) ?? null;
       if (p.action === 'status') {
