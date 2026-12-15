@@ -262,78 +262,7 @@ impl Threadbear {
                 cx.listener(move |app, _, window, cx| app.move_tour(Action::Go(i), window, cx)),
             )
         }));
-        let advance_tip = if last {
-            "Finish the tour"
-        } else {
-            "Next highlight"
-        };
-        let footer = h_flex()
-            .gap(px(12.))
-            .flex_wrap()
-            .child(text_button(
-                "release-notes",
-                "Full notes ↗",
-                "Open the full release notes",
-                13.,
-                true,
-                false,
-                cx,
-                move |_, _, cx| crate::files::open_web(&link, cx),
-            ))
-            .when_some(thread, |row, id| {
-                row.child(text_button(
-                    "release-merge",
-                    "How it merged",
-                    "Open the thread that brought in this release",
-                    13.,
-                    true,
-                    false,
-                    cx,
-                    move |app, window, cx| {
-                        app.move_tour(Action::Close, window, cx);
-                        app.open_thread_link(&id, window, cx);
-                    },
-                ))
-            })
-            .child(div().flex_1())
-            .when(!last, |row| {
-                row.child(text_button(
-                    "release-skip",
-                    "Skip",
-                    "Skip the rest of the tour",
-                    13.,
-                    true,
-                    false,
-                    cx,
-                    |app, window, cx| app.move_tour(Action::Close, window, cx),
-                ))
-            })
-            .when(page > 0, |row| {
-                row.child(push_button(
-                    "release-back",
-                    "Back",
-                    "Previous highlight",
-                    false,
-                    false,
-                    cx,
-                    move |app, window, cx| app.move_tour(Action::Go(page - 1), window, cx),
-                ))
-            })
-            .child(
-                crate::tour::prominent_button(
-                    "release-next",
-                    if last { "Done" } else { "Next →" },
-                    advance_tip,
-                    true,
-                    cx,
-                )
-                .h(px(36.))
-                .rounded(px(8.))
-                .test_support()
-                .a11y_role(Role::Button)
-                .aria_label(advance_tip)
-                .on_click(cx.listener(move |app, _, window, cx| app.move_tour(next, window, cx))),
-            );
+        let footer = release_controls(page, next, link, thread, cx);
         let card = v_flex()
             .w_full()
             .max_w(px(580.))
@@ -387,4 +316,87 @@ impl Threadbear {
         // sweeper. Deferring it would retire the clip before it was placed.
         Some(layer.into_any_element())
     }
+}
+
+fn release_controls(
+    page: usize,
+    next: Action,
+    link: String,
+    thread: Option<String>,
+    cx: &mut Context<Threadbear>,
+) -> AnyElement {
+    let last = matches!(next, Action::Close);
+    let advance_tip = if last {
+        "Finish the tour"
+    } else {
+        "Next highlight"
+    };
+    h_flex()
+        .gap(px(12.))
+        .flex_wrap()
+        .child(text_button(
+            "release-notes",
+            "Full notes ↗",
+            "Open the full release notes",
+            13.,
+            true,
+            false,
+            cx,
+            move |_, _, cx| crate::files::open_web(&link, cx),
+        ))
+        .when_some(thread, |row, id| {
+            row.child(text_button(
+                "release-merge",
+                "How it merged",
+                "Open the thread that brought in this release",
+                13.,
+                true,
+                false,
+                cx,
+                move |app, window, cx| {
+                    app.move_tour(Action::Close, window, cx);
+                    app.open_thread_link(&id, window, cx);
+                },
+            ))
+        })
+        .child(div().flex_1())
+        .when(!last, |row| {
+            row.child(text_button(
+                "release-skip",
+                "Skip",
+                "Skip the rest of the tour",
+                13.,
+                true,
+                false,
+                cx,
+                |app, window, cx| app.move_tour(Action::Close, window, cx),
+            ))
+        })
+        .when(page > 0, |row| {
+            row.child(push_button(
+                "release-back",
+                "Back",
+                "Previous highlight",
+                false,
+                false,
+                cx,
+                move |app, window, cx| app.move_tour(Action::Go(page - 1), window, cx),
+            ))
+        })
+        .child(
+            crate::tour::prominent_button(
+                "release-next",
+                if last { "Done" } else { "Next →" },
+                advance_tip,
+                true,
+                cx,
+            )
+            .h(px(36.))
+            .rounded(px(8.))
+            .test_support()
+            .a11y_role(Role::Button)
+            .aria_label(advance_tip)
+            .on_click(cx.listener(move |app, _, window, cx| app.move_tour(next, window, cx))),
+        )
+        .into_any_element()
 }
