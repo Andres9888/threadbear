@@ -3197,10 +3197,11 @@ test('Send fast once cannot enable paid speed when the experiment is off', () =>
   assert.equal(h.adapter.last.sent[0].fastOnce, undefined);
 });
 
-test('opening the picker refreshes Codex in the background and shares recent reads', async () => {
+test('opening the picker refreshes Claude and Codex in the background and shares recent reads', async () => {
   const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
   let reads = 0;
-  h.adapter.models = () => { throw new Error('unexpected Claude probe'); };
+  const claude: string[] = [];
+  h.adapter.models = async (a) => (claude.push(a.id), [{ id: 'opus', model: 'opus', title: 'Opus' }]);
   h.codex.models = async () => { reads++; return [{ id: 'new', title: 'New', model: 'new' }]; };
   h.runner.refreshPickerModels();
   h.runner.refreshPickerModels();
@@ -3216,4 +3217,47 @@ test('opening the picker refreshes Codex in the background and shares recent rea
   h.runner.refreshPickerModels();
   await tick();
   assert.equal(reads, 2);
+  assert.deepEqual(claude, ['claude-main', 'claude-3', 'claude-main', 'claude-3']);
+  assert.equal(h.runner.hello().accounts.find((a) => a.id === 'claude-3')?.models?.[0].id, 'opus');
+});
+
+test('OpenCode choices reach the picker while the same probe is still reading effort levels', async () => {
+  const opencode = new FakeAdapter('opencode');
+  const h = makeHarness(undefined, {}, {
+    adapters: { opencode },
+    accounts: new FakeAccounts([{ id: 'opencode-main', provider: 'opencode', title: 'OpenCode', configDir: '/tmp/open' }]),
+  });
+  // Another account update just went out, as happens during startup.
+  h.runner.learnAccount('opencode-main', { defaultModel: 'open/new' });
+  h.notes.length = 0;
+  const choice = { id: 'open/new', model: 'open/new', title: 'New' };
+  const levels = Promise.withResolvers<ModelChoice[]>();
+  const unchecked = new Set([choice.id, 'later']);
+  const later: ModelChoice = { id: 'later', model: 'later', title: 'Later', effortLevels: ['low'] };
+  let reads = 0;
+  opencode.models = async (_a, _signal, publish) => {
+    reads++;
+    publish?.([choice, later], new Set(unchecked));
+    const result = await levels.promise;
+    publish?.(result, unchecked);
+    return result;
+  };
+  h.runner.refreshPickerModels();
+  await tick();
+  const login = () => h.runner.hello().accounts[0];
+  assert.deepEqual(login().models?.[0], choice);
+  assert.equal(h.runner.checkSettings(login(), choice.id, 'high').effort, 'high');
+  assert.equal(h.runner.checkSettings(login(), choice.id, 'persistent').effort, undefined);
+  const updates = () => h.notes.filter((n) => n.method === 'accounts.updated');
+  assert.equal(updates().length, 1);
+  const sameProbe = h.runner.probeModels();
+  unchecked.delete(choice.id);
+  levels.resolve([{ ...choice, effortLevels: ['high'] }, later]);
+  await sameProbe;
+  assert.equal(reads, 1);
+  assert.equal(updates().length, 2);
+  assert.deepEqual(login().models?.[0].effortLevels, ['high']);
+  assert.equal(h.runner.checkSettings(login(), choice.id, 'low').effort, undefined);
+  // The probe ended before checking the other model's cached options.
+  assert.equal(h.runner.checkSettings(login(), later.id, 'high').effort, 'high');
 });

@@ -22,6 +22,7 @@ import { ConvexKeys, type ConvexKeysOptions } from './convex-keys.ts';
 import crypto from 'node:crypto';
 import type {
   Account,
+  ModelChoice,
   UsageWindow,
   AnyEvent,
   CliPolicy,
@@ -1195,18 +1196,17 @@ export class Runner {
   private probeRetryAt = new Map<string, number>();
   // When each login's model list was last asked for (MODEL_LIST_REFRESH_MS).
   private probedAt = new Map<string, number>();
-  private modelProbes = new Map<string, Promise<void>>();
+  private modelProbes = new Map<string, { done: Promise<void>; abort: AbortController }>();
+  pendingEfforts = new Map<string, ReadonlySet<string>>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
   liveTimer?: TimerHandle;
   accountsTimer?: TimerHandle;
   accountsSentAt = -Infinity;
   accountsShown?: string; // the last list clients were sent (or got in hello's time)
-  // E's last Codex status, to notice an update activating (or a first
-  // copy arriving where there was none) as against E working out what's
-  // installed when it starts.
-  codexVersion?: string;
-  codexMissing = false;
+  // An installed version, null for a missing CLI, undefined until the
+  // first reading (which doesn't count as an upgrade).
+  modelCliVersions: Partial<Record<Provider, string | null>> = {};
   // The version E last asked sessions to move to, per provider.
   wantedVersion: Partial<Record<Provider, string>> = {};
   unsubs: (() => void)[] = [];
@@ -1484,7 +1484,10 @@ export class Runner {
   // bypasses the cooldown through clisChanged, even during an older read.
   refreshPickerModels(): void {
     const now = this.clock.now();
-    void this.probeModels((a) => a.provider === 'codex' && now - (this.probedAt.get(a.id) ?? -Infinity) >= 60_000);
+    void this.probeModels((a) =>
+      (a.provider === 'codex' || a.provider === 'claude' || a.provider === 'opencode') &&
+      now - (this.probedAt.get(a.id) ?? -Infinity) >= 60_000,
+    );
   }
 
   // Each login has an independent, bounded read. Concurrent callers
@@ -1493,14 +1496,21 @@ export class Runner {
     const targets = this.safeAccounts().filter((a) => !only || only(a));
     await Promise.all(targets.map(async (account) => {
       // A CLI upgrade still needs a fresh read if its old CLI was probing.
-      if (refresh) await this.modelProbes.get(account.id);
+      const previous = this.modelProbes.get(account.id);
+      if (refresh && previous) {
+        previous.abort.abort();
+        await previous.done;
+        const latest = this.accounts.get(account.id);
+        if (latest) await this.probeModel(latest);
+        return;
+      }
       await this.probeModel(account);
     }));
   }
 
   private probeModel(account: Account): Promise<void> {
     const pending = this.modelProbes.get(account.id);
-    if (pending) return pending;
+    if (pending) return pending.done;
     this.probed.add(account.id);
     const adapter = this.adapters[account.provider];
     const models = adapter?.models?.bind(adapter);
@@ -1509,34 +1519,42 @@ export class Runner {
     this.probedAt.set(account.id, this.clock.now());
     this.probeRetryAt.delete(account.id);
 
+    const abort = new AbortController();
     const probe = Promise.resolve().then(async () => {
-      if (this.stopping) {
-        this.modelProbes.delete(account.id);
-        return;
-      }
-      const abort = new AbortController();
       let timer: TimerHandle | undefined;
+      let timedOut = false;
       try {
+        if (this.stopping || abort.signal.aborted) return;
         const deadline = new Promise<never>((_, reject) => {
+          abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true });
           timer = this.clock.setTimeout(() => {
-            const error = new Error('the model probe timed out');
-            reject(error);
-            abort.abort(error);
+            timedOut = true;
+            abort.abort(new Error('the model probe timed out'));
           }, MODEL_LIST_TIMEOUT_MS);
         });
-        const list = await Promise.race([models(account, abort.signal), deadline]);
-        this.learnAccount(account.id, { models: list });
+        let published: ModelChoice[] | undefined;
+        const publish = (list: ModelChoice[], pending?: ReadonlySet<string>) => {
+          if (this.stopping || abort.signal.aborted || this.modelProbes.get(account.id)?.abort !== abort) return;
+          published = list;
+          if (pending?.size) this.pendingEfforts.set(account.id, pending);
+          else this.pendingEfforts.delete(account.id);
+          this.learnAccount(account.id, { models: list }, account.provider === 'opencode');
+        };
+        const list = await Promise.race([models(account, abort.signal, publish), deadline]);
+        if (list !== published) publish(list);
+        if (abort.signal.aborted || !this.pendingEfforts.get(account.id)?.size) return;
+        // A partial effort read can keep its choices and retry the rest.
       } catch (e) {
+        if (abort.signal.aborted && !timedOut) return; // Superseded by a CLI update.
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
-        // Tried again later, not left unknown for good.
-        this.probed.delete(account.id);
-        this.probeRetryAt.set(account.id, this.clock.now() + MODEL_LIST_RETRY_MS);
       } finally {
         timer?.cancel();
         this.modelProbes.delete(account.id);
       }
+      this.probed.delete(account.id);
+      this.probeRetryAt.set(account.id, this.clock.now() + MODEL_LIST_RETRY_MS);
     });
-    this.modelProbes.set(account.id, probe);
+    this.modelProbes.set(account.id, { done: probe, abort });
     return probe;
   }
 
@@ -1556,9 +1574,15 @@ export class Runner {
     }
   }
 
-  learnAccount(accountId: string, info: LearnedAccountInfo): void {
+  learnAccount(accountId: string, info: LearnedAccountInfo, immediate = false): void {
     if (!this.accounts.learn(accountId, info)) return;
-    this.accountsChanged();
+    // Don't fold the first OpenCode list and its later efforts into a
+    // single update behind another login's startup or usage notification.
+    if (immediate) {
+      this.accountsTimer?.cancel();
+      this.accountsTimer = undefined;
+      this.sendAccounts();
+    } else this.accountsChanged();
   }
 
   // accounts.useReset (docs/protocol/settings.md, "Usage resets"): spends one of a

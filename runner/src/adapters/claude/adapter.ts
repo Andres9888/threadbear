@@ -18,7 +18,7 @@ import { frontmatter } from '../../claude-trust.ts';
 import { cutPointBefore, sessionTranscriptPath } from '../../transcripts.ts';
 import type { Logger } from '../../log.ts';
 import { ClaudeNormalizer, fileContext, parseClaudeUsage } from './normalize.ts';
-import { groupSpawner, type ProcessRegistry } from '../../proc.ts';
+import { cliBinaryKey, groupSpawner, type ProcessRegistry } from '../../proc.ts';
 import { prepareImageForModel } from '../../media.ts';
 import { placePictures } from '../../pictures.ts';
 import { EDIT_TOOLS, cardDecisive, cardInput, toolTitle, tooLongForCard } from '../../tools.ts';
@@ -189,6 +189,10 @@ export class ClaudeAdapter implements AgentAdapter {
     const s = new ClaudeSession(opts, sink, this.deps);
     s.start();
     return s;
+  }
+
+  binaryKey(): string {
+    return cliBinaryKey(this.deps.claudePath);
   }
 
   // Asks the account's CLI what its model picker offers. Starting the CLI

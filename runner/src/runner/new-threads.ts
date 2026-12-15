@@ -461,12 +461,15 @@ export const newThreadsPart = {
     if (effort) {
       const row = modelRow(account, model ?? account.defaultModel);
       const noUltra = providerInfo(provider).effort === 'claude';
+      // Until OpenCode checks this model, let the session's own options
+      // decide. A sibling's levels say nothing about an unchecked model.
+      const pending = row && this.pendingEfforts.get(account.id)?.has(row.id);
       const hasEffortList = Boolean(account.models?.some((m) => m.effortLevels?.length));
       // Persistent mode only where the model's own list says so: it can
       // run a turn for hours, so it's never assumed for a model whose list
       // hasn't loaded or that lists no levels.
       const offered = (e: EffortLevel) =>
-        e === PERSISTENT_EFFORT ? row?.effortLevels?.includes(e) === true : !(noUltra && e === 'ultra') && (row?.effortLevels ? row.effortLevels.includes(e) : !(row && hasEffortList));
+        e === PERSISTENT_EFFORT ? row?.effortLevels?.includes(e) === true : !(noUltra && e === 'ultra') && (pending || (row?.effortLevels ? row.effortLevels.includes(e) : !(row && hasEffortList)));
       if (!offered(effort)) {
         const fallback = this.defaultEffortFor(provider);
         const next = fallback && fallback !== effort && offered(fallback) ? fallback : undefined;

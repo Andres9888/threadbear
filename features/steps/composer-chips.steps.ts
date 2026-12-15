@@ -67,8 +67,13 @@ for (const [step, want] of [
   });
 }
 
-Given('Codex will list a new model on the next refresh', async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'mock', method: 'nextCodexModel', params: { id: 'gpt-6.4-sol', model: 'gpt-6.4-sol', title: 'GPT-6.4-Sol' } });
+Given('Claude and Codex will each list a new model on the next refresh', async function (this: ThreadbearWorld) {
+  await this.app.do({
+    cmd: 'mock', method: 'nextPickerModels', params: {
+      claude: { id: 'fable', model: 'claude-fable-5-2', title: 'Fable 5.2' },
+      codex: { id: 'gpt-6.4-sol', model: 'gpt-6.4-sol', title: 'GPT-6.4-Sol' },
+    },
+  });
 });
 
 // The model chip clicked, as a person does, which opens its popover.
@@ -177,6 +182,15 @@ Given('the Claude pool has 10 logins', async function (this: ThreadbearWorld) {
   assert.fail(`10 Claude logins didn't arrive:\n${lines.join('\n')}`);
 });
 
+When('OpenCode finishes checking effort levels for GPT-6 Astra', async function (this: ThreadbearWorld) {
+  const out = await this.app.do({ cmd: 'mock', method: 'accounts', params: {} });
+  const { accounts } = JSON.parse(out.slice(out.indexOf('{'))) as { accounts: { id: string; models: { id: string; effortLevels?: string[] }[] }[] };
+  const model = accounts.find((a) => a.id === 'opencode-main')?.models.find((m) => m.id === 'opencode/gpt-6-astra');
+  assert.ok(model);
+  model.effortLevels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  await this.app.do({ cmd: 'mock', method: 'accounts', params: { accounts } });
+});
+
 Given('the runner also has a Gemini login and an OpenCode login', async function (this: ThreadbearWorld) {
   const out = await this.app.do({ cmd: 'mock', method: 'accounts', params: {} });
   type MockAccount = { id: string; provider: string };
@@ -199,7 +213,7 @@ Given('the runner also has a Gemini login and an OpenCode login', async function
       title: 'OpenCode',
       configDir: '~/.config/opencode',
       models: [
-        { id: 'opencode/gpt-6-astra', model: 'opencode/gpt-6-astra', title: 'GPT-6 Astra', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'opencode/gpt-6-astra', model: 'opencode/gpt-6-astra', title: 'GPT-6 Astra' },
         { id: 'opencode/big-pickle', model: 'opencode/big-pickle', title: 'Big Pickle' },
       ],
     },

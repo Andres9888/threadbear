@@ -653,6 +653,18 @@ test('Stop hook: no nudge in a session without the threadbear server', async () 
   state.close!();
 });
 
+test('Claude executable replacement changes the key used by the login scan', () => {
+  const dir = tmpDir();
+  const claudePath = path.join(dir, 'claude');
+  const adapter = new ClaudeAdapter({ claudePath, registry: new ProcessRegistry(dir, nullLogger), log: nullLogger });
+  fs.writeFileSync(claudePath, 'old');
+  const before = adapter.binaryKey();
+  assert.equal(adapter.binaryKey(), before);
+  fs.writeFileSync(claudePath + '.next', 'new');
+  fs.renameSync(claudePath + '.next', claudePath);
+  assert.notEqual(adapter.binaryKey(), before);
+});
+
 test("models() asks a promptless CLI for its picker; the 'default' row is left out", async () => {
   const { fn, state } = fakeQuery();
   state.models = [

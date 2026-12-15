@@ -2332,9 +2332,40 @@ test('Antigravity: models list per-model effort levels and defaultEffort, and tu
   assert.deepEqual(sets().slice(-2), [{ model: 'gemini-3.8-flash' }, { thinking_level: 'low' }]);
 });
 
+test('OpenCode: models after an interrupted effort read get a turn on the next refresh', async () => {
+  const r = rig({ env: { FAKE_ACP_OPENCODE_EFFORTS: '1', FAKE_ACP_EXIT_ON_TWO: '1' } });
+  r.account.models = [{ id: 'fake/two', model: 'fake/two', title: 'Fake Two', effortLevels: ['low'] }];
+  const first = await r.adapter.models(r.account);
+  assert.deepEqual(first[1].effortLevels, ['low']);
+  assert.equal(first[2].effortLevels, undefined);
+  const second = await r.adapter.models({ ...r.account, models: first });
+  assert.deepEqual(second[2].effortLevels, ['low', 'high']);
+  const reads: string[][] = [];
+  const third = await r.adapter.models({ ...r.account, models: second }, undefined, (_, pending) => reads.push([...pending]));
+  assert.deepEqual(third[2].effortLevels, ['low', 'high']);
+  assert.deepEqual(reads, [['fake/two'], ['fake/two']]);
+});
+
 test('OpenCode: models probe per-model thought_level options and turns apply and reset effort to default', async () => {
   const r = rig({ mode: 'full', env: { FAKE_ACP_OPENCODE_EFFORTS: '1' }, opts: { model: 'fake/one', effort: 'max' } });
-  const models = await r.adapter.models(r.account);
+  r.account.models = [
+    { id: 'fake/two', model: 'fake/two', title: 'Old name', effortLevels: ['low', 'high'], defaultEffort: 'low' },
+    { id: 'gone', model: 'gone', title: 'Removed' },
+  ];
+  let early;
+  let completed;
+  const models = await r.adapter.models(r.account, undefined, (list, pending) => {
+    if (!pending.size) completed = list;
+    else {
+      assert.equal(r.log().some((l) => l.set), false);
+      early = list;
+    }
+  });
+  assert.equal(completed, models);
+  assert.deepEqual(early, [
+    { id: 'fake/one', model: 'fake/one', title: 'Fake One', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { id: 'fake/two', model: 'fake/two', title: 'Fake Two', effortLevels: ['low', 'high'], defaultEffort: 'low' },
+  ]);
   assert.deepEqual(models, [
     { id: 'fake/one', model: 'fake/one', title: 'Fake One', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
     { id: 'fake/two', model: 'fake/two', title: 'Fake Two' },

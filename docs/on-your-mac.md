@@ -1677,7 +1677,11 @@ Sigstore signatures against bundled roots, checks OpenAI's GitHub release workfl
 and tag, and matches both downloads against their signed SHA-512 digests before
 extraction. Older releases with built-in SHA-256 pins keep those checks. No npm
 lifecycle scripts run. The desktop model picker asks for a fresh list from local
-Codex logins when opened, at most once a minute. Probes run with an isolated home and minimal environment. Ask/Auto Claude
+Claude, Codex and OpenCode logins when opened, at most once a minute per login.
+A Claude or Codex version change triggers a fresh read for that provider.
+The 10-second login scan also checks if the Claude executable changed on disk.
+OpenCode checks effort levels in the same temporary session after listing models.
+Codex compatibility checks run with an isolated home and minimal environment. Ask/Auto Claude
 shells on macOS and Linux require an OS sandbox that cannot read or write the runner
 secrets directory. If it can't run (a Linux machine without working bubblewrap and
 socat), sessions still start but restricted shell calls are refused with the reason;

@@ -2171,9 +2171,12 @@ there. The switch happens only when you click.
 Threadbear checks for a new stable version of its own Codex every five minutes.
 With automatic updates on, it verifies the download and checks that Codex still
 supports the commands Threadbear uses before switching. Running turns finish
-on their current version. Opening the desktop model picker refreshes local Codex
-models in the background, at most once a minute. For another machine the picker
-reads its latest synced list.
+on their current version.
+
+Opening the desktop model picker refreshes local Claude, Codex and OpenCode
+models in the background, at most once a minute per login. After a Claude or
+Codex update, Threadbear checks that provider's models again straight away.
+For another machine the picker reads its latest synced list.
 
 For a long task, choose a Codex model that offers Persistent mode, such as
 GPT-6.3-Astra. Type your message, then click the small arrow on Send or
@@ -2238,7 +2241,9 @@ Grok always trusts) Grok threads need Full access;
 take the folder out of Grok's trusted folders (`/hooks-untrust`) to use Ask
 or Auto. Denying a card ends Grok's turn, as it does in Grok's own app. Grok,
 Gemini and OpenCode models that support effort levels each list theirs in the
-model picker, and the effort you pick is the one the thread runs at. Small jobs (titles,
+model picker, and the effort you pick is the one the thread runs at.
+You can pick an OpenCode model while Threadbear checks its effort levels.
+Previously known levels stay available during the check. Small jobs (titles,
 summaries, the librarian and fuzzy Wake when…) run on the pool you pick in
 Settings > Models, trying Claude first, then Codex, then Grok or OpenCode
 logins in that same pool when a provider is out of room, or in any custom

@@ -26,11 +26,13 @@ Feature: The chips under the message box
     And the "permission" menu shows "Full access" ticked
 
   @composer.modelpicker
-  Scenario: Opening the picker brings in newly available Codex models
-    Given Codex will list a new model on the next refresh
-    Then the "model" menu has no row "[ ] GPT-6.4-Sol"
+  Scenario: Opening the picker brings in newly available Claude and Codex models
+    Given Claude and Codex will each list a new model on the next refresh
+    Then the "model" menu has no row "[ ] Fable 5.2"
+    And the "model" menu has no row "[ ] GPT-6.4-Sol"
     When I open the model picker
-    Then the "model" menu has a row "[ ] GPT-6.4-Sol"
+    Then the "model" menu has a row "[ ] Fable 5.2"
+    And the "model" menu has a row "[ ] GPT-6.4-Sol"
     And the model chip says "Claude · Fable 5.1"
 
   @composer.modelpicker
@@ -168,6 +170,8 @@ Feature: The chips under the message box
     When I open the model picker
     And I click "Provider: OpenCode" in the model picker
     And I click "GPT-6 Astra" in the model picker
+    Then the "model" menu has no row "[ ] High"
+    When OpenCode finishes checking effort levels for GPT-6 Astra
     Then the "model" menu has a row "[ ] High"
     When I open the model picker
     And I click "Big Pickle" in the model picker

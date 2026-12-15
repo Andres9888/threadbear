@@ -13,7 +13,7 @@ import path from 'node:path';
 import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question } from '../../protocol.ts';
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
-import { descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
+import { cliBinaryKey, descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
 import { IS_WINDOWS, isLocalPath } from '../../platform.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
 import { agentPaths, codeWriteNote, inPatchFolder, PATCH_FOLDER_REFUSED, physicalPath, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
@@ -32,7 +32,7 @@ import { formContent, formQuestions, type FormSchema } from '../elicitation.ts';
 import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionTool, threadbearToolName } from '../../coordinator-policy.ts';
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
-import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
+import { MODEL_LIST_REFRESH_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
 import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
@@ -334,6 +334,9 @@ export class AcpAdapter implements AgentAdapter {
   readonly limitsPollMs?: number;
   private deps: AcpAdapterDeps;
   private lastPlan?: string;
+  // Retry only unfinished checks. A changed list or the next hourly
+  // sweep starts a fresh pass even if one model never answers.
+  private effortRetries = new Map<string, { since: number; ids: Set<string> }>();
 
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
@@ -365,13 +368,7 @@ export class AcpAdapter implements AgentAdapter {
   // The install and the file's identity: `agy` updates itself in place.
   binaryKey(): string | undefined {
     const bin = this.deps.binary();
-    if (!bin) return undefined;
-    try {
-      const st = fs.statSync(bin);
-      return `${bin}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
-    } catch {
-      return bin;
-    }
+    return bin ? cliBinaryKey(bin) : undefined;
   }
 
   private binary(): string {
@@ -394,7 +391,7 @@ export class AcpAdapter implements AgentAdapter {
   // folder of temp means it's in nobody's way, and it's closed where the
   // agent can. For an agent that only reports thought_level for the active
   // model (OpenCode 2), switches through each model to read its effortLevels.
-  async models(account: Account, signal?: AbortSignal): Promise<ModelChoice[]> {
+  async models(account: Account, signal?: AbortSignal, onChoices?: (choices: ModelChoice[], pendingEfforts: ReadonlySet<string>) => void): Promise<ModelChoice[]> {
     return this.shortLived(
       account,
       `models:${account.id}`,
@@ -412,25 +409,56 @@ export class AcpAdapter implements AgentAdapter {
         if (!hasThought && !this.deps.agent.probesModelEfforts) return choices;
         const active = typeof modelOpt.currentValue === 'string' ? modelOpt.currentValue : undefined;
         const probed = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
-        const note = (id: string, opts: ConfigOption[] | null | undefined) => {
-          const tl = thoughtLevelInfo(opts);
-          if (tl?.levels.length) probed.set(id, { levels: tl.levels, ...(tl.defaultEffort ? { defaultEffort: tl.defaultEffort } : {}) });
-        };
-        if (active) note(active, r.configOptions);
-        for (const c of choices) {
-          if (c.id === active) continue;
-          try {
-            const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, MODEL_PROBE_MS);
-            note(c.id, next?.configOptions);
-          } catch (e) {
-            if (e instanceof AcpExitedError || (e instanceof AcpRpcError && e.code === -32601)) break;
+        // Keep known levels until a successful read replaces them. A new
+        // list can rename or remove models, so take only efforts by id.
+        if (this.provider === 'opencode') {
+          for (const c of account.models ?? []) {
+            if (c.effortLevels?.length) probed.set(c.id, { levels: c.effortLevels, defaultEffort: c.defaultEffort });
           }
         }
-        if (!probed.size) return choices;
-        return choices.map((c) => {
+        const retry = this.effortRetries.get(account.id);
+        const resume = retry && Date.now() - retry.since < MODEL_LIST_REFRESH_MS &&
+          choices.length === account.models?.length && choices.every((c, i) => c.id === account.models?.[i].id);
+        const unchecked = new Set(resume ? retry.ids : choices.map((c) => c.id));
+        const note = (id: string, opts: ConfigOption[] | null | undefined) => {
+          if (!Array.isArray(opts)) return;
+          unchecked.delete(id);
+          const tl = thoughtLevelInfo(opts);
+          if (tl?.levels.length) probed.set(id, tl);
+          else probed.delete(id);
+        };
+        const withEfforts = () => choices.map((c) => {
           const e = probed.get(c.id);
           return e ? { ...c, effortLevels: e.levels, ...(e.defaultEffort ? { defaultEffort: e.defaultEffort } : {}) } : c;
         });
+        if (active) note(active, r.configOptions);
+        if (this.provider === 'opencode') onChoices?.(withEfforts(), new Set(unchecked));
+        const remaining = [...unchecked];
+        for (const id of remaining) {
+          try {
+            const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: id }, MODEL_PROBE_MS);
+            note(id, next?.configOptions);
+          } catch (e) {
+            if (e instanceof AcpExitedError) {
+              // If even the first model causes an exit, try it last next time.
+              if (id === remaining[0]) {
+                unchecked.delete(id);
+                unchecked.add(id);
+              }
+              break;
+            }
+            if (e instanceof AcpRpcError && e.code === -32601) break;
+          }
+        }
+        if (this.provider === 'opencode' && !signal?.aborted) {
+          if (unchecked.size) this.effortRetries.set(account.id, { since: resume ? retry.since : Date.now(), ids: unchecked });
+          else this.effortRetries.delete(account.id);
+        }
+        // Closing the temporary session can take seconds. Publish what
+        // we learned before cleanup, even when the CLI exited mid-list.
+        const result = withEfforts();
+        if (this.provider === 'opencode') onChoices?.(result, unchecked);
+        return result;
       },
       { deadlineMs: MODELS_DEADLINE_MS, signal },
     );
