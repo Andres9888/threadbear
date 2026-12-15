@@ -47,7 +47,7 @@ test('a release preview verifies both trees without access to the runner folder'
     return path.join(repo, '.git', 'objects', id.slice(0, 2), id.slice(2));
   }
   const latest = getBlobPath('update');
-  fs.unlinkSync(latest);
+  fs.chmodSync(latest, 0o644); // Git leaves loose objects read-only on Windows.
   fs.copyFileSync(getBlobPath('main'), latest);
   const invalid = runPreview();
   assert.notEqual(invalid.status, 0);
