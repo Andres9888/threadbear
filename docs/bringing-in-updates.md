@@ -17,7 +17,11 @@ sandbox (to keep runner secrets and `.threadbear/` out of reach), and a
 command that fails inside that sandbox doesn't pop a Claude approval card:
 full local `./check.sh` runs fail fast there, and `tb land` instead checks
 conflicts locally and puts up a Threadbear approval card to run the landing
-check and move `main` outside the sandbox. If they say they don't want
+check and move `main` outside the sandbox. The preview in section 2 checks
+the release in its temporary repository, so it can run without access to
+the runner's data folder. Applying the merge in section 4 still needs
+that folder. If the sandbox blocks it, report which step stopped and
+keep the prepared files for the owner. If they say they don't want
 these threads, or want them less often, change `releases.bringIn` in
 `runner.json` (a number of days, `"important"` or `"off"`).
 A thread started by Let's Discuss uses section 1 to talk the release
