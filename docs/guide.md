@@ -153,6 +153,9 @@ At the right of the row:
   It carries on by itself once the connection is back, so there's no need
   to tell it to continue. A thread cut off mid-turn because the Mac or
   Threadbear restarted carries on by itself too, once it's back up.
+  Threadbear asks the agent to check what already happened before trying
+  again. If it can't tell whether an action went through and a duplicate
+  could matter, it should ask you first.
 - **Stopped**: the runner restarted while the thread was busy.
 - **Waiting for room**, with a time (on the Mac and the iPhone): every login it could use has hit its
   limit (see [Accounts, pools and Usage](#accounts)). It carries on by
