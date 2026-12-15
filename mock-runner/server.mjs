@@ -5321,6 +5321,7 @@ function addDemoHighlights() {
     };
     const home = file('mockups/home.html', homeMockup());
     const pricing = file('mockups/pricing.html', homeMockup('Pricing'));
+    file('mockups/First use/preview.html', homeMockup('First use'));
     const review = file('docs/copy-review.md', `# Copy review: home, pricing, docs
 
 The new hero is shorter, and every page now leads with what the app does.
