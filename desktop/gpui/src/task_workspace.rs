@@ -25,6 +25,12 @@ enum Filter {
     Tag(String),
 }
 
+impl Workspace {
+    pub(crate) fn matches(&self, task: &ProjectTask, status: Status) -> bool {
+        self.filter.matches(task, status)
+    }
+}
+
 impl Filter {
     fn matches(&self, task: &ProjectTask, status: Status) -> bool {
         match self {
@@ -67,6 +73,8 @@ pub(crate) struct Workspace {
     view: View,
     quick: Option<Entity<TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
+    pub(crate) seen: BTreeSet<String>,
+    pub(crate) dismissing: BTreeSet<String>,
     collapsed: BTreeSet<&'static str>,
 }
 
@@ -503,6 +511,13 @@ impl Threadbear {
         .into_any_element()
     }
 
+    pub(crate) fn reveal_ready_tasks(&mut self) {
+        if self.has_unread_tasks() {
+            self.tasks.page.filter = Filter::All;
+            self.tasks.page.view = View::List;
+        }
+    }
+
     fn render_workspace_header(&self, cx: &Context<Self>) -> AnyElement {
         let hover = style::hover_fill(cx);
         let view = self.tasks.page.view;
@@ -595,13 +610,14 @@ impl Threadbear {
             .quick
             .get_or_insert_with(|| cx.new(|cx| TaskCapture::new(app, false, window, cx)))
             .clone();
+        let ready = self.render_ready_tasks(cx);
         let mut tasks = self
             .tasks
             .by_project
             .values()
             .flatten()
             .map(|t| (t, self.task_status(t)))
-            .filter(|(t, s)| self.tasks.page.filter.matches(t, *s))
+            .filter(|(t, s)| self.tasks.page.matches(t, *s) && !self.is_ready_task(t))
             .collect::<Vec<_>>();
         tasks.sort_by(|(a, _), (b, _)| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
         let board = view == View::Board;
@@ -610,7 +626,7 @@ impl Threadbear {
         } else {
             v_flex().w_full()
         };
-        if tasks.is_empty() {
+        if tasks.is_empty() && ready.is_none() {
             rows = rows.child(
                 div()
                     .p(px(16.))
@@ -717,6 +733,7 @@ impl Threadbear {
                     .when(board, |el| el.overflow_x_scroll())
                     .px(px(16.))
                     .pb(px(16.))
+                    .children(ready)
                     .child(rows),
             )
             .into_any_element()

@@ -7,7 +7,18 @@ use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReadyTask {
+    pub id: String,
+    pub why: String,
+    pub inline_thread_id: Option<String>,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub ready: Option<ReadyTask>,
     pub id: String,
     pub number: u32,
     pub project_id: String,

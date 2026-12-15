@@ -6,6 +6,7 @@
 // sent to Convex in the background (`pending`), so the app and agents never
 // wait on the network.
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
+import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { Clock } from './clock.ts';
@@ -115,6 +116,7 @@ export type ProjectTaskDeps = {
   log: Logger;
   on: () => boolean;
   workspace?: () => boolean;
+  readyOn?: () => boolean;
   publish: (n: Notification) => void;
   // The link to Convex, when the backend keeps tasks (Sync.tasksSource).
   source: () => TasksSource | undefined;
@@ -127,6 +129,7 @@ export type ProjectTaskDeps = {
 type PutResult = { id: string; rev?: number; conflict?: ProjectTask; full?: boolean };
 
 export class ProjectTaskStore {
+  private ready = new Map<string, ReadyEntry>();
   private file: string;
   private items = new Map<string, ProjectTask>();
   // Changed here and not yet in Convex: the rev Convex had when the change
@@ -152,8 +155,9 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
+    for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
@@ -164,6 +168,7 @@ export class ProjectTaskStore {
   // come on, the backend can be updated, the experiment can be turned on).
   start(): void {
     const tick = () => {
+      this.expireReady();
       this.connect();
       void this.flush();
     };
@@ -191,6 +196,57 @@ export class ProjectTaskStore {
 
   workspace(): boolean {
     return this.on() && this.deps.workspace?.() === true;
+  }
+
+  readyOn(): boolean {
+    return !this.frozen && this.workspace() && this.deps.readyOn?.() === true;
+  }
+
+  private expireReady(): void {
+    if (!this.ready.size) return;
+    const changed: string[] = [];
+    for (const [id, entry] of this.ready) {
+      const task = this.items.get(id);
+      if (!task || !isConditionalTask(task) || entry.snapshot !== getTaskSnapshot(task)
+        || hasExpired(entry, this.deps.clock.now())) {
+        this.ready.delete(id);
+        if (task) changed.push(task.projectId);
+      }
+    }
+    if (changed.length) {
+      this.save();
+      if (this.on()) this.publish(changed);
+    }
+  }
+
+  canSuggest(task: ProjectTask): boolean {
+    if (!isConditionalTask(task)) return false;
+    const entry = this.ready.get(task.id);
+    return !entry || entry.snapshot !== getTaskSnapshot(task) || hasExpired(entry, this.deps.clock.now());
+  }
+
+  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint } {
+    const entry = this.ready.get(task.id);
+    if (entry?.state !== 'ready' || !this.readyOn() || !isConditionalTask(task) || this.canSuggest(task)) return task;
+    return { ...task, ready: entry.hint };
+  }
+
+  markReady(shown: ProjectTask, match: TaskMatch): void {
+    const current = this.items.get(shown.id);
+    if (!this.readyOn() || !current || !this.canSuggest(current) || getTaskSnapshot(current) !== getTaskSnapshot(shown)) return;
+    this.ready.set(current.id, createReadyEntry(current, match, this.deps.clock.now()));
+    this.save();
+    this.publish([current.projectId]);
+  }
+
+  dismissReady(id: string, matchId: string): ProjectTask {
+    const task = this.items.get(id);
+    const hint = task && this.forDisplay(task).ready;
+    if (!task || !hint || hint.id !== matchId) throw bad('This suggestion is no longer current.');
+    this.ready.set(id, { state: 'dismissed', snapshot: getTaskSnapshot(task), until: hint.expiresAt });
+    this.save();
+    this.publish([task.projectId]);
+    return task;
   }
 
   private queueActivity(item: TaskActivity): void {
@@ -669,13 +725,13 @@ export class ProjectTaskStore {
 
   private publish(projectIds: string[]): void {
     for (const projectId of new Set(projectIds)) {
-      this.deps.publish({ method: 'tasks.updated', params: { projectId, tasks: this.list().filter(t=>t.projectId===projectId) } });
+      this.deps.publish({ method: 'tasks.updated', params: { projectId, tasks: this.list().filter(t=>t.projectId===projectId).map(t => this.forDisplay(t)) } });
     }
   }
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -838,7 +894,7 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
   return {
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
-      return store.on() ? { on: true, ...(store.workspace()?{workspace:true}:{}), tasks: store.list({ projectId, all: p.all === true }) } : { on: false, tasks: [] };
+      return store.on() ? { on: true, ...(store.workspace()?{workspace:true}:{}), tasks: store.list({ projectId, all: p.all === true }).map(t => store.forDisplay(t)) } : { on: false, tasks: [] };
     },
     'tasks.activity': (p) => {
       const taskId = str(p.taskId,'taskId');
@@ -858,6 +914,7 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
     'tasks.update': (p) => {
       const taskId = str(p.taskId, 'taskId');
       if (!taskId) throw bad('taskId is needed.');
+      if (p.dismissReady !== undefined) return { task: store.dismissReady(taskId, str(p.dismissReady, 'dismissReady') ?? '') };
       return { task: store.update(taskId, taskEdit(p)) };
     },
   };

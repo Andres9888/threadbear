@@ -253,3 +253,31 @@ test('the agent follows a standalone task and leaves an attributable update', as
   );
   assert.equal(store.list()[1].parentId, task.id);
 });
+
+test('a task hint in chat is local, expires and cannot overwrite edits or dismissal', () => {
+  const clock = new FakeClock();
+  const home = tmpDir();
+  const open = () => new ProjectTaskStore({ home, clock, on: () => true, workspace: () => true, readyOn: () => true, source: () => undefined, log: nullLogger, projectExists: () => false, publish: () => {} });
+  const store = open();
+  const t = store.create({ title: 'Message the tea room when on the bus', by: 'you', projectId: 'unfiled', list: 'Backlog' });
+  const match = { why: 'You are on the bus', inlineThreadId: 'chat', temporary: true };
+  store.markReady(t, match);
+  const hint = store.forDisplay(t).ready!;
+  assert.equal(hint.inlineThreadId, 'chat');
+  assert.equal(open().forDisplay(t).ready?.id, hint.id);
+  assert.throws(() => store.dismissReady(t.id, 'old'));
+  assert.equal(store.forDisplay(t).ready?.id, hint.id);
+  clock.advance(61 * 60_000);
+  assert.equal(store.forDisplay(t).ready, undefined);
+  const changed = store.update(t.id, { title: 'Read notes when on the bus' });
+  store.markReady(t, match);
+  assert.equal(store.forDisplay(changed).ready, undefined);
+  store.markReady(changed, match);
+  store.dismissReady(t.id, store.forDisplay(changed).ready!.id);
+  const again = open();
+  again.markReady(changed, match);
+  assert.equal(again.forDisplay(changed).ready, undefined);
+  clock.advance(31 * 60_000);
+  again.markReady(changed, match);
+  assert.ok(again.forDisplay(changed).ready);
+});

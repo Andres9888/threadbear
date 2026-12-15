@@ -202,6 +202,7 @@ runner, app and phone; it's usually better to hide its entry point.
 
 | Feature | Lives in |
 |---|---|
+| Ready tasks (desktop experiment) | `runner/src/task-ready.ts`, `runner/src/librarian.ts` and `desktop/gpui/src/task_ready.rs`. Requires Tasks. |
 | The librarian (titles, filing threads into projects, waking hibernating threads by topic) | `runner/src/librarian.ts`, `desktop/gpui/src/librarian.rs`, `desktop/core/src/librarian.rs`. Pause it on its page, or set no `models.pool`. |
 | Projects | `runner/src/projects.ts`, `project-icons.ts`; desktop `desktop/core/src/projects.rs`, `desktop/gpui/src/projects.rs`, `projects_page.rs`, `project_page.rs`; the project tools in `threadbear-mcp.ts` |
 | A thread in a panel or tab of its own (Open in New Panel, Open in New Tab, New Tab ⌘T) | `desktop/gpui/src/thread_panels.rs` (`open_thread_in_panel`, `open_thread_in_tab`, `new_tab`), the rows in `thread_menu_rows` in `desktop/gpui/src/sidebar.rs` and the Highlights menus (`highlights.rs`, `highlights_project.rs`), the New Tab command and File menu item in `desktop/gpui/src/shell.rs`, `NewTab` in `desktop/core/src/shortcuts.rs` |

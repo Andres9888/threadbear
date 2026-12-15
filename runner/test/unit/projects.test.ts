@@ -2858,3 +2858,56 @@ test('Tasks keeps ideas saved for later out of stale cleanup and attributes othe
   assert.equal(page.items.at(-1)?.by, 'librarian');
   assert.equal(page.items.at(-1)?.body, 'Room is booked');
 });
+
+test('a confirmed condition in a completed report surfaces one task without opening a thread', async () => {
+  let store!: ProjectTaskStore;
+  const s = setup({
+    tasks: (_, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true, readyOn: () => true, publish: () => {}, source: () => undefined, projectExists: () => false })),
+    models: () => reply({}),
+    check: (p) => reply(p.prompt.includes('has moved') ? { ready: true, why: 'Bruce has moved hosts', temporary: false } : { ready: false }),
+  });
+  const t = store.create({ projectId: 'unfiled', title: 'Check the watcher after Bruce moves hosts', by: 'you', list: 'Backlog' });
+  const report = async (text: string) => {
+    s.create('Migration');
+    const session = s.h.adapter.sessions.at(-1)!;
+    session.init();
+    session.text('r1', text);
+    session.result('completed');
+    await tick(5);
+  };
+  await report('Bruce moves hosts next week.');
+  assert.equal(store.forDisplay(t).ready, undefined);
+  await report('Bruce has moved hosts.');
+  const ready = store.forDisplay(t).ready!;
+  assert.equal(ready.why, 'Bruce has moved hosts');
+  assert.equal(ready.inlineThreadId, undefined);
+  assert.deepEqual(store.list(), [t]);
+  assert.equal(s.h.runner.threadRecords().length, 2);
+  store.dismissReady(t.id, ready.id);
+  await report('Bruce has moved hosts.');
+  assert.equal(store.forDisplay(t).ready, undefined);
+  s.librarian.stop();
+});
+
+test('only a fresh owner statement triggers the inline task, with no guess from a plan or private folder', async () => {
+  let store!: ProjectTaskStore;
+  const s = setup({
+    tasks: (_, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true, readyOn: () => true, publish: () => {}, source: () => undefined, projectExists: () => false })),
+    models: () => reply({}),
+    privateFolder: (cwd) => cwd.includes('private-app'),
+    check: (p) => reply({ ready: p.prompt.includes('on the bus now'), why: 'You just boarded.', temporary: true }),
+  });
+  s.h.runner.crossThreadOn = () => true;
+  const t = store.create({ projectId: 'unfiled', title: 'Message the tea room when on the bus', by: 'you', list: 'Backlog' });
+  s.create('I am on the bus now', s.repo('private-app'));
+  await tick(3);
+  assert.equal(s.checks.length, 0);
+  s.create('I will take the bus later.');
+  await tick(3);
+  assert.equal(store.forDisplay(t).ready, undefined);
+  const { thread } = s.create('I am on the bus now.');
+  await tick(3);
+  assert.equal(store.forDisplay(t).ready?.inlineThreadId, thread.id);
+  assert.equal(s.checks.length, 2);
+  s.librarian.stop();
+});

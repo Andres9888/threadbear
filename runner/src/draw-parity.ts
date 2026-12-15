@@ -44,6 +44,7 @@ const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. Th
 
 export const DRAWN: Record<string, DrawRow> = {
   'task.receipt': { what: 'A task a reply names or changed, as a pill', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
+  'task.suggestion': { what: 'A task ready after a message', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'task.tasks': { what: 'Open tasks in the current thread', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'row.user': { what: "The user's message", ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'UserBubble' } },
   'row.assistant': { what: "The agent's reply", ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'MessageView' } },

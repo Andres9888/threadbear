@@ -671,15 +671,19 @@ impl Threadbear {
             cx,
         ));
         if self.task_workspace_on() {
-            let button = view_button(
+            let mut button = view_button(
                 "rail-tasks",
                 "checklist",
                 "Tasks",
                 mode == SidebarMode::Tasks,
             );
+            button.dot = self.has_unread_tasks();
             views.push(rail_button(
                 button,
-                |this, window, cx| this.show_activity_page(SidebarMode::Tasks, window, cx),
+                |this, window, cx| {
+                    this.reveal_ready_tasks();
+                    this.show_activity_page(SidebarMode::Tasks, window, cx)
+                },
                 cx,
             ));
         }
@@ -1150,7 +1154,7 @@ impl Threadbear {
             json!({ "title": "Threads", "badge": self.inbox_count(cx), "active": mode == SidebarMode::Inbox }),
         ];
         if self.task_workspace_on() {
-            activity.push(json!({"title":"Tasks","active":mode==SidebarMode::Tasks}));
+            activity.push(json!({"title":"Tasks","active":mode==SidebarMode::Tasks,"dot":self.has_unread_tasks()}));
         }
         if self.schedules_supported {
             activity.push(json!({ "title": "Scheduled", "badge": self.scheduled.active_count(), "active": mode == SidebarMode::Scheduled }));

@@ -2,6 +2,23 @@ Feature: Tasks across projects
   Background:
     Given the app is connected to a runner with the demo threads
 
+  @projects.tasks @task-workspace @task-ready
+  Scenario: Confirmed work can be dismissed without changing the task
+    Then the activity bar's "Tasks" button has the accent dot
+    When I click "Tasks" in the activity bar
+    Then the activity bar's "Tasks" button has no accent dot
+    And the thread has 1 task control named "Open the linked thread for task #8"
+    When I press the control "Dismiss this suggestion for task #8"
+    Then the thread has 0 task controls named "Open the linked thread for task #8"
+    And the task "Verify the watcher after Bruce switches hosts" is todo with 1 linked thread
+
+  @projects.tasks @task-workspace @task-ready
+  Scenario: An inline suggestion prepares a draft and does not send it
+    When I open the thread "Compare SQLite and plain files for the runner"
+    And I press the control "Prepare a draft for task #9"
+    Then the composer says "Message the tea room when on the bus"
+    And the task "Message the tea room when on the bus" is todo with 0 linked threads
+
   @projects.tasks @task-workspace
   Scenario: The Tasks rail opens on all work grouped by status
     When I click "Tasks" in the activity bar

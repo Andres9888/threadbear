@@ -31,6 +31,8 @@ import { userLine } from './user-name.ts';
 import { DREAM_INDEX_SHOWN, DREAM_SYSTEM, dreamPrompt } from './dream-prompt.ts';
 import { trimEndOf, trimStartOf } from './linear-text.ts';
 import { instructionLikeMemory, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mergeIndexLines, normalizeVaultPath, threadTaint, withDreamerSource, type VaultDreamerStatus } from './memory-vault.ts';
+import { listMemberships } from './task-activity.ts';
+import { TASK_READY_SYSTEM, getTaskSnapshot, mentionsCondition } from './task-ready.ts';
 import { TASK_TEXT_MAX } from './project-task-limits.ts';
 import { TASK_TITLE_MAX, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
 import { heldMode } from './runner/outside.ts';
@@ -131,6 +133,7 @@ export type LibrarianHost = {
   // asks, Mike's latest message in a thread with what came before and
   // since, and ticking asks off as handled in another thread.
   openAsksFor?(threadId: string): OpenAskCard | undefined;
+  latestTaskReport?(threadId: string): { seq: number; at: string; said: string } | undefined;
   ownerSaid?(threadId: string, opts?: { chars?: number; seqs?: number[] }): OwnerSaid | undefined;
   settleAsksElsewhere?(req: { senderId: string; saidSeq: number; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped';
 };
@@ -175,7 +178,7 @@ const STALE_SHOWN = 25;
 const STALE_THREADS = 12;
 
 // What the librarian needs of the project task store (project-tasks-store.ts).
-export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'> & Partial<Pick<ProjectTaskStore,'workspace'>>;
+export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'> & Partial<Pick<ProjectTaskStore,'workspace' | 'readyOn' | 'canSuggest' | 'markReady'>>;
 
 // A question's title cut to fit, at a word.
 function shortTitle(text: string): string {
@@ -256,6 +259,8 @@ type Answer = {
   // Project tasks (experiments/projectTasks.md): open questions that came
   // up, by project id, and the shown ones the user settled, by task id.
   taskLinks?: unknown;
+  ready?: unknown;
+  temporary?: unknown;
   questions?: unknown;
   solved?: unknown;
   // Why it belongs in each of `projects`, by id: kept with the thread's
@@ -542,10 +547,49 @@ export class Librarian {
 
   // ------------------------------------------------------------- triggers
 
+  // A match is a display hint only. Never wake a thread, pass a report to
+  // another agent or mark work as started. Check both sides after the call.
+  private async checkReadyTasks(rec: ThreadRecord, owner: boolean): Promise<void> {
+    const store = this.taskStore;
+    if (!store || !this.models || this.paused || this.stopped || !this.askEligible(rec)) return;
+    const eligible = (task: ProjectTask) => {
+      if (!store.canSuggest?.(task) || task.unlinkedThreadIds?.includes(rec.id)) return false;
+      const projects = listMemberships(task);
+      return !projects.length || task.threadIds.includes(rec.id) || rec.projects?.some(p => projects.includes(p.id));
+    };
+    const tasks = store.list().filter(eligible);
+    if (!tasks.length) return;
+    const read = () => owner ? this.host.ownerSaid?.(rec.id) : this.host.latestTaskReport?.(rec.id);
+    const event = read();
+    if (!event) return;
+    const cwd = rec.cwd;
+    const current = () => !this.paused && !this.stopped && store.readyOn?.()
+      && this.host.threadRecords().some(t => t.id === rec.id && t.cwd === cwd && this.askEligible(t))
+      && read()?.seq === event.seq;
+    const candidates = tasks.filter(t => Date.parse(t.updatedAt) <= Date.parse(event.at) && mentionsCondition(t.title, event.said));
+    for (const task of candidates.slice(0, 3)) {
+      if (!current()) return;
+      if (!eligible(task)) continue;
+      const result = await this.models.generate({ feature: 'projects', cwd, strong: true, maxTokens: 180,
+        system: TASK_READY_SYSTEM, prompt: JSON.stringify({ task: task.title, source: owner ? 'owner' : 'agent', message: event.said }) });
+      if (!result.ok || !current()) return;
+      this.rollDay();
+      this.used(result);
+      const decision = parseAnswer(result.value);
+      if (decision?.ready !== true || typeof decision.temporary !== 'boolean' || typeof decision.why !== 'string') continue;
+      const why = decision.why.trim().replace(/\s+/g, ' ');
+      if (!why || why.length > 160 || !eligible(task)) continue;
+      store.markReady?.(task, { why, temporary: decision.temporary, ...(owner ? { inlineThreadId: rec.id } : {}) });
+    }
+  }
+
   private onActivity(a: ThreadActivity): void {
     const now = this.clock.now();
     const rec = this.host.threadRecords().find((t) => t.id === a.threadId);
     if (!rec) return;
+    if ((a.kind === 'owner-message' || (a.kind === 'turn.end' && a.outcome === 'completed')) && this.taskStore?.readyOn?.()) {
+      void this.checkReadyTasks(rec, a.kind === 'owner-message').catch((e: unknown) => this.log.warn('task suggestion failed', { error: String(e) }));
+    }
     if (a.kind === 'moved') {
       this.enqueue(rec.id, 'moved', `Moved to ${this.tilde(a.to)}`, now + SETTLE_MS);
       this.changed();
@@ -2895,12 +2939,6 @@ Some hibernating threads are waiting for the user to talk about something again 
 Some hibernating threads are waiting until this thread has done something ("until it reports the I/O saving"). Each is listed with this thread's messages since it began waiting: judge it from those alone. Everything else here (older messages, the state, the thread line) is what it already knew when it chose to wait, never evidence, however close it sounds. Give each a verdict in met: true only when those messages, the agent's or the user's, show it has: done, measured, reported or decided; false when it's only planned, started or still going. The why says which message shows it; never a commit, number or name those messages don't have. Most looks meet none, so most verdicts are false.
 
 The thread bullets are for the user glancing at the thread later: concrete, in their plain words, each under ten words, no full stops. The last one says who's waiting on whom ("Waiting on you to pick a design", "Fixing the last failing test").`;
-
-// A local edit and a simultaneous phone edit can have the same revision.
-// Keep only a digest, so the librarian file doesn't duplicate task text.
-function getTaskSnapshot(t: ProjectTask): string {
-  return crypto.createHash('sha256').update(JSON.stringify(Object.entries(t).sort(([a], [b]) => a.localeCompare(b)))).digest('hex');
-}
 
 function getOpenTaskAncestors(tasks: ProjectTask[]): Set<string> {
   const byId = new Map(tasks.map((t) => [t.id, t]));

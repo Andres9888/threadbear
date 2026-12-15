@@ -3010,6 +3010,7 @@ impl Render for ThreadPane {
                     entering,
                 )),
             })
+            .children(self.render_task_suggestion(cx))
             .children(self.render_watch_fallback(cx))
             .children(self.render_watch_popup(cx))
             // A sub-agent can't be written to: it takes its brief from the

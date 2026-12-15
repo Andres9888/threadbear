@@ -25,6 +25,13 @@ source thread id for agent changes. The signed-in website and phone can write
 there while the runner sleeps. The librarian can send open task titles and
 ids from relevant projects to its small model to match a thread to work.
 
+The optional `taskReady` experiment uses the librarian’s strong model
+when words in your latest message or a completed reply overlap a condition
+in a task title. It sends that title and a bounded excerpt, including for
+tasks without a project. The runner stores match explanations and dismissal
+records locally in `tasks.json`. Every 30 seconds the existing task sync
+timer clears expired suggestions. These hints stay out of Convex.
+
 With the optional `projectTasks` experiment on (`runner/src/project-tasks-store.ts`),
 each project's tasks and open questions are kept in `tasks.json` in the runner
 data folder and, with sync on and a backend of API 122 or later, in your Convex

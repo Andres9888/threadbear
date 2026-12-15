@@ -626,6 +626,7 @@ async function main(): Promise<void> {
     log,
     on: () => !box && (experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace')),
     workspace: () => experimentOn(cfg.home, 'taskWorkspace'),
+    readyOn: () => experimentOn(cfg.home, 'taskReady'),
     publish: (n) => runner.publish(n),
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
