@@ -3608,6 +3608,13 @@ release runs until you say go: then it merges, runs the checks and lands. Let's 
 talks the release through first, what's in it and what it means for your
 own changes, and changes nothing until you say. From a thread, `tb updates`
 says the same, and `tb updates check` looks again now.
+If you’ve turned on the [What’s new tour](experiments.md#what-each-one-does),
+a small invitation appears once your app and runner are running the update.
+View shows the public highlights the update thread confirmed were new to
+your copy. If it couldn’t confirm any, the invitation stays out of the way.
+Use the arrow keys to move between highlights and Escape to close the tour.
+You can dismiss the invitation and replay the tour later from Updates.
+
 Once a release is in, the thread offers to send Mike a short check-up: which
 release came in, how far behind you were, and how often Threadbear's own errors
 came up, and how long your landing checks took, with anything of yours only

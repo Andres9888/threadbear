@@ -3309,12 +3309,16 @@ impl Render for Threadbear {
         // The picture viewer and the pane's own menu as well, as videos are
         // below (a live page in the transcript drew over the viewer: Gemini's
         // review, 19 Nov).
+        let tour = self.updates_panel.tour.is_open();
         let pages = {
             let side = self.side.read(cx);
             crate::web_panels::sweeper(
                 self.open_menu_at()
                     .or(side.menu.as_ref().map(|m| m.position)),
-                self.share_popover.is_some() || self.anything.is_some() || side.viewer.is_open(),
+                self.share_popover.is_some()
+                    || self.anything.is_some()
+                    || side.viewer.is_open()
+                    || tour,
             )
         };
         // Videos and PDFs in the system's views the same way (media_view.rs),
@@ -3328,7 +3332,14 @@ impl Render for Threadbear {
                 .into_iter()
                 .chain(side.menu.as_ref().map(|m| m.position))
                 .collect();
-            crate::media_view::sweeper(window, crate::media_view::Cover { everything, menus })
+            crate::media_view::sweeper(
+                window,
+                crate::media_view::Cover {
+                    everything,
+                    menus,
+                    tour,
+                },
+            )
         };
         // The picture viewer is the side pane's, but drawn here over the
         // whole window: drawn by a section of the pane, it came up only with
@@ -3338,8 +3349,10 @@ impl Render for Threadbear {
             .side
             .update(cx, |side, cx| side.viewer_overlay(window, cx));
         // Last: every press in the window, for the activity log (tips.rs).
+        let release_tour = self.render_release_tour(window, cx);
         let anything = self.render_open_anything();
         self.render_shell(window, cx)
+            .children(release_tour)
             .children(open_menu)
             .children(viewer)
             .children(anything)

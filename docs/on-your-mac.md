@@ -1013,6 +1013,15 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   <runner pid>`, which stops idle sleep only (the display still sleeps
   and the screen still locks). While it does, it reads `pmset -g batt`
   every 2 minutes and lets go on battery below 15%.
+- **What’s new tour** (optional). The bring-in thread records the date, landed
+  commit, thread ID and selected picture names in `threadbear-tour.json` in
+  the checkout’s shared Git directory. With the tour on, the runner reads
+  `https://threadbear.mikecann.app/changelog.json` to check the public cards
+  after a desktop connects or a release check finishes. A publisher reads
+  the copy on main. The desktop loads pictures and clips from the same
+  site when you view them. Mac playback uses a temporary file removed when
+  you leave the card. `desktop-settings.json` remembers the newest release
+  you opened or dismissed as `lastReleaseTour`.
 - **Mike's releases** (`runner/src/upstream.ts`): every 6 hours (15 minutes
   after a look that failed) it lists
   `upstream`'s `release/*` tags (at its https or ssh address, with git told

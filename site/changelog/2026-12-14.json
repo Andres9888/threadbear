@@ -2,6 +2,7 @@
   "release": "2026-12-14",
   "highlights": [
     {
+      "audience": "public",
       "kind": "added",
       "title": "Persistent mode for Codex",
       "text": "On supported Codex models, turn on Persistent mode below the effort levels in the model picker. Codex can work for hours on this thread, using your allowance as it goes.",
@@ -15,6 +16,7 @@
       }
     },
     {
+      "audience": "public",
       "kind": "changed",
       "title": "See what each answer does",
       "text": "When an agent asks you to choose, each answer now has its own row explaining what happens if you pick it. Click a row to tick it.",
@@ -28,6 +30,7 @@
       }
     },
     {
+      "audience": "public",
       "kind": "changed",
       "title": "Your pool can switch models",
       "text": "If no login in the pool has room for the model you picked, the thread now carries on with another model. It tries the same provider first.",
@@ -41,6 +44,7 @@
       }
     },
     {
+      "audience": "public",
       "kind": "fixed",
       "title": "Codex updates again",
       "text": "Threadbear’s copy of Codex was stuck on an older version. You can now pick GPT-6.3-Astra if your login offers it.",

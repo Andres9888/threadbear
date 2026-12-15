@@ -243,3 +243,25 @@ When('the web runtime is behind but waiting on cef-rs', async function (this: Th
 Then('the Updates panel has no old app changes left', async function (this: ThreadbearWorld) {
   await this.until('no old app changes', (d) => d.updates?.shown && !d.updates.lines.includes('# Not in the new app yet'));
 });
+
+When('my running copy has two highlights from 14 Dec', async function (this: ThreadbearWorld) {
+  const site = 'https://threadbear.mikecann.app';
+  const card = (title: string, name: string) => ({ kind: 'changed', title, text: 'A public change.', picture: `${site}/media/changelog/2026-12-14/${name}.webp` });
+  const tour = { offer: true, tag: 'release/2026-12-14', link: `${site}/changelog#2026-12-14`, highlights: [
+    card('Persistent mode for Codex', 'persistent'), card('Your pool can switch models', 'pool'),
+  ] };
+  await this.app.do({ cmd: 'mock', method: 'updates', params: { state: 'idle', tour } });
+});
+
+Then('the release tour says {string}', async function (this: ThreadbearWorld, line: string) {
+  await this.until(line, (d) => d.updates?.lines.includes(line));
+});
+
+When('I press {string} on the release tour', async function (this: ThreadbearWorld, tip: string) {
+  await this.app.do({ cmd: 'click', tipPrefix: tip });
+});
+
+Then('the release invitation has gone', async function (this: ThreadbearWorld) {
+  await this.until('the release available only for replay', (d) => d.updates?.lines.includes('What’s new · 14 Dec')
+    && !d.updates.lines.some(line => line.includes('highlights from') || line.includes(' of 2 · ')));
+});

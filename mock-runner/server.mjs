@@ -3098,6 +3098,7 @@ async function dispatch(client, method, p) {
       if (p.launcherChanged && p.launcherStages !== false) updates.launcherStages = true;
       if (p.reinstall && typeof p.reinstall === 'object') updates.reinstall = p.reinstall;
       // Mike's releases (protocol "Mike's releases"), as given.
+      if (p.tour && typeof p.tour === 'object') updates.tour = p.tour;
       if (p.upstream && typeof p.upstream === 'object') updates.upstream = p.upstream;
       // A fork's own Swift changes (protocol "Your changes to the old app").
       if (p.swiftChanges && typeof p.swiftChanges === 'object') updates.swiftChanges = p.swiftChanges;

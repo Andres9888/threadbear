@@ -298,3 +298,29 @@ Feature: The Updates panel
     When the web runtime is behind but waiting on cef-rs
     And I open the Updates panel
     Then the Updates panel lists "Web runtime: CEF is over two weeks behind stable. Waiting on cef-rs to support it. Chromium's sandbox is off."
+
+  @updates.panel
+  Scenario: A running release offers its highlights once and keeps them in Updates
+    When my running copy has two highlights from 14 Dec
+    Then the release tour says "2 highlights from 14 Dec"
+    When I press "View the highlights" on the release tour
+    Then the release tour says "1 of 2 · Persistent mode for Codex"
+    When I press "Next highlight" on the release tour
+    Then the release tour says "2 of 2 · Your pool can switch models"
+    When I press "Finish the tour" on the release tour
+    And my running copy has two highlights from 14 Dec
+    And I open the Updates panel
+    Then the Updates panel lists "What’s new · 14 Dec"
+    And the release invitation has gone
+    When I press "Replay the highlights" in the Updates panel
+    Then the release tour says "1 of 2 · Persistent mode for Codex"
+
+  @updates.panel
+  Scenario: I can dismiss the invitation without opening a highlight
+    When my running copy has two highlights from 14 Dec
+    Then the release tour says "2 highlights from 14 Dec"
+    When I press "Dismiss this invitation" on the release tour
+    Then the release invitation has gone
+    When I open the Updates panel
+    And I press "Replay the highlights" in the Updates panel
+    Then the release tour says "1 of 2 · Persistent mode for Codex"

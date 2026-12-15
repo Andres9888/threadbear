@@ -258,6 +258,7 @@ export type RunnerUpdates = {
   launcherStages?: true;
   // Mike's releases, for a fork (upstream.ts); left out while off.
   upstream?: UpstreamStatus;
+  tour?: import('./whats-new-tour.ts').ReleaseTour;
   // This machine isn't following GitHub's main properly (follow-origin.ts).
   followProblem?: string;
   webRuntimeProblem?: string;

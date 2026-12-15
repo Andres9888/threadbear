@@ -32,6 +32,7 @@ use threadbear_core::updates::{self as rules, AppSide, CliStatus, RunnerUpdates}
 /// The Updates panel's state in the app (`Threadbear::updates_panel`).
 #[derive(Default)]
 pub(crate) struct UpdatesPanelState {
+    pub(crate) tour: crate::release_tour::TourState,
     /// The view the dock shows it in, made the first time it's drawn.
     pub(crate) view: Option<Entity<crate::activity_panels::PanelView>>,
     /// The runner's own update (protocol "Runner updates"); None from a
@@ -542,8 +543,13 @@ impl Threadbear {
                 cx,
             ));
         }
-        if let Some(offer) = self.shared_offer(cx) {
-            sections.push(section("What’s new", vec![offer], cx));
+        let offers: Vec<_> = self
+            .release_replay(cx)
+            .into_iter()
+            .chain(self.shared_offer(cx))
+            .collect();
+        if !offers.is_empty() {
+            sections.push(section("What’s new", offers, cx));
         }
         sections.push(section("App", app, cx));
         sections.push(section("Runner", self.render_runner_updates(cx), cx));
@@ -1102,6 +1108,18 @@ impl Threadbear {
     }
 
     /// Fetches a card's picture once, off the main thread.
+    pub(crate) fn release_picture(
+        &mut self,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<Image>> {
+        self.want_picture(url, cx);
+        match self.updates_panel.pictures.get(url)? {
+            Picture::Ready(image) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
     fn want_picture(&mut self, url: &str, cx: &mut Context<Self>) {
         if self.updates_panel.pictures.contains_key(url) {
             return;
@@ -1400,7 +1418,7 @@ impl Threadbear {
 
     /// What the panel says, a line each, in the Swift app's dump shape.
     pub(crate) fn updates_dump(&self, cx: &App) -> Value {
-        let mut lines = Vec::new();
+        let mut lines = self.release_tour_lines();
         let swift = self
             .updates_panel
             .runner

@@ -40,7 +40,8 @@ import { bringInSetting, spareWeekOn } from './settings.ts';
 import { SpareWeek, looksByItself, spareWeekBinding } from './spare-week.ts';
 import { MailWatch, mailWatchSettings, mailWatchStatus, migrateMailWatchSetting, setMailWatchEnabled } from './mail-watch.ts';
 import { handoverResumes, Restarter, restartMethods } from './restart.ts';
-import { AppRestarts } from './app-restarts.ts';
+import { AppRestarts, type AppBuild } from './app-restarts.ts';
+import { findTour, type ReleaseTour } from './whats-new-tour.ts';
 import { Scheduler, scheduleMethods } from './schedules.ts';
 import { StuckJobs } from './stuck-jobs.ts';
 import { FrozenClis } from './frozen-cli.ts';
@@ -1742,6 +1743,7 @@ async function main(): Promise<void> {
     onChange: () => publishUpdates(),
     onChecked: (status) => {
       void bringIn.consider(status);
+      refreshTour();
       // A fetch may have brought in releases with their changes.
       void swiftChanges.scan();
     },
@@ -1750,6 +1752,45 @@ async function main(): Promise<void> {
       const res = await models.generate({ feature: 'release-notes', cwd: thisRelease?.checkout, system: RELEASE_NOTES_SYSTEM, prompt: commits, maxTokens: 800, strong: true });
       return res.ok ? res.value : undefined;
     },
+  });
+  // Only an installed desktop says which build it is. A reconnect on a
+  // different build invalidates an earlier read, even mid-download.
+  let tourBuild: AppBuild | undefined;
+  let tour: ReleaseTour | undefined;
+  let tourRevision = 0;
+  function refreshTour(build?: AppBuild): void {
+    if (draining) return;
+    const revision = ++tourRevision;
+    if (build) {
+      if (tour && (tourBuild?.commit !== build.commit || tourBuild?.tree !== build.tree)) {
+        // The new hello omits the old tour. The next result must still
+        // reach it even if it turns out to be the very same tour.
+        tour = undefined;
+        publishUpdates();
+      }
+      tourBuild = build;
+    }
+    if (!tourBuild || !thisRelease || !experimentOn(cfg.home, 'whatsNewTour')) {
+      if (tour) {
+        tour = undefined;
+        publishUpdates();
+      }
+      return;
+    }
+    void findTour({ runner: thisRelease, desktop: tourBuild, upstream, publisher: Boolean(cfg.releases?.publish) })
+      .then((result) => {
+        if (revision !== tourRevision) return;
+        tour = result;
+        publishUpdates();
+      })
+      .catch(() => {
+        if (revision !== tourRevision || !tour) return;
+        tour = undefined;
+        publishUpdates();
+      });
+  }
+  runner.onNotification((n) => {
+    if (n.method === 'settings.updated') refreshTour();
   });
   // A fork's own changes to the old Swift app, for rebuilding in the GPUI
   // one (swift-changes.ts): a thread the first time the GPUI app connects,
@@ -1788,6 +1829,7 @@ async function main(): Promise<void> {
     if (behind.length) out.behindRunners = behind;
     const up = upstream.status();
     if (up.state !== 'off' || up.published) out.upstream = up;
+    if (tour) out.tour = tour;
     const swift = swiftChanges.status();
     if (swift.changes.length) out.swiftChanges = swift;
     return out;
@@ -2602,7 +2644,10 @@ async function main(): Promise<void> {
     callerOf: (sock) => threadOfSocket(sock, { registry, known: (id) => runner.has(id) || peers.owns(id), legacyDraining: (id) => !runner.has(id) && peers.legacyThread(id), log, own, keyOf: (id) => makeThreadKey(token, id), includeOwnerPids: true }),
     isDrainingPid: (pid) => peers.status().some((p) => p.pid === pid) || listDrainInfos(cfg.home).some((p) => p.pid === pid),
     updates: () => (draining ? undefined : runnerUpdates()),
-    appHello: (build, app) => appRestarts.appHello(build, app),
+    appHello: (build, app) => {
+      appRestarts.appHello(build, app);
+      if (app === 'desktop') refreshTour(build);
+    },
     appSeen: () => appSeen.mark(),
     desktopHello: () => void swiftChanges.desktopHello().catch((e) => log.warn('swift changes: first look failed', { error: String(e) })),
     helloNotices: () => {
