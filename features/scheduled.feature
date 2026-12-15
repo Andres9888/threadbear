@@ -133,3 +133,20 @@ Feature: Scheduled messages
     Then the "Watching" section doesn't list "Ian’s reply"
     When I press the row button "Undo the change to Ian’s reply"
     Then the "Watching" section lists "Ian’s reply"
+
+  @schedule.page
+  Scenario: A schedule opens its run log and its editor in the main pane
+    Given I open the thread "Morning brief"
+    When "Morning brief" is watching for Ian’s reply
+    And I click "Scheduled" in the activity bar
+    And I press the row button "Show watch for Ian’s reply"
+    And I click the schedule row starting "Look for outdated npm"
+    Then the schedule pane shows outcomes "skipped, failed, sent"
+    When I switch the schedule pane to Settings
+    Then the schedule pane edits "Weekly dependency check"
+    When I switch the schedule pane to Run log
+    And I press the row button "Show watch for Ian’s reply"
+    And I press the row button "Open thread Morning brief"
+    Then the open thread is "Morning brief"
+    When I click the schedule row starting "Check whether the cache"
+    Then the schedule pane shows outcomes ""

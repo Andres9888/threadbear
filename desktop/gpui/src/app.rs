@@ -1450,7 +1450,7 @@ impl Threadbear {
                 "schedules.updated" => {
                     // The whole list, in order.
                     self.schedules_supported = true;
-                    self.set_schedules(&params["schedules"]);
+                    self.set_schedules(&params["schedules"], cx);
                     self.side.update(cx, |side, cx| {
                         side.schedules_updated(&params["schedules"], cx)
                     });
@@ -1720,7 +1720,7 @@ impl Threadbear {
             this.update(cx, |this, cx| {
                 if let Ok(v) = res {
                     this.schedules_supported = true;
-                    this.set_schedules(&v["schedules"]);
+                    this.set_schedules(&v["schedules"], cx);
                     cx.notify();
                 }
             })

@@ -1828,6 +1828,15 @@ folded one shows how many are under it. Its page
 says what's coming up next with a few numbers: how many are on, due in the
 next day, repeating, set by threads, paused, and how often they've run.
 
+With the **Schedule run log** experiment on, click a schedule to see the
+last 100 attempts this runner saw, newest first. Filter by **Sent**,
+**Skipped** or **Failed**. **Sent** means the message reached a thread,
+which may still be working. Open it to see the result. **Details** shows
+the time and the reason a message didn't go out. The log starts with the
+latest known attempt and can miss runs on other machines while disconnected.
+Use **Settings** to edit the schedule, or right-click its row and choose
+**Edit**. **New schedule** still opens the editor directly.
+
 With Convex sync on, schedules need a connection to your backend. If the
 first connection fails after a restart, the runner tries again after a
 second, then waits longer between attempts, up to a minute. Try saving

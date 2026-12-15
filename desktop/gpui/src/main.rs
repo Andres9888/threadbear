@@ -139,6 +139,7 @@ mod row_swipe;
 mod rows;
 mod runner_launcher;
 mod runners_panel;
+mod schedule_detail;
 mod schedule_editor;
 mod scheduled;
 mod scripted;

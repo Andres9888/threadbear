@@ -1462,6 +1462,7 @@ impl Threadbear {
     pub(crate) fn set_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if mode == SidebarMode::Scheduled {
             self.scheduled.watch_thread = None;
+            self.scheduled.detail = None;
         }
         let home = mode != SidebarMode::Inbox;
         // A page of the activity bar's takes a project's page's place

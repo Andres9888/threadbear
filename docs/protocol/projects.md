@@ -431,7 +431,10 @@ restricted mutations until updated.
 A schedule sends a message at a set time, once (`at`) or over and over
 (`cron`), like Convex's scheduled functions and crons. It either sends to
 a thread that already exists or starts a new thread each time. They're
-kept in `schedules.json` in the data dir.
+kept in `schedules.json` in the data dir. With scheduleRunLog on, its
+top-level `history` holds recent outcomes by schedule id and creation time.
+Only `schedules.history` reads them for the desktop. They never go into the
+schedule records, sync writes or `schedules.updated`.
 
 The desktop composer's quick send times (beside Send, and its right-click)
 are ordinary one-off schedules with `at` filled in, made through the same

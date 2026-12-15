@@ -564,6 +564,7 @@ if (process.env.TB_MOCK_LIVE_PAGES) addLivePageDemo(process.env.TB_MOCK_LIVE_PAG
 // TB_MOCK_NESTED, etc.
 function mockExperiments() {
   return [
+    'scheduleRunLog',
     // TB_MOCK_NESTED_OFF keeps its demo threads with the experiment off.
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
@@ -2340,6 +2341,16 @@ async function dispatch(client, method, p) {
       fs.copyFileSync(source, dest);
       const size = imageSize(dest);
       return { image: { path: dest, mediaType: mediaType(ext), ...size } };
+    }
+    case 'schedules.history': {
+      const last = schedules.find((x) => x.id === p.scheduleId)?.lastRun;
+      const runs = last ? [last] : [];
+      if (p.scheduleId === 'sc_demo_deps' && last) {
+        const earlier = (weeks) => new Date(Date.parse(last.at) - weeks * 7 * 86400000).toISOString();
+        runs.push({ at: earlier(1), outcome: 'failed', note: 'The project folder was unavailable.' },
+          { at: earlier(2), outcome: 'sent', threadId: 'demo_ci_slow' });
+      }
+      return { runs };
     }
     case 'schedules.list': {
       const list = sortedSchedules();

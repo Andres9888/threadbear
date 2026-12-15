@@ -148,3 +148,26 @@ Given('{string} is watching for Ian’s reply', async function (this: Threadbear
 When('I click the watch chip {string}', async function (this: ThreadbearWorld, title: string) {
   await this.app.do({ cmd: 'click', title });
 });
+
+When('I click the schedule row starting {string}', async function (this: ThreadbearWorld, tipPrefix: string) {
+  await this.app.do({ cmd: 'click', tipPrefix });
+});
+
+When(/^I switch the schedule pane to (Settings|Run log)$/, async function (this: ThreadbearWorld, tab: string) {
+  await this.app.do({ cmd: 'click', tip: tab === 'Settings' ? 'Edit schedule settings' : 'Show the run log' });
+});
+
+type SchedulePage = { homePage?: { title: string; tab?: string; outcomes?: string[] } };
+Then('the schedule pane shows outcomes {string}', async function (this: ThreadbearWorld, outcomes: string) {
+  await this.until('filtered schedule outcomes', (d) => {
+    const page = (d as unknown as SchedulePage).homePage;
+    return page?.tab === 'Run log' && page.outcomes?.join(', ') === outcomes;
+  });
+});
+
+Then('the schedule pane edits {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until('inline schedule settings', (d) => {
+    const page = (d as unknown as SchedulePage).homePage;
+    return page?.tab === 'Settings' && page.title === title;
+  });
+});
