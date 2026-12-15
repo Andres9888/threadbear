@@ -34,6 +34,9 @@ export const SCRIPT = path.join(import.meta.dirname, '..', '..', '..', 'scripts'
 // rsync: drops -e and its command, takes host:path as path, and logs an
 // upload to a host's mirror as that host's copy.
 const FAKE_RSYNC = `#!/bin/bash
+for arg in "$@"; do
+  case "$arg" in *:/*) echo "$arg" >>"$FAKE/transfers.log" ;; esac
+done
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -304,7 +307,7 @@ export function setup(hosts: Record<string, Host>, opts: { home?: string } = {})
         const runs = path.join(fake, h, 'home', '.cache', 'threadbear-check', 'runs');
         return fs.existsSync(runs) ? fs.readdirSync(runs) : [];
       };
-      return { ...r, waits: read('waits.log'), turns: read('turns.log'), ssh: readSsh(), sshOpts: read('ssh-opts.log'), rsyncPeek: read('rsync-peek'), copies: read('copies.log').trim().split('\n').filter(Boolean), left, peek: read('peek') };
+      return { ...r, waits: read('waits.log'), turns: read('turns.log'), ssh: readSsh(), sshOpts: read('ssh-opts.log'), rsyncPeek: read('rsync-peek'), transfers: read('transfers.log').trim().split('\n').filter(Boolean), copies: read('copies.log').trim().split('\n').filter(Boolean), left, peek: read('peek') };
     },
   };
 }

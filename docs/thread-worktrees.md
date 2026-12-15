@@ -556,7 +556,9 @@ So a failed check says what failed, and that alone is run on each landing:
   with `THREADBEAR_CHECK_ONLY` set to it on main first, then on each landing
   by itself: its own, then each of the others replayed onto main without
   the rest. A few test files are seconds each, plus the copy to the check
-  host.
+  host. Each retry gets a fresh checkout from the host's mirror. One
+  upload updates the mirror by content. A second sends the file lists
+  together with the lint baseline when needed.
 - A group check no host could run (exit 69: each host it tried ran out of
   disk during it, or none had room or answered; `scripts/check-remote.sh`)
   is nobody's failure: nothing is run alone or halved, the holder's

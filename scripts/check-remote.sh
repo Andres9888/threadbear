@@ -627,7 +627,6 @@ BUSY_EXIT="${THREADBEAR_CHECK_BUSY_EXIT:-1}"
 case "$BUSY_EXIT" in [1-9]|[1-9][0-9]|1[01][0-9]|12[0-3]) ;; *) BUSY_EXIT=1 ;; esac
 over_time() {
   echo "This check has been going for $((MAX_SECS / 60)) minutes, waiting in line included, so it was stopped." >&2
-  rm -f "$files" "$changed" "$suppressions_base" "$left_out"
   if [ "${1:-}" = busy ]; then exit "$BUSY_EXIT"; fi
   exit 1
 }
@@ -658,10 +657,14 @@ done
 # What this checkout changes from main, worked out here where the history
 # is (the copy's git has just one commit), as check.sh skips steps by it
 # (see `needed` there).
-changed="$(mktemp)"
+# Send the lists together, once per copy. A broken group can need one
+# fresh copy per branch, each on a host several network trips away.
+lists="$(mktemp -d)" || exit 1
+trap 'rm -rf "$lists"' EXIT
+changed="$lists/.check-changed"
 # And every file git doesn't ignore, for the copy below: both from one
 # Node start (runner/scripts/deploy-git.mjs --check-lists).
-files_raw="$(mktemp)"
+files_raw="$lists/raw"
 files_ok=1
 "$NODE" "$ROOT/runner/scripts/deploy-git.mjs" --check-lists "$ROOT" "$changed" "$files_raw" 2>/dev/null || files_ok=0
 # And eslint-suppressions.json as main has it, when this checkout changes
@@ -673,14 +676,13 @@ files_ok=1
 # file of that name the copy had, which a branch could commit to supply its
 # own base (Codex's review, 10 Dec 2026; copy_it below takes that file out
 # of the copy too).
-suppressions_base="$(mktemp)"
+suppressions_base="$lists/.check-suppressions-base"
 if grep -qx 'eslint-suppressions\.json' "$changed" 2>/dev/null && [ -f "$ROOT/scripts/check-suppressions.mjs" ]; then
   if ! base_said="$("$NODE" "$ROOT/scripts/check-suppressions.mjs" --root "$ROOT" --write-base "$suppressions_base" 2>&1)" || [ ! -s "$suppressions_base" ]; then
     {
       echo "Not checked: eslint-suppressions.json changed, and main's copy of it, which its counts are held against, couldn't be read here to go with the check."
       [ -z "$base_said" ] || printf '%s\n' "$base_said" | sed 's/^/  /'
     } >&2
-    rm -f "$files_raw" "$changed" "$suppressions_base"
     # (finish, which clears this at any later exit, isn't set yet.)
     [ -z "$deadline_dir" ] || rm -rf "$deadline_dir"
     # Not 255: running the check here instead would fail the same way.
@@ -1010,10 +1012,9 @@ leave_line() {
 # The site's build (site/scripts/build.mjs --check) checks every link lands
 # on a file, so it's told what was left out (.check-left-out), and takes
 # those as there.
-files="$(mktemp)"
-left_out="$(mktemp)"
+files="$lists/files"
+left_out="$lists/.check-left-out"
 if [ "$files_ok" != 1 ]; then
-  rm -f "$files" "$files_raw" "$changed" "$suppressions_base" "$left_out"
   echo "Couldn't list checkout files safely." >&2
   exit 1
 fi
@@ -1119,6 +1120,7 @@ drop_copylock() {
 # A split check's folder for its halves' output (split_run).
 split_dir=""
 finish() {
+  rm -rf "$lists"
   drop_copylock
   [ -z "$sentinels" ] || rm -rf "$sentinels"
   [ -z "$split_dir" ] || rm -rf "$split_dir"
@@ -1230,7 +1232,6 @@ copy_of() { grep -E '^Checking on [^ ]+ \(' "$1" | tail -n 1 | sed -n 's/^Checki
 # check: failed if either failed, else no host if either couldn't run.
 split_run() {
   local lh="$1" mh="$2" sd lpid mpid lcode lfirst mcode f a r again="" ran="" said_ran=0 lhost mhost on copy="" c code=0
-  rm -f "$files" "$changed" "$suppressions_base" "$left_out"
   sd="$(mktemp -d "${TMPDIR:-/tmp}/tb-check-split.XXXXXX")" || { echo "Couldn't make a folder for the split check's output." >&2; exit 1; }
   split_dir="$sd"
   echo "Splitting this check: the steps that need no Mac run on $lh, the ones that need a Mac on $mh, at the same time."
@@ -1364,14 +1365,12 @@ while :; do
     fi
     if [ -n "$back" ]; then readmit "$back"; continue; fi
     if [ -n "$LOW" ]; then
-      rm -f "$files" "$changed" "$suppressions_base" "$left_out"
       # Not 255: a disk to clear isn't a reason to run it all on this Mac.
       echo "No check host has room for this check: $LOW, and it wants $MIN_FREE_GIB GiB. Free some space there and run it again." >&2
       [ -z "$CANT" ] || echo "The others can't run it: $CANT." >&2
       exit "$BUSY_EXIT"
     fi
     if [ -n "$CANT" ]; then
-      rm -f "$files" "$changed" "$suppressions_base" "$left_out"
       echo "None of $HOST_LIST can run this check ($CANT), and it doesn't run on this Mac instead. Add a host that can to THREADBEAR_CHECK_HOST, or leave it unset for runner.json's." >&2
       exit "$BUSY_EXIT"
     fi
@@ -1398,7 +1397,6 @@ while :; do
     # One that answered a fresh login earlier in this run isn't gone, even
     # if it doesn't now: never this Mac's check (Codex's review).
     [ -n "$answering" ] || answering="$answered"
-    rm -f "$files" "$changed" "$suppressions_base" "$left_out"
     if [ -n "$answering" ]; then
       echo "None of $HOST_LIST could take this check${CANT:+ ($CANT)}, but $answering still answers, so it doesn't run on this Mac instead. Run it again when that host is back to normal." >&2
       exit "$BUSY_EXIT"
@@ -1428,7 +1426,6 @@ while :; do
     # files.
     copylock="$lock_dir/copy-$key-$(printf '%s' "$HOST" | tr -c 'A-Za-z0-9._-' '_').lock"
     if ! { [ -d "$(dirname "$lock_dir")" ] || mkdir -p "$(dirname "$lock_dir")"; } || ! private_dir "$lock_dir" || ! take_copylock "$copylock"; then
-      rm -f "$files" "$changed" "$suppressions_base" "$left_out"
       # Not 255: running it here instead isn't the answer to a broken lock.
       echo "Couldn't take the lock on this checkout's copy ($copylock; its folder must be this user's own, mode 700)." >&2
       exit 1
@@ -1444,18 +1441,20 @@ while :; do
       || fix_links="bash -c $(printf '%q' "$(cat "$ROOT/scripts/fix-link-kinds.sh")") _ $(printf '%q ' "$mirror" ${links[@]+"${links[@]}"})"
     # By content (-c), not size and time: an edit that keeps both would
     # otherwise leave the mirror's old copy in the run.
-    # A .check-suppressions-base the checkout has of its own is taken out of
-    # the run's copy before ours goes in, so one there is always the one sent
-    # from here and none means none was sent (check.sh's step then fails).
+    # Keep the lists outside the checkout until the copy is complete.
+    # Replace even a directory or symlink the checkout supplied under
+    # any of these names. Only this transfer can supply the base.
     copy_it() {
-      "${SSH[@]}" "$HOST" "umask 022 && mkdir -p '$mirror' '$remote_run' && touch '$mirror' && for d in '$remote_base/mirror' '$mirror' '$remote_run'; do [ -d \"\$d\" ] && [ ! -L \"\$d\" ] && [ -O \"\$d\" ] && chmod go-w \"\$d\" || { echo \"\$d on the check host isn't this account's own\" >&2; exit 1; }; done" \
+      "${SSH[@]}" "$HOST" "umask 022 && mkdir -p '$mirror' '$remote_run' && mkdir -m 700 '$remote_run.lists' && touch '$mirror' && for d in '$remote_base/mirror' '$mirror' '$remote_run'; do [ -d \"\$d\" ] && [ ! -L \"\$d\" ] && [ -O \"\$d\" ] && chmod go-w \"\$d\" || { echo \"\$d on the check host isn't this account's own\" >&2; exit 1; }; done" \
         && "${SSH[@]}" "$HOST" "$fix_links" \
         && rsync -azc --from0 --files-from="$files" -e "${SSH[*]}" "$ROOT/" "$HOST:$mirror/" \
-        && rsync -a -e "${SSH[*]}" "$files" "$HOST:$remote_run.files" \
-        && "${SSH[@]}" "$HOST" "rsync -a --from0 --files-from='$remote_run.files' '$mirror/' '$remote_run/' && rm -f '$remote_run.files' && rm -rf '$remote_run/.check-suppressions-base'" \
-        && rsync -a -e "${SSH[*]}" "$changed" "$HOST:$remote_run/.check-changed" \
-        && { [ ! -s "$suppressions_base" ] || rsync -a -e "${SSH[*]}" "$suppressions_base" "$HOST:$remote_run/.check-suppressions-base"; } \
-        && rsync -a -e "${SSH[*]}" "$left_out" "$HOST:$remote_run/.check-left-out"
+        && rsync -az -e "${SSH[*]}" "$lists/" "$HOST:$remote_run.lists/" \
+        && "${SSH[@]}" "$HOST" "cd '$remote_run.lists' &&
+          rsync -a --from0 --files-from=files '$mirror/' '$remote_run/' &&
+          rm -rf '$remote_run/.check-changed' '$remote_run/.check-left-out' '$remote_run/.check-suppressions-base' &&
+          mv .check-changed .check-left-out '$remote_run/' &&
+          { [ ! -s .check-suppressions-base ] || mv .check-suppressions-base '$remote_run/'; } &&
+          rm -f files && cd .. && rmdir '$remote_run.lists'"
     }
     watched "$HOST" copy_it
     rc=$?
@@ -1466,7 +1465,7 @@ while :; do
       continue
     elif [ "$rc" != 0 ]; then
       drop_copylock
-      watched "$HOST" "${SSH[@]}" "$HOST" "rm -rf '$remote_run' '$remote_run.files'" 2>/dev/null
+      watched "$HOST" "${SSH[@]}" "$HOST" "rm -rf '$remote_run' '$remote_run.lists'" 2>/dev/null
       # The next host that can run it, before this Mac (6 Nov: Tinker Desk
       # dropped off mid-copy and the check ran on the M5).
       if host_is_low; then
@@ -1629,7 +1628,6 @@ while :; do
   fi
   break
 done
-rm -f "$files" "$changed" "$suppressions_base" "$left_out"
 
 # find, not a glob: the host's login shell may be zsh, which complains
 # out loud when a glob matches nothing.
