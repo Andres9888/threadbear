@@ -38,8 +38,7 @@ pub enum Page {
     Projects,
     Librarian,
     Recipes,
-    /// The Live pages page (experiment livePagesList), while the runner
-    /// keeps the list.
+    /// The Live pages page, while the runner keeps the list.
     LivePages,
     /// Settings, on one of its sections (its name, "keyboard") or as it was.
     Settings(Option<String>),

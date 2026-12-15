@@ -61,7 +61,7 @@ pub(crate) enum SidebarMode {
     /// The Recipes view (recipes.rs).
     Recipes,
     /// The Live pages page (live_pages_list.rs), while the runner keeps the
-    /// list (experiment livePagesList).
+    /// list.
     LivePages,
 }
 
@@ -1280,8 +1280,8 @@ impl Threadbear {
             | Command::ShowLivePages
             | Command::ShowHibernating
             | Command::ShowArchived => {
-                // Its key and menu item do nothing while the runner keeps
-                // no list (experiment livePagesList off).
+                // Its key and menu item do nothing when the runner keeps no
+                // list (for example a box runner or an older runner).
                 if matches!(command, Command::ShowLivePages) && !self.live_pages.on {
                     return;
                 }

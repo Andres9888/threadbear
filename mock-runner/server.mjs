@@ -572,8 +572,6 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_SEND_FAST ? ['sendFastOnce'] : []),
     // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK (ASK_ANSWERS).
     ...(process.env.TB_MOCK_ASK ? ['askBox'] : []),
-    // The Live pages list, with TB_MOCK_PAGES_LIST (addLivePagesList).
-    ...(process.env.TB_MOCK_PAGES_LIST ? ['livePagesList'] : []),
   ];
 }
 
@@ -876,15 +874,14 @@ async function recipeRequest(client, method, p) {
   throw rpcError(-32601, `Unknown method ${method}`);
 }
 
-// TB_MOCK_PAGES_LIST: the Live pages list (docs/protocol/connection.md,
-// `artifacts.list`), with the livePagesList experiment on. Seven made-up
-// pages: two in Walkies and three in Threadbear, each from a demo thread of
-// that project, and two in no project. Between them: a shared page that
-// holds data, a private one, some not on the web, two opened only once
-// (which the list's filter hides), one whose file has gone, and one that's
-// only a web copy. The files are real ones in a temp folder, so the app's
-// viewer can show them. Without the switch `artifacts.list` says the list
-// is off, as a runner with the experiment off does.
+// TB_MOCK_PAGES_LIST: seeds the Live pages list (docs/protocol/connection.md,
+// `artifacts.list`) with seven made-up pages: two in Walkies and three in
+// Threadbear, each from a demo thread of that project, and two in no project.
+// Between them: a shared page that holds data, a private one, some not on the
+// web, two opened only once (which the list's filter hides), one whose file
+// has gone, and one that's only a web copy. The files are real ones in a temp
+// folder, so the app's viewer can show them. Without the switch `artifacts.list`
+// still answers `{ on: true, pages: [] }` (standard feature).
 const livePages = new Map();
 const pageSource = (file) => crypto.createHash('sha256').update(file).digest('hex');
 function addLivePagesList() {
@@ -928,7 +925,6 @@ function livePagesChanged() {
 }
 function livePagesRequest(method, p) {
   if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-  if (!process.env.TB_MOCK_PAGES_LIST) return method === 'artifacts.list' ? { on: false, pages: [] } : method === 'artifacts.forget' ? { forgotten: false } : {};
   switch (method) {
     case 'artifacts.preview': {
       const page = livePagesNow().find((row) => row.url === p.url);
@@ -1244,7 +1240,7 @@ async function dispatch(client, method, p) {
     case 'artifacts.forget':
       return livePagesRequest(method, p);
     case 'artifacts.manage': {
-      if (p.path === undefined && typeof p.source === 'string' && process.env.TB_MOCK_PAGES_LIST) return manageLivePage(p);
+      if (p.path === undefined && typeof p.source === 'string') return manageLivePage(p);
       if (!mockArtifacts) return { available: false };
       let entry = mockArtifacts.get(p.path) ?? null;
       if (p.action === 'status') {

@@ -3,12 +3,11 @@ Feature: Live pages
   I want one list of every page I've been shown or opened
   So I can find one again without remembering which thread it was in
 
-  # The Live pages list (docs/protocol/connection.md, `artifacts.list`), an
-  # experiment (livePagesList): the GPUI app only. The mock's seven pages
-  # (TB_MOCK_PAGES_LIST, on with @live-pages) are two in Walkies, three in
-  # Threadbear and two in no project: one shared and holding data, one
-  # private, two opened only once, one whose file has gone and one that is
-  # only a web copy.
+  # The Live pages list (docs/protocol/connection.md, `artifacts.list`): the
+  # GPUI app only. The mock's seven pages (TB_MOCK_PAGES_LIST, seeded with
+  # @live-pages) are two in Walkies, three in Threadbear and two in no
+  # project: one shared and holding data, one private, two opened only once,
+  # one whose file has gone and one that is only a web copy.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -180,16 +179,3 @@ Feature: Live pages
     And I click the live page bar
     Then the page "drawn.html" is counted as opened 1 times
     And the activity bar's "Live pages" button counts 8
-
-  @livepages.page
-  Scenario: With the experiment off there is no button, no panel and no group
-    When I open the thread "Add dark mode to the dashboard"
-    Then the runner says the Live pages experiment is off
-    And the right rail has a "Files" button
-    And the activity bar has no "Live pages" button
-    And the right rail has no "This project's live pages" button
-    When I ask for the Live pages page
-    Then the sidebar shows the "inbox" view
-    When I press "k" with "cmd"
-    And I type "rsvp" in the Open Anything box
-    Then the box has no "Live pages" group

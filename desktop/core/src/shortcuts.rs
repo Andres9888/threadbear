@@ -200,7 +200,7 @@ pub enum ShortcutCommand {
     ShowProjects,
     ShowLibrarian,
     ShowRecipes,
-    /// ⌘6, the Live pages page (experiment livePagesList). The GPUI app's own.
+    /// ⌘6, the Live pages page. The GPUI app's own.
     ShowLivePages,
     ShowHibernating,
     ShowArchived,

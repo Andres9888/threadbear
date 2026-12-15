@@ -797,8 +797,7 @@ impl Threadbear {
                 cx,
             ));
         }
-        // Live pages (live_pages_list.rs), while the runner keeps the list
-        // (experiment livePagesList): how many pages are on it.
+        // Live pages (live_pages_list.rs): how many pages are on the list.
         if self.live_pages.on {
             let mut button = view_button(
                 "rail-live-pages-page",

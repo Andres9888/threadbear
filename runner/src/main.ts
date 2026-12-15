@@ -632,7 +632,7 @@ async function main(): Promise<void> {
   // The Live pages list (live-pages-store.ts): this Mac's record of the HTML
   // pages it has shown or opened, with their web copies once sync is made.
   let hostedPages: () => Promise<HostedPage[] | undefined> = () => Promise.resolve(undefined);
-  const livePagesOn = () => !box && experimentOn(cfg.home, 'livePagesList');
+  const livePagesOn = () => !box;
   const livePages = new LivePagesStore({
     file: path.join(cfg.home, 'live-pages.json'),
     clock: realClock,

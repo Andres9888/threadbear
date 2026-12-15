@@ -644,12 +644,11 @@ file.
 
 #### Live pages
 
-With the `livePagesList` experiment on ([Experiments](#experiments)), the app
-keeps one list of every HTML page an agent has shown you in a reply or pinned,
-and every one you've opened, so you can find a page again without remembering
-its thread. **Live pages** in the left bar (⌘6) shows it where the threads
-usually are. The overview counts all your pages and projects, even while you
-search. It also shows how many pages are shared, have private links, use data
+The app keeps one list of every HTML page an agent has shown you in a reply or
+pinned, and every one you've opened, so you can find a page again without
+remembering its thread. **Live pages** in the left bar (⌘6) shows it where the
+threads usually are. The overview counts all your pages and projects, even while
+you search. It also shows how many pages are shared, have private links, use data
 tables or only have a web copy. Click **Live pages** again to return to it.
 
 The most recently opened, shown or saved page comes first.
@@ -2709,10 +2708,9 @@ groups: Panels, Threads, Projects and App. Letters in order are enough
 - App has Inbox, Scheduled, Projects, Librarian, Usage, Updates and each
   section of Settings ("keyboard" finds Settings › Keyboard, "runners"
   Settings › Runners).
-- With the `livePagesList` experiment on, a Live pages group after Panels
-  finds an HTML page on the Live pages list by its title, with its project
-  and Shared or Private on the right. Return shows it on the Live pages page,
-  and ⌘Return opens it beside the thread you're in.
+- A Live pages group after Panels finds an HTML page on the Live pages list by
+  its title, with its project and Shared or Private on the right. Return shows
+  it on the Live pages page, and ⌘Return opens it beside the thread you're in.
 - What Return opens is the first one named for what you typed, even below
   others: "usage" opens Usage, not a thread that only mentions usage.
 
@@ -2783,7 +2781,7 @@ key:
 - Show Projects: `showProjects`, ⌘3
 - Show Librarian: `showLibrarian`, ⌘4
 - Show Recipes: `showRecipes`, ⌘5
-- Show Live Pages: `showLivePages`, ⌘6, with the `livePagesList` experiment on
+- Show Live Pages: `showLivePages`, ⌘6
 - Show Hibernating: `showHibernating`, no key
 - Show Archived: `showArchived`, no key
 - Settings: `settings`, ⌘,

@@ -1,8 +1,7 @@
 // The Live pages list (docs/protocol/connection.md, `artifacts.list`): every
 // HTML page an agent showed in a reply or pinned, or that was opened in the
-// app, with its web copy. The runner keeps the list (experiment
-// `livePagesList`) and sends the whole of it each time it changes; what a
-// row says, what the search and the filter leave
+// app, with its web copy. The runner keeps the list and sends the whole of it
+// each time it changes; what a row says, what the search and the filter leave
 // and what picking it does are worked out here, with no window. The views
 // are gpui/src/live_pages_list.rs: the Live pages page, a project's panel
 // beside its threads, and Open Anything's group.

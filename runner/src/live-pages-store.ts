@@ -376,8 +376,8 @@ function readEntry(raw: unknown): Entry | undefined {
 const bad = (message: string) => new RpcError(ErrorCode.badParams, message);
 
 // The app's requests (and tb's): refused to agents in rpc-gate.ts, as the
-// list names files from every thread and folder. `on`: the livePagesList
-// experiment; off, nothing is listed or recorded.
+// list names files from every thread and folder. `on` is false only in box
+// mode (where nothing is listed or recorded).
 export function livePageMethods(store: LivePagesStore, on: () => boolean = () => true): Record<string, (p: Record<string, unknown>) => Record<string, unknown>> {
   return {
     // `refresh` reads the web copies again; the answer is what's known now,
