@@ -28,7 +28,6 @@ type WatchSpec = {
 };
 
 export type EventWatch = WatchSpec & { id: string; phase: 'watching' | 'stopped'; previous?: WatchSpec };
-export type { WatchView };
 
 export function describeWatch(w: EventWatch): WatchView {
   return {
