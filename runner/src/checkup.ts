@@ -331,12 +331,12 @@ const STEP_NAME = /^[a-z0-9][a-z0-9 .+-]{0,59}$/i;
 
 // The landing checks since `since`, from the times log's lines.
 export function landingChecks(lines: string[], since: number, knownStep: (name: string) => boolean): LandingChecks | undefined {
-  type Line = { at?: string; ok?: boolean; dryRun?: boolean; seconds?: number; waitedSeconds?: number; host?: string; steps?: { name?: string; status?: string; seconds?: number }[] };
+  type Line = { at?: string; ok?: boolean; alone?: boolean; dryRun?: boolean; seconds?: number; waitedSeconds?: number; host?: string; steps?: { name?: string; status?: string; seconds?: number }[] };
   const runs: Line[] = [];
   for (const line of lines) {
     try {
       const e = JSON.parse(line) as Line;
-      if (e && typeof e === 'object' && !e.dryRun && typeof e.seconds === 'number' && Number.isFinite(e.seconds) && typeof e.at === 'string' && Date.parse(e.at) >= since) runs.push(e);
+      if (e && typeof e === 'object' && !e.dryRun && !e.alone && typeof e.seconds === 'number' && Number.isFinite(e.seconds) && typeof e.at === 'string' && Date.parse(e.at) >= since) runs.push(e);
     } catch {
       // A line cut short.
     }

@@ -730,8 +730,23 @@ directory (`.git/` in the main checkout), passes and failures alike:
  "steps":[{"name":"runner unit tests","status":"ok","seconds":180}]}
 ```
 
-`seconds` is the check, `waitedSeconds` the wait for the landing lock,
-`check` the command, `intact` that the worktree was still at that commit
+`seconds` is the check. To see what held up a group, look at rows
+with the same `landingId` in `attempt` order.
+
+- The first attempt records `waitedSeconds` for the landing lock. Each
+  `togetherWaitSeconds` value is the age of the corresponding branch in
+  `together` at check start. These ages overlap and include earlier attempts.
+- `lockGapSeconds` and `checkGapSeconds` estimate the parts of those lock
+  and check times when the clock jumped, for example while the Mac slept.
+- `copySeconds` and `hostWaitSeconds` are inside the check. The latter
+  appears when a landing takes the waiting path on a host. For split
+  runs each figure is the longer of the two halves and they can overlap.
+- `offlineWaitMs` is time spent waiting for a retry before this attempt.
+  A quick failure before slow tests sets `stoppedEarly`. Rows with
+  `alone: true` time individual retries for that failed attempt. Count
+  their seconds separately when comparing the cost of isolating failures.
+
+`check` is the command, `intact` that the worktree was still at that commit
 with nothing changed when the check ended,
 `together` the other branches in the same check (when there were any), and
 `steps` whatever check.sh printed; another repo's check just has none. A

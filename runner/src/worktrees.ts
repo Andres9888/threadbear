@@ -1081,8 +1081,10 @@ async function landPinned(
   const pinSignals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
   if (opts.sayWhenStopped) for (const s of pinSignals) process.once(s, onPinSignal);
   let release: (() => Promise<void>) | undefined;
+  const wait = { waitedSeconds: 0, lockGapSeconds: 0 };
   try {
     release = await lockLanding(
+      wait,
       path.join(common, 'threadbear-land.lock'),
       out,
       () => waitingLine(common, timesFile, undefined) + longWait(asked),
@@ -1217,7 +1219,8 @@ async function landPinned(
         ok: r.ok,
         ...(r.ok ? {} : { exit: r.code }),
         seconds: Math.round(r.durationMs / 1000),
-        waitedSeconds: Math.round((Date.now() - asked) / 1000),
+        ...wait,
+        checkGapSeconds: r.checkGapSeconds,
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...parseCheckTimes(r.text),
         check,
@@ -1627,6 +1630,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     };
     const signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
     if (opts.sayWhenStopped) for (const s of signals) process.once(s, stopped);
+    const wait = { waitedSeconds: 0, lockGapSeconds: 0 };
     let waitTimedOut = false;
     try {
       // Landed with its group meanwhile: it stops waiting too. The lock had
@@ -1634,6 +1638,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       // 24 Nov such waits sat about an hour while other groups took the lock
       // in turn.
       release = await lockLanding(
+        wait,
         path.join(common, 'threadbear-land.lock'),
         out,
         () => waitingLine(common, timesFile, entry) + longWait(asked),
@@ -1711,7 +1716,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
       // An earlier tb of this branch, killed, may have landed while this one
       // waited.
       await recoverLandedFor(t, common, out);
-      const code = await landLocked(t, opts, { file: timesFile, waitedMs: Date.now() - asked, entryId: entry?.id }, common, gitDir, mine?.limit === undefined ? undefined : { limit: mine.limit, at: mine.limitAt });
+      const code = await landLocked(t, opts, { file: timesFile, wait, entryId: entry?.id }, common, gitDir, mine?.limit === undefined ? undefined : { limit: mine.limit, at: mine.limitAt });
       // Carried, with nobody to hear, and it didn't land: it stays in the
       // line for the holders after, as it would have a second earlier
       // (Gemini's review). A group it fails in refuses it in the end.
@@ -2160,9 +2165,12 @@ async function holdLock(file: string, wait: boolean, stop?: AbortSignal): Promis
   };
 }
 
+type LockWait = { waitedSeconds: number; lockGapSeconds: number };
+
 // Undefined when `gone`, `externalStop`, or the wait timeout says there's
 // nothing left to wait for.
 async function lockLanding(
+  timing: LockWait,
   file: string,
   out: (line: string) => void,
   where: () => string,
@@ -2174,6 +2182,7 @@ async function lockLanding(
   const stop = new AbortController();
   const forwardAbort = (): void => stop.abort();
   externalStop?.addEventListener('abort', forwardAbort, { once: true });
+  const startedAt = Date.now();
   const take = (wait: boolean) => holdLock(file, wait, wait ? stop.signal : undefined);
   try {
     const release = await take(false);
@@ -2215,8 +2224,11 @@ async function lockLanding(
     } finally {
       clearInterval(timer);
       clearInterval(watch);
+      const { wallMs, activeMs } = waitClock.sample();
+      timing.lockGapSeconds = Math.round(Math.max(0, wallMs - activeMs) / 1000);
     }
   } finally {
+    timing.waitedSeconds = Math.round(Math.max(0, Date.now() - startedAt) / 1000);
     externalStop?.removeEventListener('abort', forwardAbort);
   }
 }
@@ -2273,8 +2285,9 @@ type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: numbe
 
 // What a check's output says about where its time went, from check.sh's and
 // check-remote.sh's own lines. Another repo's check just has no steps.
-export function parseCheckTimes(text: string): { host?: string; copySeconds?: number; steps: CheckStep[] } {
-  const found: { host?: string; copySeconds?: number; steps: CheckStep[] } = { steps: [] };
+type CheckTimes = { host?: string; copySeconds?: number; hostWaitSeconds?: number; stoppedEarly?: true; steps: CheckStep[] };
+export function parseCheckTimes(text: string): CheckTimes {
+  const found: CheckTimes = { steps: [] };
   let last: CheckStep | undefined;
   for (const line of text.split('\n')) {
     const host = /^Checking on (\S+) \((?:copied in (\d+)s)?/.exec(line);
@@ -2283,6 +2296,8 @@ export function parseCheckTimes(text: string): { host?: string; copySeconds?: nu
       // dropped out partway (check-remote.sh goes to the next), not this run's.
       found.host = host[1];
       delete found.copySeconds;
+      delete found.hostWaitSeconds;
+      delete found.stoppedEarly;
       if (host[2] !== undefined) found.copySeconds = Number(host[2]);
       found.steps = [];
       last = undefined;
@@ -2294,10 +2309,16 @@ export function parseCheckTimes(text: string): { host?: string; copySeconds?: nu
     if (/^So the checks run on this Mac instead\b/.test(line)) {
       delete found.host;
       delete found.copySeconds;
+      delete found.hostWaitSeconds;
+      delete found.stoppedEarly;
       found.steps = [];
       last = undefined;
       continue;
     }
+    // The two halves of a split check can be waiting concurrently.
+    const wait = /^Check host wait: (\d{1,9})s$/.exec(line);
+    if (found.host && wait) found.hostWaitSeconds = Math.max(found.hostWaitSeconds ?? 0, Number(wait[1]));
+    if (line === 'Quick check stopped before the slow steps.') found.stoppedEarly = true;
     const step = /^(ok|FAIL|skip)\s+(\S.*?)\s+(?:(\d+)s\b|\()(.*)$/.exec(line);
     if (step) {
       last = { name: step[2], status: step[1] as CheckStep['status'] };
@@ -2902,6 +2923,8 @@ type Alone = 'passed' | 'failed' | 'unknown';
 // before its turn): never a reason to refuse. Undefined when it can't tell
 // anything; the halving is still there.
 async function findBroken(a: {
+  landingId: string;
+  attempt: number;
   t: LandTarget;
   common: string;
   main: string;
@@ -2957,6 +2980,9 @@ async function findBroken(a: {
       branch,
       commit,
       alone: true,
+      landingId: a.landingId,
+      attempt: a.attempt,
+      checkGapSeconds: r.checkGapSeconds,
       only,
       passed: r.ok,
       ...(r.ok ? {} : { exit: r.code }),
@@ -3114,7 +3140,7 @@ export function setAside(common: string, oldMain: string, newMain: string, holde
 async function landLocked(
   t: LandTarget,
   opts: LandOptions,
-  times: { file: string; waitedMs: number; entryId?: string },
+  times: { file: string; wait: LockWait; entryId?: string },
   common: string,
   gitDir: string,
   startLimit: { limit: number; at?: string } | undefined,
@@ -3179,6 +3205,9 @@ async function landLocked(
   });
   let runState: LandRunState = createInitialLandRun();
   let offlineClock: ReturnType<typeof createActiveClock> | undefined;
+  const landingId = times.entryId ?? crypto.randomUUID();
+  let attempt = 0;
+  let offlineWaitMs = 0;
 
   for (;;) {
     if (runState.kind === 'failed') {
@@ -3321,8 +3350,10 @@ async function landLocked(
         ? `Running the check, together with ${together.join(', ')}: ${check}`
         : `Running the check: ${check}`);
       const runningEntries = [...(times.entryId ? [times.entryId] : []), ...group.map((g) => g.entry.id)];
+      const startedAt = Date.now();
+      attempt++;
       setRunning(common, {
-        startedAt: Date.now(), branches: [t.branch, ...together], pid: process.pid,
+        startedAt, branches: [t.branch, ...together], pid: process.pid,
         entries: runningEntries,
       });
       const prefer = group.length
@@ -3357,13 +3388,20 @@ async function landLocked(
         ok: r.ok,
         ...(r.ok ? {} : { exit: r.code }),
         seconds: Math.round(r.durationMs / 1000),
-        waitedSeconds: Math.round(times.waitedMs / 1000),
+        // Only the first attempt acquired the lock. A group member's
+        // age at the start of this attempt includes any previous attempts.
+        landingId, attempt,
+        ...(attempt === 1 ? times.wait : {}),
+        ...(group.length ? { togetherWaitSeconds: group.map(({ entry }) => Math.max(0, Math.round((startedAt - entry.at) / 1000))) } : {}),
+        ...(offlineWaitMs ? { offlineWaitMs } : {}),
+        checkGapSeconds: r.checkGapSeconds,
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...parseCheckTimes(r.text),
         // After what the check printed, so nothing it prints can be these.
         check,
         ...(intact ? { intact: true } : {}),
       });
+      offlineWaitMs = 0;
       if (!r.ok && r.stopped) {
         runState = moveLandRun(runState, { kind: 'check_timed_out' }, runLimits());
         if (!(await back())) return fail(`The check timed out, so nothing landed. ${stuck}`);
@@ -3392,7 +3430,8 @@ async function landLocked(
         if (runState.kind === 'waiting_hosts') {
           const waitSecs = Math.max(1, Math.round(runState.retryAfterMs / 1000));
           out(`No check host could be reached (offline or waking from sleep); waiting ${waitSecs}s before retrying (attempt ${runState.attempt}).`);
-          const retryAt = Date.now() + runState.retryAfterMs;
+          const waitStartedAt = Date.now();
+          const retryAt = waitStartedAt + runState.retryAfterMs;
           setRunning(common, {
             startedAt: Date.now(),
             branches: [t.branch, ...together],
@@ -3408,6 +3447,7 @@ async function landLocked(
             leftWait -= slice;
           }
           setRunning(common, undefined);
+          offlineWaitMs = Math.max(0, Date.now() - waitStartedAt);
           runState = moveLandRun(runState, { kind: 'retry_due', elapsedActiveMs: offlineClock.activeMs() }, runLimits());
           if (runState.kind === 'ready') continue;
         }
@@ -3489,6 +3529,7 @@ async function landLocked(
           });
           const failedOn = parseCheckTimes(r.text).host;
           const result = await findBroken({
+            landingId, attempt,
             t, common, main, own, group, check, only, env: groupEnv, shell: opts.shell, timesFile: times.file,
             ...(failedOn && CHECKED_ON.test(failedOn) ? { host: failedOn } : {}),
           });
@@ -4056,7 +4097,7 @@ function runCheck(
   extraEnv: NodeJS.ProcessEnv = {},
   limitMs?: number,
   wallLimitMs?: number,
-): Promise<{ ok: boolean; code?: number; text: string; durationMs: number; stopped?: boolean }> {
+): Promise<{ ok: boolean; code?: number; text: string; durationMs: number; checkGapSeconds: number; stopped?: boolean }> {
   const started = Date.now();
   // At background priority: a land's check is the full quick suite.
   const [bin, args] = inBackground(shell[0], [...shell.slice(1), command]);
@@ -4083,6 +4124,8 @@ function runCheck(
     env.THREADBEAR_CHECK_FIRST = '1';
     if (!extraEnv.THREADBEAR_CHECK_MAX_SECS && extraEnv.THREADBEAR_CHECK_ONLY) delete env.THREADBEAR_CHECK_MAX_SECS;
     const bounded = limitMs !== undefined && limitMs > 0;
+    const tickMs = bounded ? Math.min(SLEEP_TICK_MS, Math.max(50, Math.floor(limitMs / 4))) : SLEEP_TICK_MS;
+    const clock = createActiveClock(started, tickMs);
     const unixGuarded = bounded && process.platform !== 'win32';
     const child = unixGuarded
       ? spawn('/bin/sh', ['-c', UNIX_CHECK_GUARD, 'tb-check-guard', bin, ...args], {
@@ -4167,11 +4210,11 @@ function runCheck(
       poll = undefined;
       for (const t of timers) clearTimeout(t);
       timers = [];
-      resolve({ ...r, durationMs: Date.now() - started, ...(stopped ? { stopped: true } : {}) });
+      const { activeMs, wallMs } = clock.sample();
+      const checkGapSeconds = bounded ? Math.round(Math.max(0, wallMs - activeMs) / 1000) : 0;
+      resolve({ ...r, durationMs: wallMs, checkGapSeconds, ...(stopped ? { stopped: true } : {}) });
     };
     if (bounded) {
-      const tickMs = Math.min(SLEEP_TICK_MS, Math.max(50, Math.floor(limitMs / 4)));
-      const clock = createActiveClock(started, tickMs);
       const triggerStop = (): void => {
         if (stopped || guardReleased) return;
         stopped = true;
