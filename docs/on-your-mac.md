@@ -435,6 +435,16 @@ from Slack's CDN and cached under `watch-photos/` in the runner data folder.
 Email comes from the existing email watcher. Other Threadbear reports use the
 same checks as waiting for a thread. The first match stops the remaining checks.
 
+- **Optional ⌘K search review**
+  Turn on the activity log and create a separate file in the data folder to opt in.
+  Put an `until` time in `activity/search-review.json`
+  (Unix seconds) and choose the `detail` to keep in `activity/search-review.jsonl`.
+  With `counts` it records the result group and position, previous thread
+  rank, match type, query length, arrow presses and scrolling. With `titles`
+  it adds the chosen title. With `searches` it also saves the final search
+  if it's at most 120 characters. Dismissals only keep counts. These files
+  stay local, outside `tb activity`. Recording stops at the deadline or
+  1 MB. Remove both files to stop and clear the review.
 - **Landing work** (`runner/src/worktrees.ts`): `tb land` keeps an empty
   `threadbear-land.lock` in the repo's common git directory. It runs
   macOS's `lockf` (Linux's `flock`) with a small Node child to hold an OS

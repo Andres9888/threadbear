@@ -52,6 +52,8 @@ use threadbear_core::open_anything::{
 use threadbear_core::shortcuts::ShortcutCommand;
 use threadbear_dock::{DockDrop, DockEdge};
 
+mod review;
+
 /// The box's width at 100%, and its top's distance from the window's top
 /// as a share of the window's height (the mockup's 110 of 633).
 const WIDTH: f32 = 580.;
@@ -79,7 +81,11 @@ pub(crate) struct AnythingBox {
     /// The pick's key; none is the first entry.
     selected: Option<String>,
     scroll: ScrollHandle,
+    review: review::Consent,
+    effort: review::Effort,
     catalog: Arc<Catalog>,
+    /// The snapshot behind the displayed results, even during a refresh.
+    matched_catalog: Arc<Catalog>,
     /// Recent as it was when the box opened: opening anything closes it.
     recent: Arc<Vec<String>>,
     /// Everything listed: the box's own matches, then the librarian's group
@@ -122,12 +128,16 @@ impl AnythingBox {
         });
         let app_changed = cx.observe(app, |this, _, cx| this.app_changed(cx));
         let groups = Arc::new(catalog.groups("", &recent));
+        let catalog = Arc::new(catalog);
         let this = Self {
             app: app.downgrade(),
             input,
             selected: None,
             scroll: ScrollHandle::new(),
-            catalog: Arc::new(catalog),
+            review: review::load_consent(cx),
+            effort: review::Effort::default(),
+            matched_catalog: catalog.clone(),
+            catalog,
             recent: Arc::new(recent),
             groups: groups.clone(),
             own: groups,
@@ -156,6 +166,8 @@ impl AnythingBox {
     /// back can't leave an older pick on), and the new words are searched.
     fn typed(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.effort = review::Effort::default();
+        self.scroll.set_offset(Default::default());
         self.scroll.scroll_to_item(0);
         // A question for the words before is dropped. The librarian's rows
         // stay as they read until the matches for these say what they need
@@ -198,6 +210,7 @@ impl AnythingBox {
     /// the words changed, and a list made again for the same words keeps it.
     /// Whether these words need the librarian is worked out from them.
     fn show(&mut self, query: String, groups: Vec<Group>, cx: &mut Context<Self>) {
+        self.matched_catalog = self.catalog.clone();
         self.own = Arc::new(groups);
         let start = self.asking.matched(&query, &self.own);
         self.matched = query;
@@ -245,6 +258,7 @@ impl AnythingBox {
 
     /// ↑ and ↓ move the pick, stopping at the ends, and the list follows it.
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.effort.arrows += 1;
         let groups = self.groups_now(cx);
         self.selected = rules::step(&groups, self.selected.as_deref(), down);
         if let Some(index) = row_index(&groups, self.selected.as_deref()) {
@@ -406,12 +420,14 @@ impl AnythingBox {
             return;
         }
         if let Some(app) = self.app.upgrade() {
+            self.review_search(Some(&item), cx);
             app.update(cx, |t, cx| t.open_anything_item(item, beside, window, cx));
         }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(app) = self.app.upgrade() {
+            self.review_search(None, cx);
             app.update(cx, |t, cx| t.close_open_anything(true, window, cx));
         }
     }
@@ -420,7 +436,8 @@ impl AnythingBox {
 impl Threadbear {
     /// ⌘K: up, or down again if it's up.
     pub(crate) fn toggle_open_anything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.anything.is_some() {
+        if let Some(open) = &self.anything {
+            open.view.read(cx).review_search(None, cx);
             self.close_open_anything(true, window, cx);
             return;
         }
@@ -948,6 +965,9 @@ impl AnythingBox {
             .pb(px(6.))
             .overflow_y_scroll()
             .track_scroll(scroll)
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| {
+                this.effort.note_scroll(&this.scroll);
+            }))
             .children(children)
             .into_any_element()
     }

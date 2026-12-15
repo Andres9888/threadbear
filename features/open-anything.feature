@@ -33,6 +33,17 @@ Feature: Open Anything
     Then the box has no mark on "Set up the Cloudflare tunnel for the preview server"
 
   @nav.openanything
+  Scenario: A whole word in a thread title beats a shorter prefix on Return
+    Given there's a thread called "When is the last bus?" with the id "thread_bus"
+    And there's a thread called "Buses" with the id "thread_buses"
+    When I press "k" with "cmd"
+    And I type "bus" in the Open Anything box
+    Then the box lists the thread "Buses"
+    And the box's pick is "When is the last bus?"
+    When I press Return in the Open Anything box
+    Then the open thread is "When is the last bus?"
+
+  @nav.openanything
   Scenario: Typing finds a thread by name, archived ones too, and Return opens it
     When I press "k" with "cmd"
     And I type "cloudflare tunnel" in the Open Anything box

@@ -2720,7 +2720,10 @@ groups: Panels, Threads, Projects and App. Letters in order are enough
 
 - Threads are found the way the sidebar's search finds them (the title, the
   last reply, the librarian's search words), archived and hibernating ones
-  too, and it says so on the right. A thread you didn't start has the
+  too, and it says so on the right. Whole words in a title come first,
+  so "bus" finds "Night bus" ahead of "Buses". For equally good matches,
+  the thread with the latest activity comes first. A shorter title wins
+  a tie. A thread you didn't start has the
   sidebar's symbol for who did where its icon goes (a clock for a schedule,
   a paw for another thread, a tool's own), and hovering the row says who
   and why.

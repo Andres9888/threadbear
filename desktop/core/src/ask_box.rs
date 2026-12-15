@@ -58,15 +58,17 @@ pub fn need(text: &str, groups: &[Group]) -> Need {
     if text.chars().count() < MIN_CHARS {
         return Need::No;
     }
-    let items = flat(groups);
     // Named for what's typed: Return opens it, as it always has.
-    if items.iter().any(|i| i.named > 0) {
+    if picked(groups, None).is_some_and(|i| i.named > 0) {
         return Need::No;
     }
+    let items = flat(groups);
     let q = fold(text);
-    let strong = items
-        .iter()
-        .any(|i| score(&q, &fold(&i.title)).is_some_and(|s| s >= STRONG));
+    let strong = items.iter().any(|i| {
+        let title = fold(&i.title);
+        (i.kind == Kind::Thread && crate::open_anything::has_whole_words(&q, &title))
+            || score(&q, &title).is_some_and(|s| s >= STRONG)
+    });
     let sentence = text.split_whitespace().count() >= 3;
     if !strong && (sentence || items.is_empty()) {
         Need::Auto
@@ -525,6 +527,20 @@ mod tests {
 
     #[test]
     fn hits_that_arent_named_for_it_offer_the_librarian() {
+        let top = thread("top", "New footage", 1);
+        let lower = thread("lower", "Footage upload plan", 10);
+        let both = Catalog::new([&top, &lower], &[], vec![], &[], &Utc::now());
+        assert_eq!(need_for(&both, "footage"), Need::Offer);
+        let long = thread(
+            "l",
+            &format!("Preview the bus, then review the bus {}", "x".repeat(120)),
+            1,
+        );
+        let catalog_with_long_title = Catalog::new([&long], &[], vec![], &[], &Utc::now());
+        assert_eq!(
+            need_for(&catalog_with_long_title, "review the bus"),
+            Need::Offer
+        );
         let c = catalog();
         // Mike's `footage`: two threads have the word, neither starts with it.
         assert_eq!(need_for(&c, "footage"), Need::Offer);
