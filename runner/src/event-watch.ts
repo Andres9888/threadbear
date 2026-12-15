@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Authority } from './access.ts';
+import type { WatchView } from './protocol.ts';
 
 const label = z.string().trim().min(1).max(120);
 export const watchFields = {
@@ -27,12 +28,7 @@ type WatchSpec = {
 };
 
 export type EventWatch = WatchSpec & { id: string; phase: 'watching' | 'stopped'; previous?: WatchSpec };
-export type WatchView = Pick<WatchSpec, 'title' | 'since' | 'until' | 'person' | 'photo'> & {
-  id: string;
-  sources: { kind: WatchSource['kind']; label: string; url?: string; threadId?: string; status?: string; checkedAt?: string; condition?: string }[];
-  stopped?: true;
-  undo?: true;
-};
+export type { WatchView };
 
 export function describeWatch(w: EventWatch): WatchView {
   return {

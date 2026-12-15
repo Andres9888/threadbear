@@ -2,7 +2,6 @@
 // file in step with it. Both sides ignore unknown fields, so extra internal
 // fields never leak out: summaries are built explicitly by toSummary().
 
-import type { WatchView } from './event-watch.ts';
 import type { WaitState } from './wait-state.ts';
 
 export const PROTOCOL_VERSION = 1;
@@ -1168,4 +1167,18 @@ export const LIMITS = {
   previewChars: 140,
   titleChars: 60,
   defaultEventsLimit: 500,
+};
+
+/** What a thread shows of a watch_for_event wait. Kept here, not in
+ * event-watch.ts, so the features typecheck needn't resolve zod. */
+export type WatchView = {
+  id: string;
+  title: string;
+  since: string;
+  until: string;
+  person?: string;
+  photo?: string;
+  sources: { kind: 'slack' | 'email' | 'github' | 'thread'; label: string; url?: string; threadId?: string; status?: string; checkedAt?: string; condition?: string }[];
+  stopped?: true;
+  undo?: true;
 };
