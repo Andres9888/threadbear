@@ -920,6 +920,7 @@ function livePagesNow() {
   }).sort((a, b) => b.at - a.at);
 }
 function livePagesChanged() {
+  if (process.env.TB_MOCK_PAGES_LIST_OFF) return;
   broadcast('artifacts.updated', { pages: livePagesNow() });
 }
 const SOURCE_RE = /^[0-9a-f]{64}$/;
@@ -936,7 +937,7 @@ function livePagesRequest(method, p) {
     case 'artifacts.list':
       return off ? { on: false, pages: [] } : { on: true, pages: livePagesNow() };
     case 'artifacts.recordOpen': {
-      if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path)) throw rpcError(-32602, 'Choose a local HTML file.');
+      if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) throw rpcError(-32602, 'Choose a local HTML file.');
       if (off) return {};
       const id = pageSource(p.path);
       const page = livePages.get(id) ?? { title: path.basename(p.path), path: p.path, threads: [], opens: 0 };
@@ -968,6 +969,7 @@ function manageLivePage(p) {
     || (p.action === 'unpublish' && typeof p.expected === 'string' && p.expected.length > 0)
     || (p.action === 'setVisibility' && (p.visibility === 'public' || p.visibility === 'private'));
   if (!validAction) throw rpcError(-32602, 'Open the HTML file to change its web copy.');
+  if (!mockArtifacts && !process.env.TB_MOCK_PAGES_LIST) return { available: false };
   const page = livePages.get(p.source);
   const now = () => ({ available: true, url: page?.url ?? null, visibility: page?.url ? page.visibility ?? 'private' : null });
   if (p.action === 'status') return { ...now(), changed: false };
