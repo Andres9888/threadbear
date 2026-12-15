@@ -741,7 +741,9 @@ with the same `landingId` in `attempt` order.
 - `copySeconds` and `hostWaitSeconds` are inside the check. The latter
   appears when a landing takes the waiting path on a host. For split
   runs each figure is the longer of the two halves and they can overlap.
-- `offlineWaitMs` is time spent waiting for a retry before this attempt.
+  `abandonedWaitSeconds` counts time in a host queue left before starting.
+- A separate row records the wait after an offline attempt in `offlineWaitMs`,
+  including any clock gaps in `offlineGapMs`. It has no check result.
   A quick failure before slow tests sets `stoppedEarly`. Rows with
   `alone: true` time individual retries for that failed attempt. Count
   their seconds separately when comparing the cost of isolating failures.

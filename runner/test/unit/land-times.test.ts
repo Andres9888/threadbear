@@ -55,10 +55,12 @@ test('parseCheckTimes reads check.sh lines: host, copy, steps, skips and a step 
 
 test('parallel hosts wait at the same time and quick failures are distinct from a timeout', () => {
   const r = parseCheckTimes([
+    'Checking on busy (copied in 3s)', 'Left check host queue after 27s',
     'Checking on cloud+desk (copied in 4s; split)',
     'Check host wait: 11s', 'Check host wait: 3s', 'Quick check stopped before the slow steps.',
   ].join('\n'));
   assert.equal(r.hostWaitSeconds, 11);
+  assert.equal(r.abandonedWaitSeconds, 27);
   assert.equal(r.stoppedEarly, true);
 });
 

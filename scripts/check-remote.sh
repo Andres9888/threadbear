@@ -1021,6 +1021,8 @@ fi
 tr '\0' '\n' <"$files_raw" | grep -vE '^(docs|site)/.*\.(png|gif|jpe?g|mp4|mov|webp)$' | tr '\n' '\0' >"$files"
 tr '\0' '\n' <"$files_raw" | grep -E '^(docs|site)/.*\.(png|gif|jpe?g|mp4|mov|webp)$' >"$left_out"
 rm -f "$files_raw"
+chmod 600 "$changed" "$left_out" "$files" || exit 1
+if [ -f "$suppressions_base" ]; then chmod 600 "$suppressions_base" || exit 1; fi
 BASE_ARGS=(${ARGS[@]+"${ARGS[@]}"})
 SKIP=""
 tries=0
@@ -1130,10 +1132,14 @@ trap finish EXIT
 # A signal stops everything this started, the ssh to the check host among
 # them, so the check there stops too (hangup-guard.sh). Without it the
 # ssh lived on, and the check with it.
+cleanup_partial_copy() {
+  timed 4 "${SSH[@]}" "$HOST" "rm -rf '$remote_run' '$remote_run.lists'" </dev/null >/dev/null 2>&1 || true
+}
 on_signal() {
   local kid
   # ps, not pgrep -P, as in tree_of above.
   for kid in $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$$" '$2 == p { print $1 }'); do kill_tree "$kid"; done
+  [ "${copying:-0}" != 1 ] || cleanup_partial_copy
   exit "$1"
 }
 trap 'on_signal 143' TERM
@@ -1456,16 +1462,19 @@ while :; do
           { [ ! -s .check-suppressions-base ] || mv .check-suppressions-base '$remote_run/'; } &&
           rm -f files && cd .. && rmdir '$remote_run.lists'"
     }
+    copying=1
     watched "$HOST" copy_it
     rc=$?
+    copying=0
     if [ "$rc" = 124 ] || [ "$rc" = 125 ]; then
       drop_copylock
+      cleanup_partial_copy
       [ "$rc" != 125 ] || over_time busy
       dropped "$HOST"
       continue
     elif [ "$rc" != 0 ]; then
       drop_copylock
-      watched "$HOST" "${SSH[@]}" "$HOST" "rm -rf '$remote_run' '$remote_run.lists'" 2>/dev/null
+      cleanup_partial_copy
       # The next host that can run it, before this Mac (6 Nov: Tinker Desk
       # dropped off mid-copy and the check ran on the M5).
       if host_is_low; then
@@ -1525,11 +1534,13 @@ while :; do
   # In the background with a wait, so a TERM, HUP or INT to this script is
   # taken at once (on_signal) rather than once the check ends: bash holds a
   # trap until a pipeline it's waiting on has finished (Codex's review).
+  queued_at=$SECONDS
   ( watched "$HOST" check_ssh 2>&1 | rewrite_logs "$remote_base/tmp-$id/threadbear-check." "$local_logs"; exit "${PIPESTATUS[0]}" ) &
   waiter=$!
   # Waiting in line with other hosts to look at, and a copy quick enough to
   # make again elsewhere (a slow one waits, as above).
   if [ "$now" = 0 ] && [ "${#HOSTS[@]}" -gt 1 ] && [ "$copy_secs" -lt "$stay_secs" ] && leave_line "$waiter"; then
+    echo "Left check host queue after $((SECONDS - queued_at))s"
     rm -rf "$local_logs"
     copied_host=""
     moves=$((${moves:-0} + 1))
@@ -1543,7 +1554,10 @@ while :; do
     # still under runs/, which --on-host moves out once it has the lock. A
     # host that doesn't answer is taken as still waiting too; a run that did
     # start (a hung step) is the check's own failure (Codex, 9 Nov).
-    if ! timed 15 "${SSH[@]}" "$HOST" "test ! -d '$remote_run'" >/dev/null 2>&1; then over_time busy; fi
+    if ! timed 15 "${SSH[@]}" "$HOST" "test ! -d '$remote_run'" >/dev/null 2>&1; then
+      if [ "$now" = 0 ]; then echo "Left check host queue after $((SECONDS - queued_at))s"; fi
+      over_time busy
+    fi
     over_time
   fi
   # 255 is ssh's own: the connection went before the check ended. Like a host

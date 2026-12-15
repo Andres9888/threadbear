@@ -202,13 +202,16 @@ test('land retries automatically when check exits CHECK_HOSTS_OFFLINE and lands 
     assert.match(cap.out.join('\n'), /waiting \d+s before retrying \(attempt 1\)/);
     assert.ok(fs.existsSync(path.join(main, 'a.txt')));
     const log = fs.readFileSync(path.join(main, '.git', 'threadbear-land-times.log'), 'utf8');
-    const [first, retry] = log.trim().split('\n').map((line) => JSON.parse(line));
+    const [first, wait, retry] = log.trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(first.attempt, 1);
     assert.equal(retry.attempt, 2);
     assert.equal(first.landingId, retry.landingId);
     assert.equal(typeof first.waitedSeconds, 'number');
     assert.equal(retry.waitedSeconds, undefined);
-    assert.ok(retry.offlineWaitMs >= 40);
+    assert.equal(wait.landingId, first.landingId);
+    assert.equal(wait.attempt, first.attempt);
+    assert.equal(wait.seconds, undefined);
+    assert.ok(wait.offlineWaitMs >= 40);
   } finally {
     Object.assign(landLimits, before);
   }

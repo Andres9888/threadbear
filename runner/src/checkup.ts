@@ -331,7 +331,7 @@ const STEP_NAME = /^[a-z0-9][a-z0-9 .+-]{0,59}$/i;
 
 // The landing checks since `since`, from the times log's lines.
 export function landingChecks(lines: string[], since: number, knownStep: (name: string) => boolean): LandingChecks | undefined {
-  type Line = { at?: string; ok?: boolean; alone?: boolean; dryRun?: boolean; seconds?: number; waitedSeconds?: number; host?: string; steps?: { name?: string; status?: string; seconds?: number }[] };
+  type Line = { at?: string; ok?: boolean; alone?: boolean; lockGapSeconds?: number; dryRun?: boolean; seconds?: number; waitedSeconds?: number; host?: string; steps?: { name?: string; status?: string; seconds?: number }[] };
   const runs: Line[] = [];
   for (const line of lines) {
     try {
@@ -343,7 +343,9 @@ export function landingChecks(lines: string[], since: number, knownStep: (name: 
   }
   if (!runs.length) return undefined;
   const secs = runs.map((r) => r.seconds!);
-  const waits = runs.map((r) => r.waitedSeconds).filter((w): w is number => typeof w === 'number');
+  // Older entries timed preparation and sometimes even the check itself.
+  const measured = runs.filter((r) => typeof r.lockGapSeconds === 'number');
+  const waits = (measured.length ? measured : runs).map((r) => r.waitedSeconds).filter((w): w is number => typeof w === 'number');
   const byStep = new Map<string, number[]>();
   for (const r of runs) {
     // A line of any shape is skipped, never the whole check-up (Codex's review).

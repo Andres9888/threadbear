@@ -2285,7 +2285,7 @@ type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: numbe
 
 // What a check's output says about where its time went, from check.sh's and
 // check-remote.sh's own lines. Another repo's check just has no steps.
-type CheckTimes = { host?: string; copySeconds?: number; hostWaitSeconds?: number; stoppedEarly?: true; steps: CheckStep[] };
+type CheckTimes = { host?: string; copySeconds?: number; hostWaitSeconds?: number; abandonedWaitSeconds?: number; stoppedEarly?: true; steps: CheckStep[] };
 export function parseCheckTimes(text: string): CheckTimes {
   const found: CheckTimes = { steps: [] };
   let last: CheckStep | undefined;
@@ -2316,6 +2316,10 @@ export function parseCheckTimes(text: string): CheckTimes {
       continue;
     }
     // The two halves of a split check can be waiting concurrently.
+    // A queue we left still cost time, even when the check moved.
+    // A split check reprints the final host's lines without the prefix.
+    const abandoned = /^Left check host queue after (\d{1,9})s$/.exec(line);
+    if (abandoned) found.abandonedWaitSeconds = (found.abandonedWaitSeconds ?? 0) + Number(abandoned[1]);
     const wait = /^Check host wait: (\d{1,9})s$/.exec(line);
     if (found.host && wait) found.hostWaitSeconds = Math.max(found.hostWaitSeconds ?? 0, Number(wait[1]));
     if (line === 'Quick check stopped before the slow steps.') found.stoppedEarly = true;
@@ -3207,7 +3211,6 @@ async function landLocked(
   let offlineClock: ReturnType<typeof createActiveClock> | undefined;
   const landingId = times.entryId ?? crypto.randomUUID();
   let attempt = 0;
-  let offlineWaitMs = 0;
 
   for (;;) {
     if (runState.kind === 'failed') {
@@ -3393,7 +3396,6 @@ async function landLocked(
         landingId, attempt,
         ...(attempt === 1 ? times.wait : {}),
         ...(group.length ? { togetherWaitSeconds: group.map(({ entry }) => Math.max(0, Math.round((startedAt - entry.at) / 1000))) } : {}),
-        ...(offlineWaitMs ? { offlineWaitMs } : {}),
         checkGapSeconds: r.checkGapSeconds,
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...parseCheckTimes(r.text),
@@ -3401,7 +3403,6 @@ async function landLocked(
         check,
         ...(intact ? { intact: true } : {}),
       });
-      offlineWaitMs = 0;
       if (!r.ok && r.stopped) {
         runState = moveLandRun(runState, { kind: 'check_timed_out' }, runLimits());
         if (!(await back())) return fail(`The check timed out, so nothing landed. ${stuck}`);
@@ -3431,6 +3432,7 @@ async function landLocked(
           const waitSecs = Math.max(1, Math.round(runState.retryAfterMs / 1000));
           out(`No check host could be reached (offline or waking from sleep); waiting ${waitSecs}s before retrying (attempt ${runState.attempt}).`);
           const waitStartedAt = Date.now();
+          const activeBefore = offlineClock.activeMs(waitStartedAt);
           const retryAt = waitStartedAt + runState.retryAfterMs;
           setRunning(common, {
             startedAt: Date.now(),
@@ -3447,7 +3449,12 @@ async function landLocked(
             leftWait -= slice;
           }
           setRunning(common, undefined);
-          offlineWaitMs = Math.max(0, Date.now() - waitStartedAt);
+          // A wait may exhaust the budget, so log it without depending
+          // on another attempt. No check result or seconds on a wait row.
+          const end = Date.now();
+          const offlineWaitMs = Math.max(0, end - waitStartedAt);
+          const offlineGapMs = Math.max(0, offlineWaitMs - (offlineClock.activeMs(end) - activeBefore));
+          logCheckTimes(times.file, { at: new Date(end).toISOString(), landingId, attempt, offlineWaitMs, offlineGapMs });
           runState = moveLandRun(runState, { kind: 'retry_due', elapsedActiveMs: offlineClock.activeMs() }, runLimits());
           if (runState.kind === 'ready') continue;
         }

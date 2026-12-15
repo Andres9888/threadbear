@@ -65,7 +65,9 @@ case "$kind:$when" in
     # Measure on the host so the transfer and the SSH connection stay out
     # of its wait. Keep the original command in its own shell.
     exec "${HOLD[@]}" "$first/$id" "${HOLD[@]}" "$gate" "${HOLD[@]}" "$lock" /bin/sh -c '
-      echo "Check host wait: $(($(date +%s) - $1))s"
+      elapsed=$(($(date +%s) - $1))
+      [ "$elapsed" -ge 0 ] || elapsed=0
+      echo "Check host wait: ${elapsed}s"
       exec /bin/sh -c "$2"
     ' sh "$(date +%s)" "$cmd" ;;
   after:now)
