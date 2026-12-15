@@ -9,7 +9,7 @@ reminder: a4ce6bbc
 
 ## What it does
 
-Ask a thread to wait for a reply in a Slack or email conversation, a GitHub Actions run to finish or another thread to report something. The first match ends the watch. Click the names in the conversation to see what counts. Right-click to change sources. Scheduled lists watches on this computer.
+Ask a thread to wait for a new Slack DM (including one you send yourself), a reply in a Slack or email conversation, a GitHub Actions run to finish or another thread to report something. The first match ends the watch. Click the names in the conversation to see what counts. Right-click to change sources. Scheduled lists watches on this computer.
 
 ## Lives in
 

@@ -558,3 +558,30 @@ test('event watches: GitHub completion matches the named run and a failed lookup
   assert.match((await look('')).status, /unable/i);
   assert.ok(!isWatchSourceValid({ ...source, url: '42' }));
 });
+
+test('event watches: a self-DM accepts only a fresh top-level message by the watched member', async () => {
+  const dm = { ...slackSource, url: 'https://example.slack.com/archives/D0123' };
+  assert.ok(isWatchSourceValid(dm));
+  for (const url of ['https://example.slack.com/archives/C0123', 'https://example.slack.com/archives/G0123', dm.url + '?thread_ts=1700000000.000000', dm.url + '/anything']) {
+    assert.equal(isWatchSourceValid({ ...dm, url }), false);
+  }
+  const answer = { channel: 'D0123', user: dm.slackUserId, thread_ts: null, ts: '1700000001.000001' };
+  const look = (patch: Record<string, unknown>) => checkWatchSource(dm, since, tmpDir(), {
+    readSlack: async q => {
+      assert.match(q, /slack_read_channel/);
+      assert.match(q, /D0123/);
+      assert.match(q, /top-level/);
+      assert.match(q, /1700000001\.000000/);
+      return JSON.stringify({ ...answer, ...patch });
+    },
+  });
+  assert.deepEqual(await look({}), { matched: true, status: 'Message received' });
+  assert.deepEqual(await look({ ts: null }), { matched: false, status: 'Waiting for a message' });
+  for (const patch of [{ user: 'U999' }, { channel: 'D999' }, { thread_ts: '1700000000.000001' },
+    { thread_ts: undefined }, { ts: '1700000001.000000' }, { ts: '1700000000.999999' }]) {
+    assert.equal((await look(patch)).matched, false);
+  }
+  const link = { ...dm, url: dm.url + '/p1700000000001100' };
+  const thread = await checkWatchSource(link, since, tmpDir(), { readSlack: async () => JSON.stringify(answer) });
+  assert.equal(thread.matched, false, 'an existing message permalink still watches replies only');
+});

@@ -2709,7 +2709,7 @@ export function buildThreadbearTools(
     )] : []),
     ...(control.eventWatchesEnabled?.() && control.stageEventWatch ? [tool(
       'watch_for_event',
-      'Wake this thread once on the first matching Slack or email reply, GitHub Actions run finishing, another thread reporting a condition, or the deadline. Use exact conversations, one person per watch. Replaces a watch requested this turn. Then end_turn needing nothing, without another wait. Asking the user discards the watch.',
+      'Wake this thread once on the first matching Slack DM (including your own), Slack thread reply, email reply, GitHub Actions run finishing, another thread reporting a condition, or the deadline. Use exact conversations, one person per watch. Replaces a watch requested this turn. Then end_turn needing nothing, without another wait. Asking the user discards the watch.',
       watchFields,
       handle(async (input, extra) => {
         if (appRestarts?.isWatching(selfId)) throw new Error('This thread is already waiting for an app restart.');

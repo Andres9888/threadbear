@@ -5,7 +5,26 @@ use super::*;
 use crate::event_watch::{edit_watch, has_pending_edit, source_mark};
 use crate::shell::SidebarMode;
 use gpui_kit::component::StyledExt as _;
-use threadbear_core::inbox::{parse_ms, EventWatch};
+use threadbear_core::inbox::{parse_ms, EventSource, EventWatch};
+
+fn watch_event(source: &EventSource, person: Option<&str>) -> String {
+    match source.kind.as_str() {
+        "slack" if source.direct_message => person.map_or_else(
+            || "A message arrives".to_owned(),
+            |name| format!("{name} sends a message"),
+        ),
+        "slack" | "email" => person.map_or_else(
+            || "A reply arrives".to_owned(),
+            |name| format!("{name} replies"),
+        ),
+        "github" => "The run finishes".to_owned(),
+        "thread" => source
+            .condition
+            .clone()
+            .unwrap_or_else(|| "The other thread reports back".to_owned()),
+        _ => "An event arrives".to_owned(),
+    }
+}
 
 /// Compact source line shared by Scheduled and Hibernating. A service
 /// occurs just once here even when several conversations are watched.
@@ -175,18 +194,7 @@ impl Threadbear {
             );
         if !watch.stopped {
             content = content.children(watch.sources.iter().map(|source| {
-                let event = match source.kind.as_str() {
-                    "slack" | "email" => watch.person.as_ref().map_or_else(
-                        || "A reply arrives".to_owned(),
-                        |name| format!("{name} replies"),
-                    ),
-                    "github" => "The run finishes".to_owned(),
-                    "thread" => source
-                        .condition
-                        .clone()
-                        .unwrap_or_else(|| "The other thread reports back".to_owned()),
-                    _ => "An event arrives".to_owned(),
-                };
+                let event = watch_event(source, watch.person.as_deref());
                 h_flex()
                     .w_full()
                     .items_start()

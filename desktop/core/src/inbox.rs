@@ -17,6 +17,8 @@ pub struct EventSource {
     pub status: Option<String>,
     pub checked_at: Option<String>,
     pub condition: Option<String>,
+    #[serde(default)]
+    pub direct_message: bool,
 }
 
 impl EventSource {
@@ -64,6 +66,14 @@ impl EventWatch {
                 .strip_prefix("Hibernating until the first match for “")
                 .and_then(|s| s.strip_prefix(&self.title))
                 .is_some_and(|tail| tail.starts_with("”, or "))
+    }
+
+    pub fn message_noun(&self) -> &'static str {
+        if self.sources.iter().any(|s| s.direct_message) {
+            "message"
+        } else {
+            "reply"
+        }
     }
 
     /// Keep original indices even when the inline sentence groups a person's
@@ -2240,6 +2250,19 @@ mod tests {
 mod event_watch_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn direct_message_changes_the_watch_sentence() {
+        let mut watch: EventWatch = serde_json::from_value(json!({
+            "id":"w","title":"New DM","until":"later",
+            "sources":[{"kind":"slack","label":"Your DM","directMessage":true},
+                       {"kind":"email","label":"Review"}]
+        }))
+        .unwrap();
+        assert_eq!(watch.message_noun(), "message");
+        watch.sources.remove(0);
+        assert_eq!(watch.message_noun(), "reply");
+    }
 
     #[test]
     fn watch_person_scopes_the_reply_sources_in_wire_order() {

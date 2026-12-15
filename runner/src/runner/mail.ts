@@ -106,7 +106,7 @@ export const mailPart = {
     const st = this.threads.get(threadId);
     if (!st || st.rt.deleted || st.rec.archivedAt || this.bucket(st.rec) !== 'snoozed') return false;
     if (st.rec.eventWatch && !match) return false;
-    const why = match === 'Slack' ? 'a Slack reply matched the watch' : match ? 'an email reply matched the watch' : undefined;
+    const why = match === 'Slack' ? 'a Slack message matched the watch' : match ? 'an email reply matched the watch' : undefined;
     // Codex runs MCP tools (email, Slack) without asking, even read-only, so
     // its agent isn't started on an email with nobody watching: the thread
     // wakes for Mike, and the email goes with his next message (Codex's
@@ -116,7 +116,7 @@ export const mailPart = {
       held.push({ text, at: this.isoNow() });
       if (held.length > HELD_MAIL_MAX) held.splice(0, held.length - HELD_MAIL_MAX);
       this.markDirty(st);
-      this.withhold(st, why ?? 'an email it was waiting for came in', match ? `${match} matched the watch. The reply will be available to the agent with your next message.` : `An email came in that looks like what this thread was waiting for. Its agent runs tools like email without asking, so it wasn't started on the email by itself: it reads it with your next message.`);
+      this.withhold(st, why ?? 'an email it was waiting for came in', match ? `${match} matched the watch. The agent can check it with your next message.` : `An email came in that looks like what this thread was waiting for. Its agent runs tools like email without asking, so it wasn't started on the email by itself: it reads it with your next message.`);
       this.log.info('woke for an email, kept for the next message', { threadId });
       return true;
     }
@@ -128,7 +128,7 @@ export const mailPart = {
     const back = said ? `call end_turn with needs "nothing" and snooze "${said.replace(/"/g, "'")}" to go back to sleep` : 'call end_turn with needs "nothing" and a snooze to go back to sleep';
     this.sendTo(
       st,
-      match ? `${match} matched your event watch. The other checks stopped. Verify the reply before continuing.\n\n${outsideRules(st.rec.provider, this.outsideHoldOn(), match === 'Slack')}\n\n${text}` :
+      match ? `${match} matched your event watch. The other checks stopped. Verify the message before continuing.\n\n${outsideRules(st.rec.provider, this.outsideHoldOn(), match === 'Slack')}\n\n${text}` :
       `${said ? `You hibernated this thread until: ${said}\n\n` : ''}Threadbear's email watcher woke it because this email looks like what it was waiting for. That's a guess from the email alone, so check it really is. If it is, carry on with what you meant to do. If it isn't, ${back}, and say in a line what's still missing.\n\n${outsideRules(st.rec.provider, this.outsideHoldOn())}\n\n${text}`,
       [],
       // Its agent's own snooze words come back with it: held to the access

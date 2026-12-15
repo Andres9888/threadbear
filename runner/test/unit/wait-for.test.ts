@@ -707,3 +707,23 @@ test('event watch: Slack retries when the reader is busy and only wakes once', a
   h.clock.advance(300_001);
   assert.equal(calls, 2);
 });
+
+test('event watch: a new Slack DM wakes the thread once without a parent message', async () => {
+  const { h, id, request, finish } = createWatchTest();
+  let checks = 0;
+  h.runner.readWatchSource = async () => {
+    checks++;
+    return { matched: true, status: 'Message received' };
+  };
+  h.runner.stageEventWatch(id, { ...request, sources: [
+    { kind: 'slack', label: 'Personal notes', slackUserId: 'U123', url: 'https://example.slack.com/archives/D123' },
+  ] });
+  finish();
+  assert.equal(h.runner.get(id).eventWatch?.sources[0].directMessage, true);
+  h.clock.advance(1);
+  await tick();
+  assert.equal(h.runner.get(id).eventWatch, undefined);
+  assert.equal(h.runner.get(id).outside?.source, 'Slack');
+  h.clock.advance(300_001);
+  assert.equal(checks, 1);
+});

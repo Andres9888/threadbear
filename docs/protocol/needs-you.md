@@ -1040,6 +1040,12 @@ ends the whole watch. A manual wake or new message cancels it. The runner owns t
 and only its local desktop receives the controls. Older clients see the ordinary sleep and
 wake notes. External replies follow the same restrictions as incoming mail.
 
+A Slack source takes a Slack member ID and an exact conversation. A message permalink
+watches replies to that message. A DM link ending in `/archives/D…` watches new
+top-level messages by that member in that DM, including a message to oneself. DMs
+carry `directMessage: true` on the source in the summary. Missing means the usual
+threaded reply. The reader returns metadata only, never message text.
+
 ThreadSummary.eventWatch is optional. It has id (revision string), title, since and until (ISO), sources
 and optional person (display name), photo (local thumbnail path), undo (true when undo is
 available) and stopped (true for a cancelled watch that can be restored). Each source has

@@ -1111,6 +1111,10 @@ Click a name or source to see the details. Right-click to keep just that source
 or remove it. **Scheduled** lists all your watches on this computer. You can undo
 the last change. The first match, the deadline or a new message ends the watch.
 
+To watch for a new Slack message, give the thread the link to a direct message
+conversation and say whose messages count. This also works for messages you
+send yourself. A link to an individual Slack message watches its replies.
+
 Slack checks run about every five minutes through slack-read. Email needs the
 email watcher running. Incoming replies have the same restrictions as incoming
 mail, so the thread may wait for your next message before its agent continues.

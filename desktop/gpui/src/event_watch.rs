@@ -397,7 +397,7 @@ fn render_sentence(w: &EventWatch, cx: &mut Context<ThreadPane>) -> Div {
         } else {
             line = line.child("a");
         }
-        line = line.child("reply");
+        line = line.child(w.message_noun());
         for (n, &i) in replies.iter().enumerate() {
             if n != 0 {
                 line = line.child("or");
@@ -523,7 +523,7 @@ fn watch_popup(
                 .child(edit_button(
                     w,
                     if matches!(target, Target::Person) {
-                        format!("Only wait for {name}’s reply")
+                        format!("Only wait for {name}’s {}", w.message_noun())
                     } else {
                         format!("Only watch {name}")
                     },
@@ -534,7 +534,7 @@ fn watch_popup(
                 .child(div().text_color(style::removed_text(cx)).child(edit_button(
                     w,
                     if matches!(target, Target::Person) {
-                        format!("Stop waiting for {name}’s reply")
+                        format!("Stop waiting for {name}’s {}", w.message_noun())
                     } else {
                         format!("Stop watching {name}")
                     },

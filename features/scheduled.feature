@@ -150,3 +150,13 @@ Feature: Scheduled messages
     Then the open thread is "Morning brief"
     When I click the schedule row starting "Check whether the cache"
     Then the schedule pane shows outcomes ""
+
+  @schedule.list @schedule.page
+  Scenario: A direct message watch links the sender to their Slack conversation in Scheduled
+    Given I open the thread "Morning brief"
+    When "Morning brief" is watching for a Slack message from Alex
+    And I click the watch chip "Alex Example"
+    And I click the watch chip "Watch actions…"
+    And I click the watch chip "View watch in Scheduled"
+    Then the "Watching" section lists "Alex’s message"
+    And the row "Alex’s message" is in "Slack"

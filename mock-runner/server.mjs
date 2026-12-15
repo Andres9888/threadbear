@@ -1674,6 +1674,10 @@ async function dispatch(client, method, p) {
           { kind: 'email', label: 'Work inbox · SSH approvals', url: 'https://mail.google.com/mail/u/0/#inbox/abc' },
         ],
       };
+      if (p.directMessage) Object.assign(eventWatch, {
+        title: 'Alex’s message', person: 'Alex Example',
+        sources: [{ kind: 'slack', label: 'Personal notes', url: 'https://example.slack.com/archives/D0123', directMessage: true }],
+      });
       if (p.message) {
         const id = t.summary.id;
         const turn = 'turn_watch';

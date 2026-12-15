@@ -1178,7 +1178,7 @@ export type WatchView = {
   until: string;
   person?: string;
   photo?: string;
-  sources: { kind: 'slack' | 'email' | 'github' | 'thread'; label: string; url?: string; threadId?: string; status?: string; checkedAt?: string; condition?: string }[];
+  sources: { kind: 'slack' | 'email' | 'github' | 'thread'; label: string; url?: string; threadId?: string; status?: string; checkedAt?: string; condition?: string; directMessage?: true }[];
   stopped?: true;
   undo?: true;
 };
