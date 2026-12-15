@@ -62,6 +62,8 @@ pub enum PopupMenuItem {
         // Threadbear's change: a shortcut label shown on the right when the item
         // uses an on_click handler instead of a bound GPUI action.
         shortcut: Option<SharedString>,
+        // Unlike a shortcut, this is part of the accessible name.
+        detail: Option<SharedString>,
         // Threadbear: tint the icon and the label on the right together.
         accent: Option<gpui::Hsla>,
     },
@@ -98,6 +100,7 @@ impl PopupMenuItem {
             handler: None,
             trailing: None,
             shortcut: None,
+            detail: None,
             accent: None,
         }
     }
@@ -106,6 +109,14 @@ impl PopupMenuItem {
     pub fn detail_color(mut self, color: gpui::Hsla) -> Self {
         if let PopupMenuItem::Item { accent, .. } = &mut self {
             *accent = Some(color);
+        }
+        self
+    }
+
+    /// Keep a status visible beside a long title and read both to VoiceOver.
+    pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
+        if let PopupMenuItem::Item { detail, .. } = &mut self {
+            *detail = Some(text.into());
         }
         self
     }
@@ -275,6 +286,7 @@ impl PopupMenuItem {
             handler: Some(Rc::new(move |_, _, cx| cx.open_url(&href))),
             trailing: None,
             shortcut: None,
+            detail: None,
             accent: None,
         }
     }
@@ -323,6 +335,8 @@ impl PopupMenuItem {
 
     fn a11y_label(&self) -> Option<SharedString> {
         match self {
+            PopupMenuItem::Item { label, detail: Some(detail), .. } =>
+                Some(format!("{label}  ·  {detail}").into()),
             PopupMenuItem::Item { label, .. }
             | PopupMenuItem::Label(label)
             | PopupMenuItem::Submenu { label, .. } => Some(label.clone()),
@@ -1469,6 +1483,7 @@ impl PopupMenu {
                 is_link,
                 trailing,
                 shortcut,
+                detail,
                 ..
             } => {
                 // Its space is kept while the line isn't highlighted, so the
@@ -1524,16 +1539,21 @@ impl PopupMenu {
                 .child(
                     h_flex()
                         .w_full()
+                        .min_w_0()
                         .gap(px(mac_look::KEY_GAP))
                         .items_center()
                         .justify_between()
-                        .child(label.clone())
+                        // Only the title yields space at the menu's width limit.
+                        .child(div().min_w_0().truncate().child(label.clone()))
                         .when(show_link_icon, |this| {
                             this.child(
                                 Icon::new(IconName::ExternalLink)
                                     .with_size(mac_look::ICON_SIZE)
                                     .text_color(secondary),
                             )
+                        })
+                        .when_some(detail.clone(), |this, text| {
+                            this.child(div().flex_none().whitespace_nowrap().child(text))
                         })
                         .children(key)
                         .children(trailing),

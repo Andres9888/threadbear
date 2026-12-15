@@ -176,16 +176,14 @@ impl Threadbear {
         for task in linked {
             let indent = if task.parent_id.is_some() { "    " } else { "" };
             let status = self.task_status(task);
-            rows.push(MenuRow::item(
-                format!(
-                    "{indent}#{}  {}  ·  {}",
-                    task.number,
-                    task.title,
-                    status.heading()
-                ),
-                "circle",
-                MenuAction::ProjectTask(TaskMenuAction::OpenTask(task.id.clone())),
-            ));
+            rows.push(
+                MenuRow::item(
+                    format!("{indent}#{}  {}", task.number, task.title),
+                    "circle",
+                    MenuAction::ProjectTask(TaskMenuAction::OpenTask(task.id.clone())),
+                )
+                .with_detail(status.heading()),
+            );
         }
         let hover = style::hover_fill(cx);
         Some(

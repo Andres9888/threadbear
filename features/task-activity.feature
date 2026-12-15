@@ -2,6 +2,8 @@ Feature: Task activity inside a thread
   A reply keeps the changes made then, and the thread title lists work still open now.
   The activity count and chevron are quiet grey. A completed task has a green
   checkmark in the reply, the task list and the details drawer.
+  In the header menu, a long title shortens to fit beside its status.
+  The whole title and status remain available to screen readers.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -11,7 +13,9 @@ Feature: Task activity inside a thread
     When I open the thread "Compare SQLite and plain files for the runner"
     Then the thread has 1 task control named "Show open tasks in this thread"
     When I press the control "Show open tasks in this thread"
-    Then the menu lists "#6  Compare SQLite and plain files  ·  To do"
+    Then exactly one context menu offers "#6  Compare SQLite and plain files  ·  To do"
+    When I choose "#6  Compare SQLite and plain files" in the menu
+    Then the thread has 1 task control named "Close task details (Esc)"
 
   @projects.tasks @task-workspace
   Scenario: Changes in one reply expand without leaving the thread

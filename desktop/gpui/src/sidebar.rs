@@ -308,6 +308,8 @@ pub(crate) struct MenuRow {
     trailing: Option<(&'static str, &'static str, MenuAction)>,
     /// Shortcut display string ("⌘E", "⇧⌘C") shown right-aligned on the line.
     shortcut: Option<String>,
+    /// Status text read with the title and kept visible on the right.
+    detail: Option<&'static str>,
 }
 
 impl MenuRow {
@@ -322,6 +324,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
     /// A line of small grey words over the lines under it ("Sort by"),
@@ -337,6 +340,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
     fn is_heading(&self) -> bool {
@@ -356,10 +360,15 @@ impl MenuRow {
             separator: true,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
     pub(crate) fn with_shortcut(mut self, shortcut: Option<String>) -> Self {
         self.shortcut = shortcut;
+        self
+    }
+    pub(crate) fn with_detail(mut self, detail: &'static str) -> Self {
+        self.detail = Some(detail);
         self
     }
     pub(crate) fn with_trailing(
@@ -390,6 +399,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
     /// A line of the new-thread box's Runs on menu: `star` marks the default
@@ -417,6 +427,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
     /// A folder on the runner a new thread will start on (Runs on's Folder).
@@ -431,6 +442,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
     /// Other… under it, to type a path on that Mac.
@@ -445,6 +457,7 @@ impl MenuRow {
             separator: false,
             trailing: None,
             shortcut: None,
+            detail: None,
         }
     }
 }
@@ -5366,6 +5379,9 @@ pub(crate) fn fill_menu(
             });
         if let Some(symbol) = symbol {
             item = item.icon(symbol);
+        }
+        if let Some(detail) = row.detail {
+            item = item.detail(detail);
         }
         if let Some(shortcut) = &row.shortcut {
             item = item.shortcut(shortcut.clone());
