@@ -81,6 +81,7 @@ impl Threadbear {
                     let before = window.focused(cx);
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
+                    crate::web_panels::keyboard_to_app(window);
                     self.updates_panel.tour.reading = Some(Reading {
                         deck,
                         page: 0,
@@ -104,6 +105,7 @@ impl Threadbear {
                     self.updates_panel.tour.media = Default::default();
                     if let Some(before) = reading.before {
                         window.focus(&before, cx);
+                        crate::web_panels::keyboard_to_app(window);
                     }
                 }
             }
