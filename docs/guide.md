@@ -1593,8 +1593,10 @@ A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.
 
 Open a task to read its changes and comments together. A comment stays on
-the task without waking a thread. On desktop, a line in the conversation
-groups changes from the same reply. The thread header shows outstanding work.
+the task without waking a thread. On desktop, a task an agent names in a reply
+(#12) is a pill with its status and the first words of its title, so it
+isn't taken for a pull request. Click it to open the task. A task the reply
+changed without naming has its pill on a line under the reply. The thread header shows outstanding work.
 Agents can link themselves and leave updates. The librarian can link a thread
 when it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.

@@ -2502,7 +2502,7 @@ export function buildThreadbearTools(
         ),
         tool(
           'update_tasks',
-          `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.` + (workspace ? ' Use unfiled for no project. Track real follow-ups as subtasks. Comment on decisions, blockers and verified outcomes. Skip play-by-play. Edits link this thread.' : ''),
+          `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.` + (workspace ? ' Use unfiled for no project. Track real follow-ups as subtasks. Comment on decisions, blockers and verified outcomes. Skip play-by-play. Edits link this thread. In a reply, name a task as #N where you talk about it.' : ''),
           {
             project: whichProject,
             add: z

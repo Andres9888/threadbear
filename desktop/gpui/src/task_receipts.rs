@@ -1,15 +1,18 @@
 //! Associate a thread's task changes with visible replies. This is a view
-//! over the transcript, never another saved copy of a message.
-use crate::highlights::tipped;
+//! over the transcript, never another saved copy of a message. A task the
+//! reply names is a pill in its words (task_pills.rs); one it changed without
+//! naming gets a pill on a line under it.
 use crate::rows::row_wrap;
 use crate::style::{self, px};
 use crate::task_activity::{Change, Page};
+use crate::task_pills::{pill, Pill};
 use crate::thread::ThreadPane;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::reducer::{Event, Row, RowContent};
 
@@ -23,6 +26,9 @@ pub(crate) struct Receipts {
     page: Page,
     shape: Option<(usize, usize, i64, i64)>,
     lines: HashMap<usize, Vec<usize>>,
+    /// The task numbers the reply at a row names as pills, from that row's
+    /// drawing until its line under it is drawn.
+    pub(crate) mentioned: HashMap<usize, HashSet<u64>>,
     reveal: Option<String>,
 }
 
@@ -62,26 +68,31 @@ fn find_source_row(events: &[Event], replies: &HashMap<&str, usize>, at: &str) -
     replies.get(turn).copied()
 }
 
-fn summary(items: &[&Change]) -> String {
-    let mut tasks = HashMap::new();
-    for item in items {
-        let rank = match item.kind.as_str() {
+// What a reply did to one task, for the line under it: making it counts
+// over editing it, and a comment alone is its own word.
+fn verb(items: &[&Change], task_id: &str) -> &'static str {
+    let rank = items
+        .iter()
+        .filter(|item| item.task_id == task_id)
+        .map(|item| match item.kind.as_str() {
             "created" => 0,
             "comment" => 2,
             _ => 1,
-        };
-        let current = tasks.entry(&item.task_id).or_insert(rank);
-        *current = rank.min(*current);
-    }
-    ["created", "updated", "commented"]
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, label)| {
-            let n = tasks.values().filter(|&&rank| rank == i).count();
-            (n > 0).then(|| format!("{n} {label}"))
         })
-        .collect::<Vec<_>>()
-        .join(" · ")
+        .min();
+    match rank {
+        Some(0) => "created",
+        Some(2) => "commented on",
+        _ => "updated",
+    }
+}
+
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 impl ThreadPane {
@@ -238,153 +249,111 @@ impl ThreadPane {
         });
     }
 
+    /// The thread's tasks by number, for the pills in the reply at `ix`
+    /// (task_pills.rs), each with what that reply did to it.
+    pub(crate) fn task_pills(&self, ix: usize, cx: &App) -> Arc<HashMap<u64, Pill>> {
+        let state = &self.rows.task_receipts;
+        let mut pills = HashMap::new();
+        let app = self.app.upgrade();
+        let Some(app) = app
+            .as_ref()
+            .map(|app| app.read(cx))
+            .filter(|app| !state.linked.is_empty() && app.task_workspace_on())
+        else {
+            return Arc::new(pills);
+        };
+        let changed: Vec<_> = state
+            .lines
+            .get(&ix)
+            .into_iter()
+            .flatten()
+            .filter_map(|i| state.page.items.get(*i))
+            .collect();
+        // An explicit unlink hides this task here, but its own timeline
+        // retains the original events and comments.
+        for task in app
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .filter(|task| state.linked.contains_key(&task.id))
+        {
+            let changes = changed
+                .iter()
+                .filter(|item| item.task_id == task.id)
+                .map(|item| item.body.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            pills.insert(
+                u64::from(task.number),
+                Pill {
+                    id: task.id.clone(),
+                    number: u64::from(task.number),
+                    title: task.title.clone(),
+                    status: app.task_status(task),
+                    changes,
+                },
+            );
+        }
+        Arc::new(pills)
+    }
+
+    /// The line under a reply for the tasks it changed without naming them:
+    /// "Also updated" and each one's pill. `mentioned` are the numbers the
+    /// reply's own words carry as pills.
     pub(crate) fn render_task_receipt(
         &self,
         ix: usize,
         row: &Row,
+        mentioned: &HashSet<u64>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = &self.rows.task_receipts;
-        let indices = state.lines.get(&ix)?;
-        let app = self.app.upgrade()?;
-        let app = app.read(cx);
-        if !app.task_workspace_on() {
-            return None;
-        }
-        let items: Vec<_> = indices
+        let items: Vec<_> = state
+            .lines
+            .get(&ix)?
             .iter()
             .filter_map(|i| state.page.items.get(*i))
-            // An explicit unlink hides this task here, but its own timeline
-            // retains the original events and comments.
-            .filter(|item| state.linked.contains_key(&item.task_id))
             .collect();
+        let pills = self.task_pills(ix, cx);
         let mut seen = HashSet::new();
         let tasks: Vec<_> = items
             .iter()
-            .filter(|i| seen.insert(&i.task_id))
-            .filter_map(|i| {
-                app.tasks
-                    .by_project
-                    .values()
-                    .flatten()
-                    .find(|t| t.id == i.task_id)
-            })
+            .filter(|item| seen.insert(&item.task_id))
+            .filter_map(|item| pills.values().find(|pill| pill.id == item.task_id))
+            .filter(|pill| !mentioned.contains(&pill.number))
             .collect();
         if tasks.is_empty() {
             return None;
         }
-        let key = format!("task-changes-{}", row.id);
-        let expanded = self.open_rows.contains(&key);
-        let arrow = if expanded { "⌄" } else { "›" };
-        let row_id = row.id.clone();
-        let hover = style::hover_fill(cx);
-        let toggle = tipped(
-            div()
-                .id(SharedString::from(key.clone()))
-                .flex_none()
-                .cursor_pointer()
-                .text_color(style::quiet_text(cx))
-                .hover(move |s| s.bg(hover))
-                .child(format!("{arrow}  {}", summary(&items))),
-            "Changes in this reply",
-        )
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_part(&key, &row_id, cx)));
-        let mut line = h_flex().w_full().gap(px(6.)).child(toggle);
-        let mut details = v_flex().w_full().gap(px(7.));
-        for (n, task) in tasks.iter().enumerate() {
-            let status = app.task_status(task);
-            let tip = format!(
-                "Open #{} {} · {}",
-                task.number,
-                task.title,
-                status.heading()
-            );
-            let id = task.id.clone();
-            let open = move |this: &mut ThreadPane,
-                             _: &ClickEvent,
-                             window: &mut Window,
-                             cx: &mut Context<ThreadPane>| {
-                let app = this.app.clone();
-                let id = id.clone();
-                window.defer(cx, move |window, cx| {
-                    app.update(cx, |app, cx| app.open_workspace_task(&id, window, cx))
-                        .ok();
-                });
-            };
-            if n < 3 {
-                line = line.child(
-                    tipped(
-                        h_flex()
-                            .id(SharedString::from(format!("task-chip-{ix}-{n}")))
-                            .min_w_0()
-                            .gap(px(4.))
-                            .cursor_pointer()
-                            .rounded(px(5.))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .bg(style::chip_fill(cx))
-                            .hover(move |s| s.bg(hover))
-                            .child(crate::project_tasks::status_icon(status, cx))
-                            .child(div().flex_none().child(format!("#{}", task.number)))
-                            .child(div().min_w_0().truncate().child(task.title.clone())),
-                        tip.clone(),
-                    )
-                    .on_click(cx.listener(open.clone())),
-                );
-            }
-            if expanded {
-                let edits = items
-                    .iter()
-                    .filter(|i| i.task_id == task.id)
-                    .map(|i| i.body.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                details = details.child(
-                    tipped(
-                        v_flex()
-                            .id(SharedString::from(format!("task-detail-{ix}-{n}")))
-                            .cursor_pointer()
-                            .w_full()
-                            .p(px(6.))
-                            .gap(px(3.))
-                            .rounded(px(5.))
-                            .hover(move |s| s.bg(hover))
-                            .child(format!(
-                                "#{}  {} · {}",
-                                task.number,
-                                task.title,
-                                status.heading()
-                            ))
-                            .child(div().text_color(style::secondary_text(cx)).child(edits)),
-                        tip,
-                    )
-                    .on_click(cx.listener(open)),
-                );
-            }
-        }
-        let col = v_flex()
+        let mut line = h_flex()
             .w_full()
-            .gap(px(5.))
-            .py(px(5.))
-            .text_size(px(style::size::SMALL))
-            .text_color(style::label_text(cx))
-            .child(line)
-            .when(expanded, |s| {
-                s.child(
-                    details
-                        .border_1()
-                        .border_color(style::card_border(cx))
-                        .rounded(px(6.))
-                        .p(px(6.)),
-                )
-            });
-        Some(row_wrap(row, col))
+            .flex_wrap()
+            .gap_x(px(4.))
+            .gap_y(px(4.))
+            .pb(px(8.))
+            .text_size(px(style::size::LABEL))
+            .text_color(style::quiet_text(cx));
+        let mut last = "";
+        for (n, task) in tasks.into_iter().enumerate() {
+            let word = verb(&items, &task.id);
+            if word != last {
+                line = line.child(match (n, mentioned.is_empty()) {
+                    (0, true) => capitalised(word),
+                    (0, false) => format!("Also {word}"),
+                    _ => word.to_owned(),
+                });
+                last = word;
+            }
+            line = line.child(pill(format!("task-also-{ix}-{}", task.number), task, cx));
+        }
+        Some(row_wrap(row, line))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{find_source_row, index_replies, summary};
+    use super::{capitalised, find_source_row, index_replies, verb};
     use crate::task_activity::Change;
     use serde_json::json;
     use threadbear_core::reducer::{Event, EventPayload, Row, RowContent, WorkGroup};
@@ -432,19 +401,22 @@ mod tests {
     }
 
     #[test]
-    fn one_task_edited_twice_and_commented_on_counts_once() {
+    fn a_task_made_and_edited_is_created_and_a_comment_alone_is_its_own_word() {
         let mut items = Vec::new();
         for (id, kind) in [
             ("1", "created"),
             ("1", "updated"),
             ("1", "comment"),
             ("2", "updated"),
+            ("2", "comment"),
+            ("3", "comment"),
         ] {
             items.push(serde_json::from_value::<Change>(json!({"id":"a","taskId":id,"kind":kind,"body":"edit","by":"agent","createdAt":"2026-01-01T00:00:22Z"})).unwrap());
         }
-        assert_eq!(
-            summary(&items.iter().collect::<Vec<_>>()),
-            "1 created · 1 updated"
-        );
+        let items = items.iter().collect::<Vec<_>>();
+        assert_eq!(verb(&items, "1"), "created");
+        assert_eq!(verb(&items, "2"), "updated");
+        assert_eq!(verb(&items, "3"), "commented on");
+        assert_eq!(capitalised("commented on"), "Commented on");
     }
 }

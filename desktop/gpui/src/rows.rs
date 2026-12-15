@@ -303,8 +303,16 @@ impl ThreadPane {
             RowContent::Gap(gap) => self.gap_row(&row, gap, cx),
             RowContent::LabReview(review) => self.lab_review_row(ix, &row, review, cx),
         };
-        let body = if let Some(line) = self.render_task_receipt(ix, &row, cx) {
-            v_flex().w_full().child(line).child(body).into_any_element()
+        // The tasks this reply changed without naming them, under it
+        // (task_receipts.rs).
+        let named = self
+            .rows
+            .task_receipts
+            .mentioned
+            .remove(&ix)
+            .unwrap_or_default();
+        let body = if let Some(line) = self.render_task_receipt(ix, &row, &named, cx) {
+            v_flex().w_full().child(body).child(line).into_any_element()
         } else {
             body
         };
@@ -922,6 +930,21 @@ impl ThreadPane {
         // to another thread (thread_link_marks.rs).
         let source = self.with_thread_chips(source, cx);
         let source = self.with_link_marks(source, cx);
+        // A task's number as its pill (task_pills.rs).
+        let tasks = self.task_pills(ix, cx);
+        let source = if tasks.is_empty() || row.in_group {
+            source
+        } else {
+            let (linked, named) = threadbear_core::task_mentions::with_task_links(&source, &|n| {
+                tasks.contains_key(&n)
+            });
+            let linked = linked.into_owned();
+            self.rows
+                .task_receipts
+                .mentioned
+                .insert(ix, named.into_iter().collect());
+            linked
+        };
         let doc = self.markdown_state(&item.item_id, &source, cx);
         let text_style = self.reading_style(cx);
         let text_style = if row.in_group {
@@ -931,6 +954,10 @@ impl ThreadPane {
         };
         let text = self
             .linked_text(&doc, &row.id, cx)
+            .plugin(crate::task_pills::Pills {
+                row: row.id.clone(),
+                tasks,
+            })
             .selectable(true)
             .style(text_style)
             .shared_code_block_highlighter(code_blocks(cx));

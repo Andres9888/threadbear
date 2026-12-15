@@ -65,7 +65,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 
 | What | Kind | iPhone | Android | Website |
 |---|---|---|---|---|
-| Task changes grouped under one reply | `task.receipt` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
+| A task a reply names or changed, as a pill | `task.receipt` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 | Open tasks in the current thread | `task.tasks` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 
 ## Transcript rows and cards (RowKind, reducer/row.rs)
