@@ -327,6 +327,10 @@ impl MenuRow {
             detail: None,
         }
     }
+    pub(crate) fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
     /// A line of small grey words over the lines under it ("Sort by"),
     /// which does nothing.
     pub(crate) fn heading(title: impl Into<String>) -> Self {
@@ -3407,8 +3411,8 @@ impl Threadbear {
         clippy::too_many_arguments,
         reason = "the sort and group buttons differ in every one of these"
     )]
-    fn render_inbox_menu_button(
-        &mut self,
+    pub(crate) fn render_inbox_menu_button(
+        &self,
         id: &'static str,
         symbol: &'static str,
         tip: String,

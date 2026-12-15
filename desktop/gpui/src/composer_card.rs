@@ -1403,6 +1403,49 @@ impl Composer {
         column.into_any_element()
     }
 
+    fn save_follow_up_button(&self, index: usize, text: &str, cx: &App) -> Option<AnyElement> {
+        let app = self.app.upgrade()?;
+        let state = app.read(cx);
+        if !state.task_workspace_on() {
+            return None;
+        }
+        let thread = state.threads.get(self.thread_id.as_ref()?)?;
+        if thread.is_remote() {
+            return None;
+        }
+        let id = thread.id.clone();
+        let suggestion = text.to_owned();
+        let hover = style::hover_fill(cx);
+        Some(
+            crate::highlights::tipped(
+                div()
+                    .id(("save-follow-up", index))
+                    .flex_none()
+                    .ml(px(6.))
+                    .size(px(22.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        crate::icons::symbol("checklist")
+                            .with_size(px(14.))
+                            .text_color(style::quiet_text(cx)),
+                    ),
+                format!("Save as task: {text}"),
+            )
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                app.update(cx, |app, cx| {
+                    app.capture_follow_up(&id, &suggestion, window, cx)
+                });
+            })
+            .into_any_element(),
+        )
+    }
+
     fn render_done_follow_ups(
         &mut self,
         mut column: Div,
@@ -1508,6 +1551,7 @@ impl Composer {
                                 )
                             }),
                     )
+                    .children(self.save_follow_up_button(index, follow_up, cx))
                     .child(
                         div()
                             .id(("follow-up-explain", index))

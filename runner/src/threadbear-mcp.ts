@@ -58,7 +58,7 @@ import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
 import { above, ceilingMode, higherMode, LEAST, leavesPlan, LOWERED_SINCE, PLAN_EXIT_REFUSED, raises, type Authority } from './access.ts';
 import { listMemberships } from './task-activity.ts';
-import { TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
+import { TASK_GUIDANCE, TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
 
@@ -2502,7 +2502,9 @@ export function buildThreadbearTools(
         ),
         tool(
           'update_tasks',
-          `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.` + (workspace ? ' Use unfiled for no project. Track real follow-ups as subtasks. Comment on decisions, blockers and verified outcomes. Skip play-by-play. Edits link this thread. In a reply, name a task as #N where you talk about it.' : ''),
+          workspace
+            ? `Update existing work first. ${TASK_GUIDANCE} Use parent for subtasks, unfiled for no project. Short titles (max ${TASK_TITLE_MAX}), rest in details. Edits link this thread. Keep status current, comment on decisions and outcomes. Close questions only with the user's answer. In a reply, name a task as #N where you talk about it.`
+            : `Adds and changes a project's tasks and open questions, shared with the user and every thread in it. Titles are short and plain, like a Linear issue's (at most ${TASK_TITLE_MAX} characters, no ids or full stop); the rest goes in details. A task is work; a question is something the user has to settle about where the project goes. Close a question only with the user's own answer. Set a task doing when you start it (that links this thread) and done when it's done. Tasks nest with parent.`,
           {
             project: whichProject,
             add: z

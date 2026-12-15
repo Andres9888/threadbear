@@ -52,3 +52,16 @@ The librarian skips unstarted Backlog and Up next tasks in stale cleanup.
 Its automatic closures have the librarian as author and include the reason
 as a comment. A task removed from its original project is never judged
 against that project's later history.
+
+## Follow-up suggestions
+
+An optional idea goes in the Done card's existing `next` list. It has no
+task id and doesn't count as open work. On desktop, Save as task opens the
+editable capture form. Only Save calls `tasks.create` with list Backlog,
+the chosen projectIds and tags. The source thread stays unassigned so its
+activity cannot start the saved task. Long suggestions keep their original
+text in details. No message is sent.
+For an existing task agents link to it and record outcomes in its history.
+New tasks are for substantial work and independent follow-ups, or work
+the user explicitly asks to save. Keep routine steps and current Needs you
+requests in the thread.

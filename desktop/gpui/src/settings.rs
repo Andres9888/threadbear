@@ -54,6 +54,8 @@ pub struct Saved {
     pub collapsed_schedule_sections: Option<Vec<String>>,
     /// `inboxOrder`: `InboxOrder`'s raw value.
     pub inbox_order: Option<String>,
+    pub task_project_sort: Option<crate::task_workspace::ProjectSort>,
+    pub task_project_filter: Option<crate::task_workspace::ProjectFilter>,
     /// `inboxGroup`: `InboxGroup`'s name. None groups nothing.
     pub inbox_group: Option<String>,
     /// `expandedInboxGroups`: the Inbox's groups opened up, by group

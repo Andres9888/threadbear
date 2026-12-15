@@ -18,6 +18,7 @@ import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASK
 import { PROJECT_TASK_METADATA_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
+export const TASK_GUIDANCE = 'Track substantial features, projects and independent follow-ups. Skip routine steps, work you expect to finish this turn and duplicate Needs you asks. Always save what the user explicitly requests. Suggest optional ideas in end_turn.next.';
 export const TASK_TYPES = ['task', 'question'] as const;
 export const TASK_STATES = ['todo', 'doing', 'waiting', 'done', 'dropped'] as const;
 type TaskType = (typeof TASK_TYPES)[number];
@@ -253,14 +254,12 @@ export class ProjectTaskStore {
 
   threadBrief(threadId: string): string | undefined {
     const open = this.list().filter((t) => !isClosed(t) && t.threadIds.includes(threadId));
-    if (!open.length)
-      return '[Threadbear] For work worth tracking, check list_tasks and use update_tasks to link or create a task. Track separate follow-ups as subtasks. Skip one-off answers and routine steps.';
     const refs = open.slice(0, 10).map((t) => t.id + ' (' + t.state + ')');
-    return (
-      '[Threadbear] Linked open tasks: ' +
-      refs.join(', ') +
-      '. Read relevant history with list_tasks before resuming. Keep status and decision comments current with update_tasks. A link alone never asks you to start work.'
-    );
+    const context = refs.length
+      ? 'Linked open tasks: ' + refs.join(', ') + '. A link never asks you to start work. '
+      : '';
+    return '[Threadbear] ' + context +
+      'Check list_tasks for existing work. Keep its status and key decisions current with update_tasks. ' + TASK_GUIDANCE;
   }
 
   // ---------------------------------------------------------------- reads

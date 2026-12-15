@@ -63,10 +63,188 @@ enum View {
 #[derive(Default)]
 pub(crate) struct Workspace {
     filter: Filter,
+    projects_folded: bool,
     view: View,
     quick: Option<Entity<TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
     collapsed: BTreeSet<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProjectSort {
+    #[default]
+    ProjectOrder,
+    Updated,
+    Open,
+    Name,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProjectFilter {
+    #[default]
+    All,
+    HasTasks,
+    Open,
+    NeedsYou,
+}
+
+#[derive(Default)]
+struct ProjectStats {
+    total: usize,
+    open: usize,
+    needs_you: bool,
+    latest: Option<i64>,
+}
+
+impl ProjectStats {
+    fn matches(&self, filter: ProjectFilter) -> bool {
+        match filter {
+            ProjectFilter::All => true,
+            ProjectFilter::HasTasks => self.total > 0,
+            ProjectFilter::Open => self.open > 0,
+            ProjectFilter::NeedsYou => self.needs_you,
+        }
+    }
+}
+
+impl Threadbear {
+    fn task_project_rows(&self) -> Vec<(String, usize)> {
+        // Count every membership once, including secondary projects. Keep
+        // the current selection accessible even if its last task was closed.
+        let mut stats = std::collections::HashMap::new();
+        for task in self.tasks.by_project.values().flatten() {
+            let needs_you = self.task_status(task) == Status::NeedsYou;
+            let updated = task.updated_at.as_deref().and_then(parse_ms);
+            for id in task.memberships() {
+                let s = stats.entry(id).or_insert_with(ProjectStats::default);
+                s.total += 1;
+                s.open += usize::from(!task.state.closed());
+                s.needs_you |= needs_you;
+                s.latest = s.latest.max(updated);
+            }
+        }
+        let filter = self.settings.saved.task_project_filter.unwrap_or_default();
+        let sort = self.settings.saved.task_project_sort.unwrap_or_default();
+        let empty = ProjectStats::default();
+        let mut projects: Vec<_> = self
+            .projects
+            .list
+            .iter()
+            .filter(|p| !p.archived)
+            .filter_map(|p| {
+                let s = stats.get(&p.id).unwrap_or(&empty);
+                let selected =
+                    matches!(&self.tasks.page.filter, Filter::Project(id) if id == &p.id);
+                (selected || s.matches(filter)).then(|| (p.id.clone(), p.title.to_lowercase(), s))
+            })
+            .collect();
+        if sort != ProjectSort::ProjectOrder {
+            projects.sort_by(|(_, a, x), (_, b, y)| {
+                match sort {
+                    ProjectSort::Open => y.open.cmp(&x.open),
+                    ProjectSort::Updated => y.latest.cmp(&x.latest),
+                    _ => std::cmp::Ordering::Equal,
+                }
+                .then_with(|| a.cmp(b))
+            });
+        }
+        projects
+            .into_iter()
+            .map(|(id, _, s)| (id, s.total))
+            .collect()
+    }
+
+    fn task_project_sort_menu(&self) -> Vec<MenuRow> {
+        let selected = self.settings.saved.task_project_sort.unwrap_or_default();
+        let mut rows = vec![MenuRow::heading("Sort projects by")];
+        for (sort, label, icon) in [
+            (ProjectSort::ProjectOrder, "Project order", "folder"),
+            (ProjectSort::Updated, "Recent task activity", "clock"),
+            (ProjectSort::Open, "Most open tasks", "checklist"),
+            (ProjectSort::Name, "Name", "textformat"),
+        ] {
+            rows.push(
+                MenuRow::item(
+                    label,
+                    icon,
+                    MenuAction::ProjectTask(TaskMenuAction::SortProjects(sort)),
+                )
+                .checked(sort == selected),
+            );
+        }
+        rows
+    }
+
+    fn task_project_filter_menu(&self) -> Vec<MenuRow> {
+        let selected = self.settings.saved.task_project_filter.unwrap_or_default();
+        let mut rows = vec![MenuRow::heading("Show projects")];
+        for (filter, label, icon) in [
+            (ProjectFilter::All, "All projects", "folder"),
+            (ProjectFilter::HasTasks, "With tasks", "checklist"),
+            (ProjectFilter::Open, "With open tasks", "circle"),
+            (
+                ProjectFilter::NeedsYou,
+                "With tasks needing you",
+                "questionmark.circle",
+            ),
+        ] {
+            rows.push(
+                MenuRow::item(
+                    label,
+                    icon,
+                    MenuAction::ProjectTask(TaskMenuAction::FilterProjects(filter)),
+                )
+                .checked(filter == selected),
+            );
+        }
+        rows
+    }
+
+    fn task_project_heading(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = crate::sidebar::palette(cx);
+        let actions = h_flex()
+            .flex_none()
+            .items_start()
+            .gap(px(6.))
+            .child(self.render_inbox_menu_button(
+                "task-project-filter",
+                "line.3.horizontal.decrease",
+                "Filter projects in Tasks".into(),
+                self.settings.saved.task_project_filter.unwrap_or_default() != ProjectFilter::All,
+                Default::default(),
+                Self::task_project_filter_menu,
+                &p,
+                cx,
+            ))
+            .child(self.render_inbox_menu_button(
+                "task-project-sort",
+                "arrow.up.arrow.down",
+                "Sort projects in Tasks".into(),
+                self.settings.saved.task_project_sort.unwrap_or_default()
+                    != ProjectSort::ProjectOrder,
+                Default::default(),
+                Self::task_project_sort_menu,
+                &p,
+                cx,
+            ));
+        self.section_heading(
+            "task-projects",
+            "Projects",
+            "folder",
+            count,
+            self.tasks.page.projects_folded,
+            true,
+            Some(actions.into_any_element()),
+            &p,
+            |this, cx| {
+                this.tasks.page.projects_folded = !this.tasks.page.projects_folded;
+                cx.notify();
+            },
+            cx,
+        )
+    }
 }
 
 impl Threadbear {
@@ -95,7 +273,9 @@ impl Threadbear {
         }
     }
 
-    pub(crate) fn render_task_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_task_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let projects = self.task_project_rows();
+        let project_heading = self.task_project_heading(projects.len(), cx);
         let tasks = self
             .tasks
             .by_project
@@ -108,11 +288,7 @@ impl Threadbear {
             .flat_map(|(t, _)| t.tags.iter())
             .collect::<BTreeSet<_>>();
         let mut rows = v_flex().w_full().p(px(10.)).gap(px(3.));
-        let row = |filter: Filter, icon: &'static str| {
-            let count = tasks
-                .iter()
-                .filter(|(task, status)| filter.matches(task, *status))
-                .count();
+        let counted_row = |filter: Filter, icon: &'static str, count: usize| {
             let label = filter.label(self);
             let hover = style::hover_fill(cx);
             let active = filter == self.tasks.page.filter;
@@ -154,6 +330,13 @@ impl Threadbear {
                 this.set_mode(crate::shell::SidebarMode::Tasks, cx);
             }))
         };
+        let row = |filter: Filter, icon: &'static str| {
+            let count = tasks
+                .iter()
+                .filter(|(task, status)| filter.matches(task, *status))
+                .count();
+            counted_row(filter, icon, count)
+        };
         let heading = |title: &'static str| {
             div()
                 .pt(px(14.))
@@ -170,9 +353,11 @@ impl Threadbear {
             .child(row(Filter::Next, "arrow.right.circle"))
             .child(row(Filter::Backlog, "tray"))
             .child(row(Filter::Unfiled, "square"))
-            .child(heading("Projects"));
-        for project in self.projects.list.iter().filter(|p| !p.archived) {
-            rows = rows.child(row(Filter::Project(project.id.clone()), "folder"));
+            .child(project_heading);
+        if !self.tasks.page.projects_folded {
+            for (id, total) in projects {
+                rows = rows.child(counted_row(Filter::Project(id), "folder", total));
+            }
         }
         if !tags.is_empty() {
             rows = rows.child(heading("Tags"));
@@ -648,6 +833,7 @@ fn parse_tags(text: &str) -> Vec<String> {
 struct TaskCapture {
     app: WeakEntity<Threadbear>,
     modal: bool,
+    details: Option<String>,
     input: Entity<InputState>,
     tags: Entity<InputState>,
     projects: Vec<String>,
@@ -684,6 +870,7 @@ impl TaskCapture {
         Self {
             app,
             modal,
+            details: None,
             input,
             tags,
             projects: Vec::new(),
@@ -714,7 +901,10 @@ impl TaskCapture {
                 _ => {}
             }
         }
-        let params = json!({"title":title,"list":"Backlog","projectIds":projects,"tags":tags});
+        let mut params = json!({"title":title,"list":"Backlog","projectIds":projects,"tags":tags});
+        if let Some(details) = &self.details {
+            params["details"] = json!(details);
+        }
         let going = crate::call_action(app.read(cx).client.clone(), "tasks.create", params);
         self.saving = true;
         self.error = None;
@@ -771,7 +961,15 @@ impl Render for TaskCapture {
         if self.modal {
             content = content
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("New task"))
-                .child(h_flex().w_full().child(title));
+                .child(h_flex().w_full().child(title))
+                .when_some(self.details.as_ref(), |el, _| {
+                    el.child(
+                        div()
+                            .text_size(px(style::size::DETAIL))
+                            .text_color(style::secondary_text(cx))
+                            .child("The full suggestion will be saved in the description."),
+                    )
+                });
             let label = if self.projects.is_empty() {
                 "No project".to_owned()
             } else {
@@ -884,13 +1082,70 @@ impl Render for TaskCapture {
     }
 }
 
+// Task titles have an 80 UTF-16 unit limit on the runner. The complete
+// suggestion goes into details when it is longer than the editable title.
+fn suggestion_title(text: &str) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 80
+        })
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 impl Threadbear {
+    pub(crate) fn capture_follow_up(
+        &mut self,
+        thread_id: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.threads.get(thread_id).filter(|t| !t.is_remote()) else {
+            return;
+        };
+        let projects = thread
+            .projects
+            .iter()
+            .flatten()
+            .filter(|p| self.project(&p.id).is_some_and(|p| !p.archived))
+            .map(|p| p.id.clone())
+            .take(12)
+            .collect();
+        self.show_task_capture(text, projects, window, cx);
+    }
+
     pub(crate) fn open_task_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_task_capture("", Vec::new(), window, cx);
+    }
+
+    fn show_task_capture(
+        &mut self,
+        text: &str,
+        projects: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.task_workspace_on() || window.has_active_dialog(cx) {
             return;
         }
         let app = cx.weak_entity();
-        let view = cx.new(|cx| TaskCapture::new(app, true, window, cx));
+        let view = cx.new(|cx| {
+            let mut form = TaskCapture::new(app, true, window, cx);
+            form.projects = projects;
+            if !text.is_empty() {
+                let title = suggestion_title(text);
+                if text != title {
+                    form.details = Some(text.to_owned());
+                }
+                form.input
+                    .update(cx, |input, cx| input.set_value(title, window, cx));
+            }
+            form
+        });
         let input = view.read(cx).input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.w(px(540.)).child(view.clone()).footer(div())
@@ -977,10 +1232,17 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tags, Filter};
+    use super::{parse_tags, suggestion_title, Filter};
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
+
+    #[test]
+    fn a_long_follow_up_respects_the_runner_title_limit() {
+        let prefix = "a".repeat(79);
+        assert_eq!(suggestion_title(&format!("{prefix}🌱 next")), prefix);
+        assert_eq!(suggestion_title("Research 🌱"), "Research 🌱");
+    }
 
     #[test]
     fn filters_use_live_status_and_all_memberships() {

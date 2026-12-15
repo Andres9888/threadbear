@@ -72,3 +72,29 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Open task Decide on an offline format"
     When I press the control "Show All tasks in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
+
+  @projects.tasks @task-workspace
+  Scenario: Order and narrow the list of projects without changing the selected task view
+    When I click "Tasks" in the activity bar
+    And I press the control "Sort projects in Tasks"
+    And I choose "Name" in the menu
+    Then the project "Photo sync" appears before "Threadbear" in the Tasks sidebar
+    When I press the control "Filter projects in Tasks"
+    And I choose "With open tasks" in the menu
+    Then the thread has 0 task controls named "Show Photo sync in Tasks"
+    And the thread has 1 task control named "Show Threadbear in Tasks"
+    When I press the control "Filter projects in Tasks"
+    And I choose "All projects" in the menu
+    Then the thread has 1 task control named "Show Photo sync in Tasks"
+
+  @projects.tasks @task-workspace
+  Scenario: Save a suggested follow-up without sending or starting it
+    When I open the thread "Tidy the imports in the uploader"
+    And I press the control "Save as task: Turn on the lint rule that sorts imports"
+    Then the thread has 1 task control named "Choose projects for this task"
+    When I press the control "Save to Backlog without starting a thread"
+    Then the card in the composer says "Done"
+    And the task "Turn on the lint rule that sorts imports" is todo with 0 linked threads
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    Then the thread has 1 task control named "Open task Turn on the lint rule that sorts imports"

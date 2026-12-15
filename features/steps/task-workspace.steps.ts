@@ -25,3 +25,11 @@ Then('the task {string} is {word} with {int} linked thread(s)', async function (
     return task?.state === state && task.threadIds.length === count;
   });
 });
+
+Then('the project {string} appears before {string} in the Tasks sidebar', async function (this: ThreadbearWorld, first: string, second: string) {
+  await this.until('project order in Tasks', async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    const index = (name: string) => labels.findIndex(item => item.label === `Show ${name} in Tasks`);
+    return index(first) >= 0 && index(first) < index(second);
+  });
+});

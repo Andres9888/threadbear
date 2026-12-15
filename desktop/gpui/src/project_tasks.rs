@@ -40,6 +40,8 @@ impl TaskViewMode {
 #[derive(Clone, Debug)]
 pub(crate) enum TaskMenuAction {
     OpenTask(String),
+    SortProjects(crate::task_workspace::ProjectSort),
+    FilterProjects(crate::task_workspace::ProjectFilter),
     ToggleProject {
         project_id: String,
         task_id: String,
@@ -1171,6 +1173,16 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         match action {
+            TaskMenuAction::SortProjects(sort) => {
+                self.settings.saved.task_project_sort = Some(sort);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
+            TaskMenuAction::FilterProjects(filter) => {
+                self.settings.saved.task_project_filter = Some(filter);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
             TaskMenuAction::OpenTask(id) => self.open_workspace_task(&id, window, cx),
             TaskMenuAction::ToggleProject {
                 project_id,

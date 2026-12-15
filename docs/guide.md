@@ -1587,6 +1587,8 @@ the top, not into a second row.
 
 With the Tasks experiment on, choose **Tasks** on the left to see work
 across projects grouped by status. Filter by project, tag or **No project**.
+Use the filter and sort buttons next to **Projects** to narrow the list
+or order it by name, recent task activity or number of open tasks.
 Press Shift-Command-N on Mac to capture a task from anywhere. Save puts
 it in **Backlog**. Add it to one or more projects now or leave that for later.
 A task can also have subtasks. Starting work opens a draft you can edit.
@@ -1597,8 +1599,13 @@ the task without waking a thread. On desktop, a task an agent names in a reply
 (#12) is a pill with its status and the first words of its title, so it
 isn't taken for a pull request. Click it to open the task. A task the reply
 changed without naming has its pill on a line under the reply. The thread header shows outstanding work.
-Agents can link themselves and leave updates. The librarian can link a thread
-when it recognises an open task in its project. If the match is wrong,
+
+Agents link to substantial work and track independent follow-ups. Routine steps
+and questions already on a Needs you card stay in the thread. To keep
+an optional follow-up from a local desktop thread, choose **Save as task**
+beside it on the Done card. Edit the title, projects and tags, then save
+to Backlog without sending a reply. The librarian can link a thread when
+it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.
 The librarian leaves unstarted work in **Backlog** and **Up next** alone
 during cleanup, however long ago you saved it.
