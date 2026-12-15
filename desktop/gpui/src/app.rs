@@ -1384,6 +1384,8 @@ impl Threadbear {
                     self.load_project_tasks(cx);
                     // The Live pages list's experiment may have been switched.
                     self.load_live_pages(false, cx);
+                    // Small jobs may have a pool now: ⌘K asks again.
+                    self.anything_ask_off = false;
                 }
                 "starredModels.updated" => {
                     self.apply_starred_snapshot(&params, cx);
@@ -1394,6 +1396,8 @@ impl Threadbear {
                 // A login appearing or going, its models once asked, its
                 // usage; and the pools after a save: both replace `hello`'s.
                 "accounts.updated" => {
+                    // A login or pool that can run small jobs: ⌘K asks again.
+                    self.anything_ask_off = false;
                     let before = std::mem::take(&mut self.logins.accounts);
                     self.logins.set_accounts(&params["accounts"]);
                     // Year-long token… done: confetti from the login's Usage

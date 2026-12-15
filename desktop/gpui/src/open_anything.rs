@@ -426,10 +426,10 @@ impl Threadbear {
         }
         let app = cx.entity();
         let (catalog, recent) = (self.anything_catalog(), self.anything_recent.clone());
-        // Describing a thread to the librarian, unless the runner has said
-        // it can't be asked.
+        // Describing a thread to the librarian, once there's a runner to ask
+        // and unless it has said it can't be asked.
         let client = self.client.clone();
-        let ask_on = !self.anything_ask_off;
+        let ask_on = self.connected() && !self.anything_ask_off;
         let view = cx.new(|cx| AnythingBox::new(&app, catalog, recent, client, ask_on, window, cx));
         let before = window.focused(cx);
         let input = view.read(cx).input.clone();
