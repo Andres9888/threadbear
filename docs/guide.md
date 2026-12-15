@@ -210,7 +210,9 @@ finds in the file instead.
 An agent can draw a diagram or a small page in its reply: a ```` ```mermaid ````
 block shows as the diagram (drawn with [Pele](https://pele.run/), in
 Threadbear's colours, light or dark), and an ```` ```html ```` block as the
-page, each in a box with the language on the left. Its Diagram / Source
+page. On the desktop app the box's controls stay out of the way until the
+pointer is over it: then a small toolbar appears over its top-right corner
+with the language, and the zoom pill and resize handle show. Its Diagram / Source
 switch (Preview / Source for a page) flips it to the code, the copy button
 copies the code, the horizontal arrows widen the box past the reading column
 (or fit it back), and the diagonal arrows open it full size in a window of its
