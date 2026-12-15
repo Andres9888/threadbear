@@ -1,6 +1,6 @@
 // WebSocket JSON-RPC 2.0 server at ws://127.0.0.1:<port>/rpc.
 import type { YearTokenParams } from './year-token-maker.ts';
-import { EXPERIMENTS, experimentOn } from './experiments.ts';
+import { helloExperiments } from './experiments.ts';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import type { Duplex } from 'node:stream';
@@ -880,7 +880,7 @@ export class RpcServer {
         // The experiments on here, for the app to show what's theirs (the
         // Move to menu). Read at each hello: a switch takes effect on the
         // app's next connect.
-        const experiments = EXPERIMENTS.filter((x) => experimentOn(r.cfg.home, x.id)).map((x) => x.id);
+        const experiments = helloExperiments(r.cfg.home);
         return { ...r.hello(), supportsPersistentOnce: true, ...(updates ? { updates } : {}), experiments };
       }
       case 'threads.list': {
