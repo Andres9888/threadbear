@@ -394,6 +394,18 @@ test('waitForRuns: runs still going when watching stops after two hours, or a ru
   assert.equal(gone.pending, false);
   if (gone.pending) return;
   assert.match(waitMessage(gone).text, /gh couldn't find run 9 in o\/r/);
+
+  // gh failing for another reason (no network after sleep) isn't a missing run.
+  const asleep = emptyCiRuns();
+  const ak = waitKeys(asleep, { runs: [{ id: 9, repo: 'o/r' }] }, T0);
+  for (let i = 0; i < 5; i++) await check(asleep, async () => { throw new Error('error connecting to api.github.com'); }, async () => undefined, T0 + i * 15_000);
+  assert.equal(waitResult(asleep, ak).pending, true);
+  await check(asleep, async () => JSON.stringify(ghRun(9, 'CI', 'completed', 'success')), async () => undefined, T0 + 5 * 60_000);
+  await check(asleep, async () => JSON.stringify(ghRun(9, 'CI', 'completed', 'success')), async () => undefined, T0 + 6 * 60_000);
+  const woke = waitResult(asleep, ak);
+  assert.equal(woke.pending, false);
+  if (woke.pending) return;
+  assert.doesNotMatch(waitMessage(woke).text, /couldn't find/);
 });
 
 const END_TURN = 'mcp__threadbear__end_turn';
