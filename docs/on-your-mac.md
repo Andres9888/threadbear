@@ -1477,10 +1477,12 @@ MCP server on 127.0.0.1 port 8796. It connects to the services you select
 and opens sign-in in your browser. Its choices, keys, sign-ins and SQLite
 call history live under `secrets/shared-connectors` in the runner data
 folder. The log includes arguments, which can include message text, for
-up to 90 days before pruning. For a connected Gmail account, Threadbear
+up to 90 days before pruning. For a connected Gmail account available to Codex, Threadbear
 checks the Codex Gmail profile and compares label names and IDs when a
 Codex session starts. [Sharing across runners](shared-connectors.md)
-requires a separate opt-in on the host and each client.
+requires a separate opt-in on the host and each client. With `sendProvider`
+enabled the client includes the provider name in its signed requests so the
+host can apply its private `config/provider-access.json` rules.
 
 
 | Service | Whose | What goes there |

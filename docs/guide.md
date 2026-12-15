@@ -2877,6 +2877,9 @@ Codex keeps its own label list, including its extra fields.
 **Undo** brings it back. Other actions and other mailboxes stay available.
 A send held by the built-in service asks for your approval in the thread.
 
+The host can limit which accounts each provider can use. Threadbear applies
+those limits automatically when you switch providers.
+
 Sharing is optional. Google needs a Google Cloud client, and sharing with
 another runner needs a host that runner can reach. See
 [Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing

@@ -9,12 +9,33 @@ import type { AgentConfig } from './connector-engine/src/config.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
 
 const lifetime = 12 * 60 * 60 * 1000;
-const enrolled = z.array(
-  z.strictObject({ name: z.string().min(1).max(80), publicKey: z.string(), services: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).min(1) }),
-);
+const service = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/);
+const providerId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+const access = z.record(providerId, z.union([z.literal('*'), z.array(service)]));
+
+// Only a host with an explicit map restricts providers. Use exact service IDs
+// so a missing tag or a new account can't widen a restricted provider's list.
+export function providerAccess(root: string) {
+  const file = path.join(root, 'config', 'provider-access.json');
+  let rules: Map<string, '*' | string[]>;
+  try {
+    rules = new Map(Object.entries(access.parse(JSON.parse(fs.readFileSync(file, 'utf8')))));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  return (provider?: string, machine = ['*']): string[] => {
+    const allowed = rules.get(provider ?? '') ?? [];
+    if (allowed === '*') return machine;
+    return allowed.filter((id) => machine.includes('*') || machine.includes(id));
+  };
+}
+
+const enrolled = z.array(z.strictObject({ name: z.string().min(1).max(80), publicKey: z.string(), services: z.array(service).min(1) }));
 const claim = z.strictObject({
   origin: z.string(),
   thread: z.string().regex(/^thread-[a-z0-9]{1,24}$/),
+  provider: providerId.optional(),
   separator: z.enum(['_', '__']),
   expires: z.number().int(),
 });
@@ -23,7 +44,9 @@ const fingerprint = (s: string) => crypto.createHash('sha256').update(s).digest(
 export function remoteConnection(root: string) {
   const file = path.join(root, 'config', 'remote.json');
   if (!fs.existsSync(file)) return;
-  const { origin } = z.strictObject({ origin: z.url() }).parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const { origin, sendProvider } = z
+    .strictObject({ origin: z.url(), sendProvider: z.boolean().optional() })
+    .parse(JSON.parse(fs.readFileSync(file, 'utf8')));
   if (new URL(origin).origin !== origin || !origin.startsWith('https://')) throw new Error('Use the HTTPS origin of the shared host.');
   const key = path.join(root, 'secrets', 'runner.pem');
   if (!fs.existsSync(key)) {
@@ -37,14 +60,16 @@ export function remoteConnection(root: string) {
   return {
     origin,
     publicKey,
-    sign(thread: string, separator: AgentConfig['toolSeparator']) {
-      const body = Buffer.from(JSON.stringify({ origin, thread, separator, expires: Date.now() + lifetime })).toString('base64url');
+    sign(thread: string, separator: AgentConfig['toolSeparator'], provider?: string) {
+      // Older hosts use a strict schema. Only send the field after the host upgrades.
+      const data = { origin, thread, separator, provider: sendProvider ? provider : undefined, expires: Date.now() + lifetime };
+      const body = Buffer.from(JSON.stringify(data)).toString('base64url');
       return ['tb1', publicKey, body, crypto.sign(null, Buffer.from(body), privateKey).toString('base64url')].join('.');
     },
   };
 }
 
-export function remoteAgent(root: string, origin: string, token: string): AgentConfig | undefined {
+export function remoteAgent(root: string, origin: string, token: string, scope = providerAccess(root)): AgentConfig | undefined {
   if (!token.startsWith('tb1.') || token.length > 2048) return;
   try {
     const [, publicKey, body, signature, extra] = token.split('.');
@@ -57,7 +82,12 @@ export function remoteAgent(root: string, origin: string, token: string): AgentC
     const data = claim.parse(JSON.parse(Buffer.from(body, 'base64url').toString()));
     const left = data.expires - Date.now();
     if (data.origin !== origin || left <= 0 || left > lifetime) return;
-    return { id: 'remote-' + fingerprint(publicKey + ':' + data.thread), title: runner.name, upstreams: runner.services, toolSeparator: data.separator };
+    return {
+      id: 'remote-' + fingerprint(publicKey + ':' + data.thread),
+      title: runner.name,
+      upstreams: scope?.(data.provider, runner.services) ?? runner.services,
+      toolSeparator: data.separator,
+    };
   } catch {
     return;
   }

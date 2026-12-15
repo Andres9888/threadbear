@@ -3,8 +3,9 @@
 Open **Settings > Connectors > Add service**. Pick a service, click **Connect**
 if it asks you to sign in, then **Refresh**. DeepWiki works without a login.
 A new thread can now use that service on this runner. If you change providers
-in a thread, the new provider gets the same services when it accepts HTTP MCP
-servers. A running session may keep its old tool list until it restarts.
+in a thread, Threadbear automatically shares the services the host allows
+for the new provider, if it accepts HTTP MCP servers. A running session may
+keep its old tool list until it restarts.
 **Remove** stops serving that connection. To sign out as well, use **Manage**
 before removing it.
 
@@ -36,6 +37,35 @@ host start, except for the runner allowlist, which is checked on every request.
 ```json
 {"id":"example","title":"Example","prefix":"example","type":"http","url":"https://example.org/mcp","auth":{"type":"bearer"}}
 ```
+
+## Limit accounts by provider
+
+By default, providers share the same services. To limit them, create
+`config/provider-access.json` on the host. Give each provider either
+`"*"` for all enabled services or a list of exact service IDs. For example,
+
+```json
+{"claude":["gmail"],"codex":"*","grok":["gcal"]}
+```
+
+In this example Claude gets only Gmail, Codex gets all enabled services and
+Grok gets only Calendar. Providers missing from the file get no services.
+Use a separate ID for each account. Adding another account leaves explicit
+lists unchanged. An invalid file stops the host from starting.
+
+The host applies these limits automatically when a session starts. A remote
+runner can only use services that its own entry in `runners.json` also allows.
+Upgrade the host first, then add `"sendProvider":true` alongside `origin` in
+each updated client’s `config/remote.json`. Restart each client runner before
+turning on limits and restarting the host. Older hosts reject this field
+in signed requests. Clients that omit the provider get
+no services on a restricted host.
+
+These limits cover Threadbear's shared tools. Other plugins, a provider's own
+connections and messages already in the thread are separate. Switching
+providers doesn't ask for approval. The new provider can only check or use
+a pending approval for an account it can access. Existing remote sessions
+keep their own signed grants until expiry or runner revocation.
 
 ## Who can approve a call
 

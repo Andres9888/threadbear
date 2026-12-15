@@ -10,7 +10,7 @@ import { Approvals, HOLD_MS } from "./approvals.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { Csrf } from "./csrf.ts";
 import { Store } from "./db.ts";
-import { Gateway } from "./gateway.ts";
+import { Gateway, type GatewayDeps } from "./gateway.ts";
 import type { GoogleEndpoints } from "./google/account.ts";
 import { AdminSessions, createApp } from "./http.ts";
 import { type Layout, ensureLayout } from "./layout.ts";
@@ -32,6 +32,7 @@ const DRAIN_MS = 3_000;
 
 export type ServerOptions = {
   localAgent?: (token: string) => import("./config.ts").AgentConfig | undefined;
+  canResume?: GatewayDeps["canResume"];
   onHeld?: (record: import("./db.ts").ApprovalRecord) => void;
   layout: Layout;
   config?: Config;
@@ -108,6 +109,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     approvals,
     store,
     notify,
+    canResume: options.canResume,
     onHeld: options.onHeld,
     publicUrl,
     ownerName: settings.ownerName,

@@ -123,6 +123,7 @@ export type GatewayDeps = {
   approvals: Approvals;
   store: Store;
   notify: Notifier;
+  canResume?: (agent: AgentConfig, record: ApprovalRecord) => boolean;
   onHeld?: (record: ApprovalRecord) => void;
   publicUrl: string;
   // Who approves calls, as agents should call them (default "the user").
@@ -422,13 +423,17 @@ export class Gateway {
     return this.settle(ctx, current ?? approval);
   }
 
+  private canAccessApproval(agent: AgentConfig, record: ApprovalRecord): boolean {
+    return record.agent === agent.id && this.deps.canResume?.(agent, record) !== false;
+  }
+
   private async awaitApproval(ctx: CallContext, args: Record<string, unknown>): Promise<ToolResult> {
     const id = typeof args.id === "string" ? args.id.trim() : "";
     if (!id) return textResult("Pass the approval id, which starts with ap_.", true);
     const record = this.deps.approvals.get(id);
     if (!record) return textResult(`There's no approval with id ${id}.`, true);
-    if (record.agent !== ctx.agent.id) {
-      return textResult("That approval belongs to another agent, so you can't wait on it or run it.", true);
+    if (!this.canAccessApproval(ctx.agent, record)) {
+      return textResult("That approval isn't available to you.", true);
     }
     if (record.status === "pending") this.deps.onHeld?.(record);
     const current =
@@ -440,6 +445,8 @@ export class Gateway {
 
   /** Turns an approval's state into what the agent sees. */
   private async settle(ctx: CallContext, record: ApprovalRecord): Promise<ToolResult> {
+    // The original request can still be waiting when the thread changes provider.
+    if (!this.canAccessApproval(ctx.agent, record)) return textResult("That approval isn't available to you.", true);
     switch (record.status) {
       case "pending": {
         if (this.deps.onHeld && ctx.agent.id.startsWith("thread-")) {
@@ -614,7 +621,7 @@ export class Gateway {
           return `- ${label}: not reachable (${connection.lastError ?? "unknown error"})`;
       }
     });
-    const pending = this.deps.approvals.pending().filter((record) => record.agent === ctx.agent.id);
+    const pending = this.deps.approvals.pending().filter((record) => this.canAccessApproval(ctx.agent, record));
     const text = [
       `You are ${ctx.agent.title} (${ctx.agent.id}).`,
       lines.length ? "Services:" : "No services are set up for you yet.",

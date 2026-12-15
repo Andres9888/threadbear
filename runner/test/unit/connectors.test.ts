@@ -565,6 +565,165 @@ test('shared MCP starts without a separate install and rotates the local grant a
   assert.deepEqual(hub.servers('same-thread', 'claude'), {});
 });
 
+function sharedConfig(home: string, name: string, value: unknown) {
+  const dir = path.join(home, 'secrets', 'shared-connectors', 'config');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+}
+
+test('provider limits follow a local thread through listing, calls, approvals and Gmail comparisons', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const home = tmpDir();
+  sharedConfig(home, 'provider-access.json', { claude: '*', codex: ['gcal'], grok: ['gcal'] });
+  sharedConfig(home, 'policy.json', {
+    default: 'allow',
+    rules: [
+      { tool: 'gmail__create_draft', action: 'deny' },
+      { tool: 'gcal__create_event', action: 'deny' },
+      { tool: 'gmail__update_label', action: 'ask' },
+    ],
+  });
+  const held = Promise.withResolvers<string>();
+  const decision = Promise.withResolvers<'allow'>();
+  const hub = new SharedConnectors({
+    home,
+    port: 0,
+    ask: async (_, record) => {
+      held.resolve(record.id);
+      return decision.promise;
+    },
+  });
+  t.after(() => hub.stop());
+  await hub.configure({ action: 'enable', id: 'gmail' });
+  await hub.configure({ action: 'enable', id: 'gcal' });
+  const host = hub['host'];
+  if (host.state !== 'running') throw Error('Expected a host');
+  const { manager, gateway } = host.server;
+  const ctx = (provider: string) => {
+    hub.servers('one', provider);
+    return { agent: hub['byThread'].get('one')!.agent, tailscaleLogin: null };
+  };
+  const names = async (provider: string) => (await gateway.listTools(ctx(provider).agent)).map((tool) => tool.name);
+  assert.ok((await names('claude')).includes('gmail__sign_in'));
+  assert.ok((await names('grok')).includes('gcal_sign_in'));
+  assert.ok(!(await names('grok')).includes('gmail_sign_in'));
+  for (const provider of ['cursor', 'opencode', 'antigravity', 'unknown', 'constructor'])
+    assert.deepEqual(await names(provider), ['connectors__await_approval', 'connectors__status']);
+  const gmail = manager.get('gmail')!;
+  gmail.state = 'ready';
+  Object.defineProperty(gmail, 'accountEmail', { value: 'demo@example.test' });
+  await hub.checkCodex('login', async () => assert.fail('Excluded Gmail should not be compared'));
+  let calls = 0;
+  const gcal = manager.get('gcal')!;
+  gcal.state = 'ready';
+  manager.resolve = (name, separator = '__') => ({
+    connection: name.startsWith('gcal') ? gcal : gmail,
+    original: name.slice(name.indexOf(separator) + separator.length),
+  });
+  gcal.callTool = async (name) => ({ content: [{ type: 'text', text: name }] });
+  assert.match(JSON.stringify(await gateway.callTool(ctx('grok'), 'gcal_list_events', {})), /list_events/);
+  assert.equal((await gateway.callTool(ctx('grok'), 'gcal_create_event', {})).isError, true);
+  assert.equal(host.server.approvals.pending().length, 0);
+  gmail.callTool = async () => {
+    calls++;
+    return { content: [{ type: 'text', text: 'fake' }] };
+  };
+  assert.equal((await gateway.callTool(ctx('claude'), 'gmail__create_draft', {})).isError, true);
+  const send = gateway.callTool(ctx('claude'), 'gmail__update_label', {});
+  const id = await held.promise;
+  const limited = ctx('grok');
+  assert.equal((await gateway.callTool(limited, 'gmail_list_labels', {})).isError, true);
+  assert.doesNotMatch(JSON.stringify(await gateway.callTool(limited, 'connectors_status', {})), /gmail|ap_/i);
+  assert.equal((await gateway.callTool(limited, 'connectors_await_approval', { id })).isError, true);
+  decision.resolve('allow');
+  await send;
+  assert.equal(calls, 0);
+  assert.equal((await gateway.callTool(limited, 'connectors_await_approval', { id })).isError, true);
+  await gateway.callTool(ctx('claude'), 'connectors__await_approval', { id });
+  assert.equal(calls, 1);
+});
+
+test('provider limits reject malformed host configuration', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const home = tmpDir();
+  sharedConfig(home, 'provider-access.json', { codex: ['*', '!private'] });
+  const hub = new SharedConnectors({ home, port: 0 });
+  t.after(() => hub.stop());
+  assert.equal(hub.status().state, 'error');
+  await assert.rejects(hub.configure({ action: 'enable', id: 'gmail' }));
+  assert.deepEqual(hub.servers('one', 'codex'), {});
+});
+
+test('a provider file typo cannot prevent removing a live service or hide a decline on an unrestricted host', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const home = tmpDir();
+  const hub = new SharedConnectors({ home, port: 0 });
+  t.after(() => hub.stop());
+  await hub.configure({ action: 'enable', id: 'gmail' });
+  await hub.configure({ action: 'enable', id: 'gcal' });
+  const host = hub['host'];
+  if (host.state !== 'running') throw Error('Expected a host');
+  hub.servers('one', 'claude');
+  const agent = hub['byThread'].get('one')!.agent;
+  const { approvals } = host.server;
+  const held = approvals.create({ agent: agent.id, upstream: 'gmail', tool: 'gmail__send_message', upstreamTool: 'send_message', args: {} });
+  approvals.decide(held.id, 'declined', 'Already handled');
+  sharedConfig(home, 'provider-access.json', { claude: 'typo' });
+  assert.ok(hub.status().services.some((s) => s.id === 'gmail' && s.enabled));
+  const after = await hub.configure({ action: 'disable', id: 'gmail' });
+  assert.equal(after.state, 'error');
+  assert.ok(after.services.some((s) => s.id === 'gcal' && s.enabled));
+  assert.deepEqual(hub.servers('one', 'claude'), {});
+  fs.unlinkSync(path.join(home, 'secrets', 'shared-connectors', 'config', 'provider-access.json'));
+  await hub.start();
+  const next = hub['host'];
+  if (next.state !== 'running') throw Error('Expected a restarted host');
+  assert.equal(next.server.manager.get('gmail'), undefined);
+  hub.servers('one', 'claude');
+  const ctx = { agent: hub['byThread'].get('one')!.agent, tailscaleLogin: null };
+  const reply = await next.server.gateway.callTool(ctx, 'connectors__await_approval', { id: held.id });
+  assert.match(JSON.stringify(reply), /Already handled/);
+});
+
+test('provider limits intersect remote machine access and require a signed provider only on configured hosts', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const home = tmpDir(),
+    other = tmpDir();
+  const origin = 'https://demo.example.test:8443';
+  sharedConfig(home, 'settings.json', { mode: 'tailscale', publicUrl: origin, adminLogins: ['demo@example.test'] });
+  sharedConfig(home, 'provider-access.json', { claude: '*', grok: ['gcal'], codex: ['gmail', 'gcal'] });
+  const hub = new SharedConnectors({ home, port: 0 });
+  t.after(() => hub.stop());
+  await hub.configure({ action: 'enable', id: 'gmail' });
+  await hub.configure({ action: 'enable', id: 'gcal' });
+  const host = hub['host'];
+  if (host.state !== 'running') throw Error('Expected a host');
+  const list = async (provider: string, sendProvider = true) => {
+    sharedConfig(other, 'remote.json', sendProvider ? { origin, sendProvider } : { origin });
+    const client = new SharedConnectors({ home: other });
+    await client.start();
+    const grant = client.servers('thread', provider).threadbear_shared;
+    if (grant.kind !== 'http') throw Error('Expected HTTP');
+    await client.stop();
+    const publicKey = fs.readFileSync(path.join(other, 'secrets', 'shared-connectors', 'config', 'runner.pub'), 'utf8').trim();
+    sharedConfig(home, 'runners.json', [{ name: 'Desktop', publicKey, services: ['gmail'] }]);
+    const r = await fetch(host.server.url + '/mcp', {
+      method: 'POST',
+      headers: { ...grant.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(r.status, 200);
+    return r.text();
+  };
+  for (const provider of ['claude', 'codex']) {
+    const tools = await list(provider);
+    assert.match(tools, /gmail__sign_in/);
+    assert.doesNotMatch(tools, /gcal__/);
+  }
+  for (const provider of ['grok', 'unknown']) assert.doesNotMatch(await list(provider), /gmail|gcal/);
+  assert.doesNotMatch(await list('claude', false), /gmail|gcal/);
+});
+
 test('shared runner grants are scoped to the approved machine, service and thread', async () => {
   const { remoteConnection, remoteAgent } = await import('../../src/shared-runners.ts');
   const home = tmpDir(),
@@ -576,7 +735,14 @@ test('shared runner grants are scoped to the approved machine, service and threa
   };
   write(home, 'remote.json', { origin });
   const client = remoteConnection(home)!;
-  const auth = client.sign('thread-abc', '__');
+  const auth = client.sign('thread-abc', '__', 'codex');
+  // Hosts predating provider limits reject any extra field.
+  assert.deepEqual(Object.keys(JSON.parse(Buffer.from(auth.split('.')[2], 'base64url').toString())).sort(), [
+    'expires',
+    'origin',
+    'separator',
+    'thread',
+  ]);
   assert.equal(remoteAgent(host, origin, auth), undefined);
   write(host, 'runners.json', [{ name: 'Laptop', publicKey: client.publicKey, services: ['gmail'] }]);
   const first = remoteAgent(host, origin, auth)!;
@@ -692,14 +858,9 @@ test('shared runner sees only host-approved services over MCP and loses them on 
   const { SharedConnectors } = await import('../../src/shared-connectors.ts');
   const home = tmpDir(),
     other = tmpDir();
-  const config = (dir: string, name: string, v: unknown) => {
-    const folder = path.join(dir, 'secrets', 'shared-connectors', 'config');
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, name), JSON.stringify(v));
-  };
   const origin = 'https://demo.example.test:8443';
-  config(home, 'settings.json', { mode: 'tailscale', publicUrl: origin, adminLogins: ['demo@example.test'] });
-  config(other, 'remote.json', { origin });
+  sharedConfig(home, 'settings.json', { mode: 'tailscale', publicUrl: origin, adminLogins: ['demo@example.test'] });
+  sharedConfig(other, 'remote.json', { origin });
   const hub = new SharedConnectors({ home, port: 0 }),
     client = new SharedConnectors({ home: other });
   t.after(async () => {
@@ -723,12 +884,12 @@ test('shared runner sees only host-approved services over MCP and loses them on 
     });
   assert.equal((await list()).status, 401);
   const publicKey = fs.readFileSync(path.join(other, 'secrets', 'shared-connectors', 'config', 'runner.pub'), 'utf8').trim();
-  config(home, 'runners.json', [{ name: 'Desktop', publicKey, services: ['gmail'] }]);
+  sharedConfig(home, 'runners.json', [{ name: 'Desktop', publicKey, services: ['gmail'] }]);
   const r = await list();
   assert.equal(r.status, 200);
   const data = await r.text();
   assert.match(data, /gmail__sign_in/);
   assert.doesNotMatch(data, /gcal__/);
-  config(home, 'runners.json', []);
+  sharedConfig(home, 'runners.json', []);
   assert.equal((await list()).status, 401);
 });

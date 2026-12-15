@@ -1,6 +1,6 @@
 // Session-only MCP sharing. The runner owns the service and never edits a CLI's
 // config. A new session replaces that thread's grant, not its pending decisions.
-import { remoteConnection, remoteAgent } from './shared-runners.ts';
+import { providerAccess, remoteConnection, remoteAgent } from './shared-runners.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,7 +31,7 @@ type Host =
   | { state: 'remote'; client: NonNullable<ReturnType<typeof remoteConnection>> }
   | { state: 'available' }
   | { state: 'starting' }
-  | { state: 'running'; server: RunningServer }
+  | { state: 'running'; server: RunningServer; scope: ReturnType<typeof providerAccess> }
   | { state: 'error'; error: string };
 type Match = { id: string; service: string; provider: string; action: string; evidence: string; login: string; address: string; checkedAt: number };
 type Grant = { threadId: string; agent: AgentConfig; key: string };
@@ -112,8 +112,10 @@ export class SharedConnectors {
         const s = live.find((c) => c.id === id);
         return { id, title, state: s?.state ?? 'disabled', enabled: this.prefs.services.includes(id), message: s?.message, tools: s?.tools };
       });
+      // Keep Remove available even if the next start can't load provider rules.
+      if (this.host.state !== 'running') providerAccess(this.root);
     } catch {
-      return { state: 'error', error: 'Check the shared connector configuration.', services: [], matches: [], offered: false };
+      return { state: 'error', error: 'Check the shared connector configuration.', services: services ?? [], matches: [], offered: false };
     }
     return {
       state: this.host.state,
@@ -179,6 +181,7 @@ export class SharedConnectors {
         case 'enable':
         case 'disable': {
           if (!this.catalog().upstreams.some((s) => s.id === id)) throw new Error('Unknown service.');
+          if (p.action === 'enable') providerAccess(this.root);
           const services = new Set(current.services);
           if (p.action === 'enable') services.add(id);
           else services.delete(id);
@@ -214,6 +217,7 @@ export class SharedConnectors {
       const { startServer } = await import('./connector-engine/src/server.ts');
       const layout = this.layout(),
         config = this.catalog();
+      const scope = providerAccess(this.root);
       config.upstreams = config.upstreams.filter((s) => this.prefs.services.includes(s.id)).map((s) => ({ ...s, enabled: true }));
       const settings = loadSettings(
         layout.settingsFile,
@@ -231,17 +235,28 @@ export class SharedConnectors {
         log: silentLogger,
         holdMs: 45_000,
         localAgent: (key) => {
-          if (settings.mode === 'tailscale' && key.startsWith('tb1.')) return remoteAgent(this.root, settings.publicUrl, key);
+          if (settings.mode === 'tailscale' && key.startsWith('tb1.')) return remoteAgent(this.root, settings.publicUrl, key, scope);
           const g = this.grants.get(key);
           return g && this.opts.canUse?.(g.threadId) !== false ? g.agent : undefined;
         },
+        canResume: scope
+          ? (agent, record) => {
+              if (config.agents.includes(agent)) return true;
+              const allows = (a: AgentConfig) => a.upstreams.includes('*') || a.upstreams.includes(record.upstream);
+              if (!allows(agent)) return false;
+              if (!agent.id.startsWith('thread-')) return true;
+              // A local request may have started waiting before a provider change.
+              const current = [...this.byThread.values()].find((g) => g.agent.id === agent.id);
+              return !!current && this.opts.canUse?.(current.threadId) !== false && allows(current.agent);
+            }
+          : undefined,
         onHeld: (r) => this.offerApproval(r),
       });
       if (this.stopped) {
         await server.close();
         return;
       }
-      this.host = { state: 'running', server };
+      this.host = { state: 'running', server, scope };
     } catch (e) {
       this.host = {
         state: 'error',
@@ -276,7 +291,7 @@ export class SharedConnectors {
     if (this.stopped || !threadId || this.opts.canUse?.(threadId) === false) return {};
     if (this.host.state === 'remote') {
       const client = this.host.client;
-      const key = client.sign('thread-' + digest(threadId).slice(0, 24), provider === 'grok' ? '_' : '__');
+      const key = client.sign('thread-' + digest(threadId).slice(0, 24), provider === 'grok' ? '_' : '__', provider);
       return { threadbear_shared: { kind: 'http', url: client.origin + '/mcp', headers: { Authorization: 'Bearer ' + key } } };
     }
     if (this.host.state !== 'running') return {};
@@ -291,7 +306,7 @@ export class SharedConnectors {
     const agent: AgentConfig = {
       id: 'thread-' + digest(threadId).slice(0, 24),
       title: provider + ' in Threadbear',
-      upstreams: ['*'],
+      upstreams: this.host.scope?.(provider) ?? ['*'],
       toolSeparator: provider === 'grok' ? '_' : '__',
     };
     if (provider === 'codex' && login) {
@@ -327,7 +342,7 @@ export class SharedConnectors {
   // Only compare the two read-only Gmail actions with the same result contract.
   // The native profile must identify the signed-in Google account as well.
   async checkCodex(login: string, request: ProbeCodex) {
-    if (this.host.state !== 'running' || this.checking.has(login)) return;
+    if (this.host.state !== 'running' || this.checking.has(login) || this.host.scope?.('codex', ['gmail']).length === 0) return;
     const { server } = this.host;
     const gmail = server.manager.get('gmail');
     if (
