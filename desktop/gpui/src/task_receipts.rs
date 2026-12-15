@@ -283,7 +283,7 @@ impl ThreadPane {
                 .id(SharedString::from(key.clone()))
                 .flex_none()
                 .cursor_pointer()
-                .text_color(style::tick_green(cx))
+                .text_color(style::quiet_text(cx))
                 .hover(move |s| s.bg(hover))
                 .child(format!("{arrow}  {}", summary(&items))),
             "Changes in this reply",

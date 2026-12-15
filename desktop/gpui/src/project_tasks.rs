@@ -2684,11 +2684,7 @@ pub(crate) fn status_icon(status: Status, cx: &App) -> AnyElement {
         Status::Todo => ring(style::secondary_text(cx)).into_any_element(),
         Status::Done | Status::Dropped => icons::symbol("checkmark.circle.fill")
             .with_size(px(13.))
-            .text_color(if status == Status::Done {
-                style::accent(cx)
-            } else {
-                style::faint_text(cx)
-            })
+            .text_color(status_color(status, cx))
             .into_any_element(),
     }
 }

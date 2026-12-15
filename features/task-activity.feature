@@ -1,5 +1,7 @@
 Feature: Task activity inside a thread
   A reply keeps the changes made then, and the thread title lists work still open now.
+  The activity count and chevron are quiet grey. A completed task has a green
+  checkmark in the reply, the task list and the details drawer.
 
   Background:
     Given the app is connected to a runner with the demo threads
