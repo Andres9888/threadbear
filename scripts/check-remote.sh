@@ -429,6 +429,9 @@ plain_path() {
 # 40 characters, and macOS allows 103 (Linux 107). Too long, or no private
 # folder, and each ssh makes its own connection instead.
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+# The same with a connection of each ssh's own, for hosts tried again after
+# their connection dropped (below), when a shared one may be what broke.
+SSH_OWN=("${SSH[@]}" -o ControlMaster=no -o ControlPath=none)
 sock_dir="${HOME:-}/.ssh/tbc"
 if plain_path "$sock_dir" && [ $(( ${#sock_dir} + 1 + 40 + 17 )) -le 103 ] \
   && { [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh" 2>/dev/null; } && private_dir "$sock_dir"; then
@@ -557,25 +560,28 @@ watched() {
     prev="$(date +%s)"
     while :; do
       for _ in $(seq 1 $((PING_SECS * 5))); do
-        kill -0 "$pid" 2>/dev/null || exit 0
         now="$(date +%s)"
         if [ $((now - prev)) -gt 15 ]; then
           # Machine slept (e.g. lid closed while traveling): credit only the
           # non-overlapping sleep gap and reset ping misses for Wi-Fi wake.
+          # Before looking whether the command has ended: one that ends as
+          # the Mac wakes (a connection that died meanwhile) still leaves
+          # the sleep credited, or the run would find itself past its time.
           credit_sleep "$prev" "$now"
           misses=0
         fi
         prev="$now"
+        kill -0 "$pid" 2>/dev/null || exit 0
         [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
-      kill -0 "$pid" 2>/dev/null || exit 0
       ping_start="$(date +%s)"
       if [ $((ping_start - prev)) -gt 15 ]; then
         credit_sleep "$prev" "$ping_start"
         misses=0
       fi
       prev="$ping_start"
+      kill -0 "$pid" 2>/dev/null || exit 0
       [ "$ping_start" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
       if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
         ping_ok=1
@@ -609,6 +615,7 @@ watched() {
 dropped() {
   echo "$1 stopped answering over ssh (${PING_MISSES} tries in a row, ${PING_SECS} s apart, couldn't log in); trying the others." >&2
   SKIP+=" $1"
+  LOST+=" $1"
   timed 10 "${SSH[@]}" -O exit "$1" >/dev/null 2>&1
 }
 # Past MAX_SECS: not 255, as running it all again here wouldn't be quicker.
@@ -830,6 +837,21 @@ pass_over() {
 # group, ran the runner's suites and the app's release build on Mike's M5.
 CANT="" CANT_COPY=""
 cant_run() { CANT+="${CANT:+; }$1: $2"; }
+# forget_cant <host>: its reasons out of CANT_COPY, as it's being tried again.
+forget_cant() {
+  local rest="" e IFS=';'
+  for e in $CANT_COPY; do
+    e="${e# }"
+    case "$e" in ""|"$1: "*) ;; *) rest+="${rest:+; }$e" ;; esac
+  done
+  CANT_COPY="$rest"
+}
+# without <list> <hosts>: the list less those hosts.
+without() {
+  local rest="" h
+  for h in $1; do case " $2 " in *" $h "*) ;; *) rest+=" $h" ;; esac; done
+  printf '%s' "$rest"
+}
 choose() {
   HOST="" HOST_OS="" remote_base="" FREE=0 LOW="$LOW_COPY" CANT="$CANT_COPY"
   local first="" first_os="" first_base="" h out rc b os state kb
@@ -854,6 +876,8 @@ choose() {
       dropped "$h"
       continue
     fi
+    # Anything but ssh's own 255 is a login: no dropped connection's.
+    [ "$rc" = 255 ] || LOST="$(without "$LOST" "$h")"
     if [ "$rc" != 0 ]; then
       # It answered, but a disk too full for the probe's mkdir fails it too,
       # and calling that unreachable would run the check on this Mac (Codex's
@@ -870,6 +894,7 @@ choose() {
         cant_run "$h" "it answered, but its commands there failed (exit $rc)"
       else
         echo "Couldn't reach $h over ssh." >&2
+        LOST+=" $h"
       fi
       continue
     fi
@@ -998,6 +1023,25 @@ rm -f "$files_raw"
 BASE_ARGS=(${ARGS[@]+"${ARGS[@]}"})
 SKIP=""
 tries=0
+# Hosts set aside this run for their connection alone (ssh's 255, a drop):
+# looked at again before it gives up (below). How many times that's been
+# done, and the hosts that answered a fresh login then.
+LOST="" reach_tries=0 answered=""
+# readmit <hosts>: those back in, the shared connections left for good.
+readmit() {
+  local h
+  reach_tries=$((reach_tries + 1))
+  LOST="$(without "$LOST" "$1")"
+  SKIP="$(without "$SKIP" "$1")"
+  for h in $1; do
+    forget_cant "$h"
+    case ", $answered, " in *", $h, "*) ;; *) answered+="${answered:+, }$h" ;; esac
+  done
+  SSH=("${SSH_OWN[@]}")
+  # A new copy's id is never the one the lost run left there.
+  moves=$((${moves:-0} + 1))
+  echo "$(echo $1) answers again (a connection that dropped, as when this Mac sleeps); choosing again." >&2
+}
 # Checks that failed on a host that ran out of disk during them, run again
 # elsewhere (below): at most DISK_RETRIES, so a change whose own tests fill
 # a disk still ends.
@@ -1295,14 +1339,39 @@ while :; do
     FREE=0
   elif ! choose && ! back_to_out_host; then
     [ -z "$copied_host" ] || watched "$copied_host" "${SSH[@]}" "$copied_host" "rm -rf '$remote_run'" 2>/dev/null
-    rm -f "$files" "$changed" "$suppressions_base" "$left_out"
+    copied_host=""
+    # Hosts that looked gone, yet answer a fresh login now: what a run sees
+    # as this Mac wakes from sleep, its network not back for the first few
+    # seconds. On 15 Dec a group's check passed every step on the cloud box
+    # while the lid was shut; on waking its connection was found broken and
+    # Tinker Desk's probe failed, both answered seconds later, and the check
+    # ended "no host could take it", four landings with it. So those hosts
+    # go back in, twice at most, each ssh on a connection of its own (a
+    # shared one may be what broke), before any other reason to stop.
+    # Two looks, 10 s apart, as the network can take that to come back.
+    back=""
+    if [ -n "$LOST" ] && [ "$reach_tries" -lt 2 ]; then
+      for look in 1 2; do
+        for h in $LOST; do
+          case " $back " in *" $h "*) continue ;; esac
+          [ "$(date +%s)" -lt "$(read_deadline)" ] || over_time busy
+          reply="$(timed 20 "${PING[@]}" "$h" echo tb-answers </dev/null 2>/dev/null)"
+          case "$reply:$?" in *tb-answers*) back+=" $h" ;; *:255|*:124) ;; *) back+=" $h" ;; esac
+        done
+        [ -z "$back" ] && [ "$look" = 1 ] || break
+        sleep 10
+      done
+    fi
+    if [ -n "$back" ]; then readmit "$back"; continue; fi
     if [ -n "$LOW" ]; then
+      rm -f "$files" "$changed" "$suppressions_base" "$left_out"
       # Not 255: a disk to clear isn't a reason to run it all on this Mac.
       echo "No check host has room for this check: $LOW, and it wants $MIN_FREE_GIB GiB. Free some space there and run it again." >&2
       [ -z "$CANT" ] || echo "The others can't run it: $CANT." >&2
       exit "$BUSY_EXIT"
     fi
     if [ -n "$CANT" ]; then
+      rm -f "$files" "$changed" "$suppressions_base" "$left_out"
       echo "None of $HOST_LIST can run this check ($CANT), and it doesn't run on this Mac instead. Add a host that can to THREADBEAR_CHECK_HOST, or leave it unset for runner.json's." >&2
       exit "$BUSY_EXIT"
     fi
@@ -1322,6 +1391,14 @@ while :; do
       rc=$?
       case "$reply:$rc" in *tb-answers*) answering+="${answering:+, }$h" ;; *:255|*:124) ;; *) answering+="${answering:+, }$h" ;; esac
     done
+    # One back a few seconds after it was looked at above: the same.
+    # Past its time, though, it stops as any run past its time does: not 255.
+    [ "$(date +%s)" -lt "$(read_deadline)" ] || over_time busy
+    if [ -n "$answering" ] && [ "$reach_tries" -lt 2 ]; then readmit "${answering//,/}"; continue; fi
+    # One that answered a fresh login earlier in this run isn't gone, even
+    # if it doesn't now: never this Mac's check (Codex's review).
+    [ -n "$answering" ] || answering="$answered"
+    rm -f "$files" "$changed" "$suppressions_base" "$left_out"
     if [ -n "$answering" ]; then
       echo "None of $HOST_LIST could take this check${CANT:+ ($CANT)}, but $answering still answers, so it doesn't run on this Mac instead. Run it again when that host is back to normal." >&2
       exit "$BUSY_EXIT"
@@ -1397,6 +1474,8 @@ while :; do
         LOW_COPY+="${LOW_COPY:+, }$HOST has $FREE_GIB GiB free"
       else
         echo "Couldn't copy this checkout to $HOST; trying the others." >&2
+        # ssh's own 255 (or rsync's, for its ssh): the connection, maybe.
+        [ "$rc" != 255 ] || LOST+=" $HOST"
         # Still answering: the copy failed there, not the link (a link that
         # went is what sends a check to this Mac; Codex's review, 14 Nov).
         if timed 20 "${PING[@]}" "$HOST" true </dev/null >/dev/null 2>&1; then
@@ -1477,6 +1556,7 @@ while :; do
     if [ "$code" = 255 ]; then
       echo "Lost the connection to $HOST during the check; trying the others." >&2
       SKIP+=" $HOST"
+      LOST+=" $HOST"
       timed 10 "${SSH[@]}" -O exit "$HOST" >/dev/null 2>&1
       # A new connection still gets in: the check's channel broke, not the
       # host, which is no reason to run it here (Codex, 14 Nov).

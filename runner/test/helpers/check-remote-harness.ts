@@ -46,8 +46,15 @@ done
 exec /usr/bin/rsync "\${args[@]}"
 `;
 
+// date: the real one, but the seconds since 1970 moved on by $FAKE/clock-offset
+// once something writes it, as after this Mac sleeps.
+const FAKE_DATE = `#!/bin/bash
+if [ "$1" = +%s ] && [ -f "$FAKE/clock-offset" ]; then echo $(( $(/bin/date +%s) + $(cat "$FAKE/clock-offset") )); else exec /bin/date "$@"; fi
+`;
+
 const FAKE_SSH = `#!/bin/bash
-while [ "$1" = -o ]; do echo "$2" >>"$FAKE/ssh-opts.log"; shift 2; done
+mux=0
+while [ "$1" = -o ]; do echo "$2" >>"$FAKE/ssh-opts.log"; [ "$2" != ControlMaster=auto ] || mux=1; shift 2; done
 host="$1"; shift
 cmd="$*"
 d="$FAKE/$host"
@@ -71,8 +78,18 @@ run_copy() {
   if [ -f "$d/hang" ]; then : >"$d/dead"; sleep 300; exit 0; fi
   # "stubborn": the same, but the hung check ignores SIGTERM.
   if [ -f "$d/stubborn" ]; then : >"$d/dead"; trap '' TERM; sleep 300; exit 0; fi
-  # A host's "drop" file: the connection goes during the check (ssh's 255).
-  [ ! -f "$d/drop" ] || { [ ! -f "$d/drop-dead" ] || : >"$d/dead"; exit 255; }
+  # A host's "drop" file: the connection goes during the check (ssh's 255),
+  # every time, or the number of times it says.
+  if [ -f "$d/drop" ]; then
+    n="$(cat "$d/drop")"
+    if [ -z "$n" ] || [ "$n" -gt 0 ]; then
+      [ -z "$n" ] || echo $((n - 1)) >"$d/drop"
+      [ ! -f "$d/drop-dead" ] || : >"$d/dead"
+      # "drop-sleeps": this Mac slept for 5.5 hours first (the clock jumps).
+      [ ! -f "$d/drop-sleeps" ] || echo 20000 >"$FAKE/clock-offset"
+      exit 255
+    fi
+  fi
   script="$(printf '%s' "$cmd" | grep -oE "$d/home/[^ \\\\']*/scripts/check-remote.sh" | head -1)"
   if [ -n "$script" ] && [ -f "$script" ] && [ -f "$(dirname "$script")/../.check-changed" ]; then
     # A host's "slow" file: the check takes that many seconds, its copy moved
@@ -141,8 +158,17 @@ case "$cmd" in
     # A host's "probe-fails" file: it answers, but the probe's mkdir fails.
     [ ! -f "$d/probe-fails" ] || exit 1
     # "probe-255": the probe's connection fails as ssh's own 255, though a
-    # fresh one (the ping) still gets in.
-    [ ! -f "$d/probe-255" ] || exit 255
+    # fresh one (the ping) still gets in: every time, the number of times
+    # the file says (a network not back yet as this Mac wakes), or "mux"
+    # while it goes through the shared connection (one that's gone stale).
+    if [ -f "$d/probe-255" ]; then
+      n="$(cat "$d/probe-255")"
+      case "$n" in
+        "") exit 255 ;;
+        mux) [ "$mux" = 0 ] || exit 255 ;;
+        *) [ "$n" -le 0 ] || { echo $((n - 1)) >"$d/probe-255"; exit 255; } ;;
+      esac
+    fi
     # A host's "base" file says what folder it reports, if not its own.
     b="$d/home/.cache/threadbear-check"; [ -f "$d/base" ] && b="$(cat "$d/base")"
     # A host's "free-after" file: busy for that many more probes, then free.
@@ -211,6 +237,7 @@ export function setup(hosts: Record<string, Host>, opts: { home?: string } = {})
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   fs.writeFileSync(path.join(bin, 'ssh'), FAKE_SSH, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'rsync'), FAKE_RSYNC, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'date'), FAKE_DATE, { mode: 0o755 });
   for (const [h, s] of Object.entries(hosts)) {
     fs.mkdirSync(path.join(fake, h, 'home'), { recursive: true });
     fs.writeFileSync(path.join(fake, h, 'state'), s.state);
