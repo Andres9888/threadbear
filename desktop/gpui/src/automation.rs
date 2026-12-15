@@ -939,6 +939,18 @@ fn step(
                 .collect();
             Ok(json!(list))
         }
+        "new-thread-chart-gap" => {
+            window.render_frame(cx);
+            let pools = window
+                .try_find("new-thread-room-groups")
+                .ok_or("no login cards")?;
+            let chart = window
+                .try_find("new-thread-stats-horizon")
+                .ok_or("no expanded chart")?;
+            Ok(json!(f32::from(
+                chart.bounds().top() - pools.bounds().bottom()
+            )))
+        }
         "tile-point" => crate::remote_pictures::tile_point_command(app, cmd, window, cx),
         // A picture tile of the transcript, as a click on it (`viewer` says what opened).
         "tile" => {

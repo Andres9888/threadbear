@@ -55,6 +55,9 @@ pub(crate) struct NewThreadState {
     pub(crate) warm: Option<(Value, String)>,
     /// The whole pane in unzoomed points, even when the chart is closed.
     pub(crate) pane_width: f32,
+    pub(crate) page_scroll: ScrollHandle,
+    /// Reveal on focus or edit, leaving manual page scrolling alone in between.
+    pub(crate) reveal_caret: bool,
     pub(crate) stats: crate::new_thread_stats::NewThreadStatsState,
 }
 
@@ -72,6 +75,8 @@ impl NewThreadState {
             warm_asked: None,
             warm: None,
             pane_width: style::MAX_CONTENT_WIDTH,
+            page_scroll: ScrollHandle::new(),
+            reveal_caret: false,
             stats: crate::new_thread_stats::NewThreadStatsState::new(saved_stats),
         }
     }
@@ -945,12 +950,8 @@ impl Threadbear {
 
     // ---- Drawing ----
 
-    /// The page: the box about 40% of the way down, the heading above it and
-    /// the note under it (ComposerPlacement). One layout for any window: the
-    /// box's top is placed rather than its middle, so it grows downwards as
-    /// Mike types instead of creeping up the pane. Unlike ComposerPlacement
-    /// it doesn't measure the heading and note to stop them being cut off in a
-    /// very short window; the window's minimum height keeps them on screen.
+    /// The box grows down from its usual position until the cards reach
+    /// the chart. Then the space above the heading gives way first.
     pub(crate) fn render_new_page(
         &mut self,
         window: &mut Window,
@@ -958,6 +959,7 @@ impl Threadbear {
     ) -> AnyElement {
         let composer = self.ensure_new_composer(window, cx);
         if std::mem::take(&mut self.new_thread.focus_pending) {
+            self.new_thread.reveal_caret = true;
             // After the frame: focusing is for the next render, not this one.
             let target = composer.clone();
             window.defer(cx, move |window, cx| {
@@ -1041,8 +1043,6 @@ impl Threadbear {
             .when(!pool_groups.is_empty(), |s| {
                 s.child(self.render_pool_room_groups(pool_groups, cx))
             });
-        // The composer's place: the box's top at 40% of the pane (lifted slightly
-        // to 30% while the bottom stats horizon is open so pools keep clear).
         let (opacity, rise) = self
             .opening
             .page(cx.reduce_motion(), window)
@@ -1056,40 +1056,74 @@ impl Threadbear {
         let stats_horizon = self.render_new_thread_stats(cx);
         let app = cx.entity().downgrade();
         let width = self.new_thread.pane_width;
-        div()
+        // Keep the old box position (30% or 40% minus 56 points) when
+        // there's room. The heading stays in flow so it can wrap at high zoom.
+        let top_padding = 12.;
+        let heading_line = 30.;
+        let heading_gap = 18.;
+        let offset = 56. + top_padding + heading_line + heading_gap;
+        let reveal = std::mem::take(&mut self.new_thread.reveal_caret).then(|| {
+            (
+                composer.read(cx).input.clone(),
+                self.new_thread.page_scroll.clone(),
+            )
+        });
+        let page = v_flex()
+            .id("new-thread-page")
             .relative()
-            .size_full()
-            .overflow_hidden()
+            .overflow_x_hidden()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .child(
+                div()
+                    .h(relative(composer_top))
+                    .min_h(px(offset))
+                    .mb(px(-offset))
+                    .flex_shrink(1.),
+            )
             .child(
                 v_flex()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(relative(composer_top))
-                    .mt(px(-56. + rise))
+                    .w_full()
+                    .flex_none()
+                    .pt(px(top_padding + rise))
                     .opacity(opacity)
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_full()
-                                    .pb(px(18.))
-                                    .child(heading),
-                            )
-                            .child(composer)
-                            .child(box_marker),
-                    )
+                    .child(heading.pb(px(heading_gap)).line_height(px(heading_line)))
+                    .child(div().relative().w_full().child(composer).child(box_marker))
                     .child(notes),
             )
-            .child(stats_horizon)
+            .child(div().flex_1().min_h(px(16.)))
+            .child(stats_horizon);
+        crate::highlights::with_scroll_bar(page, &self.new_thread.page_scroll, "new-thread-bar")
+            .size_full()
             .child(
                 canvas(
                     move |bounds, window, cx| {
+                        // Read the caret after the textarea has laid out and
+                        // scrolled its own text. At high zoom even the box
+                        // itself can be taller than the page.
+                        if let Some((layout, scroll)) = reveal.and_then(|(input, scroll)| {
+                            Some((input.read(cx).prepaint_caret_geometry()?, scroll))
+                        }) {
+                            let caret = layout.cursor_bounds();
+                            let input = layout.input_bounds();
+                            let (top, bottom) = if input.size.height <= bounds.size.height {
+                                (input.top(), input.bottom())
+                            } else {
+                                // The field may itself have been scrolled away
+                                // from the caret. Keep the page on the field.
+                                let y = (caret.top() + layout.scroll_offset().y).clamp(
+                                    input.top(),
+                                    (input.bottom() - caret.size.height).max(input.top()),
+                                );
+                                (y, y + caret.size.height)
+                            };
+                            let dy = (bounds.top() - top).max(px(0.))
+                                + (bounds.bottom() - bottom).min(px(0.));
+                            if dy != px(0.) {
+                                scroll.set_offset(scroll.offset() + point(px(0.), dy));
+                                window.request_animation_frame();
+                            }
+                        }
                         let next = f32::from(bounds.size.width) / style::zoom_scale();
                         if (next - width).abs() > 0.5 {
                             // Invalidate after prepaint, even with Reduce Motion.
@@ -1278,6 +1312,8 @@ impl Threadbear {
         let secondary = style::secondary_text(cx);
         let faint = style::faint_text(cx);
         v_flex()
+            .id("new-thread-room-groups")
+            .test_support()
             .w_full()
             .max_w(px(style::MAX_CONTENT_WIDTH))
             .px(px(inset))

@@ -2927,9 +2927,14 @@ impl Threadbear {
                 json!(composer.input.read(cx).cursor_layout().map(|(caret, _)| {
                     let input = composer.input.read(cx);
                     let view = input.input_bounds();
-                    let top = caret.origin.y - view.origin.y + input.scroll_offset().y;
-                    top >= gpui::px(-0.5)
-                        && top + caret.size.height <= view.size.height + gpui::px(0.5)
+                    let top = caret.top() + input.scroll_offset().y;
+                    let visible = if composer.thread_id.is_none() {
+                        view.intersect(&self.new_thread.page_scroll.bounds())
+                    } else {
+                        view
+                    };
+                    top >= visible.top() - gpui::px(0.5)
+                        && top + caret.size.height <= visible.bottom() + gpui::px(0.5)
                 }));
             if let Some(card) = composer.card_lines(cx) {
                 out["card"] = json!(card);

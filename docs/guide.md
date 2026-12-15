@@ -865,7 +865,8 @@ pool. Clicking a login pins this thread to it.
 The activity chart starts collapsed. Click the summary at the bottom to
 open it. In a narrow pane, click the chart type to change it and **…** to
 choose the time interval or breakdown. Threadbear remembers whether you
-left the chart open or clicked **Hide**.
+left the chart open or clicked **Hide**. If a long draft pushes the chart
+below the window, scroll the page beside the message box to reach it.
 
 New threads start in the `ThreadbearThreads` folder in your home folder
 (`~/ThreadbearThreads`), which setup makes for you. You can pick another folder for

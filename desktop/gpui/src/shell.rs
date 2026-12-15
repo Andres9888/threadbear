@@ -1259,6 +1259,10 @@ impl Threadbear {
             Command::Forward => self.go_forward(window, cx),
             Command::NextInboxThread => self.next_inbox_thread(window, cx),
             Command::FocusMessageBox => {
+                if self.pane.is_none() {
+                    self.new_thread.reveal_caret = true;
+                    cx.notify();
+                }
                 if let Some(composer) = self.composer(cx) {
                     composer.update(cx, |c, cx| c.focus(window, cx));
                     crate::web_panels::keyboard_to_app(window);

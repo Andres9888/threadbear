@@ -280,6 +280,12 @@ impl Composer {
                             && !this.input.read(cx).value().trim().is_empty();
                         app.update(cx, |app, cx| {
                             app.drafts_changed(cx);
+                            // Typing can resume with the box still focused after
+                            // scrolling down to the activity chart.
+                            if this.thread_id.is_none() {
+                                app.new_thread.reveal_caret = true;
+                                cx.notify();
+                            }
                             // A new thread's CLI, started again if the box's
                             // settings changed since the page opened (warm start).
                             if new_thread {
@@ -294,6 +300,14 @@ impl Composer {
                         });
                     }
                     cx.notify();
+                }
+                InputEvent::Focus if this.thread_id.is_none() => {
+                    if let Some(app) = this.app.upgrade() {
+                        app.update(cx, |app, cx| {
+                            app.new_thread.reveal_caret = true;
+                            cx.notify();
+                        });
+                    }
                 }
                 // Leaving the box marks the word it was in, as NSTextView does.
                 InputEvent::Blur => this.refresh_spelling_marks(false, false, cx),
