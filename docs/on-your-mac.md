@@ -1268,7 +1268,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   mouse have been idle (`ioreg`), so your phone knows whether you're at
   the Mac. A runner that signs releases with a Touch ID key also reads
   whether the screen is locked (`ioreg`'s console session), as it can't
-  sign until you've unlocked it. With `releases.delegate`, it keeps a
+  sign until you've unlocked it. Any runner reads it too when Antigravity
+  refuses its sign-in on a model list read, which it does while the Mac
+  is locked or asleep, so that isn't reported as a fault. With `releases.delegate`, it keeps a
   weekly signing key and its certificate in `runner/release-delegate*` in
   the data folder, and asks for Touch ID about once a week to renew them
   (`runner/src/release-delegate.ts`). A runner with `releases.publish`

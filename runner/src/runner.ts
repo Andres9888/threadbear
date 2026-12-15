@@ -1001,6 +1001,8 @@ export type RunnerDeps = {
   // Whether Mike is at this Mac, as presence last found it (presence.ts);
   // undefined when it hasn't been checked. Only read for phone messages.
   atMac?: () => boolean | undefined;
+  // Whether this Mac's screen is locked or asleep (presence.ts screenLocked).
+  screenLocked?: () => Promise<boolean>;
   // Whether a provider's API can be reached (net-probe.ts), for threads
   // whose turn failed because it couldn't be; tests pass a fake.
   reachable?: Reachable;
@@ -1257,6 +1259,7 @@ export class Runner {
   awaitingAppRestart?: (threadId: string) => boolean;
   appRestartWant?: (threadId: string) => { commit?: string; short?: string } | undefined;
   atMac?: () => boolean | undefined;
+  private screenLocked?: () => Promise<boolean>;
 
   private threadKey?: (threadId: string) => string;
   private answered?: RunnerDeps['answered'];
@@ -1304,6 +1307,7 @@ export class Runner {
     this.awaitingAppRestart = deps.awaitingAppRestart;
     this.appRestartWant = deps.appRestartWant;
     this.atMac = deps.atMac;
+    this.screenLocked = deps.screenLocked;
     this.adapters = deps.adapters;
     this.accounts = deps.accounts;
     this.usage = deps.usage;
@@ -1549,7 +1553,14 @@ export class Runner {
         // A partial effort read can keep its choices and retry the rest.
       } catch (e) {
         if (abort.signal.aborted && !timedOut) return; // Superseded by a CLI update.
-        this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
+        // `agy` keeps its Google sign-in in the Keychain, which it can't read
+        // while the Mac is locked or asleep (a dark wake): there it says
+        // "Authentication required" with the login fine once unlocked
+        // (THREADBEAR-1H, 11-15 Dec 2026). The last list stands and is read
+        // again later, as for any failed read.
+        const locked = account.provider === 'antigravity' && isAgyAuthError(String(e)) && (await this.screenLocked?.().catch(() => false)) === true;
+        if (locked) this.log.info("could not read the model list with the Mac locked; Antigravity can't reach its sign-in there", { accountId: account.id });
+        else this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
       } finally {
         timer?.cancel();
         this.modelProbes.delete(account.id);

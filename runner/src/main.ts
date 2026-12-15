@@ -769,6 +769,7 @@ async function main(): Promise<void> {
     taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
     crossThreadOn: () => !box,
     atMac: () => atMac,
+    screenLocked,
     config: cfg,
     store,
     adapters: { claude, codex, ...acpAdapters },

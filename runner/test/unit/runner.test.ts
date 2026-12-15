@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
+import { nullLogger } from '../../src/log.ts';
 import { checkSequence, checkSummary } from '../helpers/protocol-check.ts';
 import { makePng } from '../helpers/png.ts';
 import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/protocol.ts';
@@ -1163,6 +1164,29 @@ test("a model list that couldn't be read is read again a while later, and again 
   await tick();
   assert.equal(calls, 3, 'its install changed');
   assert.deepEqual(models(), [opus, sonnet]);
+});
+
+test("Antigravity refusing its sign-in on a locked Mac isn't a warning; unlocked it still is", async () => {
+  const agy = new FakeAdapter('antigravity');
+  const warned: string[] = [];
+  const told: string[] = [];
+  let locked = true;
+  agy.models = async () => {
+    throw Object.assign(new Error('Authentication required'), { name: 'AcpRpcError' });
+  };
+  const h = makeHarness(undefined, {}, {
+    adapters: { antigravity: agy },
+    accounts: new FakeAccounts([{ id: 'antigravity-main', provider: 'antigravity', title: 'Gemini', configDir: '/tmp/agy' }]),
+    log: { ...nullLogger, warn: (m) => warned.push(m), info: (m) => told.push(m) },
+    screenLocked: async () => locked,
+  });
+  await h.runner.probeModels();
+  assert.deepEqual(warned, []);
+  assert.ok(told.some((m) => /model list/.test(m)));
+  locked = false;
+  h.clock.advance(MODEL_LIST_RETRY_MS);
+  await h.runner.probeModels();
+  assert.deepEqual(warned, ['could not read the model list']);
 });
 
 test("a login's model list is read again an hour on, so a model the lab adds turns up without a restart", async () => {
