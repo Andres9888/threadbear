@@ -1128,7 +1128,8 @@ EOF_FAILED
 
 # Keep the ordinary failure report for group isolation. A targeted rerun
 # needs a verdict on every named step, even after the first one fails.
-if [ "$QUICK" = 1 ] && [ "$RUNNER_ONLY" = 0 ] && [ "$E2E" = 0 ] && [ -z "$ONLY" ] && [ -n "$FAILED" ]; then
+if [ "$QUICK" = 1 ] && [ "$RUNNER_ONLY" = 0 ] && [ "$E2E" = 0 ] && [ -n "$FAILED" ] \
+  && [ -z "$ONLY" ] && [ "$ALL" = 0 ] && [ "$FRESH" = 0 ]; then
   echo "Quick check stopped before the slow steps."
   report_failures_and_exit
 fi

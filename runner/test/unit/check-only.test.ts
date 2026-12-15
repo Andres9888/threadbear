@@ -108,6 +108,9 @@ test('a failed run ends with the --only that runs what failed again, and that ru
     assert.equal(onlyFailed(quick.out), 'web tests', quick.out);
     assert.equal(step(quick.out, 'runner unit tests'), undefined, quick.out);
     assert.equal(step(quick.out, 'desktop core tests'), undefined, quick.out);
+    const fresh = run(c.root, ['--quick', '--fresh']);
+    assert.equal(fresh.status, 1, fresh.out);
+    assert.match(step(fresh.out, 'runner unit tests') ?? '', /^FAIL/, fresh.out);
     const r = run(c.root, []);
     assert.equal(r.status, 1, r.out);
     const only = onlyFailed(r.out);

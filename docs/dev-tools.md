@@ -358,8 +358,8 @@ rest, and `tb <command> --help` explains one.
   the live runner. In `--quick` (tb land's check), if any checks through
   desktop formatting fail, the run reports them before starting runner
   tests or compiling apps. In a split check each host makes this decision
-  independently, so a Mac build already running can still finish. A full
-  check and targeted `--only` retries still work through all their steps.
+  independently, so a Mac build already running can still finish. Full
+  checks, `--all`, `--fresh` and `--only` still work through all their steps.
   In `--quick` the runner's unit tests
   stop at the first test file that fails, rather than finishing the rest,
   and run that file again alone: if it fails again the step fails there,
