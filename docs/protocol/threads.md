@@ -506,12 +506,13 @@ what it did before.
 
 ## Asking for a thread
 
-With the `askBox` experiment on (docs/experiments.md), the Open Anything box
-(⌘K) can be told what a thread is about in a sentence, for when its name
-won't come: "the thread uploading the footage from filming today" found
-"Upload SF office takes to Bruce" (Mike, 10 Dec 2026, who had typed
-`footage`, got eight other threads, and started a new thread to ask where
-it was). A name he's sure of still opens as before, with no model call.
+The Open Anything box (⌘K) can be told what a thread is about in a
+sentence, for when its name won't come: "the thread uploading the footage
+from filming today" found "Upload SF office takes to Bruce" (Mike, 10 Dec
+2026, who had typed `footage`, got eight other threads, and started a new
+thread to ask where it was). A name he's sure of still opens as before,
+with no model call. It was the `askBox` experiment from 10 to 15 Dec 2026;
+a runner from then with it off answers `off: "experiment"`.
 
 `ask.threads` hands the words to the runner's small model (Haiku, on the
 pool, as the librarian's other calls are) with a list of candidates, one

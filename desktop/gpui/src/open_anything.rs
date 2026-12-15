@@ -20,12 +20,11 @@
 // moment after (Mike, 13 Nov: "if I type lots of letters in rapid
 // succession, there's a noticeable lag").
 //
-// With the `askBox` experiment on, a thread can be described in a sentence
-// and the runner's small model says which it is (`ask.threads`; the rules
-// are threadbear_core::ask_box). The librarian's group is always the box's
-// last, so none of the box's own rows move when it comes or changes. All
-// that's here is the pause before a sentence is asked, the request, and the
-// rows.
+// A thread can also be described in a sentence, and the runner's small
+// model says which it is (`ask.threads`; the rules are
+// threadbear_core::ask_box). The librarian's group is always the box's last,
+// so none of the box's own rows move when it comes or changes. All that's
+// here is the pause before a sentence is asked, the request, and the rows.
 use crate::app::Threadbear;
 use crate::call;
 use crate::icons;
@@ -93,7 +92,7 @@ pub(crate) struct AnythingBox {
     /// The search under way; a newer one drops it.
     searching: Option<Task<()>>,
     rebuilding: Option<Task<()>>,
-    /// Where the librarian is up to with what's typed (experiment askBox).
+    /// Where the librarian is up to with what's typed (ask_box).
     asking: Asking,
     /// The pause before a sentence is asked, then the question itself.
     /// Replacing it drops the one before, and the box going drops it too.
@@ -386,9 +385,10 @@ impl AnythingBox {
         .detach();
     }
 
-    /// The runner can't be asked (the experiment's off there, it has no
-    /// model, or it's from before this): the librarian's rows go and the
-    /// box is as it always was, until the next hello.
+    /// The runner can't be asked (it has no model, or it's from before
+    /// this, or from when this was an experiment that was off there): the
+    /// librarian's rows go and the box is as it always was, until the next
+    /// hello.
     fn librarian_off(&mut self, cx: &mut Context<Self>) {
         self.asking.turn_off();
         self.list();
@@ -426,10 +426,10 @@ impl Threadbear {
         }
         let app = cx.entity();
         let (catalog, recent) = (self.anything_catalog(), self.anything_recent.clone());
-        // Describing a thread to the librarian: the experiment's on and the
-        // runner hasn't said it can't be asked.
+        // Describing a thread to the librarian, unless the runner has said
+        // it can't be asked.
         let client = self.client.clone();
-        let ask_on = !self.anything_ask_off && self.experiment_on(ask::EXPERIMENT);
+        let ask_on = !self.anything_ask_off;
         let view = cx.new(|cx| AnythingBox::new(&app, catalog, recent, client, ask_on, window, cx));
         let before = window.focused(cx);
         let input = view.read(cx).input.clone();
@@ -1188,7 +1188,7 @@ impl Threadbear {
             "picked": picked.map(|i| i.title.clone()),
             "pickedFound": picked.is_some_and(|i| i.found()),
             "recent": self.anything_recent,
-            // The librarian's side (experiment askBox): whether it can be
+            // The librarian's side: whether it can be
             // asked, where it's up to, and the threads it found.
             "librarian": {
                 "on": b.asking.on(),

@@ -571,8 +571,6 @@ function mockExperiments() {
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
     ...(process.env.TB_MOCK_SEND_FAST ? ['sendFastOnce'] : []),
-    // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK (ASK_ANSWERS).
-    ...(process.env.TB_MOCK_ASK ? ['askBox'] : []),
   ];
 }
 
@@ -681,15 +679,15 @@ async function archiveRequest(method, p) {
   };
 }
 
-// TB_MOCK_ASK: the askBox experiment (docs/protocol/threads.md, "Asking for a
-// thread"). No model here, so the librarian's answers are canned, by a word
+// TB_MOCK_ASK: a model to ask for a thread (docs/protocol/threads.md, "Asking
+// for a thread"); without it the mock has none. No model here either way, so the librarian's answers are canned, by a word
 // in what was typed: the first of these whose word it has. The upload one's
 // first hit is sure, with a hit for a thread the app hasn't got (left out
 // there) and a maybe after it; the poster is a maybe alone; "offline" fails
 // as a model that didn't answer does; anything else finds nothing.
 // TB_MOCK_ASK_MS slows every answer, for the Looking row. `mock.asked` says
-// how often it was warmed and what it was asked, with the experiment off
-// too, where an app that asks at all is the bug.
+// how often it was warmed and what it was asked, with no model too, where
+// an app that asks after hearing so is the bug.
 const ASK_ANSWERS = [
   {
     words: ['upload', 'crash'],
@@ -711,7 +709,7 @@ async function askRequest(method, p) {
   const text = String(p.text ?? '').slice(0, 500).toLowerCase();
   if (method === 'ask.warm') asked.warms += 1;
   else asked.texts.push(text);
-  if (!process.env.TB_MOCK_ASK) return method === 'ask.warm' ? { off: 'experiment' } : { hits: [], off: 'experiment' };
+  if (!process.env.TB_MOCK_ASK) return method === 'ask.warm' ? { off: 'no_model' } : { hits: [], off: 'no_model' };
   if (method === 'ask.warm') return {};
   await sleep(Number(process.env.TB_MOCK_ASK_MS ?? 150));
   if (text.includes('offline')) throw rpcError(-32000, "The librarian's model didn't answer in 20 seconds.");

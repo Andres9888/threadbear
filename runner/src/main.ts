@@ -47,7 +47,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { ASK_EXPERIMENT, askMethods, ThreadAsk } from './thread-ask.ts';
+import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
@@ -1656,7 +1656,6 @@ async function main(): Promise<void> {
   });
   // Asking the Open Anything box for a thread by what it's about (thread-ask.ts).
   const threadAsk = new ThreadAsk({
-    on: () => experimentOn(cfg.home, ASK_EXPERIMENT),
     threads: () =>
       [...runner.threads.values()].flatMap((t) => {
         const status = runner.threadStatus(t.rec.id);

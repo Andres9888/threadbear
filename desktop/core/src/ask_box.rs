@@ -1,4 +1,4 @@
-// Asking for a thread in Open Anything (the `askBox` experiment;
+// Asking for a thread in Open Anything (
 // docs/protocol/threads.md, "Asking for a thread"). Mike typed `footage` to
 // find a running thread called "Upload SF office takes to Bruce", got eight
 // other threads, and started a new thread to ask where it was (10 Dec 2026).
@@ -17,8 +17,6 @@ use crate::open_anything::{
 };
 use serde_json::Value;
 
-/// The experiment's id in hello's `experiments`.
-pub const EXPERIMENT: &str = "askBox";
 /// Fewer characters than this are a name being typed, never a description.
 pub const MIN_CHARS: usize = 4;
 /// How long typing has to pause before a sentence is asked by itself.
@@ -118,8 +116,9 @@ impl Hit {
 pub enum Answer {
     /// Best first; none when nothing fits.
     Hits(Vec<Hit>),
-    /// The experiment is off on this runner, or it has no model to ask
-    /// (`off`): nothing of the librarian's shows.
+    /// The runner has no model to ask, or is from before this or from
+    /// when it was an experiment that was off (`off`): nothing of the
+    /// librarian's shows.
     Off,
 }
 
@@ -180,7 +179,7 @@ pub enum Arrived {
 /// The librarian's side of the box, for the words it was last matched to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Asking {
-    /// The experiment is off, or the runner said so: nothing ever shows.
+    /// The runner said it can't be asked: nothing ever shows.
     off: bool,
     /// The trimmed words `state` is for.
     text: String,

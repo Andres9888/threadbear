@@ -1190,9 +1190,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   and Notion links in its messages (`links`, at most 40, travelling
   with the rest of the file), so a new thread opening with one can be told which thread
   already worked on it. That match is made on this Mac, with no model.
-  With the `askBox` experiment on, a sentence typed into the Open Anything
-  box (⌘K) goes to Haiku the same way, with one line for each of this
-  runner's threads that isn't archived, the 50 archived ones active most
+  A sentence typed into the Open Anything box (⌘K) goes to Haiku the
+  same way, with one line for each of this runner's threads that isn't archived, the 50 archived ones active most
   recently and the 100 others sharing most words with it: the start of its
   id, its state, when it was last active, its title, the librarian's line
   on where it's up to and its search words. Never a thread in a private

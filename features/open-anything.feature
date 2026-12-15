@@ -140,7 +140,7 @@ Feature: Open Anything
     Then Settings lists "Open Anything: ⌘K" under Keyboard
     And Settings lists "Open Anything (second key): ⌘P" under Keyboard
 
-  # Experiment askBox (docs/protocol/threads.md, "Asking for a thread"): a
+  # Asking for a thread (docs/protocol/threads.md, "Asking for a thread"): a
   # thread whose name won't come can be described in a sentence, and the
   # runner's small model says which it is. Mike typed "footage" for a thread
   # called "Upload SF office takes to Bruce" and got eight others (10 Dec).
@@ -250,7 +250,7 @@ Feature: Open Anything
     Then the librarian answers "The librarian's model didn't answer in 20 seconds."
 
   @nav.openanything.ask
-  Scenario: With the experiment off the box is as it always was
+  Scenario: With no model to ask the box is as it always was
     When I press "k" with "cmd"
     And I type "uploads" in the Open Anything box
     Then the box lists the thread "Make uploads resume after a crash"
@@ -258,4 +258,3 @@ Feature: Open Anything
     When I type "the one about uploads failing halfway" in the Open Anything box
     Then the box shows nothing from the librarian
     And the librarian was never asked which thread
-    And the runner was never warmed for the librarian
