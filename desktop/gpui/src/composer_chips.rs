@@ -677,6 +677,7 @@ impl Composer {
                 }
             }
         }
+        let has_settings = data.settings().is_some();
         if let Some(settings) = data.settings() {
             // With pools the runner picks the login, so there's no account chip.
             if !settings.uses_pools() {
@@ -689,18 +690,23 @@ impl Composer {
                 .child(chip_divider(cx));
             row = row.child(self.render_permission_chip(settings.permission_mode, &composer, cx));
         }
-        row = row.child(div().flex_1());
+        // The context ring sits with the chips, after a divider like theirs,
+        // rather than out by the send button.
         if let Some(meter) = data
             .summary
             .as_ref()
             .and_then(|t| ContextMeter::new(t.context_tokens, t.context_window))
         {
+            if has_settings {
+                row = row.child(chip_divider(cx));
+            }
             row = row.child(
                 div()
                     .flex_none()
                     .child(self.render_context_ring(meter, &data)),
             );
         }
+        row = row.child(div().flex_1());
         // In a narrow panel the chips' titles give way ("Claude · Fab…"),
         // never the send button, which stays inside the box (the Swift
         // chips' lineLimit and SendButton's layoutPriority).
