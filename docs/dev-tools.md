@@ -355,7 +355,10 @@ rest, and `tb <command> --help` explains one.
   with its reason); one that must stay is added with `node scripts/unused-exports.mjs --update` and
   its reason after a `#` on its line. `--list` shows everything it found. It skips the deploy tests unless something they
   cover changed from main (`--all` runs them anyway). Nothing in it touches
-  the live runner. In `--quick` (tb land's check) the runner's unit tests
+  the live runner. In `--quick` (tb land's check), if any checks through
+  desktop formatting fail, the run reports them before starting runner
+  tests or compiling apps. A full check and targeted `--only` retries
+  still work through all their steps. In `--quick` the runner's unit tests
   stop at the first test file that fails, rather than finishing the rest,
   and run that file again alone: if it fails again the step fails there,
   with the files after it not run; if it passes (a test that only fails

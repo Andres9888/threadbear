@@ -101,7 +101,14 @@ test('a failed run ends with the --only that runs what failed again, and that ru
   const c = checkout('false');
   try {
     c.put('runner/test/unit/bad.test.ts', FAILS);
-    const r = run(c.root, ['--quick']);
+    // A grouped landing should isolate the cheap failure first. A full
+    // check still reports both, and --only must run everything requested.
+    const quick = run(c.root, ['--quick']);
+    assert.equal(quick.status, 1, quick.out);
+    assert.equal(onlyFailed(quick.out), 'web tests', quick.out);
+    assert.equal(step(quick.out, 'runner unit tests'), undefined, quick.out);
+    assert.equal(step(quick.out, 'desktop core tests'), undefined, quick.out);
+    const r = run(c.root, []);
     assert.equal(r.status, 1, r.out);
     const only = onlyFailed(r.out);
     assert.equal(only, 'web tests;runner unit tests=test/unit/bad.test.ts', r.out);
