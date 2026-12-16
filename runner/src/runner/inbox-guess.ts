@@ -553,7 +553,7 @@ export const inboxGuessPart = {
       const pendingWhy = pendingStepWhy(next);
       // A task offered for him to keep is a decision, so it waits for him
       // (docs/protocol/task-workspace.md, "Offers on the done card").
-      const offerWhy = this.openTaskOffers?.(rec.id, next).length ? 'A task is offered for him to add.' : undefined;
+      const offerWhy = this.taskWaitWhy?.(rec.id, next);
       // The log is read back to his message only when no rule above settled it.
       const earlier = ends.length || visualWhy || pendingWhy || offerWhy || (helper && !next.length) ? undefined : earlierAnswer(this, st, seq);
       const unseenWhy = unseenAnswerWhy(st, earlier);

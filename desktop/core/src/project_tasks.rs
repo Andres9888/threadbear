@@ -23,6 +23,17 @@ pub struct TaskOffer {
     pub text: String,
 }
 
+/// One of the user's tasks an agent has finished: it closes when they
+/// archive that thread, unless they untick it on the done card first (`on`).
+/// Local to its runner (docs/protocol/task-workspace.md, "Closing with the
+/// thread").
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskClosing {
+    pub thread_id: String,
+    pub on: bool,
+}
+
 /// A follow-up that offers a task to keep: it starts "Track: ". The rest
 /// is the task, or `None` for any other row.
 pub fn track_offer(row: &str) -> Option<&str> {
@@ -38,6 +49,8 @@ pub struct ProjectTask {
     pub ready: Option<ReadyTask>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub offer: Option<TaskOffer>,
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub closing: Option<TaskClosing>,
     pub id: String,
     pub number: u32,
     pub project_id: String,

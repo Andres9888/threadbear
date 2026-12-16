@@ -113,6 +113,33 @@ add."). A scheduled run that brought an archived thread out leaves it out
 for the same reason. Archiving the thread without ticking turns the offer
 down.
 
+## Closing with the thread
+
+The user's tasks are theirs to close. With the experiment on, an agent's
+`update_tasks` edit that sets `done` on a task the user added, or on any
+top-level task, leaves its state alone: the rest of the edit goes through,
+and the runner notes that the task closes with that thread. The tool's
+answer says so, for the agent to pass on. A subtask an agent added closes
+at once, as before, and so does anything the user or the librarian closes.
+
+The note is local to the runner, like an offer: kept beside the task in
+tasks.json and sent as `closing: { threadId, on }` on that task in
+`tasks.list` and `tasks.updated`, never through Convex. The desktop draws
+each one on that thread's Done card, under Tasks, as a ticked Close row.
+Unticking it calls `tasks.update { taskId, closing: false }` (`true` ticks
+it again), which changes only `on`.
+
+When the user archives the thread, the runner sets each ticked task `done`
+as theirs, drops the notes, and says which closed in a system note
+("Closed with this thread: #2 Release notes page."). An archive by an
+agent, a schedule or Quiet inbox closes nothing and leaves them waiting.
+Any state set on the task meanwhile, by anyone, settles it instead.
+
+While a ticked task waits on a finished thread, Quiet inbox keeps the
+thread in the inbox by rule ("A task of his closes when he archives
+this."), a helper thread doesn't archive itself, and a scheduled run
+leaves the thread out of the archive.
+
 ## Task management by agents
 
 With the experiment enabled, agents can pass a task id to list_tasks for

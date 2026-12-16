@@ -286,8 +286,17 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   const old = build(plain).find((t) => t.name === 'update_tasks') as unknown as { handler(p: Record<string, unknown>, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> };
   assert.equal((await old.handler({ add: [{ title: 'Logged work', state: 'done' }, { title: 'Its part', parent: '+1' }] }, {})).isError, undefined);
   me = { projects: [] };
-  // Closing an existing task, and the user's own form, are untouched.
-  assert.equal((await call({ edit: [{ task: mine.id, state: 'done' }] })).isError, undefined);
+  // An agent closes its own subtask at once. The user's task it finishes
+  // waits for them: it closes when they archive the thread, and the agent
+  // is told to say so. Their own form is untouched.
+  const sub = store.list().find((t) => t.title === 'Check what changed since 1.0.3')!;
+  assert.match((await call({ edit: [{ task: sub.id, state: 'done' }] })).content[0].text, /: done$/);
+  const waits = await call({ edit: [{ task: mine.id, state: 'done', comment: 'Live at /releases.' }] });
+  assert.equal(waits.isError, undefined);
+  assert.match(waits.content[0].text, /closes when they archive this thread/);
+  assert.equal(store.get(mine.id)!.state, 'todo');
+  assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [mine.id]);
+  assert.deepEqual(store.closeWith('source').map((t) => [t.id, t.state]), [[mine.id, 'done']]);
   assert.equal(store.create({ title: 'Logged by hand', by: 'you', projectId: 'unfiled', state: 'done' }).state, 'done');
 });
 

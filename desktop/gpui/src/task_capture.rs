@@ -1301,6 +1301,76 @@ impl Threadbear {
         })
     }
 
+    /// The open tasks waiting to close with this thread, lowest number
+    /// first: the done card's Close rows.
+    pub(crate) fn tasks_closing_with(&self, thread_id: &str) -> Vec<&ProjectTask> {
+        let mut tasks: Vec<_> = self
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .filter(|t| {
+                !t.state.closed() && t.closing.as_ref().is_some_and(|c| c.thread_id == thread_id)
+            })
+            .collect();
+        tasks.sort_by_key(|t| t.number);
+        tasks
+    }
+
+    /// The tick on a done card's Close row: whether the task closes when
+    /// this thread is archived. Shown at once, and put back if the runner
+    /// refuses.
+    pub(crate) fn set_task_closing(&mut self, task_id: &str, on: bool, cx: &mut Context<Self>) {
+        let was = self
+            .tasks
+            .by_project
+            .values_mut()
+            .flatten()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.closing.as_mut())
+            .map(|c| std::mem::replace(&mut c.on, on));
+        if was != Some(!on) {
+            return;
+        }
+        let going = crate::call_action(
+            self.client.clone(),
+            "tasks.update",
+            json!({"taskId": task_id, "closing": on}),
+        );
+        let id = task_id.to_owned();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = going.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(value) => {
+                        if let Ok(task) =
+                            serde_json::from_value::<ProjectTask>(value["task"].clone())
+                        {
+                            this.replace_task_if_newer(task);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(c) = this
+                            .tasks
+                            .by_project
+                            .values_mut()
+                            .flatten()
+                            .find(|t| t.id == id)
+                            .and_then(|t| t.closing.as_mut())
+                        {
+                            c.on = !on;
+                        }
+                        this.show_error(error.message, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Ticking a done card's "Track: " row: the task goes to Backlog at
     /// once, in the thread's projects, with no form and no message sent.
     /// The source thread stays unlinked, as with Save as task. The tick

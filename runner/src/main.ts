@@ -761,7 +761,15 @@ async function main(): Promise<void> {
     }),
     projects,
     taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
-    openTaskOffers: (threadId, next) => taskStore.openOffers(threadId, next),
+    taskWaitWhy: (threadId, next) => taskStore.waitingWhy(threadId, next),
+    closeTasksWith: (threadId) => {
+      try {
+        return taskStore.closeWith(threadId).map((t) => `#${t.number} ${t.title}`);
+      } catch (e) {
+        log.warn("couldn't close the tasks waiting on an archived thread", { threadId, error: String(e) });
+        return [];
+      }
+    },
     crossThreadOn: () => !box,
     atMac: () => atMac,
     screenLocked,

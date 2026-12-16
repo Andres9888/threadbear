@@ -2435,7 +2435,8 @@ export function buildThreadbearTools(
                 details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
                 ...(workspace ? { by: 'agent' as const, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId } : e.state === 'doing' ? { addThread: selfId } : {}),
               });
-              lines.push(`#${t.number} ${t.title}: ${t.state}`);
+              // The user's own task waits for them (project-tasks-store.ts, update).
+              lines.push(workspace && e.state === 'done' && t.state !== 'done' ? `#${t.number} ${t.title}: it's the user's task, so it closes when they archive this thread (ticked on the done card). Tell them in your reply.` : `#${t.number} ${t.title}: ${t.state}`);
             }
             return lines.join('\n') || 'Nothing to change.';
           }),

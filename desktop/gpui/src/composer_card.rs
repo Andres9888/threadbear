@@ -1462,8 +1462,9 @@ impl Composer {
         // A task the agent offers to keep (a "Track: " row) goes in a strip
         // of its own: ticked, it's added there and then, not sent.
         let offers = self.task_offer_rows(card, cx);
-        if !offers.is_empty() {
-            column = self.render_done_task_offers(column, card, &offers, cx);
+        let closes = self.task_close_rows(cx);
+        if !offers.is_empty() || !closes.is_empty() {
+            column = self.render_done_tasks(column, card, &closes, &offers, cx);
         }
         if card.next.len() > offers.len() {
             column = self.render_done_follow_ups(column, card, &offers, &this, window, cx);
@@ -1495,12 +1496,36 @@ impl Composer {
             .collect()
     }
 
-    /// The Tasks strip: each offered task a row with a tick. Ticked, it's
-    /// in Backlog and says so with its number.
-    fn render_done_task_offers(
+    /// The user's tasks an agent finished in this thread, which close when
+    /// they archive it: (id, number, title, still ticked). None with Tasks
+    /// off or on another runner's thread.
+    fn task_close_rows(&self, cx: &App) -> Vec<(String, u32, String, bool)> {
+        let (Some(app), Some(thread_id)) = (self.app.upgrade(), self.thread_id.as_ref()) else {
+            return Vec::new();
+        };
+        let state = app.read(cx);
+        if !state.task_workspace_on() || state.threads.get(thread_id).is_none_or(|t| t.is_remote())
+        {
+            return Vec::new();
+        }
+        state
+            .tasks_closing_with(thread_id)
+            .into_iter()
+            .filter_map(|t| {
+                let on = t.closing.as_ref()?.on;
+                Some((t.id.clone(), t.number, t.title.clone(), on))
+            })
+            .collect()
+    }
+
+    /// The Tasks strip. First the tasks that close with the thread, ticked
+    /// until the user unticks one. Then each offered task: ticked, it's in
+    /// Backlog and says so with its number.
+    fn render_done_tasks(
         &self,
         mut column: Div,
         card: &AsksCard,
+        closes: &[(String, u32, String, bool)],
         offers: &[usize],
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1508,7 +1533,62 @@ impl Composer {
             return column;
         };
         column = column.child(small_label("Tasks", cx));
+        for (n, (task_id, number, title, on)) in closes.iter().enumerate() {
+            let (app, task_id, on) = (app.clone(), task_id.clone(), *on);
+            let line = h_flex()
+                .id(("task-close", n))
+                .w_full()
+                .items_start()
+                .mt(px(if n == 0 { 3. } else { 6. }))
+                .pl(px(metrics::ROW_INSET))
+                .pr(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover_fill(cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(metrics::ROW_WORDS - metrics::ROW_INSET))
+                        .h(px(style::size::BODY_LINE))
+                        .flex()
+                        .items_center()
+                        .child(tick_circle(on, None, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::size::BODY))
+                        .line_height(px(style::size::BODY_LINE))
+                        .text_color(style::label_text(cx))
+                        .child(format!("Close #{number} {title}")),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .ml(px(8.))
+                        .text_size(px(style::size::SMALL))
+                        .line_height(px(style::size::BODY_LINE))
+                        .text_color(style::secondary_label(cx))
+                        .child(if on { "When you archive" } else { "Stays open" }),
+                );
+            column = column.child(
+                crate::highlights::tipped(
+                    line,
+                    if on {
+                        "Closes when you archive this thread. Untick to keep it open"
+                    } else {
+                        "Stays open. Tick to close it when you archive this thread"
+                    },
+                )
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |app, cx| app.set_task_closing(&task_id, !on, cx));
+                }),
+            );
+        }
         for (n, &index) in offers.iter().enumerate() {
+            let n = n + closes.len();
             let row = card.next[index].clone();
             let Some(text) = threadbear_core::project_tasks::track_offer(&row) else {
                 continue;
@@ -3066,6 +3146,11 @@ impl Composer {
                         .map(|(words, _)| words)
                         .unwrap_or_else(|| "Done".to_owned()),
                 );
+            }
+            // What closes with the thread, ticked unless he unticked it.
+            for (_, number, title, on) in self.task_close_rows(cx) {
+                let tick = if on { "[x]" } else { "[ ]" };
+                lines.push(format!("{tick} Close #{number} {title}"));
             }
             let offers = self.task_offer_rows(&card, cx);
             for (i, next) in card.next.iter().enumerate() {

@@ -1801,6 +1801,8 @@ async function dispatch(client, method, p) {
           if (p.verdict) s.archiveVerdict = p.verdict;
           else delete s.archiveVerdict;
           lastArchive = { threadId: s.id, verdict: p.verdict ?? null };
+          // Like the runner: his tasks that were waiting on it close now.
+          if (!p.byAgent && (p.archivedBy ?? 'mike') === 'mike') closeTasksWith(s.id);
         }
       }
       if (p.starred === true) s.starredAt ??= iso();
@@ -2075,6 +2077,15 @@ async function dispatch(client, method, p) {
     }
     case 'mock.taskByTitle':
       return { task: tasksOf().find((task) => task.title === p.title) };
+    case 'mock.taskClosing': {
+      // An agent in `threadId` finished this task of the user's: it waits,
+      // ticked, to close when they archive that thread.
+      const task = tasksOf().find((x) => x.title === p.title);
+      if (!task) throw rpcError(-32602, `No task ${p.title}.`);
+      task.closing = { threadId: p.threadId, on: true };
+      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+      return { task };
+    }
     case 'mock.taskActivity':
       return listTaskActivity(p);
     case 'mock.threadByTitle': {
@@ -4674,6 +4685,18 @@ function demoTasks() {
     ] : []),
   ];
 }
+// The tasks waiting to close with a thread the user archived: the ticked
+// ones are done, and none of them waits any longer.
+function closeTasksWith(threadId) {
+  const projects = new Set();
+  for (const task of tasksOf()) {
+    if (task.closing?.threadId !== threadId) continue;
+    if (task.closing.on && task.state !== 'done' && task.state !== 'dropped') Object.assign(task, { state: 'done', closedAt: iso(), updatedAt: iso(), rev: task.rev + 1 });
+    delete task.closing;
+    projects.add(task.projectId);
+  }
+  for (const projectId of projects) broadcast('tasks.updated', { projectId, tasks: tasksOf(projectId) });
+}
 function tasksOf(projectId) {
   projectTasks ??= demoTasks();
   return projectTasks.filter((x) => !projectId || x.projectId === projectId);
@@ -4711,7 +4734,16 @@ function taskRequest(method, p) {
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
-    if (p.state) delete task.ready;
+    if (typeof p.closing === 'boolean') {
+      if (!task.closing) throw rpcError(-32602, "That task isn't waiting to close with a thread.");
+      task.closing = { ...task.closing, on: p.closing };
+      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+      return { task };
+    }
+    if (p.state) {
+      delete task.ready;
+      delete task.closing;
+    }
     if (p.rev !== undefined && p.rev !== task.rev) throw rpcError(-32000, `Task #${task.number} changed meanwhile. Load it again.`);
     for (const key of ['title', 'type', 'state', 'owner', 'parentId', 'details', 'answer', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags']) {
       if (p[key] === null) delete task[key];

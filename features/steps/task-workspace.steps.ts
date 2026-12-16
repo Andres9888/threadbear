@@ -54,12 +54,25 @@ Then('the project {string} appears before {string} in the Tasks sidebar', async 
 // A done card whose follow-ups are the ones given: a "Track: " one is a
 // task the agent offers to keep (docs/protocol/task-workspace.md, "Offers on
 // the done card").
-When('the agent there finishes with the follow-ups {string} and {string}', async function (this: ThreadbearWorld, first: string, second: string) {
-  const d = await this.app.dump();
-  await this.app.do({
+async function finishTurn(world: ThreadbearWorld, threadId: string | undefined, next: string[]) {
+  await world.app.do({
     cmd: 'mock',
     method: 'stream',
-    params: { threadId: d.selection?.id, text: 'The imports are tidy.', hz: 120, completed: { needs: 'nothing', next: [first, second] } },
+    params: { threadId, text: 'The imports are tidy.', hz: 120, completed: { needs: 'nothing', next } },
   });
-  await this.until('the done turn finished', (now) => now.selection?.status === 'idle' && now.transcript.rows.some((r) => r.kind === 'asks' && r.turn === 'turn_stream'), 20_000);
+  await world.until('the done turn finished', (now) => now.selection?.status === 'idle' && now.transcript.rows.some((r) => r.kind === 'asks' && r.turn === 'turn_stream'), 20_000);
+}
+
+When('the agent there finishes with the follow-ups {string} and {string}', async function (this: ThreadbearWorld, first: string, second: string) {
+  const d = await this.app.dump();
+  await finishTurn(this, d.selection?.id, [first, second]);
+});
+
+// One of the user's tasks, which an agent doesn't close: it waits to close
+// when they archive the thread (docs/protocol/task-workspace.md, "Closing
+// with the thread").
+When('the agent there finishes my task {string}', async function (this: ThreadbearWorld, title: string) {
+  const d = await this.app.dump();
+  okValue(await this.app.do({ cmd: 'mock', method: 'taskClosing', params: { title, threadId: d.selection?.id } }));
+  await finishTurn(this, d.selection?.id, []);
 });

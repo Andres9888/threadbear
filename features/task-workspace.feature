@@ -159,6 +159,20 @@ Feature: Tasks across projects
     And the thread has 1 task control named "Save as task: Rename the helper file"
 
   @projects.tasks @task-workspace
+  Scenario: A task of mine the agent finished closes when I archive the thread
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes my task "Relay keys"
+    Then the card offers the follow-up "[x] Close #5 Relay keys"
+    When I press the control "Closes when you archive this thread. Untick to keep it open"
+    Then the card offers the follow-up "[ ] Close #5 Relay keys"
+    And the card in the composer says "Done"
+    When I press the control "Stays open. Tick to close it when you archive this thread"
+    Then the card offers the follow-up "[x] Close #5 Relay keys"
+    And the task "Relay keys" is waiting with 0 linked threads
+    When I archive the open thread
+    Then the task "Relay keys" is done with 0 linked threads
+
+  @projects.tasks @task-workspace
   Scenario: Return on an empty title keeps New task open for typing
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"
