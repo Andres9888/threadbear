@@ -14,6 +14,7 @@ import { nullLogger } from '../../src/log.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 import { GUESS_CATCH_UP_MS, INBOX_GUESS_FILE, pendingStepWhy, readGuess, replyHasVisuals } from '../../src/runner/inbox-guess.ts';
+import { isTrackOffer } from '../../src/project-tasks-store.ts';
 import { codeModeGeneratesVisual } from '../../src/visual-tool.ts';
 import { AcpNormalizer } from '../../src/adapters/acp/normalize.ts';
 import type { NormalizerContext } from '../../src/adapters/context.ts';
@@ -34,7 +35,7 @@ const settle = () => new Promise((r) => setTimeout(r, 150));
 
 type Answer = string | ModelResult<string>;
 
-function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); hold?: Promise<void> } = {}) {
+function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); hold?: Promise<void>; openTaskOffers?: (threadId: string, next: readonly string[]) => string[] } = {}) {
   const home = tmpDir();
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ quietInbox: o.quiet !== false }));
   const asked: GenerateParams[] = [];
@@ -47,7 +48,7 @@ function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); 
       return typeof a === 'string' ? { ok: true, value: a, model: 'claude-opus-5-5' } : a;
     },
   };
-  const h = makeHarness(home, {}, { models });
+  const h = makeHarness(home, {}, { models, ...(o.openTaskOffers ? { openTaskOffers: o.openTaskOffers } : {}) });
   const lines = (): Array<Record<string, unknown>> => {
     const file = path.join(home, INBOX_GUESS_FILE);
     if (!fs.existsSync(file)) return [];
@@ -132,6 +133,43 @@ test('suggested follow-ups are shown to the model rather than auto-forced to sho
   assert.match(h.asked[0].prompt, /Suggested follow-ups the agent offered on the done card:/);
   assert.match(h.asked[0].prompt, /- Stop the Threadbear transcript jumping when a long reply arrives/);
   assert.equal(h.lines()[0].prompt, 6);
+});
+
+// A task offered for him to keep is a decision (Mike, 16 Dec 2026): a
+// scheduled run's offer that Quiet inbox put away would never be seen.
+test('a task offer nobody has saved keeps the thread in the inbox by rule, and a saved one is the model\'s call', async () => {
+  const saved = new Set<string>();
+  const h = setup({ strong: '{"guess":"skip","why":"A routine receipt."}', openTaskOffers: (_id, next) => next.filter((n) => isTrackOffer(n) && !saved.has(n)) });
+  const offer = 'Track: Schedules fire at the old timezone after travel';
+  const id = mine(h);
+  finish(h, id, { needs: 'nothing', next: [offer] });
+  await until(() => h.lines().length === 1, 'the rule guess written down');
+  await settle();
+  assert.deepEqual(h.lines()[0].guesses, [{ by: 'rule', skip: false, why: 'A task is offered for him to add.' }]);
+  assert.equal(h.asked.length, 0);
+  assert.equal(h.runner.get(id).archivedAt, undefined);
+  saved.add(offer);
+  const other = mine(h, 'And the next one');
+  finish(h, other, { needs: 'nothing', next: [offer] });
+  await until(() => Boolean(h.runner.get(other).quietlyArchived), 'the thread with nothing left to decide archived');
+});
+
+test('a scheduled run of an archived thread that offers a task stays out of the archive, and one with nothing goes back', async () => {
+  const h = setup({ quiet: false, openTaskOffers: (_id, next) => next.filter(isTrackOffer) });
+  const watched = mine(h, 'Nightly check');
+  finish(h, watched);
+  h.runner.update({ threadId: watched, archived: true });
+  h.runner.send(watched, 'Run scheduled check', [], { origin: 'schedule' });
+  h.adapter.sessions.filter((x) => x.opts.threadId === watched).at(-1)!.init();
+  finish(h, watched, { needs: 'nothing' }, 'All quiet.');
+  await settle();
+  assert.ok(h.runner.get(watched).archivedAt, 'a run with nothing for him goes back');
+  h.runner.send(watched, 'Run scheduled check', [], { origin: 'schedule' });
+  h.adapter.sessions.filter((x) => x.opts.threadId === watched).at(-1)!.init();
+  finish(h, watched, { needs: 'nothing', next: ['Track: Schedules fire at the old timezone after travel'] }, 'Found one thing.');
+  await settle();
+  assert.equal(h.runner.get(watched).archivedAt, undefined, 'the offer waits for him in the inbox');
+  assert.equal(h.runner.threads.get(watched)!.rec.unarchivedBySchedule, undefined);
 });
 
 test('a follow-up that finishes the job once something happens keeps it in the inbox by rule', async () => {

@@ -1459,10 +1459,129 @@ impl Composer {
                 }
             }
         }
-        if !card.next.is_empty() {
-            column = self.render_done_follow_ups(column, card, &this, window, cx);
+        // A task the agent offers to keep (a "Track: " row) goes in a strip
+        // of its own: ticked, it's added there and then, not sent.
+        let offers = self.task_offer_rows(card, cx);
+        if !offers.is_empty() {
+            column = self.render_done_task_offers(column, card, &offers, cx);
+        }
+        if card.next.len() > offers.len() {
+            column = self.render_done_follow_ups(column, card, &offers, &this, window, cx);
         }
         column.into_any_element()
+    }
+
+    /// Which of the card's follow-ups are task offers, by index. None with
+    /// Tasks off, on another runner's thread (its tasks live there), or when
+    /// the rows are directions to pick one of.
+    fn task_offer_rows(&self, card: &AsksCard, cx: &App) -> Vec<usize> {
+        let local = self.app.upgrade().is_some_and(|app| {
+            let state = app.read(cx);
+            state.task_workspace_on()
+                && self
+                    .thread_id
+                    .as_ref()
+                    .and_then(|id| state.threads.get(id))
+                    .is_some_and(|t| !t.is_remote())
+        });
+        if !local || card.next_pick_one() {
+            return Vec::new();
+        }
+        card.next
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| threadbear_core::project_tasks::track_offer(row).is_some())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The Tasks strip: each offered task a row with a tick. Ticked, it's
+    /// in Backlog and says so with its number.
+    fn render_done_task_offers(
+        &self,
+        mut column: Div,
+        card: &AsksCard,
+        offers: &[usize],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (Some(app), Some(thread_id)) = (self.app.upgrade(), self.thread_id.clone()) else {
+            return column;
+        };
+        column = column.child(small_label("Tasks", cx));
+        for (n, &index) in offers.iter().enumerate() {
+            let row = card.next[index].clone();
+            let Some(text) = threadbear_core::project_tasks::track_offer(&row) else {
+                continue;
+            };
+            let state = app.read(cx);
+            let added = state.saved_task_offer(&thread_id, &row).map(|t| t.number);
+            let saving = state
+                .tasks
+                .offers_saving
+                .contains(&(thread_id.clone(), row.clone()));
+            let ticked = added.is_some() || saving;
+            let (app, id) = (app.clone(), thread_id.clone());
+            let line = h_flex()
+                .id(("task-offer", index))
+                .w_full()
+                .items_start()
+                .mt(px(if n == 0 { 3. } else { 6. }))
+                .pl(px(metrics::ROW_INSET))
+                .pr(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(metrics::ROW_WORDS - metrics::ROW_INSET))
+                        .h(px(style::size::BODY_LINE))
+                        .flex()
+                        .items_center()
+                        .child(tick_circle(ticked, None, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::size::BODY))
+                        .line_height(px(style::size::BODY_LINE))
+                        .text_color(style::label_text(cx))
+                        .child(format!("Track: {text}")),
+                );
+            // `tipped` so the tick has a name to press it by.
+            let line = match added {
+                Some(number) => crate::highlights::tipped_as(
+                    line.child(
+                        div()
+                            .flex_none()
+                            .ml(px(8.))
+                            .text_size(px(style::size::SMALL))
+                            .line_height(px(style::size::BODY_LINE))
+                            .text_color(style::secondary_label(cx))
+                            .child(format!("Added as #{number}")),
+                    ),
+                    "In Backlog on your Tasks page",
+                    Role::GenericContainer,
+                )
+                .into_any_element(),
+                None if saving => crate::highlights::tipped_as(
+                    line,
+                    "Adding to your tasks",
+                    Role::GenericContainer,
+                )
+                .into_any_element(),
+                None => crate::highlights::tipped(
+                    line.cursor_pointer().hover(|s| s.bg(style::hover_fill(cx))),
+                    "Add this to your tasks, in Backlog",
+                )
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |app, cx| app.save_task_offer(&id, &row, cx));
+                })
+                .into_any_element(),
+            };
+            column = column.child(line);
+        }
+        column
     }
 
     fn save_follow_up_button(&self, index: usize, text: &str, cx: &App) -> Option<AnyElement> {
@@ -1512,6 +1631,7 @@ impl Composer {
         &mut self,
         mut column: Div,
         card: &AsksCard,
+        offers: &[usize],
         this: &gpui::WeakEntity<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1525,7 +1645,13 @@ impl Composer {
             },
             cx,
         ));
+        let mut first = true;
         for (index, follow_up) in card.next.iter().enumerate() {
+            // Task offers have their own strip above.
+            if offers.contains(&index) {
+                continue;
+            }
+            let top = if std::mem::take(&mut first) { 3. } else { 6. };
             let (ticked, explained) = (
                 self.card.next_picks.contains(&(index as i64)),
                 self.card.explain.contains(&(index as i64)),
@@ -1552,7 +1678,7 @@ impl Composer {
                     .role(Role::Button)
                     .w_full()
                     .items_start()
-                    .mt(px(if index == 0 { 3. } else { 6. }))
+                    .mt(px(top))
                     .pl(px(metrics::ROW_INSET))
                     .py(px(5.))
                     .rounded(px(6.))
@@ -2941,7 +3067,23 @@ impl Composer {
                         .unwrap_or_else(|| "Done".to_owned()),
                 );
             }
+            let offers = self.task_offer_rows(&card, cx);
             for (i, next) in card.next.iter().enumerate() {
+                // A task offer is ticked once it's added, and says as what.
+                if offers.contains(&i) {
+                    let added =
+                        self.app
+                            .upgrade()
+                            .zip(self.thread_id.as_ref())
+                            .and_then(|(app, id)| {
+                                app.read(cx).saved_task_offer(id, next).map(|t| t.number)
+                            });
+                    lines.push(match added {
+                        Some(number) => format!("[x] {next} (added #{number})"),
+                        None => format!("[ ] {next}"),
+                    });
+                    continue;
+                }
                 let tick = if self.card.next_picks.contains(&(i as i64)) {
                     "[x]"
                 } else {

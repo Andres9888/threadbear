@@ -1,4 +1,4 @@
-import { Then } from '@cucumber/cucumber';
+import { Then, When } from '@cucumber/cucumber';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
@@ -49,4 +49,17 @@ Then('the project {string} appears before {string} in the Tasks sidebar', async 
     const index = (name: string) => labels.findIndex(item => item.label === `Show ${name} in Tasks`);
     return index(first) >= 0 && index(first) < index(second);
   });
+});
+
+// A done card whose follow-ups are the ones given: a "Track: " one is a
+// task the agent offers to keep (docs/protocol/task-workspace.md, "Offers on
+// the done card").
+When('the agent there finishes with the follow-ups {string} and {string}', async function (this: ThreadbearWorld, first: string, second: string) {
+  const d = await this.app.dump();
+  await this.app.do({
+    cmd: 'mock',
+    method: 'stream',
+    params: { threadId: d.selection?.id, text: 'The imports are tidy.', hz: 120, completed: { needs: 'nothing', next: [first, second] } },
+  });
+  await this.until('the done turn finished', (now) => now.selection?.status === 'idle' && now.transcript.rows.some((r) => r.kind === 'asks' && r.turn === 'turn_stream'), 20_000);
 });

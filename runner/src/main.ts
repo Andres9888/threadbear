@@ -761,6 +761,7 @@ async function main(): Promise<void> {
     }),
     projects,
     taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
+    openTaskOffers: (threadId, next) => taskStore.openOffers(threadId, next),
     crossThreadOn: () => !box,
     atMac: () => atMac,
     screenLocked,

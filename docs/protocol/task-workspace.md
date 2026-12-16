@@ -89,6 +89,30 @@ The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
 task the user added themselves. An agent's own check-back is a schedule.
 
+## Offers on the done card
+
+An agent offers a top-level task as a `next` row that starts `Track: `
+(any case), never in a pick-one set. No new field: an app that doesn't
+know the convention shows an ordinary follow-up, and ticking it sends the
+row as the user's message, which the agent may then add with `asked`.
+
+With the experiment on, the desktop draws those rows of a local thread
+under Tasks on the Done card instead of with the follow-ups. A tick calls
+`tasks.create { title, details?, list: "Backlog", projectIds, offer: {
+threadId, text } }` at once: no form, no message, and the thread stays
+unlinked. `text` is the whole row. The runner keeps the offer beside the
+task in tasks.json and returns it as `offer` on that task in `tasks.list`
+and `tasks.updated`, a local hint like `ready` that never goes through
+Convex. A second `tasks.create` with the same offer answers with that
+task and adds nothing. The row then reads Added with the task's number. Other threads'
+runners keep their own tasks, so a remote thread's rows stay follow-ups.
+
+While a finished thread has an offer nobody has saved, Quiet inbox keeps
+it in the inbox by rule and asks no model ("A task is offered for him to
+add."). A scheduled run that brought an archived thread out leaves it out
+for the same reason. Archiving the thread without ticking turns the offer
+down.
+
 ## Task management by agents
 
 With the experiment enabled, agents can pass a task id to list_tasks for

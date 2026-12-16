@@ -147,6 +147,18 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Open task Turn on the lint rule that sorts imports"
 
   @projects.tasks @task-workspace
+  Scenario: Tick a task the agent offers and it is added without sending anything
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes with the follow-ups "Track: Turn on import sorting in CI" and "Rename the helper file"
+    Then the card offers the follow-up "[ ] Track: Turn on import sorting in CI"
+    And the thread has 0 task controls named "Save as task: Track: Turn on import sorting in CI"
+    When I press the control "Add this to your tasks, in Backlog"
+    Then the card offers the follow-up "[x] Track: Turn on import sorting in CI (added #"
+    And the card in the composer says "Done"
+    And the task "Turn on import sorting in CI" is todo with 0 linked threads
+    And the thread has 1 task control named "Save as task: Rename the helper file"
+
+  @projects.tasks @task-workspace
   Scenario: Return on an empty title keeps New task open for typing
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"

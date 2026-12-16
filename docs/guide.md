@@ -1629,14 +1629,17 @@ shows outstanding work.
 
 The top level of the list is yours. An agent adds a task there only when
 you ask it to in that message ("track this", "add a task for..."). Anything
-else it thinks is worth keeping it offers as a follow-up on the Done card:
-choose **Save as task** beside it on a local desktop thread. Under a task
-you already have, agents add milestones and research as subtasks, each with
-a line on why. They can't add a task that is already finished, and routine
-steps and questions for you stay in the thread. The librarian no longer
-adds questions to a project, and never closes a task you added yourself.
-edit the title, priority, projects and tags, then save
-to Backlog without sending a reply. The librarian can link a thread when
+else it thinks is worth keeping it offers on the Done card, under
+**Tasks**: tick it and it is in Backlog, with nothing sent. A thread with
+an offer you haven't ticked stays in your inbox, so Quiet inbox never
+puts one away unseen; archiving it yourself turns the offer down. Any
+other follow-up has **Save as task** beside it on a local desktop thread:
+edit the title, priority, projects and tags, then save to Backlog without
+sending a reply. Under a task you already have, agents add milestones and
+research as subtasks, each with a line on why. They can't add a task that
+is already finished, and routine steps and questions for you stay in the
+thread. The librarian no longer adds questions to a project, and never
+closes a task you added yourself. The librarian can link a thread when
 it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.
 The librarian leaves unstarted work in **Backlog** and **Up next** alone

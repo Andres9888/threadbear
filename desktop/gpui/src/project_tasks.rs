@@ -116,6 +116,8 @@ pub(crate) struct TaskUndo {
 
 #[derive(Default)]
 pub(crate) struct TasksState {
+    /// Task offers on done cards being saved now: (thread id, row text).
+    pub(crate) offers_saving: HashSet<(String, String)>,
     pub(crate) activity: crate::task_activity::TaskActivityState,
     /// The runner has the experiment on (`tasks.list`'s `on`).
     pub(crate) on: bool,

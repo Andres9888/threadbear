@@ -711,6 +711,36 @@ test('unlinking a mistaken task match sticks across restarts and automatic edits
   assert.deepEqual(copy.update(task.id, { addThread: 'wrong' }).threadIds, ['wrong']);
 });
 
+// docs/protocol/task-workspace.md, "Offers on the done card".
+test('a task saved from a done card offer remembers its row here, so the card says Added and the thread can be put away', () => {
+  const { store, home, sent } = make({ workspace: true });
+  const rpc = taskMethods(store);
+  const row = 'Track: Write the popup pages for the next release';
+  const next = [row, 'track:   ', 'Rename the helper file', 'TRACK: Check the bank'];
+  assert.deepEqual(store.openOffers('th1', next), [row, 'TRACK: Check the bank']);
+  const { task } = rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask };
+  assert.deepEqual([task.list, task.threadIds, task.by], ['Backlog', [], 'you']);
+  assert.deepEqual(store.openOffers('th1', next), ['TRACK: Check the bank']);
+  assert.deepEqual(store.openOffers('th2', next), [row, 'TRACK: Check the bank'], 'another thread offering the same words is its own offer');
+  // Shown on the task like a ready hint, in lists and in what's published.
+  assert.deepEqual((store.forDisplay(store.get(task.id)!) as { offer?: unknown }).offer, { threadId: 'th1', text: row });
+  // The reply carries it too: the app keeps the last copy it was sent, and
+  // the reply lands after tasks.updated.
+  assert.deepEqual((task as { offer?: unknown }).offer, { threadId: 'th1', text: row });
+  assert.deepEqual((rpc['tasks.update']({ taskId: task.id, title: 'Write the popup pages' }) as { task: { offer?: unknown } }).task.offer, { threadId: 'th1', text: row });
+  assert.deepEqual((sent.at(-1)!.params as { tasks: { offer?: unknown }[] }).tasks.find((t) => t.offer)?.offer, { threadId: 'th1', text: row });
+  // A second tick (another window, a card drawn before the list came) is the same task.
+  assert.equal((rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask }).task.id, task.id);
+  assert.equal((store.get(task.id) as { offer?: unknown }).offer, undefined, 'never on the stored task, so never sent to Convex');
+  // It survives a restart, and a dropped task still answered its offer.
+  store.update(task.id, { state: 'dropped' });
+  const again = make({ workspace: true, home }).store;
+  assert.deepEqual(again.openOffers('th1', next), ['TRACK: Check the bank']);
+  assert.throws(() => rpc['tasks.create']({ title: 'X', offer: { threadId: 'th1', text: 'Rename the helper file' } }), /offer is/);
+  // With Tasks off a "Track: " row is only a follow-up.
+  assert.deepEqual(make({ workspace: false }).store.openOffers('th1', next), []);
+});
+
 test('the Tasks brief separates ongoing work from optional suggestions, including when a task is linked', () => {
   const { store } = make({ workspace: true });
   const work = store.create({ projectId: 'p1', title: 'Add offline support', by: 'you', threadId: 'linked' });
@@ -720,7 +750,7 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
     assert.match(brief, /finished work/);
     assert.match(brief, /top-level task only when the user asks/);
     assert.match(brief, /schedule/);
-    assert.match(brief, /end_turn\.next/);
+    assert.match(brief, /end_turn\.next as "Track: …"/);
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');
   }
