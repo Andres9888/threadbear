@@ -1180,18 +1180,49 @@ test("finding 224 review: a thread isn't raised above a message its CLI still ho
   const turn = s.h.runner.threads.get(child.id)!.rt.turn!;
   const session = s.h.adapter.sessions.filter((x) => x.opts.threadId === child.id).at(-1)! as unknown as { unstarted?: () => string[] };
   session.unstarted = () => [turn.turnId];
-  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't started on a message/);
+  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't read a message/);
   assert.equal(s.h.runner.get(child.id).permissionMode, 'ask');
   // Setting what it has, or lowering it, gives those words nothing more
   // (Gemini's second review): never refused, even from above the ceiling.
   assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'ask' }).thread.permissionMode, 'ask');
   s.h.runner.threads.get(child.id)!.rec.permissionMode = 'full';
   assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'auto' }).thread.permissionMode, 'auto');
-  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't started on a message/);
+  assert.throws(() => s.h.runner.update({ threadId: child.id, permissionMode: 'full' }), /hasn't read a message/);
   s.h.runner.threads.get(child.id)!.rec.permissionMode = 'ask';
   // Once its agent has it, the raise goes through.
   session.unstarted = () => [];
   assert.equal(s.h.runner.update({ threadId: child.id, permissionMode: 'full' }).thread.permissionMode, 'full');
+  s.sched.stop();
+});
+
+// Thread c3feb3f4 (16 Dec 2026): OpenCode holds a message another thread
+// sends into a running turn till the turn ends, so Mike's raise was refused
+// for the whole of a long install with "try in a moment". The refusal names
+// the sender and how to raise it sooner, and that way works: Stop, and once
+// the agent starts again on the message, the raise goes through.
+test('a raise refused for a held message names its sender, and Stop lets it through', async () => {
+  const s = setup('full');
+  const target = start(s.h, 'Long install', 'auto');
+  const session = s.h.adapter.sessions.filter((x) => x.opts.threadId === target.id).at(-1)! as typeof s.h.adapter.last & { unstarted?: () => string[] };
+  const sender = s.h.runner.get(s.other.id);
+  s.h.runner.send(target.id, `[Sent by the agent in the thread "${sender.title}" (${sender.id.slice(0, 8)})]\n\nAndres says replace it.`);
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(session.sent.length, 2, 'steered into the running turn');
+  const turnId = session.sent.at(-1)!.id!;
+  session.unstarted = () => [turnId];
+  assert.throws(
+    () => s.h.runner.update({ threadId: target.id, permissionMode: 'full' }),
+    (e: Error) => e.message.includes(`"${sender.title}"`) && /stop the turn/.test(e.message) && !/in a moment/.test(e.message),
+  );
+  s.h.runner.interrupt(target.id, { byMike: true });
+  await tick();
+  session.result('interrupted', 0, undefined, { usage: { inputTokens: 0, outputTokens: 0 }, unreceived: [turnId], queuedTurns: 0 });
+  for (let i = 0; i < 5; i++) await tick();
+  const again = s.h.adapter.sessions.filter((x) => x.opts.threadId === target.id).at(-1)! as typeof session;
+  assert.match(again.sent.at(-1)?.text ?? '', /Andres says replace it\./, 'it starts again on that message');
+  assert.equal(s.h.runner.get(target.id).permissionMode, 'auto');
+  again.unstarted = () => [];
+  assert.equal(s.h.runner.update({ threadId: target.id, permissionMode: 'full' }).thread.permissionMode, 'full');
   s.sched.stop();
 });
 
