@@ -509,13 +509,14 @@ pub(crate) async fn svg_attachment(
     let room = room.move_to(Reads::Svg).ok_or_else(|| {
         "Too many SVG previews waiting. You can still send the file path.".to_owned()
     })?;
-    let _turn = SVG_TURN.lock().await;
+    let turn = SVG_TURN.lock().await;
     let lease = reserve(crate::svg_worker::held_for(bytes.len() as u64), cx)
         .await
         .map_err(|_| "Not enough room for an SVG preview".to_owned())?;
     drop(room);
     cx.background_executor()
         .spawn(async move {
+            let _turn = turn;
             let _lease = lease;
             let png = crate::svg_worker::preview(&bytes)?;
             let staged = crate::composer::stage_private(

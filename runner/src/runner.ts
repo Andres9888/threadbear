@@ -16,6 +16,7 @@ import type { SwiftChangesStatus } from './swift-changes.ts';
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
+import { rewritePictureMarkers } from './pictures.ts';
 import { fitReview, keepPictureMarkers } from './reviews.ts';
 import path from 'node:path';
 import { ConvexKeys, type ConvexKeysOptions } from './convex-keys.ts';
@@ -6817,10 +6818,13 @@ export class Runner {
       });
       // Give unplaced pictures a marker too, so combining messages doesn't
       // move a later message's picture ahead of the earlier one's words.
-      const placed = new Set([...words.matchAll(/\[Picture (\d{1,3})\]/g)].map(m => Number(m[1])));
+      const placed = new Set<number>();
       const marker = (n: number) => numbers[n - 1] ? `[Picture ${numbers[n - 1]}]` : `[Picture ${n} unavailable]`;
+      const shifted = rewritePictureMarkers(words, (_, n) => {
+        placed.add(Number(n));
+        return marker(Number(n));
+      });
       const unplaced = refs.flatMap((_, i) => placed.has(i + 1) ? [] : [marker(i + 1)]);
-      const shifted = words.replace(/\[Picture (\d{1,3})\]/g, (_, n) => marker(Number(n)));
       parts.push([...unplaced, shifted].join('\n'));
     };
     for (const e of saved) if (e.type === 'user.message') append(this.forAgent(e), e.images ?? []);

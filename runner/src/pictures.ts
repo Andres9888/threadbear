@@ -18,6 +18,11 @@ function* markers(text: string) {
   }
 }
 
+// Carry file paths through unchanged when a retry or a review renumbers pictures.
+export function rewritePictureMarkers(text: string, rewrite: (marker: string, digits: string) => string): string {
+  return text.replace(PATH_OR_MARKER, (match, digits) => digits === undefined ? match : rewrite(match, digits));
+}
+
 export function placePictures(text: string, images: ImageRef[]): MessagePart[] {
   const cuts = pictureCuts(text, images.length);
   const placed = new Set(cuts.map((c) => c.index));

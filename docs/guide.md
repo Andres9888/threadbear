@@ -908,7 +908,7 @@ for it, and the agent gets each picture right there in your words.
 + > Attach images or Markdown… also takes `.md` files: each
 goes in as its path, as a dropped file does, and the agent reads it from
 there.
-With [SVG previews](experiments.md) on, choosing, dropping or pasting an SVG
+With [SVG previews](#experiments) on, choosing, dropping or pasting an SVG
 file adds both the path and a PNG picture. The SVG file itself stays on your computer.
 An agent on another computer needs access to the original to edit it.
 If the preview fails, you can still send the path.
