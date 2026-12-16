@@ -92,6 +92,7 @@ export type CodexAdapterDeps = {
   // MCP servers a thread gets besides config.toml's, read at each start or
   // resume (Agent Archive's and trusted Agent Plugins, with their experiments on).
   sharedConnectors?: Pick<import('../../shared-connectors.ts').SharedConnectors, 'checkCodex'>;
+  replaceGateway?: (url: string) => boolean;
   mcpServers?: (opts?: { coordinator?: boolean; threadId?: string; provider?: string; login?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // ~/.codex: a session on any other login first has it share that
   // home's instructions, hooks, skills and config.toml, and gets the trust
@@ -851,6 +852,15 @@ export class CodexSession implements AgentSession {
     const shared = coordinator ? undefined : this.deps.sharedConnectors;
     const login = opts.account.id;
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
+    if (!coordinator && 'mcp_servers.threadbear_shared.url' in supplied && this.deps.replaceGateway) {
+      try {
+        const { connectors } = await this.configuredMcpServers(opts.cwd);
+        if (connectors && typeof connectors === 'object' && 'url' in connectors && typeof connectors.url === 'string' && this.deps.replaceGateway(connectors.url))
+          supplied['mcp_servers.connectors.enabled'] = false;
+      } catch {
+        this.deps.log.warn('Could not check for duplicate connector tools in Codex.');
+      }
+    }
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;
     if (this.state !== 'starting') return;
     const common = {

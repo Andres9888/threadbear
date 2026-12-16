@@ -1184,6 +1184,7 @@ export class Runner {
   // The CLI started ahead of a new thread the app is writing
   // (runner/warm-start.ts).
   spare?: Spare;
+  startingSpareId?: string;
   refusing?: string;
   startedAt = 0;
   startupNotices: { level: 'info' | 'warning' | 'error'; message: string }[] = [];

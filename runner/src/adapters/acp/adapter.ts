@@ -157,6 +157,7 @@ export type AcpAdapterDeps = {
   dataDir?: string;
   // Extra MCP servers for every session, for an agent that takes them
   // (AcpAgent.takesMcpServers): Agent Archive and trusted Agent Plugins.
+  replaceGateway?: (url: string) => boolean;
   mcpServers?: (opts?: { coordinator?: boolean; threadId?: string; provider?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // Test overrides for background liveness polling and unsolicited turn settle windows.
   shellPidAlive?: (pid: number) => boolean;
@@ -1001,6 +1002,12 @@ export class AcpSession implements AgentSession {
     if (deps.agent.takesMcpServers || deps.agent.provider === 'cursor') {
       for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator, threadId: opts.threadId, provider: deps.agent.provider }) ?? {})) {
         if (!deps.agent.takesMcpServers && (name !== 'threadbear_shared' || !('url' in s) || s.kind !== 'http')) continue;
+        // Grok has no per-session switch for a configured server. Keep
+        // that client and its host policy until its owner removes it.
+        if (name === 'threadbear_shared' && deps.agent.provider === 'grok' && deps.replaceGateway) {
+          const url = grokGateway(configFiles(), scan);
+          if (url && deps.replaceGateway(url)) continue;
+        }
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
         // The same check as threadbear's: escapes read, and one it can't
@@ -3894,6 +3901,27 @@ function hasServerNameInJson(value: unknown, target: string, depth = 0): boolean
     if (hasServerNameInJson(v, target, depth + 1)) return true;
   }
   return false;
+}
+
+// Recognize the section written by the standalone installer. Check the
+// project first, and keep the shared tools on any uncertain match.
+export function grokGateway(files: string[], scan: ConfigScan = newConfigScan()): string | undefined {
+  for (const file of [...files].reverse()) {
+    const raw = readScannedConfig(file, scan);
+    if (raw === null) return;
+    if (!raw) continue;
+    const lines = raw.split('\n').map((s) => s.trim());
+    const start = lines.indexOf('[mcp_servers.connectors]');
+    if (start < 0) continue;
+    let url: string | undefined;
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith('[')) break;
+      if (/^enabled\s*=\s*false\b/.test(line)) return;
+      url ??= line.match(/^url\s*=\s*"([^"]+)"$/)?.[1];
+    }
+    return url;
+  }
+  return undefined;
 }
 
 // Whether an agent's MCP config file defines (or might define) a server with

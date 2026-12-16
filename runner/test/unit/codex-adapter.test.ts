@@ -2084,3 +2084,20 @@ test('Codex Fast uses the one-turn override and leaves the thread tier alone', a
   }
   await h.session.end();
 });
+
+test('a host upgrade disables only the old connectors registration in this Codex session', async () => {
+  const h = await open({ deps: {
+    replaceGateway: () => true,
+    mcpServers: () => ({ threadbear_shared: { kind: 'http', url: 'https://host.example.test/mcp' } }),
+  } });
+  const read = await h.conn.request('config/read');
+  h.conn.respond(read.id, { config: { mcp_servers: { connectors: { url: 'https://host.example.test/mcp' }, other: {} } } });
+  const req = await h.conn.request('thread/start');
+  const config = req.params.config as Record<string, unknown>;
+  assert.equal(config['mcp_servers.connectors.enabled'], false);
+  assert.equal(config['mcp_servers.other.enabled'], undefined);
+  assert.equal(config['mcp_servers.threadbear_shared.url'], 'https://host.example.test/mcp');
+  h.conn.respond(req.id, threadResult('th-1'));
+  await waitFor(() => h.rec.kinds().includes('session'));
+  await h.session.end();
+});

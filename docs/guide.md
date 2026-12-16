@@ -2886,9 +2886,11 @@ themselves so it stays true.
 
 <!-- picture: /docs-img/connectors.webp alt: Connectors: each service and whether it's signed in -->
 
-In **Settings > Connectors**, choose **Add service**, add the services you
-want agents to use, then click **Connect** to sign in. Refresh after signing
-in. New sessions on this runner can use the same connection across Claude,
+Open **Settings > Connectors** and click **Add** beside a service.
+Choose **Connect** if it needs a sign-in, then refresh the list. Once you
+have accounts, they appear first with their service logos. **Show** reveals
+services you can add on this device. An account listed through a host is
+already available. New sessions on this runner can use the same connection across Claude,
 Codex and agents that accept HTTP MCP servers. You can skip this during
 setup or in Updates. Both suggestions go away once you choose or skip.
 
@@ -2907,14 +2909,10 @@ another runner needs a host that runner can reach. See
 [Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing
 [PlugBear](https://github.com/mikecann/plugbear) gateway keeps working.
 
-Once there's a gateway, Settings > Connectors lists its services and
-whether each is signed in. A blue dot on the Settings gear at the bottom of
-the left-hand bar means one is signed out, and the gear's tooltip says
-which: click the gear, then Connect beside the service, and its sign-in
-page opens in your browser. The round arrow beside the gateway's name
-checks again, and the ⓘ says more. If the gateway can't be reached, its
-row says so. (Until December 2026 this was a Connectors panel, opened from
-a plug icon on that bar.)
+A blue dot on the Settings gear means a service needs your attention.
+Choose **Connect** beside that account to open its sign-in page. The round
+arrow checks all connections again. The host owner can also let a trusted
+runner show approval requests in the thread where you started the work.
 
 When an agent runs into a service that needs signing in, it asks you in its
 reply, with a button that opens the page to do it on. That's only when the

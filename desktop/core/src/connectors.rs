@@ -94,7 +94,7 @@ impl<'a> ConnectorList<'a> {
                 if let Some(service) = ConnectorService::decode(row) {
                     if row["enabled"] == true {
                         page.active.push(service);
-                    } else if !remote {
+                    } else if !remote && shared["managed"] != true {
                         page.available.push(service);
                     }
                 }

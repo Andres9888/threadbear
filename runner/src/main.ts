@@ -61,8 +61,9 @@ import { TASK_GUIDANCE, ProjectTaskStore, drainTaskMethods, taskMethods, type Ta
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Coordinators, coordinatorMethods } from './coordinators.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
+import { connectorAnswer } from './shared-panel.ts';
 import { SharedConnectors } from './shared-connectors.ts';
-import { ConnectorsMonitor, connectorsMethods } from './connectors.ts';
+import { ConnectorsMonitor, claudeSessionGateway, connectorsMethods, serviceState } from './connectors.ts';
 import { DEFAULT_RECIPES_FOLDER, Recipes, recipeMethods } from './recipes.ts';
 import { createLogger } from './log.ts';
 import { hidIdleMs, isAtMac, screenLocked } from './presence.ts';
@@ -481,7 +482,14 @@ async function main(): Promise<void> {
       },
     };
   };
-  const gatewayHealth = async () => {
+  const gatewayHealth = async (builtIn = false) => {
+    if (builtIn) {
+      const status = await shared.fetchStatus();
+      return status.services.filter((s) => s.enabled).map(({ id, title, state }) => ({
+        id, title, state: serviceState(state === 'needs_setup' ? 'signed_out' : state),
+        ...(status.origin ? { connectUrl: status.origin + '/admin/connect/' + encodeURIComponent(id) } : {}),
+      }));
+    }
     const s = await connectors.refresh(true);
     return s.state === 'ok' ? s.services : undefined;
   };
@@ -498,10 +506,11 @@ async function main(): Promise<void> {
   });
   agentPlugins.syncSkills();
   const shared = new SharedConnectors({
+    active: (id) => !!runner?.threads.get(id)?.rt.turn,
     home: cfg.home,
     canUse: (id) => {
       const st = runner?.threads.get(id);
-      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt && !st.rec.coordinatorHelperFor) || runner?.spare?.id === id);
+      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt && !st.rec.coordinatorHelperFor) || runner?.spare?.id === id || runner?.startingSpareId === id);
     },
     open: (url) => {
       if (process.platform === 'darwin') return runner.openUrl(url);
@@ -523,7 +532,11 @@ async function main(): Promise<void> {
         noReview: true,
         reason: 'Shared connection · ' + record.upstream + ' · ' + record.upstreamTool,
       });
-      return answer.decision === 'allow' ? 'allow' : answer.decision === 'expired' ? 'expired' : 'deny';
+      if (answer.noApp && st.rt.turn && !signal.aborted) {
+        const page = shared.approvalPage(record.id);
+        if (page) runner.emit(st, { type: 'system.note', text: 'Review ' + record.tool + ' on the connector host at ' + page }, st.rt.turn.turnId);
+      }
+      return connectorAnswer(answer);
     },
   });
   const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
@@ -540,7 +553,10 @@ async function main(): Promise<void> {
     }
     return out;
   };
+  const replaceGateway = (url: string) => shared.replacesGateway(url.replace(/\/mcp\/?$/, ''));
   const claude = new ClaudeAdapter({
+    replaceGateway: (dir, cwd) => shared.replacingGateway &&
+      shared.replacesGateway(claudeSessionGateway(dir === cfg.claudeMainDir ? cfg.claudeMainJson : path.join(dir, '.claude.json'), cwd)),
     claudePath: cfg.claudePath,
     registry,
     log,
@@ -578,6 +594,9 @@ async function main(): Promise<void> {
     toolsFor: codexStyleTools,
     mcpServers: sessionMcpServers,
     sharedConnectors: shared,
+    get replaceGateway() {
+      return shared.replacingGateway ? replaceGateway : undefined;
+    },
     // An extra Codex login gets ~/.codex's instructions, hooks, skills and
     // config.toml, linked, and the trust its hooks have there.
     codexMainDir: cfg.codexMainDir,
@@ -598,6 +617,7 @@ async function main(): Promise<void> {
         extraGuidance: () => richGuidance(),
         dataDir: cfg.home,
         mcpServers: sessionMcpServers,
+        get replaceGateway() { return shared.replacingGateway ? replaceGateway : undefined; },
         reachable: (provider, model) => runner.reachable(provider, model),
         hadNetworkDisruptionSince: (sinceMs) => runner.hadNetworkDisruptionSince(sinceMs),
       }),
@@ -1951,10 +1971,10 @@ async function main(): Promise<void> {
       fs.closeSync(fd);
     }
   };
-  methods['connectors.shared'] = () => copyOfReal || box ? { state: 'unavailable', offered: false } : shared.status();
+  methods['connectors.shared'] = () => copyOfReal || box ? { state: 'unavailable', offered: false } : shared.fetchStatus();
   methods['connectors.configure'] = (params) => {
     if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
-    if (params.action === 'enable' || params.action === 'disable') runner.dropSpare('shared connections changed');
+    if (params.action === 'enable' || params.action === 'disable' || params.action === 'reload') runner.dropSpare('shared connections changed');
     return shared.configure(params);
   };
   // The Data view of a page with tables (API 123): its tables with their row
@@ -2871,7 +2891,7 @@ async function main(): Promise<void> {
     macScreen?.stop();
     keepAwake.stop();
     connectors.stop();
-    void shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
+    await shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
     projects.stop();
     // Not after an uncaught error, which may have been a helper's doing
     // (coordinators.ts, start()).
@@ -2977,7 +2997,7 @@ async function main(): Promise<void> {
       macScreen?.stop();
     keepAwake.stop();
       connectors.stop();
-      void shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
+      await shared.handover().catch(() => log.warn('Shared connectors did not shut down cleanly'));
       projects.freeze();
       taskStore.freeze();
       livePages.stop();

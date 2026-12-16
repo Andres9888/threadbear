@@ -400,7 +400,7 @@ impl ConnectorsPanelState {
                 },
             ));
         }
-        if state != Some("remote") {
+        if state != Some("remote") && !self.shared.as_ref().is_some_and(|v| v["managed"] == true) {
             actions.push(("disable", "Remove"));
         }
         actions

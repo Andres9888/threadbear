@@ -316,7 +316,7 @@ export function buildThreadbearTools(
     bulletReplies?: () => boolean;
     oneReply?: () => boolean;
     gateway?: () => string | undefined;
-    gatewayHealth?: () => Promise<ConnectorService[] | undefined>;
+    gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>;
     remote?: () => RemoteControl | undefined;
     // The once-a-turn note asking for a card in plain words (needs.ts,
     // plainCardNudge). Off only in tests about the rest of end_turn, which
@@ -3424,7 +3424,7 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: () => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, coordinators?: () => Coordinators | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, coordinators?: () => Coordinators | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const isHelper = Boolean(coordinators?.()?.helperOwner(selfId));
   const server = createSdkMcpServer({

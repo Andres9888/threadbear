@@ -1918,3 +1918,14 @@ test("Daybreak 253: a session that loaded the folder's own hooks on Full, switch
   assert.deepEqual(await call('Bash', { command: shell[0] }), {}, 'back on Full');
   state.close!();
 });
+
+test('a host upgrade hides only the old connectors tools in Claude sessions with a replacement', () => {
+  for (const optedIn of [false, true]) {
+    const { state } = start([], {}, {
+      replaceGateway: () => optedIn,
+      mcpServersFor: () => ({ threadbear_shared: { type: 'http', url: 'https://host.example.test/mcp' } }),
+    });
+    assert.deepEqual(state.options.disallowedTools, optedIn ? ['mcp__connectors'] : undefined);
+    state.close!();
+  }
+});
