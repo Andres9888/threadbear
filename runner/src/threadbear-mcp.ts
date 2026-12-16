@@ -54,7 +54,7 @@ import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
 import { above, ceilingMode, LEAST, leavesPlan, LOWERED_SINCE, PLAN_EXIT_REFUSED, raises, type Authority } from './access.ts';
 import { listMemberships } from './task-activity.ts';
-import { TASK_GUIDANCE, TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
+import { quotesUser, TASK_GUIDANCE, TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
 
@@ -2284,6 +2284,41 @@ export function buildThreadbearTools(
     if (mine.length === 1) return { id: mine[0].id, title: mine[0].title };
     throw new Error(mine.length ? `This thread is in ${mine.length} projects (${mine.map((p) => p.title).join(', ')}): say which with project.` : 'This thread is in no project: join_project first, or say which with project.');
   };
+  // What the user themselves said this turn (the message that opened it and
+  // any sent since), for update_tasks' asked. Never a schedule's or another
+  // thread's message, anything in a thread that outside text started or
+  // reached (the marker isn't kept on the message, so the thread's taint
+  // stands in), or the brief a thread was started with by something other
+  // than the user. Read back to turn.started itself: turnEvents stops at a
+  // queued part's reset, which is past a message steered into the turn.
+  // Unreadable events read as nothing said.
+  const saidThisTurn = async (): Promise<string[]> => {
+    try {
+      const me = await control.get(selfId);
+      // A starter that can't be read (another machine's, or deleted) only
+      // costs the brief, below.
+      if ((await threadTaint(me.startedBy, async (id) => control.get(id), me)) === 'outside') return [];
+      const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
+      const all: PersistedEvent[] = [];
+      let before: number | undefined;
+      for (let pages = 0; pages < 20; pages++) {
+        const page = await read(before, 500);
+        all.unshift(...page.events);
+        if (!page.events.length || page.firstSeq <= 1 || page.events.some((e) => e.type === 'turn.started')) break;
+        before = page.firstSeq;
+      }
+      const from = all.findLastIndex((e) => e.type === 'turn.started');
+      if (from < 0) return [];
+      const turnId = all[from].turnId;
+      // The opening message comes just before its turn.started, which may
+      // be the first event of the page.
+      const opening = (from === 0 && all[0].seq > 1 ? (await read(all[0].seq, 10)).events : all.slice(Math.max(0, from - 10), from)).filter((e) => e.turnId === turnId);
+      const brief = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message')?.seq : undefined;
+      return [...opening, ...all.slice(from)].flatMap((e) => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : []));
+    } catch {
+      return [];
+    }
+  };
   const ownerArg = z.string().describe('"you" only if the user must do it themselves (sign in, pay, decide); work they ask for is "agent". Or a person\'s name.');
   const ownerOf = (o: string | null | undefined): TaskOwner | null | undefined => (o === undefined || o === null ? o : o === 'you' || o === 'agent' ? { kind: o } : { kind: 'person', name: o });
   const optionsArg = z.array(z.object({ label: z.string(), does: z.string().optional() })).describe("A question's choices.");
@@ -2327,7 +2362,7 @@ export function buildThreadbearTools(
           {
             project: whichProject,
             add: z
-              .array(z.object({ title: z.string(), type: z.enum(TASK_TYPES).optional().describe('Default task.'), ...taskFields }))
+              .array(z.object({ title: z.string(), type: z.enum(TASK_TYPES).optional().describe('Default task.'), ...taskFields, ...workspaceFields({ state: z.string().optional().describe('todo, doing or waiting.'), asked: z.string().optional().describe("With no parent: the user's own words this turn asking to track it.") }) }))
               .optional(),
             edit: z
               .array(z.object({ ...workspaceFields({ comment: z.string().optional() }), task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
@@ -2348,11 +2383,48 @@ export function buildThreadbearTools(
               if (!t || (!belongs(t, p.id) && !(workspace && !q && t.threadIds.includes(selfId)))) throw new Error(`No task ${r} in ${p.title}.`);
               return t.id;
             };
+            // These rules, and every task the call names, are checked before
+            // anything is written, so a refused task never leaves the ones
+            // before it to be added twice on the retry
+            // (docs/protocol/task-workspace.md, "Who adds what").
+            const adds = add ?? [];
+            const given = (r: string | null | undefined): r is string => r !== undefined && r !== null;
+            const named = async (r: string, upTo: number, what: string): Promise<string | undefined> => {
+              const plus = /^\+(\d+)$/.exec(r.trim());
+              if (!plus) return (await ref(r))!;
+              if (Number(plus[1]) < 1 || Number(plus[1]) > upTo) throw new Error(`${what} ${r}: there's no task ${plus[1]} before it in this add. Nothing was changed.`);
+              return undefined;
+            };
+            const said = workspace && adds.some((a) => !given(a.parent)) ? await saidThisTurn() : [];
+            const parents = new Set<string>();
+            for (const [i, a] of adds.entries()) {
+              const parentId = given(a.parent) ? await named(a.parent, i, 'parent') : undefined;
+              // And every task above it: dropped drops all the way down.
+              for (let up = parentId, n = 0; up && !parents.has(up) && n < 50; n++) {
+                parents.add(up);
+                up = (await taskStore.find(up))?.parentId;
+              }
+              if (a.state !== undefined && !(TASK_STATES as readonly string[]).includes(a.state)) throw new Error(`"${a.title}": state is todo, doing or waiting. Nothing was changed.`);
+              if (!workspace) continue;
+              if (a.state === 'done' || a.state === 'dropped') throw new Error(`"${a.title}": a task can't start ${a.state}. Finished work goes in your reply, not a task. Nothing was changed.`);
+              if (!given(a.parent) && !quotesUser(a.asked, said)) {
+                throw new Error(`"${a.title}": a new top-level task is the user's to add. Offer it in end_turn.next (they save it with one click) or nest it under an existing task with parent. Only when the user asked this turn to track it, quote their words in asked. Nothing was changed.`);
+              }
+              if (given(a.parent) && !a.details?.trim()) throw new Error(`"${a.title}": a subtask needs details, one line on why it matters to its parent. Nothing was changed.`);
+            }
+            for (const e of edit ?? []) {
+              const id = await named(e.task, adds.length, 'task');
+              if (given(e.parent)) await named(e.parent, adds.length, 'parent');
+              if (!workspace) continue;
+              if (!id && (e.state === 'done' || e.state === 'dropped')) throw new Error(`A task added in this call can't be ${e.state} in the same call: finished work goes in your reply. Nothing was changed.`);
+              if (id && e.state === 'dropped' && parents.has(id)) throw new Error("Dropping a task drops the subtask this call adds beneath it. Nothing was changed.");
+              if (e.parent === null) throw new Error("Moving a subtask to the top level is the user's to do. Nothing was changed.");
+            }
             const lines: string[] = [];
             for (const a of add ?? []) {
               const parentId = await ref(a.parent);
               const parent = parentId ? await taskStore.find(parentId) : undefined;
-              const t = await taskStore.create({ projectId: parent?.projectId ?? p.id, projectIds: a.projectIds, tags: a.tags, title: a.title, type: a.type, state: a.state, owner: ownerOf(a.owner), parentId, details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent' });
+              const t = await taskStore.create({ projectId: parent?.projectId ?? p.id, projectIds: a.projectIds, tags: a.tags, title: a.title, type: a.type, state: a.state as ProjectTask['state'] | undefined, owner: ownerOf(a.owner), parentId, details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent' });
               made.push(t);
               lines.push(`Added #${t.number} ${t.title}`);
             }

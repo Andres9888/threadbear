@@ -2479,6 +2479,30 @@ test('retired Notion boards: a saved notion is dropped on load, and projects.upd
   assert.equal('notion' in projects.record('p_board')!, false);
 });
 
+// With the Tasks page on, tasks aren't questions and the top level of the
+// list is the user's (docs/protocol/task-workspace.md, "Who adds what").
+test('with Tasks on, the librarian adds no questions but still ticks off an open one', async () => {
+  let answer: unknown = {};
+  let store!: ProjectTaskStore;
+  const s = setup({
+    models: () => reply(answer),
+    tasks: (projects, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true, publish: () => {}, source: () => undefined, projectExists: (id) => Boolean(projects.find(id)) })),
+  });
+  const { h, repo, create, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], by: 'mike' });
+  const { thread } = create('Where should the app go next?');
+  answer = { projects: [p.id], reasons: { [p.id]: 'Plans the app' } };
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(8);
+  const open = store.create({ projectId: p.id, title: 'Ship on Android?', type: 'question', by: 'librarian' });
+  answer = { projects: [p.id], reasons: { [p.id]: 'Plans the app' }, questions: { [p.id]: [{ title: 'Charge for the app?' }] }, solved: { [open.id]: 'Yes, after iPhone' } };
+  await finish(thread.id, [path.join(app, 'plan.md')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.deepEqual(store.list({ projectId: p.id, all: true }).map((q) => [q.title, q.state]), [['Ship on Android?', 'done']]);
+});
+
 test('with project tasks on, the librarian adds open questions and ticks them off with the user\'s answer', async () => {
   let answer: unknown = {};
   let store!: ProjectTaskStore;
@@ -2894,12 +2918,15 @@ test('Tasks keeps ideas saved for later out of stale cleanup and attributes othe
   const saved = store.create({ projectId: p.id, list: 'Backlog', title: 'Try kayaking', by: 'you' });
   const next = store.create({ projectId: p.id, list: 'Up next', title: 'Pack shoes', by: 'you' });
   const old = store.create({ projectId: p.id, state: 'doing', title: 'Book a room', by: 'agent' });
-  close = Object.fromEntries([saved, next, old].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
+  // His own task is his to close, however long it sits and whatever list.
+  const own = store.create({ projectId: p.id, state: 'doing', title: 'Renew passport', by: 'you' });
+  close = Object.fromEntries([saved, next, old, own].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
   s.h.clock.advance(STALE_MS + TASKS_FIRST_MS);
   await tick(8);
   await s.librarian.keepTasks();
   assert.match(prompts.join(' '), /Book a room/);
-  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes/);
+  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes|Renew passport/);
+  assert.equal(store.get(own.id)?.state, 'doing');
   assert.equal(store.get(saved.id)?.state, 'todo');
   assert.equal(store.get(next.id)?.state, 'todo');
   assert.equal(store.get(old.id)?.state, 'done');

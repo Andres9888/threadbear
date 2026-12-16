@@ -716,10 +716,10 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
   const work = store.create({ projectId: 'p1', title: 'Add offline support', by: 'you', threadId: 'linked' });
   for (const id of ['new', 'linked']) {
     const brief = store.threadBrief(id) ?? '';
-    assert.match(brief, /substantial/i);
-    assert.match(brief, /independent/i);
-    assert.match(brief, /this turn/i);
-    assert.match(brief, /Needs you/);
+    assert.match(brief, /subtasks of an existing task, with why/);
+    assert.match(brief, /finished work/);
+    assert.match(brief, /top-level task only when the user asks/);
+    assert.match(brief, /schedule/);
     assert.match(brief, /end_turn\.next/);
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');

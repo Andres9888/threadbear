@@ -19,7 +19,18 @@ import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASK
 import { PROJECT_TASK_METADATA_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
-export const TASK_GUIDANCE = 'Track substantial features, projects and independent follow-ups. Skip routine steps, work you expect to finish this turn and duplicate Needs you asks. Always save what the user explicitly requests. Suggest optional ideas in end_turn.next.';
+// Who adds what (docs/protocol/task-workspace.md): the top level of the list is
+// the user's, agents work underneath it. update_tasks enforces the parts a
+// check can (threadbear-mcp.ts); this is the rest.
+export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps or finished work. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next. A check-back is a schedule.';
+// update_tasks' asked: the user's own words, found in what they said this
+// turn. Long enough to be a request, compared without case or spacing.
+const ASKED_MIN = 8;
+const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export function quotesUser(asked: string | undefined, said: string[]): boolean {
+  const quote = squash(asked ?? '');
+  return quote.length >= ASKED_MIN && said.some((text) => squash(text).includes(quote));
+}
 export const TASK_TYPES = ['task', 'question'] as const;
 export const TASK_STATES = ['todo', 'doing', 'waiting', 'done', 'dropped'] as const;
 type TaskType = (typeof TASK_TYPES)[number];

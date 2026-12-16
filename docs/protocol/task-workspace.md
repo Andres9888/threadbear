@@ -62,6 +62,33 @@ condition holds. Plans and work already completed do not qualify. A chat
 suggestion and its Tasks entry refer to one match. Opening an existing
 thread or preparing a new draft does not send a message.
 
+## Who adds what
+
+The top level of the list is the user's. Agents work underneath it. With
+the experiment on, update_tasks checks these rules, and that every task the
+call names exists, before writing anything. It refuses the whole call with
+a reason when:
+
+- an added task starts done or dropped, or a task added in the call is
+  edited to done or dropped in the same call. Finished work goes in the
+  reply. The runner's own `tasks.create` is not limited.
+- an agent adds a task with no parent, unless `asked` on that task quotes
+  (ignoring case, spacing and punctuation, at least 8 characters) something
+  the user said in the current turn. A message from a schedule or another
+  thread never counts, nor anything in a thread that outside text started
+  or reached, nor the brief of a thread the user didn't start. Otherwise
+  the agent offers the task in `next`, where Save as task adds it with one
+  click. The quote slows an agent down, it doesn't prove what the user
+  meant.
+- an edit drops a task the same call adds a subtask under.
+- an agent adds a subtask without details. Details say in a line why the
+  subtask matters to its parent.
+- an agent edits a subtask to have no parent.
+
+The librarian adds no questions with the experiment on, though it still
+closes open ones that a thread settles, and its stale cleanup skips any
+task the user added themselves. An agent's own check-back is a schedule.
+
 ## Task management by agents
 
 With the experiment enabled, agents can pass a task id to list_tasks for
@@ -82,6 +109,5 @@ the chosen projectIds and tags. The source thread stays unassigned so its
 activity cannot start the saved task. Long suggestions keep their original
 text in details. No message is sent.
 For an existing task agents link to it and record outcomes in its history.
-New tasks are for substantial work and independent follow-ups, or work
-the user explicitly asks to save. Keep routine steps and current Needs you
-requests in the thread.
+New subtasks are for milestones and research under a task the user has.
+Keep routine steps and current Needs you requests in the thread.

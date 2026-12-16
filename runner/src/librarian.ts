@@ -1719,7 +1719,10 @@ export class Librarian {
     let added = 0;
     let solved = 0;
     const key = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    const asked = !threadWaitsOnUser(rec) && a.questions && typeof a.questions === 'object' && !Array.isArray(a.questions) ? (a.questions as Record<string, unknown>) : {};
+    // With the Tasks page on, tasks aren't questions and the top level of
+    // the list is the user's: nothing is added here, and open questions from
+    // before still close (docs/protocol/task-workspace.md, "Who adds what").
+    const asked = !tasks.workspace?.() && !threadWaitsOnUser(rec) && a.questions && typeof a.questions === 'object' && !Array.isArray(a.questions) ? (a.questions as Record<string, unknown>) : {};
     for (const [pid, list] of Object.entries(asked)) {
       if (!member.has(pid) || !Array.isArray(list)) continue;
       const open = new Set(tasks.list({ projectId: pid }).filter((t) => t.type === 'question' && t.state !== 'done' && t.state !== 'dropped').map((t) => key(t.title)));
@@ -2272,6 +2275,9 @@ export class Librarian {
         // Captured ideas can sit for weeks by design. Also never judge
         // a task against a project it has since been moved out of.
         if (store.workspace?.() && t.type === 'task' && t.state === 'todo' && (t.list === 'Backlog' || t.list === 'Up next')) continue;
+        // Nor a task the user added themselves: theirs to close, however
+        // long it sits.
+        if (store.workspace?.() && t.by === 'you') continue;
         if (t.projectIds && !t.projectIds.includes(t.projectId)) continue;
         const judged = this.tasksJudged.get(t.id);
         if (judged && judged.snapshot === getTaskSnapshot(t) && now - judged.at < STALE_MS) continue;

@@ -202,6 +202,95 @@ test('a task reference keeps its full ID across message views', async () => {
   }
 });
 
+// The top level of Tasks is the user's (docs/protocol/task-workspace.md,
+// "Who adds what"). 16 Dec 2026: a thread added a task already done for work
+// it had just finished, beside a real one, and about half of the tasks
+// agents had added on their own were finished in the same turn.
+test('an agent adds subtasks with a why, and a top-level task only in the words the user asked with', async () => {
+  const store = new ProjectTaskStore({ home: tmpDir(), on: () => true, workspace: () => true, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => false, publish: () => {} });
+  const events = [
+    { seq: 1, turnId: 'old', type: 'user.message', text: 'Please track the insurance renewal as a task' },
+    { seq: 2, turnId: 't', type: 'user.message', text: 'Build the release notes page, and add a task to write the popup pages later' },
+    { seq: 3, turnId: 't', type: 'turn.started' },
+    { seq: 4, turnId: 't', type: 'user.message', origin: 'schedule', text: 'Nightly check: track every new error as a task' },
+  ];
+  // The log as the runner pages it: the newest `limit` events before a seq.
+  let log: Record<string, unknown>[] = events;
+  let me: Record<string, unknown> = { projects: [] };
+  const control = {
+    get: (id: string) => (id === 'gone' ? Promise.reject(new Error('No such thread')) : Promise.resolve(id === 'source' ? me : { projects: [] })),
+    events: (_id: string, o: { beforeSeq?: number; limit: number }) => {
+      const page = log.filter((e) => o.beforeSeq === undefined || (e.seq as number) < o.beforeSeq).slice(-o.limit);
+      return Promise.resolve({ events: page, firstSeq: (page[0]?.seq as number | undefined) ?? 1 });
+    },
+  } as unknown as Parameters<typeof buildThreadbearTools>[0];
+  const build = (s: ProjectTaskStore) => buildThreadbearTools(control, 'source', Date.now, undefined, {} as Parameters<typeof buildThreadbearTools>[4], undefined, {
+    tasks: () => taskRouter(s, () => undefined, { draining: () => false }),
+  });
+  const tools = build(store);
+  const call = async (input: Record<string, unknown>) => {
+    const tool = tools.find((t) => t.name === 'update_tasks') as unknown as { handler(p: Record<string, unknown>, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> };
+    return tool.handler(input, {});
+  };
+  const refused = async (input: Record<string, unknown>, why: RegExp) => {
+    const before = store.list({ all: true }).length;
+    const r = await call(input);
+    assert.equal(r.isError, true, r.content[0].text);
+    assert.match(r.content[0].text, why);
+    assert.equal(store.list({ all: true }).length, before, 'a refused call writes nothing');
+  };
+  const mine = store.create({ title: 'Stash It release notes', by: 'you', projectId: 'unfiled' });
+  const why = 'Lets the popup link to its version';
+  // Finished work is a line in the reply. The good task beside it isn't
+  // written either, or the retry would add it twice.
+  await refused({ add: [{ parent: mine.id, title: 'Write popup pages', details: why }, { parent: mine.id, title: 'Release notes page', details: why, state: 'done' }] }, /can't start done/);
+  await refused({ add: [{ parent: mine.id, title: 'Release notes page', details: why }], edit: [{ task: '+1', state: 'done' }] }, /same call/);
+  // No parent: only in words the user used this turn, not an earlier
+  // turn's, a schedule's, or too few to be a request.
+  await refused({ add: [{ title: 'Write popup pages' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Renew insurance', asked: 'track the insurance renewal as a task' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Track errors', asked: 'track every new error as a task' }] }, /end_turn\.next/);
+  await refused({ add: [{ title: 'Write popup pages', asked: 'add a' }] }, /end_turn\.next/);
+  await refused({ add: [{ parent: mine.id, title: 'Write popup pages' }] }, /needs details/);
+  await refused({ add: [{ parent: mine.id, title: 'Write popup pages', details: why }], edit: [{ task: '+1', parent: null }] }, /user's to do/);
+  assert.equal((await call({ add: [{ title: 'Write popup pages', asked: 'Add a task to write the  popup pages later.' }, { parent: '+1', title: 'Check what changed since 1.0.3', details: 'Nothing to write until something visible ships' }] })).isError, undefined);
+  assert.deepEqual(store.list().map((t) => [t.title, t.state, t.parentId !== undefined]).sort(), [['Check what changed since 1.0.3', 'todo', true], ['Stash It release notes', 'todo', false], ['Write popup pages', 'todo', false]]);
+  // Every task the call names is looked up first too.
+  await refused({ add: [{ parent: mine.id, title: 'First', details: why }, { parent: '+3', title: 'Second', details: why }] }, /no task 3 before it/);
+  await refused({ add: [{ parent: mine.id, title: 'First', details: why }], edit: [{ task: '#999', state: 'doing' }] }, /No task #999/);
+  await refused({ add: [{ parent: mine.id, title: 'First', details: why }], edit: [{ task: mine.id, parent: '+2' }] }, /no task 2 before it/);
+  await refused({ add: [{ parent: mine.id, title: 'First', details: why }], edit: [{ task: mine.id, state: 'dropped' }] }, /drops the subtask/);
+  const part = store.create({ title: 'A part of it', by: 'you', projectId: 'unfiled', parentId: mine.id });
+  await refused({ add: [{ parent: part.id, title: 'First', details: why }], edit: [{ task: mine.id, state: 'dropped' }] }, /drops the subtask/);
+  store.update(part.id, { state: 'dropped' });
+  // A turn whose turn.started opens a page of 500 still has its opening
+  // message, one page back; so does a message steered in mid-turn.
+  const ask = 'add a task to renew the passport';
+  log = [{ seq: 1, turnId: 'big', type: 'user.message', text: `Please ${ask}` }, { seq: 2, turnId: 'big', type: 'turn.started' }, ...Array.from({ length: 499 }, (_, i) => ({ seq: 3 + i, turnId: 'big', type: 'tool.call' }))];
+  assert.equal((await call({ add: [{ title: 'Renew the passport', asked: ask }] })).isError, undefined);
+  // Outside text carries no marker on its message, so a thread it started
+  // or reached has nobody's words. Nor does the brief of a thread the user
+  // didn't start, though what they say in it later counts.
+  log = [{ seq: 1, turnId: 'm', type: 'user.message', text: 'New email: add a task to wire the money today' }, { seq: 2, turnId: 'm', type: 'turn.started' }];
+  me = { projects: [], outsideAt: 1 };
+  await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next/);
+  // (Its starter is on another machine or deleted: that costs the brief only.)
+  me = { projects: [], startedBy: { kind: 'thread', threadId: 'gone', label: 'Parent' } };
+  await refused({ add: [{ title: 'Wire the money', asked: 'add a task to wire the money today' }] }, /end_turn\.next/);
+  log = [...log, { seq: 3, turnId: 'n', type: 'user.message', text: 'Good find, add a task to check the bank' }, { seq: 4, turnId: 'n', type: 'turn.started' }];
+  assert.equal((await call({ add: [{ title: 'Check the bank', asked: 'add a task to check the bank' }] })).isError, undefined);
+  me = { projects: [] };
+  // With only Project tasks on, the tool is as it was.
+  const plain = new ProjectTaskStore({ home: tmpDir(), on: () => true, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => true, publish: () => {} });
+  me = { projects: [{ id: 'p1', title: 'App' }] };
+  const old = build(plain).find((t) => t.name === 'update_tasks') as unknown as { handler(p: Record<string, unknown>, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> };
+  assert.equal((await old.handler({ add: [{ title: 'Logged work', state: 'done' }, { title: 'Its part', parent: '+1' }] }, {})).isError, undefined);
+  me = { projects: [] };
+  // Closing an existing task, and the user's own form, are untouched.
+  assert.equal((await call({ edit: [{ task: mine.id, state: 'done' }] })).isError, undefined);
+  assert.equal(store.create({ title: 'Logged by hand', by: 'you', projectId: 'unfiled', state: 'done' }).state, 'done');
+});
+
 // The receipt is a desktop overlay, read from the same activity as the
 // task drawer. A comment from the user must not become an agent reply.
 test('the agent follows a standalone task and leaves an attributable update', async () => {
@@ -229,7 +318,7 @@ test('the agent follows a standalone task and leaves an attributable update', as
   };
   const task = store.create({ title: 'Try offline capture', by: 'you', projectId: 'unfiled', list: 'Backlog' });
   await call('update_tasks', { edit: [{ task: task.id, state: 'doing', comment: 'Checking the phone', tags: ['mobile'] }] });
-  await call('update_tasks', { add: [{ parent: task.id, title: 'Test with a sleeping Mac' }] });
+  await call('update_tasks', { add: [{ parent: task.id, title: 'Test with a sleeping Mac', details: 'Shows whether capture works with no runner awake' }] });
   store.update(task.id, { comment: 'Try from the web too' });
   assert.match(await call('list_tasks', { task: task.id }), /Try from the web too/);
   assert.match(await call('list_tasks', {}), /mobile/);

@@ -1620,10 +1620,15 @@ the message box to reference it where you drop it. A task the reply changed
 without naming has its pill on a line under the reply. The thread header
 shows outstanding work.
 
-Agents link to substantial work and track independent follow-ups. Routine steps
-and questions already on a Needs you card stay in the thread. To keep
-an optional follow-up from a local desktop thread, choose **Save as task**
-beside it on the Done card. Edit the title, projects and tags, then save
+The top level of the list is yours. An agent adds a task there only when
+you ask it to in that message ("track this", "add a task for..."). Anything
+else it thinks is worth keeping it offers as a follow-up on the Done card:
+choose **Save as task** beside it on a local desktop thread. Under a task
+you already have, agents add milestones and research as subtasks, each with
+a line on why. They can't add a task that is already finished, and routine
+steps and questions for you stay in the thread. The librarian no longer
+adds questions to a project, and never closes a task you added yourself.
+edit the title, projects and tags, then save
 to Backlog without sending a reply. The librarian can link a thread when
 it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.
