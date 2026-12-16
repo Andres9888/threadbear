@@ -4627,6 +4627,10 @@ function listTaskActivity(p) {
   const base = { threadId, taskId: 't_demo0006', by: 'agent', createdAt: threads.get(threadId)?.events.at(-1)?.ts ?? iso() };
   const items = [
     { ...base, id: 'comparison', kind: 'created', body: 'Created Compare SQLite and plain files' },
+    { ...base, id: 'details', kind: 'updated', body: 'Changed description · Changed links' },
+    { ...base, id: 'started', kind: 'updated', body: 'To do → In progress' },
+    { ...base, id: 'finished', kind: 'updated', body: 'In progress → Done' },
+    { ...base, id: 'reopened', kind: 'updated', body: 'Done → To do' },
     { ...base, id: 'files', kind: 'comment', body: 'Plain files keep one thread per file and are easier to inspect.' },
     ...taskComments,
   ];

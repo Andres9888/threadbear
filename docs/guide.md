@@ -1594,7 +1594,9 @@ it in **Backlog**. Add it to one or more projects now or leave that for later.
 A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.
 
-Open a task to read its changes and comments together. A comment stays on
+Open a task to read its changes and comments together. On desktop, each
+entry shows how long ago it happened. Hover over the time for the exact
+date and time. Status changes show the icon for the new status. A comment stays on
 the task without waking a thread. On desktop, a task an agent names in a reply
 (#12) is a pill with its status and the first words of its title, so it
 isn't taken for a pull request. Click it to open the task. A task the reply

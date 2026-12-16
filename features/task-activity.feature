@@ -6,6 +6,8 @@ Feature: Task activity inside a thread
   the details drawer.
   In the header menu, a long title shortens to fit beside its status.
   The whole title and status remain available to screen readers.
+  The drawer shows all edits, status changes and comment cards together.
+  Each has an icon and a relative time. Hovering shows the local date and time.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -27,6 +29,9 @@ Feature: Task activity inside a thread
     Then the thread has 1 task control named "Close task details (Esc)"
     When I comment "Keep the files readable" in the task drawer
     Then the comparison task has one comment from me saying "Keep the files readable"
+    # Creation, a minor edit, three status changes and the original comment.
+    And the thread has 6 task controls named "View the source thread"
+    And the thread has 0 task controls named "Show Everything for this task"
 
   @projects.tasks @task-workspace
   Scenario: A task named in a reply is a pill in its words, and a pull request's number is not
