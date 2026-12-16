@@ -13,6 +13,14 @@ set -euo pipefail
 URL=$1 SEED=$2 OUT=$3
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$OUT"
+# An Xcode update (the App Store does them by itself) leaves its first-launch
+# packages to install, which needs an admin password: until then xcodebuild
+# and simctl wait on it, and the 16 Dec run sat there two hours with an empty
+# log. Say so and stop instead.
+if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
+  echo "Xcode $(xcodebuild -version 2>/dev/null | head -1) needs its first-launch setup on $(hostname -s): sudo xcodebuild -runFirstLaunch"
+  exit 1
+fi
 NAME="Threadbear Parity"
 SIM=$(xcrun simctl list devices available | grep -F "    $NAME (" | grep -oE "[0-9A-F-]{36}" | head -1 || true)
 if [[ -z "$SIM" ]]; then
