@@ -2694,7 +2694,13 @@ reach the card. Codex threads get the same follow-up (not after `/compact`
 or `/review`). An agent that doesn't take MCP servers over HTTP never gets `end_turn`, so
 its card is still read from the reply. Cursor can't be told to always ask, so its Ask, Auto
 and Plan first threads run in its read-only modes and can't change
-anything; to let Cursor change files, use Full access. Grok's own settings
+anything; to let Cursor change files, use Full access. Cursor also won't
+open a folder you haven't trusted in it. A Full access thread trusts its
+folder for you, as answering Cursor's own question would, and the folder
+stays trusted. An Ask, Auto or Plan first thread in a folder Cursor doesn't
+trust stops before Cursor starts and says so, as a trusted folder's own
+Cursor settings take effect before anything asks you: use Full access, or
+run `agent` in the folder in Terminal and pick Trust this workspace. Grok's own settings
 (including your `~/.claude/settings.json`, which it reads) can tell it to
 go ahead by itself, so Threadbear starts it with a hook of its own that
 sends every write, command, web search and MCP tool call to you first,

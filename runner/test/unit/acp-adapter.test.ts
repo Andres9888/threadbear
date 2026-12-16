@@ -10,7 +10,7 @@ import path from 'node:path';
 import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, runUsageCli, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import { harnessLimitBanner, outOfUsage, usageLimitReply, type AcpTimings } from '../../src/adapters/acp/connection.ts';
-import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, newConfigScan, opencodeEnv } from '../../src/adapters/acp/agents.ts';
+import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, cursorTrusts, firstSignedIn, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, newConfigScan, opencodeEnv } from '../../src/adapters/acp/agents.ts';
 import { antigravityMcpCall } from '../../src/adapters/acp/agy-mcp-call.ts';
 import { isAgyAuthError } from '../../src/adapters/acp/agy-usage.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
@@ -59,6 +59,10 @@ function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, 
   made.push(root);
   const cwd = path.join(root, 'work');
   fs.mkdirSync(cwd);
+  // Cursor's settings, with the thread's folder trusted (trustForCursor):
+  // a test of an untrusted one takes the mark away.
+  const cursorData = path.join(root, 'cursor');
+  const cursorMark = trustForCursor(cursorData, cwd);
   const logFile = path.join(root, 'agent.log');
   const account: Account = { id: 'opencode-main', provider: 'opencode', title: 'OpenCode', configDir: root };
   const outputs: AdapterOutput[] = [];
@@ -94,7 +98,7 @@ function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, 
     binary: () => FAKE,
     registry: new ProcessRegistry(path.join(root, 'run'), nullLogger),
     log: nullLogger,
-    env: { PATH: process.env.PATH, FAKE_ACP_LOG: logFile, ...o.env },
+    env: { PATH: process.env.PATH, FAKE_ACP_LOG: logFile, CURSOR_DATA_DIR: cursorData, ...o.env },
     timings: { closeWaitMs: 300, ...o.timings },
     ...(o.toolsFor ? { toolsFor: o.toolsFor } : {}),
     ...(o.mcpServers ? { mcpServers: o.mcpServers } : {}),
@@ -116,7 +120,16 @@ function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, 
   const nextResult = () => new Promise<void>((r) => results.push(r));
   const exited = () => (exitedWith !== null ? Promise.resolve() : new Promise<void>((r) => exitWaiters.push(r)));
   const log = (): Record<string, unknown>[] => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { root, cwd, adapter, start, cards, questions, outputs, nextResult, exited, log, account, exitError: () => exitedWith, unreceivedAtExit: () => unreceivedAtExit };
+  return { root, cwd, cursorData, cursorMark, adapter, start, cards, questions, outputs, nextResult, exited, log, account, exitError: () => exitedWith, unreceivedAtExit: () => unreceivedAtExit };
+}
+
+// Marks a folder trusted in Cursor's settings folder as Cursor does, and
+// says where the mark is.
+function trustForCursor(data: string, folder: string): string {
+  const dir = path.join(data, 'projects', fs.realpathSync(folder).replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, ''));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '.workspace-trusted'), '{}');
+  return path.join(dir, '.workspace-trusted');
 }
 
 async function until(cond: () => boolean, ms = 3000): Promise<void> {
@@ -417,6 +430,63 @@ test('Cursor fails closed if it can\'t be put in a read-only mode', async () => 
   r.start();
   await r.exited();
   assert.match(String(r.exitError()), /ask mode/);
+});
+
+test('Cursor is started with --trust only for a Full thread or a job folder of our own', () => {
+  assert.deepEqual(ACP_AGENTS.cursor.args({ trusted: true }), ['acp', '--trust']);
+  assert.deepEqual(ACP_AGENTS.cursor.args({ jobFolder: true }), ['acp', '--trust']);
+  assert.deepEqual(ACP_AGENTS.cursor.args({}), ['acp']);
+  assert.deepEqual(ACP_AGENTS.cursor.args(), ['acp']);
+});
+
+test("Cursor's folder trust: its own mark, or a folder above's, but never home's or a folder above home", () => {
+  const root = tmp();
+  made.push(root);
+  const home = path.join(fs.realpathSync(root), 'Users', 'me');
+  const data = path.join(root, 'cursor');
+  const work = path.join(home, 'dev', 'app', 'src');
+  fs.mkdirSync(work, { recursive: true });
+  const env = { CURSOR_DATA_DIR: data };
+  assert.equal(cursorTrusts(work, env, home), false, 'nothing marked');
+  const own = trustForCursor(data, work);
+  assert.equal(cursorTrusts(work, env, home), true);
+  fs.rmSync(own);
+  const above = trustForCursor(data, path.join(home, 'dev'));
+  assert.equal(cursorTrusts(work, env, home), true, 'a folder above counts');
+  fs.rmSync(above);
+  trustForCursor(data, home);
+  assert.equal(cursorTrusts(work, env, home), false, 'home trusted is not everything in it trusted');
+  assert.equal(cursorTrusts(path.join(root, 'gone'), env, home), false, 'a folder not there');
+  assert.equal(cursorTrusts(work, { CURSOR_DATA_DIR: path.join(root, 'elsewhere') }, home), false, 'read from the data dir Cursor would use');
+});
+
+test('Cursor refuses an asking thread in a folder it does not trust, and says how to go on; Full goes ahead', () => {
+  const root = tmp();
+  made.push(root);
+  const env = { CURSOR_DATA_DIR: path.join(root, 'cursor') };
+  const refuses = ACP_AGENTS.cursor.refuses!;
+  for (const mode of ['ask', 'auto', 'plan'] as const) assert.match(refuses({ cwd: root, mode, env }) ?? '', /Full access.*`agent` in this folder/s, mode);
+  assert.equal(refuses({ cwd: root, mode: 'full', env }), undefined);
+  assert.equal(refuses({ cwd: root, mode: 'ask', trusted: true, env }), undefined, 'a process that started trusted stays so');
+  trustForCursor(env.CURSOR_DATA_DIR, root);
+  assert.equal(refuses({ cwd: root, mode: 'ask', env }), undefined);
+});
+
+test('a Cursor Ask thread in a folder Cursor does not trust never starts it', () => {
+  const r = rig({ mode: 'ask', env: { FAKE_ACP_NAME: 'Cursor' }, agent: ACP_AGENTS.cursor });
+  fs.rmSync(r.cursorMark);
+  assert.throws(() => r.start(), /trust/);
+});
+
+test('a Cursor thread started in Full in an untrusted folder can come down to Ask', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_NAME: 'Cursor' }, agent: ACP_AGENTS.cursor });
+  fs.rmSync(r.cursorMark);
+  const s = r.start();
+  await ready(r, s);
+  await s.setPermissionMode('ask');
+  assert.deepEqual(events(r.outputs, 'system.note'), [], 'started with --trust, so the folder is trusted for its life');
+  await turn(r, s, 'hello');
+  assert.ok(r.log().some((l) => (l.set as { mode?: string } | undefined)?.mode === 'ask'));
 });
 
 test('Cursor runs Ask threads in its read-only mode', async () => {
