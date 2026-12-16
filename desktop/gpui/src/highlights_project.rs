@@ -6,6 +6,7 @@ use crate::highlights::{
     icon, tipped, tipped_as, MenuAction, MenuItem, Palette, SidePane, LEADING, TRAILING,
 };
 use crate::project_tasks::TaskUndo;
+use crate::projects::ProjectSubView;
 use crate::{call, style};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -683,7 +684,9 @@ impl SidePane {
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(app) = this.app.upgrade() {
-                        app.update(cx, |app, cx| app.open_project_page(&open_id, cx));
+                        app.update(cx, |app, cx| {
+                            app.open_project_subview(&open_id, ProjectSubView::Tasks(None), cx)
+                        });
                     }
                 })),
             );
