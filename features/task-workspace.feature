@@ -110,7 +110,8 @@ Feature: Tasks across projects
     And I press the control "Save as task: Turn on the lint rule that sorts imports"
     Then the thread has 1 task control named "Choose projects for this task"
     When I press the control "Save to Backlog without starting a thread"
-    Then the card in the composer says "Done"
+    Then the thread has 0 task controls named "Choose projects for this task"
+    And the card in the composer says "Done"
     And the task "Turn on the lint rule that sorts imports" is todo with 0 linked threads
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"

@@ -16,6 +16,8 @@ const startingScriptedTurns = process.env.MOCK_SCRIPTED_TURNS;
 
 setDefaultTimeout(90_000);
 
+type CheckResult<T> = T | undefined | false | null | '' | 0;
+
 export class ThreadbearWorld extends World {
   app: Driver;
   /** Remove a scenario's files only after the app and its shells have ended. */
@@ -44,12 +46,14 @@ export class ThreadbearWorld extends World {
   }
 
   /** Waits until a dump passes `check` (it's slow to land, as everything is). */
-  async until<T>(what: string, check: (d: Dump) => T | undefined | false | null | '' | 0, ms = 15_000): Promise<T> {
+  async until<T>(what: string, check: (d: Dump) => CheckResult<T> | Promise<CheckResult<T>>, ms = 15_000): Promise<T> {
     const deadline = Date.now() + ms;
     let last: Dump | undefined;
     for (;;) {
       last = await this.app.dump();
-      const got = check(last);
+      // Some checks ask the mock runner or read the window’s controls.
+      // The promise itself is truthy even when the answer is false.
+      const got = await check(last);
       if (got) return got;
       if (Date.now() > deadline) throw new Error(`Never saw: ${what}\n\n${describe(last)}`);
       await sleep(120);

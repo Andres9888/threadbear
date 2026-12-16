@@ -88,6 +88,7 @@ Feature: The open card in the composer
   @card.done
   Scenario: Scrolling past the open done card shows a sticky bar with Jump, Archive and picked follow-ups
     When I open the thread "Morning brief"
+    And I click "Highlights" in the right rail
     And the agent there finishes a long reply that is done with follow-ups
     Then the open decision card is on screen with no sticky bar
     When I tick follow-up 1 on the card
