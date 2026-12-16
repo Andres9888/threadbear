@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readYearToken } from '../../year-token.ts';
-import { denySecrets, outsideDenies, protectedRunnerPaths, unsafeSecretsSandbox } from '../../secrets-guard.ts';
+import { denySecrets, listProtectedTokenPaths, outsideDenies, protectedRunnerPaths, unsafeSecretsSandbox } from '../../secrets-guard.ts';
 import { FOLLOW_CHECKOUT_REFUSED, followCheckoutDenies, inProtectedFollowTarget } from '../../main-vouch.ts';
 import { defaultHome } from '../../config.ts';
 import { nativeSandboxProblem } from '../../sandbox-ready.ts';
@@ -1141,7 +1141,7 @@ class ClaudeSession implements AgentSession {
       enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
       allowUnsandboxedCommands: false, excludedCommands: [],
       enableWeakerNestedSandbox: false, allowNestedUserNamespaces: false, allowAppleEvents: false,
-      filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies(), ...outside], disabled: false },
+      filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...new Set([...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies(), ...outside])], disabled: false },
       network: { allowedDomains: ['*'], allowAllUnixSockets: true, allowLocalBinding: true },
     };
   }
@@ -1162,7 +1162,9 @@ class ClaudeSession implements AgentSession {
   // its script can appear, while this CLI runs.
   private outsideSent: string[] | undefined;
   private outsideNow(): string[] {
-    return outsideDenies(this.platform, this.opts.env?.THREADBEAR_HOME ?? defaultHome());
+    const home = this.opts.env?.THREADBEAR_HOME ?? defaultHome();
+    // An account added during this session changes both sandbox lists.
+    return [...outsideDenies(this.platform, home), ...listProtectedTokenPaths(home)];
   }
   private outsideDenies(): string[] {
     this.outsideSent ??= this.outsideNow();

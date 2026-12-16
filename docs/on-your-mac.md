@@ -628,9 +628,11 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   (`runner/src/year-token.ts`, `desktop/core/src/claude_token.py`): Year-long
   token… on a Claude login's row in Usage opens Terminal on `claude
   setup-token` for that login, run by a small Python helper inside the app
-  (`/usr/bin/python3`). It writes `threadbear-token.json` in that login's own
-  folder (only you can read it), with the token and when it was made. The
-  runner watches each Claude login's folder for that one file, so the row
+  (`/usr/bin/python3`). It writes the token and its creation time to
+  `secrets/claude-year-<hash>.json` (0600). The hash identifies the login
+  folder by path, device and inode. The runner moves older
+  `threadbear-token.json` files there, then removes the old copies.
+  It watches both locations for changes, so the row
   changes as soon as it's made, and reads it and gives the token to that login's Claude Code as
   `CLAUDE_CODE_OAUTH_TOKEN`, and to nothing else. Delete the file to go back
   to the login's normal sign-in. For a login on another of your machines
@@ -654,8 +656,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   HKDF-SHA256, AES-256-GCM) and sends them through the backend, which only
   ever holds the sealed bytes, and only until that runner has taken them.
   That runner opens them with the private key in its `secrets/` folder and
-  makes a login folder for each in its data folder's `accounts/`
-  (`claude-<n>`: the token file only you can read, a `.claude.json` that is
+  keeps the tokens there. It makes a login folder for each in `accounts/`
+  (`claude-<n>`, with a `.claude.json` that is
   its own with this login's profile, links to its own `~/.claude`'s
   `CLAUDE.md`, `settings.json` and `skills`, and a `threadbear-shared.json`
   marker), and notes when the newest share it took was sent in
@@ -1444,7 +1446,7 @@ same checks as waiting for a thread. The first match stops the remaining checks.
 - Token Stats' files, if you have that app, and any logins you've added
   under `accounts` in its data folder (`claude-1`, `codex-1`...). Also each
   folder listed in runner.json's `claudeLogins`, as for those: its `.claude.json` (for the email),
-  `settings.json` (the model) and `threadbear-token.json` if there is one,
+  `settings.json` (the model) and any old `threadbear-token.json` to move,
   and Claude runs with `CLAUDE_CONFIG_DIR` set to it
   (`runner/src/claude-logins.ts`, `runner/src/accounts.ts`).
 - The GPUI app's setup cards, the first time it opens (or from Help > Set

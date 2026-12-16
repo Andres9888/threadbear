@@ -756,6 +756,7 @@ test('the uploader never follows a redirect with the bytes, nor posts them in th
 
 import { BUTTONS_API_VERSION, COMMAND_ATTEMPT_API_VERSION, LOGIN_NOTES_API_VERSION, MESSAGE_CHARS, PLAN_API_VERSION, PLAN_CHARS, toMessageDoc, toolLine, inputSummary, WokeRows, WOKE_BY_API_VERSION, type Command, type MessageDoc } from '../../src/sync.ts';
 import { remoteAllowRefused, remoteCardShowsAll } from '../../src/tools.ts';
+import { useYearTokenHome } from '../../src/year-token.ts';
 import { applyShared, sharedFolders } from '../../src/login-share.ts';
 
 type Fake = { h: ReturnType<typeof makeHarness>; sync: ConvexSync; calls: Call[]; push: (value: unknown) => void; applied: string[]; landed: Call[] };
@@ -5055,10 +5056,12 @@ test("logins.sealKey and logins.share calls: only the main Mac's reach them, and
 // the next heartbeat asks for #3 again with the same attempt, which the
 // backend answers yes. It ran then and put the logins back, with the main
 // Mac never sending again. Through the real applyShared, made-up tokens.
-test('logins.share: a lost take that runs after a later share landed is refused, and puts no login back', async () => {
+test('logins.share: a lost take that runs after a later share landed is refused, and puts no login back', async (t) => {
+  t.after(() => useYearTokenHome(undefined));
   for (const [label, fourth, left] of [['switched off', [], []], ['one removed, left on', ['b@example.com'], ['b@example.com']]] as const) {
     const dir = tmpDir();
     const layout = { accountsDir: path.join(dir, 'accounts'), claudeMainDir: path.join(dir, '.claude'), claudeMainJson: path.join(dir, '.claude.json') };
+    useYearTokenHome({ home: dir, ...layout });
     const takenBy = new Map<string, unknown>();
     let lose = 's3';
     const { sync, push, calls, h } = setupFull({

@@ -2163,14 +2163,15 @@ only sign in this Mac.
 To stop signing in every month, a Claude login's row in Usage has
 Year-long token…. It opens Terminal on `claude setup-token` for that login:
 sign in once, and from then on the login runs on a token that lasts a year.
-Threadbear keeps it in a file in that login's own folder
-(`threadbear-token.json`, which only you can read) and gives it to that
-login's Claude Code and nothing else. The row then says "Year-long token
+Threadbear keeps each login's token in a separate file under `secrets/`
+in the runner's data folder. It moves older tokens there automatically
+and gives each token only to that login's Claude Code. The row then says "Year-long token
 until" the day, with a burst of confetti if Usage is open, and three days before that it warns as a sign-in does, with
 New token…. A token can only run models, so claude.ai's own connectors and
 Remote Control don't work on that login; MCP servers you set up yourself
-still do, and so do the usage numbers. To go back to signing in, delete
-that file.
+still do, and so do the usage numbers. To go back to signing in, remove that login's `claude-year-…json`
+file from `secrets/`. The file's `madeAt` date is one year before the
+expiry shown in Usage.
 
 A login on another of your machines (a second Mac, a Linux box, a Windows PC) gets
 one from Settings > Runners: open that machine's card, and its Claude logins

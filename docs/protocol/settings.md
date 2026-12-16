@@ -608,9 +608,11 @@ thread to another login when the one it's on runs out of room.
   a login in with Year-long token… on its Usage row: the app opens
   Terminal on its own helper (`desktop/core/src/claude_token.py`), which
   runs `claude setup-token` for that login and writes
-  `threadbear-token.json` in the login's folder (0600: `{ token, madeAt }`).
+  a private file under the runner's `secrets/` for that login (0600,
+  `{ token, madeAt }`). The runner moves existing `threadbear-token.json`
+  files there and protects the old paths too.
   Not settings.json's `env`, which Mike's logins share through symlinks.
-  The runner watches each Claude login's folder for that file, so it
+  The runner watches the protected folder and the old login folders, so it
   sees it as soon as it lands (or at its 10-second rescan where a folder
   can't be watched), sets `yearToken`, and passes the token to that login's CLI as
   `CLAUDE_CODE_OAUTH_TOKEN` (cliEnv), where it takes over from the
@@ -643,7 +645,7 @@ thread to another login when the one it's on runs out of room.
   state is the page's. The runner checks the code's shape and state
   again, types it in, then Enter on its own half a second later (sent
   together, setup-token shows the code and never takes it), and the
-  helper writes `threadbear-token.json` (0600) from what setup-token
+  helper writes the protected token file (0600) from what setup-token
   prints, as the Terminal helper does. The runner's watch picks the file
   up as for any token. The token never leaves that machine: not in an
   answer, Convex, the relay, the app or the log. The code is single-use
@@ -697,14 +699,14 @@ thread to another login when the one it's on runs out of room.
       `threadbear-shared.json`, `{ email, sharedAt }`): the token file is
       rewritten if it differs (`updated`), else `same`;
     - another Claude login there with that email: if its
-      `threadbear-token.json` holds exactly this token (copied by hand),
+      protected file holds exactly this token (copied by hand),
       it gets the marker and is taken on (`adopted`); otherwise it was
       signed in there by hand and is left alone (`here`);
     - none: a new `claude-<n>` in the data folder's `accounts/` (`n` the
       first number no login folder there or in Token Stats' folder has),
-      made as a hidden temp folder and renamed into place, holding
-      `threadbear-token.json` (0600, the folder made private first on
-      Windows), `.claude.json` (that runner's own claude-main
+      made as a hidden temp folder and renamed into place after the
+      runner saves the token in `secrets/` (0600). The folder holds
+      `.claude.json` (that runner's own claude-main
       `.claude.json` with `oauthAccount` replaced by this Mac's, `{}`
       when it has none; the runner reads the email from it), links named
       `CLAUDE.md`, `settings.json` and `skills` to claude-main's folder

@@ -2298,7 +2298,13 @@ impl Threadbear {
                 sign_in::file_safe(&account.id)
             ));
             let script = if year {
-                sign_in::sign_in_for_a_year_script(&account, &path, &command, &name)
+                sign_in::sign_in_for_a_year_script(
+                    &account,
+                    &path,
+                    &command,
+                    &name,
+                    &threadbear_client::config::RunnerConfig::from_env().home,
+                )
             } else {
                 sign_in::script_named(&account, &path, &command, &name)
             };
@@ -2315,7 +2321,7 @@ impl Threadbear {
 
     /// Year-long token… on a Claude login's Usage row: Terminal on
     /// `claude setup-token` for that login, through the app's own helper,
-    /// which keeps the token in the login's folder (sign_in::token_script).
+    /// which keeps the token in the runner's secrets folder (sign_in::token_script).
     /// The runner sees the new file on its next look at the logins.
     pub(crate) fn make_year_token(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(account) = self
@@ -2349,7 +2355,14 @@ impl Threadbear {
                 "threadbear-token-{}.command",
                 sign_in::file_safe(&account.id)
             ));
-            let written = write_script(&file, &sign_in::token_script(&account, &path));
+            let written = write_script(
+                &file,
+                &sign_in::token_script(
+                    &account,
+                    &path,
+                    &threadbear_client::config::RunnerConfig::from_env().home,
+                ),
+            );
             this.update(cx, |this, cx| match written {
                 Ok(()) => crate::open_gate::open_own(&file, cx),
                 Err(e) => {

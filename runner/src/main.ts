@@ -7,7 +7,7 @@ import './win32-hide.ts';
 // Before any patch can run: patch trust reads files through its own copy of
 // node:fs, taken here (trusted-fs.ts, Daybreak 220).
 import './trusted-fs.ts';
-import { onYearToken } from './year-token.ts';
+import { onYearToken, useYearTokenHome } from './year-token.ts';
 import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
 import { execFile } from 'node:child_process';
@@ -249,6 +249,8 @@ async function main(): Promise<void> {
   // nothing to stop it, kept across restarts (patch-exposure.ts).
   setExposure(new Exposure({ file: path.join(cfg.home, 'patch-exposure.json') }));
   process.on('exit', () => exposure().flush());
+
+  useYearTokenHome(cfg, !copyOfReal && !errorEnv.devRunner);
 
   // Box mode's first step, before anything else talks to the backend: the
   // boot exchange, then the thread's folder (a clone, or its last save).
