@@ -96,6 +96,63 @@ function rig(o: { mode?: PermissionMode; deny?: boolean; agent?: AcpAgent; opts?
   return { root, cwd, s, adapter, cards, outputs, turn, log, exitError: () => exitedWith };
 }
 
+function finishGrokTask(session: AcpSession): void {
+  const { proc } = session as unknown as { proc: { notify(method: string, params: unknown): void } };
+  proc.notify('_test/wakeGate', { key: 'finish-task' });
+}
+
+test('a follow-up queued before the Grok result waits for a wake in the same read', async () => {
+  const r = rig();
+  const first = r.turn('grok-wake');
+  r.s.send({ id: 'queued', text: 'later', images: [] });
+  await first;
+  await until(() => JSON.stringify(r.outputs).includes('wake started'));
+  assert.deepEqual(r.s.unstarted(), ['queued']);
+  finishGrokTask(r.s);
+  await until(() => r.outputs.some((o) => o.kind === 'result' && o.result.answers === 'queued'));
+  assert.equal(r.log().filter((l) => l.prompt === 'later').length, 1);
+});
+
+test('Stop during a Grok task cancels it and keeps a queued message unread', { timeout: 5000 }, async () => {
+  const r = rig();
+  await r.turn('grok-wake');
+  await until(() => JSON.stringify(r.outputs).includes('wake started'));
+  const done = r.turn('later');
+  await new Promise((resolve) => setImmediate(resolve));
+  const unread = r.s.unstarted();
+  await r.s.interrupt();
+  await until(() => r.log().some((l) => l.cancelled));
+  finishGrokTask(r.s);
+  await done;
+  const last = r.outputs.filter((o) => o.kind === 'result').at(-1);
+  assert.equal(last?.result.outcome, 'interrupted');
+  assert.equal(unread.length, 1);
+  assert.deepEqual(last?.result.unreceived, unread);
+  assert.ok(!r.log().some((l) => l.prompt === 'later'));
+});
+
+for (const followUp of ['exec echo next', 'no-submit']) {
+  test(`Grok finishes its background prompt before the follow-up (${followUp})`, { timeout: 5000 }, async () => {
+    const r = rig();
+    await r.turn('grok-wake');
+    await until(() => JSON.stringify(r.outputs).includes('wake started'));
+    const done = r.turn(followUp);
+    await new Promise((resolve) => setImmediate(resolve));
+    const held = r.s.unstarted();
+    finishGrokTask(r.s);
+    await done;
+    assert.equal(held.length, 1);
+    assert.ok(r.outputs.some((o) => o.kind === 'event' && o.event.type === 'reasoning' && o.event.text.endsWith('wake finished')));
+    assert.equal(r.log().filter((l) => String(l.prompt).endsWith(followUp)).length, 1);
+    if (followUp === 'no-submit') {
+      assert.match(r.exitError()?.message ?? '', /didn't run/);
+    } else {
+      assert.equal(r.exitError(), null);
+      assert.deepEqual(r.cards.map((c) => c.name), ['shell']);
+    }
+  });
+}
+
 // ---- Asking
 
 test('without the hook the pretend Grok writes unasked, as the real one did in auto mode', async () => {

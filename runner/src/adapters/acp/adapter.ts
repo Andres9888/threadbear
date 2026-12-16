@@ -813,6 +813,8 @@ export class AcpSession implements AgentSession {
   // anything in a turn (Grok's guard), and whether it has been this turn.
   private guard?: string;
   private guardSeen = false;
+  // Grok processes task results as prompts of its own between our requests.
+  private grokTask?: { promptId: string; done: Promise<void>; finish: () => void };
   // Whether the agent trusted the folder when this process started (Grok).
   private trusted = false;
   // The program this session runs, for a refusal that depends on its version.
@@ -1225,7 +1227,7 @@ export class AcpSession implements AgentSession {
 
   private notification(method: string, params: unknown): void {
     if (this.guard && !this.replaying && this.checkGuard(method, params)) return;
-    if (!this.replaying) this.noteFailure(method, params);
+    if (!this.replaying && !this.grokTask) this.noteFailure(method, params);
     if (method !== 'session/update' || !isPlainObject(params)) {
       if (!this.replaying && this.isTurnProgressNotification(method, params)) {
         this.watch.send({ kind: 'progress', ...(method === 'opencode/retry' || method === 'opencode/compaction' ? {} : { aside: true as const }) });
@@ -1656,10 +1658,27 @@ export class AcpSession implements AgentSession {
   private checkGuard(method: string, params: unknown): boolean {
     if (!isPlainObject(params) || !isPlainObject(params.update)) return false;
     const u = params.update;
+    const grokNote = method.endsWith('x.ai/session_notification') && params.sessionId === this.sessionId;
+    if (grokNote && u.sessionUpdate === 'turn_completed' && this.grokTask && u.prompt_id === this.grokTask.promptId) {
+      this.emit(this.normalizer.flush());
+      this.guardSeen = false;
+      this.grokTask.finish();
+      this.grokTask = undefined;
+      return true; // A background error belongs to that task, too.
+    }
     if (method.endsWith('x.ai/session_notification') && u.sessionUpdate === 'hook_execution' && (u.event_name === 'user_prompt_submit' || u.event_name === 'pre_tool_use')) {
       const ran = Array.isArray(u.runs) && u.runs.some((r) => isPlainObject(r) && typeof r.name === 'string' && r.name.startsWith(`plugin/${this.guard}/`));
       if (ran) {
-        if (u.event_name === 'user_prompt_submit') this.guardSeen = true;
+        if (u.event_name === 'user_prompt_submit') {
+          this.guardSeen = true;
+          if (grokNote && typeof u.prompt_id === 'string' && u.prompt_id.startsWith('task-completed-')) {
+            if (this.grokTask?.promptId !== u.prompt_id) {
+              this.grokTask?.finish();
+              const { promise, resolve } = Promise.withResolvers<void>();
+              this.grokTask = { promptId: u.prompt_id, done: promise, finish: resolve };
+            }
+          }
+        }
         return false;
       }
       return this.guardMissing();
@@ -2707,6 +2726,15 @@ export class AcpSession implements AgentSession {
         this.effortChanged = false;
         await this.applyEffort(this.effort);
       }
+      // Grok queues a prompt behind any task completion it is processing.
+      // Keep our message unread (and the task's hook intact) until then.
+      // The ordinary turn watch covers silence, approvals and Stop here too.
+      if (this.guard) await this.proc.drainReceivedLines();
+      while (this.grokTask && !turn.interrupted && this.turn === turn) {
+        this.watch.send({ kind: 'dispatch' });
+        await this.grokTask.done;
+      }
+      if (this.turn !== turn || this.state !== 'turn') return;
       // Stop pressed during the setup above: nothing has reached the model.
       if (turn.interrupted) throw new Error('Stopped');
       this.guardSeen = false;
@@ -2732,6 +2760,8 @@ export class AcpSession implements AgentSession {
       // so the adapter asks in one more prompt, in the same turn. Flush the
       // reply written so far and tell the runner first, so words from here are
       // dropped like any after end_turn and the reply already written stands.
+      if (this.guard && this.owesEndTurn(turn, r?.stopReason)) await this.proc.drainReceivedLines();
+      if (this.turn !== turn || this.state !== 'turn') return;
       if (this.owesEndTurn(turn, r?.stopReason)) {
         this.closeOpenMcpCalls('Stopped');
         this.emit(this.normalizer.closeOpen('Stopped'));
@@ -2809,7 +2839,7 @@ export class AcpSession implements AgentSession {
   // helper, nor when an unread message is queued as the next prompt, nor
   // while OpenCode background shells or sub-agents are running or waking.
   private owesEndTurn(turn: Turn, stop: string | undefined): boolean {
-    if (turn.interrupted || turn.endTurnTaken || turn.unreadYield || turn.backgroundWork) return false;
+    if (turn.interrupted || turn.endTurnTaken || turn.unreadYield || turn.backgroundWork || this.grokTask) return false;
     if (turn.failure || turn.quota || this.mode === 'plan') return false;
     if (stop !== undefined && stop !== 'end_turn') return false;
     if (this.opts.coordinator?.role === 'helper') return false;
@@ -3562,6 +3592,8 @@ export class AcpSession implements AgentSession {
     this.endTurnWindow();
     if (this.exitedCalled) return;
     this.exitedCalled = true;
+    this.grokTask?.finish();
+    this.grokTask = undefined;
     // Never sent on, or stopped with the turn and not yet reported: saved
     // for the next message (SessionSink.exited).
     const unreceived = [...new Set([...this.unstarted(), ...(this.turn?.dropped ?? [])])];
