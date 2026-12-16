@@ -2,6 +2,10 @@ import { Then, When } from '@cucumber/cucumber';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
+When('I drag the task pill {string} into the composer', async function (this: ThreadbearWorld, label: string) {
+  await this.app.do({ cmd: 'file-drag', label, onto: 'box' });
+});
+
 type Label = { label: string };
 
 When('I comment {string} in the task drawer', async function (this: ThreadbearWorld, text: string) {

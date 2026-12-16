@@ -53,6 +53,7 @@ pub enum MentionKind {
     Card,
     /// Another thread, as a `thread:<id>` link, which opens in the app.
     Thread,
+    Task,
     /// A file on the runner's Mac that isn't a picture (a video, a PDF, a
     /// folder), as its full path in backticks: it isn't uploaded, the agent
     /// opens it where it is (`find_files`).
@@ -90,7 +91,7 @@ impl Mention {
 /// starts, so notion.so.example.com is no card. Each character is looked at
 /// a few times at most.
 pub fn find_mentions(text: &str) -> Vec<Mention> {
-    if !text.contains("notion.") && !text.contains("](thread:") {
+    if !text.contains("notion.") && !text.contains("](thread:") && !text.contains("](task:") {
         return Vec::new();
     }
     let chars: Vec<char> = text.chars().collect();
@@ -158,6 +159,8 @@ pub fn find_mentions(text: &str) -> Vec<Mention> {
                 let url: String = chars[url].iter().collect();
                 let kind = if url.starts_with("thread:") {
                     MentionKind::Thread
+                } else if url.starts_with("task:") {
+                    MentionKind::Task
                 } else {
                     MentionKind::Card
                 };
@@ -189,8 +192,13 @@ fn destination(u: &[char], at: usize, stop: &[usize]) -> Option<(Range<usize>, u
             .all(|(o, c)| u.get(index + o) == Some(&c))
     };
     let mut k;
-    if has("thread:", begin) {
-        k = begin + "thread:".len();
+    if has("thread:", begin) || has("task:", begin) {
+        k = begin
+            + if has("thread:", begin) {
+                "thread:".len()
+            } else {
+                "task:".len()
+            };
         let id_start = k;
         while k < n && is_id_char(u[k]) {
             k += 1;

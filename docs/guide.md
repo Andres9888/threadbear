@@ -952,8 +952,14 @@ above the message box, the latest first. What you type after the `#`
 narrows it by title or folder, or by the start of a thread's id, and
 archived threads show once you've typed something, after the rest. Up and
 Down move, Return, Tab or a click puts the thread in as its chip, and Esc
-closes the list. A `#` that matches no thread (`issue #12`, a Markdown
-heading) leaves it shut.
+closes the list. A Markdown heading or a search with no matches leaves it shut.
+
+With **Tasks** on, the same list includes tasks. Type `#27` or part of a
+title like `#upload`, then press Tab or click a result. An exact number
+comes first. Check the project beside the status if two tasks have the same
+number. The pill keeps the ID of the task you chose. Return on a number
+without an arrow selection sends the words as typed. `PR #27` and
+`issue #27` stay plain text.
 
 When an agent's reply links another of your threads (one it started, say, or
 one it's waiting on), a small copy of that thread's tile sits just before the
@@ -1599,8 +1605,10 @@ entry shows how long ago it happened. Hover over the time for the exact
 date and time. Status changes show the icon for the new status. A comment stays on
 the task without waking a thread. On desktop, a task an agent names in a reply
 (#12) is a pill with its status and the first words of its title, so it
-isn't taken for a pull request. Click it to open the task. A task the reply
-changed without naming has its pill on a line under the reply. The thread header shows outstanding work.
+isn't taken for a pull request. Click it to open the task or drag it into
+the message box to reference it where you drop it. A task the reply changed
+without naming has its pill on a line under the reply. The thread header
+shows outstanding work.
 
 Agents link to substantial work and track independent follow-ups. Routine steps
 and questions already on a Needs you card stay in the thread. To keep

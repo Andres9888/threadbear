@@ -2582,6 +2582,7 @@ impl Composer {
         let hover_target = this.clone();
         let click_target = this.clone();
         let token_owner = this.clone();
+        let task_drop = this.clone();
         let thread_drop = this.clone();
         let file_drop = this.clone();
         let drop_target = this;
@@ -2648,6 +2649,12 @@ impl Composer {
                     });
                 }
             })
+            .on_drop(move |task: &crate::task_pills::Pill, window, cx| {
+                if let Some(this) = task_drop.upgrade() {
+                    let at = window.mouse_position();
+                    this.update(cx, |this, cx| this.take_task_drop(task, at, window, cx));
+                }
+            })
             .on_drop(
                 move |drag: &crate::composer_inline::DraggedThread, window, cx| {
                     if let Some(this) = thread_drop.upgrade() {
@@ -2699,6 +2706,22 @@ impl Composer {
                     .on_token_click(move |event, window, cx| {
                         if let Some(this) = click_target.upgrade() {
                             this.update(cx, |this, cx| {
+                                if let Some(id) = this
+                                    .mentions
+                                    .get(event.token().id())
+                                    .and_then(|c| c.url.strip_prefix("task:"))
+                                {
+                                    let id = id.to_owned();
+                                    let app = this.app.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        if let Some(app) = app.upgrade() {
+                                            app.update(cx, |app, cx| {
+                                                app.open_workspace_task(&id, window, cx)
+                                            });
+                                        }
+                                    });
+                                    return;
+                                }
                                 if this.open_file_chip(event.token().id(), cx) {
                                     return;
                                 }

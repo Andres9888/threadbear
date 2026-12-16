@@ -310,6 +310,11 @@ read the same ones; the runner follows the table and keeps a copy in
 `tasks.json` in the data dir, which is the store itself with sync off or a
 backend before 122. The app only talks to its runner.
 
+An explicit task reference in a desktop message is ordinary Markdown text,
+`[#41 Short title](task:t_1234567890)`. The ID after `task:` is the task
+tool's full ID. Numbers alone can repeat across projects. Readers without
+task chips keep the words. A reference never changes the task.
+
 ```ts
 type ProjectTask = {
   id: string             // "t_" and 10 letters and digits

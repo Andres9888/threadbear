@@ -210,6 +210,20 @@ test('review parity checks the folded heading while every route keeps finding de
 });
 
 
+test('a task reference keeps its full ID across message views', async () => {
+  const text = 'See [#6 Compare SQLite and plain files](task:t_demo0006)';
+  const { views } = await threeWays((p) => {
+    p.say('Ready.');
+    p.endTurn({ needs: 'nothing' });
+    p.send(text);
+    p.say('Seen.');
+    p.endTurn({ needs: 'nothing' });
+  });
+  for (const view of Object.values(views)) {
+    assert.ok(view.messages.some((m) => m.role === 'user' && m.text === text));
+  }
+});
+
 // The receipt is a desktop overlay, read from the same activity as the
 // task drawer. A comment from the user must not become an agent reply.
 test('the agent follows a standalone task and leaves an attributable update', async () => {

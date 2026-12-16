@@ -393,7 +393,7 @@ impl Threadbear {
             .into_any_element()
     }
 
-    fn task_projects_label(&self, task: &ProjectTask) -> String {
+    pub(crate) fn task_projects_label(&self, task: &ProjectTask) -> String {
         if task.memberships().is_empty() {
             return "No project".into();
         }
