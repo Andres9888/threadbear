@@ -1397,7 +1397,15 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   `CREW.md`, and a `COORDINATOR.md` left from the removed project
   coordinators) save as proposals under
   `memory-vault-proposals/`, and untrusted or remote
-  writes quarantine under `memory-offers/`. On backend API 117 and newer,
+  writes quarantine under `memory-offers/`. On the main Mac the Librarian's
+  background Dreamer sends your small model the first and latest few
+  messages of threads that have gone quiet (never a private folder's), with
+  their scopes' memory indexes, topic file names and a few related topics,
+  and writes what it distils into the vault; once a day it sends a long
+  index (the index lines, not the notes) to that model to find notes on one
+  subject, which it folds into one, and sends the stronger model the full
+  text of notes of its own that look like finished work before removing any
+  (`runner/src/librarian.ts`, `dream-prompt.ts`, `dream-merge.ts`). On backend API 117 and newer,
   `memory-sync.ts` syncs `vault/...` files across runners through Convex
   (`runner/src/memory-vault.ts`, `runner/src/memory-sync.ts`). On the main
   Mac it reads `~/.claude/CLAUDE.md`, `~/.claude/rules/` and

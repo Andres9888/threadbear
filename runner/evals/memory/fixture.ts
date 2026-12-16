@@ -114,3 +114,31 @@ export function vaultBrief(vault: MemoryVault, o: { cwd: string; projectId?: str
   });
   return { text: brief?.text ?? '', ...(brief?.view ? { viewDir: path.join(vault.viewsDir, brief.view) } : {}) };
 }
+
+// A long index of a scope of its own, for the Dreamer's cases: `fillers`
+// filler entries (each its own subject for the first twenty, the Dreamer's
+// own), with `topics` and their index lines spread through them, oldest
+// first, so the case's topics are neither all at the top nor all at the end.
+export function longScopeFiles(scope: string, fillers: number, topics: Record<string, { line: string; text: string }>, base = ''): Record<string, string> {
+  const files: Record<string, string> = {};
+  const lines: string[] = [];
+  const own = Object.entries(topics);
+  const every = own.length ? Math.max(1, Math.floor(fillers / (own.length + 1))) : fillers + 1;
+  for (let i = 0; i < fillers; i++) {
+    const f = filler(i);
+    files[`${scope}/topics/${f.name}.md`] = f.body.replace('---\ntype: fact\n---', '---\ntype: fact\nsource: dreamer\n---');
+    lines.push(f.line);
+    if ((i + 1) % every === 0 && own.length) {
+      const [slug, t] = own.shift()!;
+      files[`${scope}/topics/${slug}.md`] = t.text;
+      lines.push(t.line);
+    }
+  }
+  for (const [slug, t] of own) {
+    files[`${scope}/topics/${slug}.md`] = t.text;
+    lines.push(t.line);
+  }
+  // The index last: it is what names them.
+  files[`${scope}/MEMORY.md`] = `${base.trimEnd()}${base.trim() ? '\n' : ''}${lines.join('\n')}\n`;
+  return files;
+}

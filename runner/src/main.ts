@@ -986,6 +986,7 @@ async function main(): Promise<void> {
       on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
       read: (rel) => memoryVault.read(rel),
       listTopicFiles: (scope) => memoryVault.listTopicFiles(scope),
+      listScopes: () => memoryVault.listScopes(),
       applyInWorktree: (updates, opts) => {
         ensureVaultImported();
         return memoryVault.applyInWorktree(updates, opts);

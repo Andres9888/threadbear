@@ -137,6 +137,9 @@ export type VaultWriteOpts = {
   // Lines this write adds that read like instructions aimed at agents
   // (instructionLikeMemory) send the whole write to memory-offers/ instead.
   screen?: boolean;
+  // What the screen counts as already approved, when it is more than the
+  // file being replaced: a merged topic is made of several approved ones.
+  prior?: string;
 };
 
 export type VaultBriefOpts = {
@@ -399,19 +402,75 @@ export function newInstructionLike(prior: string, next: string): string | undefi
   return undefined;
 }
 
+const FRONTMATTER = /^---\n(?:([\s\S]*?)\n)?---(?:\n|$)/;
+const metaKey = (line: string) => /^\s*([A-Za-z][\w-]*)\s*:/.exec(line)?.[1]?.toLowerCase();
+// How many thread ids a topic's `threads:` keeps: the latest, as the Dreamer adds to it on each pass.
+const MAX_TOPIC_THREADS = 12;
+
 /**
  * Marks a Dreamer-written topic as distilled by the Dreamer from these
  * threads (`source: dreamer`, `threads: <id8>, ...`) in its frontmatter,
- * replacing any `source:` or `threads:` the model wrote itself.
+ * replacing any `source:` or `threads:` the model wrote itself. With
+ * `prior`, the topic as it was before this write: its other frontmatter
+ * lines are kept unless the new text gives its own (its `type` always, so a
+ * rewrite can't turn a requirement into a fact), its threads are added to,
+ * and a topic that wasn't the Dreamer's keeps whose it was and gains
+ * `revised: dreamer`: one a thread saved with remember keeps its `source`,
+ * an imported or hand-written one stays without. Only a topic the Dreamer
+ * made is ever `source: dreamer`, which is what its own tidying may prune.
  */
-export function withDreamerSource(text: string, threadIds: readonly string[]): string {
-  const body = text.replace(/\r\n/g, '\n');
-  const ids = [...new Set(threadIds.map((id) => id.slice(0, 8)).filter((id) => /^[A-Za-z0-9_-]+$/.test(id)))];
-  const meta = ['source: dreamer', ...(ids.length ? [`threads: ${ids.join(', ')}`] : [])];
-  const m = /^---\n(?:([\s\S]*?)\n)?---(?:\n|$)/.exec(body);
-  if (!m) return `---\n${meta.join('\n')}\n---\n${body}`;
-  const kept = (m[1] ?? '').split('\n').filter((l) => l.trim() && !/^\s*(?:source|threads)\s*:/i.test(l));
-  return `---\n${[...kept, ...meta].join('\n')}\n---\n${body.slice(m[0].length)}`;
+export function withDreamerSource(text: string, threadIds: readonly string[], prior?: string): string {
+  // Frontmatter after a blank line is still frontmatter, not a second block under ours.
+  const body = text.replace(/\r\n/g, '\n').replace(/^\s+(?=---\n)/, '');
+  const computed = new Set(['source', 'threads', 'revised']);
+  const m = FRONTMATTER.exec(body);
+  const own = m ? (m[1] ?? '').split('\n').filter((l) => l.trim() && !computed.has(metaKey(l) ?? '')) : [];
+  const was = prior === undefined ? [] : (FRONTMATTER.exec(prior.replace(/\r\n/g, '\n'))?.[1] ?? '').split('\n').filter((l) => l.trim());
+  const valueOf = (lines: string[], key: string) => lines.find((l) => metaKey(l) === key)?.replace(/^[^:]*:/, '').trim();
+  const ownKeys = new Set(own.map(metaKey));
+  const kept = [
+    ...was.filter((l) => !computed.has(metaKey(l) ?? '') && (metaKey(l) === 'type' || !ownKeys.has(metaKey(l)))),
+    ...own.filter((l) => !(metaKey(l) === 'type' && valueOf(was, 'type'))),
+  ];
+  const before = (valueOf(was, 'threads') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const ids = [...new Set([...before, ...threadIds].map((id) => id.slice(0, 8)).filter((id) => /^[A-Za-z0-9_-]+$/.test(id)))].slice(-MAX_TOPIC_THREADS);
+  const source = valueOf(was, 'source');
+  const whose = prior === undefined || source === 'dreamer' ? ['source: dreamer'] : [...(source ? [`source: ${source}`] : []), 'revised: dreamer'];
+  const meta = [...whose, ...(ids.length ? [`threads: ${ids.join(', ')}`] : [])];
+  return `---\n${[...kept, ...meta].join('\n')}\n---\n${m ? body.slice(m[0].length) : body}`;
+}
+
+// The most the Dreamer adds to one topic in one pass, and the longest it
+// lets a topic get by adding to it or by merging others into it
+// (dream-merge.ts): past that a topic is too long to be shown whole to
+// anything that would tidy it.
+const MAX_TOPIC_APPEND = 1500;
+export const MAX_DREAMER_TOPIC = 10_000;
+
+/**
+ * `existing` (a topic) with the Dreamer's `addition` on its end: nothing in
+ * it is changed or lost, lines it has already are left out, and so are any
+ * frontmatter and top heading the addition came with (a whole topic sent
+ * for one the Dreamer wasn't shown is added, not swapped in), and any
+ * `---` line, which under a topic that opens with one would turn its text
+ * into frontmatter. Undefined when that adds nothing, or the topic is
+ * already as long as the Dreamer lets one get (MAX_DREAMER_TOPIC).
+ */
+export function appendToTopic(existing: string, addition: string, threadIds: readonly string[]): string | undefined {
+  const was = existing.replace(/\r\n/g, '\n');
+  const add = addition.replace(/\r\n/g, '\n').trimStart().replace(FRONTMATTER, '');
+  const lines: string[] = [];
+  // Less what stamping whose it is can add to its frontmatter.
+  const room = Math.min(MAX_TOPIC_APPEND, MAX_DREAMER_TOPIC - 200 - was.length);
+  let size = 0;
+  for (const line of add.split('\n')) {
+    if (!line.trim() || /^#\s/.test(line) || /^\s*-{3,}\s*$/.test(line)) continue;
+    if (size + line.length + 1 > room) break;
+    size += line.length + 1;
+    lines.push(line.trimEnd());
+  }
+  const next = appendLines(was, lines);
+  return next === was ? undefined : withDreamerSource(next, threadIds, was);
 }
 
 // Topic names a MEMORY.md line points at (`topics/<name>.md`).
@@ -917,7 +976,7 @@ export class MemoryVault {
     const clean = text.replace(/\r\n/g, '\n');
     // A remote runner id that isn't a plain id still quarantines, under a
     // fixed name, never falls through to a trusted write.
-    const screened = opts.screen ? newInstructionLike(this.read(rel) ?? '', clean) : undefined;
+    const screened = opts.screen ? newInstructionLike(opts.prior ?? this.read(rel) ?? '', clean) : undefined;
     const untrustedSource = opts.remoteRunner
       ? /^[A-Za-z0-9_-]{1,64}$/.test(opts.remoteRunner) ? opts.remoteRunner : 'remote-runner'
       : opts.externalContext
@@ -1054,13 +1113,13 @@ export class MemoryVault {
    * pattern) and fast-forward merges back into the vault, keeping active turns unblocked.
    * Tier-1 paths still route to `proposals/` and are never overwritten directly.
    */
-  applyInWorktree(updates: Record<string, string>, opts: { branch?: string; author?: string; scrub?: (text: string) => string; screen?: boolean } = {}): { ok: boolean; committed: boolean; results: VaultWriteResult[] } {
+  applyInWorktree(updates: Record<string, string>, opts: { branch?: string; author?: string; scrub?: (text: string) => string; screen?: boolean; priorFor?: (rel: string) => string | undefined } = {}): { ok: boolean; committed: boolean; results: VaultWriteResult[] } {
     this.ensureInit();
     const results: VaultWriteResult[] = [];
     if (!this.gitEnabled || !isDirectory(path.join(this.dir, '.git'))) {
       let committed = false;
       for (const [rel, body] of Object.entries(updates)) {
-        const res = this.write(rel, body, { author: opts.author ?? 'dreamer', scrub: opts.scrub, screen: opts.screen });
+        const res = this.write(rel, body, { author: opts.author ?? 'dreamer', scrub: opts.scrub, screen: opts.screen, ...(opts.priorFor?.(rel) !== undefined ? { prior: opts.priorFor(rel) } : {}) });
         results.push(res);
         if (res.outcome === 'written') committed = true;
       }
@@ -1093,7 +1152,7 @@ export class MemoryVault {
           results.push({ outcome: 'rejected', path: rel, reason: `File exceeds the ${limit}-byte limit.` });
           continue;
         }
-        const screened = opts.screen ? newInstructionLike(this.read(rel) ?? '', text) : undefined;
+        const screened = opts.screen ? newInstructionLike(opts.priorFor?.(rel) ?? this.read(rel) ?? '', text) : undefined;
         if (screened) {
           const dest = this.offer('instruction-like', rel, text);
           results.push({ outcome: 'quarantined_offer', path: dest, reason: `Held for review in memory-offers/: it ${screened}.` });
@@ -1117,7 +1176,19 @@ export class MemoryVault {
           ok = false;
           this.log?.warn('memory vault: worktree merge failed', { error: merge.stderr.trim() });
         } else {
-          for (const [rel, text] of toSign) this.recordSig(rel, text);
+          // Only what is really in the vault now: a commit that failed in
+          // the worktree merges as nothing, and signing its text would
+          // leave the file that is there unreadable.
+          // (As it reads back from disk: text that isn't valid UTF-16 is
+          // written with a replacement character. The last write of a path.)
+          for (const [rel, text] of new Map(toSign)) {
+            const target = safeTarget(this.dir, rel);
+            if (target && readPlainFile(target) === Buffer.from(text, 'utf8').toString('utf8')) this.recordSig(rel, text);
+            else {
+              ok = false;
+              this.log?.warn('memory vault: a worktree write did not land', { path: rel });
+            }
+          }
           this.saveSigs();
         }
       }
@@ -2443,6 +2514,28 @@ export class MemoryVault {
     if (!target || !fs.existsSync(target)) return false;
     this.removeFile(rel, author);
     return true;
+  }
+
+  /** Every scope with a verified `MEMORY.md`: `global`, `projects/<id>` and `repos/<folder>`. */
+  listScopes(): string[] {
+    const out: string[] = [];
+    if (this.read('global/MEMORY.md') !== undefined) out.push('global');
+    for (const kind of ['projects', 'repos']) {
+      const abs = this.ensureRealVaultDir(kind);
+      if (!abs) continue;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(abs, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.name.startsWith('.')) continue;
+        const scope = `${kind}/${e.name}`;
+        if (normalizeVaultPath(`${scope}/MEMORY.md`) && this.read(`${scope}/MEMORY.md`) !== undefined) out.push(scope);
+      }
+    }
+    return out.sort();
   }
 
   /** Verified topic paths under a scope prefix (e.g. `global`, `projects/p_1`, `repos/~-dev-me-app`). */

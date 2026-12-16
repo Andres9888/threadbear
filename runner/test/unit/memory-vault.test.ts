@@ -887,7 +887,8 @@ test('Librarian Dreamer loop extracts lessons, proposes Tier-1 rules, prunes sta
   const vault = new MemoryVault({ dataDir, token: 'tok', git: true });
   const folder = repoFolderForCwd(repo, home)!;
   vault.write(`repos/${folder}/MEMORY.md`, `- \`topics/obsolete.md\` — old hack\n`);
-  vault.write(`repos/${folder}/topics/obsolete.md`, '# Obsolete\n- old hack\n');
+  // The Dreamer's own note: the only kind it may prune.
+  vault.write(`repos/${folder}/topics/obsolete.md`, '---\ntype: fact\nsource: dreamer\n---\n# Obsolete\n- old hack\n');
 
   const clock = new FakeClock(Date.parse('2026-11-30T10:00:00Z'));
   const log = { info() {}, warn() {}, error() {}, debug() {} };
@@ -1025,7 +1026,7 @@ test("the Dreamer adds to an index longer than it was shown, rather than cutting
   const folder = repoFolderForCwd(repo, home)!;
   const old = Array.from({ length: 40 }, (_, i) => `- \`topics/old-${i}.md\` — an older memory about part ${i} of the app, kept for later`);
   vault.write(`repos/${folder}/MEMORY.md`, `${old.join('\n')}\n- \`topics/newest.md\` — the newest memory, past what the Dreamer is shown\n`);
-  for (let i = 0; i < 5; i++) vault.write(`repos/${folder}/topics/old-${i}.md`, '# Old\n- stale\n');
+  for (let i = 0; i < 5; i++) vault.write(`repos/${folder}/topics/old-${i}.md`, '---\nsource: dreamer\n---\n# Old\n- stale\n');
   assert.ok(vault.read(`repos/${folder}/MEMORY.md`)!.length > 2500);
   const clock = new FakeClock(Date.parse('2026-11-30T10:00:00Z'));
   const log = { info() {}, warn() {}, error() {}, debug() {} };

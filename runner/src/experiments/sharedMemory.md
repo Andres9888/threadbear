@@ -4,7 +4,7 @@ name: Shared memory
 title: Shared memory: the main Mac's global CLAUDE.md and memory folders reach every runner
 added: 2026-11-17
 on: false
-reminder: c2e92ed5
+reminder: e2e04ffa
 ---
 
 ## What it does
