@@ -1949,7 +1949,7 @@ runner that's online in it. Adding or renaming a runner is done on its own machi
 so ask an agent to do it for you. Schedules need your
 Convex backend: with no internet, they wait.
 
-In the [personal cloud runner trial](cloud-runner.md), several threads share
+In the [personal cloud runner trial](https://github.com/mikecann/threadbear/blob/main/docs/cloud-runner.md), several threads share
 a private Fly machine. Once you've set up automatic wake, a message you
 send to that runner through Convex can start it even when your Mac is off.
 It stops when the last thread finishes and the runner has been idle for
