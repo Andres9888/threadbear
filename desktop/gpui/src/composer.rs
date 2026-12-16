@@ -2423,7 +2423,7 @@ impl Composer {
                 .child(
                     Spinner::new()
                         .color(style::quiet_text(cx))
-                        .with_size(px(14.)),
+                        .with_size(px(18.)),
                 )
                 .tip("Loading picture")
                 .into_any_element();
@@ -2440,7 +2440,7 @@ impl Composer {
                 .child(
                     Spinner::new()
                         .color(style::quiet_text(cx))
-                        .with_size(px(14.)),
+                        .with_size(px(18.)),
                 )
                 .tip("Starting the thread")
                 .into_any_element();
@@ -2455,7 +2455,7 @@ impl Composer {
                 .child(
                     Spinner::new()
                         .color(style::quiet_text(cx))
-                        .with_size(px(14.)),
+                        .with_size(px(18.)),
                 )
                 .tip("Stopping")
                 .into_any_element();
@@ -2477,10 +2477,10 @@ impl Composer {
                 .aria_label("Stop")
                 .cursor_pointer()
                 .bg(bg)
-                // A filled square, as the Swift app's `stop.fill` at 9 pt bold:
+                // A filled square, as the Swift app's `stop.fill`:
                 // Lucide's Square is only an outline (12 Nov, Mike: "This stop
                 // button doesn't look quite right").
-                .child(div().size(px(9.)).rounded(px(2.)).bg(fg))
+                .child(div().size(px(12.)).rounded(px(2.5)).bg(fg))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx)))
                 .tip(stop_tip)
                 // Its key to the left while ⌘ is held (key_hints.rs).
@@ -2513,7 +2513,7 @@ impl Composer {
             .child(
                 self.hopping(
                     Icon::from(IconName::ArrowUp)
-                        .with_size(px(14.))
+                        .with_size(px(18.))
                         .text_color(fg)
                         .into_any_element(),
                 ),

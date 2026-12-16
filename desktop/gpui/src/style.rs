@@ -429,8 +429,8 @@ pub mod size {
     pub const HEADER: f32 = 15.;
     pub const COMPOSER: f32 = 15.;
     pub const CHIP: f32 = 13.;
-    /// The send button, and the height of the controls row it sits in.
-    pub const SEND_BUTTON: f32 = 28.;
+    pub const COMPOSER_CONTROLS: f32 = 28.;
+    pub const SEND_BUTTON: f32 = 36.;
     /// A picture's chip among the words (PictureChip.Metrics at 15 pt).
     pub const CHIP_HEIGHT: f32 = 20.;
     /// A picture in the strip over the words (AttachmentThumbnail.size).

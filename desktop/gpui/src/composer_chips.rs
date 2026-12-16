@@ -447,7 +447,15 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let data = self.chip_data(cx);
-        let mut row = h_flex().w_full().h(px(size::SEND_BUTTON)).gap(px(4.));
+        // Keep the chips in place. Send grows up into the gap under the text,
+        // leaving the bottom padding for its corner menu.
+        let send_button = div()
+            .flex_none()
+            .flex()
+            .items_end()
+            .h(px(size::COMPOSER_CONTROLS))
+            .child(send_button);
+        let mut row = h_flex().w_full().h(px(size::COMPOSER_CONTROLS)).gap(px(4.));
         let composer = cx.entity();
         // What leads the row depends on where the thread is (controls(remote:)
         // and its neighbours in ComposerControls.swift): this Mac's has "+".
