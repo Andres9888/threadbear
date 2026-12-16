@@ -37,6 +37,8 @@ Feature: Task activity inside a thread
   Scenario: A task named in a reply is a pill in its words, and a pull request's number is not
     When I open the thread "Compare SQLite and plain files for the runner"
     And I send "Carry on with #6, not PR #6"
+    Then the reply streams in and the thread goes back to idle
+    When I scroll to my latest message
     Then the thread has 2 task controls named "Open #6 Compare SQLite and plain files · To do"
 
   @projects.tasks

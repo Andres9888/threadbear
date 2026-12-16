@@ -11,6 +11,11 @@ When('I scroll to the task in the latest reply', async function (this: Threadbea
   });
 });
 
+When('I scroll to my latest message', async function (this: ThreadbearWorld) {
+  const mine = await this.until('my latest message', (d) => d.transcript.rows.findLast((r) => r.kind === 'user'));
+  await this.app.do({ cmd: 'scroll', row: mine.id, offset: 0 });
+});
+
 When('I drag the task pill {string} into the composer', async function (this: ThreadbearWorld, label: string) {
   await this.app.do({ cmd: 'file-drag', label, onto: 'box' });
 });
