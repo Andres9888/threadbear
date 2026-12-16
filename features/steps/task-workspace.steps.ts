@@ -34,6 +34,15 @@ Then('the task {string} appears before {string} in Tasks', async function (this:
   });
 });
 
+Then('the task {string} was saved as {word} priority in project {string}', async function (this: ThreadbearWorld, title: string, priority: string, projectId: string) {
+  await this.until(`"${title}" saved as ${priority} in ${projectId}`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { priority?: string; projectIds?: string[]; projectId?: string } };
+    const projects = task?.projectIds ?? (task?.projectId ? [task.projectId] : []);
+    return task?.priority === priority && projects.includes(projectId);
+  });
+});
+
 Then('the project {string} appears before {string} in the Tasks sidebar', async function (this: ThreadbearWorld, first: string, second: string) {
   await this.until('project order in Tasks', async () => {
     const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];

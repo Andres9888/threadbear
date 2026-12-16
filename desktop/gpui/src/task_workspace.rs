@@ -37,7 +37,7 @@ const BOARD_ORDER: [&str; 8] = [
 const TASKS_MORE: &str = "Save work for later and see what your threads are doing about it. Saving a task never starts a thread.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum Filter {
+pub(crate) enum Filter {
     #[default]
     All,
     NeedsYou,
@@ -55,7 +55,7 @@ impl Workspace {
 }
 
 impl Filter {
-    fn matches(&self, task: &ProjectTask, status: Status) -> bool {
+    pub(crate) fn matches(&self, task: &ProjectTask, status: Status) -> bool {
         match self {
             Self::All => true,
             Self::NeedsYou => status == Status::NeedsYou,
@@ -83,16 +83,16 @@ impl Filter {
 
 #[derive(Default)]
 pub(crate) struct Workspace {
-    filter: Filter,
+    pub(crate) filter: Filter,
     projects_folded: bool,
     /// Status columns in place of the list.
     board: bool,
-    quick: Option<Entity<TaskCapture>>,
+    quick: Option<Entity<crate::task_capture::TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
     pub(crate) seen: BTreeSet<String>,
     pub(crate) dismissing: BTreeSet<String>,
     /// The headings folded away, by section key ("status:Backlog").
-    collapsed: BTreeSet<String>,
+    pub(crate) collapsed: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -863,7 +863,9 @@ impl Threadbear {
             .tasks
             .page
             .quick
-            .get_or_insert_with(|| cx.new(|cx| TaskCapture::new(app, false, window, cx)))
+            .get_or_insert_with(|| {
+                cx.new(|cx| crate::task_capture::TaskCapture::new(app, false, window, cx))
+            })
             .clone();
         let ready = self.render_ready_tasks(cx);
         let counts = {
@@ -1139,7 +1141,7 @@ impl Threadbear {
     }
 }
 
-fn parse_tags(text: &str) -> Vec<String> {
+pub(crate) fn parse_tags(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     text.split(',')
         .map(str::trim)
@@ -1148,408 +1150,7 @@ fn parse_tags(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Both entry points create a task only. A failed write leaves the title and
-/// selections intact so they can be corrected or retried.
-struct TaskCapture {
-    app: WeakEntity<Threadbear>,
-    modal: bool,
-    dialog_focus: Option<FocusHandle>,
-    details: Option<String>,
-    input: Entity<InputState>,
-    tags: Entity<InputState>,
-    projects: Vec<String>,
-    _subs: Vec<Subscription>,
-    saving: bool,
-    error: Option<String>,
-    choosing: bool,
-}
-
-impl TaskCapture {
-    fn new(
-        app: WeakEntity<Threadbear>,
-        modal: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let placeholder = if modal {
-            "What do you want to come back to?"
-        } else {
-            "Add a task for later…"
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let tags = cx.new(|cx| InputState::new(window, cx).placeholder("Add tags"));
-        let subs = [&input, &tags]
-            .into_iter()
-            .map(|field| {
-                cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.save(window, cx),
-                    // The box's end swaps between the shortcut and Save.
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                })
-            })
-            .collect();
-        Self {
-            app,
-            modal,
-            dialog_focus: None,
-            details: None,
-            input,
-            tags,
-            projects: Vec::new(),
-            _subs: subs,
-            saving: false,
-            error: None,
-            choosing: false,
-        }
-    }
-
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.input.read(cx).value().trim().to_owned();
-        if self.saving || title.is_empty() {
-            return;
-        }
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        if !app.read(cx).task_workspace_on() {
-            return;
-        }
-        let mut projects = self.projects.clone();
-        let mut tags = parse_tags(self.tags.read(cx).value().as_ref());
-        if !self.modal {
-            match &app.read(cx).tasks.page.filter {
-                Filter::Project(id) => projects.push(id.clone()),
-                Filter::Tag(tag) => tags.push(tag.clone()),
-                _ => {}
-            }
-        }
-        let mut params = json!({"title":title,"list":"Backlog","projectIds":projects,"tags":tags});
-        if let Some(details) = &self.details {
-            params["details"] = json!(details);
-        }
-        let going = crate::call_action(app.read(cx).client.clone(), "tasks.create", params);
-        self.saving = true;
-        self.error = None;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = going.await;
-            this.update_in(cx, |this, window, cx| {
-                this.saving = false;
-                match result {
-                    Ok(value) => {
-                        this.input.update(cx, |s, cx| s.set_value("", window, cx));
-                        app.update(cx, |app, cx| {
-                            if let Ok(task) =
-                                serde_json::from_value::<ProjectTask>(value["task"].clone())
-                            {
-                                app.replace_task_if_newer(task.clone());
-                                if !this.modal {
-                                    app.tasks.page.collapsed.remove("status:Backlog");
-                                    if !app.tasks.page.filter.matches(&task, app.task_status(&task))
-                                    {
-                                        app.tasks.page.filter = Filter::All;
-                                    }
-                                    app.open_workspace_task(&task.id, window, cx);
-                                }
-                            }
-                            app.flash_done("Saved to Backlog", cx);
-                            cx.notify();
-                        });
-                        // A second dialog can open above this one during the save.
-                        if this
-                            .dialog_focus
-                            .as_ref()
-                            .is_some_and(|focus| focus.contains_focused(window, cx))
-                        {
-                            window.close_dialog(cx);
-                        } else if this.modal {
-                            // The covered form stays open as a fresh capture.
-                            this.details = None;
-                            this.projects.clear();
-                            this.choosing = false;
-                            this.tags.update(cx, |s, cx| s.set_value("", window, cx));
-                        }
-                    }
-                    Err(error) => this.error = Some(error.message),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-}
-
-impl Render for TaskCapture {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover = style::hover_fill(cx);
-        let mut content = v_flex().w_full().gap(px(10.));
-        let title = tipped_as(
-            div().id("task-capture-title").min_w_0().flex_1(),
-            "Type a task and press Return to save to Backlog",
-            Role::GenericContainer,
-        )
-        .child(Input::new(&self.input).disabled(self.saving));
-        let mut line = h_flex().w_full().gap(px(8.));
-        if self.modal {
-            content = content
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("New task"))
-                .child(h_flex().w_full().child(title))
-                .when_some(self.details.as_ref(), |el, _| {
-                    el.child(
-                        div()
-                            .text_size(px(style::size::DETAIL))
-                            .text_color(style::secondary_text(cx))
-                            .child("The full suggestion will be saved in the description."),
-                    )
-                });
-            let label = if self.projects.is_empty() {
-                "No project".to_owned()
-            } else {
-                format!("Projects ({})", self.projects.len())
-            };
-            line = line
-                .child(
-                    div()
-                        .text_size(px(style::size::LABEL))
-                        .text_color(style::secondary_text(cx))
-                        .child("Backlog"),
-                )
-                .child(
-                    tipped(
-                        div()
-                            .id("task-capture-project")
-                            .rounded(px(6.))
-                            .p(px(6.))
-                            .bg(style::chip_fill(cx))
-                            .cursor_pointer()
-                            .text_size(px(style::size::LABEL))
-                            .child(label),
-                        "Choose projects for this task",
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.choosing = !this.choosing;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    tipped_as(
-                        div().id("task-capture-tags").min_w_0().flex_1(),
-                        "Separate tags with commas",
-                        Role::GenericContainer,
-                    )
-                    .child(Input::new(&self.tags).small().disabled(self.saving)),
-                );
-        } else {
-            line = line.child(title);
-        }
-        // The page's box saves on Return, so until something is typed its
-        // end offers the full form.
-        let typed = !self.input.read(cx).value().trim().is_empty();
-        if !self.modal && !typed && !self.saving {
-            let key = self.app.upgrade().and_then(|app| {
-                app.read(cx)
-                    .shortcut_display(threadbear_core::shortcuts::ShortcutCommand::NewTask)
-            });
-            return content
-                .child(
-                    line.child(
-                        tipped(
-                            div()
-                                .id("new-workspace-task")
-                                .rounded(px(6.))
-                                .px(px(8.))
-                                .py(px(6.))
-                                .bg(style::chip_fill(cx))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .text_size(px(style::size::DETAIL))
-                                .text_color(style::secondary_text(cx))
-                                .child(key.unwrap_or_else(|| "+".to_owned())),
-                            "New task from anywhere",
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                if let Some(app) = this.app.upgrade() {
-                                    app.update(cx, |app, cx| app.open_task_capture(window, cx));
-                                }
-                            },
-                        )),
-                    ),
-                )
-                .when_some(self.error.clone(), |el, error| {
-                    el.child(div().text_color(cx.theme().danger).child(error))
-                });
-        }
-        content = content.child(
-            line.child(
-                tipped(
-                    div()
-                        .id("task-capture-save")
-                        .rounded(px(6.))
-                        .px(px(12.))
-                        .py(px(6.))
-                        .cursor_pointer()
-                        .bg(style::sidebar_selected(cx))
-                        .hover(move |s| s.bg(hover))
-                        .text_size(px(style::size::LABEL))
-                        .child(if self.saving {
-                            "Saving…"
-                        } else if self.modal {
-                            "Save task ↵"
-                        } else {
-                            "Save ↵"
-                        }),
-                    "Save to Backlog without starting a thread",
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx))),
-            ),
-        );
-        if self.choosing {
-            if let Some(app) = self.app.upgrade() {
-                let mut choices = v_flex()
-                    .id("capture-projects")
-                    .max_h(px(200.))
-                    .overflow_y_scroll();
-                for p in app.read(cx).projects.list.iter().filter(|p| !p.archived) {
-                    let id = p.id.clone();
-                    let selected = self.projects.contains(&id);
-                    choices = choices.child(
-                        tipped(
-                            div()
-                                .id(SharedString::from(format!("capture-{id}")))
-                                .cursor_pointer()
-                                .p(px(6.))
-                                .text_size(px(style::size::LABEL))
-                                .hover(move |s| s.bg(hover))
-                                .child(format!(
-                                    "{}  {}",
-                                    if selected { "✓" } else { "+" },
-                                    p.title
-                                )),
-                            format!("Toggle {}", p.title),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                if this.saving {
-                                    return;
-                                }
-                                if selected {
-                                    this.projects.retain(|p| p != &id);
-                                } else {
-                                    this.projects.push(id.clone());
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    );
-                }
-                content = content.child(choices);
-            }
-        }
-        content.when_some(self.error.clone(), |el, error| {
-            el.child(div().text_color(cx.theme().danger).child(error))
-        })
-    }
-}
-
-// Task titles have an 80 UTF-16 unit limit on the runner. The complete
-// suggestion goes into details when it is longer than the editable title.
-fn suggestion_title(text: &str) -> String {
-    let mut units = 0;
-    text.chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= 80
-        })
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-}
-
 impl Threadbear {
-    pub(crate) fn capture_follow_up(
-        &mut self,
-        thread_id: &str,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(thread) = self.threads.get(thread_id).filter(|t| !t.is_remote()) else {
-            return;
-        };
-        let projects = thread
-            .projects
-            .iter()
-            .flatten()
-            .filter(|p| self.project(&p.id).is_some_and(|p| !p.archived))
-            .map(|p| p.id.clone())
-            .take(12)
-            .collect();
-        self.show_task_capture(text, projects, window, cx);
-    }
-
-    pub(crate) fn open_task_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_task_capture("", Vec::new(), window, cx);
-    }
-
-    fn show_task_capture(
-        &mut self,
-        text: &str,
-        projects: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.task_workspace_on() || window.has_active_dialog(cx) {
-            return;
-        }
-        let app = cx.weak_entity();
-        let view = cx.new(|cx| {
-            let mut form = TaskCapture::new(app, true, window, cx);
-            form.projects = projects;
-            if !text.is_empty() {
-                let title = suggestion_title(text);
-                if text != title {
-                    form.details = Some(text.to_owned());
-                }
-                form.input
-                    .update(cx, |input, cx| input.set_value(title, window, cx));
-            }
-            form
-        });
-        let input = view.read(cx).input.clone();
-        let opened = view.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let submit = view.clone();
-            dialog
-                .w(px(540.))
-                .child(view.clone())
-                .footer(div())
-                // Inputs submit through PressEnter. Auto-closing on Confirm would
-                // drop the form before it receives that event with Reduce Motion.
-                .on_ok(move |_, window, cx| {
-                    let form = submit.read(cx);
-                    let title = form.input.read(cx).focus_handle(cx);
-                    let tags = form.tags.read(cx).focus_handle(cx);
-                    // Return over either field, its padding or the dialog itself
-                    // saves once (save guards against a second PressEnter).
-                    // The separate Close button keeps its default action.
-                    if !title.within_focused(window, cx) && !tags.within_focused(window, cx) {
-                        return true;
-                    }
-                    submit.update(cx, |form, cx| form.save(window, cx));
-                    false
-                })
-        });
-        // open_dialog focuses the host synchronously, before we focus the input.
-        opened.update(cx, |form, cx| form.dialog_focus = window.focused(cx));
-        window.defer(cx, move |window, cx| {
-            input.update(cx, |s, cx| s.focus(window, cx));
-            crate::web_panels::keyboard_to_app(window);
-        });
-    }
-
     pub(crate) fn stage_task_thread(
         &mut self,
         task: &ProjectTask,
@@ -1626,17 +1227,10 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tags, suggestion_title, Filter, ProjectFilter, ProjectStats};
+    use super::{parse_tags, Filter, ProjectFilter, ProjectStats};
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
-
-    #[test]
-    fn a_long_follow_up_respects_the_runner_title_limit() {
-        let prefix = "a".repeat(79);
-        assert_eq!(suggestion_title(&format!("{prefix}🌱 next")), prefix);
-        assert_eq!(suggestion_title("Research 🌱"), "Research 🌱");
-    }
 
     #[test]
     fn filters_use_live_status_and_all_memberships() {

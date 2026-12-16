@@ -100,9 +100,14 @@ Feature: Tasks across projects
     And I type "Decide on an offline format" where the cursor is
     And I press the control "Choose projects for this task"
     And I press the control "Toggle Threadbear"
+    And I press the control "Choose projects for this task"
     And I press the control "Toggle Photo sync"
-    And I press the control "Separate tags with commas"
-    And I type "Offline, Design" where the cursor is
+    And I press the control "Add tags"
+    And I type "Offline" where the cursor is
+    And I press Return
+    And I type "Design" where the cursor is
+    And I press Return
+    And I press the control "Add tags"
     And I press Return
     Then the task "Decide on an offline format" is todo with 0 linked threads
     When I press the control "Show Threadbear in Tasks"
@@ -153,3 +158,14 @@ Feature: Tasks across projects
     And I press Return
     Then the task "Check the saved draft" is todo with 0 linked threads
     And the thread has 0 task controls named "Choose projects for this task"
+
+  @projects.tasks @task-workspace
+  Scenario: New task takes a priority and suggests a project from the title's words
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Resume uploads on flaky wifi" where the cursor is
+    Then the thread has 1 task control named "Clear the suggested project"
+    When I press the control "Set priority"
+    And I press the control "Set priority to Urgent"
+    And I press Return
+    Then the task "Resume uploads on flaky wifi" was saved as urgent priority in project "p_3b1d9e20"

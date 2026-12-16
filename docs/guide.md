@@ -1606,8 +1606,15 @@ columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
 tasks.
 Press Shift-Command-N on Mac to capture a task from anywhere. Save puts
-it in **Backlog**. Add it to one or more projects now or leave that for later.
-A task can also have subtasks. Starting work opens a draft you can edit.
+it in **Backlog**. Under the title and description, chips set the priority,
+projects, tags, due date and kind. Click one, or press Shift-Command with
+P (priority), O (project), L (tags), D (due) or K (kind), then type to
+search. In the priority menu, 0 to 4 pick no priority, urgent, high,
+medium or low. The project starts filled in when Threadbear can tell: the
+open thread's project, the project the Tasks list is filtered to, or one
+whose name and tasks share a word with the title. A suggested project is
+violet with a sparkle until you change or clear it. Command-Return saves
+from anywhere in the box. A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.
 
 Open a task to read its changes and comments together. On desktop, each
@@ -1628,7 +1635,7 @@ you already have, agents add milestones and research as subtasks, each with
 a line on why. They can't add a task that is already finished, and routine
 steps and questions for you stay in the thread. The librarian no longer
 adds questions to a project, and never closes a task you added yourself.
-edit the title, projects and tags, then save
+edit the title, priority, projects and tags, then save
 to Backlog without sending a reply. The librarian can link a thread when
 it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.

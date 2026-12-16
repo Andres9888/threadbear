@@ -97,6 +97,7 @@ pub mod spelling;
 pub mod starred_models;
 pub mod starting_moves;
 pub mod swift_import;
+pub mod task_capture;
 pub mod task_mentions;
 pub mod task_view;
 pub mod terminal;
