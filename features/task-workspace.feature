@@ -48,9 +48,14 @@ Feature: Tasks across projects
     When I press the control "Choose which tasks show"
     And I choose "Subtasks as their own rows" in the menu
     Then the thread has 1 task control named "Open task Retry with backoff"
-    When I press the control "Show done and dropped tasks"
-    Then the thread has 1 task control named "Open task Ship the release notes"
-    And the thread has 1 task control named "Hide Done tasks"
+    When I press the control "Group tasks"
+    And I choose "No grouping" in the menu
+    And I press the control "Sort tasks"
+    And I choose "Newest added" in the menu
+    Then the thread has 0 task controls named "Open task Ship the release notes"
+    When I press the control "Choose which tasks show"
+    And I choose "Done and dropped" in the menu
+    Then the task "Ship the release notes" appears before "Compare SQLite and plain files" in Tasks
 
   @projects.tasks @task-workspace
   Scenario: A new task can be saved, planned and drafted without sending anything
