@@ -11,9 +11,11 @@ When('I scroll to the task in the latest reply', async function (this: Threadbea
   });
 });
 
-When('I scroll to my latest message', async function (this: ThreadbearWorld) {
-  const mine = await this.until('my latest message', (d) => d.transcript.rows.findLast((r) => r.kind === 'user'));
-  await this.app.do({ cmd: 'scroll', row: mine.id, offset: 0 });
+// The first reply's task pill and the latest reply's, together on a short
+// window: from the first reply down, rather than the transcript's foot.
+When('I scroll to the first reply', async function (this: ThreadbearWorld) {
+  const first = await this.until('the first reply', (d) => d.transcript.rows.find((r) => r.kind === 'assistant'));
+  await this.app.do({ cmd: 'scroll', row: first.id, offset: 0 });
 });
 
 When('I drag the task pill {string} into the composer', async function (this: ThreadbearWorld, label: string) {

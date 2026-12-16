@@ -38,7 +38,7 @@ Feature: Task activity inside a thread
     When I open the thread "Compare SQLite and plain files for the runner"
     And I send "Carry on with #6, not PR #6"
     Then the reply streams in and the thread goes back to idle
-    When I scroll to my latest message
+    When I scroll to the first reply
     Then the thread has 2 task controls named "Open #6 Compare SQLite and plain files · To do"
 
   @projects.tasks
