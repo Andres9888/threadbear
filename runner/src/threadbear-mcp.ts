@@ -2465,7 +2465,7 @@ export function buildThreadbearTools(
     if (mine.length === 1) return { id: mine[0].id, title: mine[0].title };
     throw new Error(mine.length ? `This thread is in ${mine.length} projects (${mine.map((p) => p.title).join(', ')}): say which with project.` : 'This thread is in no project: join_project first, or say which with project.');
   };
-  const ownerArg = z.string().describe('"you" (the user), "agent", or a person\'s name.');
+  const ownerArg = z.string().describe('"you" only if the user must do it themselves (sign in, pay, decide); work they ask for is "agent". Or a person\'s name.');
   const ownerOf = (o: string | null | undefined): TaskOwner | null | undefined => (o === undefined || o === null ? o : o === 'you' || o === 'agent' ? { kind: o } : { kind: 'person', name: o });
   const optionsArg = z.array(z.object({ label: z.string(), does: z.string().optional() })).describe("A question's choices.");
   const taskLinksArg = z.array(z.object({ title: z.string().optional(), url: z.string() })).describe('Reference links (up to 8).');

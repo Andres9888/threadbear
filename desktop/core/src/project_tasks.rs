@@ -289,12 +289,13 @@ impl ProjectTask {
         if lives.contains(&ThreadLive::NeedsYou) {
             return Status::NeedsYou;
         }
-        // A question whose linked thread is actively running is being worked
-        // on, so don't keep nagging the user as NeedsYou until it stops.
-        if self.is_question() && lives.contains(&ThreadLive::Running) {
+        // A question or a task on Mike whose linked thread is running is being
+        // worked on, so it doesn't nag him as NeedsYou until the thread stops.
+        let on_mike = self.is_question() || matches!(self.owner, Some(Owner::You));
+        if on_mike && lives.contains(&ThreadLive::Running) {
             return Status::Doing;
         }
-        if self.is_question() || matches!(self.owner, Some(Owner::You)) {
+        if on_mike {
             return Status::NeedsYou;
         }
         if self.state == State::Doing || lives.contains(&ThreadLive::Running) {
@@ -637,10 +638,29 @@ mod tests {
                 "todo",
                 json!({ "type": "question", "threadIds": ["th_wait"] })
             ),
+            task(
+                "t_yr",
+                9,
+                "todo",
+                json!({ "owner": { "kind": "you" }, "threadIds": ["th_run"] })
+            ),
+            task(
+                "t_yw",
+                10,
+                "todo",
+                json!({ "owner": { "kind": "you" }, "threadIds": ["th_run", "th_wait"] })
+            ),
+            task(
+                "t_yi",
+                11,
+                "todo",
+                json!({ "owner": { "kind": "you" }, "threadIds": ["th_idle"] })
+            ),
         ]));
         let live = |id: &str| match id {
             "th_wait" => Some(ThreadLive::NeedsYou),
             "th_run" => Some(ThreadLive::Running),
+            "th_idle" => Some(ThreadLive::Idle),
             _ => None,
         };
         let statuses: Vec<Status> = list.iter().map(|t| t.status(live)).collect();
@@ -654,6 +674,9 @@ mod tests {
                 Status::Waiting,
                 Status::Done,
                 Status::Doing,
+                Status::NeedsYou,
+                Status::Doing,
+                Status::NeedsYou,
                 Status::NeedsYou,
             ]
         );

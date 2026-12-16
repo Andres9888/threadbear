@@ -325,7 +325,11 @@ type ProjectTask = {
   state: "todo" | "doing" | "waiting" | "done" | "dropped"
                          // a question is open in todo and solved in done
   owner?: { kind: "you" } | { kind: "agent" } | { kind: "person"; name: string }
-                         // none: an agent's task, or Mike's question
+                         // none: an agent's task, or Mike's question. "you"
+                         // only for what Mike must do himself (sign in, pay,
+                         // decide); work he asks an agent for is "agent".
+                         // A question or "you" task shows in Needs you, or
+                         // In progress while a linked thread runs.
   parentId?: string      // nests under another task of the same project
   details?: string       // markdown, at most 2,000 characters
   answer?: string        // a question: what settled it
