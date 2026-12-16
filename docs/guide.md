@@ -3536,8 +3536,10 @@ and nothing's open that a restart would close (a menu, a dialog, a drag, a
 field you're typing in another of its windows, a Terminal shell running
 something or with words at its prompt, a web panel you've used in the last
 minute): straight away while you're in another app, and with it in front
-once you haven't touched the Mac for five seconds. Words in a message box
-or a card's answer don't hold it: they come back in their boxes. What does
+once you haven't touched the Mac for five seconds, and not while Voice Type
+is taking down what you say. Words in a message box or a card's answer
+don't hold it: they come back in their boxes, with a card of several
+questions on the one you were answering. What does
 is the same as above, plus a schedule being edited or words in another box
 that aren't saved yet (a project's goals, say). It opens again on the list and the thread you had, behind
 the app you're in if that's where you were, with every thread you'd

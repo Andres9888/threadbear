@@ -914,7 +914,13 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   Terminal shell running something, a web panel used in the last minute):
   straight away while you're in another app, and with the app in front
   once you haven't touched the Mac for five seconds (it asks macOS how
-  long since the last key, click or pointer move, nothing more). With its
+  long since the last key, click or pointer move, nothing more). Holding
+  Voice Type's dictation key isn't input macOS counts, so while Voice Type
+  is recording or pasting, and for five seconds after, it also waits: it
+  reads Voice Type's `native-status.json` (in `$VOICE_TYPE_DATA_DIR`, else
+  `~/Library/Application Support/Voice Type`) each time it weighs the
+  restart while a build is staged, and nothing when there's no such file.
+  With its
   window on screen the restart is a handover: the new app is opened beside
   the old one (`open -n`), and the two pass three small files (ready, go,
   done) through a folder named for the old app's process,

@@ -53,6 +53,10 @@ pub(crate) struct CardState {
     pub(crate) last_fill: Option<(usize, i64)>,
     /// The ask a paged card is showing.
     pub(crate) page: usize,
+    /// A press on ‹ or › came while the cursor was in the showing ask's
+    /// box: the press itself takes the cursor before the click turns the
+    /// page (`turn_page`).
+    arrow_from_box: bool,
     /// The slide between two pages while it's going (CardDeck).
     slide: Option<PageSlide>,
     slide_serial: u64,
@@ -252,6 +256,16 @@ impl Composer {
                 }
             }
         }
+        // The ask a paged card was showing, not question 1 again.
+        if self.card.page == 0 {
+            if let Some(page) = crate::drafts::saved(&crate::drafts::card_page_key(thread, seq))
+                .and_then(|d| d.text.trim().parse::<usize>().ok())
+                .filter(|p| *p > 0 && *p < self.card.questions.len())
+            {
+                self.card.page = page;
+                any = true;
+            }
+        }
         for (ask, draft) in crate::drafts::saved_card(thread, seq) {
             if self
                 .card
@@ -323,6 +337,15 @@ impl Composer {
                     crate::drafts::picks_draft(&self.card.picks, self.card.picks.is_empty())
                         .map(|d| (key, d)),
                 );
+                if is_paged(&card) && self.card.page > 0 {
+                    boxes.push((
+                        crate::drafts::card_page_key(thread, card.source_seq),
+                        crate::drafts::Draft {
+                            text: self.card.page.to_string(),
+                            images: Vec::new(),
+                        },
+                    ));
+                }
                 Some(boxes)
             }
             Some(_) => None,
@@ -536,6 +559,14 @@ impl Composer {
         let from = self.card.page;
         self.card.page = page;
         if from != page {
+            // The page goes in the drafts file (`card_page_key`), so a crash
+            // brings back the one he was on too.
+            let app = self.app.clone();
+            cx.defer(move |cx| {
+                app.update(cx, |app, cx| app.drafts_changed(cx)).ok();
+            });
+        }
+        if from != page {
             self.card.slide_serial += 1;
             let serial = self.card.slide_serial;
             self.card.slide = Some(PageSlide {
@@ -560,6 +591,39 @@ impl Composer {
         }
         self.notify_transcript_card(cx);
         cx.notify();
+    }
+
+    /// ‹ or ›: the page, and the cursor with it when it was in the box of
+    /// the ask going out of sight. A page out of sight isn't drawn, so keys
+    /// and a paste (Voice Type's) sent to its box went nowhere (16 Dec
+    /// 2026): they go to the new page's Something else box if it's open,
+    /// else to the message box.
+    fn turn_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.card.page;
+        let was_in_box =
+            std::mem::take(&mut self.card.arrow_from_box) || self.in_page_box(window, cx);
+        self.set_page(page, cx);
+        if !was_in_box || from == page {
+            return;
+        }
+        if self.card.picks.get(&(page as i64)) == Some(&OWN_ANSWER) {
+            self.focus_answer_box(page, window, cx);
+        } else {
+            self.focus(window, cx);
+            crate::web_panels::keyboard_to_app(window);
+        }
+    }
+
+    /// The cursor's in the box of the ask the card is showing.
+    fn in_page_box(&self, window: &Window, cx: &App) -> bool {
+        self.card
+            .inputs
+            .get(&self.card.page)
+            .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn note_arrow_press(&mut self, window: &Window, cx: &App) {
+        self.card.arrow_from_box = self.in_page_box(window, cx);
     }
 
     pub(crate) fn set_asks_card_offscreen(&mut self, offscreen: bool, cx: &mut Context<Self>) {
@@ -1622,7 +1686,15 @@ impl Composer {
                 cx,
             ));
         if paged {
-            let (this_back, this_next) = (this.clone(), this);
+            let (this_back, this_next) = (this.clone(), this.clone());
+            let press = move || {
+                let this = this.clone();
+                move |window: &mut Window, cx: &mut App| {
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |this, cx| this.note_arrow_press(window, cx));
+                    }
+                }
+            };
             let right = h_flex()
                 .flex_none()
                 .items_center()
@@ -1632,9 +1704,12 @@ impl Composer {
                     "Previous ask",
                     ("page-back", 0usize),
                     cx,
-                    move |_, _, cx| {
+                    press(),
+                    move |_, window, cx| {
                         if let Some(this) = this_back.upgrade() {
-                            this.update(cx, |this, cx| this.set_page(page.saturating_sub(1), cx));
+                            this.update(cx, |this, cx| {
+                                this.turn_page(page.saturating_sub(1), window, cx)
+                            });
                         }
                     },
                 ))
@@ -1653,9 +1728,10 @@ impl Composer {
                     "Next ask",
                     ("page-next", 0usize),
                     cx,
-                    move |_, _, cx| {
+                    press(),
+                    move |_, window, cx| {
                         if let Some(this) = this_next.upgrade() {
-                            this.update(cx, |this, cx| this.set_page(page + 1, cx));
+                            this.update(cx, |this, cx| this.turn_page(page + 1, window, cx));
                         }
                     },
                 ));
@@ -2776,7 +2852,8 @@ impl Composer {
                     });
                 }
             }
-            ["page", n] => self.set_page(n.parse().map_err(|_| "bad page")?, cx),
+            // As ‹ and › do it, the cursor going along.
+            ["page", n] => self.turn_page(n.parse().map_err(|_| "bad page")?, window, cx),
             ["next", n] => self.toggle_follow_up(n.parse().map_err(|_| "bad index")?, window, cx),
             ["explain", n] => self.toggle_explain(n.parse().map_err(|_| "bad index")?, window, cx),
             ["link", a, n] => {
@@ -3435,6 +3512,7 @@ fn pager_arrow(
     tip: &'static str,
     id: impl Into<ElementId>,
     cx: &App,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
@@ -3457,6 +3535,8 @@ fn pager_arrow(
                     .text_color(style::label_text(cx))
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
+                    // Before the window's own press takes the cursor.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| on_press(window, cx))
                     .on_click(on_click)
             } else {
                 s.px(px(metrics::PAGER_PAD))
