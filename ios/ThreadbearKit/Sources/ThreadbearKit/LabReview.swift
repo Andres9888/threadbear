@@ -87,15 +87,12 @@ public enum LabReviewText {
         let who = r.independent ? "Reviewed by \(name)" : "Reviewed by a fresh \(name) session"
         let rounds = r.rounds > 1 ? ", \(r.rounds) rounds" : ""
         let open = r.findings.filter { $0.outcome == nil || $0.outcome == "left" }.count
-        // A reviewer that gave no findings, even once asked again and handed
-        // on: the change wasn't reviewed, so the line mustn't say it was.
-        if r.unstructured == true && r.findings.isEmpty {
-            return "Not reviewed: \(r.independent ? name : "a fresh \(name) session") gave no findings"
-        }
         let result: String
         if r.unstructured == true {
-            result = "\(open) open, one gave no findings"
-        } else if r.unchecked == true {
+            if r.findings.isEmpty { return "Not reviewed · No verdict received" }
+            return "Review incomplete · Missing verdict" + (open > 0 ? " · \(open) open" : "")
+        }
+        if r.unchecked == true {
             result = "last fixes not re-reviewed"
         } else if r.passed {
             result = r.findings.isEmpty ? "nothing found" : "passed"

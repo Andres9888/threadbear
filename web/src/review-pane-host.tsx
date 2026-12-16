@@ -128,7 +128,9 @@ function Shot(props: {
   const mediaUrl = shot.media ? pictures.get(shot.media)?.url : undefined;
   const [hot, setHot] = useState<number | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [natural, setNatural] = useState<number | undefined>(pic?.width && pic.height ? pic.width / pic.height : undefined);
+  const [decoded, setDecoded] = useState({ w: 0, h: 0 });
+  const width = pic?.width || decoded.w;
+  const height = pic?.height || decoded.h;
   const [started, setStarted] = useState(false);
   const [frameLoaded, setFrameLoaded] = useState(false);
   const [sound, setSound] = useState({ playing: false, time: 0, duration: 0 });
@@ -167,7 +169,7 @@ function Shot(props: {
   if (!live && frameLoaded) setFrameLoaded(false);
   const stopped = isPage ? (pic?.stopped ? STOPPED[pic.stopped] : props.stoppedAll && pic?.cardUrl ? STOPPED_ALL : undefined) : undefined;
   // A sound's still is its waveform: a strip, not a picture's height.
-  const aspect = isAudio ? 5 : (natural ?? 16 / 10);
+  const aspect = isAudio ? 5 : width && height ? width / height : 16 / 10;
   const frameHeight = Math.max(320, Math.round(PAGE_WIDTH / aspect));
 
   const take = useCallback(
@@ -213,8 +215,8 @@ function Shot(props: {
   // A still picture, not a clip, a sound or a live page.
   const zoomable = !!pic?.url && !isVideo && !isAudio && !live && shot.preview !== false;
   const space = useCallback(
-    (): Space => ({ natural: { w: pic?.width ?? 0, h: pic?.height ?? 0 }, view: { w: size.w, h: size.h }, upscale: true }),
-    [pic?.width, pic?.height, size.w, size.h],
+    (): Space => ({ natural: { w: width, h: height }, view: { w: size.w, h: size.h }, upscale: true }),
+    [width, height, size.w, size.h],
   );
   const local = (e: { clientX: number; clientY: number }) => {
     const r = box.current?.getBoundingClientRect();
@@ -311,7 +313,7 @@ function Shot(props: {
             style={drawn}
             onLoad={(e) => {
               const img = e.currentTarget;
-              if (!pic.width && img.naturalWidth && img.naturalHeight) setNatural(img.naturalWidth / img.naturalHeight);
+              if ((!pic.width || !pic.height) && img.naturalWidth && img.naturalHeight) setDecoded({ w: img.naturalWidth, h: img.naturalHeight });
             }}
           />
         ) : null}

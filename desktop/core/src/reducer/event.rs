@@ -1912,15 +1912,16 @@ impl LabReview {
             String::new()
         };
         let open = self.findings.iter().filter(|f| f.is_open()).count();
-        // A reviewer that gave no findings, even once asked again and handed
-        // on: the change wasn't reviewed, so the row mustn't say it was.
-        if self.unstructured && self.findings.is_empty() {
-            let name = one(&self.reviewer, self.independent);
-            return format!("Not reviewed: {name} gave no findings");
+        if self.unstructured {
+            return if self.findings.is_empty() {
+                "Not reviewed · No verdict received".to_owned()
+            } else if open > 0 {
+                format!("Review incomplete · Missing verdict · {open} open")
+            } else {
+                "Review incomplete · Missing verdict".to_owned()
+            };
         }
-        let result = if self.unstructured {
-            format!("{open} open, one gave no findings")
-        } else if self.unchecked {
+        let result = if self.unchecked {
             "last fixes not re-reviewed".to_owned()
         } else if self.passed {
             if self.findings.is_empty() {

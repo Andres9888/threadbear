@@ -280,7 +280,8 @@ impl Render for ZoomPicture {
             // A click on the picture stays with it (the viewer closes on one
             // around it).
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                if this.on_picture(ev.position()) {
+                // Fitting on the second press can move the edge under the pointer.
+                if ev.click_count() == 2 || this.on_picture(ev.position()) {
                     cx.stop_propagation();
                 }
             }))

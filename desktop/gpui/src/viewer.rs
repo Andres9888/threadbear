@@ -343,6 +343,7 @@ pub(crate) fn step<T: HostsViewer>(host: &mut T, delta: i64, cx: &mut Context<T>
         .filter(|_| next != viewer.index)
     {
         left.image = None;
+        viewer.picture.update(cx, |p, _| p.clear());
     }
     viewer.index = next;
     read_picture(host, next, cx);
@@ -449,6 +450,7 @@ pub(crate) fn overlay<T: HostsViewer>(
     let backdrop = gpui_kit::hsla(0., 0., 0., 0.82);
     let fg = gpui_kit::hsla(0., 0., 1., 0.92);
     let dim = gpui_kit::hsla(0., 0., 1., 0.55);
+    let has_picture = image.is_some();
     let body: AnyElement = match image {
         // It zooms and pans in the space between the arrows, and a new
         // picture (or a new opening) starts fitted.
@@ -584,7 +586,11 @@ pub(crate) fn overlay<T: HostsViewer>(
                             div()
                                 .id("viewer-body")
                                 .a11y_role(Role::GenericContainer)
-                                .on_click(|_, _, cx| cx.stop_propagation())
+                                // The picture handles its own clicks, leaving
+                                // the empty margins to the backdrop.
+                                .when(!has_picture, |s| {
+                                    s.on_click(|_, _, cx| cx.stop_propagation())
+                                })
                                 .child(body),
                         )
                         .child(
