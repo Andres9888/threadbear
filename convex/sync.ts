@@ -8,6 +8,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
+import { canWake, readGrant } from './cloudControl';
 import { internal } from './_generated/api';
 import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -3916,7 +3917,7 @@ const ATTEMPT = /^[A-Za-z0-9_-]{8,64}$/;
 // A pending command its runner won't run, failed with a note for the phone.
 // Its words go, and its photos and videos once nothing else names them, as
 // a finished one's. False if the machine refused (it isn't pending now).
-export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE', note: string): Promise<boolean> {
+export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE' | 'WAKE_FAILED', note: string): Promise<boolean> {
   if ((await command.send(ctx, c._id, { type })).status !== 'done') return false;
   await ctx.db.patch('commands', c._id, { args: finishedArgs(c.args), note });
   await endCommandFiles(ctx, c._id);
@@ -4937,9 +4938,10 @@ export const setThreadIndex = mutation({
 // the runner counts it reachable while it sleeps or starts (decision 6), and
 // `waiting` while a message wants it woken but its virtual runner has
 // maxBoxes up (boxes.ts wakeFor).
-const remoteRunner = v.object({ runnerId: v.string(), name: v.string(), icon: v.optional(v.string()), screen: v.optional(screenKept), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
+const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), screen: v.optional(screenKept), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
+  const grant = readGrant();
   const runners = [];
   for await (const r of ctx.db.query('runners')) {
     if (r.runnerId === runnerId) continue;
@@ -4953,6 +4955,7 @@ async function otherRunners(ctx: QueryCtx, runnerId: string) {
       ...(r.updateFailed !== undefined ? { updateFailed: r.updateFailed } : {}),
       ...(r.screen !== undefined ? { screen: r.screen } : {}),
       ...(r.box ? { box: await boxSummary(ctx, r) } : {}),
+      ...(!r.box && grant?.runnerId === r.runnerId && await canWake(ctx, grant) ? { wakeUntil: grant.expiresAt } : {}),
     });
   }
   return runners;

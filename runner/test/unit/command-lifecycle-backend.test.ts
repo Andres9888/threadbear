@@ -514,3 +514,76 @@ test('during the stepping stone, a request is answered and closed as before, kee
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+async function powerFixture(t: { after: (fn: () => void) => void }) {
+  const s = await setup();
+  const url = 'https://example-1.convex.cloud';
+  const grant = {
+    runnerId: MINI, app: 'trial-app', url, keyId: s.rows('runnerKeys')[0]!._id, expiresAt: Date.now() + 60_000,
+    machineId: 'abcdef01234567', volumeId: 'vol_12345', disk: 'tb_' + 'a'.repeat(20), token: 'FlyV1 fm2_fixture',
+  };
+  for (const [name, value] of Object.entries({ CONVEX_CLOUD_URL: url, CLOUD_RUNNER_FLY: JSON.stringify(grant) })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const power = load('cloudRunner');
+  const list = async () => await call(s.ctx, sync.otherRunnersList, { key: OWNER, runnerId: 'owner' });
+  const jobs = (name: string) => (s.scheduled as { fn: string; args: Record<string, unknown> }[]).filter((j) => j.fn.endsWith('cloudRunner.' + name)).map((j) => j.args);
+  const work = (commandId: string) => ({ commandId, machineId: grant.machineId, keyId: grant.keyId });
+  return { ...s, power, grant, list, jobs, work };
+}
+
+test('one private runner can be woken from the ordinary phone and Mac queues, without a token in the jobs or the list', async (t) => {
+  const s = await powerFixture(t);
+  const phoneId = await s.send();
+  const macId = await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'send', args: { text: 'hi' } });
+  await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'update', args: { title: 'renamed' } });
+  await call(s.ctx, phone.create, { token: TOKEN, runnerId: CLOUD, text: 'another runner' });
+  assert.deepEqual(s.jobs('dispatch').map((j) => j.commandId), [phoneId, macId]);
+  const list = await s.list();
+  assert.equal(list[0].wakeUntil, s.grant.expiresAt);
+  assert.equal(list[1].wakeUntil, undefined);
+  assert.equal(JSON.stringify([s.scheduled, list]).includes(s.grant.token), false);
+  await call(s.ctx, s.power.dispatch, s.jobs('dispatch')[0]!);
+  assert.equal(s.jobs('wake').length, 1);
+  assert.equal(await call(s.ctx, s.power.pending, s.work(phoneId)), true);
+  await s.ctx.db.patch(s.rows('tokens')[0]!._id, { revokedAt: Date.now() });
+  assert.equal(await call(s.ctx, s.power.pending, s.work(phoneId)), false);
+  assert.equal(await call(s.ctx, s.power.pending, s.work(macId)), true);
+  await s.ctx.db.patch(s.grant.keyId, { revokedAt: Date.now() });
+  assert.equal(await call(s.ctx, s.power.pending, s.work(macId)), false);
+  assert.equal((await s.list())[0].wakeUntil, undefined);
+});
+
+test('work taken during a wake or moved to another runner cannot start the old machine', async (t) => {
+  const s = await powerFixture(t);
+  const id = await s.send();
+  const next = await s.send();
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id }), true);
+  assert.equal(await call(s.ctx, s.power.pending, s.work(id)), false);
+  await call(s.ctx, s.power.dispatch, s.jobs('dispatch')[0]!);
+  assert.equal(s.row(id).state, 'taken');
+  await s.ctx.db.patch(s.rows('threads')[0]!._id, { runnerId: CLOUD });
+  assert.equal(await call(s.ctx, s.power.pending, s.work(next)), false);
+  await call(s.ctx, s.power.dispatch, s.jobs('dispatch')[1]!);
+  assert.equal(s.row(next).state, 'failed');
+  assert.deepEqual(s.jobs('wake'), []);
+});
+
+test('a queued wake stops on grant expiry or replacement, and releases the waiting command', async (t) => {
+  const s = await powerFixture(t);
+  for (const override of [{ expiresAt: Date.now() - 1 }, { machineId: 'aaaaaa12345678' }, { keyId: 'no-longer-the-key' }, null]) {
+    process.env.CLOUD_RUNNER_FLY = JSON.stringify(s.grant);
+    const id = await s.send();
+    process.env.CLOUD_RUNNER_FLY = override ? JSON.stringify({ ...s.grant, ...override }) : '';
+    assert.equal(await call(s.ctx, s.power.pending, s.work(id)), false);
+    await call(s.ctx, s.power.dispatch, s.jobs('dispatch').at(-1)!);
+    assert.equal(s.row(id).state, 'failed');
+    assert.equal(s.row(id).commandState.kind, 'failed');
+  }
+  assert.deepEqual(s.jobs('wake'), []);
+});

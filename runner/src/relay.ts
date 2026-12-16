@@ -1862,7 +1862,11 @@ export class Relay {
     const subscribe = src.subscribe;
     if (!subscribe) return { state: 'pending' };
     // With a budget, even the first wait ends by it (the queue call itself may have been slow).
-    const ms = opts.settleBy !== undefined ? Math.max(LAST_WAIT_MS, Math.min(opts.ms ?? TAKE_MS, opts.settleBy - this.deps.clock.now())) : (opts.ms ?? TAKE_MS);
+    // The backend can spend up to 80 seconds checking a Fly shutdown
+    // followed by a cold start. Keep observing this same command throughout.
+    const waking = (this.runner(runnerId)?.wakeUntil ?? 0) > this.deps.clock.now() && ['create', 'send', 'respond', 'press', 'respondReview'].includes(kind);
+    const budget = waking ? REPLY_BUDGET_MS : (opts.ms ?? TAKE_MS);
+    const ms = opts.settleBy !== undefined ? Math.max(LAST_WAIT_MS, Math.min(budget, opts.settleBy - this.deps.clock.now())) : budget;
     return new Promise((resolve, reject) => {
       let unsub: (() => void) | undefined;
       let finished = false;

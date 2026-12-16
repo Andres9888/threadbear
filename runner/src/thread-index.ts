@@ -59,7 +59,7 @@ export type IndexRow = {
 // login and its models). `token`: its login has no cloud token ('none') or a
 // refused one ('dead'), so the thread shows the token card.
 type BoxView = { state: string; waiting?: true; unreachable?: true; unsure?: true; service?: string; token?: 'none' | 'dead'; login?: string };
-type RemoteRunner = { id: string; name: string; icon?: string; online: boolean; lastSeenAt: string; followProblem?: string; box?: BoxView };
+type RemoteRunner = { id: string; name: string; icon?: string; online: boolean; lastSeenAt: string; wakeUntil?: number; followProblem?: string; box?: BoxView };
 // A virtual runner, for Runs on's entries after the machines (API 94, the
 // virtualRunners experiment, the main Mac's key only).
 export type VirtualRunner = { id: string; name: string; provider: string };
@@ -70,7 +70,7 @@ export type RemoteThread = IndexRow & { runnerId: string; moving?: ThreadMoving 
 // one's too, for the app's Settings > Runners. Left out before it's heard.
 export type RemoteThreads = { runners: RemoteRunner[]; threads: RemoteThread[]; order?: string[]; ready?: boolean; services?: VirtualRunner[] };
 
-type RawRunner = { runnerId: string; name: string; icon?: string; lastSeenAt: number; followProblem?: string; box?: { state?: unknown; waiting?: unknown; unreachable?: unknown; unsure?: unknown; service?: unknown; token?: unknown; login?: unknown } };
+type RawRunner = { runnerId: string; name: string; icon?: string; lastSeenAt: number; wakeUntil?: number; followProblem?: string; box?: { state?: unknown; waiting?: unknown; unreachable?: unknown; unsure?: unknown; service?: unknown; token?: unknown; login?: unknown } };
 
 // A box's view as the backend gave it, only what's of the expected shape.
 function boxView(b: NonNullable<RawRunner['box']>): BoxView {
@@ -270,6 +270,7 @@ export class ThreadIndex {
   private unlisten?: () => void;
   private unsubscribe?: () => void;
   private remote: RemoteThreads = { runners: [], threads: [] };
+  private wakeExpiry?: { at: number; timer: TimerHandle; refresh: () => void };
   // Mike's runner order, watched with the other runners (API 58).
   private order?: string[];
   private unsubOrder?: () => void;
@@ -349,6 +350,8 @@ export class ThreadIndex {
 
   stop(): void {
     this.running = false;
+    this.wakeExpiry?.timer.cancel();
+    this.wakeExpiry = undefined;
     this.timer?.cancel();
     this.timer = undefined;
     this.watchTimer?.cancel();
@@ -361,6 +364,7 @@ export class ThreadIndex {
    * asks for it as it connects, so this starts the watch at once rather
    * than at the next check; the answer comes as remoteThreads.updated. */
   list(): RemoteThreads {
+    this.checkWakeExpiry();
     if (this.running) {
       this.appGoneAt = undefined;
       this.watch();
@@ -375,7 +379,13 @@ export class ThreadIndex {
 
   /** What was last heard, without starting the watch or looking for token files (relay.ts asks on every request). */
   current(): RemoteThreads {
+    this.checkWakeExpiry();
     return this.remote;
+  }
+
+  private checkWakeExpiry(): void {
+    // A Mac that has just woken can get a send before the timer runs.
+    if (this.wakeExpiry && this.wakeExpiry.at <= this.deps.clock.now()) this.wakeExpiry.refresh();
   }
 
   private watch(): void {
@@ -744,14 +754,24 @@ export class ThreadIndex {
   private onRemote(v: unknown): void {
     const value = v as { runners?: RawRunner[]; threads?: RemoteThread[] } | null;
     const now = this.deps.clock.now();
+    this.wakeExpiry?.timer.cancel();
+    this.wakeExpiry = undefined;
+    // A quiet subscription needn't change at expiry. Recalculate from the
+    // same heartbeat, never invent a fresh one for a sleeping machine.
+    const at = Math.min(...(value?.runners ?? []).map((r) => r.wakeUntil && r.wakeUntil > now ? r.wakeUntil : Infinity));
+    if (Number.isFinite(at)) {
+      const refresh = () => this.onRemote(v);
+      this.wakeExpiry = { at, refresh, timer: this.deps.clock.setTimeout(refresh, Math.min(at - now, 2_147_483_647)) };
+    }
     this.remote = {
       runners: (value?.runners ?? [])
-        .filter((r) => r.lastSeenAt > 0 || r.box || (value?.threads ?? []).some((t) => t.runnerId === r.runnerId))
+        .filter((r) => r.lastSeenAt > 0 || r.box || (r.wakeUntil ?? 0) > now || (value?.threads ?? []).some((t) => t.runnerId === r.runnerId))
         .map((r) => ({
           id: r.runnerId,
           name: r.name,
           ...(r.icon ? { icon: r.icon } : {}),
-          online: now - r.lastSeenAt < ONLINE_MS || boxReachable(r.box?.state),
+          online: now - r.lastSeenAt < ONLINE_MS || (r.wakeUntil ?? 0) > now || boxReachable(r.box?.state),
+          ...(r.wakeUntil && r.wakeUntil > now ? { wakeUntil: r.wakeUntil } : {}),
           ...(r.box ? { box: boxView(r.box) } : {}),
           lastSeenAt: new Date(r.lastSeenAt).toISOString(),
           ...(r.followProblem ? { followProblem: r.followProblem } : {}),

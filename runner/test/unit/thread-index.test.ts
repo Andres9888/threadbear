@@ -691,3 +691,21 @@ test('INDEX_ROW_SHAPE preserves every populated sidebar field, and active rows h
   const withExtraNested = { ...active, startedBy: { ...active.startedBy!, futureField: 'v2' } } as IndexRow;
   assert.notEqual(writeKey(active).entry, writeKey(withExtraNested).entry);
 });
+
+test('a private runner is reachable between heartbeats only while it can be woken, even before it has threads', () => {
+  const { h, index, remote, heard } = setup();
+  index.start();
+  const past = h.clock.now() - 600_000;
+  const row = { runnerId: 'cloud', name: 'Cloud', lastSeenAt: 0, wakeUntil: h.clock.now() + 1_000 };
+  remote({ runners: [row], threads: [] });
+  assert.equal(heard.at(-1)!.runners[0]!.online, true);
+  assert.equal(heard.at(-1)!.runners[0]!.lastSeenAt, new Date(0).toISOString());
+  remote({ runners: [{ ...row, lastSeenAt: past }], threads: [] });
+  assert.equal(index.current().runners[0]!.online, true);
+  h.clock.advance(2_000);
+  assert.equal(index.current().runners[0]!.online, false);
+  assert.equal(heard.at(-1)!.runners[0]!.online, false);
+  remote({ runners: [{ ...row, lastSeenAt: past }], threads: [] });
+  assert.equal(heard.at(-1)!.runners[0]!.online, false);
+  index.stop();
+});

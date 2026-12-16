@@ -2,6 +2,7 @@
 // docs/virtual-runners.md decisions 8 and 9) against a fake Fly API: never
 // the real one.
 import { provisionRunner } from '../../scripts/fly-runner.ts';
+import { deploymentOf, limitsFor, renewal, retryOffline, Offline } from '../../scripts/fly-control.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from '../helpers/convex-memory.ts';
@@ -230,4 +231,106 @@ test('refuse ambiguous Fly storage, unrelated machines and invalid inputs before
   volumes.push({ ...volumes[0] });
   await assert.rejects(provisionRunner(spec, api));
   assert.deepEqual(writes, []);
+});
+
+const power = load('cloudControl');
+const grant = {
+  app: 'trial-app', runnerId: 'cloud-test', url: 'https://example-1.convex.cloud', keyId: 'runnerKeys:3',
+  machineId: 'abcdef01234567', volumeId: 'vol_12345', disk: 'tb_' + 'a'.repeat(20), token: 'FlyV1 fm2_fixture', expiresAt: Date.now() + 60_000,
+};
+
+function cloudMachine(state = 'stopped') {
+  return {
+    id: grant.machineId, name: grant.runnerId, state,
+    config: { env: { RUNNER_ID: grant.runnerId, SYNC_URL: grant.url }, mounts: [{ path: '/data', volume: grant.volumeId }], metadata: { tb_runner: grant.disk }, services: [] as unknown[] },
+  };
+}
+
+test('power is opt-in for one deployment. Invalid settings and a malformed target disable it', () => {
+  const read = (s?: string) => power.readGrant(s, grant.url);
+  assert.equal(read(), null);
+  assert.equal(read('{'), null);
+  for (const override of [{ app: '../other' }, { runnerId: 'any' }, { machineId: 'a/b' }, { url: 'https://other.convex.cloud' }, { expiresAt: 'later' }, { token: '' }, { keyId: null }]) {
+    assert.equal(read(JSON.stringify({ ...grant, ...override })), null);
+  }
+  assert.deepEqual(read(JSON.stringify(grant)), grant);
+  assert.equal(power.requestsCompute('send', { by: 'runner' }), false);
+  for (const kind of ['save', 'markSeen', 'update', 'call', 'share', 'interrupt', 'slashCommands', 'future']) assert.equal(power.requestsCompute(kind, {}), false);
+  for (const kind of ['create', 'send', 'respond', 'press', 'respondReview']) assert.equal(power.requestsCompute(kind, {}), true);
+});
+
+test('power checks the live machine and asks if the command still needs it immediately before starting', async () => {
+  const requests: string[] = [];
+  const m = cloudMachine();
+  let code = 200;
+  const request = async (url: string, init: RequestInit) => {
+    assert.equal(init.redirect, 'error');
+    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer ' + grant.token);
+    requests.push((init.method ?? 'GET') + ' ' + url);
+    return Response.json(m, { status: code });
+  };
+  const url = 'https://api.machines.dev/v1/apps/trial-app/machines/abcdef01234567';
+  const check = async (stillPending = true) => {
+    requests.length = 0;
+    return power.startIfNeeded(grant, async () => stillPending, request);
+  };
+  assert.equal(await check(), 'wait');
+  assert.deepEqual(requests, ['GET ' + url, 'POST ' + url + '/start']);
+  assert.equal(await check(false), 'skip');
+  assert.deepEqual(requests, ['GET ' + url]);
+  for (const state of ['started', 'starting', 'stopping', 'replacing']) {
+    m.state = state;
+    assert.equal(await check(), 'wait');
+    assert.deepEqual(requests, ['GET ' + url]);
+  }
+  m.state = 'stopped';
+  for (const change of [
+    { id: 'other' }, { name: 'other' }, { config: { ...m.config, mounts: [] } }, { config: { ...m.config, services: [{}] } },
+    { config: { ...m.config, metadata: {} } }, { config: { ...m.config, env: { ...m.config.env, SYNC_URL: 'https://other.convex.cloud' } } },
+  ]) {
+    let calls = 0;
+    assert.equal(await power.startIfNeeded(grant, async () => true, async () => { calls++; return Response.json({ ...m, ...change }); }), 'refused');
+    assert.equal(calls, 1);
+  }
+  for (code of [401, 403, 404]) assert.equal(await check(), 'refused');
+  for (code of [409, 429, 503]) assert.equal(await check(), 'wait');
+  assert.equal(await power.startIfNeeded(grant, async () => true, async () => { throw Error(grant.token); }), 'wait');
+  assert.equal(await power.startIfNeeded({ ...grant, expiresAt: 0 }, async () => true, request), 'refused');
+});
+
+
+test('renew at half life on the trusted computer. Never enroll another key or resurrect a removed grant', () => {
+  const owner = { url: grant.url, keyId: grant.keyId, configured: true, current: grant };
+  assert.deepEqual(limitsFor(grant.machineId, 100_000, 60), [
+    { type: 'Machines', body: { machines: { [grant.machineId]: 'rC' } } },
+    { type: 'ValidityWindow', body: { not_before: 70, not_after: 160 } },
+  ]);
+  assert.equal(renewal(grant, owner, grant.expiresAt - 31_000, 60), 1000);
+  assert.equal(renewal(grant, owner, grant.expiresAt - 30_000, 60), 0);
+  assert.equal(renewal(grant, owner, grant.expiresAt + 1, 60), 0);
+  const empty = { ...owner, configured: false, current: null };
+  assert.equal(renewal(grant, empty, 0, 60), 0);
+  assert.throws(() => renewal(grant, empty, 0, 60, grant.expiresAt));
+  assert.throws(() => renewal(grant, owner, 0, 60, grant.expiresAt - 10));
+  for (const other of [{ url: 'https://other.convex.cloud' }, { keyId: null }, { keyId: 'replacement' }, { current: null }, { current: { ...grant, machineId: 'other' } }, { current: { ...grant, volumeId: 'other' } }]) {
+    assert.throws(() => renewal(grant, { ...owner, ...other }, 0, 60));
+  }
+  for (const lifetime of [0, 2, 90.5, 15 * 86400]) assert.throws(() => limitsFor(grant.machineId, 0, lifetime));
+});
+
+test('renewal survives a provisioning computer waking without internet and rejects a changed target', async () => {
+  assert.equal(deploymentOf('https://my-site-133.eu-west-1.convex.cloud'), 'my-site-133');
+  assert.equal(deploymentOf('https://my-site-133.convex.cloud'), 'my-site-133');
+  assert.throws(() => deploymentOf('https://my-site-133.convex.cloud.example'));
+  const delays: number[] = [];
+  const pause = async (ms: number) => { delays.push(ms); };
+  const value = await retryOffline(async () => {
+    if (delays.length < 10) throw new Offline();
+    return 'renewed';
+  }, pause);
+  assert.equal(value, 'renewed');
+  assert.equal(delays[0], 5_000);
+  assert.equal(Math.max(...delays), 300_000);
+  await assert.rejects(retryOffline(async () => { throw Error('replaced'); }, pause), /replaced/);
+  assert.equal(delays.length, 10);
 });

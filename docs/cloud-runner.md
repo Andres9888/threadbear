@@ -6,10 +6,10 @@ which checks in with Convex under one runner ID. Its disk keeps the runner
 history and working files when the machine stops. The earlier
 [per-thread boxes](virtual-runners.md) have a separate lifecycle.
 
-**You control power during this trial.** A running machine costs money until
-you stop it. A stopped machine still incurs storage charges. See
-[Fly pricing](https://fly.io/docs/about/pricing/). Automatic wake, agent CLI
-installation and updates are separate work. Use disposable test data.
+**A running machine costs money until it stops.** A stopped machine still
+incurs storage charges. See [Fly pricing](https://fly.io/docs/about/pricing/).
+The setup below starts with manual power control. Enable automatic wake
+separately. Use disposable test data.
 The encrypted 3 GB volume has automatic backups turned off.
 
 ## First setup
@@ -56,6 +56,47 @@ can finish a partial setup with an unattached volume. It leaves a matching
 machine alone even when stopped. An unexpected disk or machine needs review.
 Use `flyctl machine stop MACHINE_ID -a "$APP"` and
 `flyctl machine start MACHINE_ID -a "$APP"` to exercise a restart.
+
+## Wake on a message
+
+On the provisioning computer, sign in to the Convex CLI and set
+`FLY_API_TOKEN` to a [dedicated deploy token](https://fly.io/docs/security/tokens/)
+for this one app. Create it separately from the token used for provisioning
+so you can revoke it independently. Set its expiry to cover the trial.
+After the first heartbeat, substitute the machine and volume IDs from setup.
+
+```bash
+node runner/scripts/fly-control.ts "$APP" "$ID" "$MACHINE" "$VOLUME" "$URL" --watch
+```
+
+The [helper](../runner/scripts/fly-control.ts) uses flyctl to narrow the
+grant to read and control that machine. It checks the runner key and live
+machine, then pipes the scoped grant to a single Convex environment variable
+on the named deployment. Only one personal runner can be enrolled at a time.
+Keep both deploy tokens off the Fly machine and out of Convex.
+
+The grant lasts up to 14 days or until the parent token expires, whichever
+comes first. The helper replaces it halfway through its lifetime while the
+trusted computer is online. Omit `--watch` for a single check. For short
+trials, `--seconds=90` sets a 90-second grant. Keep just one helper running.
+The laptop can disconnect between renewals. Convex can wake the machine
+until the grant expires. After that, run the helper again with a valid
+parent token before sending more work.
+
+On a stopped machine, start a thread with the runner selected or send a
+message to one already there. The [normal command queue](protocol/runners.md#personal-cloud-runner)
+handles both the phone and Mac. A title edit alone can wait until the next
+start. The Mac can show the runner as reachable even after its last
+heartbeat ages out.
+
+To withdraw access, stop the helper, revoke its dedicated parent in the
+app's Tokens page on Fly and remove the grant from the named deployment.
+Removing the variable alone leaves any issued copies valid until expiry.
+
+```bash
+host=${URL#https://}
+npx convex env remove CLOUD_RUNNER_FLY --deployment "${host%.convex.cloud}"
+```
 
 ## Cleanup
 

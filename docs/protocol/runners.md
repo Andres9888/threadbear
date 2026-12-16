@@ -10,6 +10,24 @@ backend. It opens them through its own runner and the backend ("Other
 runners' threads through the backend", below). Runners never talk to each
 other, and the app never connects to another Mac.
 
+### Personal cloud runner
+
+The [Fly trial](../cloud-runner.md) uses one ordinary runner with a key of
+its own. The owner opts in for a specific deployment, runner key, machine
+and volume. The backend's other-runners lists can include `wakeUntil` (UTC
+milliseconds). Until then the Mac can send work even if the runner has
+stopped reporting a heartbeat. Keep `lastSeenAt` as reported. An older
+client ignores the deadline and an older server omits it.
+
+An explicit create, message, reply to an approval or review, or button
+press can start the machine. Reads, automatic runner selection and commands
+such as marking a thread seen are not requests for compute. A pending command
+is the reason to wake. Check it again before starting, including who sent
+it, which runner owns the thread and whether the enrolled runner key is
+still live. A command the runner has taken follows the ordinary delivery
+rules. If the backend cannot reach the machine, it can fail a still pending
+command without leaving a second copy to run later.
+
 - **The sidebar table.** With a backend of API 12, each runner keeps one
   `threadIndex` row per thread there: `threadId, title, cwd, accountId,
   provider, model?, status, needsYou, unread, preview, createdAt,
@@ -67,8 +85,9 @@ type RemoteThreads = {
 }
 type RemoteRunner = {
   id: string, name: string, icon?: string  // as RunnerInfo
-  online: boolean      // heard from in the last 3 minutes, or a box that
-                       // a message reaches (box, below)
+  online: boolean      // heard from in the last 3 minutes, a personal cloud
+                       // runner within wakeUntil, or a reachable box (below)
+  wakeUntil?: number   // relay waits up to 100 s for work during a cold start
   lastSeenAt: string
   followProblem?: string
   box?: { state: string, waiting?: true, unreachable?: true, unsure?: true,
