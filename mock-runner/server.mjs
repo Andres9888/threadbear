@@ -2077,6 +2077,14 @@ async function dispatch(client, method, p) {
     }
     case 'mock.taskByTitle':
       return { task: tasksOf().find((task) => task.title === p.title) };
+    case 'mock.taskTouched': {
+      // Nobody has changed this task for `daysAgo` days.
+      const task = tasksOf().find((x) => x.title === p.title);
+      if (!task) throw rpcError(-32602, `No task ${p.title}.`);
+      task.updatedAt = iso(-p.daysAgo * 86400000);
+      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+      return { task };
+    }
     case 'mock.taskClosing': {
       // An agent in `threadId` finished this task of the user's: it waits,
       // ticked, to close when they archive that thread.

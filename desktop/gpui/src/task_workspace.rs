@@ -12,7 +12,7 @@ use serde_json::{json, Map};
 use std::collections::BTreeSet;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
-use threadbear_core::task_view::{self, Counts, Line, Show, TaskGroup, TaskSort};
+use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
 
 /// A switch in the Tasks page's filter menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +93,21 @@ pub(crate) struct Workspace {
     pub(crate) dismissing: BTreeSet<String>,
     /// The headings folded away, by section key ("status:Backlog").
     pub(crate) collapsed: BTreeSet<String>,
+    /// The tasks whose subtasks are unfolded, by id, and the quiet lines
+    /// opened (`task_view::quiet_key`). Folded again when the app restarts.
+    unfolded: BTreeSet<String>,
+}
+
+/// Where a row sits in the folds: how deep, whether its subtasks are
+/// unfolded (`None` with none, or in columns), and whether it is one of the
+/// quiet ones.
+#[derive(Clone, Copy, Default)]
+struct Fold {
+    depth: usize,
+    open: Option<bool>,
+    quiet: bool,
+    /// The list, where every row keeps a place for the fold arrow.
+    list: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -633,6 +648,7 @@ impl Threadbear {
         section: &str,
         sort: TaskSort,
         by_status: bool,
+        fold: Fold,
         cx: &Context<Self>,
     ) -> AnyElement {
         let (task, status) = (line.task, line.status);
@@ -643,28 +659,43 @@ impl Threadbear {
             .as_ref()
             .is_some_and(|(_, id)| id == &task.id);
         let hover = style::hover_fill(cx);
-        let mut secondary = vec![self.task_projects_label(task)];
-        // Under a status heading or in its column, the heading says it.
-        if !by_status {
-            secondary.push(task.workspace_group(status).to_owned());
-        }
-        if !task.tags.is_empty() {
-            secondary.push(task.tags.join(", "));
-        }
-        if let Some(parent) = task
-            .parent_id
-            .as_deref()
-            .and_then(|id| self.task_for(&task.project_id, id))
-        {
-            secondary.push(format!("Subtask of {}", parent.title));
-        } else if let Some(note) = task
+        let note = task
             .details
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|s| s.lines().next())
-        {
-            secondary.push(note.chars().take(128).collect());
+            .and_then(|s| s.lines().next());
+        let mut secondary = Vec::new();
+        if fold.depth > 0 {
+            // Under its parent: where it stands, and why an agent added it.
+            secondary.push(task.workspace_group(status).to_owned());
+            if let Some(note) = note {
+                let why = note.strip_prefix("Why:").map_or(note, str::trim);
+                let why: String = why.chars().take(128).collect();
+                secondary.push(if task.by.as_deref().is_some_and(|by| by != "you") {
+                    format!("Why: {why}")
+                } else {
+                    why
+                });
+            }
+        } else {
+            secondary.push(self.task_projects_label(task));
+            // Under a status heading or in its column, the heading says it.
+            if !by_status {
+                secondary.push(task.workspace_group(status).to_owned());
+            }
+            if !task.tags.is_empty() {
+                secondary.push(task.tags.join(", "));
+            }
+            if let Some(parent) = task
+                .parent_id
+                .as_deref()
+                .and_then(|id| self.task_for(&task.project_id, id))
+            {
+                secondary.push(format!("Subtask of {}", parent.title));
+            } else if let Some(note) = note {
+                secondary.push(note.chars().take(128).collect());
+            }
         }
         let when = task_view::when(task, sort, crate::now_ms());
         let id = task.id.clone();
@@ -677,8 +708,54 @@ impl Threadbear {
                 .child(crate::icons::symbol(symbol).with_size(px(11.)))
                 .child(text)
         };
+        // The fold arrow, or its place on a row with nothing to unfold.
+        let arrow = fold.list.then(|| {
+            let slot = div().flex_none().w(px(14.));
+            let Some(open) = fold.open else {
+                return slot.into_any_element();
+            };
+            let key = task.id.clone();
+            tipped(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "workspace-fold-{section}-{}-{id}",
+                        fold.depth
+                    )))
+                    .flex_none()
+                    .size(px(14.))
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(style::secondary_text(cx))
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        crate::icons::symbol(if open {
+                            "chevron.down"
+                        } else {
+                            "chevron.right"
+                        })
+                        .with_size(px(10.)),
+                    ),
+                format!(
+                    "{} subtasks of {}",
+                    if open { "Hide" } else { "Show" },
+                    task.title
+                ),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if !this.tasks.page.unfolded.remove(&key) {
+                    this.tasks.page.unfolded.insert(key.clone());
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        });
         let mut row = h_flex()
-            .id(SharedString::from(format!("workspace-{section}-{id}")))
+            .id(SharedString::from(format!(
+                "workspace-{section}-{}-{id}",
+                fold.depth
+            )))
             .w_full()
             .gap(px(10.))
             .border_color(style::hairline(cx))
@@ -692,8 +769,10 @@ impl Threadbear {
                     .border_1()
                     .items_start()
             })
+            .when(fold.quiet, |el| el.opacity(0.55))
             .when(selected, |el| el.bg(style::sidebar_selected(cx)))
             .hover(move |s| s.bg(hover))
+            .children(arrow)
             .child(status_icon(status, cx))
             .child(
                 v_flex()
@@ -707,6 +786,9 @@ impl Threadbear {
                             .when(task.state.closed(), |el| {
                                 el.text_color(style::secondary_text(cx))
                             })
+                            .when(task.state.closed() && fold.depth > 0, |el| {
+                                el.line_through()
+                            })
                             .when(!board, |el| el.truncate())
                             .child(task.title.clone()),
                     )
@@ -719,7 +801,7 @@ impl Threadbear {
                     ),
             );
         if let Some((done, total)) = line.subtasks {
-            row = row.child(faint("arrow.turn.down.right", format!("{done}/{total}")));
+            row = row.child(faint("arrow.turn.down.right", format!("{done} of {total}")));
         }
         if !task.thread_ids.is_empty() {
             row = row.child(faint("bubble.left", task.thread_ids.len().to_string()));
@@ -738,6 +820,138 @@ impl Threadbear {
             this.open_workspace_task(&id, window, cx)
         }))
         .into_any_element()
+    }
+
+    /// The one dim line a task's quiet subtasks sink into: agent subtasks
+    /// nobody has touched for two weeks. It never asks for anything.
+    fn render_quiet_tasks(
+        &self,
+        parent: &ProjectTask,
+        count: usize,
+        open: bool,
+        section: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let hover = style::hover_fill(cx);
+        let key = task_view::quiet_key(&parent.id);
+        let subtasks = if count == 1 { "subtask" } else { "subtasks" };
+        tipped(
+            h_flex()
+                .id(SharedString::from(format!(
+                    "workspace-quiet-{section}-{}",
+                    parent.id
+                )))
+                .w_full()
+                .gap(px(10.))
+                .border_color(style::hairline(cx))
+                .border_b_1()
+                .px(px(9.))
+                .py(px(7.))
+                .cursor_pointer()
+                .opacity(0.55)
+                .text_size(px(style::size::DETAIL))
+                .text_color(style::secondary_text(cx))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    h_flex().flex_none().size(px(14.)).justify_center().child(
+                        crate::icons::symbol(if open {
+                            "chevron.down"
+                        } else {
+                            "chevron.right"
+                        })
+                        .with_size(px(10.)),
+                    ),
+                )
+                .child(format!("{count} quiet for over two weeks")),
+            format!(
+                "{} {count} quiet {subtasks} of {}",
+                if open { "Hide" } else { "Show" },
+                parent.title
+            ),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if !this.tasks.page.unfolded.remove(&key) {
+                this.tasks.page.unfolded.insert(key.clone());
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
+    /// One heading's rows. In the list, each unfolded task's subtasks sit in
+    /// a holder under it that has a guide line down its left.
+    fn render_folding_tasks(
+        &self,
+        lines: &[Line],
+        all: &[(&ProjectTask, Status)],
+        section: &str,
+        (sort, by_status, show): (TaskSort, bool, Show),
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        // Columns hold cards, which don't unfold.
+        if self.tasks.page.board {
+            let card = |line: &Line| {
+                self.render_workspace_task(line, section, sort, by_status, Fold::default(), cx)
+            };
+            return lines.iter().map(card).collect();
+        }
+        // `levels[n]` is what's gathered so far at depth n.
+        let mut levels: Vec<Vec<AnyElement>> = vec![Vec::new()];
+        let guide = style::hairline(cx);
+        let close = |levels: &mut Vec<Vec<AnyElement>>, depth: usize| {
+            while levels.len() > depth + 1 {
+                let kids = levels.pop().unwrap_or_default();
+                // Padding, not a margin: a full-width holder pushed right
+                // by one runs past the list's edge.
+                let holder = div().w_full().pl(px(15.)).child(
+                    v_flex()
+                        .w_full()
+                        .pl(px(7.))
+                        .border_l_1()
+                        .border_color(guide)
+                        .children(kids),
+                );
+                if let Some(above) = levels.last_mut() {
+                    above.push(holder.into_any_element());
+                }
+            }
+        };
+        let unfolded = &self.tasks.page.unfolded;
+        for row in task_view::rows(lines, all, unfolded, show, crate::now_ms()) {
+            let (depth, element) = match row {
+                Row::Task {
+                    line,
+                    depth,
+                    open,
+                    quiet,
+                } => {
+                    let fold = Fold {
+                        depth,
+                        open,
+                        quiet,
+                        list: true,
+                    };
+                    (
+                        depth,
+                        self.render_workspace_task(&line, section, sort, by_status, fold, cx),
+                    )
+                }
+                Row::Quiet {
+                    parent,
+                    count,
+                    depth,
+                    open,
+                } => (
+                    depth,
+                    self.render_quiet_tasks(parent, count, open, section, cx),
+                ),
+            };
+            close(&mut levels, depth);
+            levels.resize_with(depth + 1, Vec::new);
+            levels[depth].push(element);
+        }
+        close(&mut levels, 0);
+        levels.pop().unwrap_or_default()
     }
 
     pub(crate) fn reveal_ready_tasks(&mut self) {
@@ -981,15 +1195,13 @@ impl Threadbear {
                 );
             }
             if !collapsed {
-                for line in &section.lines {
-                    column = column.child(self.render_workspace_task(
-                        line,
-                        &section.key,
-                        sort,
-                        by_status,
-                        cx,
-                    ));
-                }
+                column = column.children(self.render_folding_tasks(
+                    &section.lines,
+                    &all,
+                    &section.key,
+                    (sort, by_status, show),
+                    cx,
+                ));
             }
             rows = rows.child(column);
         }

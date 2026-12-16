@@ -5,7 +5,7 @@ use crate::inbox::{ago, parse_ms};
 use crate::project_tasks::{Priority, ProjectTask, Status};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The sort menu's choice, saved with the app's settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +129,39 @@ pub struct Counts {
 }
 
 const WEEK_MS: i64 = 7 * 86_400_000;
+/// How long an agent's subtask goes untouched before it sinks into its
+/// parent's one quiet line.
+const QUIET_MS: i64 = 2 * WEEK_MS;
+/// Deeper than this nothing unfolds, should tasks ever nest in a ring.
+const DEPTH_MAX: usize = 12;
+
+/// A row of the list once the folds are applied (`rows`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row<'a> {
+    Task {
+        line: Line<'a>,
+        /// How many tasks it is unfolded under: 0 for a row of its own.
+        depth: usize,
+        /// Whether its subtasks are unfolded. `None` with none to unfold.
+        open: Option<bool>,
+        /// One of the quiet subtasks, shown dim.
+        quiet: bool,
+    },
+    /// The subtasks of `parent` nobody has touched for two weeks, as one
+    /// dim line under the others.
+    Quiet {
+        parent: &'a ProjectTask,
+        count: usize,
+        depth: usize,
+        open: bool,
+    },
+}
+
+/// What `unfolded` holds for a task's quiet line (the task's own id opens
+/// its subtasks).
+pub fn quiet_key(task_id: &str) -> String {
+    format!("quiet:{task_id}")
+}
 
 fn closed(status: Status) -> bool {
     matches!(status, Status::Done | Status::Dropped)
@@ -193,6 +226,131 @@ fn is_child_of(child: &ProjectTask, parent: &ProjectTask) -> bool {
     child.project_id == parent.project_id && child.parent_id.as_deref() == Some(&parent.id)
 }
 
+/// A task's subtasks as its row counts them: how many are done, of how many
+/// that weren't dropped.
+fn folded(task: &ProjectTask, all: &[(&ProjectTask, Status)]) -> Option<(usize, usize)> {
+    let kids = all
+        .iter()
+        .filter(|(kid, status)| is_child_of(kid, task) && *status != Status::Dropped);
+    let (done, total) = kids.fold((0, 0), |(done, total), (_, status)| {
+        (done + usize::from(*status == Status::Done), total + 1)
+    });
+    (total > 0).then_some((done, total))
+}
+
+/// An agent's subtask that is open, isn't waiting on the user or being
+/// worked on, has nothing open under it, and that nobody has touched for
+/// two weeks. It sinks, without a nag: the user never asked for it.
+fn is_quiet(
+    task: &ProjectTask,
+    status: Status,
+    all: &[(&ProjectTask, Status)],
+    now_ms: i64,
+) -> bool {
+    task.by.as_deref().is_some_and(|by| by != "you")
+        && matches!(status, Status::Todo | Status::Waiting)
+        && now_ms - changed_ms(task) > QUIET_MS
+        && !all
+            .iter()
+            .any(|(kid, status)| is_child_of(kid, task) && !closed(*status))
+}
+
+/// One heading's rows with each unfolded task's subtasks under it, every
+/// level folding on its own. `unfolded` holds the ids of the tasks opened,
+/// and a `quiet_key` for each quiet line opened. Open subtasks come first
+/// in their own order, then finished ones, then the quiet line. Dropped
+/// ones show only with done and dropped tasks switched on.
+pub fn rows<'a>(
+    lines: &[Line<'a>],
+    all: &[(&'a ProjectTask, Status)],
+    unfolded: &BTreeSet<String>,
+    show: Show,
+    now_ms: i64,
+) -> Vec<Row<'a>> {
+    fn push<'a>(
+        out: &mut Vec<Row<'a>>,
+        line: Line<'a>,
+        (depth, quiet): (usize, bool),
+        all: &[(&'a ProjectTask, Status)],
+        unfolded: &BTreeSet<String>,
+        show: Show,
+        now_ms: i64,
+    ) {
+        let open = line
+            .subtasks
+            .map(|_| depth < DEPTH_MAX && unfolded.contains(&line.task.id));
+        out.push(Row::Task {
+            line,
+            depth,
+            open,
+            quiet,
+        });
+        if open != Some(true) {
+            return;
+        }
+        let mut kids: Vec<(&ProjectTask, Status)> = all
+            .iter()
+            .copied()
+            .filter(|(kid, status)| {
+                is_child_of(kid, line.task) && (show.closed || *status != Status::Dropped)
+            })
+            .collect();
+        kids.sort_by(|a, b| {
+            closed(a.1)
+                .cmp(&closed(b.1))
+                .then(a.0.order.total_cmp(&b.0.order))
+                .then(a.0.number.cmp(&b.0.number))
+        });
+        let (sunk, live): (Vec<_>, Vec<_>) = kids
+            .into_iter()
+            .partition(|(kid, status)| is_quiet(kid, *status, all, now_ms));
+        let under = |(task, status): (&'a ProjectTask, Status)| Line {
+            task,
+            status,
+            subtasks: folded(task, all),
+        };
+        for kid in live {
+            push(
+                out,
+                under(kid),
+                (depth + 1, false),
+                all,
+                unfolded,
+                show,
+                now_ms,
+            );
+        }
+        if sunk.is_empty() {
+            return;
+        }
+        let open = unfolded.contains(&quiet_key(&line.task.id));
+        out.push(Row::Quiet {
+            parent: line.task,
+            count: sunk.len(),
+            depth: depth + 1,
+            open,
+        });
+        if open {
+            for kid in sunk {
+                push(
+                    out,
+                    under(kid),
+                    (depth + 1, true),
+                    all,
+                    unfolded,
+                    show,
+                    now_ms,
+                );
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        push(&mut out, *line, (0, false), all, unfolded, show, now_ms);
+    }
+    out
+}
+
 /// The list's rows in order. `matching` is what the left bar's filter lets
 /// through and `all` is every task, so a folded parent counts subtasks the
 /// filter or the switches hide. A subtask that needs you keeps its own row:
@@ -224,17 +382,7 @@ pub fn lines<'a>(
                     .is_none_or(|parent| !shown.contains(&(task.project_id.as_str(), parent)))
         })
         .map(|(task, status)| {
-            let subtasks = (!show.subtask_rows)
-                .then(|| {
-                    let kids = all.iter().filter(|(kid, status)| {
-                        is_child_of(kid, task) && *status != Status::Dropped
-                    });
-                    let (done, total) = kids.fold((0, 0), |(done, total), (_, status)| {
-                        (done + usize::from(*status == Status::Done), total + 1)
-                    });
-                    (total > 0).then_some((done, total))
-                })
-                .flatten();
+            let subtasks = (!show.subtask_rows).then(|| folded(task, all)).flatten();
             Line {
                 task,
                 status: *status,
@@ -503,6 +651,119 @@ mod tests {
         let apart = lines(&all, &all, rows, TaskSort::Added);
         assert_eq!(numbers(&apart), [6, 5, 3, 1]);
         assert!(apart.iter().all(|l| l.subtasks.is_none()));
+    }
+
+    #[test]
+    fn every_level_unfolds_in_place_and_quiet_agent_subtasks_sink_into_one_line() {
+        const DAY: i64 = 86_400_000;
+        let now = 1_800_000_000_000;
+        let at = |days: i64| {
+            chrono::DateTime::from_timestamp_millis(now - days * DAY)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let tasks = [
+            task(1, json!({ "updatedAt": at(40) })),
+            task(
+                2,
+                json!({ "parentId": "t1", "by": "agent", "updatedAt": at(1) }),
+            ),
+            task(
+                3,
+                json!({ "parentId": "t2", "by": "agent", "state": "done", "updatedAt": at(30) }),
+            ),
+            task(
+                4,
+                json!({ "parentId": "t2", "by": "agent", "updatedAt": at(3) }),
+            ),
+            task(
+                5,
+                json!({ "parentId": "t1", "by": "agent", "updatedAt": at(20) }),
+            ),
+            task(
+                6,
+                json!({ "parentId": "t1", "by": "you", "updatedAt": at(90) }),
+            ),
+            task(
+                7,
+                json!({ "parentId": "t1", "by": "agent", "state": "doing", "updatedAt": at(20) }),
+            ),
+            task(
+                8,
+                json!({ "parentId": "t1", "by": "agent", "state": "dropped", "updatedAt": at(1) }),
+            ),
+            task(
+                9,
+                json!({ "parentId": "t1", "by": "librarian", "updatedAt": at(15) }),
+            ),
+        ];
+        let all = with_status(&tasks);
+        let top = lines(&all, &all, Show::default(), TaskSort::Added);
+        assert_eq!(numbers(&top), [1]);
+        let seen = |open: &[&str], show: Show| -> Vec<String> {
+            let unfolded: BTreeSet<String> = open.iter().map(|s| (*s).to_owned()).collect();
+            rows(&top, &all, &unfolded, show, now)
+                .iter()
+                .map(|row| match row {
+                    Row::Task {
+                        line,
+                        depth,
+                        open,
+                        quiet,
+                    } => format!(
+                        "{}#{}{}{}",
+                        "  ".repeat(*depth),
+                        line.task.number,
+                        match open {
+                            Some(true) => " open",
+                            Some(false) => " folded",
+                            None => "",
+                        },
+                        if *quiet { " quiet" } else { "" }
+                    ),
+                    Row::Quiet {
+                        count, depth, open, ..
+                    } => format!(
+                        "{}{count} quiet{}",
+                        "  ".repeat(*depth),
+                        if *open { " open" } else { "" }
+                    ),
+                })
+                .collect()
+        };
+        assert_eq!(seen(&[], Show::default()), ["#1 folded"]);
+        // The user's own old subtask and one being worked on never sink.
+        assert_eq!(
+            seen(&["t1"], Show::default()),
+            ["#1 open", "  #2 folded", "  #6", "  #7", "  2 quiet"]
+        );
+        assert_eq!(
+            seen(&["t1", "t2", "quiet:t1"], Show::default()),
+            [
+                "#1 open",
+                "  #2 open",
+                "    #4",
+                "    #3",
+                "  #6",
+                "  #7",
+                "  2 quiet open",
+                "  #5 quiet",
+                "  #9 quiet"
+            ]
+        );
+        let closed = Show {
+            closed: true,
+            ..Show::default()
+        };
+        assert!(seen(&["t1"], closed).contains(&"  #8".to_owned()));
+        // With subtasks as rows of their own there is nothing to unfold.
+        let apart = Show {
+            subtask_rows: true,
+            ..Show::default()
+        };
+        let flat = lines(&all, &all, apart, TaskSort::Added);
+        let none = BTreeSet::from(["t1".to_owned()]);
+        assert_eq!(rows(&flat, &all, &none, apart, now).len(), flat.len());
     }
 
     #[test]

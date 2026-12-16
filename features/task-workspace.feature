@@ -173,6 +173,21 @@ Feature: Tasks across projects
     Then the task "Relay keys" is done with 0 linked threads
 
   @projects.tasks @task-workspace
+  Scenario: Unfold a task in place, with its quiet subtasks sunk into one line
+    Given nobody has touched the task "Retry with backoff" for 20 days
+    When I click "Tasks" in the activity bar
+    Then the thread has 1 task control named "Show subtasks of Make uploads resume after a crash"
+    And the thread has 0 task controls named "Open task Resume from the last good chunk"
+    When I press the control "Show subtasks of Make uploads resume after a crash"
+    Then the thread has 1 task control named "Open task Resume from the last good chunk"
+    And the thread has 0 task controls named "Open task Retry with backoff"
+    When I press the control "Show 1 quiet subtask of Make uploads resume after a crash"
+    Then the thread has 1 task control named "Open task Retry with backoff"
+    When I press the control "Hide subtasks of Make uploads resume after a crash"
+    Then the thread has 0 task controls named "Open task Resume from the last good chunk"
+    And the thread has 0 task controls named "Open task Retry with backoff"
+
+  @projects.tasks @task-workspace
   Scenario: Return on an empty title keeps New task open for typing
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"

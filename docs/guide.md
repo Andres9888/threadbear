@@ -1599,9 +1599,13 @@ change the list, and the app remembers what you pick: sort by newest or
 oldest added, recently changed, priority or due date; group by status,
 project or priority; and choose what shows. Done and dropped tasks stay
 out until you ask for them, there or with the count under the list.
-A subtask is counted on its parent's row (1/3 is one of three done) unless
+A subtask is counted on its parent's row (1 of 3 is one of three done) unless
 it needs you or you ask for subtasks as rows of their own, and tasks agents
-added can be hidden. The last icon swaps the list for a board of status
+added can be hidden. Click the arrow on a row to unfold its subtasks under
+it, and again on any of those to go a level deeper: open ones first, then
+finished ones. A subtask an agent added that nobody has touched for two
+weeks sinks into one dim line at the bottom of its parent, **N quiet for
+over two weeks**. Click it to see them. Nothing asks you about those. The last icon swaps the list for a board of status
 columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
 tasks.
