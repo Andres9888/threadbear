@@ -1,6 +1,7 @@
 // The Fly adapter for virtual runners (convex/boxProviders/fly.ts,
 // docs/virtual-runners.md decisions 8 and 9) against a fake Fly API: never
 // the real one.
+import { provisionRunner } from '../../scripts/fly-runner.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from '../helpers/convex-memory.ts';
@@ -160,4 +161,73 @@ test('get asks for one machine by its id: its state and tags, or null once it is
   assert.equal(await p.get(providerBoxId), null);
   assert.equal(await p.get('nope'), null);
   assert.equal(p.machineIdEnv, 'FLY_MACHINE_ID');
+});
+
+function personalApp() {
+  const spec = { app: 'dedicated-app', region: 'iad', runnerId: 'cloud-one', url: 'https://test.convex.cloud', commit: 'a'.repeat(40) };
+  const volumes: Record<string, unknown>[] = [];
+  const machines: Record<string, unknown>[] = [];
+  const writes: string[] = [];
+  const api = async (path: string, body?: object) => {
+    if (!body) return path === 'machines' ? machines : volumes;
+    writes.push(path);
+    if (path === 'volumes') {
+      const v = { ...body, id: 'vol_1', state: 'created' };
+      volumes.push(v);
+      return v;
+    }
+    assert.equal(path, 'machines');
+    const m = { ...body, id: 'abc123', state: 'started' };
+    machines.push(m);
+    return m;
+  };
+  return { spec, volumes, machines, writes, api };
+}
+
+test('a shared Fly runner keeps its private machine and volume on repeated setup', async () => {
+  const { api, spec, volumes, machines, writes } = personalApp();
+  const first = await provisionRunner(spec, api);
+  machines[0].state = 'stopped';
+  assert.equal((await provisionRunner(spec, api)).machineId, first.machineId);
+  assert.deepEqual(writes, ['volumes', 'machines']);
+  assert.equal(volumes[0].encrypted, true);
+  const config = machines[0].config as { services: unknown[]; files: {raw_value: string}[] };
+  assert.deepEqual(config.services, []);
+  assert.match(Buffer.from(config.files[0].raw_value, 'base64').toString(), /exec node .*runner\/src\/main.ts/);
+  assert.partialDeepStrictEqual(config, {
+    mounts: [{ volume: 'vol_1', path: '/data' }],
+    env: { RUNNER_ID: spec.runnerId, SYNC_URL: spec.url },
+    services: [], auto_destroy: false, restart: { policy: 'no' },
+  });
+  await assert.rejects(provisionRunner({ ...spec, url: 'https://another.convex.cloud' }, api), /match/);
+  config.services.push({ internal_port: 8797 });
+  await assert.rejects(provisionRunner(spec, api), /match/);
+  assert.equal(writes.length, 2);
+});
+
+test('a lost Fly create response can be retried without creating more resources', async () => {
+  for (const lost of ['machines', 'volumes']) {
+    const { api, spec, writes } = personalApp();
+    await assert.rejects(provisionRunner(spec, async (path, body) => {
+      const result = await api(path, body);
+      if (body && path === lost) throw Error('lost response');
+      return result;
+    }), /lost response/);
+    await provisionRunner(spec, api);
+    assert.deepEqual(writes, ['volumes', 'machines']);
+  }
+});
+
+test('refuse ambiguous Fly storage, unrelated machines and invalid inputs before writing', async () => {
+  const { api, spec, volumes, machines, writes } = personalApp();
+  await assert.rejects(provisionRunner({ ...spec, url: 'https://example.org' }, api));
+  await assert.rejects(provisionRunner({ ...spec, commit: 'main' }, api));
+  machines.push({ name: 'other' });
+  await assert.rejects(provisionRunner(spec, api));
+  machines.pop();
+  volumes.push({ name: 'foreign', state: 'created' });
+  await assert.rejects(provisionRunner(spec, api));
+  volumes.push({ ...volumes[0] });
+  await assert.rejects(provisionRunner(spec, api));
+  assert.deepEqual(writes, []);
 });

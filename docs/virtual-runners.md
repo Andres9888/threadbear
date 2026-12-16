@@ -1,5 +1,7 @@
 # Virtual runners: a machine per thread, on demand
 
+For the newer experiment with one shared machine, see [Personal cloud runner](cloud-runner.md).
+
 Mike, 16 Nov 2026 (thread 1cbaefb7): "you would just pick another option
 from this list of where it runs. And it would be instead of it being an
 actual runner on a machine that's actually live, it would be a service ...
