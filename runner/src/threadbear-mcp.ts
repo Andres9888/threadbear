@@ -768,7 +768,12 @@ export function buildThreadbearTools(
     const urls = asks.flatMap((a) => a.links ?? []).map((l) => l.url).filter((u) => /^review:/i.test(u));
     if (!urls.length || !control.listReviews) return;
     const { reviews } = await control.listReviews(selfId);
-    const bad = urls.find((u) => !reviews.some((r) => r.id === u.slice('review:'.length)));
+    const bad = urls.find((u) => {
+      const id = u.slice('review:'.length);
+      if (reviews.some((r) => r.id === id)) return false;
+      // Match getReview's minimum length and uniqueness across this thread.
+      return id.length < 8 || reviews.filter((r) => r.id.startsWith(id)).length !== 1;
+    });
     if (!bad) return;
     const known = reviews.slice(-3).reverse().map((r) => `review:${r.id} (${r.title})`);
     throw new Error(`Not ended: ${bad} isn't one of this thread's reviews. ${known.length ? `Link one of these, newest first: ${known.join(', ')}` : 'This thread has none: leave the link out'}, and call end_turn again.`);
