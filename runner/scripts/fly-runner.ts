@@ -1,6 +1,7 @@
 // One normal runner per dedicated Fly app. See docs/cloud-runner.md.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { crashPolicy, restartsAfterCrash } from '../../convex/cloudControl.ts';
 
 const image = 'node:24-bookworm@sha256:2d5b39aa633d9bf2eab1c6fcff0d76f19f9780a26a51b2619f7c7c65abbacb3d';
 type Spec = { app: string; region: string; runnerId: string; url: string; commit: string };
@@ -8,7 +9,7 @@ type Api = (path: string, body?: object) => Promise<unknown>;
 type Volume = { id: string; name: string; region: string; state: string; encrypted: boolean; attached_machine_id?: string };
 type Machine = {
   id: string; name: string; state: string;
-  config: { metadata?: Record<string, string>; services?: unknown[]; mounts?: { volume: string; path: string }[] };
+  config: { metadata?: Record<string, string>; services?: unknown[]; mounts?: { volume: string; path: string }[]; restart?: { policy: string; max_retries?: number } };
 };
 
 export async function provisionRunner({ app, region, runnerId, url, commit }: Spec, api: Api) {
@@ -27,8 +28,9 @@ export async function provisionRunner({ app, region, runnerId, url, commit }: Sp
     throw Error('Existing disk does not match or is not ready. Check Fly volumes.');
   }
   if (machine) {
-    const { metadata, services, mounts } = machine.config;
+    const { metadata, services, mounts, restart } = machine.config;
     if (!volume || machine.name !== runnerId || metadata?.tb_runner !== disk || metadata.tb_commit !== commit
+      || !restartsAfterCrash(restart)
       || services?.length || mounts?.length !== 1 || mounts[0].volume !== volume.id || mounts[0].path !== '/data') {
       throw Error('Existing machine does not match. Leaving it unchanged.');
     }
@@ -48,7 +50,8 @@ export async function provisionRunner({ app, region, runnerId, url, commit }: Sp
       files: [{ guest_path: '/boot-runner.sh', raw_value: script.toString('base64') }],
       env: { RUNNER_ID: runnerId, SYNC_URL: url, RUNNER_COMMIT: commit, THREADBEAR_SENTRY: 'off', THREADBEAR_CLI_UPDATES: 'off' },
       init: { cmd: ['bash', '/boot-runner.sh'] },
-      restart: { policy: 'no' }, auto_destroy: false, services: [],
+      // A crash after a take has no pending command to wake the runner.
+      restart: crashPolicy, auto_destroy: false, services: [],
     },
   }) as Machine;
   return { machineId: created.id, volumeId: storage.id, state: created.state };

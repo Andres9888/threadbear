@@ -412,6 +412,13 @@ export const appSchema = defineSchema({
     // A sign-in's owner tokens, oldest first: a few a page and a few dozen
     // in all live at once, dropped when it's revoked (Daybreak 247).
     .index('by_tokenId_expiresAt', ['tokenId', 'expiresAt']),
+  // Private, completed intervals from Fly's event history. A gap is unknown.
+  cloudIntervals: defineTable({
+    machineId: v.string(),
+    from: v.number(),
+    until: v.number(),
+    running: v.boolean(),
+  }).index('by_machine_until', ['machineId', 'until']),
   // One row per runner (the Mac, Tinker Desk later), written every minute.
   // A phone treats one not seen for 3 minutes as offline.
   runners: defineTable({

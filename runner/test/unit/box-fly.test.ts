@@ -2,7 +2,7 @@
 // docs/virtual-runners.md decisions 8 and 9) against a fake Fly API: never
 // the real one.
 import { provisionRunner } from '../../scripts/fly-runner.ts';
-import { deploymentOf, limitsFor, renewal, retryOffline, Offline } from '../../scripts/fly-control.ts';
+import { deploymentOf, grantDeadline, limitsFor, renewal, retryOffline, Offline } from '../../scripts/fly-control.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from '../helpers/convex-memory.ts';
@@ -198,9 +198,13 @@ test('a shared Fly runner keeps its private machine and volume on repeated setup
   assert.partialDeepStrictEqual(config, {
     mounts: [{ volume: 'vol_1', path: '/data' }],
     env: { RUNNER_ID: spec.runnerId, SYNC_URL: spec.url },
-    services: [], auto_destroy: false, restart: { policy: 'no' },
+    services: [], auto_destroy: false, restart: { policy: 'on-failure', max_retries: 3 },
   });
   await assert.rejects(provisionRunner({ ...spec, url: 'https://another.convex.cloud' }, api), /match/);
+  for (const restart of [undefined, { policy: 'always' }, { policy: 'on-failure', max_retries: 99 }]) {
+    machines[0].config = { ...config, restart };
+    await assert.rejects(provisionRunner(spec, api), /match/);
+  }
   machines[0].config = { ...config, services: [{ internal_port: 8797 }] };
   await assert.rejects(provisionRunner(spec, api), /match/);
   assert.equal(writes.length, 2);
@@ -242,7 +246,7 @@ const grant = {
 function cloudMachine(state = 'stopped') {
   return {
     id: grant.machineId, name: grant.runnerId, state,
-    config: { env: { RUNNER_ID: grant.runnerId, SYNC_URL: grant.url }, mounts: [{ path: '/data', volume: grant.volumeId }], metadata: { tb_runner: grant.disk }, services: [] as unknown[] },
+    config: { env: { RUNNER_ID: grant.runnerId, SYNC_URL: grant.url }, mounts: [{ path: '/data', volume: grant.volumeId }], metadata: { tb_runner: grant.disk }, services: [] as unknown[], restart: { policy: 'on-failure', max_retries: 3 } },
   };
 }
 
@@ -255,6 +259,8 @@ test('power is opt-in for one deployment. Invalid settings and a malformed targe
   }
   assert.deepEqual(read(JSON.stringify(grant)), grant);
   assert.equal(power.requestsCompute('send', { by: 'runner' }), false);
+  assert.equal(power.requestsCompute('send', { by: 'agent' }), false);
+  assert.equal(power.requestsCompute('create', { by: 'agent' }), false);
   for (const kind of ['save', 'markSeen', 'update', 'call', 'share', 'interrupt', 'slashCommands', 'future']) assert.equal(power.requestsCompute(kind, {}), false);
   for (const kind of ['create', 'send', 'respond', 'press', 'respondReview']) assert.equal(power.requestsCompute(kind, {}), true);
 });
@@ -286,6 +292,7 @@ test('power checks the live machine and asks if the command still needs it immed
   m.state = 'stopped';
   for (const change of [
     { id: 'other' }, { name: 'other' }, { config: { ...m.config, mounts: [] } }, { config: { ...m.config, services: [{}] } },
+    { config: { ...m.config, restart: { policy: 'always' } } },
     { config: { ...m.config, metadata: {} } }, { config: { ...m.config, env: { ...m.config.env, SYNC_URL: 'https://other.convex.cloud' } } },
   ]) {
     let calls = 0;
@@ -310,8 +317,16 @@ test('renew at half life on the trusted computer. Never enroll another key or re
   assert.equal(renewal(grant, owner, grant.expiresAt + 1, 60), 0);
   const empty = { ...owner, configured: false, current: null };
   assert.equal(renewal(grant, empty, 0, 60), 0);
-  assert.throws(() => renewal(grant, empty, 0, 60, grant.expiresAt));
-  assert.throws(() => renewal(grant, owner, 0, 60, grant.expiresAt - 10));
+  assert.throws(() => renewal(grant, empty, 0, 60, grant));
+  assert.throws(() => renewal(grant, owner, 0, 60, { expiresAt: grant.expiresAt - 10 }));
+  const writing = { revision: 'new', expiresAt: grant.expiresAt + 60_000 };
+  const saved = { ...owner, current: { ...grant, ...writing } };
+  // Losing the CLI response is safe whether it committed or not.
+  assert.equal(renewal(grant, saved, grant.expiresAt, 60, grant, writing), 30_000);
+  assert.equal(renewal(grant, owner, grant.expiresAt, 60, grant, writing), 0);
+  assert.equal(renewal(grant, saved, grant.expiresAt, 60, null, writing), 30_000);
+  assert.throws(() => renewal(grant, saved, 0, 60, grant, { ...writing, revision: 'other' }));
+  assert.throws(() => renewal(grant, empty, 0, 60, grant, writing));
   for (const other of [{ url: 'https://other.convex.cloud' }, { keyId: null }, { keyId: 'replacement' }, { current: null }, { current: { ...grant, machineId: 'other' } }, { current: { ...grant, volumeId: 'other' } }]) {
     assert.throws(() => renewal(grant, { ...owner, ...other }, 0, 60));
   }
@@ -333,4 +348,48 @@ test('renewal survives a provisioning computer waking without internet and rejec
   assert.equal(Math.max(...delays), 300_000);
   await assert.rejects(retryOffline(async () => { throw Error('replaced'); }, pause), /replaced/);
   assert.equal(delays.length, 10);
+});
+
+test('a shorter Fly parent or discharge caps the actual deadline advertised to the Mac', () => {
+  const window = (end: number) => ({ type: 'ValidityWindow', body: { not_after: end } });
+  const machine = { type: 'Machines', body: { machines: { [grant.machineId]: 'rC' } } };
+  const scoped = { caveats: [machine, window(400)] };
+  assert.equal(grantDeadline([scoped, { caveats: [window(360)] }], grant.machineId, 400), 360_000);
+  assert.equal(grantDeadline([scoped, { caveats: [window(700)] }], grant.machineId, 400), 400_000);
+  for (const data of [[], [{ caveats: [window(400)] }], [{ caveats: [machine] }], [{ caveats: [machine, window(401)] }]]) {
+    assert.throws(() => grantDeadline(data, grant.machineId, 400));
+  }
+});
+
+test('usage reads completed Fly intervals only and never starts a machine', async () => {
+  const events = [
+    { status: 'stopped', timestamp: 91_000, request: { details: 'private' } },
+    { status: 'stopping', timestamp: 90_000 },
+    { status: 'started', timestamp: 60_000 },
+    { status: 'starting', timestamp: 55_000 },
+    { status: 'stopped', timestamp: 5_000 },
+  ];
+  const machine = { ...cloudMachine(), events };
+  const read = (m: unknown) => power.readIntervals(grant, async (url: string, init: RequestInit) => {
+    assert(url.endsWith('/machines/' + grant.machineId));
+    assert.equal(init.method ?? 'GET', 'GET');
+    assert.equal(init.redirect, 'error');
+    return Response.json(m);
+  });
+  assert.deepEqual(await read(machine), [
+    { from: 5000, until: 60_000, running: false },
+    { from: 60_000, until: 91_000, running: true },
+  ]);
+  assert.deepEqual(await read({ ...machine, name: 'different' }), []);
+  assert.deepEqual(await read({ ...machine, events: [events[0], events[4]] }), []);
+  assert.deepEqual(await read({ ...machine, events: [events[0], { type: 'update', status: 'started', timestamp: 85_000 }, events[2]] }), [
+    { from: 60_000, until: 91_000, running: true },
+  ]);
+  // A second start without the preceding exit leaves a genuine gap.
+  assert.deepEqual(await read({ ...machine, events: [events[0], { type: 'start', status: 'started', timestamp: 85_000 }, events[2]] }), [
+    { from: 85_000, until: 91_000, running: true },
+  ]);
+  assert.deepEqual(await read({ ...machine, events: undefined }), []);
+  assert.deepEqual(await read({ ...machine, events: [events[0], { status: 'started', timestamp: 'yesterday' }] }), []);
+  assert.deepEqual(await power.readIntervals({ ...grant, expiresAt: Date.now() - 1 }, () => assert.fail('expired')), []);
 });

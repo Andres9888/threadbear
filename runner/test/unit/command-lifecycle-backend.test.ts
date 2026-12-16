@@ -576,6 +576,7 @@ test('work taken during a wake or moved to another runner cannot start the old m
 
 test('a queued wake stops on grant expiry or replacement, and releases the waiting command', async (t) => {
   const s = await powerFixture(t);
+  await s.ctx.db.patch(s.rows('runners')[0]!._id, { lastSeenAt: 0 });
   for (const override of [{ expiresAt: Date.now() - 1 }, { machineId: 'aaaaaa12345678' }, { keyId: 'no-longer-the-key' }, null]) {
     process.env.CLOUD_RUNNER_FLY = JSON.stringify(s.grant);
     const id = await s.send();
@@ -586,4 +587,80 @@ test('a queued wake stops on grant expiry or replacement, and releases the waiti
     assert.equal(s.row(id).commandState.kind, 'failed');
   }
   assert.deepEqual(s.jobs('wake'), []);
+});
+
+test('a fresh heartbeat lets the running machine take a delayed command even if its power permission has expired', async (t) => {
+  const s = await powerFixture(t);
+  process.env.CLOUD_RUNNER_FLY = JSON.stringify({ ...s.grant, expiresAt: Date.now() - 1 });
+  const id = await s.send();
+  await call(s.ctx, s.power.dispatch, s.jobs('dispatch')[0]!);
+  assert.equal(s.row(id).state, 'pending');
+  assert.deepEqual(s.jobs('wake'), []);
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id }), true);
+  await call(s.ctx, s.power.dispatch, s.jobs('dispatch').at(-1)!);
+  assert.equal(s.row(id).state, 'taken');
+});
+
+test('overlapping Fly event pages count once, gaps stay unknown and removing the grant stops new records', async (t) => {
+  const s = await powerFixture(t);
+  const { machineId, keyId } = s.grant;
+  const record = (from: number, until: number, running: boolean) => call(s.ctx, s.power.record, { machineId, keyId, intervals: [{ from, until, running }] });
+  await record(1, 3_600_001, true);
+  await record(1, 3_600_001, true);
+  await record(3_600_001, 7_200_001, false);
+  await record(9_000_001, 12_600_001, true);
+  assert.equal(s.rows('cloudIntervals').length, 3);
+  assert.equal(JSON.stringify(s.rows('cloudIntervals')).includes(s.grant.token), false);
+  await s.ctx.db.patch(s.grant.keyId, { revokedAt: Date.now() });
+  await record(12_600_001, 15_000_001, false);
+  const r = await call(s.ctx, s.power.usage, { machineId, computeUsd30Days: 14.40, volumeUsd30Days: 0.72 });
+  assert.equal(r.runningMs, 7_200_000);
+  assert.equal(r.stoppedMs, 3_600_000);
+  assert.equal(r.unknownMs, 1_800_000);
+  assert.equal(r.computeUsd, 0.04);
+  assert.equal(r.volumeUsd, 0.0035);
+  assert.equal(r.more, false);
+});
+
+test('a heartbeat cannot strand a command after the last wake check if the runner never took it', async (t) => {
+  const s = await powerFixture(t);
+  const id = await s.send();
+  const job = s.jobs('dispatch')[0]!;
+  await call(s.ctx, s.power.dispatch, { ...job, attempt: 99 });
+  assert.equal(s.row(id).state, 'failed');
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id }), false);
+  assert.equal(s.jobs('wake').length, 0);
+});
+
+test('the enrolled runner still idles when its Fly grant expires, but no expired Fly call is made', async t => {
+  const s = await powerFixture(t);
+  const runner = { runnerId: MINI, name: MINI, version: 'v', draining: false, threadCount: 1, startedAt: new Date().toISOString() };
+  process.env.CLOUD_RUNNER_FLY = JSON.stringify({ ...s.grant, expiresAt: Date.now() - 1 });
+  const r = await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner });
+  assert.equal(r.cloudIdle.machineId, s.grant.machineId);
+  assert.equal(s.jobs('sample').length, 0);
+  assert.equal((await s.list())[0].wakeUntil, undefined);
+  const other = await call(s.ctx, sync.heartbeat, { key: CLOUD_KEY, runner: { ...runner, runnerId: CLOUD, name: CLOUD } });
+  assert.equal(other.cloudIdle, undefined);
+});
+
+test('private Fly usage checks cover boot, a crash without bye and delayed stops, without polling on each heartbeat', async t => {
+  const s = await powerFixture(t);
+  const runner = { runnerId: MINI, name: MINI, version: 'v', draining: false, threadCount: 1, startedAt: new Date().toISOString() };
+  const beat = async () => call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner });
+  await beat();
+  assert.equal(s.jobs('sample').length, 2);
+  await beat();
+  assert.equal(s.jobs('sample').length, 2);
+  await later(16 * 60_000, async () => {
+    process.env.CLOUD_RUNNER_FLY = JSON.stringify({ ...s.grant, expiresAt: Date.now() + 3600_000 });
+    await beat();
+    assert.equal(s.jobs('sample').length, 3);
+    await call(s.ctx, sync.bye, { key: MINI_KEY, runnerId: MINI });
+    assert.equal(s.jobs('sample').length, 4);
+    await call(s.ctx, sync.bye, { key: MINI_KEY, runnerId: MINI });
+    assert.equal(s.jobs('sample').length, 4);
+  });
+  assert.deepEqual(s.jobs('wake'), []);
+  assert.equal(JSON.stringify(s.jobs('sample')).includes(s.grant.token), false);
 });

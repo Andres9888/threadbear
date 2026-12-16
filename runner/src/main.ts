@@ -98,6 +98,7 @@ import { VirtualRunners } from './virtual-runners.ts';
 import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
+import { CloudIdle } from './cloud-idle.ts';
 import { acquireLock } from './lock.ts';
 import { guardRunnerPaths, isDirectory, isRunnerSecret, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
 import { mailScriptProtection, protectedRunnerPaths } from './secrets-guard.ts';
@@ -1257,7 +1258,9 @@ async function main(): Promise<void> {
   // Off with followMain, like the rest of following main.
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
   let remoteFixer: RemoteUpdateFixer | undefined;
+  const cloudMachineId = !box && process.env.RUNNER_ID === syncRunnerId ? process.env.FLY_MACHINE_ID : undefined;
   const sync = new ConvexSync({
+    cloudMachineId,
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
     use: new ConvexUseTally({ home: cfg.home }),
     key: syncKey,
@@ -2823,11 +2826,19 @@ async function main(): Promise<void> {
   // A degraded box says why on its thread (if it has one here) and runs nothing.
   if (box?.broken) runner.holdBroken(box.secrets.threadId, box.broken);
 
+  const mode = errorMode({ supervised: supervised(), devRunner: errorEnv.devRunner, fly: !!cloudMachineId });
   let drainFileWritten = false;
   let stopping = false;
+  let idleTimer: NodeJS.Timeout | undefined;
   const stop = async (signal: string, opts?: { save?: boolean }) => {
     if (stopping) return;
     stopping = true;
+    // Fly restarts only on a nonzero exit. Leave idle and operator stops clean.
+    if (mode === 'fly' && signal === 'restart') exitCode = 75;
+    clearInterval(idleTimer);
+    // On idle exit, close intake synchronously after the final work check.
+    // Nothing else gets to claim another command in the middle of shutdown.
+    const stoppedSync = signal === 'cloud idle' ? sync.stop({ bye: true }) : undefined;
     const drainGone = draining && drainFileWritten && !fs.existsSync(drainFile(cfg.home, process.pid));
     const save = opts?.save !== false && !drainGone;
     // Leaving after an uncaught error: this process may be half way through
@@ -2886,7 +2897,7 @@ async function main(): Promise<void> {
     // runnerId; only a stop for good tells the phone this runner is gone.
     secretCheck.stop();
     // A superseded box's key is refused: there's no one to say bye to.
-    await sync.stop({ bye: signal !== 'restart' && signal !== 'superseded' && !draining });
+    await (stoppedSync ?? sync.stop({ bye: signal !== 'restart' && signal !== 'superseded' && !draining }));
     const stillSave = () => save && !runner.drainLost();
     try {
       await runner.shutdown({ save: stillSave() });
@@ -3086,6 +3097,19 @@ async function main(): Promise<void> {
     // A moment for the last drain.handedOver to reach the primary.
     setTimeout(() => void stop('drained'), 500);
   };
+  if (cloudMachineId) {
+    const idle = new CloudIdle({
+      ready: () => {
+        const quiet = sync.cloudQuiet();
+        if (!quiet || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length) return null;
+        return quiet;
+      },
+      prepare: () => sync.prepareCloudSleep(),
+      close: () => void stop('cloud idle'),
+    });
+    idleTimer = setInterval(() => { void idle.poll(realClock.now()).catch(() => log.warn('cloud idle check failed')); }, 2000);
+    idleTimer.unref();
+  }
   stopRef = (signal) => void stop(signal);
   if (supersededWanted) void stop('superseded');
   // The supervisor is gone: nothing would restart this runner, and its
@@ -3102,7 +3126,6 @@ async function main(): Promise<void> {
   // planned restart does (Mike, 21 Nov 2026: after one the process may be
   // half way through something), unless nothing would start it again or
   // the guard against a restart loop holds (error-exits.ts).
-  const mode = errorMode({ supervised: supervised(), devRunner: errorEnv.devRunner });
   const onUncaught = (kind: 'uncaught exception' | 'unhandled rejection', e: unknown) => {
     try {
       log.error(kind, { error: (e as Error)?.stack ?? String(e) });
@@ -3187,6 +3210,13 @@ async function main(): Promise<void> {
     }
     leavingAfterError = true;
     log.warn('restarting after an uncaught error', { restarts: d.state.exits.length });
+    if (mode === 'fly') {
+      // This machine has no launch.mjs. A nonzero exit lets Fly restart
+      // it, even when the runner has already taken the command.
+      exitCode = ERROR_EXIT_CODE;
+      void stop('uncaught error');
+      return;
+    }
     // runner.restart's own path, as a deploy's: busy threads finish their
     // turns here while launch.mjs starts the new runner beside it (a
     // handover), and with none busy it stops and is started again. Exit 0,

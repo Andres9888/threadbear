@@ -20,13 +20,34 @@ stopped reporting a heartbeat. Keep `lastSeenAt` as reported. An older
 client ignores the deadline and an older server omits it.
 
 An explicit create, message, reply to an approval or review, or button
-press can start the machine. Reads, automatic runner selection and commands
+press from a user can start the machine. Agent sends and creates wait for a
+start. Reads, automatic runner selection and commands
 such as marking a thread seen are not requests for compute. A pending command
 is the reason to wake. Check it again before starting, including who sent
 it, which runner owns the thread and whether the enrolled runner key is
 still live. A command the runner has taken follows the ordinary delivery
 rules. If the backend cannot reach the machine, it can fail a still pending
 command without leaving a second copy to run later.
+
+Only the enrolled runner's heartbeat can return
+`cloudIdle: { machineId: string, seconds: number }`. Older runners ignore
+that field. A matching Fly machine can exit once the entire runner has been
+idle for the interval. It must finish active turns, hooks, commands and
+background tasks, flush changes and check for pending work. Stop accepting
+commands before yielding to shutdown. A message committed after that check
+remains pending for the next boot. The backend checks the machine again
+while the command waits. Record machine transitions privately for usage
+estimates. Keep these times separate from heartbeat freshness. At startup
+and after shutdown, Convex reads recent Fly events for the enrolled
+machine. Count each complete interval between a start and stop or a stop
+and start once. A gap in this history is unknown. A delayed read covers a crash or a slow stop.
+The private usage query has no effect on power.
+
+For this machine the supervisor is Fly. A clean idle exit or an operator
+stop leaves it off. A crash can be retried up to three times in five
+minutes, including when the command is already taken. On restart the runner
+uses the conversation saved on disk. Never requeue a taken command just
+because the runner disappeared. It may have acted before the crash.
 
 - **The sidebar table.** With a backend of API 12, each runner keeps one
   `threadIndex` row per thread there: `threadId, title, cwd, accountId,

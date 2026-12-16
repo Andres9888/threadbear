@@ -4,13 +4,14 @@
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { internalAction, internalQuery, type QueryCtx } from './_generated/server';
-import { canWake, readGrant, requestsCompute, startIfNeeded } from './cloudControl';
+import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
+import { readGrant, readIntervals, requestsCompute, startIfNeeded } from './cloudControl';
 import { senderGone } from './commandSender';
-import { machines } from './machines';
-import { failUntaken } from './sync';
+import { command, machines } from './machines';
+import { canWake, cleanUntaken } from './sync';
 
-const work = { commandId: v.id('commands'), keyId: v.string(), machineId: v.string() };
+const identity = { keyId: v.string(), machineId: v.string() };
+const work = { commandId: v.id('commands'), ...identity };
 type Work = { commandId: Id<'commands'>; keyId: string; machineId: string };
 const delays = [3_000, 5_000, 7_000, 9_000, 12_000, 15_000, 15_000, 14_000];
 const failed = 'The cloud runner could not be reached. Check its connection and try again.';
@@ -18,14 +19,14 @@ const failed = 'The cloud runner could not be reached. Check its connection and 
 // Only for the owner's setup CLI. Never return the grant, even to the CLI.
 export const enrollment = internalQuery({
   args: { runnerId: v.string() },
-  returns: v.object({ url: v.string(), keyId: v.union(v.string(), v.null()), configured: v.boolean(), current: v.union(v.null(), v.object({ runnerId: v.string(), keyId: v.string(), machineId: v.string(), volumeId: v.string(), app: v.string(), expiresAt: v.number() })) }),
+  returns: v.object({ url: v.string(), keyId: v.union(v.string(), v.null()), configured: v.boolean(), current: v.union(v.null(), v.object({ runnerId: v.string(), keyId: v.string(), machineId: v.string(), volumeId: v.string(), app: v.string(), expiresAt: v.number(), revision: v.optional(v.string()) })) }),
   handler: async (ctx, { runnerId }) => {
     const grant = readGrant();
     const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
     const key = runner && !runner.box && !runner.byOwner ? await ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).order('desc').first() : null;
     return {
       url: process.env.CONVEX_CLOUD_URL ?? '', keyId: key && key.revokedAt === undefined ? key._id : null, configured: !!process.env.CLOUD_RUNNER_FLY,
-      current: grant ? { runnerId: grant.runnerId, keyId: grant.keyId, machineId: grant.machineId, volumeId: grant.volumeId, app: grant.app, expiresAt: grant.expiresAt } : null,
+      current: grant ? { runnerId: grant.runnerId, keyId: grant.keyId, machineId: grant.machineId, volumeId: grant.volumeId, app: grant.app, expiresAt: grant.expiresAt, ...(grant.revision ? { revision: grant.revision } : {}) } : null,
     };
   },
 });
@@ -65,7 +66,21 @@ export const dispatch = machines.internalMutation({
     const why = await problem(ctx, c, job);
     const delay = delays[attempt];
     if (why || refusedUntil !== undefined || delay === undefined || Date.now() - c.createdAt > 90_000) {
-      await failUntaken(ctx, c, why?.type ?? 'WAKE_FAILED', why?.note ?? failed);
+      // Fly permission isn't needed to accept work on an already running
+      // host. Give a busy runner time to take it. A refusal from the action
+      // already has its next check armed.
+      if ((!why || why.type === 'WAKE_FAILED') && delay !== undefined && Date.now() - c.createdAt < 90_000) {
+        const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', c.runnerId)).unique();
+        const keyId = ctx.db.normalizeId('runnerKeys', job.keyId);
+        const key = keyId ? await ctx.db.get('runnerKeys', keyId) : null;
+        if (runner && Date.now() - runner.lastSeenAt < 70_000 && key?.runnerId === c.runnerId && key.revokedAt === undefined) {
+          if (refusedUntil === undefined) await ctx.scheduler.runAfter(delay, internal.cloudRunner.dispatch, { ...job, attempt: attempt + 1 });
+          return null;
+        }
+      }
+      if ((await command.send(ctx, c._id, { type: why?.type ?? 'WAKE_FAILED' })).status === 'done') {
+        await cleanUntaken(ctx as unknown as MutationCtx, c, why?.note ?? failed);
+      }
     } else {
       await ctx.scheduler.runAfter(delay, internal.cloudRunner.dispatch, { ...job, attempt: attempt + 1 });
       await ctx.scheduler.runAfter(0, internal.cloudRunner.wake, job);
@@ -85,5 +100,62 @@ export const wake = internalAction({
       await ctx.runMutation(internal.cloudRunner.dispatch, { ...job, attempt: 0, refusedUntil: grant.expiresAt });
     }
     return null;
+  },
+});
+
+export const sample = internalAction({
+  args: identity,
+  returns: v.null(),
+  handler: async (ctx, job) => {
+    const g = readGrant();
+    if (!g || g.machineId !== job.machineId || g.keyId !== job.keyId || g.expiresAt <= Date.now()) return null;
+    const owner = await ctx.runQuery(internal.cloudRunner.enrollment, { runnerId: g.runnerId });
+    if (owner.keyId !== g.keyId) return null;
+    const intervals = await readIntervals(g);
+    if (intervals.length) await ctx.runMutation(internal.cloudRunner.record, { ...job, intervals });
+    return null;
+  },
+});
+
+export const record = internalMutation({
+  args: { ...identity, intervals: v.array(v.object({ from: v.number(), until: v.number(), running: v.boolean() })) },
+  returns: v.null(),
+  handler: async (ctx, { machineId, keyId, intervals }) => {
+    const g = readGrant();
+    if (!g || g.machineId !== machineId || g.keyId !== keyId || !await canWake(ctx, g)) return null;
+    for (const interval of intervals) {
+      const known = await ctx.db.query('cloudIntervals').withIndex('by_machine_until', q => q.eq('machineId', machineId).eq('until', interval.until)).first();
+      if (!known) await ctx.db.insert('cloudIntervals', { machineId, ...interval });
+    }
+    return null;
+  },
+});
+
+// The operator supplies regional prices for 30 days. Never extrapolate CPU
+// usage beyond observed pairs or charge compute for a gap between pages.
+export const usage = internalQuery({
+  args: { machineId: v.string(), computeUsd30Days: v.number(), volumeUsd30Days: v.number() },
+  returns: v.union(v.null(), v.object({
+    from: v.number(), until: v.number(), runningMs: v.number(), stoppedMs: v.number(), unknownMs: v.number(),
+    computeUsd: v.number(), volumeUsd: v.number(), more: v.boolean(),
+  })),
+  handler: async (ctx, { machineId, computeUsd30Days, volumeUsd30Days }) => {
+    const rows = await ctx.db.query('cloudIntervals').withIndex('by_machine_until', q => q.eq('machineId', machineId)).order('desc').take(513);
+    if (!rows.length) return null;
+    const more = rows.length > 512;
+    if (more) rows.pop();
+    const from = rows[rows.length - 1]!.from;
+    const until = rows[0]!.until;
+    let runningMs = 0;
+    let stoppedMs = 0;
+    for (const row of rows) {
+      if (row.running) runningMs += row.until - row.from;
+      else stoppedMs += row.until - row.from;
+    }
+    const cost = (ms: number, price: number) => ms * price / (30 * 86_400_000);
+    return {
+      from, until, runningMs, stoppedMs, unknownMs: until - from - runningMs - stoppedMs, more,
+      computeUsd: cost(runningMs, computeUsd30Days), volumeUsd: cost(until - from, volumeUsd30Days),
+    };
   },
 });

@@ -1,15 +1,16 @@
 // Bind one personal runner to its Fly Machine. See docs/cloud-runner.md.
 // Run only on the trusted provisioning host, with flyctl and Convex signed in.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { machineUrl, matchesMachine, readGrant, type CloudTarget } from '../../convex/cloudControl.ts';
 
 const defaultSeconds = 14 * 86_400;
+type Revision = { expiresAt: number; revision?: string };
 type Enrollment = {
   url: string; keyId: string | null; configured: boolean;
-  current: (Omit<CloudTarget, 'disk' | 'url'> & { expiresAt: number }) | null;
+  current: (Omit<CloudTarget, 'disk' | 'url'> & Revision) | null;
 };
 
 export function limitsFor(machineId: string, now: number, seconds: number) {
@@ -21,11 +22,35 @@ export function limitsFor(machineId: string, now: number, seconds: number) {
   ];
 }
 
+// flyctl prints one set of caveats per token, including the parent
+// discharges. A later limit on the child cannot extend any of these.
+export function grantDeadline(tokens: unknown, machineId: string, requested: number): number {
+  const invalid = () => Error('flyctl could not verify the machine grant and its deadline.');
+  if (!Array.isArray(tokens)) throw invalid();
+  let scoped = false;
+  let bounded = false;
+  let until = requested;
+  for (const token of tokens) {
+    if (!Array.isArray(token?.caveats)) throw invalid();
+    for (const { type, body } of token.caveats) {
+      if (type === 'Machines' && body?.machines?.[machineId] === 'rC' && Object.keys(body.machines).length === 1) scoped = true;
+      if (type !== 'ValidityWindow') continue;
+      if (!Number.isSafeInteger(body?.not_after)) throw invalid();
+      if (body.not_after === requested) bounded = true;
+      until = Math.min(until, body.not_after);
+    }
+  }
+  if (!scoped || !bounded) throw invalid();
+  return until * 1000;
+}
+
 // The watch stops if another operator has changed or removed the enrollment.
-export function renewal(target: CloudTarget, info: Enrollment, now: number, seconds: number, expected?: number): number {
+export function renewal(target: CloudTarget, info: Enrollment, now: number, seconds: number, expected?: Revision | null, writing?: Revision): number {
   const c = info.current;
+  // A timeout can come after Convex committed this exact write.
+  const same = (r: Revision | null | undefined) => r !== undefined && r?.expiresAt === c?.expiresAt && r?.revision === c?.revision;
   if (target.url !== info.url || !info.keyId || target.keyId !== info.keyId
-    || (info.configured && !c) || (expected !== undefined && c?.expiresAt !== expected)
+    || (info.configured && !c) || (expected !== undefined && !same(expected) && !same(writing))
     || (c && (c.app !== target.app || c.runnerId !== target.runnerId || c.keyId !== target.keyId || c.machineId !== target.machineId || c.volumeId !== target.volumeId))) {
     throw Error('Check the deployment, runner key and existing cloud runner. Leaving access unchanged.');
   }
@@ -77,30 +102,46 @@ async function main() {
   const read = (): Enrollment => JSON.parse(convex(['run', 'cloudRunner:enrollment', JSON.stringify({ runnerId })]));
   const disk = 'tb_' + createHash('sha256').update(JSON.stringify([app, runnerId, url])).digest('hex').slice(0, 20);
   let target: CloudTarget | undefined;
-  let expected: number | undefined;
+  let expected: Revision | null | undefined;
+  let writing: Revision | undefined;
   const check = async () => {
     const info = read();
     target ??= { app, runnerId, machineId, volumeId, url, disk, keyId: info.keyId ?? '' };
     const now = Date.now();
     const limits = limitsFor(machineId, now, seconds);
-    if (!renewal(target, info, now, seconds, expected)) {
+    const dueIn = renewal(target, info, now, seconds, expected, writing);
+    expected = info.current;
+    writing = undefined;
+    if (!dueIn) {
       const token = cli('flyctl', ['tokens', 'attenuate'], { FLY_API_TOKEN, PATH: env.PATH, HOME: env.HOME }, JSON.stringify(limits));
-      const expiresAt = (Math.floor(now / 1000) + seconds) * 1000;
-      const raw = JSON.stringify({ ...target, token, expiresAt });
+      const requested = Math.floor(now / 1000) + seconds;
+      const metadata = cli('flyctl', ['tokens', 'debug'], { FLY_API_TOKEN: token, PATH: env.PATH, HOME: env.HOME });
+      let expiresAt: number;
+      try {
+        expiresAt = grantDeadline(JSON.parse(metadata), machineId, requested);
+      } catch {
+        throw Error('Could not verify the scoped permission with flyctl.');
+      }
+      if (expiresAt - Date.now() < 30_000 || (info.current && expiresAt <= info.current.expiresAt)) {
+        throw Error('The app token cannot extend this grant. Renew it on the provisioning computer.');
+      }
+      const next = { expiresAt, revision: randomUUID() };
+      const raw = JSON.stringify({ ...target, token, ...next });
       if (!readGrant(raw, url) || token === FLY_API_TOKEN || token === 'FlyV1 ' + FLY_API_TOKEN) throw Error('Invalid machine grant or target.');
       const r = await fetch(machineUrl(target), { headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(10_000) }).catch(() => null);
       if (!r || r.status === 429 || r.status >= 500) throw new Offline('Fly is unavailable.');
       if (!r.ok || !matchesMachine(target, await r.json())) throw Error('Check the private machine, volume and deployment. Leaving access unchanged.');
       const latest = read();
-      renewal(target, latest, Date.now(), seconds, info.current?.expiresAt);
-      if (!info.current && latest.configured) throw Error('Another enrollment just started. Check which one to use.');
+      renewal(target, latest, Date.now(), seconds, expected);
+      writing = next;
       convex(['env', 'set', 'CLOUD_RUNNER_FLY'], raw);
-      expected = expiresAt;
-    } else {
-      expected = info.current!.expiresAt;
+      expected = next;
+      writing = undefined;
     }
+    if (!expected) throw Error('Could not verify enrollment.');
     const ms = renewal(target, read(), Date.now(), seconds, expected);
-    console.log(runnerId, 'machine grant expires by', new Date(expected).toISOString());
+    console.log(runnerId, 'machine grant expires by', new Date(expected.expiresAt).toISOString());
+    if (watch && !ms) throw Error('The app token expires before the next renewal. Use a longer-lived parent or reduce --seconds.');
     return ms;
   };
   if (!watch) return await check();

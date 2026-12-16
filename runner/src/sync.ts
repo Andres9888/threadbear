@@ -12,6 +12,7 @@
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
 import { CommandIntake } from './command-intake.ts';
+import { cloudDelay } from './cloud-idle.ts';
 import { MEMORY_API_VERSION, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { moveInfoFrom, type MoveInfo, type MovePreview, type MoveRow, type MovesBackend } from './moves.ts';
@@ -950,6 +951,7 @@ export type CommandHost = {
 };
 
 export type SyncDeps = {
+  cloudMachineId?: string;
   config: SyncConfig;
   key?: string;
   // Whether Mike is at this Mac (presence.ts), checked every PRESENCE_MS and
@@ -2151,6 +2153,8 @@ export class ConvexSync {
   // replacing inFlight / untaken / attempts / unfinished / finishing.
   private unsubCommands?: () => void;
   private intake = new CommandIntake<Command>();
+  private cloudIdleMs?: number;
+  private commandGeneration = 0;
   // Each thread's command being applied, so the next one for that thread
   // waits for it: every update of the pending list starts its own run of
   // takeCommands, and a text sent after a photo reached the agent first
@@ -2374,6 +2378,19 @@ export class ConvexSync {
     void this.checkPresence();
     this.listenForCommands();
     this.deps.log.info('convex sync on', { url: this.deps.config.url, runnerId: this.runnerId, name: this.name, commands: Boolean(this.deps.commands) });
+  }
+
+  // A successful heartbeat must name this Fly machine. A take which hasn't
+  // answered yet, an unfinished receipt, and a pending retry all count as work.
+  cloudQuiet(): { generation: number; delay: number } | null {
+    if (!this.running || !this.cloudIdleMs || this.commandsState !== 'on' || this.intake.size || this.applying.size) return null;
+    return { generation: this.commandGeneration, delay: this.cloudIdleMs };
+  }
+
+  async prepareCloudSleep(): Promise<boolean> {
+    await this.flushAll(15_000);
+    const pending = await this.post('query', 'sync:pendingCommands', { key: this.deps.key, runnerId: this.runnerId });
+    return Array.isArray(pending) && pending.length === 0;
   }
 
   // A draining runner stops without a word: the new release writes
@@ -5674,6 +5691,7 @@ export class ConvexSync {
         if (typeof boxState === 'string') this.deps.box?.heard?.(boxState, sentAt);
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
         this.sawBackend(r);
+        this.cloudIdleMs = cloudDelay(this.deps.cloudMachineId, (r as { cloudIdle?: unknown } | null)?.cloudIdle);
         // A start whose first flush went before a heartbeat said the
         // backend can list the shared rows checks them now.
         if (this.sharesCheckDue()) this.scheduleFlush();
@@ -6212,6 +6230,7 @@ export class ConvexSync {
     const ordered = [...commands].sort((a, b) => a.createdAt - b.createdAt);
     for (const c of ordered) {
       if (!this.running || !this.intake.enter(c)) continue;
+      this.commandGeneration++;
       // Its place in its thread's line is kept from here, before the take:
       // a slow answer to an earlier command's take let a later one for the
       // same thread go first (Codex's review). Other threads' don't wait.

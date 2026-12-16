@@ -8,7 +8,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { canWake, readGrant } from './cloudControl';
+import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
 import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -1926,6 +1926,7 @@ export const heartbeat = mutation({
     // box stopped by its save waits on (`awake`) before it runs again
     // (runner/src/box-save.ts SaveHold).
     box: v.optional(v.object({ state: v.string() })),
+    cloudIdle: v.optional(v.object({ machineId: v.string(), seconds: v.number() })),
   }),
   handler: async (ctx, { key, runner, held }) => {
     const caller = await runnerAuth(ctx, key, 'heartbeat', { housekeeping: held === true });
@@ -1993,6 +1994,23 @@ export const heartbeat = mutation({
     }
     const box = boxRow ? { box: { serviceId: boxRow.serviceId } } : existing?.box ? { box: existing.box } : {};
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}), ...box };
+    const grant = readGrant();
+    const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
+    // The authenticated runner can still idle when Fly access expires.
+    const cloudIdle = !caller.owner && !caller.box && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
+      ? { machineId: grant.machineId, seconds: Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300 }
+      : undefined;
+    if (grant && cloudIdle && grant.expiresAt > row.lastSeenAt) {
+      const identity = { machineId: grant.machineId, keyId: grant.keyId };
+      const boot = !existing?.lastSeenAt || existing.startedAt !== runner.startedAt;
+      if (boot) await ctx.scheduler.runAfter(0, internal.cloudRunner.sample, identity);
+      // Leave one later read for an unannounced crash or a slow exit.
+      // Only a live runner schedules another, once per quarter hour.
+      const interval = 15 * 60_000;
+      if (boot || Math.floor(existing.lastSeenAt / interval) !== Math.floor(row.lastSeenAt / interval)) {
+        await ctx.scheduler.runAfter(interval + 90_000, internal.cloudRunner.sample, identity);
+      }
+    }
     if (!!existing?.taskWorkspace !== !!runner.taskWorkspace) {
       const optIn = await ctx.db.query('taskWorkspaces').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
       if (runner.taskWorkspace && !optIn) await ctx.db.insert('taskWorkspaces', { runnerId: runner.runnerId });
@@ -2041,7 +2059,7 @@ export const heartbeat = mutation({
       }
     }
     const failing = caller.owner ? pushFailing(await ctx.db.query('pushHealth').first(), Date.now()) : null;
-    return { apiVersion: API_VERSION, ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
+    return { apiVersion: API_VERSION, ...(cloudIdle ? { cloudIdle } : {}), ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
   },
 });
 
@@ -2153,6 +2171,11 @@ export const bye = mutation({
       .query('runners')
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
       .unique();
+    const grant = readGrant();
+    if (existing?.lastSeenAt && !caller.owner && grant?.runnerId === runnerId && grant.keyId === caller.keyId && await canWake(ctx, grant)) {
+      // The runner still has to exit before Fly reports the stop.
+      await ctx.scheduler.runAfter(20_000, internal.cloudRunner.sample, { machineId: grant.machineId, keyId: grant.keyId });
+    }
     if (existing) await ctx.db.patch(existing._id, { lastSeenAt: 0 });
     return null;
   },
@@ -3917,12 +3940,23 @@ const ATTEMPT = /^[A-Za-z0-9_-]{8,64}$/;
 // A pending command its runner won't run, failed with a note for the phone.
 // Its words go, and its photos and videos once nothing else names them, as
 // a finished one's. False if the machine refused (it isn't pending now).
-export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE' | 'WAKE_FAILED', note: string): Promise<boolean> {
+export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE', note: string): Promise<boolean> {
   if ((await command.send(ctx, c._id, { type })).status !== 'done') return false;
+  await cleanUntaken(ctx, c, note);
+  return true;
+}
+
+export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: string): Promise<void> {
   await ctx.db.patch('commands', c._id, { args: finishedArgs(c.args), note });
   await endCommandFiles(ctx, c._id);
   for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);
-  return true;
+}
+
+export async function canWake(ctx: QueryCtx, grant: CloudGrant): Promise<boolean> {
+  if (grant.expiresAt <= Date.now()) return false;
+  const id = ctx.db.normalizeId('runnerKeys', grant.keyId);
+  const key = id ? await ctx.db.get('runnerKeys', id) : null;
+  return key?.runnerId === grant.runnerId && key.revokedAt === undefined;
 }
 
 export const pendingCommands = query({
