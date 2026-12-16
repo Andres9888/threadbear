@@ -102,7 +102,7 @@ pub(crate) enum ProjectFilter {
 struct ProjectStats {
     total: usize,
     open: usize,
-    needs_you: bool,
+    needs_you: usize,
     latest: Option<i64>,
 }
 
@@ -112,6 +112,15 @@ impl ProjectStats {
             ProjectFilter::All => true,
             ProjectFilter::HasTasks => self.total > 0,
             ProjectFilter::Open => self.open > 0,
+            ProjectFilter::NeedsYou => self.needs_you > 0,
+        }
+    }
+
+    /// The number beside a project row: the tasks the filter is about.
+    fn count(&self, filter: ProjectFilter) -> usize {
+        match filter {
+            ProjectFilter::All | ProjectFilter::HasTasks => self.total,
+            ProjectFilter::Open => self.open,
             ProjectFilter::NeedsYou => self.needs_you,
         }
     }
@@ -129,7 +138,7 @@ impl Threadbear {
                 let s = stats.entry(id).or_insert_with(ProjectStats::default);
                 s.total += 1;
                 s.open += usize::from(!task.state.closed());
-                s.needs_you |= needs_you;
+                s.needs_you += usize::from(needs_you);
                 s.latest = s.latest.max(updated);
             }
         }
@@ -160,7 +169,7 @@ impl Threadbear {
         }
         projects
             .into_iter()
-            .map(|(id, _, s)| (id, s.total))
+            .map(|(id, _, s)| (id, s.count(filter)))
             .collect()
     }
 
@@ -1284,7 +1293,7 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tags, suggestion_title, Filter};
+    use super::{parse_tags, suggestion_title, Filter, ProjectFilter, ProjectStats};
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
@@ -1310,6 +1319,21 @@ mod tests {
         assert!(!Filter::Project("old".to_owned()).matches(task, Status::Todo));
         assert!(Filter::Tag("Design".to_owned()).matches(task, Status::Todo));
         assert!(!Filter::Unfiled.matches(task, Status::Todo));
+    }
+
+    #[test]
+    fn a_project_row_counts_the_tasks_its_filter_shows() {
+        let stats = ProjectStats {
+            total: 5,
+            open: 1,
+            needs_you: 1,
+            latest: None,
+        };
+        assert_eq!(stats.count(ProjectFilter::All), 5);
+        assert_eq!(stats.count(ProjectFilter::HasTasks), 5);
+        assert_eq!(stats.count(ProjectFilter::Open), 1);
+        assert_eq!(stats.count(ProjectFilter::NeedsYou), 1);
+        assert!(!ProjectStats::default().matches(ProjectFilter::NeedsYou));
     }
 
     #[test]
