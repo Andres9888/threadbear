@@ -48,7 +48,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [trust.md](protocol/trust.md) | Trusting a repo's patches, What changed, Trusting a folder's Claude Code hooks, Git used for worktrees and deployment |
 | [panels.md](protocol/panels.md) | Highlights, Worktrees, Showing panels, The Browser panel, Pull requests, Connectors, Shared MCP connections |
 | [projects.md](protocol/projects.md) | Projects, Tasks, Schedules, Recipes, Habits |
-| [runners.md](protocol/runners.md) | Other runners' threads, Other runners' threads through the backend, Asking another runner, Sharing |
+| [runners.md](protocol/runners.md) | Other runners' threads, Personal cloud runner, Other runners' threads through the backend, Asking another runner, Sharing |
 | [moves.md](protocol/moves.md) | Moving a thread to another runner, Sync, Devices |
 | [keys.md](protocol/keys.md) | Runner keys, Virtual runners |
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
