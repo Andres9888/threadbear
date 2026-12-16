@@ -17,8 +17,9 @@ mkdir -p "$OUT"
 # packages to install, which needs an admin password: until then xcodebuild
 # and simctl wait on it, and the 16 Dec run sat there two hours with an empty
 # log. Say so and stop instead.
-if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
-  echo "Xcode $(xcodebuild -version 2>/dev/null | head -1) needs its first-launch setup on $(hostname -s): sudo xcodebuild -runFirstLaunch"
+if ! why=$(xcodebuild -checkFirstLaunchStatus 2>&1); then
+  [[ -n "$why" ]] && echo "$why"
+  echo "Xcode $(xcodebuild -version 2>/dev/null | head -1) isn't ready on $(hostname -s); after an update, run: sudo xcodebuild -runFirstLaunch"
   exit 1
 fi
 NAME="Threadbear Parity"

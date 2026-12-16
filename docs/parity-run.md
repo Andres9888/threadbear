@@ -37,9 +37,8 @@ looks check's; `lookErrors` when it couldn't compare), and each step's log
 and scenario, `mac-build.log`). A run its 2-hour limit stops ends `run.log`
 with the last lines of the step log written last, so the report says where
 it stuck. After the App Store updates the host's Xcode, the iPhone step
-stops at once with "needs its first-launch setup" until someone runs
-`sudo xcodebuild -runFirstLaunch` there (the host's login password is in
-the M5 keychain as `tinker-desk-login`). The Mac app builds into `~/.cache/threadbear-parity/gpui-target`
+stops at once with Xcode's reason ("isn't ready") until someone runs
+`sudo xcodebuild -runFirstLaunch` there. The Mac app builds into `~/.cache/threadbear-parity/gpui-target`
 on the host's home disk, not remote.sh's folder on Tinker Desk's external
 SSD, where hard links wait on a privacy prompt the locked screen can't show. The schedule's check
 reports the first time no Claude login has room. Later galleries keep that
