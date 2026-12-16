@@ -2,6 +2,15 @@ import { Then, When } from '@cucumber/cucumber';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
+When('I scroll to the task in the latest reply', async function (this: ThreadbearWorld) {
+  const reply = await this.until('the reply naming the task', (d) => d.transcript.rows.findLast((r) => r.kind === 'assistant' && r.text.includes('#6')));
+  await this.app.do({ cmd: 'scroll', row: reply.id, offset: 0 });
+  await this.until('the task pill in view', async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    return labels.some((item) => item.label.startsWith('Open #6 '));
+  });
+});
+
 When('I drag the task pill {string} into the composer', async function (this: ThreadbearWorld, label: string) {
   await this.app.do({ cmd: 'file-drag', label, onto: 'box' });
 });

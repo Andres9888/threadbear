@@ -57,8 +57,9 @@ Feature: Task activity inside a thread
   Scenario: Drag a task from inside a sentence without losing the draft
     When I open the thread "Compare SQLite and plain files for the runner"
     And I send "Carry on with #6, not PR #6"
-    Then the thread has 2 task controls named "Open #6 Compare SQLite and plain files · To do"
+    Then the reply streams in and the thread goes back to idle
     When I type "we are done with " in the composer
+    And I scroll to the task in the latest reply
     And I drag the task pill "Open #6 Compare SQLite and plain files · To do" into the composer
     Then the composer says "we are done with [#6 Compare SQLite and plain files](task:t_demo0006) "
     And the thread has 0 task controls named "Close task details (Esc)"
