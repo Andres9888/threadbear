@@ -648,4 +648,5 @@
 //    for the desktop viewer. Earlier backends still offer Open on web.
 // 141: Tasks workspace. A heartbeat opts in to capture from the phone and
 // browser. Tasks can have several projects, tags and an activity history.
-export const API_VERSION = 141;
+// API 142: phone:create accepts a retry key for queued text threads.
+export const API_VERSION = 142;

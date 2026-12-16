@@ -2,6 +2,20 @@
 
 Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules for all of it and which file each section is in.
 
+## New threads from a disconnected phone
+
+From backend API 142, a text-only `phone:create` may include `startKey`,
+the first submission time in Unix milliseconds followed by a hyphen and
+a UUID. The phone saves the text, target and settings locally before
+submission. Each retry uses the same key. For this pairing the backend
+returns the existing command id even after the command has finished.
+If there's no matching command it accepts keys up to 20 hours old
+(with 5 minutes of clock skew ahead), shorter than retention after
+completion. This prevents a delayed retry recreating a pruned command.
+After acceptance the phone follows `phone:command` by id. Losing that
+receipt never triggers a fresh create. A phone without a known API 142
+backend keeps the original online flow.
+
 ## Pictures in a message
 
 A message's words can say where its pictures go. `[Picture N]` in the

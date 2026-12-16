@@ -196,7 +196,8 @@ type SyncConfig = {
 const ARTIFACT_PREVIEW_API_VERSION = 140;
 const SPEND_LIMIT_API_VERSION = 139;
 // API 141: task capture, membership and activity history.
-export const BACKEND_API_VERSION = 141;
+// API 142: phone:create accepts a retry key for queued text threads.
+export const BACKEND_API_VERSION = 142;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
