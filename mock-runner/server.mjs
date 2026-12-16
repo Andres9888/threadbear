@@ -537,6 +537,7 @@ addDemoSchedules();
 let projects = [];
 let librarian;
 const MOCK_GATEWAY = 'https://mac-mini.example.ts.net:8443';
+let sharedConnectors;
 let connectors = {
   state: 'ok',
   url: MOCK_GATEWAY,
@@ -2655,9 +2656,23 @@ async function dispatch(client, method, p) {
     case 'connectors.shared':
     case 'connectors.configure':
       if (oldRunner) throw rpcError(-32601, 'Unknown method');
+      if (sharedConnectors) {
+        if (method === 'connectors.configure') {
+          const service = sharedConnectors.services.find((s) => s.id === p.id);
+          if (service && p.action === 'enable' && sharedConnectors.state !== 'remote') {
+            sharedConnectors.state = 'running';
+            Object.assign(service, { enabled: true, state: 'signed_out' });
+          }
+          if (service && p.action === 'open') service.state = 'connected';
+        }
+        return sharedConnectors;
+      }
       return {
         state: 'running', offered: false,
-        services: [{id:'gmail',title:'Gmail · Personal',enabled:true,state:'connected',message:'Signed in'}],
+        services: [
+          { id: 'gmail', title: 'Gmail · Personal', enabled: true, state: 'connected', message: 'Signed in' },
+          { id: 'deepwiki', title: 'DeepWiki', enabled: false, state: 'disabled' },
+        ],
         matches: [{id:'demo',service:'Gmail · Personal',provider:'Codex',action:'List labels',evidence:'Both connections found the same 34 labels.',applied:p.action==='apply'}],
       };
     case 'connectors.status':
@@ -3079,6 +3094,7 @@ async function dispatch(client, method, p) {
       return { scheduled: true, waitingFor };
     }
     case 'mock.connectors': {
+      if (p.shared) sharedConnectors = p.shared;
       // { state?, error?, services? }: replaces what connectors.status
       // answers and sends connectors.updated.
       connectors = { ...connectors, state: p.state ?? 'ok', services: Array.isArray(p.services) ? p.services : connectors.services, checkedAt: iso() };
