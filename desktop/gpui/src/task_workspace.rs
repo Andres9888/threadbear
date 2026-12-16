@@ -850,6 +850,7 @@ fn parse_tags(text: &str) -> Vec<String> {
 struct TaskCapture {
     app: WeakEntity<Threadbear>,
     modal: bool,
+    dialog_focus: Option<FocusHandle>,
     details: Option<String>,
     input: Entity<InputState>,
     tags: Entity<InputState>,
@@ -887,6 +888,7 @@ impl TaskCapture {
         Self {
             app,
             modal,
+            dialog_focus: None,
             details: None,
             input,
             tags,
@@ -950,8 +952,19 @@ impl TaskCapture {
                             app.flash_done("Saved to Backlog", cx);
                             cx.notify();
                         });
-                        if this.modal {
+                        // A second dialog can open above this one during the save.
+                        if this
+                            .dialog_focus
+                            .as_ref()
+                            .is_some_and(|focus| focus.contains_focused(window, cx))
+                        {
                             window.close_dialog(cx);
+                        } else if this.modal {
+                            // The covered form stays open as a fresh capture.
+                            this.details = None;
+                            this.projects.clear();
+                            this.choosing = false;
+                            this.tags.update(cx, |s, cx| s.set_value("", window, cx));
                         }
                     }
                     Err(error) => this.error = Some(error.message),
@@ -1164,9 +1177,31 @@ impl Threadbear {
             form
         });
         let input = view.read(cx).input.clone();
+        let opened = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.w(px(540.)).child(view.clone()).footer(div())
+            let submit = view.clone();
+            dialog
+                .w(px(540.))
+                .child(view.clone())
+                .footer(div())
+                // Inputs submit through PressEnter. Auto-closing on Confirm would
+                // drop the form before it receives that event with Reduce Motion.
+                .on_ok(move |_, window, cx| {
+                    let form = submit.read(cx);
+                    let title = form.input.read(cx).focus_handle(cx);
+                    let tags = form.tags.read(cx).focus_handle(cx);
+                    // Return over either field, its padding or the dialog itself
+                    // saves once (save guards against a second PressEnter).
+                    // The separate Close button keeps its default action.
+                    if !title.within_focused(window, cx) && !tags.within_focused(window, cx) {
+                        return true;
+                    }
+                    submit.update(cx, |form, cx| form.save(window, cx));
+                    false
+                })
         });
+        // open_dialog focuses the host synchronously, before we focus the input.
+        opened.update(cx, |form, cx| form.dialog_focus = window.focused(cx));
         window.defer(cx, move |window, cx| {
             input.update(cx, |s, cx| s.focus(window, cx));
             crate::web_panels::keyboard_to_app(window);

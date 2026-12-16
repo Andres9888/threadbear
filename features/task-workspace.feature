@@ -116,3 +116,16 @@ Feature: Tasks across projects
     When I click "Tasks" in the activity bar
     And I press the control "Show Backlog in Tasks"
     Then the thread has 1 task control named "Open task Turn on the lint rule that sorts imports"
+
+  @projects.tasks @task-workspace
+  Scenario: Return on an empty title keeps New task open for typing
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I press Return
+    Then the thread has 1 task control named "Choose projects for this task"
+    When I type "Check the saved draft" where the cursor is
+    And I press the control "Choose projects for this task"
+    And I press the control "Toggle Threadbear"
+    And I press Return
+    Then the task "Check the saved draft" is todo with 0 linked threads
+    And the thread has 0 task controls named "Choose projects for this task"
