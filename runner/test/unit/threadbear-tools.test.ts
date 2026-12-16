@@ -18,7 +18,6 @@ import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.
 import { toolTitle } from '../../src/tools.ts';
 import { ThreadRouter } from '../../src/handover.ts';
 import { startedHeader } from '../../src/cross-runner.ts';
-import { makePng } from '../helpers/png.ts';
 import { FAR_REPORT, farReportText } from '../../src/far-reports.ts';
 
 function start(h: ReturnType<typeof makeHarness>, text = 'Fix the tests', extra: Record<string, unknown> = {}) {
