@@ -166,6 +166,7 @@ pub(crate) struct SavedBox {
     content: InputContent,
     selection: Range<usize>,
     history: InputHistory,
+    failed_previews: Vec<SharedString>,
 }
 
 pub(crate) struct OutgoingMessage {
@@ -1216,6 +1217,7 @@ impl Composer {
                 content: s.content(),
                 selection: s.selected_range(),
                 history: s.take_history(),
+                failed_previews: Vec::new(),
             }),
         };
         let (words, order) = composer::edit_draft(text, images.len());
@@ -1252,6 +1254,12 @@ impl Composer {
             s.restore_history(saved.history);
             s.set_selected_range(saved.selection, cx);
         });
+        // A preview may have failed while this draft was behind an edit.
+        for id in saved.failed_previews {
+            if let Some(range) = Self::chip_range(&self.input, &id, cx) {
+                Self::remove_chip_range(&self.input, range, window, cx);
+            }
+        }
         // Pictures that came for a chip of this box while the edit was in
         // it go in beside their chip now.
         for (id, target, paths) in std::mem::take(&mut self.held_extras) {
@@ -1597,6 +1605,12 @@ impl Composer {
         self.take_paths_in(target, paths, window, cx);
     }
 
+    pub(crate) fn svg_previews(&self, cx: &App) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).experiment_on("svgPreviews"))
+    }
+
     pub(crate) fn take_paths_in(
         &mut self,
         target: &Entity<TextareaState>,
@@ -1604,6 +1618,26 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Keep each SVG's editable source beside its own preview. A failed
+        // picture import takes out just that picture, leaving the file chip.
+        if paths.iter().any(|p| is_svg(p)) && self.svg_previews(cx) {
+            for path in paths {
+                if is_svg(&path) {
+                    let preview = if transient_picture(&path) {
+                        capture_picture(&path).unwrap_or_else(|| path.clone())
+                    } else {
+                        path.clone()
+                    };
+                    self.insert_paths(target, vec![path], window, cx);
+                    self.insert_pictures_in(target, vec![preview], window, cx);
+                } else if is_picture(&path) {
+                    self.insert_pictures_in(target, vec![keep_picture(path)], window, cx);
+                } else {
+                    self.insert_paths(target, vec![path], window, cx);
+                }
+            }
+            return;
+        }
         let (images, others): (Vec<_>, Vec<_>) = paths
             .into_iter()
             .map(keep_picture)
@@ -1764,7 +1798,14 @@ impl Composer {
             let grace = cx
                 .background_executor()
                 .timer(std::time::Duration::from_millis(500));
-            let ready = crate::composer_media::ready(&path, grace);
+            let mut app = cx.clone();
+            let ready = async {
+                if is_svg(&path) {
+                    crate::fit_picture::svg_attachment(path.clone(), &mut app).await
+                } else {
+                    crate::composer_media::ready(&path, grace).await
+                }
+            };
             let timeout = cx
                 .background_executor()
                 .timer(std::time::Duration::from_secs(60));
@@ -1898,14 +1939,35 @@ impl Composer {
                 // Taken out, with the space that came with it. Undo bringing
                 // the chip back finds no picture behind it: its tile says so,
                 // and sending says to take it out (`has_dead_chip`).
-                self.pictures.remove(&id);
+                let preview = self
+                    .pictures
+                    .remove(&id)
+                    .is_some_and(|chip| is_svg(&chip.source));
                 if let Some(range) = range {
                     Self::remove_chip_range(&target, range, window, cx);
+                } else if preview {
+                    let saved = self
+                        .editing
+                        .as_mut()
+                        .map(|e| &mut e.before)
+                        .or(self.pending_saved.as_mut());
+                    if let Some(saved) = saved {
+                        if saved.content.tokens().iter().any(|t| t.token().id() == &id) {
+                            saved.failed_previews.push(id);
+                        }
+                    }
+                    return;
                 }
+                let message = if preview {
+                    e.message
+                } else {
+                    format!("Couldn't add that picture: {}", e.message)
+                };
                 if let Some(pane) = self.pane() {
-                    pane.update(cx, |p, cx| {
-                        p.show_error(format!("Couldn't add that picture: {}", e.message), cx)
-                    });
+                    pane.update(cx, |p, cx| p.show_error(message, cx));
+                } else {
+                    use gpui_kit::component::WindowExt as _;
+                    window.push_notification(message, cx);
                 }
             }
         }
@@ -3166,6 +3228,11 @@ pub(crate) fn is_picture(path: &Path) -> bool {
     )
 }
 
+pub(crate) fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
 /// Whether a picked file is Markdown, which "+" takes besides pictures. It
 /// goes in as its path, as a dropped document does, for the agent to read.
 pub(crate) fn is_markdown(path: &Path) -> bool {
@@ -3224,8 +3291,18 @@ pub(crate) fn snapshot_picture(file: &std::fs::File, path: &Path) -> std::io::Re
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| std::io::Error::other("The picture has no filename"))?;
-    let kept =
-        threadbear_core::private_file::snapshot(file, folder.path(), name, 100 * 1024 * 1024)?;
+    let limit = if is_svg(path) {
+        image_budget::SVG_MAX_BYTES as u64
+    } else {
+        100 * 1024 * 1024
+    };
+    if file.metadata()?.len() > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "Picture too large",
+        ));
+    }
+    let kept = threadbear_core::private_file::snapshot(file, folder.path(), name, limit)?;
     STAGED
         .lock()
         .unwrap_or_else(|e| e.into_inner())

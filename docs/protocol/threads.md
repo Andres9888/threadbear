@@ -45,9 +45,10 @@ picture straight after the first marker that names it (Claude: an image
 block between text blocks; Codex: a `localImage` item between text
 items). The marker stays in the words, so the agent can say "picture 2"
 and mean the one Mike does. A picture no marker names goes before the
-words, as every picture did before (an older app's or phone's). A marker naming no picture, or one already placed, is just
-words. Text left with nothing but spaces between two pictures is left
-out, as the Claude API turns down a text block of only whitespace. A
+words, as every picture did before (an older app's or phone's). Inside a
+backticked absolute path, a marker is part of the filename. A marker naming
+no picture, or one already placed, is just words. The runner omits spaces
+between pictures because Claude rejects whitespace-only text blocks. A
 message of pictures and no words sends `text: ""`, the pictures in their
 order.
 

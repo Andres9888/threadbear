@@ -402,7 +402,7 @@ impl Composer {
     /// Picks files for "+" > Attach images or Markdown… (ComposerView.chooseImages),
     /// and for ⇧⌘A.
     pub(crate) fn attach_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = crate::composer_media::choose_images(window, cx);
+        let paths = crate::composer_media::choose_images(self.svg_previews(cx), window, cx);
         cx.spawn_in(window, async move |this, cx| match paths.await {
             Ok(Some(paths)) => {
                 this.update_in(cx, |this, window, cx| this.take_paths(paths, window, cx))

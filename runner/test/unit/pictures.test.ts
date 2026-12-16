@@ -17,6 +17,14 @@ test('each picture goes straight after the marker naming it, the marker kept in 
   ]);
 });
 
+test('a file name cannot claim a later picture when its own preview fails', () => {
+  for (const file of ['`/tmp/logo [Picture 1].svg`', '`C:\\art\\logo [Picture 1].svg`']) {
+    const text = file + ' then [Picture 1]';
+    assert.deepEqual(placePictures(text, [red]), [{ text }, { image: red }]);
+    assert.equal(picturesSaid(file).count, 0);
+  }
+});
+
 test('the markers can name pictures out of order', () => {
   assert.deepEqual(placePictures('[Picture 2] then [Picture 1]', [red, blue]), [
     { text: '[Picture 2]' },

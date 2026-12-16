@@ -362,7 +362,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   `~/Library/Caches/Threadbear/update`;
   the GPUI app's `threadbear-paste-*` folders under the user's temporary
   folder (0700, with picture files owner-only), holding copies of dropped or pasted
-  pictures until the runner imports them, then removed. A promise's partial
+  pictures until the runner imports them, then removed. With SVG previews
+  on, the desktop app reads the selected SVG and draws a PNG in its separate
+  SVG process. The temporary PNG uses the same folders and cleanup. A promise's partial
   copies and source folder are removed if receipt is cancelled or times out,
   even if the source app never replies. On macOS the app
   reads Photos' clipboard image data and promised files itself, while it has

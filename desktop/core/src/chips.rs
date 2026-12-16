@@ -19,9 +19,29 @@ pub fn picture_markers(text: &str, image_count: usize) -> Vec<(Range<usize>, usi
     if image_count == 0 || !text.contains(OPEN) {
         return found;
     }
-    let mut placed = vec![false; image_count];
+    let mut placed = std::collections::HashSet::new();
     let mut from = 0;
-    while let Some(at) = text[from..].find(OPEN).map(|n| from + n) {
+    while let Some(at) = text[from..].find(['`', '[']).map(|n| from + n) {
+        from = at + 1;
+        if text.as_bytes()[at] == b'`' {
+            // Skip absolute paths before looking for markers, as in pictures.ts.
+            let rest = &text[from..];
+            let drive = matches!(
+                rest.as_bytes(),
+                [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+            );
+            if drive || rest.starts_with('/') || rest.starts_with("~/") || rest.starts_with(r"\\") {
+                if let Some(end) = rest.find(['`', '\n']) {
+                    if rest.as_bytes()[end] == b'`' {
+                        from += end + 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if !text[at..].starts_with(OPEN) {
+            continue;
+        }
         let digits_at = at + OPEN.len();
         let digits = text[digits_at..]
             .bytes()
@@ -36,10 +56,9 @@ pub fn picture_markers(text: &str, image_count: usize) -> Vec<(Range<usize>, usi
         };
         let end = digits_at + digits + 1;
         from = end;
-        if number == 0 || number > image_count || placed[number - 1] {
+        if number == 0 || number > image_count || !placed.insert(number) {
             continue;
         }
-        placed[number - 1] = true;
         found.push((at..end, number - 1));
     }
     found
@@ -705,6 +724,21 @@ mod tests {
             "threadbear · Needs you"
         );
         assert_eq!(thread_detail("", Some(""), "Archived"), "Archived");
+    }
+
+    #[test]
+    fn markers_inside_paths_stay_in_the_filename() {
+        for file in ["/tmp/logo [Picture 1].svg", r"C:\art\logo [Picture 1].svg"] {
+            let text = format!("`{file}` then [Picture 1]");
+            assert_eq!(
+                picture_markers(&text, 1),
+                vec![(text.len() - 11..text.len(), 0)]
+            );
+            assert_eq!(
+                crate::composer::edit_draft(&text, 1).0,
+                format!("`{file}` then \u{FFFC}")
+            );
+        }
     }
 
     #[test]
