@@ -191,7 +191,7 @@ test('a shared Fly runner keeps its private machine and volume on repeated setup
   assert.equal((await provisionRunner(spec, api)).machineId, first.machineId);
   assert.deepEqual(writes, ['volumes', 'machines']);
   assert.equal(volumes[0].encrypted, true);
-  const config = machines[0].config as { services: unknown[]; files: {raw_value: string}[] };
+  const config = machines[0].config as { services: unknown[]; files: { raw_value: string }[] };
   assert.deepEqual(config.services, []);
   assert.match(Buffer.from(config.files[0].raw_value, 'base64').toString(), /exec node .*runner\/src\/main.ts/);
   assert.partialDeepStrictEqual(config, {
@@ -200,7 +200,7 @@ test('a shared Fly runner keeps its private machine and volume on repeated setup
     services: [], auto_destroy: false, restart: { policy: 'no' },
   });
   await assert.rejects(provisionRunner({ ...spec, url: 'https://another.convex.cloud' }, api), /match/);
-  config.services.push({ internal_port: 8797 });
+  machines[0].config = { ...config, services: [{ internal_port: 8797 }] };
   await assert.rejects(provisionRunner(spec, api), /match/);
   assert.equal(writes.length, 2);
 });
