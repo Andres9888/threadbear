@@ -10,8 +10,31 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Map};
 use std::collections::BTreeSet;
-use threadbear_core::inbox::{ago, parse_ms};
+use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
+use threadbear_core::task_view::{self, Counts, Line, Show, TaskGroup, TaskSort};
+
+/// A switch in the Tasks page's filter menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    Closed,
+    SubtaskRows,
+    AgentAdded,
+}
+
+/// The board's columns, left to right.
+const BOARD_ORDER: [&str; 8] = [
+    "Backlog",
+    "To do",
+    "Up next",
+    "In progress",
+    "Needs you",
+    "Waiting",
+    "Done",
+    "Dropped",
+];
+
+const TASKS_MORE: &str = "Save work for later and see what your threads are doing about it. Saving a task never starts a thread.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -58,24 +81,18 @@ impl Filter {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum View {
-    #[default]
-    List,
-    Board,
-    Changes,
-}
-
 #[derive(Default)]
 pub(crate) struct Workspace {
     filter: Filter,
     projects_folded: bool,
-    view: View,
+    /// Status columns in place of the list.
+    board: bool,
     quick: Option<Entity<TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
     pub(crate) seen: BTreeSet<String>,
     pub(crate) dismissing: BTreeSet<String>,
-    collapsed: BTreeSet<&'static str>,
+    /// The headings folded away, by section key ("status:Backlog").
+    collapsed: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -116,11 +133,12 @@ impl ProjectStats {
         }
     }
 
-    /// The number beside a project row: the tasks the filter is about.
-    fn count(&self, filter: ProjectFilter) -> usize {
+    /// The number beside a project row: the tasks the filter is about, as
+    /// the list beside it counts them (open ones, until done ones show).
+    fn count(&self, filter: ProjectFilter, closed: bool) -> usize {
         match filter {
-            ProjectFilter::All | ProjectFilter::HasTasks => self.total,
-            ProjectFilter::Open => self.open,
+            ProjectFilter::All | ProjectFilter::HasTasks if closed => self.total,
+            ProjectFilter::All | ProjectFilter::HasTasks | ProjectFilter::Open => self.open,
             ProjectFilter::NeedsYou => self.needs_you,
         }
     }
@@ -144,6 +162,7 @@ impl Threadbear {
         }
         let filter = self.settings.saved.task_project_filter.unwrap_or_default();
         let sort = self.settings.saved.task_project_sort.unwrap_or_default();
+        let closed = self.task_show().closed;
         let empty = ProjectStats::default();
         let mut projects: Vec<_> = self
             .projects
@@ -169,7 +188,7 @@ impl Threadbear {
         }
         projects
             .into_iter()
-            .map(|(id, _, s)| (id, s.count(filter)))
+            .map(|(id, _, s)| (id, s.count(filter, closed)))
             .collect()
     }
 
@@ -347,10 +366,12 @@ impl Threadbear {
                 this.set_mode(crate::shell::SidebarMode::Tasks, cx);
             }))
         };
+        let closed = self.task_show().closed;
         let row = |filter: Filter, icon: &'static str| {
             let count = tasks
                 .iter()
                 .filter(|(task, status)| filter.matches(task, *status))
+                .filter(|(task, _)| closed || !task.state.closed())
                 .count();
             counted_row(filter, icon, count)
         };
@@ -413,14 +434,209 @@ impl Threadbear {
             .join(" + ")
     }
 
+    fn task_show(&self) -> Show {
+        let saved = &self.settings.saved;
+        Show {
+            closed: saved.task_show_closed.unwrap_or(false),
+            subtask_rows: saved.task_subtask_rows.unwrap_or(false),
+            agent_added: !saved.task_hide_agent_added.unwrap_or(false),
+        }
+    }
+
+    fn task_sort(&self) -> TaskSort {
+        self.settings.saved.task_sort.unwrap_or_default()
+    }
+
+    fn task_group(&self) -> TaskGroup {
+        self.settings.saved.task_group.unwrap_or_default()
+    }
+
+    fn task_sort_menu(&self) -> Vec<MenuRow> {
+        let selected = self.task_sort();
+        std::iter::once(MenuRow::heading("Sort tasks by"))
+            .chain(TaskSort::ALL.into_iter().map(|sort| {
+                MenuRow::item(
+                    sort.title(),
+                    sort.symbol(),
+                    MenuAction::ProjectTask(TaskMenuAction::SortTasks(sort)),
+                )
+                .checked(sort == selected)
+            }))
+            .collect()
+    }
+
+    fn task_group_menu(&self) -> Vec<MenuRow> {
+        let selected = self.task_group();
+        std::iter::once(MenuRow::heading("Group tasks by"))
+            .chain(TaskGroup::ALL.into_iter().map(|group| {
+                MenuRow::item(
+                    group.title(),
+                    group.symbol(),
+                    MenuAction::ProjectTask(TaskMenuAction::GroupTasks(group)),
+                )
+                .checked(group == selected)
+            }))
+            .collect()
+    }
+
+    fn task_shown_menu(&self) -> Vec<MenuRow> {
+        let show = self.task_show();
+        let row = |title: &'static str, symbol: &'static str, shown: Shown, on: bool| {
+            MenuRow::item(
+                title,
+                symbol,
+                MenuAction::ProjectTask(TaskMenuAction::ToggleShown(shown)),
+            )
+            .checked(on)
+        };
+        vec![
+            MenuRow::heading("Show"),
+            row(
+                "Done and dropped",
+                "checkmark.circle.fill",
+                Shown::Closed,
+                show.closed,
+            ),
+            row(
+                "Subtasks as their own rows",
+                "arrow.turn.down.right",
+                Shown::SubtaskRows,
+                show.subtask_rows,
+            ),
+            row(
+                "Tasks agents added",
+                "sparkle",
+                Shown::AgentAdded,
+                show.agent_added,
+            ),
+        ]
+    }
+
+    /// One of the small icons beside the add box. Blue once it's off its
+    /// default, as the Inbox's sort and group icons brighten.
+    fn render_task_tool(
+        &self,
+        id: &'static str,
+        symbol: &'static str,
+        tip: String,
+        changed: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+        let hover = style::hover_fill(cx);
+        let color = if changed {
+            style::link_text(cx)
+        } else {
+            style::secondary_text(cx)
+        };
+        tipped(
+            div()
+                .id(id)
+                .relative()
+                .flex_none()
+                .size(px(28.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(color)
+                .hover(move |s| s.bg(hover)),
+            tip,
+        )
+        .child(crate::icons::symbol(symbol).with_size(px(15.)))
+    }
+
+    /// A tool that opens a menu hung under it.
+    fn render_task_menu_tool(
+        &self,
+        id: &'static str,
+        symbol: &'static str,
+        tip: String,
+        changed: bool,
+        rows: fn(&Self) -> Vec<MenuRow>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let placed: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
+        let anchor = placed.clone();
+        self.render_task_tool(id, symbol, tip, changed, cx)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let button = anchor.get();
+                let at = point(button.left(), button.bottom() + px(6.));
+                this.open_menu(None, rows(this), at, false, window, cx);
+            }))
+            .child(
+                canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// The icons beside the add box: what shows, the sort, the grouping, and
+    /// the board.
+    fn render_task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (show, sort, group) = (self.task_show(), self.task_sort(), self.task_group());
+        let board = self.tasks.page.board;
+        h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .child(self.render_task_menu_tool(
+                "task-shown",
+                "line.3.horizontal.decrease",
+                "Choose which tasks show".into(),
+                show != Show::default(),
+                Self::task_shown_menu,
+                cx,
+            ))
+            .child(self.render_task_menu_tool(
+                "task-sort",
+                "arrow.up.arrow.down",
+                "Sort tasks".into(),
+                sort != TaskSort::default(),
+                Self::task_sort_menu,
+                cx,
+            ))
+            .child(self.render_task_menu_tool(
+                "task-group",
+                "rectangle.3.group",
+                "Group tasks".into(),
+                group != TaskGroup::default(),
+                Self::task_group_menu,
+                cx,
+            ))
+            .child(
+                self.render_task_tool(
+                    "task-board",
+                    "square.grid.2x2",
+                    if board {
+                        "Show the task list"
+                    } else {
+                        "Show task columns"
+                    }
+                    .into(),
+                    board,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.tasks.page.board = !this.tasks.page.board;
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
     fn render_workspace_task(
         &self,
-        task: &ProjectTask,
-        status: Status,
+        line: &Line,
+        section: &str,
+        sort: TaskSort,
+        by_status: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let board = self.tasks.page.view == View::Board;
-        let changes = self.tasks.page.view == View::Changes;
+        let (task, status) = (line.task, line.status);
+        let board = self.tasks.page.board;
         let selected = self
             .tasks
             .active_drawer
@@ -428,7 +644,8 @@ impl Threadbear {
             .is_some_and(|(_, id)| id == &task.id);
         let hover = style::hover_fill(cx);
         let mut secondary = vec![self.task_projects_label(task)];
-        if changes {
+        // Under a status heading or in its column, the heading says it.
+        if !by_status {
             secondary.push(task.workspace_group(status).to_owned());
         }
         if !task.tags.is_empty() {
@@ -449,16 +666,19 @@ impl Threadbear {
         {
             secondary.push(note.chars().take(128).collect());
         }
-        let age = task
-            .updated_at
-            .as_deref()
-            .or(task.created_at.as_deref())
-            .and_then(parse_ms)
-            .map(|when| ago(when, crate::now_ms()))
-            .unwrap_or_default();
+        let when = task_view::when(task, sort, crate::now_ms());
         let id = task.id.clone();
-        let mut line = h_flex()
-            .id(SharedString::from(format!("workspace-{id}")))
+        let faint = |symbol: &'static str, text: String| {
+            h_flex()
+                .flex_none()
+                .gap(px(4.))
+                .text_color(style::secondary_text(cx))
+                .text_size(px(style::size::SMALL))
+                .child(crate::icons::symbol(symbol).with_size(px(11.)))
+                .child(text)
+        };
+        let mut row = h_flex()
+            .id(SharedString::from(format!("workspace-{section}-{id}")))
             .w_full()
             .gap(px(10.))
             .border_color(style::hairline(cx))
@@ -484,6 +704,9 @@ impl Threadbear {
                         div()
                             .text_size(px(style::size::WORK))
                             .font_weight(FontWeight::MEDIUM)
+                            .when(task.state.closed(), |el| {
+                                el.text_color(style::secondary_text(cx))
+                            })
                             .when(!board, |el| el.truncate())
                             .child(task.title.clone()),
                     )
@@ -495,22 +718,19 @@ impl Threadbear {
                             .child(secondary.join(" · ")),
                     ),
             );
+        if let Some((done, total)) = line.subtasks {
+            row = row.child(faint("arrow.turn.down.right", format!("{done}/{total}")));
+        }
         if !task.thread_ids.is_empty() {
-            line = line.child(
-                h_flex()
-                    .gap(px(4.))
-                    .text_color(style::secondary_text(cx))
-                    .text_size(px(style::size::SMALL))
-                    .child(crate::icons::symbol("bubble.left").with_size(px(11.)))
-                    .child(task.thread_ids.len().to_string()),
-            );
+            row = row.child(faint("bubble.left", task.thread_ids.len().to_string()));
         }
         tipped(
-            line.child(
+            row.child(
                 div()
+                    .flex_none()
                     .text_size(px(style::size::SMALL))
                     .text_color(style::secondary_text(cx))
-                    .child(age),
+                    .child(when),
             ),
             format!("Open task {}", task.title),
         )
@@ -523,83 +743,104 @@ impl Threadbear {
     pub(crate) fn reveal_ready_tasks(&mut self) {
         if self.has_unread_tasks() {
             self.tasks.page.filter = Filter::All;
-            self.tasks.page.view = View::List;
+            self.tasks.page.board = false;
         }
     }
 
-    fn render_workspace_header(&self, cx: &Context<Self>) -> AnyElement {
-        let hover = style::hover_fill(cx);
-        let view = self.tasks.page.view;
-        let mut header = h_flex()
-            .gap(px(6.))
-            .w_full()
-            .p(px(14.))
-            .border_b_1()
-            .border_color(style::hairline(cx))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.tasks.page.filter.label(self)),
+    /// The top of the page: the bear, the view's name and its numbers.
+    fn render_tasks_band(&mut self, counts: Counts, cx: &mut Context<Self>) -> AnyElement {
+        // The picture a home page shows, at six sevenths: 240 by 180.
+        let picture = self.render_home_picture(crate::home_page::Art::Tasks, 6. / 7., cx);
+        let title = match &self.tasks.page.filter {
+            Filter::All => "Tasks".to_owned(),
+            filter => filter.label(self),
+        };
+        let count = |id: &'static str, value: usize, label: &'static str, tip: &'static str| {
+            tipped_as(
+                h_flex()
+                    .id(id)
+                    .flex_none()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .rounded(px(9.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(style::primary_opacity(cx, 0.04)),
+                tip,
+                Role::GenericContainer,
             )
             .child(
-                tipped(
-                    div()
-                        .id("new-workspace-task")
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .bg(style::chip_fill(cx))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .text_size(px(style::size::DETAIL))
-                        .child(
-                            self.shortcut_display(
-                                threadbear_core::shortcuts::ShortcutCommand::NewTask,
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(style::size::LABEL))
+                    .text_color(style::secondary_text(cx))
+                    .child(label),
+            )
+        };
+        h_flex()
+            .flex_none()
+            .w_full()
+            .items_center()
+            .gap(px(26.))
+            .px(px(28.))
+            .pt(px(18.))
+            // Room under the picture for what it says when it's poked.
+            .pb(px(26.))
+            .child(picture)
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(16.))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(24.))
+                                    .line_height(px(29.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
                             )
-                            .map_or_else(|| "+ New task".to_owned(), |key| format!("+  {key}")),
-                        ),
-                    "New task from anywhere",
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_task_capture(window, cx)
-                })),
-            );
-        for (name, mode, tip) in [
-            ("List", View::List, "Group tasks by status"),
-            ("Board", View::Board, "Show task columns"),
-            (
-                "Changes",
-                View::Changes,
-                "Show recently changed tasks first",
-            ),
-        ] {
-            header = header.child(
-                tipped(
-                    div()
-                        .id(name)
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .cursor_pointer()
-                        .text_size(px(style::size::LABEL))
-                        .when(mode == view, |el| el.bg(style::sidebar_selected(cx)))
-                        .when(mode != view, |el| {
-                            el.text_color(style::secondary_text(cx))
-                                .hover(move |s| s.bg(hover))
-                        })
-                        .child(name),
-                    tip,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.tasks.page.view = mode;
-                    cx.notify();
-                })),
-            );
-        }
-        header.into_any_element()
+                            .child(crate::home_page::info_tip("tasks-more", TASKS_MORE, cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .child(count(
+                                "tasks-open",
+                                counts.open,
+                                "open",
+                                "Tasks here that aren't done or dropped",
+                            ))
+                            .child(count(
+                                "tasks-need-you",
+                                counts.needs_you,
+                                if counts.needs_you == 1 {
+                                    "needs you"
+                                } else {
+                                    "need you"
+                                },
+                                "Open tasks here waiting on you",
+                            ))
+                            .child(count(
+                                "tasks-added",
+                                counts.added_this_week,
+                                "added this week",
+                                "Tasks here added in the last 7 days",
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn render_all_tasks(
@@ -610,8 +851,13 @@ impl Threadbear {
         if !self.task_workspace_on() {
             return div().into_any_element();
         }
-        let view = self.tasks.page.view;
-        let header = self.render_workspace_header(cx);
+        let board = self.tasks.page.board;
+        let (show, sort) = (self.task_show(), self.task_sort());
+        let group = if board {
+            TaskGroup::Status
+        } else {
+            self.task_group()
+        };
         let app = cx.weak_entity();
         let quick = self
             .tasks
@@ -620,118 +866,165 @@ impl Threadbear {
             .get_or_insert_with(|| cx.new(|cx| TaskCapture::new(app, false, window, cx)))
             .clone();
         let ready = self.render_ready_tasks(cx);
-        let mut tasks = self
+        let counts = {
+            let here: Vec<_> = self
+                .tasks
+                .by_project
+                .values()
+                .flatten()
+                .map(|t| (t, self.task_status(t)))
+                .filter(|(t, s)| self.tasks.page.matches(t, *s))
+                .collect();
+            task_view::counts(&here, crate::now_ms())
+        };
+        let band = self.render_tasks_band(counts, cx);
+        let tools = self.render_task_tools(cx);
+        let all: Vec<_> = self
             .tasks
             .by_project
             .values()
             .flatten()
             .map(|t| (t, self.task_status(t)))
+            .collect();
+        let matching: Vec<_> = all
+            .iter()
+            .copied()
             .filter(|(t, s)| self.tasks.page.matches(t, *s) && !self.is_ready_task(t))
-            .collect::<Vec<_>>();
-        tasks.sort_by(|(a, _), (b, _)| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
-        let board = view == View::Board;
+            .collect();
+        let hidden = if show.closed {
+            0
+        } else {
+            matching.iter().filter(|(t, _)| t.state.closed()).count()
+        };
+        let projects: Vec<(String, String)> = self
+            .projects
+            .list
+            .iter()
+            .map(|p| (p.id.clone(), p.title.clone()))
+            .collect();
+        let lines = task_view::lines(&matching, &all, show, sort);
+        let empty = lines.is_empty();
+        let mut sections = task_view::sections(lines, group, &projects);
+        if board {
+            sections.sort_by_key(|s| {
+                BOARD_ORDER
+                    .iter()
+                    .position(|name| s.title == *name)
+                    .unwrap_or(BOARD_ORDER.len())
+            });
+        }
+        let by_status = group == TaskGroup::Status;
         let mut rows = if board {
             h_flex().items_start().gap(px(14.))
         } else {
             v_flex().w_full()
         };
-        if tasks.is_empty() && ready.is_none() {
+        if empty && hidden == 0 && ready.is_none() {
             rows = rows.child(
                 div()
                     .p(px(16.))
                     .text_color(style::secondary_text(cx))
                     .child("No tasks here yet"),
             );
-        } else if view == View::Changes {
-            rows = rows.child(
-                div()
-                    .p(px(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Recently changed"),
-            );
-            for (task, status) in tasks {
-                rows = rows.child(self.render_workspace_task(task, status, cx));
-            }
-        } else {
-            let order = if board {
-                [
-                    "Backlog",
-                    "To do",
-                    "Up next",
-                    "In progress",
-                    "Needs you",
-                    "Waiting",
-                    "Done",
-                    "Dropped",
-                ]
-            } else {
-                [
-                    "Needs you",
-                    "In progress",
-                    "Waiting",
-                    "Up next",
-                    "To do",
-                    "Backlog",
-                    "Done",
-                    "Dropped",
-                ]
-            };
-            for name in order {
-                let group = tasks
-                    .iter()
-                    .filter(|(t, s)| t.workspace_group(*s) == name)
-                    .collect::<Vec<_>>();
-                if group.is_empty() {
-                    continue;
-                }
-                let collapsed = self.tasks.page.collapsed.contains(name);
-                let title = tipped(
-                    h_flex()
-                        .id(name)
-                        .gap(px(7.))
-                        .cursor_pointer()
-                        .py(px(10.))
-                        .text_size(px(style::size::LABEL))
-                        .child(
-                            crate::icons::symbol(if collapsed {
-                                "chevron.right"
-                            } else {
-                                "chevron.down"
-                            })
-                            .with_size(px(10.)),
-                        )
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                        .child(
-                            div()
-                                .text_color(style::secondary_text(cx))
-                                .child(group.len().to_string()),
-                        ),
-                    format!("{} {name} tasks", if collapsed { "Show" } else { "Hide" }),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if !this.tasks.page.collapsed.remove(name) {
-                        this.tasks.page.collapsed.insert(name);
-                    }
-                    cx.notify();
-                }));
-                let mut section = v_flex()
-                    .flex_none()
-                    .when(board, |el| el.w(px(272.)).gap(px(6.)))
-                    .when(!board, |el| el.w_full())
-                    .child(title);
-                if !collapsed {
-                    for (task, status) in group {
-                        section = section.child(self.render_workspace_task(task, *status, cx));
-                    }
-                }
-                rows = rows.child(section);
-            }
         }
+        for section in &sections {
+            let mut column = v_flex()
+                .flex_none()
+                .when(board, |el| el.w(px(272.)).gap(px(6.)))
+                .when(!board, |el| el.w_full());
+            let collapsed =
+                !section.title.is_empty() && self.tasks.page.collapsed.contains(&section.key);
+            if !section.title.is_empty() {
+                let key = section.key.clone();
+                column = column.child(
+                    tipped(
+                        h_flex()
+                            .id(SharedString::from(format!("task-section-{key}")))
+                            .gap(px(7.))
+                            .cursor_pointer()
+                            .py(px(10.))
+                            .text_size(px(style::size::LABEL))
+                            .child(
+                                crate::icons::symbol(if collapsed {
+                                    "chevron.right"
+                                } else {
+                                    "chevron.down"
+                                })
+                                .with_size(px(10.)),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(section.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(style::secondary_text(cx))
+                                    .child(section.lines.len().to_string()),
+                            ),
+                        format!(
+                            "{} {} tasks",
+                            if collapsed { "Show" } else { "Hide" },
+                            section.title
+                        ),
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            if !this.tasks.page.collapsed.remove(&key) {
+                                this.tasks.page.collapsed.insert(key.clone());
+                            }
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+            if !collapsed {
+                for line in &section.lines {
+                    column = column.child(self.render_workspace_task(
+                        line,
+                        &section.key,
+                        sort,
+                        by_status,
+                        cx,
+                    ));
+                }
+            }
+            rows = rows.child(column);
+        }
+        // Finished work stays out of a newest-first list until it's asked for.
+        let closed = (hidden > 0).then(|| {
+            let hover = cx.theme().foreground;
+            tipped(
+                div()
+                    .id("task-show-closed")
+                    .px(px(9.))
+                    .py(px(12.))
+                    .cursor_pointer()
+                    .text_size(px(style::size::LABEL))
+                    .text_color(style::secondary_text(cx))
+                    .hover(move |s| s.text_color(hover))
+                    .child(format!("{hidden} done or dropped")),
+                "Show done and dropped tasks",
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.run_project_task_menu(TaskMenuAction::ToggleShown(Shown::Closed), window, cx);
+            }))
+        });
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(header)
-            .child(div().px(px(16.)).pt(px(12.)).child(quick))
+            .child(band)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .pb(px(10.))
+                    .child(div().min_w_0().flex_1().child(quick))
+                    .child(tools),
+            )
             .child(
                 div()
                     .id("workspace-list")
@@ -743,7 +1036,8 @@ impl Threadbear {
                     .px(px(16.))
                     .pb(px(16.))
                     .children(ready)
-                    .child(rows),
+                    .child(rows)
+                    .children(closed),
             )
             .into_any_element()
     }
@@ -887,10 +1181,11 @@ impl TaskCapture {
         let subs = [&input, &tags]
             .into_iter()
             .map(|field| {
-                cx.subscribe_in(field, window, |this, _, event, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.save(window, cx);
-                    }
+                cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.save(window, cx),
+                    // The box's end swaps between the shortcut and Save.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
                 })
             })
             .collect();
@@ -950,7 +1245,7 @@ impl TaskCapture {
                             {
                                 app.replace_task_if_newer(task.clone());
                                 if !this.modal {
-                                    app.tasks.page.collapsed.remove("Backlog");
+                                    app.tasks.page.collapsed.remove("status:Backlog");
                                     if !app.tasks.page.filter.matches(&task, app.task_status(&task))
                                     {
                                         app.tasks.page.filter = Filter::All;
@@ -1048,6 +1343,44 @@ impl Render for TaskCapture {
                 );
         } else {
             line = line.child(title);
+        }
+        // The page's box saves on Return, so until something is typed its
+        // end offers the full form.
+        let typed = !self.input.read(cx).value().trim().is_empty();
+        if !self.modal && !typed && !self.saving {
+            let key = self.app.upgrade().and_then(|app| {
+                app.read(cx)
+                    .shortcut_display(threadbear_core::shortcuts::ShortcutCommand::NewTask)
+            });
+            return content
+                .child(
+                    line.child(
+                        tipped(
+                            div()
+                                .id("new-workspace-task")
+                                .rounded(px(6.))
+                                .px(px(8.))
+                                .py(px(6.))
+                                .bg(style::chip_fill(cx))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .text_size(px(style::size::DETAIL))
+                                .text_color(style::secondary_text(cx))
+                                .child(key.unwrap_or_else(|| "+".to_owned())),
+                            "New task from anywhere",
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                if let Some(app) = this.app.upgrade() {
+                                    app.update(cx, |app, cx| app.open_task_capture(window, cx));
+                                }
+                            },
+                        )),
+                    ),
+                )
+                .when_some(self.error.clone(), |el, error| {
+                    el.child(div().text_color(cx.theme().danger).child(error))
+                });
         }
         content = content.child(
             line.child(
@@ -1329,10 +1662,12 @@ mod tests {
             needs_you: 1,
             latest: None,
         };
-        assert_eq!(stats.count(ProjectFilter::All), 5);
-        assert_eq!(stats.count(ProjectFilter::HasTasks), 5);
-        assert_eq!(stats.count(ProjectFilter::Open), 1);
-        assert_eq!(stats.count(ProjectFilter::NeedsYou), 1);
+        assert_eq!(stats.count(ProjectFilter::All, true), 5);
+        assert_eq!(stats.count(ProjectFilter::HasTasks, true), 5);
+        assert_eq!(stats.count(ProjectFilter::All, false), 1);
+        assert_eq!(stats.count(ProjectFilter::HasTasks, false), 1);
+        assert_eq!(stats.count(ProjectFilter::Open, true), 1);
+        assert_eq!(stats.count(ProjectFilter::NeedsYou, false), 1);
         assert!(!ProjectStats::default().matches(ProjectFilter::NeedsYou));
     }
 

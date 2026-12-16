@@ -4616,7 +4616,8 @@ let projectTasks;
 function demoTasks() {
   const t = (n, title, state, extra = {}) => ({
     id: `t_demo${String(n).padStart(4, '0')}`, number: n, projectId: 'p_3b1d9e20', type: 'task', title, state,
-    threadIds: [], order: n, by: 'agent', rev: 1, createdAt: iso(), updatedAt: iso(), ...extra,
+    // Added an hour apart, the highest number last, so newest-first has an order to show.
+    threadIds: [], order: n, by: 'agent', rev: 1, createdAt: iso((n - 10) * 3600000), updatedAt: iso(), ...extra,
   });
   return [
     t(1, 'Pick a sidebar layout for tasks', 'todo', { type: 'question', by: 'librarian', list: 'Milestone 1', priority: 'high', options: [{ label: 'A' }, { label: 'B' }] }),

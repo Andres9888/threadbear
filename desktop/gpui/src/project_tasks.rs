@@ -42,6 +42,9 @@ pub(crate) enum TaskMenuAction {
     OpenTask(String),
     SortProjects(crate::task_workspace::ProjectSort),
     FilterProjects(crate::task_workspace::ProjectFilter),
+    SortTasks(threadbear_core::task_view::TaskSort),
+    GroupTasks(threadbear_core::task_view::TaskGroup),
+    ToggleShown(crate::task_workspace::Shown),
     ToggleProject {
         project_id: String,
         task_id: String,
@@ -1180,6 +1183,27 @@ impl Threadbear {
             }
             TaskMenuAction::FilterProjects(filter) => {
                 self.settings.saved.task_project_filter = Some(filter);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
+            TaskMenuAction::SortTasks(sort) => {
+                self.settings.saved.task_sort = Some(sort);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
+            TaskMenuAction::GroupTasks(group) => {
+                self.settings.saved.task_group = Some(group);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
+            TaskMenuAction::ToggleShown(shown) => {
+                let saved = &mut self.settings.saved;
+                let switch = match shown {
+                    crate::task_workspace::Shown::Closed => &mut saved.task_show_closed,
+                    crate::task_workspace::Shown::SubtaskRows => &mut saved.task_subtask_rows,
+                    crate::task_workspace::Shown::AgentAdded => &mut saved.task_hide_agent_added,
+                };
+                *switch = Some(!switch.unwrap_or(false));
                 self.save_settings_soon(cx);
                 cx.notify();
             }

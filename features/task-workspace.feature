@@ -20,18 +20,37 @@ Feature: Tasks across projects
     And the task "Message the tea room when on the bus" is todo with 0 linked threads
 
   @projects.tasks @task-workspace
-  Scenario: The Tasks rail opens on all work grouped by status
+  Scenario: The Tasks rail opens on open work, the task added last first
     When I click "Tasks" in the activity bar
     Then the sidebar shows the "tasks" view
     And the activity bar's "Tasks" button is lit
-    And the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    And the task "Compare SQLite and plain files" appears before "Relay keys" in Tasks
+    And the task "Relay keys" appears before "Pick a sidebar layout for tasks" in Tasks
+    And the thread has 0 task controls named "Open task Ship the release notes"
+    And the thread has 0 task controls named "Open task Retry with backoff"
     When I press the control "Show Needs you in Tasks"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 0 task controls named "Open task Relay keys"
     When I press the control "Show task columns"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
-    When I press the control "Show recently changed tasks first"
-    Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
+    And the thread has 1 task control named "Show the task list"
+
+  @projects.tasks @task-workspace
+  Scenario: Sort, group and widen the list of tasks from the icons beside the add box
+    When I click "Tasks" in the activity bar
+    And I press the control "Sort tasks"
+    And I choose "Oldest added" in the menu
+    Then the task "Pick a sidebar layout for tasks" appears before "Relay keys" in Tasks
+    When I press the control "Group tasks"
+    And I choose "Status" in the menu
+    Then the thread has 1 task control named "Hide Backlog tasks"
+    And the task "Pick a sidebar layout for tasks" appears before "Make uploads resume after a crash" in Tasks
+    When I press the control "Choose which tasks show"
+    And I choose "Subtasks as their own rows" in the menu
+    Then the thread has 1 task control named "Open task Retry with backoff"
+    When I press the control "Show done and dropped tasks"
+    Then the thread has 1 task control named "Open task Ship the release notes"
+    And the thread has 1 task control named "Hide Done tasks"
 
   @projects.tasks @task-workspace
   Scenario: A new task can be saved, planned and drafted without sending anything

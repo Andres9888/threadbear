@@ -58,6 +58,9 @@ pub struct ProjectTask {
     pub rev: u64,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub created_at: Option<String>,
+    /// Who added it: "you", "agent" or "librarian".
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]

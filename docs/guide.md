@@ -1592,9 +1592,19 @@ the top, not into a second row.
 ## Tasks
 
 With the Tasks experiment on, choose **Tasks** on the left to see work
-across projects grouped by status. Filter by project, tag or **No project**.
-Use the filter and sort buttons next to **Projects** to narrow the list
-or order it by name, recent task activity or number of open tasks.
+across projects in one list, the task added last at the top. Filter by
+project, tag or **No project** on the left; the numbers beside the bear
+count what that filter shows. On desktop, the icons beside the add box
+change the list, and the app remembers what you pick: sort by newest or
+oldest added, recently changed, priority or due date; group by status,
+project or priority; and choose what shows. Done and dropped tasks stay
+out until you ask for them, there or with the count under the list.
+A subtask is counted on its parent's row (1/3 is one of three done) unless
+it needs you or you ask for subtasks as rows of their own, and tasks agents
+added can be hidden. The last icon swaps the list for a board of status
+columns. Use the filter and sort buttons next to **Projects** to narrow
+the projects or order them by name, recent task activity or number of open
+tasks.
 Press Shift-Command-N on Mac to capture a task from anywhere. Save puts
 it in **Backlog**. Add it to one or more projects now or leave that for later.
 A task can also have subtasks. Starting work opens a draft you can edit.

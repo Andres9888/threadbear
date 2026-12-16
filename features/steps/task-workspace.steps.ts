@@ -26,6 +26,14 @@ Then('the task {string} is {word} with {int} linked thread(s)', async function (
   });
 });
 
+Then('the task {string} appears before {string} in Tasks', async function (this: ThreadbearWorld, first: string, second: string) {
+  await this.until(`"${first}" above "${second}" in Tasks`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    const index = (title: string) => labels.findIndex(item => item.label === `Open task ${title}`);
+    return index(first) >= 0 && index(first) < index(second);
+  });
+});
+
 Then('the project {string} appears before {string} in the Tasks sidebar', async function (this: ThreadbearWorld, first: string, second: string) {
   await this.until('project order in Tasks', async () => {
     const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];

@@ -226,6 +226,8 @@ pub struct Threadbear {
     pub(crate) agent_plugins_rev: u64,
     /// What the Librarian page's picture says when it's poked.
     pub(crate) librarian_pokes: crate::home_page::Pokes,
+    /// What the Tasks page's picture says when it's poked.
+    pub(crate) tasks_pokes: crate::home_page::Pokes,
     /// The Usage panel's numbers and the honey pot (usage.rs).
     pub(crate) usage: crate::usage::UsageState,
     /// The runner's settings (`settings.get`, `settings.update`, and
@@ -739,6 +741,7 @@ impl Threadbear {
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
+            tasks_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Tasks),
             usage,
             runner_settings_state: Default::default(),
             starred_sync: Default::default(),
