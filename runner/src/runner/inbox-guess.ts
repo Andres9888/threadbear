@@ -529,7 +529,7 @@ export const inboxGuessPart = {
     try {
       if (!quietInboxOn(this.cfg.home)) return;
       // Another lab's review of a change archives itself: nothing to learn.
-      if (rec.reviewOf || rec.coordinatorHelperFor || this.coordinators?.forThread(rec.id)) return;
+      if (rec.reviewOf) return;
       // A helper nobody's touched with no follow-ups archives itself
       // (quiet-inbox.ts). One that stays in the inbox for its follow-ups is
       // judged by the model alongside Mike's own threads.
@@ -648,7 +648,7 @@ export const inboxGuessPart = {
     // models/index.ts). Other agents don't count.
     const strong = guesses.find((g) => g.strong && decides(g.by));
     if (!strong?.skip || guesses.some((g) => g.by === 'rule')) return;
-    if (rec.detached || rec.starredAt || rec.keptOut || rec.reviewOf || rec.coordinatorHelperFor || rec.lastSeenSeq >= seq || isReminder(rec) || this.coordinators?.forThread(rec.id)) return;
+    if (rec.detached || rec.starredAt || rec.keptOut || rec.reviewOf || rec.lastSeenSeq >= seq || isReminder(rec)) return;
     // A design review or panel request waiting on his answer is his to see.
     if (rec.reviews?.some((r) => r.status === 'pending') || rec.panelRequest) return;
     // The models took a moment: anything since decides instead, as in

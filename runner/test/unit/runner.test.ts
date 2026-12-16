@@ -3285,3 +3285,30 @@ test('OpenCode choices reach the picker while the same probe is still reading ef
   // The probe ended before checking the other model's cached options.
   assert.equal(h.runner.checkSettings(login(), later.id, 'high').effort, 'high');
 });
+
+// Project coordinators were removed on 16 Dec 2026. What they left in the
+// data dir still loads: a coordinator's own thread as an ordinary one, with
+// the fields only they wrote ignored, and a hidden helper's not at all.
+test("threads left by project coordinators: the coordinator's is an ordinary thread, a hidden helper's stays on disk unloaded", () => {
+  const h = makeHarness();
+  const coordinator = h.runner.create({ text: 'Keep the project moving', accountId: 'claude-3' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const helper = h.runner.create({ text: 'Check pantry stock', accountId: 'claude-3' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  h.runner.flush();
+  const file = (id: string) => path.join(h.store.threadDir(id), 'thread.json');
+  const edit = (id: string, extra: Record<string, unknown>) => fs.writeFileSync(file(id), JSON.stringify({ ...JSON.parse(fs.readFileSync(file(id), 'utf8')), ...extra }));
+  edit(coordinator.id, { carriedFrom: 3, queue: [], coordinatorProjectId: 'p_pantry' });
+  edit(helper.id, { coordinatorHelperFor: 'p_pantry' });
+  fs.writeFileSync(path.join(h.home, 'coordinators.json'), '{"coordinators":[]}');
+  const back = h.restart();
+  assert.deepEqual(back.runner.list(['inbox', 'snoozed', 'archived']).map((t) => t.id), [coordinator.id]);
+  assert.equal('coordinatorProjectId' in back.runner.get(coordinator.id), false);
+  back.runner.send(coordinator.id, 'still there?');
+  assert.equal(back.adapter.last.sent.at(-1)!.text.endsWith('still there?'), true, 'it takes a message like any thread');
+  assert.throws(() => back.runner.get(helper.id));
+  assert.equal(JSON.parse(fs.readFileSync(file(helper.id), 'utf8')).coordinatorHelperFor, 'p_pantry', 'left as it was');
+  assert.equal(fs.readFileSync(path.join(h.home, 'coordinators.json'), 'utf8'), '{"coordinators":[]}', 'nothing reads or clears it');
+});

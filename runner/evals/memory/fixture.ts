@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MemoryVault, type VaultRole } from '../../src/memory-vault.ts';
+import { MemoryVault } from '../../src/memory-vault.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -104,15 +104,12 @@ export function projectBlock(projectId: string | null | undefined): string {
  * global rules left out, as the CLI loads Mike's own (vault-rules.ts), and
  * the session's read-only snapshot written under the data dir.
  */
-export function vaultBrief(vault: MemoryVault, o: { cwd: string; projectId?: string | null; role?: VaultRole }): { text: string; viewDir?: string } {
+export function vaultBrief(vault: MemoryVault, o: { cwd: string; projectId?: string | null }): { text: string; viewDir?: string } {
   const projectIds = o.projectId ? [o.projectId] : [];
-  const role = o.role ?? 'normal';
   const brief = vault.sessionBrief({
     cwd: o.cwd,
     home: o.cwd,
     projectIds,
-    role,
-    ...(role === 'coordinator' && o.projectId ? { coordinates: o.projectId } : {}),
     rulesLoadedNatively: true,
   });
   return { text: brief?.text ?? '', ...(brief?.view ? { viewDir: path.join(vault.viewsDir, brief.view) } : {}) };

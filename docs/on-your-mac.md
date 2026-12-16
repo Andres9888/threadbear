@@ -6,16 +6,11 @@ check the code against it before running anything. If the code does
 something that isn't on this list, treat that as a problem and say so.
 File references are where to look.
 
-With the optional `coordinators` experiment on (`runner/src/coordinators.ts`),
-each project coordinator uses an ordinary CLI session on any supported provider
-and pool, and delegates work to hidden runner-managed helper sessions (kept out
-of the inbox and readable from Activity). It keeps a durable registry in
-`coordinators.json`, completed work archived in `coordinator-history.jsonl`, and
-its working folder under `coordinators/<project id>/` in the runner data folder.
-Shared project prose remains in `projects.json`. Helper transcripts stay in
-normal thread storage hidden from lists and sync; work records retain the brief,
-helper identity and latest result without copying every helper transcript into
-each wake.
+Project coordinators were removed on 16 Dec 2026. A runner that had them may
+still have `coordinators.json`, `coordinator-history.jsonl`,
+`coordinator-tasks-moved.json`, a `coordinators/` folder and their hidden
+helpers' thread folders in its data folder. Nothing uses, changes or deletes
+them now, and they can be deleted.
 
 The optional `taskWorkspace` experiment enables Project tasks too. It keeps
 task changes and comments in `tasks.json` until Convex accepts them, or
@@ -39,25 +34,6 @@ deployment's `projectTasks` table: the runner follows that table and sends its
 changes there, checking every 30 seconds whether it can. The librarian's looks
 (below) also send a project's open question titles to the small model. A `project-tasks.json` there is an older runner's
 copy of Notion task boards, which nothing reads now: it can be deleted.
-With it on, each project coordinator's Tasks board is copied into its
-project's tasks once (`runner/src/coordinator-board-move.ts`), and
-`coordinator-tasks-moved.json` there records what moved so it isn't copied
-twice.
-
-Project-thread completions and literal keyword matches are batched for ten
-minutes. A coordinator may also set a one-shot wake time. Failed delivery waits
-a minute before retrying. A helper's result is saved in the same write as its
-run's end and kept until the coordinator's turn that reads it finishes, not
-just until that turn starts: a crash, restart or pause that cuts the turn off
-sends it again, marked as possibly repeated. Report retries keep their own
-one-minute timer, apart from the event batch. There is no polling model heartbeat. After fifty
-idle minutes, at a safe boundary with no helper running, a context over 100,000
-tokens is compacted; over 150,000 tokens triggers a safe-boundary compaction
-sooner. These are experimental thresholds, not a guarantee about cache lifetime.
-Pause or turning the experiment off stops the coordinator CLI and its helpers.
-No new external source is polled by this experiment. Coordinator identity is
-mirrored through the existing Convex sync; its private work registry stays on
-the owning runner.
 
 When your Convex deployment is connected, opening a local HTML preview in the
 desktop app asks the local owner runner to upload that one file (UTF-8, up to 10 MB)
@@ -1418,7 +1394,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   it's removed once no thread active in the last 14 days names it and it's
   an hour old, and never while a runner handover is under way.
   Agent writes to Tier-1 rule files (`RULES.md`, `global/rules/*.md`,
-  `CREW.md`, `COORDINATOR.md`) save as proposals under
+  `CREW.md`, and a `COORDINATOR.md` left from the removed project
+  coordinators) save as proposals under
   `memory-vault-proposals/`, and untrusted or remote
   writes quarantine under `memory-offers/`. On backend API 117 and newer,
   `memory-sync.ts` syncs `vault/...` files across runners through Convex

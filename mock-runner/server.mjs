@@ -29,7 +29,6 @@ import { fileURLToPath } from 'node:url';
 import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
-import { coordinatorDemo } from './coordinators.mjs';
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -413,9 +412,6 @@ const settings = {
     privateFolders: ['~/dev/clients/acme'],
   },
 };
-if (process.env.TB_MOCK_COORDINATORS) {
-  settings.experiments = [{ id: 'coordinators', name: 'Project coordinators', does: 'Keep a project moving with a coordinator and helpers.', on: true }];
-}
 if (process.env.TB_MOCK_REVIEWERS) {
   settings.labReviewers = [{ provider: 'codex', effort: 'high' }, { provider: 'grok', model: 'grok-4.7', effort: 'high' }, { provider: 'claude', effort: 'high' }];
   settings.labPanel = [{ provider: 'codex', effort: 'high' }, { provider: 'opencode', model: 'google/gemini-4-neon', effort: 'high' }];
@@ -551,15 +547,6 @@ let connectors = {
   ],
 };
 addDemoProjects();
-const coordinatorRequest = process.env.TB_MOCK_COORDINATORS ? coordinatorDemo({
-  threads, projects, broadcast, projectChanged: broadcastProjects, threadChanged: broadcastSummary, error: rpcError,
-  accountFor(p) {
-    const pool = p.poolId ? poolOf(p.poolId) : undefined;
-    const id = p.accountId ?? (pool ? pickInPool(pool, providerOfModel(p.model)) : defaults.accountId);
-    if (providerOf(id) !== 'claude') throw rpcError(-32602, 'Coordinators currently support Claude. Choose a Claude pool and model.');
-    return id;
-  },
-}) : undefined;
 if (process.env.TB_MOCK_LIVE_PAGES) addLivePageDemo(process.env.TB_MOCK_LIVE_PAGES);
 // The experiments the mock's hello says are on: nested threads with
 // TB_MOCK_NESTED, etc.
@@ -568,7 +555,6 @@ function mockExperiments() {
     'scheduleRunLog',
     // TB_MOCK_NESTED_OFF keeps its demo threads with the experiment off.
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
-    ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
     ...(process.env.TB_MOCK_SVG_PREVIEWS ? ['svgPreviews'] : []),
@@ -1197,10 +1183,6 @@ let mockArtifacts;
 let mockAccessRequests = [];
 
 async function dispatch(client, method, p) {
-  if (coordinatorRequest && (method.startsWith('coordinators.') || ['mock.coordinatorFinish', 'mock.coordinatorVerify', 'mock.coordinatorNotesChanged', 'mock.coordinatorAsk', 'mock.coordinatorTaskBoard'].includes(method))) {
-    if (method.startsWith('coordinators.') && !settings.experiments.find((e) => e.id === 'coordinators')?.on) throw rpcError(-32602, 'The coordinator experiment is off.');
-    return coordinatorRequest(method, p);
-  }
   switch (method) {
     case 'mock.moveLivePage': {
       const file = [...livePages.values()].find((row) => row.title === 'Walk sharing RSVP')?.path;
@@ -3206,14 +3188,6 @@ async function dispatch(client, method, p) {
       return { ok: true };
     case 'mock.restart':
       return restartNow(p);
-    case 'mock.coordinatorExperiment': {
-      if (pendingSettingsUpdates.size) await Promise.allSettled([...pendingSettingsUpdates]);
-      const experiment = settings.experiments?.find((e) => e.id === 'coordinators');
-      if (!experiment) throw rpcError(-32601, 'The coordinator fixture is off.');
-      experiment.on = Boolean(p.on);
-      if (p.notify !== false) broadcastSettings();
-      return {};
-    }
     // The runner going away with no notice first (it crashed, or was
     // stopped): the apps say they can't reach it, rather than "restarting".
     case 'mock.goAway':

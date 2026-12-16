@@ -679,7 +679,6 @@ test('INDEX_ROW_SHAPE preserves every populated sidebar field, and active rows h
     snoozedUntil: '2026-12-01T00:00:00.000Z',
     archivedAt: '2026-11-30T01:00:00.000Z',
     starredAt: '2026-11-30T00:30:00.000Z',
-    coordinatorProjectId: 'p1',
     startedBy: { kind: 'thread', label: 'Agent', icon: 'bolt', threadTitle: 'Parent', why: 'follow-up' },
     asked: 'ship it',
     keywords: 'sync',

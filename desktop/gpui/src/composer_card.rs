@@ -1215,11 +1215,9 @@ impl Composer {
         Some((summary.hides_done_archive(), summary.is_archived()))
     }
 
-    /// A watch replaces the Done heading and archive button while it waits.
-    /// A coordinator is never archived, so its done card has no Done
-    /// heading (26 Nov: Mike saw a lone "Done" on one), and with no
-    /// follow-ups or loose ends it has nothing to show at all. Waiting on
-    /// its own work, it still says what for.
+    /// A watch replaces the Done heading and archive button while it waits,
+    /// and with no follow-ups or loose ends its done card has nothing to
+    /// show at all. Waiting on its own work, it still says what for.
     fn done_heading_dropped(&self, cx: &App) -> bool {
         self.thread_flags(cx)
             .is_some_and(|(hides_done_archive, _)| hides_done_archive)

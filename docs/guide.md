@@ -1138,9 +1138,7 @@ if there's more to say: "Hibernated by you on Tue 24 Nov, 3:32 pm, until
 Wed 25 Nov, 9:00 am." A thread that's done with a check-in booked moves
 under Hibernating by itself, with no snooze, and its line says so and
 names the check-in; it goes back to the Inbox, saying so, if the check-in
-is deleted or paused. Idle project coordinators rest quietly under Hibernating
-until they need you or a check-in wakes them; pause a coordinator first (from
-its header or right-click menu) to archive it. A thread Quiet inbox archived says so, with the
+is deleted or paused. A thread Quiet inbox archived says so, with the
 model's reason, and hovering the line says what Quiet inbox is; one brought
 back because Quiet inbox shouldn't have hidden it says that, and whether you
 or an agent brought it back. These lines never fold into the turn's work
@@ -1431,9 +1429,8 @@ From the top, and only when there's something to show:
 
 - A line or two from the librarian on where the thread is up to.
 - The thread's projects, each under its icon and name as an inline project
-  brief: the project's live state, its open questions and tasks (coordinator
-  tasks and decisions together with open Needs you asks from other open
-  threads in the project), other open threads in the project, and its links
+  brief: the project's live state, its open questions and tasks (together
+  with open Needs you asks from other open threads in the project), other open threads in the project, and its links
   in a compact row (see [Projects](#projects)). The state shows its first two
   lines; click it for the rest. Each question and task is one line, open
   questions first with a question mark and never hidden behind Show all;
@@ -1441,8 +1438,7 @@ From the top, and only when there's something to show:
   jump straight to that thread; click a standalone project question or task to
   unfold it inline to resolve it with an optional note, start a linked
   discussion thread, or drop it (hovering also offers quick resolve and drop
-  buttons, with Undo). For a coordinated project, **Coordinator →**
-  opens its project home and **All →** opens its Tasks view. When a thread is in
+  buttons, with Undo). **All →** opens its Tasks view. When a thread is in
   more than one project, secondary projects start folded to a one-line
   summary until clicked. The ⓘ beside a project's name says who put the
   thread there and why ("Shortlists photos for the calendar entry"). If the
@@ -1535,7 +1531,7 @@ files out of Highlights into other apps.
 
 ### Pull requests
 
-A GitHub pull request link clicked in a reply (a project coordinator's too),
+A GitHub pull request link clicked in a reply,
 or a row under Pull requests in Highlights, opens as a panel beside Highlights instead of your
 browser, as does Open in Panel in its right-click menu (⌘-click still goes to
 the browser). In the desktop app only, and it needs the `gh` command line
@@ -1657,9 +1653,7 @@ the top of the Projects page looks through their names, state, goals, notes
 and folders: Return opens the top result and Escape clears it. Each card
 shows the first sentence of the project's goals under its name, and its
 open threads' count in the corner, which spins while any is working and has
-a blue dot while one needs you. Projects whose coordinator is running (not
-paused) come first, in the sidebar and on the page, under a Coordinated heading, with the rest under
-Other projects; in the sidebar each heading folds its projects away.
+a blue dot while one needs you.
 
 To start a thread in a project, press New Thread at the top of its page
 (or New thread… by its Threads). The message box opens with the project's
@@ -1683,9 +1677,8 @@ at the top (a live Board or List view across every project showing Running,
 Needs you and Waiting items, with a toggle back to the project Cards grid), and
 expanding any project reveals its **Threads**, **Pull Requests** (read from its
 GitHub repos via `gh`, clicking one opens the normal PR tab), its task **Lists**
-(such as Backlog, Milestone 1, Ideas) and **Brief** when coordinated. Clicking
-the project row itself opens its coordinator chat (or its Brief when it doesn't
-have a coordinator yet). Every project keeps its own list of tasks and open
+(such as Backlog, Milestone 1, Ideas). Clicking
+the project row itself opens its page. Every project keeps its own list of tasks and open
 questions. Its Tasks view shows a Linear-style **List** table and **Board**
 columns, list filter pills and search. Each row shows its status circle, kind,
 title, number, list, status, live thread run pill, priority and owner, with
@@ -1707,55 +1700,6 @@ could show until December 2026.)
 
 A Notion card mentioned in a message shows as a chip with its title; click
 it to open the card.
-
-With the **Project coordinators** experiment enabled, a project's page offers
-**Add a coordinator** with the ordinary pool and model picker, and you can switch
-its model or provider at any time from the composer. The coordinator's own
-row in the sidebar and the project page's title wear an amber ring round the
-project's icon (grey while it's paused), so it stands apart from the project's
-other threads when it reaches Inbox. A thread can do the same
-for you: ask it to make a project and hand it to a coordinator, and it starts one
-with a charter, starting to-dos and a note on where things stand (a thread that
-asks before edits puts up a card first). It runs on this Mac as a quiet
-background sweeper: there is no pinned Coordinators section, so it rests under
-Hibernating whenever nothing needs you, pops into Inbox when it has a decision
-or check-in for you, and stays in Starred if you star it. Routine work runs in
-normal parallel threads in the project, which show in Running, auto-archive via
-Quiet inbox when they finish cleanly, and ask you directly in Inbox when they
-need your input.
-The project home has **Conversation**, **Activity**, **Tasks** and **Threads**
-tabs. On a narrow window the tabs move below the bar. **Tasks** shows a
-Linear-style list grouped by urgency (**Needs you**, **In progress**,
-**Waiting & scheduled** and a collapsed **Done** section), with filters, a
-**Group: Status / Work item** toggle and an **Add task** bar. Select a task to
-open its slide-in detail sheet, step through tasks one by one with the up/down
-arrows, answer decisions, mark your step **Done**, postpone with **Not now**
-(tomorrow at 9 a.m., a date you pick or once another task is done), confirm
-finished work with **Got it, close**, or **Undo** a close. **Not now** on a
-coordinator's question card closes that decision for good: the coordinator
-won't ask it again unless you bring it up.
-
-Beside the conversation sits the **Project brief**: a calm, read-only living
-document the coordinator keeps up to date with where the project stands,
-followed by **Active now** (clicking any item jumps straight to it in Tasks),
-links and collapsible **Goals** and **Agent memory** sections. Hover or
-double-click **State**, **Goals** or **Agent memory** to edit them directly. If
-another thread changed a field while you were editing, your draft stays open so
-you can merge it. Helpers report to the coordinator, which checks their results
-and brings you decisions it cannot settle. Ask it for a side job that isn't part of the
-project and it offers a button in its reply that starts a new thread for it,
-only when you press it, rather than filing the job under the project. An
-active coordinator rests under Hibernating when idle and can be snoozed like
-any other thread; pause it first (from its header or right-click menu) to
-archive it. When paused, the composer shows a banner with Resume. Resume
-reconciles interrupted work first. Other Macs, the phones and the
-website show the coordinator's
-conversation and questions, while setup and the living document are desktop
-controls in this version. The coordinator wakes on your messages, scheduled
-check-ins and deadlines, direct messages from other threads, and when threads it
-started finish cleanly or fail (rather than waking on every unrelated thread in
-the project); automatic email, Slack and Sentry routing is not part of this
-experiment. Account usage remains in Usage.
 
 ## The librarian
 <!-- slug: librarian -->
@@ -2974,7 +2918,7 @@ Skills and MCP servers both come from a read-only copy of the folder Threadbear 
 
 - **Skills** from enabled, trusted plugins are symlinked into your Claude Code (`~/.claude/skills`), Codex (`~/.codex/skills`) and OpenCode (`~/.config/opencode/skills`) skills folders, pointing at the read-only copy, never the plugin folder itself. Threadbear records the exact links it created in `agent-plugins-links.json` inside its data folder, never overwrites a skill you already have, and removes its own links when you turn a plugin off or remove it (and any link an older Threadbear made straight into an enabled plugin's folder).
 - **MCP servers** from enabled, trusted plugins are passed into new sessions on Claude Code, Codex and OpenCode, with each plugin given its own writable `PLUGIN_DATA` folder.
-- **Safety boundaries:** Read-only project coordinators never receive plugin MCP servers, and agent threads cannot add, trust, enable, reload or remove plugins over RPC. Only you can manage plugins in **Settings > Plugins**.
+- **Safety boundaries:** Agent threads cannot add, trust, enable, reload or remove plugins over RPC. Only you can manage plugins in **Settings > Plugins**.
 
 ## Email watcher
 <!-- slug: email-watcher -->

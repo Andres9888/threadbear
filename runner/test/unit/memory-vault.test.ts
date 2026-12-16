@@ -16,7 +16,6 @@ import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
 import { Librarian } from '../../src/librarian.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { FakeClock } from '../../src/clock.ts';
-import { Coordinators } from '../../src/coordinators.ts';
 import { nullLogger } from '../../src/log.ts';
 import { runnerVaultHooks, VAULT_VIEW_ACTIVE_MS } from '../../src/memory-vault.ts';
 import { makeHarness, tick, tmpDir, type Harness } from '../helpers/fakes.ts';
@@ -212,7 +211,7 @@ test('applyInWorktree commits dreamer updates cleanly, signs them, and still pro
   assert.equal(fs.readdirSync(dataDir).some((n) => n.startsWith('.memory-vault-wt-')), false);
 });
 
-test('briefFor enforces coordinator isolation and clean-room opt-out modes', () => {
+test('briefFor gives no session a leftover COORDINATOR.md, and keeps the clean-room opt-out modes', () => {
   const root = tmp();
   const home = path.join(root, 'Users', 'alex');
   const repo = path.join(home, 'dev', 'me', 'app');
@@ -227,28 +226,15 @@ test('briefFor enforces coordinator isolation and clean-room opt-out modes', () 
   const folder = repoFolderForCwd(repo, home)!;
   vault.write(`repos/${folder}/MEMORY.md`, '- Local repo gotcha: run pnpm.');
 
-  // Normal thread & helper get global + CREW + project MEMORY + repo MEMORY, NEVER COORDINATOR.md.
-  for (const role of ['normal', 'helper'] as const) {
-    const brief = vault.briefFor({ cwd: repo, home, projectIds: ['p_app'], role })!;
-    assert.match(brief, /Never use eyebrows/);
-    assert.match(brief, /Always open draft PRs/);
-    assert.match(brief, /Fly Machines/);
-    assert.match(brief, /run pnpm/);
-    assert.doesNotMatch(brief, /SECRET_COORD_RETRY_2/);
-  }
-
-  // Coordinator gets its private COORDINATOR.md too, for the project it
-  // coordinates only: one it's also in keeps its own coordinator's notes.
-  vault.writeUserRule('projects/p_other/COORDINATOR.md', '- OTHER_PROJECTS_COORD_NOTE');
-  vault.writeUserRule('projects/p_other/CREW.md', '- Other crew rule.');
-  const coord = vault.sessionBrief({ cwd: repo, home, projectIds: ['p_app', 'p_other'], role: 'coordinator', coordinates: 'p_app' })!;
-  assert.match(coord.text, /SECRET_COORD_RETRY_2/);
-  assert.match(coord.text, /Always open draft PRs/);
-  assert.match(coord.text, /Other crew rule/);
-  assert.doesNotMatch(coord.text, /OTHER_PROJECTS_COORD_NOTE/);
-  assert.equal(fs.existsSync(path.join(vault.viewsDir, coord.view!, 'projects', 'p_other', 'COORDINATOR.md')), false);
-  assert.ok(fs.existsSync(path.join(vault.viewsDir, coord.view!, 'projects', 'p_app', 'COORDINATOR.md')));
-  assert.doesNotMatch(vault.briefFor({ cwd: repo, home, projectIds: ['p_app'], role: 'coordinator' })!, /SECRET_COORD_RETRY_2/, 'not without saying which');
+  // A thread gets global + CREW + project MEMORY + repo MEMORY, never a
+  // COORDINATOR.md left from before project coordinators were removed.
+  const brief = vault.sessionBrief({ cwd: repo, home, projectIds: ['p_app'] })!;
+  assert.match(brief.text, /Never use eyebrows/);
+  assert.match(brief.text, /Always open draft PRs/);
+  assert.match(brief.text, /Fly Machines/);
+  assert.match(brief.text, /run pnpm/);
+  assert.doesNotMatch(brief.text, /SECRET_COORD_RETRY_2/);
+  assert.equal(fs.existsSync(path.join(vault.viewsDir, brief.view!, 'projects', 'p_app', 'COORDINATOR.md')), false);
 
   // Clean-room subagents can opt out completely or keep rules only.
   assert.equal(vault.briefFor({ cwd: repo, home, projectIds: ['p_app'], memoryMode: 'none' }), undefined);
@@ -1199,7 +1185,7 @@ test('a linked worktree reads its main checkout\'s repo memory; a forged .git fi
 
 // ------------------------------------------------- through the runner
 // A runner wired to a vault as main.ts wires it (runnerVaultHooks and
-// viewsInUse), with projects and coordinators.
+// viewsInUse), with projects.
 function vaultRunner() {
   const root = tmp('tb-vault-runner-');
   const userHome = path.join(root, 'Users', 'alex');
@@ -1213,9 +1199,6 @@ function vaultRunner() {
   const h = makeHarness(home, {}, { projects, ...runnerVaultHooks(vault, { on: () => true, home: userHome }) });
   runner = h;
   projects.start(h.runner);
-  const c = new Coordinators({ home, host: h.runner, projects, clock: h.clock, enabled: () => true, log: nullLogger });
-  h.runner.coordinators = c;
-  c.start();
   const finish = async (threadId: string) => {
     const s = h.adapter.sessions.filter((x) => x.opts.threadId === threadId).at(-1)!;
     s.init();
@@ -1225,7 +1208,7 @@ function vaultRunner() {
   const create = (text: string) => h.runner.create({ text, cwd: repo, accountId: 'claude-3' }).thread.id;
   const viewOf = (text: string | undefined) => /lives in (.+?)\. Indexes below/.exec(text ?? '')?.[1];
   const views = (threadId: string) => h.runner.threads.get(threadId)!.rec.vaultViews;
-  return { h, vault, projects, c, repo, userHome, finish, create, viewOf, views };
+  return { h, vault, projects, repo, userHome, finish, create, viewOf, views };
 }
 
 // Made or last reused this long ago, as a view folder's time says.
@@ -1393,32 +1376,6 @@ test('runner: a project joined after the session started brings its vault memory
   assert.doesNotMatch(next, /Always open draft PRs/);
 });
 
-test("runner: a coordinator's helper gets its project's CREW.md and memory, never COORDINATOR.md", async () => {
-  const { h, vault, projects, c } = vaultRunner();
-  const p = projects.create({ title: 'Pantry', goals: 'Keep food fresh', by: 'mike' });
-  vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
-  vault.writeUserRule(`projects/${p.id}/COORDINATOR.md`, '- SECRET_COORD_NOTE');
-  vault.write(`projects/${p.id}/MEMORY.md`, '- Decided Fly Machines over E2B.');
-  const { coordinator } = c.create({ projectId: p.id });
-  await tick();
-  const coordCli = h.adapter.sessions.find((s) => s.opts.threadId === coordinator.threadId)!;
-  assert.match(coordCli.opts.instructions ?? '', /SECRET_COORD_NOTE/);
-  assert.match(coordCli.opts.instructions ?? '', /Always open draft PRs/);
-  coordCli.init();
-  coordCli.result('completed');
-  await tick();
-  const { helperId } = c.startHelper(p.id, { brief: 'Check pantry stock' });
-  await tick();
-  const helper = h.runner.threads.get(helperId)!.rec;
-  assert.equal(helper.projects, undefined, 'the helper is in no project itself');
-  const helperCli = h.adapter.sessions.find((s) => s.opts.threadId === helperId)!;
-  assert.match(helperCli.opts.instructions ?? '', /Always open draft PRs/);
-  assert.match(helperCli.opts.instructions ?? '', /Fly Machines/);
-  assert.doesNotMatch(helperCli.opts.instructions ?? '', /SECRET_COORD_NOTE/);
-  assert.deepEqual(helper.vaultTold, [p.id]);
-  c.stop();
-});
-
 // ------------------------------------------------- review of 1 Dec (Codex, Neon)
 
 test('a view another runner has just published is kept, not removed and written again', () => {
@@ -1513,29 +1470,6 @@ test('view clean-up: a handover keeps every view a thread here names, at most VI
   fs.symlinkSync(outside, vault.viewsDir);
   vault.pruneSessionViews();
   assert.ok(fs.existsSync(path.join(outside, 'a'.repeat(32))));
-});
-
-test('runner: a coordinator also in another project never gets that project\'s COORDINATOR.md', async () => {
-  const { h, vault, projects, c } = vaultRunner();
-  const p = projects.create({ title: 'Pantry', by: 'mike' });
-  const q = projects.create({ title: 'Garden', by: 'mike' });
-  vault.writeUserRule(`projects/${p.id}/COORDINATOR.md`, '- PANTRY_COORD_NOTE');
-  vault.writeUserRule(`projects/${q.id}/COORDINATOR.md`, '- GARDEN_COORD_NOTE');
-  vault.writeUserRule(`projects/${q.id}/CREW.md`, '- Water at dawn.');
-  const { coordinator } = c.create({ projectId: p.id });
-  await tick();
-  const cli = h.adapter.sessions.find((s) => s.opts.threadId === coordinator.threadId)!;
-  assert.match(cli.opts.instructions ?? '', /PANTRY_COORD_NOTE/);
-  cli.init();
-  cli.result('completed');
-  await tick();
-  projects.changeMembership(coordinator.threadId, { add: [q.id], by: 'mike' });
-  h.runner.send(coordinator.threadId, 'and the garden');
-  await tick();
-  const sent = cli.sent.at(-1)!.text;
-  assert.match(sent, /Water at dawn/);
-  assert.doesNotMatch(sent, /GARDEN_COORD_NOTE/);
-  c.stop();
 });
 
 test('runner: however many projects a session joins, every folder it was given stays named', async () => {
@@ -1723,17 +1657,18 @@ test('runnerVaultHooks, as main.ts gives them, pass every field of a request on'
   vault.writeUserRule('projects/p_app/COORDINATOR.md', '- SECRET_COORD_NOTE');
   vault.writeUserRule('projects/p_app/CREW.md', '- Crew rule.');
   vault.write('global/MEMORY.md', '- GLOBAL_MEMORY');
-  assert.equal(hooks.memoryBrief({ cwd: repo }, { role: 'coordinator', projectIds: ['p_app'], coordinates: 'p_app' }), undefined, 'off');
+  assert.equal(hooks.memoryBrief({ cwd: repo }, { projectIds: ['p_app'] }), undefined, 'off');
   assert.equal(prepared, 0);
   on = true;
-  const coord = hooks.memoryBrief({ cwd: repo }, { role: 'coordinator', projectIds: ['p_app'], coordinates: 'p_app' })!;
-  assert.match(coord.text!, /SECRET_COORD_NOTE/);
+  const whole = hooks.memoryBrief({ cwd: repo }, { projectIds: ['p_app'] })!;
+  assert.match(whole.text!, /Crew rule/);
+  assert.doesNotMatch(whole.text!, /SECRET_COORD_NOTE/);
   assert.equal(prepared, 1);
-  const joined = hooks.memoryBrief({ cwd: repo }, { role: 'normal', projectIds: ['p_app'], projectsOnly: true })!;
+  const joined = hooks.memoryBrief({ cwd: repo }, { projectIds: ['p_app'], projectsOnly: true })!;
   assert.match(joined.text!, /Crew rule/);
   assert.doesNotMatch(joined.text!, /GLOBAL_MEMORY|SECRET_COORD_NOTE/);
-  assert.deepEqual(hooks.memoryBrief({ cwd: repo }, { role: 'normal', projectIds: ['p_none'], projectsOnly: true }), {}, 'on, nothing to say');
-  assert.equal(hooks.memoryViewInUse(coord.view!), true);
+  assert.deepEqual(hooks.memoryBrief({ cwd: repo }, { projectIds: ['p_none'], projectsOnly: true }), {}, 'on, nothing to say');
+  assert.equal(hooks.memoryViewInUse(whole.view!), true);
   assert.equal(hooks.memoryViewInUse('0'.repeat(32)), false);
 });
 
@@ -1787,38 +1722,6 @@ test('a repair racing another runner ends with a good view and no folder left as
   assert.ok(raced);
   assert.equal(fs.readFileSync(file, 'utf8'), '- shared memory');
   assert.deepEqual(fs.readdirSync(a.viewsDir), [view], 'nothing left aside');
-});
-
-test("runner: a coordinator's helper whose vault news a crash cut off gets the whole brief again", async () => {
-  const { h, vault, projects, c } = vaultRunner();
-  const p = projects.create({ title: 'Pantry', by: 'mike' });
-  const q = projects.create({ title: 'Garden', by: 'mike' });
-  vault.writeUserRule(`projects/${p.id}/CREW.md`, '- Always open draft PRs.');
-  vault.writeUserRule(`projects/${q.id}/CREW.md`, '- Water at dawn.');
-  const { coordinator } = c.create({ projectId: p.id });
-  await tick();
-  const coordCli = h.adapter.sessions.find((s) => s.opts.threadId === coordinator.threadId)!;
-  coordCli.init();
-  coordCli.result('completed');
-  await tick();
-  const { helperId } = c.startHelper(p.id, { brief: 'Check pantry stock' });
-  await tick();
-  const helperCli = h.adapter.sessions.find((s) => s.opts.threadId === helperId)!;
-  helperCli.init();
-  // Filed into another project mid-turn, and told with a message into it.
-  projects.changeMembership(helperId, { add: [q.id], by: 'mike' });
-  h.runner.send(helperId, 'and the garden');
-  await tick();
-  assert.match(helperCli.sent.at(-1)!.text, /Water at dawn/);
-  assert.equal(h.runner.threads.get(helperId)!.rec.vaultInFlight, true);
-  h.runner.flush();
-  c.stop();
-  // The runner dies mid-turn; the next one loads the same data dir.
-  const h2 = h.restart();
-  const rec = h2.runner.threads.get(helperId)!.rec;
-  assert.equal(rec.status, 'stopped');
-  assert.equal(rec.vaultInFlight, undefined);
-  assert.equal(rec.vaultTold, undefined, 'its next message gets the whole brief');
 });
 
 // A long index in a brief. Until 10 Dec 2026 it was cut at a size with

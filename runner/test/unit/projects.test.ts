@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { Projects, drainProjectMethods, projectMethods, applyNoteEdits, BRIEF_MAX, NOTES_LONG, type ProjectHost } from '../../src/projects.ts';
@@ -764,6 +765,54 @@ test('the librarian waits without a pool, skips private folders, can be paused, 
 });
 
 // ---------------------------------------------------------- agent tools
+
+// Project coordinators were removed on 16 Dec 2026. A session resumed from
+// before keeps the tool definitions it loaded and still sends `coordinator`.
+test('agent tools: a coordinator argument from an older session is taken, ignored and said so', async () => {
+  const { h, repo, projects, create } = setup();
+  const { thread } = create();
+  const text = (said: unknown) => {
+    const r = said as { content: { text: string }[]; isError?: boolean };
+    return { text: r.content.map((c) => c.text).join(''), error: Boolean(r.isError) };
+  };
+  const gone = /Project coordinators were removed from Threadbear, so the coordinator argument was ignored and nothing was started\./;
+  const claude = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects);
+  const call = async (name: string, args: Record<string, unknown>) => text(await claude.find((x) => x.name === name)!.handler(args as never, {} as never));
+  for (const name of ['create_project', 'update_project']) {
+    const t = claude.find((x) => x.name === name)!;
+    assert.doesNotMatch(`${t.description} ${JSON.stringify(z.toJSONSchema(t.inputSchema as never))}`, /coordinator/i, `${name} no longer offers it`);
+  }
+  const made = await call('create_project', { title: 'App', folders: [repo('dev/app')], coordinator: { charter: 'Keep it moving' } });
+  assert.equal(made.error, false, made.text);
+  assert.match(made.text, /^Made the project "App"/);
+  assert.match(made.text, gone);
+  const p = projects.list()[0];
+  const both = await call('update_project', { project: p.id, state: 'Half done', coordinator: { start: true } });
+  assert.match(both.text, /^Updated "App"/);
+  assert.match(both.text, gone);
+  assert.equal(projects.get(p.id).project.state, 'Half done');
+  const only = await call('update_project', { project: p.id, coordinator: { pause: true } });
+  assert.equal(only.error, false);
+  assert.match(only.text, gone);
+  assert.match(only.text, /Nothing changed\.$/);
+  // Without it, nothing is said, and a bad argument is still refused.
+  assert.doesNotMatch((await call('update_project', { project: p.id, state: 'Done' })).text, /coordinator/i);
+  assert.equal((await call('update_project', { project: p.id, state: 7, coordinator: {} })).error, true);
+
+  // Codex and ACP check the call against the schema themselves, which drops
+  // the argument, so the handler is picked from the call as it came.
+  const codex = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects, undefined, { provider: 'codex' }) as unknown as { name: string; inputSchema: z.ZodRawShape; handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }>; formFor?: (a: unknown) => { inputSchema: z.ZodRawShape; handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }> } }[];
+  const update = codex.find((x) => x.name === 'update_project')!;
+  const raw = { project: p.id, state: 'Shipped', coordinator: { start: true } };
+  const form = update.formFor!(raw);
+  const parsed = z.object(form.inputSchema).parse(raw);
+  assert.equal('coordinator' in parsed, false);
+  const told = text(await form.handler(parsed, {}));
+  assert.match(told.text, /^Updated "App"/);
+  assert.match(told.text, gone);
+  assert.equal(projects.get(p.id).project.state, 'Shipped');
+  assert.equal(update.formFor!({ project: p.id, state: 'x' }), update, 'an ordinary call is the tool as it is');
+});
 
 test('agent tools: make, read, update, join and leave projects', async () => {
   const { h, repo, projects, create } = setup();

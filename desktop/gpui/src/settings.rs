@@ -45,7 +45,7 @@ pub struct Saved {
     /// and Archived start folded, as `storedCollapsedSections` makes them).
     pub collapsed_sections: Option<Vec<String>>,
     /// `sectionOrder`: the Threads sidebar's section keys in Mike's chosen
-    /// order. None is the default (Starred above Coordinators, then Inbox,
+    /// order. None is the default (Starred, then Inbox,
     /// Running, Hibernating and Archived).
     pub section_order: Option<Vec<String>>,
     /// `collapsedScheduleSections`: the Scheduled list's headings folded

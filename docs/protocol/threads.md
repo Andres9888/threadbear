@@ -436,8 +436,7 @@ Words with a ceiling below Full that its agent may not have read stay held
 after their turn: until a turn of its agent's completes or new work from
 Mike (or a sender with Full) starts one, the runner's own carry-ons (the
 network or a login back, a restart, stopped work, a lapsed card, a shell
-nudge) carry the lowest such ceiling (`carryCeiling`; a coordinator's
-helper goes by its run's instead), and a message a Stop saved for Mike's
+nudge) carry the lowest such ceiling (`carryCeiling`), and a message a Stop saved for Mike's
 next one keeps its own (`interruptedCeilings`), which the combined message
 carries when it's merged in, so a raise meanwhile has them withheld with a
 `system.note` rather than sent at the raised mode. Raised to Full by Mike

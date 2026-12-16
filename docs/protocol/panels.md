@@ -497,7 +497,7 @@ returns fresh status for `action` dismiss, enable/disable/open with a service
 on-disk settings without restarting the runner. It takes no path or credentials
 and refuses during local calls or active remote connector sessions. Open starts sign-in on the host.
 Changes affect new sessions. Local held calls use thread approval cards.
-Read-only coordinators get no shared service. On hosts with provider limits,
+On hosts with provider limits,
 each session gets only services allowed for its provider and its runner.
 Clients with `sendProvider` set include the provider ID in the signed `tb1`
 claim. Omit it for older hosts. Missing or unlisted providers get no services

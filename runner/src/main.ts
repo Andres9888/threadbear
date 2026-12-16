@@ -57,9 +57,8 @@ import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
-import { TASK_GUIDANCE, ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
+import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
-import { Coordinators, coordinatorMethods } from './coordinators.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
 import { SharedConnectors } from './shared-connectors.ts';
@@ -130,8 +129,7 @@ import { filesMethods } from './files.ts';
 import { devicesMethods } from './devices.ts';
 import { flushSentry, reportException, reportLoggedError, reportLoggedWarning, startSentry, useSentryMask } from './sentry.ts';
 import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decideErrorExit, errorMode, guardHolds, guardNotice, readErrorExits, takeErrorEnv, testThrow, writeErrorExits } from './error-exits.ts';
-import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, taskLines, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
-import { moveBoards } from './coordinator-board-move.ts';
+import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, movingPacked, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
@@ -496,9 +494,7 @@ async function main(): Promise<void> {
     return s.state === 'ok' ? s.services : undefined;
   };
   // Agent Archive's own MCP server and trusted Agent Plugins (agent-plugins.ts),
-  // read at each session's start. Coordinators stay on Agent Archive only, but
-  // get the same check, so a plugin changed since it was trusted has its
-  // skills unlinked before any harness starts (Daybreak 249).
+  // read at each session's start.
   const agentPlugins = new AgentPluginsStore({
     dataDir: cfg.home,
     log,
@@ -512,7 +508,7 @@ async function main(): Promise<void> {
     home: cfg.home,
     canUse: (id) => {
       const st = runner?.threads.get(id);
-      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt && !st.rec.coordinatorHelperFor) || runner?.spare?.id === id || runner?.startingSpareId === id);
+      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt) || runner?.spare?.id === id || runner?.startingSpareId === id);
     },
     open: (url) => {
       if (process.platform === 'darwin') return runner.openUrl(url);
@@ -541,17 +537,13 @@ async function main(): Promise<void> {
       return connectorAnswer(answer);
     },
   });
-  const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
+  const sessionMcpServers = (opts?: { threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
     if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
-    if (opts?.coordinator) {
-      agentPlugins.checkSkills();
-    } else {
-      if (opts?.threadId && opts.provider) Object.assign(out, shared.servers(opts.threadId, opts.provider, opts.login));
-      for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
-        if (!(name in out)) out[name] = server;
-      }
+    if (opts?.threadId && opts.provider) Object.assign(out, shared.servers(opts.threadId, opts.provider, opts.login));
+    for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
+      if (!(name in out)) out[name] = server;
     }
     return out;
   };
@@ -562,10 +554,10 @@ async function main(): Promise<void> {
     claudePath: cfg.claudePath,
     registry,
     log,
-    mcpServersFor: (threadId, opts) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => runner.coordinators, vaultTools, () => taskControl),
+    mcpServersFor: (threadId) => ({
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl),
       ...Object.fromEntries(
-        Object.entries(sessionMcpServers({...opts,threadId,provider:'claude'})).map(([name, server]) => [
+        Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
           server.kind === 'stdio'
             ? { type: 'stdio' as const, ...wrapStdioWithCwd(server) }
@@ -585,7 +577,7 @@ async function main(): Promise<void> {
   // What Codex and ACP agents get beside the tools: the rich blocks and
   // live pages.
   const richGuidance = () => `${RICH_BLOCKS_LINE} ${LIVE_PAGES_LINE} ${WEB_PAGES_LINE}`;
-  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, coordinators: () => runner.coordinators, memory: vaultTools, tasks: () => taskControl });
+  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl });
   // One app-server per live Codex thread, each starting what E says is
   // current, with the same threadbear tools as dynamic tools.
   const codex = new CodexAdapter({
@@ -846,7 +838,6 @@ async function main(): Promise<void> {
       publish: (n) => runner.publish(n),
     },
     usage: (accountId, reading) => usage.record(accountId, reading),
-    projectWaitReport: (thread, turnId) => runner.coordinators?.reportPeerTurn(thread, turnId),
     onChange: () => publishUpdates(),
     sweep: async (pid) => {
       const theirs = new ProcessRegistry(paths.run(cfg.home), log, drainChildrenName(pid));
@@ -866,13 +857,8 @@ async function main(): Promise<void> {
   // A thread a draining runner keeps, starting one here (create_thread from
   // its kept turn): its mode as that runner says it.
   runner.modeElsewhere = (id) => peers.find(id)?.permissionMode;
-  // Load shared project memory before recovery can dispatch a coordinator.
+  // Load shared project memory before recovery can dispatch a turn.
   projects.start(runner);
-  const coordinators = new Coordinators({ home: cfg.home, host: runner, projects, clock: realClock, log, enabled: () => !box && experimentOn(cfg.home, 'coordinators'), elsewhere: (id) => peers.find(id),
-    tasksOn: () => taskStore.on(),
-    taskGuidance: () => taskStore.workspace() ? TASK_GUIDANCE : undefined,
-    projectTaskLines: (projectId) => taskLines(taskStore.list({ projectId }), projects.find(projectId)?.title ?? projectId) });
-  runner.coordinators = coordinators;
   runner.start({ skip: kept, deferBackground: true });
   // Holds after an email switched off in runner.json while it was down:
   // threads held from before go free.
@@ -1892,7 +1878,6 @@ async function main(): Promise<void> {
     ...projectMethods(projects),
     ...taskMethods(taskStore),
     ...livePageMethods(livePages, livePagesOn),
-    ...coordinatorMethods(coordinators),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
     ...librarianMethods(librarian),
@@ -2809,22 +2794,9 @@ async function main(): Promise<void> {
       log.error(`startup step failed: ${name}`, { error: String(e) });
     }
   };
-  if (!copyOfReal && !box) step('start coordinators', () => coordinators.start());
-  // Each coordinator's Tasks board, into its project's tasks, once
-  // (coordinator-board-move.ts); a moved due date wakes the coordinator.
-  if (!copyOfReal && !box && taskStore.on()) step('move coordinator boards', () => {
-    const boards = coordinators.boardsToMove();
-    const soonest = moveBoards({ home: cfg.home, boards, store: taskStore, projectExists: (id) => Boolean(projects.find(id)), log });
-    for (const [projectId, at] of soonest) {
-      const b = boards.find((x) => x.projectId === projectId);
-      if (b?.state === 'active' && (!b.wakeAt || b.wakeAt > at)) coordinators.update(projectId, { wakeAt: at });
-    }
-  });
   step('resume after restart', () => handover.ready());
   step('tell stopped work', () => runner.tellStoppedWork());
   step('carry on stopped', () => runner.carryOnStopped());
-  // Coordinators' hidden helpers a restart cut off (coordinators.ts).
-  if (!copyOfReal && !box) step('carry on coordinator helpers', () => coordinators.carryOnAfterRestart());
   // A thread waited on may have finished while the runner was down. Only
   // now: waking one starts its CLI, whose tools need what's set up above.
   runner.holdWaits = false;
@@ -2896,9 +2868,6 @@ async function main(): Promise<void> {
     connectors.stop();
     await shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
     projects.stop();
-    // Not after an uncaught error, which may have been a helper's doing
-    // (coordinators.ts, start()).
-    coordinators.stop({ graceful: !leavingAfterError });
     usage.stop();
     spareWeek.stop();
     mailWatch.stop();
@@ -2961,12 +2930,10 @@ async function main(): Promise<void> {
     mailFirst = false;
     if (draining || stopping) return;
     // A thread that look started or woke is busy now: it's kept like the rest.
-    const keeps = [...new Set([...busy, ...restarter.busyThreads()])].filter((id) => !coordinators.forThread(id) && !coordinators.helperOwner(id));
+    const keeps = [...new Set([...busy, ...restarter.busyThreads()])];
     draining = true;
     log.info('starting the handover', { keeps });
     try {
-      peers.finishProjectWaits();
-      await coordinators.handover({ afterError: leavingAfterError });
       cancelMarkGood();
       stopProving();
       clockJumps.stop();

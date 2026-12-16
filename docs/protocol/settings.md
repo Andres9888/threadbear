@@ -149,7 +149,7 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   the one it had, and a pinned thread's wait shortens with it) or a
   reading with more room in that group than the last real reading had (a
   reading showing it out sets that; a turn's group is the model the agent
-  says its prompt went on), and pools, waits, schedules and coordinators
+  says its prompt went on), and pools, waits and schedules
   judge each login by the group of the model a turn there would run (on
   another provider, the one a move or a new thread gives it; a schedule's
   fallback waits for whichever group is back first). Either group coming

@@ -56,11 +56,10 @@ else, never lowers it. A project with none is Full: every
 one from before, and every one only Mike and Full threads change. A thread
 with more access than the ceiling (raised since, or put in the project
 since) isn't told the brief as it stands: a fresh session's brief, a
-`[Threadbear project]` line and a coordinator's desk give it the brief as
+`[Threadbear project]` line give it the brief as
 it last stood at that thread's level, ending with a line saying a thread
 with less access has changed it since and `read_project` has the newer one. end_turn's project note
-says the title and state as the thread is told them, and a coordinator
-starts its helpers only in folders a Full thread is told of (whose answer, to a thread above the ceiling, starts by saying parts were written by a thread with less access);
+says the title and state as the thread is told them (whose answer, to a thread above the ceiling, starts by saying parts were written by a thread with less access);
 with none kept at that level (a project an Auto thread made), only the
 project's id and that `read_project` has it. A change a writer at a kept
 level makes (a Full thread's, one Mike allowed on a card, or Mike's own
@@ -289,6 +288,9 @@ never takes one away. Merging two projects keeps both lots.
 **Agents** have tools for projects (see Tools for agents):
 `list_projects`, `read_project`, `create_project`, `update_project`,
 `join_project` and `leave_project` (each for their own thread by default).
+`create_project` and `update_project` had a `coordinator` argument until
+project coordinators were removed (16 Dec 2026). A session resumed from
+before still sends it: it's taken, ignored, and the answer says so.
 An agent's join is pinned. `update_project` changes notes three ways:
 `editNotes` (a list of `{ old, new }`, like Claude Code's Edit: each `old`
 must be in the notes exactly once, after the edits before it, and an empty

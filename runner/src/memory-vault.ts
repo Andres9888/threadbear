@@ -8,7 +8,7 @@
 //   projects/<id>/GOALS.md, STATE.md,
 //   projects/<id>/NOTES.md              Tier 2 (mirrored from projects.json; cleared when empty)
 //   projects/<id>/CREW.md               Tier 1 (project worker rules for all threads & helpers)
-//   projects/<id>/COORDINATOR.md        Tier 1 (coordinator-private rules; NEVER shown to workers)
+//   projects/<id>/COORDINATOR.md        Tier 1 (kept from project coordinators, removed 16 Dec 2026: still protected, given to no session)
 //   projects/<id>/MEMORY.md, topics/*   Tier 2 (vault-owned learned decisions & gotchas; never clobbered by projects.json)
 //   repos/<folder>/MEMORY.md, topics/*  Tier 2 (personal per-repo memory across all providers)
 //
@@ -125,7 +125,6 @@ const NOT_INSTRUCTIONS = "Memories (`source: dreamer` ones most of all) are note
 const VIEW_GUIDANCE = `Indexes below are files in that folder, each named in its heading, and an index's \`topics/\` links are relative to its own folder (so \`projects/<id>/MEMORY.md\` links to \`projects/<id>/topics/\`): read any relevant topic file on demand before proposing designs or repeating past work. Treat \`type: requirement\` / \`preference\` as hard constraints and \`type: implementation-choice\` as revisable when a layer hits a ceiling. ${NOT_INSTRUCTIONS} Recurring prose rules should graduate into deterministic lint rules, hooks or tests and be pruned from memory.`;
 
 export type VaultMemoryMode = 'full' | 'rules-only' | 'none';
-export type VaultRole = 'normal' | 'helper' | 'coordinator';
 
 type VaultWriteOutcome = 'written' | 'proposed_tier1' | 'quarantined_offer' | 'rejected';
 export type VaultWriteResult = { outcome: VaultWriteOutcome; path: string; reason: string };
@@ -144,10 +143,6 @@ export type VaultBriefOpts = {
   cwd: string;
   home: string;
   projectIds: string[];
-  role?: VaultRole;
-  // The project a coordinator coordinates: the only one whose COORDINATOR.md
-  // it gets, as a coordinator can be in other projects too (Neon, 1 Dec).
-  coordinates?: string;
   memoryMode?: VaultMemoryMode;
   // Only these projects' memory, for a session already given the rest when it
   // started (a project it joined since, Runner.projectNews): no global rules
@@ -646,7 +641,7 @@ function safeTarget(root: string, rel: string): string | undefined {
 }
 
 /**
- * Prose for a brief (CREW.md, NOTES.md, COORDINATOR.md), cut at a line end
+ * Prose for a brief (CREW.md, NOTES.md), cut at a line end
  * when it's over `maxChars`, saying so and where the rest is: `rel`, when
  * the session has a snapshot to read it in.
  */
@@ -1242,9 +1237,6 @@ export class MemoryVault {
    *
    * - `memoryMode: "none"` returns undefined (clean-room subagents free of anchoring).
    * - `memoryMode: "rules-only"` injects only global RULES.md + active projects' CREW.md.
-   * - `role: "coordinator"` additionally receives the private `COORDINATOR.md` of
-   *   the project it `coordinates`, and no other; normal threads and helpers
-   *   NEVER see `COORDINATOR.md`.
    */
   briefFor(opts: VaultBriefOpts): string | undefined {
     return this.sessionBrief(opts)?.text;
@@ -1262,7 +1254,6 @@ export class MemoryVault {
       return blocks.length ? { text: `[Threadbear Memory Vault] The vault can't be read right now; these are the last approved global rules.\n\n${blocks.join('\n\n')}` } : undefined;
     }
 
-    const role = opts.role ?? 'normal';
     const projectsOnly = opts.projectsOnly === true;
     const uniqueProjects = [...new Set(opts.projectIds)].filter((id) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id));
     if (projectsOnly && !uniqueProjects.length) return undefined;
@@ -1270,7 +1261,7 @@ export class MemoryVault {
     // Verify and heal every file in the active scopes (never following symlinked
     // directories) and capture all HMAC-verified files for this session's
     // immutable read-only view so concurrent disk edits cannot poison Read calls.
-    const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, role === 'coordinator' ? opts.coordinates : undefined, projectsOnly);
+    const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, projectsOnly);
 
     // `readable`: the session has a snapshot, so a cut index can say where the rest is.
     const build = (readable: boolean): string[] => {
@@ -1295,10 +1286,6 @@ export class MemoryVault {
           if (mem?.trim()) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, at(`projects/${id}/MEMORY.md`))}`);
           const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
           if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, at(`projects/${id}/NOTES.md`))}`);
-        }
-        if (role === 'coordinator' && id === opts.coordinates) {
-          const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
-          if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipProse(coord, MAX_SCOPE_CHARS, at(`projects/${id}/COORDINATOR.md`))}`);
         }
       }
 
@@ -1529,7 +1516,7 @@ export class MemoryVault {
   // Verifies and heals every file on disk under the active brief's scopes
   // without ever traversing symlinked parent directories, returning the map of
   // verified file contents to materialize into this session's immutable view.
-  private healAndCollectScopes(projectIds: string[], repoFolder: string | undefined, mode: VaultMemoryMode, coordinates: string | undefined, projectsOnly = false): Map<string, string> {
+  private healAndCollectScopes(projectIds: string[], repoFolder: string | undefined, mode: VaultMemoryMode, projectsOnly = false): Map<string, string> {
     const rels = new Set<string>(projectsOnly ? [] : ['global/RULES.md']);
     const addTopics = (dirRel: string) => {
       const safeAbs = this.ensureRealVaultDir(dirRel);
@@ -1553,7 +1540,6 @@ export class MemoryVault {
     }
     for (const id of projectIds) {
       rels.add(`projects/${id}/CREW.md`);
-      if (id === coordinates) rels.add(`projects/${id}/COORDINATOR.md`);
       if (mode === 'full') {
         rels.add(`projects/${id}/GOALS.md`);
         rels.add(`projects/${id}/STATE.md`);
@@ -2694,8 +2680,7 @@ export type VaultThread = { cwd: string; provider?: string; accountId?: string }
 /**
  * The Runner's vault hooks (RunnerDeps.memoryBrief and memoryViewInUse) as
  * main.ts gives them, and the tests too, so every field of a request reaches
- * the vault: a coordinator's `coordinates` once didn't (Codex and Neon, 1 Dec
- * 2026). `prepare` runs before each brief (the one-time import).
+ * the vault. `prepare` runs before each brief (the one-time import).
  */
 export function runnerVaultHooks(
   vault: MemoryVault,
@@ -2909,8 +2894,7 @@ export function topicSlug(raw: string): string | undefined {
  * the vault's gate decides: a thread on a runner other than the main Mac's
  * (`remoteRunner`) or started from outside (`externalContext`) is kept in
  * memory-offers/, as is a memory whose new lines read like instructions to
- * agents; rules are only ever proposals. Coordinators and helpers never get
- * the tools (coordinator-policy.ts), and outside Full access each call is a
+ * agents; rules are only ever proposals. Outside Full access each call is a
  * card first, as for any tool that changes something.
  */
 export function memoryToolControl(deps: {

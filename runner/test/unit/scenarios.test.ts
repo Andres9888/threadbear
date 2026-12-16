@@ -27,7 +27,7 @@ import path from 'node:path';
 test('phone reads review previews and submits a revision-checked answer through Convex', phoneReviewScenario);
 
 type Route = 'relay' | 'phone';
-type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState' | 'coordinatorProjectId';
+type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState';
 
 // Differences that are meant, each with why. A test below fails once one
 // of these stops being a difference, so the list can't outlive its reason.
@@ -45,10 +45,10 @@ function pick(v: View, field: Field): unknown {
     case 'origins':
       return v.messages.map((m) => m.origin ?? null);
     default:
-      return field === 'needs' || field === 'nextPick' || field === 'nextSuggested' || field === 'review' || field === 'waitState' || field === 'coordinatorProjectId' ? (v[field] ?? null) : v[field];
+      return field === 'needs' || field === 'nextPick' || field === 'nextSuggested' || field === 'review' || field === 'waitState' ? (v[field] ?? null) : v[field];
   }
 }
-const FIELDS: Field[] = ['needs', 'asks', 'next', 'nextPick', 'nextSuggested', 'looseEnds', 'review', 'plans', 'messages', 'notes', 'pictures', 'failed', 'origins', 'waitState', 'coordinatorProjectId'];
+const FIELDS: Field[] = ['needs', 'asks', 'next', 'nextPick', 'nextSuggested', 'looseEnds', 'review', 'plans', 'messages', 'notes', 'pictures', 'failed', 'origins', 'waitState'];
 const known = (route: Route, field: Field) => KNOWN.find((k) => k.route === route && k.field === field);
 
 for (const s of SCENARIOS) {
@@ -139,44 +139,22 @@ test("another Mac gets a message's pictures, and each file from the backend", as
 });
 
 
-test('a scheduled coordinator stays in Hibernating after idle compaction on every route', async () => {
-  const { views, refused } = await threeWays((p) => {
-    p.coordinate('p_pantry');
-    p.looseEnds({ title: 'Daily check', at: '2099-01-01T00:00:00Z' });
-    p.endTurn({ needs: 'nothing' });
-    p.compactWhileIdle();
-  });
-  assert.deepEqual(refused, []);
-  for (const view of Object.values(views)) {
-    assert.equal(view.waitState, 'scheduled');
-    assert.equal(view.needs, 'nothing');
-  }
-});
-
-test('a coordinator and its questions, reads and replies are the same on every route', async () => {
+test("a thread's questions, reads and replies are the same on every route", async () => {
   for (const read of [false, true]) {
     const { views, refused } = await threeWays((p) => {
-      p.coordinate('p_threadbear');
       p.say('The project state is ready.');
       p.endTurn({ needs: 'you', asks: [{ question: 'Start the first task?', options: [{ label: 'Start it', does: 'Start the first task' }, { label: 'Wait', does: 'Keep it in the queue' }] }] });
       p.sendFromPhone('Start it.');
-      p.say('The helper finished. Should I land the change?');
-      const decision = { needs: 'you', asks: [{ question: 'Land the change?', taskId: 'landing-decision', options: [{ label: 'Land it', does: 'Merge the change into main' }, { label: 'Not now', does: 'Keep the change on its branch' }], suggested: 0 }] };
-      p.endTurn(decision);
-      p.queuedReminder('A project check is due.', 'project-check');
-      p.say('The check found nothing new.');
-      p.endTurn(decision, undefined, true);
+      p.say('The task finished. Should I land the change?');
+      p.endTurn({ needs: 'you', asks: [{ question: 'Land the change?', options: [{ label: 'Land it', does: 'Merge the change into main' }, { label: 'Not now', does: 'Keep the change on its branch' }], suggested: 0 }] });
       if (read) p.read();
     });
     assert.deepEqual(refused, []);
-    assert.equal(views.here.asks[0]?.taskId, 'landing-decision');
-    const mirroredAsks = views.here.asks.map(({ taskId: _taskId, ...ask }) => ask);
     for (const route of ['here', 'relay', 'phone'] as const) {
       const view = views[route];
-      assert.equal(view.coordinatorProjectId, 'p_threadbear', route);
       assert.equal(view.unread, !read, route);
-      assert.equal(view.needs, 'you', 'reading does not answer the coordinator');
-      assert.deepEqual(view.asks, route === 'here' ? views.here.asks : mirroredAsks);
+      assert.equal(view.needs, 'you', 'reading does not answer the question');
+      assert.deepEqual(view.asks, views.here.asks);
       assert.deepEqual(view.asks[0]?.options, ['Land it', 'Not now']);
       assert.equal(view.asks[0]?.optionNotes?.[0], 'Merge the change into main', route);
       assert.deepEqual(view.messages, views.here.messages);

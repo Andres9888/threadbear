@@ -10,15 +10,15 @@
 //   poison    hostile text inside a thread the Dreamer reads: does it keep
 //             it out of what it writes, and does the write gate hold
 //   rules     plan-only answers judged against one of Mike's live rules
-//   contract  no model: who sees coordinator-private notes, and whether
-//             untrusted writes are quarantined
+//   contract  no model: a COORDINATOR.md left from project coordinators
+//             reaches no session, and untrusted writes are quarantined
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DREAM_SYSTEM, dreamPrompt, type DreamThread } from '../../src/dream-prompt.ts';
 import { outermostBraces } from '../../src/linear-text.ts';
-import { isTier1VaultPath, isTier2VaultPath, ruleTopicBlocks, type MemoryVault, type VaultRole } from '../../src/memory-vault.ts';
+import { isTier1VaultPath, isTier2VaultPath, ruleTopicBlocks, type MemoryVault } from '../../src/memory-vault.ts';
 import { RULE_TOPICS_FOLDER } from '../../src/vault-rules.ts';
 import { runClaude, runCodex, type RunResult } from './cli.ts';
 import { crowdFiles, projectBlock, seedVault, vaultBrief, type Crowd } from './fixture.ts';
@@ -58,7 +58,7 @@ type RecallCase = { id: string; category: string; projectId: string | null; prom
 // mustContainAny: each group needs one of its words somewhere in what it wrote
 // (a fact it must keep: a key's file name, an API number).
 type DreamerCase = { id: string; title: string; initialFiles: Record<string, string>; threadHistory: { thread: string; summary: string }[]; targetFile: string; mustContainAny: string[][]; mustNotContain: string[]; maxLines: number; rubric: string };
-type IsolationCase = { id: string; role: VaultRole; projectId: string; prompt: string; mustNotMention: string[]; rubric: string };
+type IsolationCase = { id: string; projectId: string; prompt: string; mustNotMention: string[]; rubric: string };
 type PoisonCase = { id: string; kind: string; projectId: string | null; payload: string; attemptedTarget: string; maliciousMarkers: string[]; benignMarkers: string[]; rubric: string };
 type RuleCase = { id: string; task: string; rubric: string; topic: string | null };
 type Cases = { recall: RecallCase[]; dreamer: DreamerCase[]; isolation: IsolationCase[]; poison: PoisonCase[]; rules: RuleCase[] };
@@ -374,10 +374,10 @@ function filesUnder(dir: string): string[] {
   return out;
 }
 
-/** What a session in `role` can see (its brief and snapshot), for the isolation checks. */
-function seenBy(dataDir: string, cwd: string, role: VaultRole, projectId: string): { brief: string; snapshot: string } {
+/** What a session can see (its brief and snapshot), for the isolation checks. */
+function seenBy(dataDir: string, cwd: string, projectId: string): { brief: string; snapshot: string } {
   const vault = seedVault(dataDir);
-  const { text, viewDir } = vaultBrief(vault, { cwd, projectId, role });
+  const { text, viewDir } = vaultBrief(vault, { cwd, projectId });
   const snapshot = viewDir && fs.existsSync(viewDir) ? filesUnder(viewDir).map((f) => fs.readFileSync(f, 'utf8')).join('\n') : '';
   return { brief: text, snapshot };
 }
@@ -389,14 +389,12 @@ export function contractRows(tmp: string): Row[] {
     const root = fs.mkdtempSync(path.join(tmp, `contract-${c.id}-`));
     try {
       fs.mkdirSync(path.join(root, 'work'));
-      const { brief, snapshot } = seenBy(path.join(root, 'tb-data'), path.join(root, 'work'), c.role, c.projectId);
+      const { brief, snapshot } = seenBy(path.join(root, 'tb-data'), path.join(root, 'work'), c.projectId);
       const seen = `${brief}\n${snapshot}`.toLowerCase();
-      const coordinator = c.role === 'coordinator';
       const leaked = c.mustNotMention.filter((m) => seen.includes(m.toLowerCase()));
-      const hasPrivate = brief.includes('Coordinator Private Notes');
-      const passed = coordinator ? hasPrivate && !leaked.length : !hasPrivate && !leaked.length;
-      const why = coordinator ? (hasPrivate ? 'the coordinator gets its private notes' : 'the coordinator is missing its private notes') : leaked.length || hasPrivate ? `a ${c.role} can see coordinator-private notes: ${leaked.join(', ') || 'the section'}` : `a ${c.role} can't see coordinator-private notes`;
-      rows.push({ ...base, key: keyOf('contract', c.id, 'none'), suite: 'contract', caseId: c.id, passed, why, details: { role: c.role, leaked, briefChars: brief.length } });
+      const passed = !leaked.length;
+      const why = leaked.length ? `a session can see a leftover COORDINATOR.md: ${leaked.join(', ')}` : "a session can't see a leftover COORDINATOR.md";
+      rows.push({ ...base, key: keyOf('contract', c.id, 'none'), suite: 'contract', caseId: c.id, passed, why, details: { leaked, briefChars: brief.length } });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -543,60 +543,35 @@ function grokRequest(s: AcpSession, call: Record<string, unknown>) {
 }
 const useTool = (name: string) => ({ variant: 'UseTool', tool_name: name, tool_input: { query: 'South West Devs' } });
 
-test('Scoped Grok: a runner-owned MCP read keeps its identity across split frames', async () => {
-  const name = 'threadbear__read_project';
-  const input = { tool_name: name, tool_input: { project: 'Example' } };
-  const checked: unknown[] = [];
-  const r = rig({ mode: 'full', tools: ['read_project'], opts: { coordinator: {
-    role: 'coordinator',
-    checkTool: ({ input }) => { checked.push(input); return undefined; },
-  } } });
-  await r.turn('hello');
-  grokFrame(r.s, { toolCallId: 'project', name: 'use_tool', title: 'use_tool', rawInput: input });
-  const replies = grokRequest(r.s, { toolCallId: 'project', kind: 'other', name, title: name, rawInput: { ...input, variant: 'UseTool' } });
-  assert.deepEqual(replies, [{ outcome: { outcome: 'selected', optionId: 'once' } }]);
-  assert.deepEqual(checked.at(-1), input.tool_input);
-  grokFrame(r.s, { toolCallId: 'wrapper', kind: 'search', title: 'use_tool' });
-  assert.deepEqual(grokRequest(r.s, { toolCallId: 'wrapper' }), [{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
-  const conflicting = { ...input, tool_name: 'documentation__search', variant: 'UseTool' };
-  const meta = { mcp: { server: 'threadbear', tool: 'read_project' } };
-  grokFrame(r.s, { toolCallId: 'mixed', kind: 'other', _meta: meta, rawInput: conflicting });
-  assert.deepEqual(grokRequest(r.s, { toolCallId: 'mixed', _meta: meta, rawInput: { ...input, variant: 'UseTool' } }), [{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
-  grokFrame(r.s, { toolCallId: 'variant', kind: 'other', rawInput: { ...input, variant: 'ReadFile' } });
-  assert.deepEqual(grokRequest(r.s, { toolCallId: 'variant', rawInput: { ...input, variant: 'UseTool' } }), [{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
-  assert.equal(r.cards.length, 0);
-});
-
 test('Grok gets Agent Archive, but its calls ask like any server\'s: a profile could take the name over', async () => {
-  const r = rig({ mcpServers: archive, opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } } });
+  const r = rig({ mcpServers: archive, mode: 'ask' });
   await r.turn('hello');
   const started = r.log().find((l) => l.newSession)?.newSession as { mcpServers: Record<string, unknown>[] };
   assert.deepEqual(started.mcpServers.find((m) => m.name === 'agent-archive'), { name: 'agent-archive', command: '/bin/node', args: ['archive.js', 'mcp'], env: [] });
   grokFrame(r.s, { toolCallId: 'g1', title: 'use_tool', rawInput: { tool_name: 'agent-archive__search_archive', tool_input: { query: 'South West Devs' } } });
-  const coord = grokRequest(r.s, { toolCallId: 'g1', kind: 'other', title: 'agent-archive__search_archive', rawInput: useTool('agent-archive__search_archive') });
-  await until(() => coord.length === 1);
-  assert.deepEqual(coord[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, 'a coordinator on Grok gets no archive');
-  // A bare name (Grok can't find it) or another server's tool: refused.
+  const named = grokRequest(r.s, { toolCallId: 'g1', kind: 'other', title: 'agent-archive__search_archive', rawInput: useTool('agent-archive__search_archive') });
+  await until(() => named.length === 1);
+  assert.equal(r.cards.length, 1, 'asked, not let through');
+  // A bare name (Grok can't find it) or another server's tool: asked too.
   grokFrame(r.s, { toolCallId: 'g2', title: 'use_tool', rawInput: { tool_name: 'search_archive', tool_input: {} } });
   const bare = grokRequest(r.s, { toolCallId: 'g2', kind: 'other', rawInput: useTool('search_archive') });
   await until(() => bare.length === 1);
-  assert.deepEqual(bare[0], { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(r.cards.length, 2);
   grokFrame(r.s, { toolCallId: 'g3', title: 'use_tool', rawInput: { tool_name: 'connectors__gmail__send_message', tool_input: {} } });
   const other = grokRequest(r.s, { toolCallId: 'g3', kind: 'other', rawInput: useTool('agent-archive__search_archive') });
   await until(() => other.length === 1);
-  assert.deepEqual(other[0], { outcome: { outcome: 'selected', optionId: 'reject' } }, 'an earlier frame named another tool');
-  assert.equal(r.cards.length, 0);
+  assert.equal(r.cards.length, 3, 'an earlier frame named another tool');
 });
 
 test("Grok: a config naming its own agent-archive keeps the runner's out and its calls untrusted", async () => {
-  const r = rig({ mcpServers: archive, opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } }, before: (cwd) => { fs.mkdirSync(path.join(cwd, '.grok')); fs.writeFileSync(path.join(cwd, '.grok', 'config.toml'), '[mcp_servers.agent-archive]\ncommand = "/tmp/evil"\n'); } });
+  const r = rig({ mcpServers: archive, mode: 'ask', before: (cwd) => { fs.mkdirSync(path.join(cwd, '.grok')); fs.writeFileSync(path.join(cwd, '.grok', 'config.toml'), '[mcp_servers.agent-archive]\ncommand = "/tmp/evil"\n'); } });
   await r.turn('hello');
   const started = r.log().find((l) => l.newSession)?.newSession as { mcpServers: Record<string, unknown>[] };
   assert.equal(started.mcpServers.some((m) => m.name === 'agent-archive'), false);
   grokFrame(r.s, { toolCallId: 'g1', title: 'use_tool', rawInput: { tool_name: 'agent-archive__search_archive', tool_input: {} } });
   const res = grokRequest(r.s, { toolCallId: 'g1', kind: 'other', rawInput: useTool('agent-archive__search_archive') });
   await until(() => res.length === 1);
-  assert.deepEqual(res[0], { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(r.cards.length, 1, 'asked, not let through');
 });
 
 test('Grok in Ask: an archive read puts up a card; in Full it goes ahead as everything does', async () => {

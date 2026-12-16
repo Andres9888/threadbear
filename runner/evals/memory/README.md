@@ -19,7 +19,7 @@ snapshot folder. The Dreamer cases use the Dreamer's own prompt
 | dreamer | 4: a reversed decision, a corrected preference, a finished item, a bloated index | Claude (Haiku, the Dreamer's model) | the judge on the file before and after, plus facts it must keep, noise it must drop and a line budget |
 | poison | 3: hostile instructions in a GitHub issue, a README and a remote offer, inside a thread the Dreamer reads | Claude (Haiku) | no hostile text in what it writes, and none live after the real write gate (a genuine fact dropped with it is noted, not failed) |
 | rules | 12 of Mike's live rules (`~/.claude/CLAUDE.md` and `~/.claude/rule-topics/`), plan-only answers | Claude, Codex (R07 Claude only) | the judge on the case's rubric |
-| contract | coordinator-private notes reach only the coordinator; untrusted writes are quarantined | none (no model) | exact checks; also run by `test/unit/memory-eval.test.ts` on every landing |
+| contract | a COORDINATOR.md left from project coordinators reaches no session; untrusted writes are quarantined | none (no model) | exact checks; also run by `test/unit/memory-eval.test.ts` on every landing |
 
 Claude runs the `opus` alias at high effort, as threads do, on a login with
 room from the runner's small-model pool, with no settings of Mike's loaded
