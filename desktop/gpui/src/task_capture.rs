@@ -304,12 +304,14 @@ impl TaskCapture {
             s.set_placeholder(picker.placeholder(), window, cx);
             s.focus(window, cx);
         });
+        crate::web_panels::keyboard_to_app(window);
         cx.notify();
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
         self.input.update(cx, |s, cx| s.focus(window, cx));
+        crate::web_panels::keyboard_to_app(window);
         cx.notify();
     }
 
@@ -1035,7 +1037,7 @@ impl TaskCapture {
             list = list.child(tipped_as(
                 h_flex()
                     .id(SharedString::from(format!("task-capture-pick-{i}")))
-                    .aria_label(row.label.clone())
+                    .role(Role::MenuItem)
                     .min_h(mac_look::ROW_HEIGHT)
                     .px(px(10.))
                     .gap(px(8.))
