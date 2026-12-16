@@ -2003,6 +2003,24 @@ cards are in your order, the same as on the phone: drag one to change it.
 (Until December 2026 the cards were a Runners panel, opened from a rack
 icon at the bottom of the left-hand bar.)
 
+With the Shared memory or Memory vault experiment on on your main Mac, each
+other machine's card also has Get this Mac's memory, under Memory in its
+details. It's off until you switch it on, so no machine gets your rules and
+memory notes unless you choose it. On, that machine gets them (it needs the
+same experiment on there too). Off, it stops getting them and removes its
+copy the next time it checks in: the files, the snapshots its threads were
+reading and the memory vault's history there, keeping any file changed
+there since. A machine on an older Threadbear removes it once it has
+updated. A machine
+you've never chosen gets nothing either, but keeps whatever it already had
+from before there was a switch: press Remove its copy on its card to clear
+that (or run `tb runner memory <runnerId> off` on your main Mac; `tb runner
+memory` lists each machine's switch). If you turn both experiments off on
+your main Mac, the machines you had chosen stay listed so you can still
+switch them off. The switch is your main Mac's alone: a machine can't turn
+its own on. Giving a machine a new key (`tb runner add`) puts its switch
+back to never chosen.
+
 A thread can move to another of your machines whole: the same thread, with
 its whole conversation, its pictures and Highlights, and the git work in
 its own worktree (commits and uncommitted changes alike). Once you have more

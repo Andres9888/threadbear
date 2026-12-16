@@ -484,6 +484,16 @@ let yearTokenFlow;
 // mac-mini's switch, and its send held by mock.holdShares until
 // mock.releaseShares, so the spinner can be looked at.
 let loginShare;
+// Get this Mac's memory (runners.memoryAccess, runners.setMemoryAccess):
+// mac-mini's switch, never chosen at first. Its set is held by
+// mock.holdMemory until mock.releaseMemory, so the spinner can be looked at,
+// and the one after mock.refuseMemory is refused, so the switch goes back.
+let memoryAccess = 'unset';
+let memoryHold;
+let memoryRefuse = false;
+// mock.revokeMemoryRunner: its key was revoked elsewhere, so it has no switch
+// any more: it's no longer listed, and a set for it is refused.
+let memoryRevoked = false;
 // Experiment runnerScreens (RunnerInfo.screen): each runner's shared screen.
 // This Mac's is off; mac-mini's waits for macOS's permission (and keeps its
 // hand-written address, which wins: runners.list gives it without its
@@ -2450,6 +2460,21 @@ async function dispatch(client, method, p) {
         : undefined;
       return loginShare ?? { runnerId: BRUCE, on: false, state: 'off' };
     }
+    case 'runners.memoryAccess':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return { runners: memoryRevoked ? [] : [{ runnerId: BRUCE, access: memoryAccess }] };
+    case 'runners.setMemoryAccess': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (p.runnerId !== BRUCE || typeof p.on !== 'boolean') throw rpcError(-32602, "That isn't another of your runners.");
+      if (memoryHold) await memoryHold.promise;
+      if (memoryRevoked) throw rpcError(-32602, "Runner runner_mini has no key of its own (tb runner list shows them), so there's no memory switch for it.");
+      if (memoryRefuse) {
+        memoryRefuse = false;
+        throw rpcError(-32602, "Runner runner_mini hasn't connected yet: set this once it has.");
+      }
+      memoryAccess = p.on ? 'on' : 'off';
+      return { runnerId: BRUCE, access: memoryAccess };
+    }
     case 'runners.setOrder': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       if (!Array.isArray(p.runnerIds) || !p.runnerIds.every((x) => typeof x === 'string')) throw rpcError(-32602, 'runnerIds must be a list of runner ids');
@@ -3029,6 +3054,22 @@ async function dispatch(client, method, p) {
     case 'mock.releaseShares':
       shareHold?.release();
       shareHold = undefined;
+      return { ok: true };
+    case 'mock.holdMemory': {
+      let release;
+      const promise = new Promise((r) => { release = r; });
+      memoryHold = { promise, release };
+      return { ok: true };
+    }
+    case 'mock.releaseMemory':
+      memoryHold?.release();
+      memoryHold = undefined;
+      return { ok: true };
+    case 'mock.refuseMemory':
+      memoryRefuse = true;
+      return { ok: true };
+    case 'mock.revokeMemoryRunner':
+      memoryRevoked = true;
       return { ok: true };
     case 'mock.holdTokens': {
       let release;

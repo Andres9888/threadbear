@@ -468,6 +468,11 @@ export const appSchema = defineSchema({
     // machine: hidden from the Runs-on menu and Settings' machine list. Set
     // when the box is made; a heartbeat keeps it.
     box: v.optional(v.object({ serviceId: v.id('runnerServices') })),
+    // Whether this runner gets the main Mac's memory (API 144, memorySync.ts):
+    // the owner's word alone (sync:setRunnerMemoryAccess), never the
+    // runner's. Absent: never chosen, which gets nothing. A heartbeat keeps
+    // it; a new or revoked key of its own clears it.
+    memoryAccess: v.optional(v.union(v.literal('on'), v.literal('off'))),
   }).index('by_runnerId', ['runnerId']),
 
   // The box image main's workflow last promoted for a Fly app, by digest:

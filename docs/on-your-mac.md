@@ -1386,7 +1386,27 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   that was there first, and sends their own new or changed memory files back
   to your main Mac, which saves them under `memory-offers/` in its data folder.
   It keeps the main Mac's copy in `memory-cache/` and what it last synced in `memory-sync.json` there
-  (`runner/src/memory-sync.ts`).
+  (`runner/src/memory-sync.ts`). Another runner gets any of it, these files
+  or the Memory vault's, only once your main Mac has switched it on
+  (Settings > Runners, Get this Mac's memory, or `tb runner memory`): it asks
+  your Convex deployment once a minute, which answers with the files only
+  then. Switched off, it deletes `memory-cache/`, each file
+  `memory-sync.json` says sync wrote that is still exactly as written,
+  in the logins, Codex's `AGENTS.md` and `memory-vault/`, every folder
+  in `memory-vault-views/`, ones threads are using included, and the
+  vault's git history where the vault there was sent files
+  (`memory-vault/.git`, started again from the files left; a Mac that has
+  ever been the main Mac keeps its vault history, `wasMain` in
+  `memory-sync.json`); a file changed there since, or there before sync, stays. That is
+  done once for each time it's switched off (`removal` in
+  `memory-sync.json`), and tried again every pass until all of it has gone.
+  Never switched on, it writes and deletes nothing. A runner with both
+  experiments off still asks while it holds such a copy, every ten minutes,
+  to remove it when told, and stops once that is done. On your main Mac, the switches
+  are read from and written to your Convex deployment
+  (`runner/src/memory-access.ts`): from the app (never by a thread), or by
+  `tb runner memory`, which a Full access thread on the main Mac can run
+  like the other `tb runner` commands.
 - With the Memory vault experiment on (`memoryVault`, off unless you turn it
   on): keeps one git-backed Markdown memory store in `memory-vault/` in the
   data folder (`global/`, `projects/<id>/` and `repos/<folder>/`), authenticated
@@ -1399,6 +1419,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   named by a hash of its files, so sessions with the same memory share one;
   it's removed once no thread active in the last 14 days names it and it's
   an hour old, and never while a runner handover is under way.
+  On another runner, all of them go at once when your main Mac switches that
+  runner's memory off (the Shared memory item above).
   Agent writes to Tier-1 rule files (`RULES.md`, `global/rules/*.md`,
   `CREW.md`, and a `COORDINATOR.md` left from the removed project
   coordinators) save as proposals under
@@ -1413,7 +1435,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   text of notes of its own that look like finished work before removing any
   (`runner/src/librarian.ts`, `dream-prompt.ts`, `dream-merge.ts`). On backend API 117 and newer,
   `memory-sync.ts` syncs `vault/...` files across runners through Convex
-  (`runner/src/memory-vault.ts`, `runner/src/memory-sync.ts`). On the main
+  (`runner/src/memory-vault.ts`, `runner/src/memory-sync.ts`), to the
+  runners your main Mac has switched on only (the Shared memory item above). On the main
   Mac it reads `~/.claude/CLAUDE.md`, `~/.claude/rules/` and
   `~/.claude/rule-topics/` (see "With the Memory vault experiment on, your global
   rules come from the vault" above), and before each session it reads the

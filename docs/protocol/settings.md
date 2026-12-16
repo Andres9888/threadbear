@@ -362,7 +362,113 @@ when either changes (projects.md, "Habits").
 `sharedMemory` experiment, on each runner that takes part. What Claude Code
 loads before the first message (the global `CLAUDE.md`, and the project's
 memory folder with its `MEMORY.md`) is most of what makes a thread know
-Mike, and it lived on the main Mac alone.
+Mike, and it lived on the main Mac alone. The memory vault's files
+(`vault/...`, the `memoryVault` experiment, API 117) go the same way.
+
+- **Which runners get it** (API 144, `runner/src/memory-access.ts`). The
+  main Mac says, one runner at a time, and the backend keeps it on that
+  runner's row (`runners.memoryAccess`: `on`, `off`, or absent for never
+  chosen, which this calls `unset`). It covers both kinds of memory, the
+  files below and the vault's. A runner's own experiments still decide which
+  kinds it takes, but they no longer get it anything by themselves: before
+  API 144 any live runner key read every row, and on 16 Dec 2026 Mike's cloud
+  server held his whole vault with shared memory left off there.
+  - **In the backend.** `setRunnerMemoryAccess({ runnerId, access: "on" |
+    "off" })` and `listRunnerMemoryAccess()` (each `{ runnerId, name,
+    access: "on" | "off" | "unset" }`) are the owner key's alone, and only
+    for a runner with a live key of its own that has checked in and isn't a
+    box (anything else is `badArgs`; a runner on the main key is the main
+    Mac's own, and a box key reads no memory at all). A runner key can't set
+    its own or another's, and its heartbeat can't carry the field. A new,
+    replaced or revoked key puts its runner back to never chosen, as with
+    shared logins. `memorySince` answers a runner key that isn't `on` with
+    no rows, `seq` 0 and `access` (`"off"` or `"unset"`); one that is gets
+    its rows with `access: "on"`, as the owner key does. `offerMemory` from
+    a runner that isn't `on` is refused (`forbidden`).
+  - **On the runner** (`MemorySync.tick`). `on`: as below. `unset`: nothing
+    is pulled, written, deleted or offered, and what it has from before stays
+    as it is. `off`: it removes its copy (`removeCopy`), in one pass:
+    - The cache (`memory-cache/`) goes, then every file `memory-sync.json`
+      says sync wrote goes by the same rule as a path the main Mac deleted:
+      deleted only if it's still exactly as sync wrote it (a vault file
+      through the vault, which drops its signature, with the vault experiment
+      off there too), while one changed there since, one that already
+      matched before sync wrote it, one sync never wrote, and anything a
+      relinked folder now leads to all stay.
+    - The vault's snapshot views (`memory-vault-views/`) go, every one,
+      those live threads name included, as each holds whole copies of what
+      sessions there were given: a thread pointed at one gets its brief again
+      with its next message, with a view of what is still there.
+    - The vault's git history (`memory-vault/.git`) is dropped and started
+      again from the files still there: a project's mirror commits its whole
+      folder, so the history can hold notes the main Mac sent. What goes
+      with it is at most that runner's own earlier versions. Only where
+      `memory-sync.json` shows the vault there was sent files (`vaultPulled`,
+      a signed cache entry or a written file under `vault/`): a vault that
+      never was keeps its history. And a Mac that has ever been the main Mac
+      keeps its vault history when switched off, sent files since or not:
+      the main Mac's runner records `wasMain` in `memory-sync.json` the first
+      time it runs with the vault taking part, it is never unset, and a
+      removal there counts the history step as nothing to do (its files and
+      views still go, and it still reaches `done`). That history may be the
+      only real one left. Never on the main Mac itself, whose runner removes
+      nothing.
+    - `removal` in `memory-sync.json` says how the pass came out. Anything
+      that wouldn't go (a file that couldn't be read or deleted, a view, the
+      history) leaves it `unfinished`, and the next pass does all of it
+      again, views and history included, since either may have taken a copy
+      of that file meanwhile. A pass where everything went marks it `done`,
+      and from then on an off changes nothing there, so the views sessions
+      are given afterwards (of that runner's own notes) stay. `done` is
+      dropped when the switch says `on` or `unset`, so the next off is
+      carried out afresh; `unfinished` outlasts that, and the next off
+      finishes it. The record is saved once, at the end of the pass, with
+      the cursor back at the start so a later `on` pulls everything again: a
+      runner stopped part way redoes the pass.
+    - Nothing is offered while it isn't `on`. A vault file the main Mac
+      deleted while the vault experiment was off on that runner (shared
+      memory still on) stays on record there, since it couldn't be reached,
+      and goes with the next off, or when the vault is on again.
+  - **A runner with both experiments off** takes nothing, but still asks
+    while it holds a copy (a cursor, a cache entry or the cache folder, a
+    file it wrote, a snapshot view, an unfinished removal), every ten
+    minutes, not every minute, from past the newest `seq` so no file comes
+    with the answer, and only ever acts on `off`. Its removal also forgets
+    the files it kept on purpose, those known to be that computer's own:
+    text that differs from what sync wrote, something there that is no
+    longer a file sync would write (a folder, a file past the size limit),
+    or one that was there first. So one that later goes back to the synced
+    text is never deleted. A file that couldn't be read may still be the
+    synced one: it stays on record and is tried again. Once the removal is
+    `done` it stops asking, whatever views of its own notes it has. With an
+    experiment on, the records of files kept on purpose stay, for a later
+    `on`.
+  - **Old and new.** A backend before API 144 sends no `access`, and a
+    runner takes that as `on`, as before. A runner from before it reads the
+    new answer as nothing new: it keeps what it has, never removes it, and
+    its offers are refused until it's switched on.
+  - **For the app.** `runners.memoryAccess` lists each other runner's switch
+    (`{ runners: { runnerId, access }[], blocked? }`), with `blocked` when
+    this runner has none to show: sync off, a runner key, or a backend before
+    API 144 (the app then shows no switch). With both experiments off here
+    it lists only the runners someone has chosen for (`on` or `off`), so a
+    Mac that never shared memory shows no Memory section, while one that did
+    can still switch a runner off: what it put up before is still in the
+    backend for a runner left `on`. `runners.setMemoryAccess { runnerId, on
+    }` sets one and answers its row; off is always allowed, and on is refused
+    with both experiments off here, as there is no memory to give. The app
+    draws never chosen as off, with Remove its copy beside it, which sends
+    `on: false`: a runner never chosen may hold a copy from before the
+    switch, and switching it on first to switch it off would send it
+    everything new in between.
+  - **Who can switch one.** `runners.setMemoryAccess` is refused to every
+    thread's key, Full access included (rpc-gate.ts): in the app it's Mike's
+    to switch. `tb runner memory [<runnerId> on|off]` on the main Mac lists
+    and sets them straight at the backend with the main key, and like the
+    other `tb runner` commands it works from a Full access thread there (a
+    thread in another mode is refused): that is on purpose, and is how
+    Mike's own runners are switched on after a deploy. It isn't held to the
+    experiments, so it can say `on` with both off.
 
 - **Paths.** `global/CLAUDE.md`, or `memory/~<rest>/<name>.md`, where
   `~<rest>` is Claude Code's project slug with the home folder's slug cut off
@@ -374,7 +480,7 @@ Mike, and it lived on the main Mac alone.
   (`~/.claude`'s first) and `projects/*/memory/*.md` once a minute, masks
   secret values it knows of, and sends what changed or went to `putMemory`.
   Each change takes the next `seq`; a deleted file stays as a `gone` row.
-- **The others** read `memorySince(after)` a page at a time into
+- **The others**, once switched on, read `memorySince(after)` a page at a time into
   `memory-cache/` in the data dir, then each pass make every Claude login (and
   Codex's `AGENTS.md` for the global file, where there's a Codex home) match
   it, so a login added later, or a file deleted by hand, catches up. Only

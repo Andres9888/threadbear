@@ -198,6 +198,10 @@ export class CallerGate {
     // Sharing this Mac's logins puts its tokens on another machine: only the
     // user's switch in Settings > Runners, Full access or not.
     if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Settings > Runners.");
+    // Which computers get this Mac's memory (memory-access.ts) decides
+    // where the user's rules and notes are copied: only the user's switch
+    // in Settings > Runners, Full access or not.
+    if (method === 'runners.setMemoryAccess') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers get this Mac's memory is the user's to do: Get this Mac's memory in the app's Settings > Runners.");
     // A runner's screen (screen.ts) shows and drives that Mac, and its
     // sign-in opens it: only the user's switch and buttons in the Runners
     // panel, Full access or not.

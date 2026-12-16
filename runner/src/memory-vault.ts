@@ -1477,6 +1477,91 @@ export class MemoryVault {
     return true;
   }
 
+  /**
+   * Whether any snapshot view, or a leftover of one, may be on disk
+   * (memory-sync.ts hasCopy): anything at all in the views folder, the folder
+   * itself when it can't be listed, or something there that isn't a folder.
+   */
+  hasViews(): boolean {
+    try {
+      return !fs.lstatSync(this.viewsDir).isDirectory() || fs.readdirSync(this.viewsDir).length > 0;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
+  }
+
+  /**
+   * Removes every snapshot view on this runner, ones live threads name
+   * included: the main Mac has switched this computer's memory off
+   * (memory-sync.ts removeCopy), and a view holds whole copies of what it was
+   * sent. A session pointed at one gets its brief again, with a new view of
+   * what's still here, at its next message (Runner.vaultNews's gone check).
+   * True only once none is left: a folder that can't be listed may still
+   * hold them, so that's false, to be tried again.
+   */
+  removeViews(): boolean {
+    let names: string[];
+    try {
+      if (!fs.lstatSync(this.viewsDir).isDirectory()) {
+        // A link, or a file, where the folder goes: taken away itself, never
+        // followed, as what it points at isn't ours to clear.
+        fs.unlinkSync(this.viewsDir);
+        return true;
+      }
+      names = fs.readdirSync(this.viewsDir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      this.log?.warn('memory vault could not look for snapshot views to remove', { error: String(e) });
+      return false;
+    }
+    let left = 0;
+    for (const name of names) {
+      try {
+        fs.rmSync(path.join(this.viewsDir, name), { recursive: true, force: true });
+      } catch {
+        left++;
+      }
+    }
+    if (left) this.log?.warn('memory vault could not remove every snapshot view', { left });
+    return left === 0;
+  }
+
+  /**
+   * Drops the vault's git history and starts a new one from the files still
+   * here, for a follower the main Mac has switched off (memory-sync.ts
+   * removeCopy, after the synced files have gone): a project's mirror commits
+   * its whole folder (syncProject), so the history can hold notes the main
+   * Mac sent, which deleting the files leaves in it. What goes with it is at
+   * most this runner's own earlier versions; the main Mac keeps the real
+   * history. Everything still here is committed afresh, so a worktree write
+   * (applyInWorktree) and a restore from HEAD (heal) work as before. True
+   * once none of the old history is left; a vault with none has nothing to
+   * drop. Never called on the main Mac's runner, nor for a vault that has
+   * ever been the main Mac's (memory-sync.ts `wasMain`).
+   */
+  dropHistory(): boolean {
+    const git = path.join(this.dir, '.git');
+    try {
+      fs.lstatSync(git);
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    try {
+      fs.rmSync(git, { recursive: true, force: true });
+    } catch (e) {
+      this.log?.warn('memory vault could not drop its git history', { error: String(e) });
+      return false;
+    }
+    // A new repository, made as a new vault's is.
+    this.initialized = false;
+    this.ensureInit();
+    if (this.gitEnabled && isDirectory(git)) {
+      gitRun(this.dir, ['add', '-A']);
+      gitRun(this.dir, ['commit', '-q', '-m', 'Start the memory vault history again']);
+    }
+    return true;
+  }
+
   // Verifies every ancestor directory component from `this.dir` down to
   // `dirRel` is a real directory inside `this.dir`. If any component is a
   // symlink, unlinks only that symlink inside the vault and returns undefined

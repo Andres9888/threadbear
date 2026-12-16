@@ -13,7 +13,7 @@
 // check.sh sets so no test runner ever writes to the real project.
 import { CommandIntake } from './command-intake.ts';
 import { cloudDelay } from './cloud-idle.ts';
-import { MEMORY_API_VERSION, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
+import { MEMORY_API_VERSION, memoryAccessFrom, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { moveInfoFrom, type MoveInfo, type MovePreview, type MoveRow, type MovesBackend } from './moves.ts';
 import { START_CARD } from './cross-runner.ts';
@@ -199,7 +199,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 141: task capture, membership and activity history.
 // API 142: phone:create accepts a retry key for queued text threads.
 // API 143: the other-runner lists can say when a personal cloud runner can be woken.
-export const BACKEND_API_VERSION = 143;
+// API 144: the main Mac says which runners get its memory
+// (memory-sync.ts MEMORY_ACCESS_API_VERSION, memory-access.ts).
+export const BACKEND_API_VERSION = 144;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
@@ -6180,8 +6182,9 @@ export class ConvexSync {
       vaultSync: (this.backendApiVersion ?? 0) >= VAULT_SYNC_API_VERSION,
       put: async (files) => Number(await this.backend('mutation', 'sync:putMemory', { key, files })) || 0,
       since: async (after) => {
-        const r = (await this.backend('query', 'sync:memorySince', { key, after })) as { rows?: MemoryRow[]; more?: boolean; seq?: number } | null;
-        return { rows: Array.isArray(r?.rows) ? r!.rows : [], more: r?.more === true, seq: typeof r?.seq === 'number' ? r.seq : 0 };
+        const r = (await this.backend('query', 'sync:memorySince', { key, after })) as { rows?: MemoryRow[]; more?: boolean; seq?: number; access?: unknown } | null;
+        const access = memoryAccessFrom(r?.access);
+        return { rows: Array.isArray(r?.rows) ? r!.rows : [], more: r?.more === true, seq: typeof r?.seq === 'number' ? r.seq : 0, ...(access ? { access } : {}) };
       },
       offer: async (files) => {
         await this.backend('mutation', 'sync:offerMemory', { key, runnerId, files });

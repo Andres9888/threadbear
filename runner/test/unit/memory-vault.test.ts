@@ -1405,6 +1405,158 @@ test('a view another runner has just published is kept, not removed and written 
   assert.deepEqual(fs.readdirSync(a.viewsDir), [view], 'no copy left behind');
 });
 
+// A follower the main Mac switched off (memory-sync.ts removeCopy): unlike the
+// clean-up below, every view goes, whoever names it.
+test('removeViews clears every view at once, one a live thread names included, and never through a link', () => {
+  const root = tmp();
+  const home = path.join(root, 'Users', 'alex');
+  const repo = path.join(home, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const named: string[] = [];
+  const vault = new MemoryVault({ dataDir: path.join(root, 'data'), token: 'tok', git: false, viewsInUse: () => ({ views: named, complete: true }) });
+  assert.equal(vault.hasViews(), false, 'no folder yet');
+  assert.equal(vault.removeViews(), true);
+  vault.write('global/MEMORY.md', '- shared memory');
+  const view = vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.view!;
+  named.push(view);
+  fs.mkdirSync(path.join(vault.viewsDir, '.tmp-left-half-made'));
+  fs.writeFileSync(path.join(vault.viewsDir, 'stray.txt'), 'x');
+  assert.equal(vault.hasViews(), true);
+  assert.equal(vault.removeViews(), true);
+  assert.deepEqual(fs.readdirSync(vault.viewsDir), []);
+  assert.deepEqual([vault.hasViews(), vault.hasView(view)], [false, false]);
+  assert.equal(vault.read('global/MEMORY.md'), '- shared memory', 'the vault itself is not touched');
+
+  // The folder swapped for a link: the link goes, and what it points at isn't the vault's to clear.
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'theirs.md'), 'not ours');
+  fs.rmdirSync(vault.viewsDir);
+  fs.symlinkSync(outside, vault.viewsDir);
+  assert.equal(vault.hasViews(), true, 'something is there');
+  assert.equal(vault.removeViews(), true);
+  assert.equal(fs.readFileSync(path.join(outside, 'theirs.md'), 'utf8'), 'not ours');
+  assert.equal(fs.existsSync(vault.viewsDir), false);
+  assert.equal(vault.hasViews(), false);
+});
+
+// Codex's second review, 16 Dec 2026: a folder that can't be listed isn't an
+// empty one. A thread that already has its view's path can still read it.
+test("removeViews doesn't call a folder it can't list empty", { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const root = tmp();
+  const home = path.join(root, 'Users', 'alex');
+  const repo = path.join(home, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const vault = new MemoryVault({ dataDir: path.join(root, 'data'), token: 'tok', git: false });
+  vault.write('global/MEMORY.md', '- shared memory');
+  const view = vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.view!;
+  // Searchable, not readable: files in it open by path, but it can't be listed.
+  fs.chmodSync(vault.viewsDir, 0o300);
+  try {
+    assert.equal(fs.readFileSync(path.join(vault.viewsDir, view, 'global', 'MEMORY.md'), 'utf8'), '- shared memory');
+    assert.equal(vault.removeViews(), false);
+    assert.equal(vault.hasViews(), true);
+  } finally {
+    fs.chmodSync(vault.viewsDir, 0o700);
+  }
+  assert.equal(vault.removeViews(), true);
+  assert.equal(vault.hasViews(), false);
+});
+
+// A follower switched off (memory-sync.ts removeCopy): a project's mirror
+// commits its whole folder, so the history held notes the main Mac sent.
+test('dropHistory leaves none of the old commits and a vault that still commits, restores and takes worktree writes', () => {
+  const root = tmp();
+  const vault = new MemoryVault({ dataDir: path.join(root, 'data'), token: 'tok' });
+  const git = (...args: string[]) => execFileSync('git', ['-C', vault.dir, ...args], { encoding: 'utf8' });
+  assert.equal(vault.dropHistory(), true, 'no vault yet: nothing to drop');
+  assert.equal(fs.existsSync(vault.dir), false, 'and none is made');
+  vault.write('global/MEMORY.md', '- own index');
+  assert.equal(vault.applySynced('vault/projects/p_x/MEMORY.md', '- SENT BY THE MAIN MAC\n'), true);
+  vault.syncProject({ id: 'p_x', title: 'X', goals: 'ship it', state: '', notes: '', archived: false });
+  assert.match(git('log', '--all', '-p'), /SENT BY THE MAIN MAC/);
+  assert.equal(vault.applySynced('vault/projects/p_x/MEMORY.md', undefined), true);
+  assert.match(git('log', '--all', '-p'), /SENT BY THE MAIN MAC/, 'deleting the file leaves it in the history');
+
+  assert.equal(vault.dropHistory(), true);
+  assert.doesNotMatch(git('log', '--all', '-p'), /SENT BY THE MAIN MAC/);
+  assert.equal(git('rev-list', '--count', 'HEAD').trim(), '1');
+  assert.deepEqual(git('ls-files').trim().split('\n').sort(), ['.gitignore', 'global/MEMORY.md', 'projects/p_x/GOALS.md']);
+  assert.equal(git('status', '--porcelain').trim(), '');
+  // Everything it did with git before still works.
+  assert.equal(vault.write('global/topics/after.md', '- written after').outcome, 'written');
+  assert.equal(git('rev-list', '--count', 'HEAD').trim(), '2');
+  const applied = vault.applyInWorktree({ 'global/topics/dream.md': '- from a worktree\n' });
+  assert.deepEqual([applied.ok, applied.committed], [true, true]);
+  assert.equal(vault.read('global/topics/dream.md'), '- from a worktree\n');
+  fs.rmSync(path.join(vault.dir, 'global', 'MEMORY.md'));
+  assert.equal(vault.heal('global/MEMORY.md'), '- own index', 'a file deleted outside the vault comes back from the new HEAD');
+
+  // A vault kept without git has no history to drop, and gets none.
+  const plain = new MemoryVault({ dataDir: path.join(root, 'plain'), token: 'tok', git: false });
+  plain.write('global/MEMORY.md', '- no git here');
+  assert.equal(plain.dropHistory(), true);
+  assert.equal(fs.existsSync(path.join(plain.dir, '.git')), false);
+});
+
+// Through the real runner: Runner.vaultNews is what gives a thread its brief
+// again when its snapshot has gone.
+test("runner: switched off by the main Mac, a thread's snapshot goes and its next message brings a brief of what is still here", async () => {
+  const { h, vault, repo, userHome, create, finish, viewOf, views } = vaultRunner();
+  const dataDir = path.dirname(vault.dir);
+  const sha = (text: string) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+  const access: { now: 'on' | 'off' } = { now: 'on' };
+  const sent: MemoryRow[] = [{ path: 'vault/global/MEMORY.md', hash: sha('- SENT BY THE MAIN MAC\n'), text: '- SENT BY THE MAIN MAC\n', seq: 1 }];
+  const follower = new MemorySync({
+    home: userHome,
+    dataDir,
+    on: () => false,
+    vault: { on: () => true, dir: vault.dir, scan: () => vault.scanForSync(), scanLocal: () => vault.scanLocalForOffers(), isVerified: (p) => vault.isVerified(p), apply: (p, t) => vault.applySynced(p, t), hasViews: () => vault.hasViews(), removeViews: () => vault.removeViews(), dropHistory: () => vault.dropHistory() },
+    sign: (t) => crypto.createHmac('sha256', 'tok').update(t, 'utf8').digest('hex'),
+    claudeDirs: () => [],
+    codexDirs: () => [],
+    scrub: (t) => t,
+    log: { info() {}, warn() {}, debug() {} },
+    setTimer: () => ({}),
+  });
+  follower.attach({
+    owner: false,
+    vaultSync: true,
+    put: async () => 0,
+    since: async (after) => (access.now === 'on' ? { rows: sent.filter((r) => r.seq > after), more: false, seq: 1, access: 'on' } : { rows: [], more: false, seq: 0, access: 'off' }),
+    offer: async () => {},
+    offers: async () => [],
+    take: async () => {},
+  });
+  await follower.tick();
+  vault.write(`repos/${repoFolderForCwd(repo, userHome)}/MEMORY.md`, '- learned on this runner');
+  const thread = create('start');
+  await tick();
+  const first = viewOf(h.adapter.last.opts.instructions)!;
+  assert.match(h.adapter.last.opts.instructions ?? '', /SENT BY THE MAIN MAC/);
+  assert.equal(fs.readFileSync(path.join(first, 'global', 'MEMORY.md'), 'utf8'), '- SENT BY THE MAIN MAC\n');
+  await finish(thread);
+
+  access.now = 'off';
+  await follower.tick();
+  assert.equal(fs.existsSync(first), false, 'the snapshot the thread names is gone');
+  assert.equal(vault.read('global/MEMORY.md'), undefined);
+
+  h.runner.send(thread, 'still there?');
+  await tick();
+  const text = h.adapter.sessions.filter((x) => x.opts.threadId === thread).at(-1)!.sent.at(-1)!.text;
+  assert.match(text, /^Note from Threadbear: the memory snapshot folder this session was given has since been cleared/);
+  assert.doesNotMatch(text, /SENT BY THE MAIN MAC/);
+  assert.match(text, /learned on this runner/);
+  const fresh = viewOf(text)!;
+  assert.deepEqual(views(thread), [path.basename(fresh)]);
+  assert.equal(fs.existsSync(path.join(fresh, 'global', 'MEMORY.md')), false, 'the new one holds none of what was sent');
+  // The off has been carried out: the new snapshot outlasts later passes.
+  await follower.tick();
+  await follower.tick();
+  assert.equal(fs.existsSync(fresh), true);
+});
+
 test('view clean-up: a handover keeps every view a thread here names, at most VIEW_GC_MAX a pass, paced, never through a link', () => {
   const root = tmp();
   const home = path.join(root, 'Users', 'alex');

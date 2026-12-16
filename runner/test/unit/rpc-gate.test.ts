@@ -172,6 +172,7 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['runner.reinstall', {}, /Reinstall now/],
   ['accounts.yearToken', { accountId: 'claude-3' }, /year-long token is the user's/],
   ['runners.shareLogins', { runnerId: 'bruce', on: true }, /logins with another runner is the user's/],
+  ['runners.setMemoryAccess', { runnerId: 'bruce', on: true }, /computers get this Mac's memory is the user's/],
   ['screen.set', { on: true }, /runner's screen is the user's/],
   ['screen.open', {}, /runner's screen is the user's/],
   ['screen.approve', {}, /runner's screen is the user's/],

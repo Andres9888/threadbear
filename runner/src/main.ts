@@ -51,6 +51,7 @@ import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, a
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
+import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
@@ -1238,6 +1239,9 @@ async function main(): Promise<void> {
       isVerified: (p) => memoryVault.isVerified(p),
       apply: (p, text) => memoryVault.applySynced(p, text),
       removed: (p) => memoryVault.removedThroughVault(p),
+      hasViews: () => memoryVault.hasViews(),
+      removeViews: () => memoryVault.removeViews(),
+      dropHistory: () => memoryVault.dropHistory(),
     },
     sign: (text) => crypto.createHmac('sha256', token).update(text, 'utf8').digest('hex'),
     // While the vault writes CLAUDE.md, what it would write goes up, never the file as it is (vault-rules.ts).
@@ -2251,6 +2255,26 @@ async function main(): Promise<void> {
     if (typeof runnerId !== 'string' || !runnerId || typeof on !== 'boolean') throw new RpcError(ErrorCode.badParams, 'runnerId and on, please');
     try {
       return await loginSharer.set(runnerId, on);
+    } catch (e) {
+      throw new RpcError(ErrorCode.badParams, (e as Error).message);
+    }
+  };
+  // Which computers get this Mac's memory (memory-access.ts): each other
+  // runner's switch in Settings > Runners, the main Mac's key only. With
+  // either memory experiment on here; without, the app shows no switch.
+  const memoryAccessDeps: MemoryAccessDeps = {
+    apiVersion: () => sync.relaySource()?.apiVersion,
+    ownerKey: () => sync.ownerKey(),
+    sharing: () => experimentOn(cfg.home, 'sharedMemory') || experimentOn(cfg.home, VAULT_EXPERIMENT),
+    selfId: () => syncRunnerId,
+    call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
+  };
+  methods['runners.memoryAccess'] = () => listMemoryAccess(memoryAccessDeps);
+  methods['runners.setMemoryAccess'] = async (p) => {
+    const { runnerId, on } = (p ?? {}) as { runnerId?: unknown; on?: unknown };
+    if (typeof runnerId !== 'string' || !runnerId || typeof on !== 'boolean') throw new RpcError(ErrorCode.badParams, 'runnerId and on, please');
+    try {
+      return await setMemoryAccess(memoryAccessDeps, runnerId, on);
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
