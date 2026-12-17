@@ -84,7 +84,7 @@ const ms = (iso: string | undefined) => {
 
 // When it was added. A task from before the runner stamped that falls back
 // to its last change, so it still has a place in the order.
-export const addedMs = (t: ProjectTask) => ms(t.createdAt) ?? ms(t.updatedAt) ?? 0;
+const addedMs = (t: ProjectTask) => ms(t.createdAt) ?? ms(t.updatedAt) ?? 0;
 const changedMs = (t: ProjectTask) => ms(t.updatedAt) ?? addedMs(t);
 
 // Urgent first and no priority last, as Linear has it.
@@ -113,7 +113,7 @@ function compare(sort: TaskSort, a: ProjectTask, b: ProjectTask): number {
   }
 }
 
-export function memberships(t: ProjectTask): string[] {
+function memberships(t: ProjectTask): string[] {
   return t.projectIds ?? (t.projectId && t.projectId !== 'unfiled' ? [t.projectId] : []);
 }
 
@@ -246,7 +246,7 @@ function dueDay(due: string): string | undefined {
 }
 
 // "now", "5m", "3h", "2d", "3w", as the Mac's rows have it.
-export function since(then: number, now: number): string {
+function since(then: number, now: number): string {
   if (!then) return '';
   const s = Math.max(0, Math.floor((now - then) / 1000));
   if (s < 60) return 'now';

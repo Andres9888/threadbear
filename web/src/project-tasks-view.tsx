@@ -20,7 +20,7 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
   return <TaskList token={token} runnerId={runnerId} projectId={projectId} threads={threads} live={live} />;
 }
 
-export function TaskList({ token, runnerId, projectId, threads, live }: { token: string; runnerId: string; projectId: string; threads: Row[]; live?: ProjectTask[] }) {
+function TaskList({ token, runnerId, projectId, threads, live }: { token: string; runnerId: string; projectId: string; threads: Row[]; live?: ProjectTask[] }) {
   const createTask = useMutation(api.phone.createTask);
   const me = useQuery(api.phone.me, { token });
   const [draft, setDraft] = useState('');
