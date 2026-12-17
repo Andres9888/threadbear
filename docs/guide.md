@@ -979,7 +979,8 @@ title like `#upload`, then press Tab or click a result. An exact number
 comes first. Check the project beside the status if two tasks have the same
 number. The pill keeps the ID of the task you chose. Return on a number
 without an arrow selection sends the words as typed. `PR #27` and
-`issue #27` stay plain text.
+`issue #27` stay plain text. On desktop, a blue ring turns beside the task
+number while the task is in progress.
 
 When an agent's reply links another of your threads (one it started, say, or
 one it's waiting on), a small copy of that thread's tile sits just before the
