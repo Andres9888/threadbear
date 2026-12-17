@@ -531,7 +531,9 @@ export function buildThreadbearTools(
     }
     if (!live.length) return undefined;
     markNoted('project', events);
-    return projectStepNudge(live, unansweredItems(await recentEvents(), next ?? []));
+    // A task offer the user ticked was answered there, with no message.
+    const tasks = opts.tasks?.();
+    return projectStepNudge(live, unansweredItems(await recentEvents(), next ?? []).filter((item) => !tasks?.offerSaved?.(selfId, item)));
   };
 
   // The threads this one sent a message to here, and its last seq then, for the

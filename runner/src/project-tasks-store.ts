@@ -279,6 +279,13 @@ export class ProjectTaskStore {
     return next.filter((row) => isTrackOffer(row) && !saved.has(row));
   }
 
+  // Whether the user ticked this offer on one of the thread's done cards:
+  // it was answered, so a later Done card isn't asked about it again
+  // (threadbear-mcp.ts, projectStepNote).
+  offerSaved(threadId: string, text: string): boolean {
+    return [...this.offers.values()].some((o) => o.threadId === threadId && o.text === text);
+  }
+
   // The task an offer was saved as, so a second tick finds it, not a copy.
   offerTask(offer: TaskOffer): ProjectTask | undefined {
     for (const [id, o] of this.offers) if (o.threadId === offer.threadId && o.text === offer.text && this.items.has(id)) return this.items.get(id);
@@ -1056,6 +1063,7 @@ export function taskMethods(store: ProjectTaskStore, opts: { autoTitle?: (task: 
 // at the handover and a kept turn can last an hour.
 export type TaskControl = {
   workspace?(): boolean;
+  offerSaved?(threadId: string, text: string): boolean;
   activity?(query: ActivityQuery): Promise<ActivityPage>;
   on(): boolean;
   list(opts?: { projectId?: string; all?: boolean }): Promise<ProjectTask[]>;

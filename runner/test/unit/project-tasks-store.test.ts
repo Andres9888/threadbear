@@ -815,6 +815,8 @@ test('a task saved from a done card offer remembers its row here, so the card sa
   const { task } = rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask };
   assert.deepEqual([task.list, task.threadIds, task.by], ['Backlog', [], 'you']);
   assert.deepEqual(store.openOffers('th1', next), ['TRACK: Check the bank']);
+  assert.equal(store.offerSaved('th1', row), true);
+  assert.equal(store.offerSaved('th2', row), false);
   assert.deepEqual(store.openOffers('th2', next), [row, 'TRACK: Check the bank'], 'another thread offering the same words is its own offer');
   // Shown on the task like a ready hint, in lists and in what's published.
   assert.deepEqual((store.forDisplay(store.get(task.id)!) as { offer?: unknown }).offer, { threadId: 'th1', text: row });
