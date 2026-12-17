@@ -1620,7 +1620,14 @@ the top, not into a second row.
 With the Tasks experiment on, choose **Tasks** on the left to see work
 across projects in one list, the task added last at the top. Filter by
 project, tag or **No project** on the left; the numbers beside the bear
-count what that filter shows. On desktop, the icons beside the add box
+count what that filter shows. In the desktop list, one, two or three bars
+beside the status circle mean low, medium or high priority. A red **!**
+means urgent. A blank space means no priority. Tags, the project and any
+due date sit to the right of the title or below it in a narrow pane.
+Hover over the tags or project to see the full list. Open a task to read
+its description.
+
+On desktop, the icons beside the add box
 change the list, and the app remembers what you pick: sort by newest or
 oldest added, recently changed, priority or due date; group by status,
 project or priority; and choose what shows. Done and dropped tasks stay

@@ -26,6 +26,9 @@ Feature: Tasks across projects
     And the activity bar's "Tasks" button is lit
     And the task "Compare SQLite and plain files" appears before "Relay keys" in Tasks
     And the task "Relay keys" appears before "Pick a sidebar layout for tasks" in Tasks
+    And the thread has 1 task control named "Low priority"
+    And the thread has 1 task control named "Medium priority"
+    And the thread has 2 task controls named "High priority"
     And the thread has 0 task controls named "Open task Ship the release notes"
     And the thread has 0 task controls named "Open task Retry with backoff"
     When I press the control "Show Needs you in Tasks"
@@ -110,6 +113,8 @@ Feature: Tasks across projects
     And I press the control "Add tags"
     And I press Return
     Then the task "Decide on an offline format" is todo with 0 linked threads
+    And the thread has 1 task control named "Tags: Offline, Design"
+    And the thread has 1 task control named "Projects: Threadbear + Photo sync"
     When I press the control "Show Threadbear in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
     When I press the control "Show Photo sync in Tasks"
@@ -234,6 +239,7 @@ Feature: Tasks across projects
     And I press the control "Set priority to Urgent"
     And I press Return
     Then the task "Resume uploads on flaky wifi" was saved as urgent priority in project "p_3b1d9e20"
+    And the thread has 1 task control named "Urgent priority"
 
   @projects.tasks @task-workspace
   Scenario: A task's right-click menu has every field, and Delete drops it
