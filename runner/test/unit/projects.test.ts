@@ -2917,15 +2917,19 @@ test('Tasks keeps ideas saved for later out of stale cleanup and attributes othe
   const p = s.projects.create({ title: 'Trip', by: 'mike' });
   const saved = store.create({ projectId: p.id, list: 'Backlog', title: 'Try kayaking', by: 'you' });
   const next = store.create({ projectId: p.id, list: 'Up next', title: 'Pack shoes', by: 'you' });
-  const old = store.create({ projectId: p.id, state: 'doing', title: 'Book a room', by: 'agent' });
+  const top = store.create({ projectId: p.id, state: 'doing', title: 'Plan the route', by: 'agent' });
+  // What's left for stale cleanup: subtasks the librarian or old agents added.
+  const holder = store.create({ projectId: p.id, state: 'done', title: 'Trip admin', by: 'you' });
+  const old = store.create({ projectId: p.id, parentId: holder.id, state: 'doing', title: 'Book a room', by: 'librarian' });
   // His own task is his to close, however long it sits and whatever list.
   const own = store.create({ projectId: p.id, state: 'doing', title: 'Renew passport', by: 'you' });
-  close = Object.fromEntries([saved, next, old, own].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
+  close = Object.fromEntries([saved, next, old, own, top].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
   s.h.clock.advance(STALE_MS + TASKS_FIRST_MS);
   await tick(8);
   await s.librarian.keepTasks();
   assert.match(prompts.join(' '), /Book a room/);
-  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes|Renew passport/);
+  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes|Renew passport|Plan the route/);
+  assert.equal(store.get(top.id)?.state, 'doing');
   assert.equal(store.get(own.id)?.state, 'doing');
   assert.equal(store.get(saved.id)?.state, 'todo');
   assert.equal(store.get(next.id)?.state, 'todo');

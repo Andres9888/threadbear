@@ -1670,7 +1670,7 @@ Done card lists it under **Tasks** as **Close #N**, already ticked, and it
 closes when you archive the thread. Untick it to keep it open. They can't add a task that
 is already finished, and routine steps and questions for you stay in the
 thread. The librarian no longer adds questions to a project, and never
-closes a task you added yourself. The librarian can link a thread when
+closes a task you added yourself or any task at the top of the list. The librarian can link a thread when
 it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.
 The librarian leaves unstarted work in **Backlog** and **Up next** alone

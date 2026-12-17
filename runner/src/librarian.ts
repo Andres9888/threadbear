@@ -2288,8 +2288,9 @@ export class Librarian {
         // a task against a project it has since been moved out of.
         if (store.workspace?.() && t.type === 'task' && t.state === 'todo' && (t.list === 'Backlog' || t.list === 'Up next')) continue;
         // Nor a task the user added themselves: theirs to close, however
-        // long it sits.
-        if (store.workspace?.() && t.by === 'you') continue;
+        // long it sits. Nor any top-level task: the top of the list is
+        // theirs, even one an agent added for them (Mike, 17 Dec 2026, #137).
+        if (store.workspace?.() && (t.by === 'you' || (t.type === 'task' && !t.parentId))) continue;
         if (t.projectIds && !t.projectIds.includes(t.projectId)) continue;
         const judged = this.tasksJudged.get(t.id);
         if (judged && judged.snapshot === getTaskSnapshot(t) && now - judged.at < STALE_MS) continue;

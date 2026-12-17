@@ -87,7 +87,8 @@ a reason when:
 
 The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
-task the user added themselves. An agent's own check-back is a schedule.
+task the user added themselves and every top-level task, whoever added
+it: those close only by the user or with their thread. An agent's own check-back is a schedule.
 
 ## Closing an agent's subtask
 
