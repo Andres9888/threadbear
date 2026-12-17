@@ -41,6 +41,7 @@ shot() {
   echo "$OUT/$name.png"
 }
 shot inbox
+shot inbox-tasks -ThreadbearTaskWorkspace
 shot search -ThreadbearSearch settings
 shot approval -ThreadbearOpen a1
 shot question -ThreadbearOpen a2

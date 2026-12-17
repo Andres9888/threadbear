@@ -4,7 +4,7 @@ import ThreadbearKit
 // A project's State and its tasks and open questions (docs/protocol/projects.md,
 // "Tasks"), as the Mac's project page groups them. The phone has no side rail,
 // so this is a sheet: from the project in a thread's title, or Projects in the
-// Inbox's top bar.
+// bar at the bottom of the Inbox.
 
 extension AppModel {
     var hasProjectTasks: Bool { isFake || (apiVersion ?? 0) >= BackendCompatibility.projectTasksAPIVersion }

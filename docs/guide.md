@@ -1698,8 +1698,8 @@ This is a best-effort match on words in Threadbear. It can miss a paraphrase.
 The app doesn't know where you are or watch your other apps for these tasks.
 Short-lived suggestions disappear after 30 minutes and others after a week.
 
-With a connected runner, open the checklist in the iPhone Inbox or **Tasks**
-on the signed-in website. With an internet connection you can save a task
+With a connected runner, tap **Tasks** at the bottom of the iPhone Inbox
+or choose **Tasks** on the signed-in website. With an internet connection you can save a task
 or comment there even while the Mac sleeps. Both show the same list as the
 Mac, newest added first, with the same sort, group and show choices (the
 iPhone keeps them in one menu at the top left). Each remembers its own.
@@ -3099,9 +3099,14 @@ The runner also keeps a fingerprint of the scripts and the decisions, and takes 
 
 The Threadbear iPhone app is for when you're away from the Mac: ask a
 thread a question, steer it, answer the ones that need you, start new
-ones, and see how they're all getting on. Its inbox sorts threads the
-way the Mac's does, into Starred, Inbox, Running, Hibernating and
-Archived. A thread that finished saying it needs nothing from you is done
+ones, and see how they're all getting on.
+
+The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
+(when enabled), **Projects** and **New thread**. It hides while you search.
+In the sample app, **Settings** is where you can **Leave the demo**.
+
+The Inbox sorts threads the way the Mac's does, into Starred, Inbox,
+Running, Hibernating and Archived. A thread that finished saying it needs nothing from you is done
 there too: it doesn't rise to the top or count towards what needs you,
 though it shows as unread until you open it. To star a thread, swipe its row to the right, or use the menu when
 you press and hold it or the ... menu inside it. All but Starred and Inbox start folded, showing how many they hold; tap a
