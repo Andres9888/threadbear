@@ -107,17 +107,7 @@ enum Suggestion {
     /// The project the Tasks page is filtered to.
     Filter,
     /// A word the title shares with the project and its tasks.
-    Words(String),
-}
-
-impl Suggestion {
-    fn why(&self) -> String {
-        match self {
-            Self::Thread => "From this thread".to_owned(),
-            Self::Filter => "From the Tasks filter".to_owned(),
-            Self::Words(word) => format!("Matched “{word}”"),
-        }
-    }
+    Words,
 }
 
 /// Both entry points create a task only. A failed write leaves the text and
@@ -615,9 +605,9 @@ impl TaskCapture {
             guess_project(&title, &words)
         };
         match guess {
-            Some((id, word)) => {
+            Some((id, _)) => {
                 self.projects = vec![id];
-                self.suggestion = Some(Suggestion::Words(word));
+                self.suggestion = Some(Suggestion::Words);
             }
             None if self.suggestion.is_some() => {
                 self.projects.clear();
@@ -1156,6 +1146,12 @@ impl Render for TaskCapture {
             .child(Input::new(&self.input).disabled(self.saving).suffix(end))
         };
         // `inline`: inside the page's one-line box, so it fits the box's height.
+        // The usual blue button, so it never reads as switched off.
+        let (primary, primary_hover, primary_text) = (
+            cx.theme().primary,
+            cx.theme().primary_hover,
+            cx.theme().primary_foreground,
+        );
         let save = |label: &'static str, inline: bool, cx: &mut Context<Self>| {
             tipped(
                 div()
@@ -1165,8 +1161,9 @@ impl Render for TaskCapture {
                     .px(px(if inline { 8. } else { 12. }))
                     .py(px(if inline { 1. } else { 6. }))
                     .cursor_pointer()
-                    .bg(style::sidebar_selected(cx))
-                    .hover(move |s| s.bg(hover))
+                    .bg(primary)
+                    .text_color(primary_text)
+                    .hover(move |s| s.bg(primary_hover))
                     .text_size(px(style::size::LABEL))
                     .child(label),
                 "Save to Backlog without starting a thread",
@@ -1216,22 +1213,12 @@ impl Render for TaskCapture {
                 })
                 .into_any_element();
         }
-        let hint: AnyElement = match &self.suggestion {
-            Some(why) if !self.projects.is_empty() => h_flex()
-                .gap(px(5.))
-                .text_color(suggested_tint(1.))
-                .child(crate::icons::symbol("sparkles").with_size(px(11.)))
-                .child(why.why())
-                .into_any_element(),
-            _ => div()
-                .child(format!(
-                    "{} priority · {} project · {} tags",
-                    Picker::Priority.shortcut(),
-                    Picker::Project.shortcut(),
-                    Picker::Tags.shortcut()
-                ))
-                .into_any_element(),
-        };
+        let hint = format!(
+            "{} priority · {} project · {} tags",
+            Picker::Priority.shortcut(),
+            Picker::Project.shortcut(),
+            Picker::Tags.shortcut()
+        );
         v_flex()
             .w_full()
             .gap(px(10.))
