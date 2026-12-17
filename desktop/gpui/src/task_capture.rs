@@ -142,6 +142,8 @@ pub(crate) struct TaskCapture {
     _keys: Option<Subscription>,
     saving: bool,
     error: Option<String>,
+    /// The ⌘-held keys were on show when it last drew.
+    hints_shown: bool,
 }
 
 impl TaskCapture {
@@ -193,6 +195,16 @@ impl TaskCapture {
                 }
             })
         });
+        // The ⌘-held keys are the app's to show; the dialog is a view of
+        // its own, so it redraws when they come or go.
+        if let Some(owner) = app.upgrade().filter(|_| modal) {
+            subs.push(cx.observe(&owner, |this, _, cx| {
+                if this.hints_shown != crate::key_hints::showing() {
+                    this.hints_shown = !this.hints_shown;
+                    cx.notify();
+                }
+            }));
+        }
         subs.shrink_to_fit();
         Self {
             app,
@@ -216,6 +228,7 @@ impl TaskCapture {
             _keys: keys,
             saving: false,
             error: None,
+            hints_shown: false,
         }
     }
 
@@ -817,7 +830,14 @@ impl TaskCapture {
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.toggle_picker(picker, window, cx)
-                }));
+                }))
+                // Its key under it while ⌘ is held (key_hints.rs).
+                .when(self.modal, |el| {
+                    el.children(crate::key_hints::hint(
+                        Some(picker.shortcut().to_owned()),
+                        crate::key_hints::Placement::Below,
+                    ))
+                });
         }
         el
     }
@@ -1213,12 +1233,6 @@ impl Render for TaskCapture {
                 })
                 .into_any_element();
         }
-        let hint = format!(
-            "{} priority · {} project · {} tags",
-            Picker::Priority.shortcut(),
-            Picker::Project.shortcut(),
-            Picker::Tags.shortcut()
-        );
         v_flex()
             .w_full()
             .gap(px(10.))
@@ -1246,7 +1260,7 @@ impl Render for TaskCapture {
                     .border_color(style::hairline(cx))
                     .text_size(px(style::size::DETAIL))
                     .text_color(style::faint_text(cx))
-                    .child(div().flex_1().min_w_0().truncate().child(hint))
+                    .child(div().flex_1())
                     .child(save(
                         if self.saving {
                             "Saving…"
@@ -1488,7 +1502,6 @@ impl Threadbear {
             dialog
                 .w(px(600.))
                 .child(view.clone())
-                .footer(div())
                 // Inputs submit through PressEnter. Auto-closing on Confirm would
                 // drop the form before it receives that event with Reduce Motion.
                 .on_ok(move |_, window, cx| {
