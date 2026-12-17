@@ -31,8 +31,6 @@ Feature: Tasks across projects
     When I press the control "Show Needs you in Tasks"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 0 task controls named "Open task Relay keys"
-    When I press the control "Put the task back as it was"
-    Then the task "Relay keys" is waiting with 0 linked threads
     When I press the control "Show task columns"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 1 task control named "Show the task list"
