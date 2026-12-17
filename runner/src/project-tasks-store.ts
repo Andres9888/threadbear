@@ -22,7 +22,7 @@ export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
 // Who adds what (docs/protocol/task-workspace.md): the top level of the list is
 // the user's, agents work underneath it. update_tasks enforces the parts a
 // check can (threadbear-mcp.ts); this is the rest.
-export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps or finished work. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next as "Track: …". A check-back is a schedule.';
+export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps, questions or finished work: keep an open question as a comment on its task or a project note. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next as "Track: …". A check-back is a schedule.';
 // A task offer on the done card: a `next` row that starts "Track: "
 // (docs/protocol/task-workspace.md, "Offers on the done card"). Never one
 // of a pick-one set, which are directions, not things to keep.

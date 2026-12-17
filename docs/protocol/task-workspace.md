@@ -84,6 +84,12 @@ a reason when:
 - an agent adds a subtask without details. Details say in a line why the
   subtask matters to its parent.
 - an agent edits a subtask to have no parent.
+- an agent adds a question, or turns a task into one. Tasks aren't
+  questions: one for the user to answer now goes on the thread's card, one
+  that needs work to answer is a subtask for that work with the question
+  in its details, and any other is kept as a comment on the task it is
+  about or a note on the project. A question from before the experiment
+  can still be answered and closed.
 
 The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any

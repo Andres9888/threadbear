@@ -254,6 +254,11 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   await refused({ add: [{ title: 'Write popup pages', asked: 'add a' }] }, /end_turn\.next/);
   await refused({ add: [{ parent: mine.id, title: 'Write popup pages' }] }, /needs details/);
   await refused({ add: [{ parent: mine.id, title: 'Write popup pages', details: why }], edit: [{ task: '+1', parent: null }] }, /user's to do/);
+  // Tasks aren't questions: one goes on the card, into a subtask that
+  // answers it, or into a note. One from before stays editable.
+  await refused({ add: [{ parent: mine.id, title: 'Which pages need a popup?', details: why, type: 'question' }] }, /question isn't a task/);
+  await refused({ edit: [{ task: mine.id, type: 'question' }] }, /question isn't a task/);
+  await refused({ add: [{ parent: mine.id, title: 'Popup pages', details: why }], edit: [{ task: '+1', type: 'question' }] }, /question isn't a task/);
   assert.equal((await call({ add: [{ title: 'Write popup pages', asked: 'Add a task to write the  popup pages later.' }, { parent: '+1', title: 'Check what changed since 1.0.3', details: 'Nothing to write until something visible ships' }] })).isError, undefined);
   assert.deepEqual(store.list().map((t) => [t.title, t.state, t.parentId !== undefined]).sort(), [['Check what changed since 1.0.3', 'todo', true], ['Stash It release notes', 'todo', false], ['Write popup pages', 'todo', false]]);
   // Every task the call names is looked up first too.
@@ -299,6 +304,9 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [mine.id]);
   assert.deepEqual(store.closeWith('source').map((t) => [t.id, t.state]), [[mine.id, 'done']]);
   assert.equal(store.create({ title: 'Logged by hand', by: 'you', projectId: 'unfiled', state: 'done' }).state, 'done');
+  // A question from before the rule can still be answered and closed.
+  const before = store.create({ title: 'Ship the popup in 1.1?', type: 'question', by: 'librarian', projectId: 'unfiled' });
+  assert.equal((await call({ edit: [{ task: before.id, type: 'question', answer: 'Yes, in 1.1', state: 'done' }] })).isError, undefined);
 });
 
 // The receipt is a desktop overlay, read from the same activity as the

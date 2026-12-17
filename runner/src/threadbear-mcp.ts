@@ -2325,6 +2325,9 @@ export function buildThreadbearTools(
       return [];
     }
   };
+  // Tasks aren't questions on the Tasks page
+  // (docs/protocol/task-workspace.md, "Who adds what").
+  const NOT_A_TASK = "a question isn't a task. Ask the user in end_turn if it's theirs to answer now. If it needs work to answer, add a subtask for that work with the question in details. Otherwise keep it as a comment on the task it's about, or a note on the project (update_project).";
   const ownerArg = z.string().describe('"you" only if the user must do it themselves (sign in, pay, decide); work they ask for is "agent". Or a person\'s name.');
   const ownerOf = (o: string | null | undefined): TaskOwner | null | undefined => (o === undefined || o === null ? o : o === 'you' || o === 'agent' ? { kind: o } : { kind: 'person', name: o });
   const optionsArg = z.array(z.object({ label: z.string(), does: z.string().optional() })).describe("A question's choices.");
@@ -2416,6 +2419,7 @@ export function buildThreadbearTools(
               if (!given(a.parent) && !quotesUser(a.asked, said)) {
                 throw new Error(`"${a.title}": a new top-level task is the user's to add. Offer it in end_turn.next (they save it with one click) or nest it under an existing task with parent. Only when the user asked this turn to track it, quote their words in asked. Nothing was changed.`);
               }
+              if (a.type === 'question') throw new Error(`"${a.title}": ${NOT_A_TASK} Nothing was changed.`);
               if (given(a.parent) && !a.details?.trim()) throw new Error(`"${a.title}": a subtask needs details, one line on why it matters to its parent. Nothing was changed.`);
             }
             for (const e of edit ?? []) {
@@ -2425,6 +2429,7 @@ export function buildThreadbearTools(
               if (!id && (e.state === 'done' || e.state === 'dropped')) throw new Error(`A task added in this call can't be ${e.state} in the same call: finished work goes in your reply. Nothing was changed.`);
               if (id && e.state === 'dropped' && parents.has(id)) throw new Error("Dropping a task drops the subtask this call adds beneath it. Nothing was changed.");
               if (e.parent === null) throw new Error("Moving a subtask to the top level is the user's to do. Nothing was changed.");
+              if (e.type === 'question' && (!id || (await taskStore.find(id))?.type !== 'question')) throw new Error(`${e.task}: ${NOT_A_TASK} Nothing was changed.`);
             }
             const lines: string[] = [];
             for (const a of add ?? []) {
