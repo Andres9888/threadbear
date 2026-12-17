@@ -31,6 +31,8 @@ Feature: Tasks across projects
     When I press the control "Show Needs you in Tasks"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Put the task back as it was"
+    Then the task "Relay keys" is waiting with 0 linked threads
     When I press the control "Show task columns"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 1 task control named "Show the task list"
@@ -219,3 +221,14 @@ Feature: Tasks across projects
     And I press the control "Set priority to Urgent"
     And I press Return
     Then the task "Resume uploads on flaky wifi" was saved as urgent priority in project "p_3b1d9e20"
+
+  @projects.tasks @task-workspace
+  Scenario: A task's right-click menu has every field, and Delete drops it
+    When I click "Tasks" in the activity bar
+    And I right-click the task "Relay keys" in Tasks
+    Then the row's menu offers "Open | Draft a thread for it | Mark done | Status | Priority | List | Projects | Owner | Type | Copy title | Copy #5 | Delete"
+    When I right-click the task "Relay keys" in Tasks and choose "Delete"
+    Then the task "Relay keys" is dropped with 0 linked threads
+    And the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Put the task back as it was"
+    Then the task "Relay keys" is waiting with 0 linked threads

@@ -1616,7 +1616,10 @@ weeks sinks into one dim line at the bottom of its parent, **N quiet for
 over two weeks**. Click it to see them. Nothing asks you about those. The last icon swaps the list for a board of status
 columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
-tasks.
+tasks. On desktop, right-click a task to open it, draft a thread for it,
+mark it done, change its status, priority, list, projects, owner or type,
+copy its title or number, or delete it. Delete drops the task, with Undo:
+it stays under done and dropped tasks, as the row's × does.
 Press Shift-Command-N on Mac to capture a task from anywhere. It's one
 box: type a short title, or say the whole thing however it comes out.
 Return saves it to **Backlog** and closes straight away (Shift-Return adds

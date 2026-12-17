@@ -90,3 +90,22 @@ When('the agent there finishes my task {string}', async function (this: Threadbe
   okValue(await this.app.do({ cmd: 'mock', method: 'taskClosing', params: { title, threadId: d.selection?.id } }));
   await finishTurn(this, d.selection?.id, []);
 });
+
+// A task row's own right-click menu (task_row_menu.rs), through real events.
+async function rightClickTask(world: ThreadbearWorld, title: string, keep: boolean): Promise<string[]> {
+  await world.until(`"${title}" in Tasks`, async () => {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as Label[];
+    return labels.some((item) => item.label === `Open task ${title}`);
+  });
+  const answer = await world.app.do({ cmd: 'realMenu', tipPrefix: `Open task ${title}`, right: true, keep }, 20);
+  return JSON.parse(answer.slice(answer.indexOf('['))) as string[];
+}
+
+When('I right-click the task {string} in Tasks', async function (this: ThreadbearWorld, title: string) {
+  this.menuTitles = await rightClickTask(this, title, false);
+});
+
+When('I right-click the task {string} in Tasks and choose {string}', async function (this: ThreadbearWorld, title: string, line: string) {
+  await rightClickTask(this, title, true);
+  await this.app.do({ cmd: 'menu-popover', click: line });
+});

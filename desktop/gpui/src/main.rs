@@ -164,6 +164,7 @@ mod task_capture;
 mod task_pills;
 mod task_ready;
 mod task_receipts;
+mod task_row_menu;
 mod task_workspace;
 mod terminal;
 mod terminal_element;

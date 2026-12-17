@@ -699,6 +699,7 @@ impl Threadbear {
         }
         let when = task_view::when(task, sort, crate::now_ms());
         let id = task.id.clone();
+        let (menu_pid, menu_id) = (task.project_id.clone(), task.id.clone());
         let faint = |symbol: &'static str, text: String| {
             h_flex()
                 .flex_none()
@@ -819,6 +820,12 @@ impl Threadbear {
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_workspace_task(&id, window, cx)
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                this.open_task_row_menu(&menu_pid, &menu_id, ev.position, window, cx);
+            }),
+        )
         .into_any_element()
     }
 
@@ -1094,6 +1101,13 @@ impl Threadbear {
             task_view::counts(&here, crate::now_ms())
         };
         let band = self.render_tasks_band(counts, cx);
+        // A drop from a row's menu or the drawer, on any project, can be put
+        // back from here as on a project's own page.
+        let undo = self
+            .tasks
+            .last_undo
+            .clone()
+            .map(|undo| self.render_page_task_undo(&undo, cx));
         let tools = self.render_task_tools(cx);
         let all: Vec<_> = self
             .tasks
@@ -1249,6 +1263,7 @@ impl Threadbear {
                     .when(board, |el| el.overflow_x_scroll())
                     .px(px(16.))
                     .pb(px(16.))
+                    .children(undo)
                     .children(ready)
                     .child(rows)
                     .children(closed),
@@ -1281,27 +1296,7 @@ impl Threadbear {
             let Some(task) = this.task_for(&pid, &id) else {
                 return;
             };
-            let rows = this
-                .projects
-                .list
-                .iter()
-                .filter(|p| !p.archived || task.memberships().contains(&p.id))
-                .map(|p| {
-                    MenuRow::item(
-                        p.title.clone(),
-                        if task.memberships().contains(&p.id) {
-                            "checkmark"
-                        } else {
-                            "folder"
-                        },
-                        MenuAction::ProjectTask(TaskMenuAction::ToggleProject {
-                            project_id: pid.clone(),
-                            task_id: id.clone(),
-                            member: p.id.clone(),
-                        }),
-                    )
-                })
-                .collect();
+            let rows = this.task_membership_rows(&task);
             this.open_menu(None, rows, ev.position(), false, window, cx);
         }))
         .into_any_element()
