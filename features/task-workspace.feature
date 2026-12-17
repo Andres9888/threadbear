@@ -143,7 +143,7 @@ Feature: Tasks across projects
     When I open the thread "Tidy the imports in the uploader"
     And I press the control "Save as task: Turn on the lint rule that sorts imports"
     Then the thread has 1 task control named "Choose projects for this task"
-    When I press the control "Save to Backlog without starting a thread"
+    When I click Save task in the New task dialog
     Then the thread has 0 task controls named "Choose projects for this task"
     And the card in the composer says "Done"
     And the task "Turn on the lint rule that sorts imports" is todo with 0 linked threads

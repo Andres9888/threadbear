@@ -4,6 +4,22 @@ import type { ThreadbearWorld } from '../support/world.ts';
 
 type Label = { label: string };
 
+When('I click Save task in the New task dialog', async function (this: ThreadbearWorld) {
+  // The dialog slides in independently of the panels. Click just once,
+  // after two successive frames agree where the button is.
+  const tip = 'Save to Backlog without starting a thread';
+  let previous: string | undefined;
+  await this.until('Save task to stop moving', async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as (Label & { x: number; y: number })[];
+    const save = labels.find(item => item.label === tip);
+    const point = save && `${save.x},${save.y}`;
+    const settled = point !== undefined && point === previous;
+    previous = point;
+    return settled;
+  });
+  await this.app.do({ cmd: 'click', tip });
+});
+
 Then(/^New task has even gaps around Save and (no|all five) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
   const expected = count === 'no' ? '' : '⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
   const { above, below, keys } = JSON.parse(await this.app.do({ cmd: 'task-capture-layout' })) as {
