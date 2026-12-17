@@ -552,6 +552,15 @@ away. If the file changes on disk while you have unsaved edits (an agent
 rewrote it), nothing is written over: a bar asks whether to take the
 file's version or keep yours.
 
+A `.patch` or `.diff` file opens in Unified. Each file shows how many
+lines were added and removed. Click its name to fold it or open it again.
+The two columns of numbers refer to the old and new files. ⌘F searches
+the changes and their surrounding lines, even in folded files. Pick Raw
+in the tab bar to see the patch itself or edit a local copy. Editing
+the patch doesn't apply it. A link to a specific patch line opens in Raw.
+Large patches (400,000 bytes or more, or over 20,000 lines) and patches
+Threadbear can't read as changes open as text.
+
 A Markdown file opens drawn, as a page to read: headings, lists, tables,
 code and pictures, with the lines kept to a comfortable width. In place
 of the pencil, a menu in its bar switches between Preview (drawn) and

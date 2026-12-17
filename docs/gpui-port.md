@@ -240,6 +240,11 @@ a gpui-kit bump copies the new version in and puts that back. Its dialog
 also listens for modifier changes across the whole popup so New task can
 show shortcuts when the Close button has focus.
 
+The components crate also exposes `DiffFile::unified_lines` and
+`Diff::search_match` for the file pane. Only the kit knows which display
+bytes a source line occupies after expanding tabs, and paints the inline
+spans. The pane uses those same lines to search and reveal matches.
+
 `desktop/vendor/gpui-base` keeps the input, text and test-support fixes listed
 in `desktop/Cargo.toml`. `desktop/vendor/gpui-pre` is GPUI 0.3.11 with file
 drops leaving keyboard mode before hover hit tests, so dropping after typing

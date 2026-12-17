@@ -331,6 +331,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `file.quicklook` | Quick Look fallback | PDFs and anything else | On a Mac, PDFKit shows PDFs and Quick Look makes read-only Office and iWork thumbnails from a private snapshot of the checked file (`media_view.rs`). Other systems offer the default app through the open gate. | hard | L | `HighlightsView` (`QuickLookView`) |
 | `file.textview` | Text viewer | Selectable, coloured code | gpui-kit code editor, read-only. | kit | M | `TextFileView` |
 | `file.markdown` | Markdown preview | Drawn, comfortable width, remembers mode | `TextView`. | kit | M | `TextFileView`, `HighlightsView` (`MarkdownViewMenu`) |
+| `file.patch` | Patch viewer | Unified changes, folding by file, Find and Raw text | gpui-kit Diff and the file editor | kit | M | none |
 | `file.editor` | Text editor | Edit raw, autosave, ⌘S, line numbers | gpui-kit code editor, with autosave ours (unverified that it shows line numbers). | kit | L | `TextFileView`, `LineNumberRuler` |
 | `file.find` | Find in file | Native find bar in the editor | Drawn find bar over the code editor (unverified whether the editor already has one). | build | M | `TextFileView` |
 | `file.conflict` | Conflict bar | Take the file's or Keep mine | Drawn, from `TextFileDocument` and file watching. | build | S | `TextFileView` (`ConflictBar`), `TextFileDocument` |

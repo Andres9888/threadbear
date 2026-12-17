@@ -91,6 +91,7 @@ large_enum_variant = "allow" # Boxing to even out variants costs an allocation f
 # 18 Nov: "why doesn't the up arrow bring you to the start of text box ...
 # but it does in other apps?").
 [patch.crates-io]
+# Diff exposes its displayed lines and paints the current Find match (docs/gpui-port.md).
 gpui-component = { path = "vendor/gpui-component" }
 gpui-base = { path = "vendor/gpui-base" }
 # gpui-pre 0.3.11 as published, with file drags switching out of keyboard
