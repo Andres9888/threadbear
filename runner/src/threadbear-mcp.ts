@@ -312,6 +312,7 @@ export function buildThreadbearTools(
     memory?: () => MemoryToolControl | undefined;
     // Project tasks (project-tasks-store.ts), offered while that experiment is on.
     tasks?: () => TaskControl | undefined;
+    multiReview?: boolean;
   } = {},
 ) {
   const codex = opts.provider === 'codex';
@@ -980,12 +981,14 @@ export function buildThreadbearTools(
   const reviewTools = [
     tool(
       'show_options',
-      'Shows visual or audible options (images, videos, sounds or HTML mockups) on the comparison canvas. Word options (names, plans, approaches, shortlists) go in your reply. HTML starts as a snapshot; Interact runs a single self-contained offline file, including buttons, tabs, toggles and local state, in the sealed live-pages runtime. Put other screens or states in shots, never separate options. Users can pick several or none, mark pictures and reply. Returns promptly with a review ID; finish your turn and their answer arrives later. Reference options cannot be picked.',
+      (opts.multiReview ? 'For related decisions use ONE review. Set question (tab name) on every option, ids unique across tabs, suggested:true for one per tab instead of recommended. One pick per tab, one reply. ' : 'Users can pick several or none. ') +
+      'Compare pictures, clips, sounds or offline HTML. Word choices go in your reply. Put other states of one option in shots. Users can mark pictures and reply. Returns a review ID. Finish your turn, the answer arrives later.',
       {
         title: z.string().min(1).max(200).describe('What the user is reviewing.'),
         note: z.string().max(4000).optional().describe('A short lead, markdown: **bold** what matters.'),
         recommended: z.string().max(200).optional().describe('Id of the option you would pick (why goes in its note).'),
         options: z.array(z.object({
+          ...(opts.multiReview ? { question: z.string().min(1).max(60).optional(), suggested: z.boolean().optional() } : {}),
           id: z.string().min(1).max(200).describe('Stable option ID, such as A or B.'),
           title: z.string().min(1).max(200),
           path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML stays a snapshot until Interact on the canvas: use a single self-contained offline file with buttons, tabs, toggles or local state; no network, dialogs, navigation, popups or printing. Or give shots.'),
@@ -1005,6 +1008,7 @@ export function buildThreadbearTools(
         if (!control.createReview) throw new Error('This runner does not support image reviews yet.');
         // Marks are checked by the runner (reviews.ts agentMarks).
         const { review } = await control.createReview(selfId, input as Parameters<Runner['createReview']>[1]);
+        if (review.options.some(o => o.question)) return `Review ${review.id}: ${review.title}. Link review:${review.id} from one end_turn ask. Do not repeat the options as answer buttons. Wait for one reply across tabs.${oversizeShotsNote(review)}`;
         return `Review ${review.id}: ${review.title} (${review.options.length} options). The user can compare them and send their picks and a reply. You can finish this turn; their reply will arrive as a later message. To open it from an end_turn ask, link to review:${review.id}.${REVIEW_NOTE}${oversizeShotsNote(review)}`;
       }),
     ),
@@ -3161,13 +3165,13 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
     instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects) }),
-    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks }),
+    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview }),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));
   return server;

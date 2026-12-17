@@ -408,6 +408,8 @@ impl AskAnswer {
 /// A draft is saved separately from submission (`ReviewDraft`).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ReviewDraft {
+    pub none_for: Vec<String>,
+    pub later: Vec<String>,
     pub picked_ids: Vec<String>,
     pub notes: BTreeMap<String, String>,
     pub reply: Option<String>,
@@ -462,7 +464,17 @@ impl ReviewDraft {
                     .collect()
             })
             .unwrap_or_default();
+        let questions = |key| {
+            strings_strict(c, key)
+                .unwrap_or_default()
+                .into_iter()
+                .take(REVIEW_OPTIONS_MAX)
+                .map(|q| review_text(q, 60))
+                .collect()
+        };
         Some(ReviewDraft {
+            none_for: questions("noneFor"),
+            later: questions("later"),
             picked_ids,
             notes,
             reply: string(c, "reply").map(|r| review_text(r, REVIEW_REPLY_MAX)),
@@ -682,6 +694,8 @@ impl ReviewShot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReviewOption {
+    pub question: Option<String>,
+    pub suggested: bool,
     pub id: String,
     pub title: String,
     pub note: Option<String>,
@@ -733,6 +747,10 @@ impl ReviewOption {
         // sends this, and Open live hands it to the system.
         let url = string(c, "url").filter(|u| is_web_address(u));
         Some(ReviewOption {
+            question: string(c, "question")
+                .filter(|q| !q.is_empty())
+                .map(|q| review_text(q, 60)),
+            suggested: boolean(c, "suggested").unwrap_or(false),
             id,
             title,
             note,
@@ -894,6 +912,26 @@ impl ReviewAnswer {
                 text: format!("Picked {}: {what}", picks.join(" + ")),
             });
             rest = &rest[end..];
+        }
+        for (questions, answer) in [
+            (&response.none_for, "None of these."),
+            (
+                &response.later,
+                "Still open. Leave this decision to the user.",
+            ),
+        ] {
+            for question in questions {
+                rest = rest.strip_prefix(&format!("\n\n{question}: {answer}"))?;
+                lines.push(ReviewAnswerLine {
+                    label: question.clone(),
+                    text: if response.later.contains(question) {
+                        "Decide later"
+                    } else {
+                        "None of these"
+                    }
+                    .into(),
+                });
+            }
         }
         if response.none {
             rest = rest.strip_prefix("\n\nPicked none of them.")?;

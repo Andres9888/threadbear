@@ -2911,7 +2911,8 @@ function buildRemoteReview(raw: Record<string, unknown>, assets: Map<string, Ima
     const firstImage: ImageRef = shots[0]?.image ?? { path: '', mediaType: 'image/png' };
     return {
       id: String(opt.id ?? ''),
-      title: String(opt.title ?? ''),
+      title: String(opt.optionTitle ?? opt.title ?? ''),
+      ...(typeof opt.question === 'string' ? {question:opt.question, suggested:opt.suggested===true} : {}),
       ...(typeof opt.note === 'string' ? { note: opt.note } : {}),
       ...(opt.reference === true ? { reference: true } : {}),
       image: firstImage,

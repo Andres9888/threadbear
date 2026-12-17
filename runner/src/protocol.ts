@@ -825,7 +825,7 @@ type CodexTurnUsage = {
 // window went in as its file path).
 // marks: Mike's own marks on the pictures,
 // each placed by a [Mark N] marker in reply.
-export type ReviewDraft = { pickedId?: string; pickedIds?: string[]; notes: Record<string, string>; reply?: string; images?: ImageRef[]; none?: true; marks?: ReviewUserMark[] };
+export type ReviewDraft = { noneFor?: string[]; later?: string[]; pickedId?: string; pickedIds?: string[]; notes: Record<string, string>; reply?: string; images?: ImageRef[]; none?: true; marks?: ReviewUserMark[] };
 
 // Marks on a picture (docs/protocol/events.md
 // "Marks: the canvas"). box: x0, y0, x1, y1 as fractions of the picture
@@ -857,7 +857,7 @@ export type DesignReview = {
   // image is the option's first shot, kept for clients that only show one.
   // shots, when given, is every shot in order, image included. url: the
   // option running live, to open beside the pictures.
-  options: { id: string; title: string; note?: string; reference?: boolean; image: ImageRef; shots?: ReviewShot[]; url?: string }[];
+  options: { id: string; title: string; question?: string; suggested?: boolean; note?: string; reference?: boolean; image: ImageRef; shots?: ReviewShot[]; url?: string }[];
   status: 'pending' | 'answered' | 'cancelled' | 'superseded';
   revision: number;
   createdAt: string;

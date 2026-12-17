@@ -425,6 +425,14 @@ picture, and how far into a clip: your next message tells the agent, so it knows
 which one you mean, and × leaves it out. A message sent with nothing ticked is
 an ordinary message, as before.
 
+With **Tabbed comparisons** on, an agent can ask several visual questions
+in one review. On desktop, switch tabs to compare options for each question.
+A new pick replaces the old one on that tab. Send once from the message box.
+For a local review, **None of these** turns down the choices on that tab.
+**Decide later** keeps it in a new review while you send the other answers.
+A message with no picks leaves these questions open. The phone and website
+show each question in the option names. Pick one per question to send there.
+
 Short tables in replies stay aligned with the prose and as wide as their words
 need. Wide tables, wide Mermaid diagrams, and wide or expanded HTML pages grow
 symmetrically past the reading column when the window has room, and wide tables

@@ -5611,6 +5611,13 @@ function loadFixtures() {
         event.threadId = summary.id;
         if (event.images) event.images = fixPaths(event.images);
         if (event.type === 'review.updated') event.review.options = event.review.options.map((option) => ({ ...option, image: fixPaths([option.image])[0] }));
+        if (event.type === 'review.updated' && process.env.TB_MOCK_REVIEW_TABS) {
+          for (const option of event.review.options) {
+            option.question = ['A','B'].includes(option.id) ? 'Account' : 'Fallback';
+            if (option.id === 'B' || option.id === 'C') option.suggested = true;
+          }
+          delete event.review.recommended;
+        }
         if (event.type === 'review.updated' && process.env.TB_MOCK_REVIEW_NOTES) addCanvasMarks(event.review);
         return event;
       });

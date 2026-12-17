@@ -24,7 +24,8 @@ import { makePng } from '../helpers/png.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 
-test('phone reads review previews and submits a revision-checked answer through Convex', phoneReviewScenario);
+test('phone reads review previews and submits a revision-checked answer through Convex', () => phoneReviewScenario());
+test('phone receives named questions and sends both choices in one review', () => phoneReviewScenario(true));
 
 type Route = 'relay' | 'phone';
 type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState';
