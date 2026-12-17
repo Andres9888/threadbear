@@ -30,11 +30,11 @@
   ],
   "added": [],
   "changed": [
-    "Start a chat on your iPhone with no signal or while your Mac sleeps. The phone shows it hasn’t sent yet and sends it once it can.",
+    "Start a text chat on your phone with no signal or while your Mac sleeps. The phone shows it hasn’t sent yet and sends it once it can. Photos and videos still need a connection.",
     "When a connector lives on another of your computers, its sign-in and approval prompts now show in the thread that asked."
   ],
   "fixed": [
-    "An app update no longer restarts Threadbear while you’re dictating an answer. A card with several questions also comes back on the one you were on.",
+    "On a Mac, an app update no longer restarts Threadbear while Voice Type is recording or pasting an answer. A card with several questions also comes back on the one you were on.",
     "Scrolling the review window with the mouse wheel no longer gets stuck on an HTML option.",
     "A Grok reply that arrives after a background task finishes no longer gets mixed up with your next message.",
     "Antigravity no longer warns about its model list when the Mac is locked and its sign-in can’t be read.",
@@ -43,7 +43,7 @@
       "text": "Runner settings saved by a Windows editor no longer lose the runner’s port.",
       "credit": "flow4b"
     },
-    "On a self-hosted backend, pages with data share one visitor limit unless you’ve set up a proxy that passes each visitor’s address.",
+    "On a self-hosted backend, pages with data now share one visitor limit. To count visitors separately, put a proxy in front that replaces each visitor’s forwarded address and set ARTIFACT_TRUST_PROXY=1 on the backend.",
     "Security: moving a thread between computers could overwrite another Claude session’s memory, a move approved for a network repo could copy from a local folder instead, and Claude threads with restricted access could read the long-lived login tokens."
   ]
 }
