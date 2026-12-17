@@ -758,7 +758,12 @@ once you allow it, a patch from a repo you haven't trusted waits for you in Patc
 On macOS and Linux, shell commands in Ask before edits, Auto and Plan first run
 inside Claude Code's OS sandbox so they can't reach Threadbear's secrets, its
 self-updating checkout or its protected `.threadbear` patch folders (everywhere
-on macOS; the thread's folder, its parents and home on Linux). Claude's sandbox
+on macOS; the thread's folder, its parents and home on Linux). On a Mac the
+sandbox still lets them reach the system's network settings and certificate
+checks, so a local backend (a local Convex deployment, say), `gh` and Git over
+HTTPS work in these threads. Git over SSH goes through the sandbox's proxy, so
+it reaches the server, with keys from your SSH agent; a plain `ssh` to a
+machine is blocked there, so use Full access for that. Claude's sandbox
 also blocks reading `~/.ssh` and other credential stores by default and keeps
 `.git/config` read-only (so `git push -u` fails even when
 `git push origin HEAD` works). To let restricted threads use SSH keys, add

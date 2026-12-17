@@ -105,6 +105,16 @@ export function sdkPermissionMode(mode: PermissionMode): 'bypassPermissions' | '
   return mode === 'full' ? 'bypassPermissions' : 'default';
 }
 
+// The only Mach services a restricted shell on a Mac may look up beyond the
+// sandbox's own list (Mike, 17 Dec 2026): configd answers SystemConfiguration
+// (a local Convex backend and other reqwest-based programs abort without it),
+// trustd checks certificates (gh and other Go tools fail TLS without it).
+// trustd fetches certificate and revocation URLs for the caller, a way to
+// send data out, but no more than the '*' domains already allow. Neither
+// lets a caller read or write a file of its choosing. Exact names, never a
+// prefix.
+const MAC_MACH_SERVICES = ['com.apple.SystemConfiguration.configd', 'com.apple.trustd.agent'];
+
 // How many end_turn calls are refused for one message the CLI hasn't handed
 // over. The CLI hands every waiting message over with the first refusal's
 // result (two sent together both started then, 13 Nov 2026), so the second is
@@ -1110,7 +1120,7 @@ class ClaudeSession implements AgentSession {
       allowUnsandboxedCommands: false, excludedCommands: [],
       enableWeakerNestedSandbox: false, allowNestedUserNamespaces: false, allowAppleEvents: false,
       filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...new Set([...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies(), ...outside])], disabled: false },
-      network: { allowedDomains: ['*'], allowAllUnixSockets: true, allowLocalBinding: true },
+      network: { allowedDomains: ['*'], allowAllUnixSockets: true, allowLocalBinding: true, ...(this.platform === 'darwin' ? { allowMachLookup: MAC_MACH_SERVICES } : {}) },
     };
   }
 

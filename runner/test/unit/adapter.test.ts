@@ -1470,6 +1470,34 @@ test('Ask shells use a mandatory secrets sandbox and refuse escape flags', async
   await session.end();
 });
 
+// On a Mac the runner asks the sandbox to let shells look up two system
+// services: the SystemConfiguration store (a local Convex backend and other
+// reqwest-based programs abort without it) and certificate checks (gh and
+// other Go tools fail TLS without trustd). Mike, 17 Dec 2026.
+test('the sandbox settings sent on a Mac name exactly configd and trustd, Linux names none, and the file denies and escape flags are unchanged', async () => {
+  const home = tmpDir();
+  const mac = start([], { env: { THREADBEAR_HOME: home } }, MAC);
+  const sandbox = mac.state.options.sandbox;
+  assert.deepEqual(sandbox.network.allowMachLookup, ['com.apple.SystemConfiguration.configd', 'com.apple.trustd.agent']);
+  assert.equal(sandbox.enableWeakerNetworkIsolation, undefined, 'trustd comes through allowMachLookup alone');
+  assert.equal(sandbox.allowUnsandboxedCommands, false);
+  assert.deepEqual(sandbox.excludedCommands, []);
+  assert.equal(sandbox.allowAppleEvents, false);
+  assert.ok(sandbox.filesystem.denyRead.includes(path.join(home, 'secrets')));
+  for (const p of [path.join(home, 'secrets'), path.join(home, 'tools'), PATCH_FOLDER_GLOB]) assert.ok(sandbox.filesystem.denyWrite.includes(p), p);
+  // A mode switch sends the same list.
+  await mac.session.setPermissionMode('full');
+  await mac.session.setPermissionMode('auto');
+  assert.deepEqual((mac.state.flags.at(-1) as { sandbox: { network: { allowMachLookup: string[] } } }).sandbox.network.allowMachLookup, sandbox.network.allowMachLookup);
+  mac.state.close!();
+  await mac.session.end();
+  // Linux has no Mach services, so the setting isn't sent there.
+  const linux = start([], { env: { THREADBEAR_HOME: tmpDir() } }, { platform: 'linux' });
+  assert.equal(linux.state.options.sandbox.network.allowMachLookup, undefined);
+  linux.state.close!();
+  await linux.session.end();
+});
+
 // What the runner runs or reads outside its data folder (the email
 // watcher's scripts, where a linked runner.json leads) is denied a shell
 // below Full access as the folder is, and its edit tools are refused
@@ -1512,6 +1540,7 @@ test("below Full no shell or edit may write the email watcher's scripts or a lin
   assert.equal(state.flags.length, before + 1, 'the sandbox was told once');
   const told = (state.nativeSandbox as { filesystem: { denyWrite: string[] } }).filesystem.denyWrite;
   for (const p of [later, path.dirname(later), script]) assert.ok(told.includes(p), p);
+  assert.deepEqual((state.nativeSandbox as { network: { allowMachLookup: string[] } }).network.allowMachLookup, ['com.apple.SystemConfiguration.configd', 'com.apple.trustd.agent'], 'the resend keeps the Mach list');
   await hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'b2', tool_input: { command: 'echo hi' } });
   assert.equal(state.flags.length, before + 1, 'and not again while nothing changes');
   state.close!();
