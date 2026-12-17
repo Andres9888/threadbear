@@ -1592,7 +1592,8 @@ test("below Full no edit may write the email watcher's scripts or a linked runne
 });
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
-const rulesSay = (f: unknown) => JSON.stringify((f as { autoMode?: unknown } | undefined)?.autoMode ?? '');
+// The rules' own words, not JSON: a Windows path's backslashes would be doubled there.
+const rulesSay = (f: unknown) => Object.values((f as { autoMode?: Record<string, string[]> } | undefined)?.autoMode ?? {}).flat().join('\n');
 
 // Refreshing auto mode's rules is best effort and nothing waits for it
 // (Codex's and Gemini's second reviews, 17 Dec 2026): a call goes ahead
