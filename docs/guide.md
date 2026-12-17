@@ -635,9 +635,12 @@ To paste a picture instead, right-click it in the transcript and choose
 Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
 in the panel's bar.
 
-On the desktop, click a picture in a reply to see it over the window, with
-arrows (or the left and right keys) through that message's other pictures
-and Escape to close. There, and for a picture showing in the side pane, pinch
+On the desktop, a picture on its own between paragraphs in a reply has
+a thin frame that lights up under the pointer. Click it to see it over the
+window and press Escape to close. When you open a picture from a grid,
+use the arrows or the left and right keys to see the others in the grid.
+
+In the viewer or the side pane, pinch
 or ⌘-scroll to zoom in on the point under your fingers, up to eight times
 the fitted size (or the picture's actual size, if that's bigger). Once it's
 zoomed in, drag or scroll with two fingers to move around it. Double-click

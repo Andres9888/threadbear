@@ -954,6 +954,7 @@ impl ThreadPane {
         };
         let text = self
             .linked_text(&doc, &row.id, cx)
+            .when(local, |text| text.plugin(markdown::pictures::Pictures))
             .plugin(crate::task_pills::Pills {
                 row: row.id.clone(),
                 tasks,
