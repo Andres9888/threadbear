@@ -6,6 +6,7 @@ import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
 import { useInbox } from './inbox';
+import type { ThreadRow } from './sections';
 import { errorText } from './command';
 import { Mark, useTicks } from './project-tasks-view';
 import { cleanTitle, isClosed, statusOf, threadLive, withTicks, TASK_TITLE_MAX, type ProjectTask, type Status } from './project-tasks';
@@ -50,6 +51,14 @@ function RunnerTasks({ token, runnerId }: Runner) {
   const live = useLiveQuery(api.phone.allTasks, { token, runnerId });
   const projects = useLiveQuery(api.phone.projects, { token });
   const threads = (useInbox() ?? []).filter((t) => t.runnerId === runnerId);
+  if (!live || !projects) return <div className="muted pad">Loading…</div>;
+  const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
+  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} />;
+}
+
+// The page itself, given the runner's tasks (web/tasks-fixture.html shows it
+// on sample ones).
+export function TasksPage({ token, runnerId, live, names, threads }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[] }) {
   const [selected, select] = useState<string>();
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
@@ -59,8 +68,6 @@ function RunnerTasks({ token, runnerId }: Runner) {
     keepView(v);
     saveView(v);
   };
-  if (!live || !projects) return <div className="muted pad">Loading…</div>;
-  const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
   const tags = [...new Set(live.flatMap((t) => t.tags ?? []))].sort();
   const task = live.find((t) => t.id === selected);
   const query = search.trim().toLowerCase();

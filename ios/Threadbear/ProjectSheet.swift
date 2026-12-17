@@ -389,7 +389,8 @@ struct TaskWorkspaceSheet: View {
     @ViewBuilder private func list(_ tasks: [PhoneTask], runner: String, now: Date) -> some View {
         let all = pairs(tasks)
         let lines = TaskView.lines(all, all: all, show: show, sort: sort)
-        let names = model.projectList.filter { $0.runnerId == runner }.map { (id: $0.id, title: $0.title) }
+        // A project with no runner on it (an older backend's) still names its tasks.
+        let names = model.projectList.filter { $0.runnerId == runner || $0.runnerId == nil }.map { (id: $0.id, title: $0.title) }
         ForEach(TaskView.sections(lines, group: group, projects: names)) { section in
             Section {
                 ForEach(TaskView.rows(section.lines, all: all, unfolded: unfolded, show: show, now: now)) { row in
@@ -440,6 +441,7 @@ struct TaskWorkspaceSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .tint(.secondary)
                 .accessibilityLabel("\(open ? "Hide" : "Show") subtasks of \(t.title)")
             } else {
                 Color.clear.frame(width: 16, height: 1)
