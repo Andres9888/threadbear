@@ -10,6 +10,6 @@ Set up Slack for my agents.
    tb rpc connectors.saveClient '{"id":"{{id}}","clientIdFile":"<Client ID file>","secretFile":"<Client Secret file>"}'
    (with "clientId":"<the ID>" in place of clientIdFile if you read it off the page). Threadbear keeps them privately and adds Slack. If tb says this needs the user's OK, ask them to switch this thread to Auto or Full access, then run it again. If it says an answer has gone or doesn't look right, ask for that one again.
 4. Ask them to click Connect beside Slack in Settings > Connectors, then Allow on Slack's page (a second Allow: this one is Threadbear signing in). Then check:
-   tb rpc connectors.setupStatus '{"id":"{{id}}"}'
+   tb rpc connectors.serviceStatus '{"id":"{{id}}"}'
    "connected" means it worked. "signed_out" means they haven't clicked Allow yet or it failed: say what the message says, if there is one.
 5. Tell them it's done: new threads can read and search their public channels and save drafts for them to send. Sending or scheduling a message asks them first.

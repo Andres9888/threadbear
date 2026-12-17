@@ -519,7 +519,7 @@ never opens the sign-in (that hands the browser a connector admin session).
 The app, or `tb` outside a thread, may also pass `clientSecret`, opens the
 sign-in, and may replace a signed-in service's app, which signs it out.
 Only a catalog entry for the service's own server (Slack's
-`https://mcp.slack.com/mcp`) takes keys. `connectors.setupStatus` (`id`) returns that
+`https://mcp.slack.com/mcp`) takes keys. `connectors.serviceStatus` (`id`) returns that
 service's `id`, `state` and `message?`, for any thread. A client that doesn't
 know `setup` shows the row with Add, which then says to set it up first. Local held calls use thread approval cards.
 On hosts with provider limits,

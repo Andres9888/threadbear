@@ -128,7 +128,7 @@ const READS = [
   'threads.highlights', 'prWatch.list', 'threads.commands', 'threads.contextUsage', 'buttons.list', 'reviews.list', 'reviews.get', 'pools.list',
   'schedules.list', 'schedules.preview', 'runners.list', 'runners.stats', 'remoteThreads.list', 'projects.list', 'projects.get',
   'instructions.get', 'librarian.status', 'settings.get', 'starredModels.get', 'userPrefs.get', 'runner.status', 'upstream.status',
-  'clis.list', 'connectors.status', 'connectors.setupStatus', 'plugins.list', 'usage.stats', 'media.import',
+  'clis.list', 'connectors.status', 'connectors.serviceStatus', 'plugins.list', 'usage.stats', 'media.import',
 ];
 
 test('the reads, and only these, are open to every thread as they are asked: any mode, held back by an email, or one the runner no longer has', () => {

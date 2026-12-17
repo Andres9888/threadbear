@@ -56,7 +56,7 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'upstream.status',
   'clis.list',
   'connectors.status',
-  'connectors.setupStatus',
+  'connectors.serviceStatus',
   'plugins.list',
   'usage.stats',
   'media.import',

@@ -2016,7 +2016,7 @@ async function main(): Promise<void> {
     runner.dropSpare('shared connections changed');
     return saved;
   };
-  methods['connectors.setupStatus'] = (params) => {
+  methods['connectors.serviceStatus'] = (params) => {
     if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
     return shared.setupStatus(params.id);
   };
