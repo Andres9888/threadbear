@@ -1131,20 +1131,27 @@ impl TaskCapture {
 impl Render for TaskCapture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = style::hover_fill(cx);
-        let title = tipped_as(
-            div().id("task-capture-title").min_w_0().flex_1(),
-            "Type a task and press Return to save to Backlog",
-            Role::GenericContainer,
-        )
-        .child(Input::new(&self.input).disabled(self.saving));
-        let save = |label: &'static str, cx: &mut Context<Self>| {
+        let title = |end: Option<AnyElement>| {
+            let input = Input::new(&self.input).disabled(self.saving);
+            tipped_as(
+                div().id("task-capture-title").min_w_0().flex_1(),
+                "Type a task and press Return to save to Backlog",
+                Role::GenericContainer,
+            )
+            .child(match end {
+                Some(end) => input.suffix(end),
+                None => input,
+            })
+        };
+        // `inline`: inside the page's one-line box, so it fits the box's height.
+        let save = |label: &'static str, inline: bool, cx: &mut Context<Self>| {
             tipped(
                 div()
                     .id("task-capture-save")
                     .flex_none()
-                    .rounded(px(6.))
-                    .px(px(12.))
-                    .py(px(6.))
+                    .rounded(px(if inline { 5. } else { 6. }))
+                    .px(px(if inline { 8. } else { 12. }))
+                    .py(px(if inline { 1. } else { 6. }))
                     .cursor_pointer()
                     .bg(style::sidebar_selected(cx))
                     .hover(move |s| s.bg(hover))
@@ -1167,9 +1174,9 @@ impl Render for TaskCapture {
                     div()
                         .id("new-workspace-task")
                         .flex_none()
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .py(px(6.))
+                        .rounded(px(5.))
+                        .px(px(6.))
+                        .py(px(1.))
                         .bg(style::chip_fill(cx))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
@@ -1183,13 +1190,15 @@ impl Render for TaskCapture {
                         app.update(cx, |app, cx| app.open_task_capture(window, cx));
                     }
                 }))
+                .into_any_element()
             } else {
-                save(if self.saving { "Saving…" } else { "Save ↵" }, cx)
+                save(if self.saving { "Saving…" } else { "Save ↵" }, true, cx).into_any_element()
             };
+            // Both sit inside the box, at its end.
             return v_flex()
                 .w_full()
                 .gap(px(10.))
-                .child(h_flex().w_full().gap(px(8.)).child(title).child(end))
+                .child(h_flex().w_full().child(title(Some(end))))
                 .when_some(self.error.clone(), |el, error| {
                     el.child(div().text_color(cx.theme().danger).child(error))
                 })
@@ -1220,7 +1229,7 @@ impl Render for TaskCapture {
                     .text_color(style::secondary_text(cx))
                     .child("New task"),
             )
-            .child(h_flex().w_full().child(title))
+            .child(h_flex().w_full().child(title(None)))
             .child(
                 tipped_as(
                     div().id("task-capture-description").w_full(),
@@ -1246,6 +1255,7 @@ impl Render for TaskCapture {
                         } else {
                             "Save task ↵"
                         },
+                        false,
                         cx,
                     )),
             )

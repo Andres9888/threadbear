@@ -55,7 +55,8 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     /// for the new thread sheet's runner picker. Left out of the usual samples.
     /// `queued`: with the runner offline, a3 already has two messages
     /// waiting for it, for the screenshots.
-    public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Bool = false, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false) {
+    /// `tasks`: the Mac has the Tasks experiment on, so the Inbox offers the Tasks sheet.
+    public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Bool = false, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false, tasks: Bool = false) {
         let sample = Self.sample(now: now)
         threadsById = Dictionary(uniqueKeysWithValues: sample.threads.map { ($0.threadId, $0) })
         messagesById = sample.messages
@@ -100,6 +101,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                                   lastSeenAt: runnerOnline && !runners ? now : now.addingTimeInterval(-3 * 3600),
                                   placed: runners ? true : nil, main: true,
                                   usagePools: Self.samplePools, defaults: Self.sampleDefaults)]
+        runnerList[0].taskWorkspace = tasks ? true : nil
         if runners {
             runnerList += [PhoneRunner(runnerId: "mini", name: "Mac mini", version: "0.1.0", lastSeenAt: now, placed: true,
                                        usagePools: Self.samplePools, defaults: Self.sampleDefaults),
@@ -620,6 +622,10 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     public func projects() -> AsyncThrowingStream<[PhoneProject], Error> {
         watch { Self.sampleProjects }
+    }
+
+    public func allTasks(runnerId: String) -> AsyncThrowingStream<[PhoneTask], Error> {
+        watch { [unowned self] in lock.withLock { taskList } }
     }
 
     public func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error> {
@@ -1295,15 +1301,20 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         PhoneProject(id: "p_site", title: "Website", icon: PhoneProjectIcon(symbol: "globe", by: "librarian")),
     ]
 
-    /// The Garden planner's tasks, for the project sheet.
-    public static let sampleTasks: [PhoneTask] = [
-        PhoneTask(id: "t_garden01", number: 1, projectId: "p_garden", title: "Plant list for the shady bed", state: .doing, owner: .init(kind: "agent")),
-        PhoneTask(id: "t_garden02", number: 2, projectId: "p_garden", type: .question, title: "Raised beds or straight into the ground", owner: .init(kind: "you")),
-        PhoneTask(id: "t_garden03", number: 3, projectId: "p_garden", title: "Price up the timber", state: .waiting, owner: .init(kind: "person", name: "Sam")),
-        PhoneTask(id: "t_garden04", number: 4, projectId: "p_garden", title: "Watering rota", parentId: "t_garden01"),
-        PhoneTask(id: "t_garden05", number: 5, projectId: "p_garden", title: "Sketch the layout"),
-        PhoneTask(id: "t_garden06", number: 6, projectId: "p_garden", title: "Measure the plot", state: .done, closedAt: "2026-11-30T10:00:00Z"),
-    ]
+    /// The Garden planner's tasks, for the project sheet and the Tasks
+    /// sheet, added an hour or so apart, the highest number last.
+    public static let sampleTasks: [PhoneTask] = {
+        let f = ISO8601DateFormatter()
+        func ago(_ hours: Double) -> String { f.string(from: Date().addingTimeInterval(-hours * 3600)) }
+        return [
+            PhoneTask(id: "t_garden01", number: 1, projectId: "p_garden", title: "Plant list for the shady bed", state: .doing, owner: .init(kind: "agent"), priority: "high", by: "you", createdAt: ago(30), updatedAt: ago(1)),
+            PhoneTask(id: "t_garden02", number: 2, projectId: "p_garden", type: .question, title: "Raised beds or straight into the ground", owner: .init(kind: "you"), by: "agent", createdAt: ago(26), updatedAt: ago(26)),
+            PhoneTask(id: "t_garden03", number: 3, projectId: "p_garden", title: "Price up the timber", state: .waiting, owner: .init(kind: "person", name: "Sam"), due: "2026-12-20", by: "you", createdAt: ago(20), updatedAt: ago(5)),
+            PhoneTask(id: "t_garden04", number: 4, projectId: "p_garden", title: "Watering rota", parentId: "t_garden01", by: "agent", createdAt: ago(8), updatedAt: ago(8)),
+            PhoneTask(id: "t_garden05", number: 5, projectId: "p_garden", title: "Sketch the layout", by: "you", createdAt: ago(3), updatedAt: ago(3)),
+            PhoneTask(id: "t_garden06", number: 6, projectId: "p_garden", title: "Measure the plot", state: .done, closedAt: "2026-11-30T10:00:00Z", by: "you", createdAt: ago(50), updatedAt: ago(40)),
+        ]
+    }()
 
     static func sample(now: Date) -> (threads: [PhoneThread], messages: [String: [PhoneMessage]], schedules: [PhoneSchedule]) {
         func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }

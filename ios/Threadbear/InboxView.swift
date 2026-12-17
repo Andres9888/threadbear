@@ -194,6 +194,8 @@ struct InboxView: View {
                     if projectShown == nil, let i = args.firstIndex(of: "-ThreadbearProject"), i + 1 < args.count {
                         projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
                     }
+                    // `-ThreadbearTasks`: start with the Tasks sheet open, for screenshots.
+                    if args.contains("-ThreadbearTasks") { tasksShown = true }
                 }
                 .sheet(isPresented: $composing, onDismiss: {
                     composeText = ""

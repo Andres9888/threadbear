@@ -1670,7 +1670,9 @@ Short-lived suggestions disappear after 30 minutes and others after a week.
 
 With a connected runner, open the checklist in the iPhone Inbox or **Tasks**
 on the signed-in website. With an internet connection you can save a task
-or comment there even while the Mac sleeps.
+or comment there even while the Mac sleeps. Both show the same list as the
+Mac, newest added first, with the same sort, group and show choices (the
+iPhone keeps them in one menu at the top left). Each remembers its own.
 
 ## Projects
 <!-- slug: projects -->
