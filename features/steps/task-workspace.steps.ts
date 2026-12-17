@@ -133,8 +133,19 @@ Then('a dialog offers {string}', async function (this: ThreadbearWorld, list: st
   }
 });
 
+// The dialog slides in, and a press while it moves can miss the button (17 Dec:
+// CI's Delete did nothing). So once a press has had a second to close it,
+// press again, until no dialog offers the button.
 When('I press {string} in the dialog', async function (this: ThreadbearWorld, title: string) {
-  await this.app.do({ cmd: 'click', title });
+  const offered = async () => (JSON.parse(okValue(await this.app.do({ cmd: 'dialogs' }))) as string[]).some((d) => d.split(', ').includes(title));
+  for (let press = 0; press < 5; press++) {
+    okValue(await this.app.do({ cmd: 'click', title }));
+    for (const waitUntil = Date.now() + 1_000; Date.now() < waitUntil;) {
+      await new Promise((r) => setTimeout(r, 100));
+      if (!(await offered())) return;
+    }
+  }
+  throw new Error(`pressing ${title} left the dialog up`);
 });
 
 Then('the runner has no task {string}', async function (this: ThreadbearWorld, title: string) {
