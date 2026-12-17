@@ -24,8 +24,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use threadbear_core::project_tasks::{Priority, ProjectTask, Status, WorkKind};
 use threadbear_core::task_capture::{
-    due_label, guess_project, priority_for_key, rank_choices, suggested_projects, today, DuePreset,
-    NaiveDate, ProjectWords, PRIORITY_ROWS,
+    captured_task, due_label, guess_project, priority_for_key, rank_choices, suggested_projects,
+    today, DuePreset, NaiveDate, ProjectWords, PRIORITY_ROWS,
 };
 
 /// One of the chips' menus.
@@ -120,14 +120,17 @@ impl Suggestion {
     }
 }
 
-/// Both entry points create a task only. A failed write leaves the title and
+/// Both entry points create a task only. A failed write leaves the text and
 /// selections intact so they can be corrected or retried.
 pub(crate) struct TaskCapture {
     app: WeakEntity<Threadbear>,
     modal: bool,
     dialog_focus: Option<FocusHandle>,
+    /// The Tasks page's one-line box.
     pub(crate) input: Entity<InputState>,
-    description: Entity<TextareaState>,
+    /// The dialog's one box, for a title or a whole dictated paragraph
+    /// (`captured_task` splits it on save).
+    body: Entity<TextareaState>,
     search: Entity<InputState>,
     projects: Vec<String>,
     /// Set while `projects` is the box's own guess, not Mike's pick.
@@ -164,10 +167,11 @@ impl TaskCapture {
             "Add a task for later…"
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let description = cx.new(|cx| {
+        let body = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
-                .placeholder("Add description…")
+                .submit_on_enter(true)
+                .placeholder(placeholder)
         });
         let search = cx.new(|cx| InputState::new(window, cx));
         let mut subs = vec![
@@ -176,13 +180,11 @@ impl TaskCapture {
                 InputEvent::Change => this.title_changed(cx),
                 _ => {}
             }),
-            cx.subscribe_in(&description, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter {
-                    secondary: true, ..
-                } = event
-                {
-                    this.save(window, cx);
-                }
+            // Shift-Return adds a line, and says so with a PressEnter too.
+            cx.subscribe_in(&body, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.save(window, cx),
+                InputEvent::Change => this.title_changed(cx),
+                _ => {}
             }),
             cx.subscribe_in(&search, window, |this, _, event, _, cx| {
                 if let InputEvent::Change = event {
@@ -207,7 +209,7 @@ impl TaskCapture {
             modal,
             dialog_focus: None,
             input,
-            description,
+            body,
             search,
             projects: Vec::new(),
             suggestion: None,
@@ -310,8 +312,13 @@ impl TaskCapture {
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
-        self.input.update(cx, |s, cx| s.focus(window, cx));
-        crate::web_panels::keyboard_to_app(window);
+        if self.modal {
+            self.body.update(cx, |s, cx| s.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
+        } else {
+            self.input.update(cx, |s, cx| s.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
+        }
         cx.notify();
     }
 
@@ -527,8 +534,17 @@ impl TaskCapture {
         cx.notify();
     }
 
-    /// Sets what the box starts with: the title (the full text goes in the
-    /// description when it doesn't fit) and the projects it suggests.
+    /// What's typed in the box this form shows.
+    fn typed(&self, cx: &App) -> String {
+        if self.modal {
+            self.body.read(cx).value().to_string()
+        } else {
+            self.input.read(cx).value().to_string()
+        }
+    }
+
+    /// Sets what the dialog starts with: the text, all of it, and the
+    /// projects it suggests.
     pub(crate) fn prefill(
         &mut self,
         text: &str,
@@ -545,13 +561,8 @@ impl TaskCapture {
             });
         }
         if !text.is_empty() {
-            let title = suggestion_title(text);
-            if text != title {
-                self.description
-                    .update(cx, |d, cx| d.set_value(text.to_owned(), window, cx));
-            }
-            self.input
-                .update(cx, |input, cx| input.set_value(title, window, cx));
+            self.body
+                .update(cx, |b, cx| b.set_value(text.to_owned(), window, cx));
         }
         // The app is mid-update while it opens the box, so the guess, which
         // reads its projects and tasks, waits until that's done.
@@ -561,7 +572,7 @@ impl TaskCapture {
         .detach();
     }
 
-    /// Guesses a project from the title's words while Mike hasn't picked one
+    /// Guesses a project from the typed words while Mike hasn't picked one
     /// and the box had none from where it was opened.
     fn title_changed(&mut self, cx: &mut Context<Self>) {
         if !self.modal {
@@ -580,7 +591,7 @@ impl TaskCapture {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let title = self.input.read(cx).value().to_string();
+        let title = self.typed(cx);
         let guess = {
             let app = app.read(cx);
             let live: Vec<_> = app.projects.list.iter().filter(|p| !p.archived).collect();
@@ -618,8 +629,8 @@ impl TaskCapture {
     }
 
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.input.read(cx).value().trim().to_owned();
-        if self.saving || title.is_empty() {
+        let typed = self.typed(cx);
+        if self.saving || typed.trim().is_empty() {
             return;
         }
         let Some(app) = self.app.upgrade() else {
@@ -638,10 +649,16 @@ impl TaskCapture {
             }
         }
         let tags = parse_tags(&tags.join(","));
-        let mut params = json!({"title":title,"list":"Backlog","projectIds":projects,"tags":tags});
-        let details = self.description.read(cx).value().trim().to_owned();
-        if self.modal && !details.is_empty() {
+        // Long text saves straight away with a rough title; the runner
+        // writes a better one in the background.
+        let task = captured_task(&typed);
+        let mut params =
+            json!({"title":task.title,"list":"Backlog","projectIds":projects,"tags":tags});
+        if let Some(details) = task.details {
             params["details"] = json!(details);
+        }
+        if task.auto_title {
+            params["autoTitle"] = json!(true);
         }
         if let Some(p) = self.priority {
             params["priority"] = json!(p.wire());
@@ -664,6 +681,7 @@ impl TaskCapture {
                 match result {
                     Ok(value) => {
                         this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.body.update(cx, |s, cx| s.set_value("", window, cx));
                         app.update(cx, |app, cx| {
                             if let Ok(task) =
                                 serde_json::from_value::<ProjectTask>(value["task"].clone())
@@ -697,8 +715,6 @@ impl TaskCapture {
                             this.priority = None;
                             this.due = None;
                             this.kind = None;
-                            this.description
-                                .update(cx, |s, cx| s.set_value("", window, cx));
                         }
                     }
                     Err(error) => this.error = Some(error.message),
@@ -1131,17 +1147,13 @@ impl TaskCapture {
 impl Render for TaskCapture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = style::hover_fill(cx);
-        let title = |end: Option<AnyElement>| {
-            let input = Input::new(&self.input).disabled(self.saving);
+        let title = |end: AnyElement| {
             tipped_as(
                 div().id("task-capture-title").min_w_0().flex_1(),
                 "Type a task and press Return to save to Backlog",
                 Role::GenericContainer,
             )
-            .child(match end {
-                Some(end) => input.suffix(end),
-                None => input,
-            })
+            .child(Input::new(&self.input).disabled(self.saving).suffix(end))
         };
         // `inline`: inside the page's one-line box, so it fits the box's height.
         let save = |label: &'static str, inline: bool, cx: &mut Context<Self>| {
@@ -1198,7 +1210,7 @@ impl Render for TaskCapture {
             return v_flex()
                 .w_full()
                 .gap(px(10.))
-                .child(h_flex().w_full().child(title(Some(end))))
+                .child(h_flex().w_full().child(title(end)))
                 .when_some(self.error.clone(), |el, error| {
                     el.child(div().text_color(cx.theme().danger).child(error))
                 })
@@ -1229,14 +1241,13 @@ impl Render for TaskCapture {
                     .text_color(style::secondary_text(cx))
                     .child("New task"),
             )
-            .child(h_flex().w_full().child(title(None)))
             .child(
                 tipped_as(
-                    div().id("task-capture-description").w_full(),
-                    "Optional. ⌘Return saves",
+                    div().id("task-capture-title").w_full(),
+                    "Type or say the task. Return saves, Shift-Return adds a line. A long one gets a short title for you",
                     Role::GenericContainer,
                 )
-                .child(Textarea::new(&self.description).disabled(self.saving)),
+                .child(Textarea::new(&self.body).disabled(self.saving)),
             )
             .child(self.render_chips(cx))
             .child(
@@ -1483,7 +1494,7 @@ impl Threadbear {
             form.prefill(text, projects, why, window, cx);
             form
         });
-        let input = view.read(cx).input.clone();
+        let body = view.read(cx).body.clone();
         let opened = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let submit = view.clone();
@@ -1495,25 +1506,24 @@ impl Threadbear {
                 // drop the form before it receives that event with Reduce Motion.
                 .on_ok(move |_, window, cx| {
                     let form = submit.read(cx);
-                    let title = form.input.read(cx).focus_handle(cx);
-                    let description = form.description.read(cx).focus_handle(cx);
+                    let body = form.body.read(cx).focus_handle(cx);
                     let search = form.search.read(cx).focus_handle(cx);
-                    // Return over the title, its padding or the dialog itself
+                    // Return over the box, its padding or the dialog itself
                     // saves once (save guards against a second PressEnter).
-                    // In the description it's a new line; in a menu it picks
-                    // (the box's key handler takes it first). The separate
-                    // Close button keeps its default action.
-                    if title.within_focused(window, cx) {
+                    // In a menu it picks (the box's key handler takes it
+                    // first). The separate Close button keeps its default
+                    // action.
+                    if body.within_focused(window, cx) {
                         submit.update(cx, |form, cx| form.save(window, cx));
                         return false;
                     }
-                    !description.within_focused(window, cx) && !search.within_focused(window, cx)
+                    !search.within_focused(window, cx)
                 })
         });
         // open_dialog focuses the host synchronously, before we focus the input.
         opened.update(cx, |form, cx| form.dialog_focus = window.focused(cx));
         window.defer(cx, move |window, cx| {
-            input.update(cx, |s, cx| s.focus(window, cx));
+            body.update(cx, |s, cx| s.focus(window, cx));
             crate::web_panels::keyboard_to_app(window);
         });
     }

@@ -1612,14 +1612,19 @@ over two weeks**. Click it to see them. Nothing asks you about those. The last i
 columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
 tasks.
-Press Shift-Command-N on Mac to capture a task from anywhere. Save puts
-it in **Backlog**. Under the title and description, chips set the priority,
+Press Shift-Command-N on Mac to capture a task from anywhere. It's one
+box: type a short title, or say the whole thing however it comes out.
+Return saves it to **Backlog** and closes straight away (Shift-Return adds
+a line). Anything longer than a short line keeps all your words as the
+task's description and starts with a rough title from its first words; a
+small model writes a short title in the background a few seconds later,
+unless you've renamed it by then. Under the box, chips set the priority,
 projects, tags, due date and kind. Click one, or press Shift-Command with
 P (priority), O (project), L (tags), D (due) or K (kind), then type to
 search. In the priority menu, 0 to 4 pick no priority, urgent, high,
 medium or low. The project starts filled in when Threadbear can tell: the
 open thread's project, the project the Tasks list is filtered to, or one
-whose name and tasks share a word with the title. A suggested project is
+whose name and tasks share a word with what you typed. A suggested project is
 violet with a sparkle until you change or clear it. Command-Return saves
 from anywhere in the box. A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.

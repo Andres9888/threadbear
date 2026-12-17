@@ -10,6 +10,7 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
+import { titleTask } from '../../src/task-titles.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -663,6 +664,49 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.equal(reopened.get(task.id)?.state, 'doing');
   assert.equal(reopened.get(task.id)?.threadIds.length, 1);
   assert.throws(() => taskMethods(make().store)['tasks.create']({ title: 'Off' }), /projectId/);
+});
+
+test('a task saved with autoTitle keeps its rough title until the model gives a better one', async () => {
+  const { store } = make({ workspace: true });
+  const said = 'I need to register for the Acme drone photo offer so we can make some money from my pics.';
+  const asked: ProjectTask[] = [];
+  const rpc = taskMethods(store, { autoTitle: (t) => asked.push(t) });
+  const { task } = rpc['tasks.create']({ title: 'Register for the Acme drone photo offer', details: said, autoTitle: true }) as { task: ProjectTask };
+  rpc['tasks.create']({ title: 'Short one', autoTitle: true });
+  rpc['tasks.create']({ title: 'Typed title', details: 'Typed details' });
+  assert.deepEqual(asked.map((t) => t.id), [task.id], 'only a task with details and autoTitle is titled');
+
+  let answer: string | undefined = 'Title: Register for the Acme photo offer.';
+  const prompts: string[] = [];
+  const deps = {
+    generate: async (p: { prompt: string }) => {
+      prompts.push(p.prompt);
+      return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'haiku' };
+    },
+    find: (id: string) => store.get(id),
+    update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    log: nullLogger,
+  };
+  assert.equal(await titleTask(deps, asked[0]), 'Register for the Acme photo offer');
+  assert.match(prompts[0], /make some money from my pics/, 'the model reads the details');
+  assert.equal(store.get(task.id)!.title, 'Register for the Acme photo offer');
+  assert.equal(store.get(task.id)!.details, said, 'the words stay as they were said');
+  const log = await store.activity({ taskId: task.id });
+  assert.equal(log.items.at(-1)?.by, 'librarian');
+
+  // Renamed while the model thought: Mike's title stays.
+  const second = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
+  store.update(second.task.id, { title: 'Mine', by: 'you' });
+  assert.equal(await titleTask(deps, second.task), undefined);
+  assert.equal(store.get(second.task.id)!.title, 'Mine');
+
+  // No room, or an answer too long to be a title: the rough one stays.
+  const third = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
+  answer = undefined;
+  assert.equal(await titleTask(deps, third.task), undefined);
+  answer = 'word '.repeat(30);
+  assert.equal(await titleTask(deps, third.task), undefined);
+  assert.equal(store.get(third.task.id)!.title, 'Rough');
 });
 
 test('activity uploads with the change once, even across an offline restart', async () => {

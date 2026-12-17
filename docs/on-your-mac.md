@@ -1174,6 +1174,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   With no Claude login with room in the pool, they go to Codex, then Grok
   or OpenCode, on your logins in that pool (`models.providers` in
   `runner.json` sets the order).
+  A task you type or dictate in New task that's longer than a short line
+  sends its text once, right after saving, for a short title
+  (`runner/src/task-titles.ts`).
   It also asks for a few search words for each thread, and threads from
   before that get them in batches of 15 (title, first message and last
   reply), every 2 minutes until each has some, once.

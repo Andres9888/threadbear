@@ -201,6 +201,15 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Choose projects for this task"
 
   @projects.tasks @task-workspace
+  Scenario: A long dictated task saves at once and gets a short title
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "I need to book the van for the market stall so we can carry the tables on Saturday." where the cursor is
+    And I press Return
+    Then the thread has 0 task controls named "Choose projects for this task"
+    And the task "Book the van for the market stall" was saved to be titled in the background, with "I need to book the van for the market stall so we can carry the tables on Saturday." as its details
+
+  @projects.tasks @task-workspace
   Scenario: New task takes a priority and suggests a project from the title's words
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"

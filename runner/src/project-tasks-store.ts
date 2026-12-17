@@ -1010,7 +1010,9 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
-export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<string, unknown>) => unknown> {
+// autoTitle: gives a task saved with `autoTitle` a better title, in the
+// background (task-titles.ts); the reply doesn't wait for it.
+export function taskMethods(store: ProjectTaskStore, opts: { autoTitle?: (task: ProjectTask) => void } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
@@ -1030,11 +1032,11 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
       const offer = taskOffer(p.offer);
       const had = offer && store.workspace() ? store.offerTask(offer) : undefined;
       if (had) return { task: store.forDisplay(had) };
+      const task = store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), offer, by: 'you' });
+      if (p.autoTitle === true && task.details) opts.autoTitle?.(task);
       // With its local hints, as tasks.updated sends it: the app keeps
       // whichever copy came last.
-      return {
-        task: store.forDisplay(store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), offer, by: 'you' })),
-      };
+      return { task: store.forDisplay(task) };
     },
     'tasks.update': (p) => {
       const taskId = str(p.taskId, 'taskId');
