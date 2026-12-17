@@ -271,14 +271,14 @@ these strings, written from it. Its one state runners don't see is
   before adopting has its live log fitted as it's adopted). A note's links
   to anything but a web page become words (every `](` not followed by a
   web address alone, with only ASCII spaces round it, becomes `]\(`), and `url` is kept only when it's http(s)
-  (Daybreak 159). On the main Mac (the owner key), a thread from another
-  runner arrives with at most Ask: Full or Auto becomes Ask, and so does
-  the mode Plan first would go back to, with a line in its note saying
-  what it had (Mike, 10 Nov 2026: the mode is that runner's word, and the
-  main Mac's sidebar never showed it); a thread in Plan first there goes
-  back to Ask when its plan is approved. Any runner turns a mode it
-  doesn't know into Ask. All of this is applied to the record before it
-  joins the live threads, and again to one a crash left there or loaded.
+  (Daybreak 159). Every destination limits incoming threads to Ask before
+  edits, including moves from the main Mac. Full access and Auto become
+  Ask. Plan first stays in place and returns to Ask after approval.
+  The move note records any reduction from Full access or Auto.
+  Queued messages, held reports, waits and automatic continuations also
+  carry at most Ask, even if the user raises access later. The destination
+  applies these rules during staging and again when adopting a thread,
+  including after a restart.
   A moved worktree's setup doesn't run by itself when the moved git work
   changed the patch's copy or any file its setup reaches (from the commit
   T made the worktree from): Threadbear's own checkout is always trusted,

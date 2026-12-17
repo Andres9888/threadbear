@@ -2449,8 +2449,6 @@ async function main(): Promise<void> {
       .then((rs) => (runnerNames = new Map(rs.map((r) => [r.id, r.name]))))
       .catch(() => undefined);
   runner.runnerNames = (id) => runnerNames.get(id);
-  // The main Mac takes moved threads in at most Ask (runner/moves.ts).
-  runner.movedInAtMostAsk = () => Boolean(sync.ownerKey());
   // A card only this runner's own app can allow is put up only while it
   // has one (app-seen.ts).
   runner.appCanAllow = () => (rpcServer?.appConnected() ?? false) || appSeen.recently();

@@ -2064,10 +2064,11 @@ session there. If anything goes wrong before it lands, it stays where it
 was: the bar at the top of the window says where it was going and why, and
 the row says "Couldn't move" for a minute. Its schedules come
 too, but not a schedule's shell check or the thread's "Always allow"
-answers: set those again on the new machine. A thread moved to your main
-Mac arrives asking before tools run, even if it had Full access or Auto
-there. Agents can do the same with `move_thread` and a `runner`, and
-`tb move <thread> --to <machine>` (`--preview` to see where it would go).
+answers: set those again on the new machine. When you move a thread between
+computers, Full access and Auto change to **Ask before edits**. Plan first
+stays on until you approve the plan, then switches to Ask before edits.
+You can change access again on the new computer. Agents can move threads
+with `move_thread` and a `runner`, or with `tb move <thread> --to <machine>` (`--preview` to see where it would go).
 Moves are started from your first Mac and need Threadbear's backend.
 
 ## Accounts, pools and Usage

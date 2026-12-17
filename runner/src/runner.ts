@@ -1140,9 +1140,6 @@ export class Runner {
   threads = new Map<string, ThreadState>();
   // Other runners' names by id, for what a move says (main.ts sets it).
   runnerNames?: (runnerId: string) => string | undefined;
-  // True on the main Mac (the owner key): a thread moved here from another
-  // runner arrives with at most Ask (runner/moves.ts capMovedMode).
-  movedInAtMostAsk?: () => boolean;
   // A login's week going unused (spare-week.ts; main.ts sets it).
   spareWeek?: SpareWeek;
   // Whether a Threadbear app of this runner's own is here or was lately
