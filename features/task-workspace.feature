@@ -188,6 +188,21 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Open task Retry with backoff"
 
   @projects.tasks @task-workspace
+  Scenario: New task shows shortcuts even after Tab and keeps Save centred
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    Then New task has even gaps around Save and no shortcut badges
+    When I hold ⌘
+    Then New task has even gaps around Save and all five shortcut badges
+    When I let go of ⌘
+    Then New task has even gaps around Save and no shortcut badges
+    When I press Tab
+    And I hold ⌘
+    Then New task has even gaps around Save and all five shortcut badges
+    When I let go of ⌘
+    Then New task has even gaps around Save and no shortcut badges
+
+  @projects.tasks @task-workspace
   Scenario: Return on an empty title keeps New task open for typing
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"

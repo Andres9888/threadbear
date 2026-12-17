@@ -12,6 +12,7 @@ use crate::highlights::{tipped, tipped_as};
 use crate::project_tasks::{priority_color, status_icon};
 use crate::style::{self, px};
 use crate::task_workspace::{parse_tags, Filter};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::mac_look;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
@@ -27,6 +28,9 @@ use threadbear_core::task_capture::{
     captured_task, due_label, guess_project, priority_for_key, rank_choices, suggested_projects,
     today, DuePreset, NaiveDate, ProjectWords, PRIORITY_ROWS,
 };
+
+// The row supplies the space above Save and the dialog supplies it below.
+const SAVE_PADDING: f32 = 8.;
 
 /// One of the chips' menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,6 +120,7 @@ pub(crate) struct TaskCapture {
     app: WeakEntity<Threadbear>,
     modal: bool,
     dialog_focus: Option<FocusHandle>,
+    dialog_priority: Option<usize>,
     /// The Tasks page's one-line box.
     pub(crate) input: Entity<InputState>,
     /// The dialog's one box, for a title or a whole dictated paragraph
@@ -210,6 +215,7 @@ impl TaskCapture {
             app,
             modal,
             dialog_focus: None,
+            dialog_priority: None,
             input,
             body,
             search,
@@ -284,13 +290,15 @@ impl TaskCapture {
                 _ => {}
             }
         }
-        if m.platform && m.shift && !m.alt && !m.control {
+        let command =
+            m.platform && !m.control || (!cfg!(target_os = "macos") && m.control && !m.platform);
+        if command && m.shift && !m.alt {
             if let Some(picker) = Picker::ALL.into_iter().find(|p| p.key() == key.key) {
                 self.open_picker(picker, window, cx);
                 return true;
             }
         }
-        if m.platform && !m.shift && !m.alt && !m.control && key.key == "enter" {
+        if command && !m.shift && !m.alt && key.key == "enter" {
             self.save(window, cx);
             return true;
         }
@@ -832,12 +840,15 @@ impl TaskCapture {
                     this.toggle_picker(picker, window, cx)
                 }))
                 // Its key under it while ⌘ is held (key_hints.rs).
-                .when(self.modal, |el| {
-                    el.children(crate::key_hints::hint(
-                        Some(picker.shortcut().to_owned()),
-                        crate::key_hints::Placement::Below,
-                    ))
-                });
+                .when_some(
+                    self.dialog_priority.filter(|_| self.picker.is_none()),
+                    |el, priority| {
+                        el.children(crate::key_hints::hint(
+                            Some(picker.shortcut().to_owned()),
+                            crate::key_hints::Placement::BelowInDialog(priority),
+                        ))
+                    },
+                );
         }
         el
     }
@@ -845,7 +856,9 @@ impl TaskCapture {
     fn render_chips(&self, cx: &mut Context<Self>) -> Div {
         let faint = style::faint_text(cx);
         let app = self.app.upgrade();
-        let mut row = h_flex().w_full().flex_wrap().gap(px(6.));
+        // A 16-point badge clears the next row's text (4 points of inset)
+        // when a long project or tag wraps the chips. Holding ⌘ moves nothing.
+        let mut row = h_flex().w_full().flex_wrap().gap_x(px(6.)).gap_y(px(12.));
         row = row.child(tipped(
             self.chip(
                 None,
@@ -1123,11 +1136,10 @@ impl TaskCapture {
             .border_1()
             .border_color(look.edge)
             .shadow(mac_look::shadow(cx))
-            .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                if this.picker == Some(picker) {
-                    this.picker = None;
+            .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                if this.picker == Some(picker) && this.has_keyboard(window, cx) {
+                    this.close_picker(window, cx);
                     this.closed_outside = Some((picker, Instant::now()));
-                    cx.notify();
                 }
             }))
             .child(
@@ -1147,8 +1159,8 @@ impl TaskCapture {
                     .snap_to_window_with_margin(px(8.))
                     .child(panel),
             )
-            // Over the dialog, which draws at 10 and up (one more per open dialog).
-            .with_priority(100)
+            // Nested draws at the same priority paint after their dialog.
+            .with_priority(self.dialog_priority.unwrap_or(100))
             .into_any_element(),
         )
     }
@@ -1236,6 +1248,12 @@ impl Render for TaskCapture {
         v_flex()
             .w_full()
             .gap(px(10.))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                let _ = this.app.update(cx, |app, cx| app.hints_used(&ev.modifiers, cx));
+            }))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let _ = this.app.update(cx, |app, cx| app.hints_used(&ev.modifiers, cx));
+            }))
             .child(
                 div()
                     .text_size(px(style::size::DETAIL))
@@ -1250,12 +1268,17 @@ impl Render for TaskCapture {
                 )
                 .child(Textarea::new(&self.body).disabled(self.saving)),
             )
+            .when_some(self.error.clone(), |el, error| {
+                el.child(div().text_color(cx.theme().danger).child(error))
+            })
             .child(self.render_chips(cx))
             .child(
                 h_flex()
+                    .id("task-save-row")
+                    .test_support()
                     .w_full()
                     .gap(px(8.))
-                    .pt(px(8.))
+                    .pt(px(SAVE_PADDING))
                     .border_t_1()
                     .border_color(style::hairline(cx))
                     .text_size(px(style::size::DETAIL))
@@ -1271,9 +1294,6 @@ impl Render for TaskCapture {
                         cx,
                     )),
             )
-            .when_some(self.error.clone(), |el, error| {
-                el.child(div().text_color(cx.theme().danger).child(error))
-            })
             .children(self.render_picker(window, cx))
             .into_any_element()
     }
@@ -1497,10 +1517,18 @@ impl Threadbear {
         });
         let body = view.read(cx).body.clone();
         let opened = view.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = view.clone();
+            let owner = view.read(cx).app.clone();
             dialog
                 .w(px(600.))
+                .pb(px(SAVE_PADDING))
+                // Dialogs are siblings of the shell, outside its keyboard path.
+                .on_modifiers_changed(move |event, window, cx| {
+                    let _ = owner.update(cx, |app, cx| {
+                        app.hints_modifiers_changed(&event.modifiers, window, cx);
+                    });
+                })
                 .child(view.clone())
                 // Inputs submit through PressEnter. Auto-closing on Confirm would
                 // drop the form before it receives that event with Reduce Motion.
@@ -1521,7 +1549,10 @@ impl Threadbear {
                 })
         });
         // open_dialog focuses the host synchronously, before we focus the input.
-        opened.update(cx, |form, cx| form.dialog_focus = window.focused(cx));
+        opened.update(cx, |form, cx| {
+            form.dialog_focus = window.focused(cx);
+            form.dialog_priority = gpui_kit::component::dialog::Dialog::active_priority(window, cx);
+        });
         window.defer(cx, move |window, cx| {
             body.update(cx, |s, cx| s.focus(window, cx));
             crate::web_panels::keyboard_to_app(window);

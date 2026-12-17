@@ -4,6 +4,17 @@ import type { ThreadbearWorld } from '../support/world.ts';
 
 type Label = { label: string };
 
+Then(/^New task has even gaps around Save and (no|all five) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
+  const expected = count === 'no' ? '' : '⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
+  const { above, below, keys } = JSON.parse(await this.app.do({ cmd: 'task-capture-layout' })) as {
+    above: number; below: number; keys: string[];
+  };
+  if (!(above > 0 && below > 0 && Math.abs(above - below) <= 1)) {
+    throw new Error(`Save has ${above} points above it and ${below} below it`);
+  }
+  if (keys.join(' ') !== expected) throw new Error(`Expected keys "${expected}", saw "${keys.join(' ')}"`);
+});
+
 Then('the thread has {int} task control(s) named {string}', async function (this: ThreadbearWorld, count: number, name: string) {
   await this.until(`${count} task controls named "${name}"`, async () => {
     const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
