@@ -44,6 +44,9 @@ type Match = { id: string; service: string; provider: string; action: string; ev
 type Grant = { threadId: string; agent: AgentConfig; key: string };
 export type ProbeCodex = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 const digest = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
+// How long a reload waits for running calls other than long polls, which
+// closing the host cuts short (a mail watcher always has one running).
+const RELOAD_WAIT_MS = 30_000;
 const labelsSchema = z.array(z.object({ id: z.string().min(1), name: z.string().min(1), type: z.string().optional() }));
 
 export function findLabelMatch(a: unknown, b: unknown): number | undefined {
@@ -202,7 +205,9 @@ export class SharedConnectors {
     try {
       if (p.action === 'reload') {
         const next = this.readPreferences();
-        if (this.remote?.busy() || (this.host.state === 'running' && this.host.server.gateway.callsInFlight()))
+        if (this.host.state === 'running') await this.host.server.gateway.drain(RELOAD_WAIT_MS, { longPolls: false });
+        if (this.stopped) throw new Error('Connectors are changing. Try again in a moment.');
+        if (this.remote?.busy() || (this.host.state === 'running' && this.host.server.gateway.callsInFlight({ longPolls: false })))
           throw new Error('Finish pending connector calls before reloading.');
         if (this.host.state === 'remote') {
           const client = remoteConnection(this.root);
@@ -268,7 +273,7 @@ export class SharedConnectors {
           const services = new Set(current.services);
           if (p.action === 'enable') services.add(id);
           else services.delete(id);
-          if (this.host.state === 'running' && this.host.server.gateway.callsInFlight())
+          if (this.host.state === 'running' && this.host.server.gateway.callsInFlight({ longPolls: false }))
             throw new Error('Finish pending connector calls before changing services.');
           this.save({ ...current, dismissed: true, services: [...services], hidden: id === 'gmail' ? [] : current.hidden });
           await this.closeHost();

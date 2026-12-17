@@ -61,6 +61,13 @@ function withLabelScopeHint(error: unknown): never {
 // How often wait_for_mail asks Gmail what changed (2 quota units a time).
 const mailWaitCheckMs = 5_000;
 
+// Tools whose whole job is waiting (long polls), and what each answers when
+// Connectors stops it early to reload: the same as a wait that ran out, from
+// where the caller left off, so it calls again and misses nothing.
+export const gmailLongPolls = new Map<string, (args: Record<string, unknown>) => unknown>([
+  ["wait_for_mail", (args) => ({ historyId: typeof args.historyId === "string" ? args.historyId : undefined, newMail: false })],
+]);
+
 type Header = { name: string; value: string };
 type Part = {
   mimeType?: string;

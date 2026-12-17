@@ -14,6 +14,7 @@ import {
 } from "./approvals.ts";
 import { type AgentConfig, type Config, BUILTIN_PREFIX } from "./config.ts";
 import type { ApprovalRecord, Decision, Store } from "./db.ts";
+import { gmailLongPolls } from "./google/gmail.ts";
 import { type Logger, errorMessage, silentLogger } from "./log.ts";
 import { type Separator, policyName } from "./naming.ts";
 import type { Notifier } from "./notify.ts";
@@ -180,31 +181,43 @@ export class Gateway {
   private readonly log: Logger;
   private readonly inFlight = new Map<string, number>();
   private readonly idleWaiters = new Set<() => void>();
+  // Of those, the long polls (gmailLongPolls), which stopLongPolls ends.
+  private longPolls = 0;
+  private stopping = new AbortController();
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
     this.log = deps.log ?? silentLogger;
   }
 
-  /** Tool calls running now, across all agents. */
-  callsInFlight(): number {
-    let total = 0;
+  /** Tool calls running now, across all agents; with longPolls false, not counting long polls. */
+  callsInFlight({ longPolls = true } = {}): number {
+    let total = longPolls ? 0 : -this.longPolls;
     for (const count of this.inFlight.values()) total += count;
     return total;
   }
 
-  /** Waits until no tool call is running, or the time is up. */
-  async drain(timeoutMs: number): Promise<void> {
-    if (this.callsInFlight() === 0) return;
+  /** Waits until no tool call is running (with longPolls false, none but long polls), or the time is up. */
+  async drain(timeoutMs: number, { longPolls = true } = {}): Promise<void> {
+    if (this.callsInFlight({ longPolls }) === 0) return;
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);
-        this.idleWaiters.delete(done);
+        this.idleWaiters.delete(check);
         resolve();
       };
+      const check = () => {
+        if (this.callsInFlight({ longPolls }) === 0) done();
+      };
       const timer = setTimeout(done, timeoutMs);
-      this.idleWaiters.add(done);
+      this.idleWaiters.add(check);
     });
+  }
+
+  /** Ends the long polls running now, each answering as if its wait ran out. */
+  stopLongPolls(): void {
+    this.stopping.abort();
+    this.stopping = new AbortController();
   }
 
   get owner(): Owner {
@@ -304,7 +317,7 @@ export class Gateway {
       const left = (this.inFlight.get(ctx.agent.id) ?? 1) - 1;
       if (left > 0) this.inFlight.set(ctx.agent.id, left);
       else this.inFlight.delete(ctx.agent.id);
-      if (this.inFlight.size === 0) for (const done of [...this.idleWaiters]) done();
+      for (const check of [...this.idleWaiters]) check();
     }
   }
 
@@ -523,8 +536,18 @@ export class Gateway {
     signal?: AbortSignal,
   ): Promise<ToolResult> {
     const started = Date.now();
+    const { config } = connection;
+    const longPoll = config.type === "google" && config.service === "gmail" ? gmailLongPolls.get(original) : undefined;
+    const stop = longPoll && this.stopping.signal;
+    if (longPoll) this.longPolls++;
     try {
-      const upstreamResult = await connection.callTool(original, args, { signal });
+      const upstreamResult = await connection
+        .callTool(original, args, { signal: stop ? AbortSignal.any(signal ? [signal, stop] : [stop]) : signal })
+        .catch((error: unknown) => {
+          // Stopped for a reload: answer as if the wait ran out.
+          if (!stop?.aborted || !longPoll) throw error;
+          return textResult(JSON.stringify(longPoll(args), null, 2));
+        });
       const bytes = resultBytes(upstreamResult);
       const tooBig = bytes > MAX_RESULT_BYTES;
       const result = tooBig
@@ -571,6 +594,8 @@ export class Gateway {
       // TypeError and the like is ours. The error only, never args or result.
       if (error instanceof NeedsSignInError) return this.needsSignIn(connection);
       return textResult(`${connection.config.title} failed: ${message}`, true);
+    } finally {
+      if (longPoll) this.longPolls--;
     }
   }
 

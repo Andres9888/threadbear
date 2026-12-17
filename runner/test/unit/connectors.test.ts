@@ -589,6 +589,73 @@ test('shared MCP starts without a separate install and rotates the local grant a
   assert.deepEqual(hub.servers('same-thread', 'claude'), {});
 });
 
+// A mail watcher's wait_for_mail calls overlap back to back, so there's
+// never a moment with no call, and a reload that waited for one was refused
+// for good (bruce, 17 Dec). Long polls don't hold a reload up: it cuts them
+// short and each answers as if its wait ran out.
+test('reload cuts long polls short, waits a while for other calls, and a stop while waiting starts nothing', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const hub = new SharedConnectors({ home: tmpDir(), port: 0 });
+  t.after(() => hub.stop());
+  assert.equal((await hub.configure({ action: 'enable', id: 'gmail' })).state, 'running');
+  const server = () => {
+    const host = hub['host'];
+    if (host.state !== 'running') throw Error('Expected a running host');
+    return host.server;
+  };
+  let answer = Promise.withResolvers<void>();
+  // A Gmail whose wait_for_mail waits until it's stopped and whose other
+  // tools answer when the test says.
+  const fakeGmail = (s: ReturnType<typeof server>) => {
+    const gmail = s.manager.get('gmail')!;
+    s.manager.resolve = (name) => ({ connection: gmail, original: name.slice('gmail__'.length) });
+    gmail.callTool = (original, _args, { signal } = {}) =>
+      original === 'wait_for_mail'
+        ? new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('Request cancelled'))))
+        : answer.promise.then(() => ({ content: [{ type: 'text', text: '{}' }] }));
+    const watcher = { id: 'watcher', title: 'Mail watcher', upstreams: ['gmail'], toolSeparator: '__' as const };
+    return (tool: string, args: Record<string, unknown> = {}) => s.gateway.callTool({ agent: watcher, tailscaleLogin: null }, 'gmail__' + tool, args);
+  };
+  const reloadWaits = (s: ReturnType<typeof server>) => assert.equal(s.gateway['idleWaiters'].size, 1);
+
+  const first = server();
+  const call = fakeGmail(first);
+  const waits = [call('wait_for_mail', { historyId: '41', waitSeconds: 90 }), call('wait_for_mail', { historyId: '41', waitSeconds: 90 })];
+  answer = Promise.withResolvers<void>();
+  const search = call('search_threads');
+  let settled = false;
+  const reload = hub.configure({ action: 'reload' }).finally(() => (settled = true));
+  reloadWaits(first);
+  await assert.rejects(hub.configure({ action: 'disable', id: 'gmail' }), /Connectors are changing/);
+  assert.equal(settled, false);
+  answer.resolve();
+  await search;
+  assert.equal((await reload).state, 'running');
+  assert.notEqual(server(), first);
+  for (const result of await Promise.all(waits)) {
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(JSON.parse((result.content[0] as { text: string }).text), { historyId: '41', newMail: false });
+  }
+
+  const second = server();
+  const again = fakeGmail(second);
+  answer = Promise.withResolvers<void>();
+  const stuck = again('search_threads');
+  const timedOut = t.mock.method(second.gateway, 'drain', async () => {});
+  await assert.rejects(hub.configure({ action: 'reload' }), /Finish pending connector calls/);
+  timedOut.mock.restore();
+  assert.equal(server(), second);
+
+  const waiting = hub.configure({ action: 'reload' });
+  reloadWaits(second);
+  const stopping = hub.stop();
+  answer.resolve();
+  await stuck;
+  await assert.rejects(waiting, /Connectors are changing/);
+  await stopping;
+  assert.equal(hub['host'].state, 'available');
+});
+
 function sharedConfig(home: string, name: string, value: unknown) {
   const dir = path.join(home, 'secrets', 'shared-connectors', 'config');
   fs.mkdirSync(dir, { recursive: true });
