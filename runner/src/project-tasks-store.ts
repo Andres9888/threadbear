@@ -36,6 +36,10 @@ export type TaskOffer = { threadId: string; text: string };
 // this runner only, like an offer (docs/protocol/task-workspace.md, "Closing
 // with the thread").
 export type TaskClosing = { threadId: string; on: boolean };
+// Both, as a thread's done card shows them off this Mac (the thread row's
+// `doneTasks` in Convex, API 145; docs/protocol/task-workspace.md, "On the
+// phone and the website").
+export type DoneTasks = { closes: { taskId: string; number: number; title: string; on: boolean }[]; offers: { text: string; number?: number }[] };
 // update_tasks' asked: the user's own words, found in what they said this
 // turn. Long enough to be a request, compared without case or spacing.
 const ASKED_MIN = 8;
@@ -310,10 +314,12 @@ export class ProjectTaskStore {
   }
 
   // The user's tick on the done card's Close row.
-  setClosing(id: string, on: boolean): ProjectTask {
+  // From the phone or the website the thread whose card it was on is named,
+  // and has to be the one the task waits on.
+  setClosing(id: string, on: boolean, threadId?: string): ProjectTask {
     const t = this.items.get(id);
     const c = this.closing.get(id);
-    if (!t || !c || isClosed(t)) throw bad("That task isn't waiting to close with a thread.");
+    if (!t || !c || isClosed(t) || (threadId !== undefined && c.threadId !== threadId)) throw bad("That task isn't waiting to close with a thread.");
     if (c.on !== on) {
       this.closing.set(id, { ...c, on });
       this.save();
@@ -332,6 +338,46 @@ export class ProjectTaskStore {
     for (const [id, c] of this.closing) if (c.threadId === threadId) dropped = this.closing.delete(id) || dropped;
     if (dropped) this.save();
     return closed;
+  }
+
+  // The done card's Tasks strip for a thread off this Mac (the phone and the
+  // website, through its Convex row): the tasks that close with it, ticked
+  // or not, and each "Track: " follow-up with the number it was added as.
+  // Undefined with Tasks off or nothing to show; no offers on a pick-one card.
+  doneTasks(threadId: string, next: readonly string[], pickOne = false): DoneTasks | undefined {
+    if (!this.workspace()) return undefined;
+    const closes: DoneTasks['closes'] = [];
+    for (const [id, c] of this.closing) {
+      const t = this.items.get(id);
+      if (c.threadId === threadId && t && !isClosed(t)) closes.push({ taskId: id, number: t.number, title: t.title, on: c.on });
+    }
+    closes.sort((a, b) => a.number - b.number);
+    const offers = pickOne ? [] : next.filter(isTrackOffer).map((text) => {
+      const added = this.offerTask({ threadId, text });
+      return added ? { text, number: added.number } : { text };
+    });
+    return closes.length || offers.length ? { closes, offers } : undefined;
+  }
+
+  // A "Track: " row ticked on the phone or the website: saved as the Mac's
+  // tick saves it (task_capture.rs save_task_offer), in Backlog in the
+  // thread's projects, its first 80 characters the title and the rest kept
+  // in details. A second tick finds the task it was saved as.
+  trackOffer(threadId: string, row: string, projectIds: string[]): ProjectTask {
+    if (!this.workspace()) throw bad('Tasks is off.');
+    const offer = taskOffer({ threadId, text: row })!;
+    const had = this.offerTask(offer);
+    if (had) return had;
+    const text = row.replace(TRACK, '').trim();
+    let title = text.slice(0, TASK_TITLE_MAX);
+    if (/[\uD800-\uDBFF]$/.test(title)) title = title.slice(0, -1);
+    title = title.trimEnd();
+    return this.create({ projectId: projectIds[0] ?? 'unfiled', projectIds, title, list: 'Backlog', ...(title !== text ? { details: text } : {}), offer, by: 'you' });
+  }
+
+  // The threads whose done card a change to the tasks could change.
+  doneTaskThreads(): Set<string> {
+    return new Set([...[...this.closing.values()].map((c) => c.threadId), ...[...this.offers.values()].map((o) => o.threadId)]);
   }
 
   // What keeps a finished thread in the inbox: a decision about a task that

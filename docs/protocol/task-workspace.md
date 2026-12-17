@@ -170,6 +170,35 @@ thread in the inbox by rule ("A task of his closes when he archives
 this."), a helper thread doesn't archive itself, and a scheduled run
 leaves the thread out of the archive.
 
+## On the phone and the website
+
+From backend API 145 the runner puts the same strip on the thread's
+Convex row, as `doneTasks: { closes: [{ taskId, number, title, on }],
+offers: [{ text, number? }] }`, with the experiment on and only while the
+thread is idle, needs nothing and isn't archived (the loose ends' test).
+`closes` are the tasks waiting on this thread, ticked or not. `offers` are
+the card's `next` rows that are offers, in their words as they went up
+(scrubbed like `next`), each with the number it was added as once it has
+been; none on a pick-one card. A row without the field (Tasks off, an
+older runner) means every row is a follow-up, as before. The hints
+themselves still never reach the tasks table.
+
+The phone and the website draw the strip as the Mac does, with its words,
+between the loose ends and the follow-ups. A tick is `phone:update` with
+`{ trackOffer: text }` or `{ taskClosing: { taskId, on } }`, queued as an
+`update` command like an archive, so one sent before an archive is applied
+first. The runner adds an offer only if the card standing now still has
+it (the scrubbed words map back to the real row), saving it as the Mac's
+tick does: Backlog, the thread's live projects, the first 80 characters
+the title and the whole text in details, and the same task on a second
+tick. An untick names the thread, which must be the one the task waits
+on. Either way the runner writes the row again before it says done; the
+apps show the tick at once and put it back with the reason if refused.
+Any change to the tasks marks the threads whose strip it can change, so a
+tick on the Mac shows on the phone, and the other way round. The Android
+app and another Mac's relay of this runner's threads don't draw it yet:
+there an offer is still a follow-up.
+
 ## Task management by agents
 
 With the experiment enabled, agents can pass a task id to list_tasks for

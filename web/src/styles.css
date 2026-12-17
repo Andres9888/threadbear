@@ -652,7 +652,8 @@ a.task-body:hover { text-decoration: none; }
 .ask-q { font-weight: 600; }
 .ask-q .md p { margin-bottom: 4px; }
 .ask-why { font-weight: 400; color: var(--muted); font-size: 13.5px; margin-top: 2px; }
-.choices { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+/* flex: none: a tall card scrolls (.card's max-height) rather than squashing and clipping its lists. */
+.choices { display: flex; flex-direction: column; flex: none; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .choice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px; border: 0; background: none; text-align: left; width: 100%; font-size: 14px; }
 .choice + .choice { border-top: 1px solid var(--line); }
 .choice:hover { background: var(--hover); }
@@ -671,6 +672,13 @@ a.task-body:hover { text-decoration: none; }
 .choice .pick { color: var(--muted); font-size: 12px; margin-left: 8px; }
 .choice .pick .star { color: #d9b154; font-size: 10px; }
 .choice .desc { display: block; color: var(--muted); font-size: 12.5px; }
+/* The done card's Tasks strip (done-tasks.ts), above its follow-ups: the words wrap, the state keeps right. */
+.done-tasks { margin-bottom: 10px; }
+.choice.task-row .task-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.choice.task-row .task-state { flex: none; color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; }
+.choice.task-row:disabled { cursor: default; }
+/* Added is done, not unavailable: it reads as the Mac's does. */
+.choice.task-row.added:disabled { opacity: 1; }
 .ask-links { display: flex; gap: 8px; flex-wrap: wrap; }
 .approval-input { margin: 0; background: var(--code); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; max-height: 200px; overflow: auto; }
 .composer { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 10px 16px; }

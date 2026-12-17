@@ -207,9 +207,10 @@ const NO_SUBSCRIBER = { subscribe: () => () => undefined, close: () => undefined
  * in-memory backend here, or a real one (scripts/parity-seed.ts). Returns
  * the threads' ids in order; the caller stops `sync`.
  */
-export async function playInto(post: Post, runner: { key: string; runnerId: string; name: string }, plays: ((p: Play) => void | Promise<void>)[], upload: Upload = async () => 'st') {
+// `extra`: more of the sync's deps (a test's own subscriber, commands), given the harness.
+export async function playInto(post: Post, runner: { key: string; runnerId: string; name: string }, plays: ((p: Play) => void | Promise<void>)[], upload: Upload = async () => 'st', extra?: (h: ReturnType<typeof makeHarness>) => Record<string, unknown>) {
   const h = makeHarness();
-  const sync = new ConvexSync({ config: { enabled: true, url: 'https://x.convex.cloud', name: runner.name, runnerId: runner.runnerId }, key: runner.key, home: h.cfg.home, runner: h.runner, version: '0.1.0+test', release: 'rel1', startedAt: '2026-10-27T00:00:00.000Z', clock: h.clock, log: nullLogger, post, upload, subscriber: NO_SUBSCRIBER } as never);
+  const sync = new ConvexSync({ config: { enabled: true, url: 'https://x.convex.cloud', name: runner.name, runnerId: runner.runnerId }, key: runner.key, home: h.cfg.home, runner: h.runner, version: '0.1.0+test', release: 'rel1', startedAt: '2026-10-27T00:00:00.000Z', clock: h.clock, log: nullLogger, post, upload, subscriber: NO_SUBSCRIBER, ...extra?.(h) } as never);
   const ids: string[] = [];
   // Proposals in global/RULES.md, as the vault would list them (proposeRule).
   const rules = new Map<string, string>();

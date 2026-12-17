@@ -837,6 +837,41 @@ test('a task saved from a done card offer remembers its row here, so the card sa
   assert.deepEqual(make({ workspace: false }).store.openOffers('th1', next), []);
 });
 
+// docs/protocol/task-workspace.md, "On the phone and the website".
+test("a done card's Tasks strip as the phone and website see it, and their ticks, do what the Mac's do", () => {
+  const { store } = make({ workspace: true });
+  const long = 'Track: ' + 'Write the popup pages for the next release and check every one on a narrow phone screen';
+  const next = ['Track: Turn on import sorting in CI', 'Rename the helper file', long];
+  // Nothing yet to close, two offers, neither added.
+  assert.deepEqual(store.doneTasks('th1', next), { closes: [], offers: [{ text: next[0] }, { text: long }] });
+  assert.equal(store.doneTasks('th1', next, true), undefined, 'a pick-one card offers no tasks');
+  assert.equal(store.doneTasks('th1', ['Rename the helper file']), undefined);
+  // A tick from the phone saves it as the Mac's does: Backlog, the thread's
+  // projects, the title cut to 80 with the whole text kept.
+  const added = store.trackOffer('th1', long, ['p1']);
+  assert.deepEqual([added.list, added.projectIds, added.by, added.threadIds], ['Backlog', ['p1'], 'you', []]);
+  assert.equal(added.title.length <= 80 && long.slice(7).startsWith(added.title), true);
+  assert.equal(added.details, long.slice(7));
+  assert.equal(store.trackOffer('th1', long, ['p1']).id, added.id, 'a second tick is the same task');
+  assert.equal(store.trackOffer('th1', next[0]!, []).projectId, 'unfiled');
+  assert.throws(() => store.trackOffer('th1', 'Rename the helper file', []), /offer is/);
+  // A finished task of the user's waits to close, and shows ticked.
+  const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
+  store.update(mine.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  const shown = store.doneTasks('th1', next)!;
+  assert.deepEqual(shown.closes, [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }]);
+  assert.deepEqual(shown.offers.map((o) => o.number), [store.offerTask({ threadId: 'th1', text: next[0]! })!.number, added.number]);
+  assert.ok(store.doneTaskThreads().has('th1'));
+  // An untick names the thread whose card it was on.
+  assert.throws(() => store.setClosing(mine.id, false, 'th2'), /isn't waiting to close/);
+  store.setClosing(mine.id, false, 'th1');
+  assert.equal(store.doneTasks('th1', [])!.closes[0]!.on, false);
+  // Closed some other way, it goes from the strip.
+  store.update(mine.id, { state: 'done' });
+  assert.equal(store.doneTasks('th1', []), undefined);
+  assert.equal(make({ workspace: false }).store.doneTasks('th1', next), undefined);
+});
+
 test('the Tasks brief separates ongoing work from optional suggestions, including when a task is linked', () => {
   const { store } = make({ workspace: true });
   const work = store.create({ projectId: 'p1', title: 'Add offline support', by: 'you', threadId: 'linked' });

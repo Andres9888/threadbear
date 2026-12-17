@@ -20,6 +20,7 @@ import { START_CARD } from './cross-runner.ts';
 import { asPushFailing, pushFailingText, type PushFailing } from './push-failing.ts';
 import { wakeNote } from './wake-note.ts';
 import type { PoolBackend } from './shared-pools.ts';
+import type { DoneTasks } from './project-tasks-store.ts';
 import type { SharedPool } from './pools.ts';
 import type { SharedReading } from './usage.ts';
 import { isSealed, type Sealed } from './secrets.ts';
@@ -201,7 +202,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 143: the other-runner lists can say when a personal cloud runner can be woken.
 // API 144: the main Mac says which runners get its memory
 // (memory-sync.ts MEMORY_ACCESS_API_VERSION, memory-access.ts).
-export const BACKEND_API_VERSION = 144;
+// API 145: thread rows carry `doneTasks`, the done card's Tasks strip, and
+// phone:update takes trackOffer and taskClosing (DONE_TASKS_API_VERSION).
+export const BACKEND_API_VERSION = 145;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
@@ -594,6 +597,9 @@ function failedLine(f: RemoteFailure): string {
 // row, for the phone's done card. An older backend's validator would turn
 // the row down, so it goes without.
 export const LOOSE_ENDS_API_VERSION = 73;
+// The done card's Tasks strip on a thread row (`doneTasks`;
+// docs/protocol/task-workspace.md, "On the phone and the website").
+const DONE_TASKS_API_VERSION = 145;
 // What another Mac's relay needs to draw a thread's cards as its own Mac
 // does: another lab's review ledger from the last turn and the turn the
 // done card's fields are from (`review` and `cardTurn` on a thread row), and
@@ -742,6 +748,7 @@ export type ThreadDoc = {
   nextPick?: 'one';
   nextSuggested?: number;
   looseEnds?: { kind: string; text: string; threadId?: string; at?: string }[];
+  doneTasks?: DoneTasks;
   review?: LabReviewLedger;
   cardTurn?: string;
   needs?: 'you' | 'nothing';
@@ -999,6 +1006,15 @@ export type SyncDeps = {
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
   taskWorkspace?: () => boolean;
+  // The done card's Tasks strip (project-tasks-store.ts doneTasks), and what
+  // a tick on it from the phone or the website does there: the same as the
+  // Mac's (docs/protocol/task-workspace.md, "On the phone and the website").
+  doneTasks?: {
+    shown(threadId: string, next: readonly string[], pickOne: boolean): DoneTasks | undefined;
+    threads(): Set<string>;
+    track(threadId: string, row: string): void;
+    setClosing(threadId: string, taskId: string, on: boolean): void;
+  };
   // This Mac's own screen (screen.ts), for the heartbeat; undefined where
   // there can't be one.
   screen?: () => ScreenInfo | undefined;
@@ -1325,7 +1341,7 @@ function phoneNeedsYou(t: Pick<ThreadSummary, 'needsYou' | 'archivedAt' | 'snooz
   return t.needsYou && !t.archivedAt && !(t.snoozedUntil && Date.parse(t.snoozedUntil) > now);
 }
 
-export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pending?: PendingApproval, earliestSeq?: number, next?: string[], scrub?: (text: string) => string, review?: LabReviewLedger, cardTurn?: string, nextPick?: 'one', nextSuggested?: number): ThreadDoc {
+export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pending?: PendingApproval, earliestSeq?: number, next?: string[], scrub?: (text: string) => string, review?: LabReviewLedger, cardTurn?: string, nextPick?: 'one', nextSuggested?: number, doneTasks?: DoneTasks): ThreadDoc {
   const doc: ThreadDoc = {
     threadId: t.id,
     runnerId,
@@ -1389,6 +1405,8 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   if (t.looseEnds && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) {
     doc.looseEnds = t.looseEnds.ends.map((e) => ({ kind: e.kind, text: e.text, ...(e.threadId ? { threadId: e.threadId } : {}), ...(e.at ? { at: e.at } : {}) }));
   }
+  // The done card's Tasks strip, on the same card as the loose ends.
+  if (doneTasks && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) doc.doneTasks = { closes: doneTasks.closes.map((c) => ({ ...c })), offers: doneTasks.offers.map((o) => ({ ...o })) };
   // Another lab's review of the last turn, for another Mac (the relay draws
   // it on that turn's end, as this runner's own Mac does), scrubbed as a
   // reply is: a finding can quote the code it's about.
@@ -1497,6 +1515,7 @@ export const THREAD_DOC_SHAPE = {
   nextPick: 1,
   nextSuggested: 1,
   looseEnds: [{ kind: 1, text: 1, threadId: 1, at: 1 }],
+  doneTasks: { closes: [{ taskId: 1, number: 1, title: 1, on: 1 }], offers: [{ text: 1, number: 1 }] },
   review: {
     reviewer: 1,
     independent: 1,
@@ -1531,7 +1550,9 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
   if (archived) {
     delete out.earliestSeq;
     delete out.links;
+    delete out.doneTasks;
   }
+  if (v < DONE_TASKS_API_VERSION) delete out.doneTasks;
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
     delete out.modelInUse;
@@ -1644,7 +1665,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1691,6 +1712,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
     delete out.starredAt;
     out.view = threadView(out, now);
   }
+  if (v < DONE_TASKS_API_VERSION) delete out.doneTasks;
   if (v < LOOSE_ENDS_API_VERSION) delete out.looseEnds;
   if (v < RELAY_CARDS_API_VERSION) {
     delete out.review;
@@ -2068,6 +2090,9 @@ export class ConvexSync {
   // mark goes through even while settling, as a card is what Mike acts on
   // and a draining thread isn't looked at again when the settle ends.
   private cardChanged = new Set<string>();
+  // Threads whose row last went up with a Tasks strip: a change to the tasks
+  // can take it away, which the task store no longer knows about.
+  private withDoneTasks = new Set<string>();
   // start({ hold }) till release(): see release.
   private holding = false;
   private earliest = new Map<string, number | null>(); // threadId -> seq of its first text message (null: none yet)
@@ -3752,6 +3777,24 @@ export class ConvexSync {
         this.mark(n.params.thread);
         this.scheduleFlush();
         break;
+      case 'tasks.updated': {
+        // An offer added, a close ticked or settled: the done cards that show them.
+        const ids = new Set([...(this.deps.doneTasks?.threads() ?? []), ...this.withDoneTasks]);
+        if (!ids.size) break;
+        for (const id of ids) {
+          let t: ThreadSummary;
+          try {
+            t = this.getThread(id);
+          } catch {
+            this.withDoneTasks.delete(id);
+            continue;
+          }
+          // An archived row shows no strip: only one that still has it changes.
+          if (!t.archivedAt || this.withDoneTasks.has(id)) this.mark(t);
+        }
+        this.scheduleFlush();
+        break;
+      }
       case 'thread.deleted': {
         const id = n.params.threadId;
         // A move's own delete, after its switch: the row is the other
@@ -4024,6 +4067,7 @@ export class ConvexSync {
   // Everything this runner keeps about a thread's row and what's queued for
   // it, for one that's gone from here (deleted, or moved away).
   private forgetThread(id: string): void {
+    this.withDoneTasks.delete(id);
     this.dirty.delete(id);
     this.sent.delete(id);
     this.held.delete(id);
@@ -4100,8 +4144,11 @@ export class ConvexSync {
         end?.turn,
         t.needs === 'nothing' ? end?.nextPick : undefined,
         t.needs === 'nothing' ? end?.nextSuggested : undefined,
+        t.needs === 'nothing' && !t.archivedAt ? this.deps.doneTasks?.shown(t.id, end?.next ?? [], end?.nextPick === 'one') : undefined,
       );
     let doc = build(archivedCached ? undefined : this.earliestSeq(t));
+    if (doc.doneTasks) this.withDoneTasks.add(t.id);
+    else this.withDoneTasks.delete(t.id);
     // Against the row as this backend took it: `sent` holds that, without
     // the fields an older one doesn't know, which would otherwise make every
     // summary of a thread with one look new.
@@ -6466,6 +6513,22 @@ export class ConvexSync {
     return out;
   }
 
+  // The done card's "Track: " row the phone or the website ticked, as it went
+  // up (scrubbed): the card standing now must still offer it.
+  private trackOffer(threadId: string, seen: string): void {
+    const tasks = this.deps.doneTasks;
+    if (!tasks) throw new Error('Tasks is off on this Mac.');
+    const t = this.getThread(threadId);
+    const end = t.needs === 'nothing' && !t.archivedAt ? this.lastEnd(t) : undefined;
+    const shown = end ? tasks.shown(threadId, end.next ?? [], end.nextPick === 'one') : undefined;
+    // By the words the app was shown, never the raw row: a row whose words
+    // a secret's scrubbing turned into another's must not be picked for it.
+    const offered = [...new Set((shown?.offers ?? []).map((o) => o.text))];
+    const rows = offered.filter((row) => this.scrubber.safeText(row) === seen);
+    if (rows.length !== 1) throw new Error(rows.length ? 'That task offer reads the same as another here: add it on the Mac.' : "That task offer isn't on this thread's card any more.");
+    tasks.track(threadId, rows[0]!);
+  }
+
   // The phone, the website and another Mac saw the open card's asks as they
   // went up, scrubbed (toThreadDoc through scrubber.doc), so an answer may
   // name its ask in scrubbed words. Each goes back to the ask's real words,
@@ -6590,6 +6653,18 @@ export class ConvexSync {
           const verdict = ARCHIVE_VERDICTS.includes(a.verdict as ArchiveVerdict) ? { verdict: a.verdict as ArchiveVerdict } : {};
           // `by: "agent"`: an agent on the main Mac archived it (relay.ts).
           await host.update({ threadId: id, archived: true, ...verdict, ...(a.by === 'agent' ? { archivedBy: 'agent' as const } : {}) });
+        }
+        else if (typeof a.trackOffer === 'string') {
+          // A "Track: " row ticked on the phone or the website (API 145): only
+          // one the card standing now offers, by its words as they went up.
+          this.trackOffer(id, a.trackOffer);
+          return { threadId: id };
+        } else if (a.taskClosing && typeof a.taskClosing === 'object') {
+          const c = a.taskClosing as { taskId?: unknown; on?: unknown };
+          if (typeof c.taskId !== 'string' || typeof c.on !== 'boolean') throw new Error('taskClosing is { taskId, on }.');
+          if (!this.deps.doneTasks) throw new Error('Tasks is off on this Mac.');
+          this.deps.doneTasks.setClosing(id, c.taskId, c.on);
+          return { threadId: id };
         }
         else if (a.unarchive) await host.update({ threadId: id, archived: false });
         else if (a.markSeen) await host.markSeen(id);

@@ -883,6 +883,12 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   for (const f of ['title', 'preview', 'cwd', 'working', 'asked']) if (typeof out[f] === 'string') out[f] = cutBytes(out[f], f === 'title' ? 300 : CAP.threadText);
   if (typeof out.recap === 'string') out.recap = cutBytes(out.recap, CAP.recap);
   if (Array.isArray(out.looseEnds)) out.looseEnds = out.looseEnds.slice(0, 10).map((e: any) => ({ ...e, text: cutBytes(String(e.text ?? ''), 300) }));
+  // Offers' words are `next` rows, matched by the apps as they are: never cut.
+  if (out.doneTasks) {
+    const strip = out.doneTasks as { closes?: { title?: unknown }[]; offers?: unknown[] };
+    // Every close, as archiving closes every ticked one: the row's size cap drops the strip whole instead.
+    out.doneTasks = { closes: (strip.closes ?? []).map((c) => ({ ...c, title: cutBytes(String(c.title ?? ''), 300) })), offers: (strip.offers ?? []).slice(0, 20) };
+  }
   if (out.review && Array.isArray(out.review.findings)) {
     const cut = (s: unknown, n: number) => (typeof s === 'string' ? cutBytes(s, n) : undefined);
     // Its counts held to small whole numbers (holdReviewNumbers, Daybreak 109).
@@ -933,6 +939,8 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
     if (f === 'next') {
       delete out.nextPick;
       delete out.nextSuggested;
+      // Its offers are rows of `next`, and its closes say nothing without them.
+      delete out.doneTasks;
     }
   }
   // Still too big: option descriptions go, then the card says to answer on the Mac.

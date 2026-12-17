@@ -48,6 +48,7 @@ shot question -ThreadbearOpen a2
 shot reply -ThreadbearOpen a3
 shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
+shot done-tasks -ThreadbearOpen a4
 shot project -ThreadbearProject p_garden
 shot tasks -ThreadbearTasks
 shot tasks-grouped -ThreadbearTasks -taskGroup status -taskShowClosed YES

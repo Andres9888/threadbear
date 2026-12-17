@@ -1108,6 +1108,14 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                 let runner = s.runnerList.first { $0.runnerId == thread.runnerId }
                 let ctx = ModelPickerContext.forThread(thread, runner: runner, accounts: Self.sampleAccounts)
                 s.threadsById[threadId] = ctx.applyingOptimistic(change, to: thread)
+            case let .trackOffer(row):
+                guard var strip = s.threadsById[threadId]?.doneTasks, let i = strip.offers.firstIndex(where: { $0.text == row }) else { return }
+                if strip.offers[i].number == nil { strip.offers[i].number = 41 + i }
+                s.threadsById[threadId]?.doneTasks = strip
+            case let .taskClosing(taskId, on):
+                guard var strip = s.threadsById[threadId]?.doneTasks, let i = strip.closes.firstIndex(where: { $0.taskId == taskId }) else { return }
+                strip.closes[i].on = on
+                s.threadsById[threadId]?.doneTasks = strip
             }
         }
     }
@@ -1356,9 +1364,11 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             PhoneThread(threadId: "a4", title: "Tidy up old feature flags", cwd: "~/code/api",
                         poolId: "main", modelInUse: "sonnet", effortInUse: "medium",
                         preview: "Removed six flags nothing reads any more.", lastActivityAt: ago(190),
-                        next: ["Remove the flag helpers too"],
+                        next: ["Track: Delete the flags dashboard once nobody opens it", "Remove the flag helpers too"],
                         looseEnds: [PhoneLooseEnd(kind: "uncommitted", text: "2 files it changed in api aren't committed"),
-                                    PhoneLooseEnd(kind: "thread", text: "\"Search box for the docs\", a thread it started, is still working", threadId: "a5")]),
+                                    PhoneLooseEnd(kind: "thread", text: "\"Search box for the docs\", a thread it started, is still working", threadId: "a5")],
+                        doneTasks: PhoneDoneTasks(closes: [.init(taskId: "t_flags", number: 7, title: "Remove the old feature flags", on: true)],
+                                                  offers: [.init(text: "Track: Delete the flags dashboard once nobody opens it")])),
             PhoneThread(threadId: "a5", title: "Search box for the docs", cwd: "~/code/website",
                         poolId: "main", modelInUse: "opus", effortInUse: "high", status: .running,
                         preview: "Adding the index.", lastActivityAt: ago(1), projects: site,

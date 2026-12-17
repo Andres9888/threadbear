@@ -16,7 +16,8 @@ import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { LabReviewLedger } from '../../src/protocol.ts';
 import assert from 'node:assert/strict';
-import { threeWays, type View } from '../helpers/routes.ts';
+import { playInto, threeWays, type View } from '../helpers/routes.ts';
+import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
 import { SCENARIOS } from '../helpers/scenario-list.ts';
 import { phoneReviewScenario } from '../helpers/phone-review-scenario.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -379,4 +380,78 @@ test('a task hint in chat is local, expires and cannot overwrite edits or dismis
   clock.advance(31 * 60_000);
   again.markReady(changed, match);
   assert.ok(again.forDisplay(changed).ready);
+});
+
+// docs/protocol/task-workspace.md, "On the phone and the website": the done
+// card's Tasks strip reaches the phone and the website on the thread's row,
+// and their ticks come back as commands that do what the Mac's do. Before,
+// a "Track: " row was only a follow-up there, and archiving on the phone
+// closed tasks the card never mentioned.
+test('the phone and website see the Tasks strip, and their ticks add, untick and close as on the Mac', async () => {
+  process.env.RUNNER_KEY = 'owner-key';
+  delete process.env.RUNNER_KEY_NEXT;
+  const b = memoryBackend();
+  type Fn = Parameters<typeof backendCall>[1];
+  const mods = { sync: load('sync'), relay: load('relay'), phone: load('phone') } as Record<string, Record<string, Fn>>;
+  let last: Promise<unknown> = Promise.resolve();
+  const post = (_kind: string, fn: string, args: Record<string, unknown>) => {
+    const [m, name] = fn.split(':');
+    const run = last.then(() => backendCall(b.ctx, mods[m!]![name!], args));
+    last = run.catch(() => {});
+    return run;
+  };
+  let publish: (n: unknown) => void = () => {};
+  const store = new ProjectTaskStore({ home: tmpDir(), on: () => true, workspace: () => true, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => true, publish: (n) => publish(n) });
+  const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
+  let deliver: ((v: unknown) => void) | undefined;
+  const row = 'Track: Turn on import sorting in CI';
+  const { h, sync, ids } = await playInto(post as never, { key: 'owner-key', runnerId: 'mini0000001', name: 'mac-mini' }, [
+    (p) => {
+      p.say('Done, and the release notes page is live.');
+      p.endTurn({ needs: 'nothing', next: [row, 'Rename the helper file'] });
+    },
+  ], undefined, (h) => ({
+    subscriber: { subscribe: (fn: string, _a: unknown, update: (v: unknown) => void) => ((fn === 'sync:pendingCommands' ? (deliver = update) : undefined), () => undefined), close: () => undefined },
+    commands: { update: (p: never) => h.runner.update(p) },
+    doneTasks: {
+      shown: (id: string, next: readonly string[], pickOne: boolean) => store.doneTasks(id, next, pickOne),
+      threads: () => store.doneTaskThreads(),
+      track: (id: string, text: string) => store.trackOffer(id, text, ['p1']),
+      setClosing: (id: string, taskId: string, on: boolean) => store.setClosing(taskId, on, id),
+    },
+  }));
+  publish = (n) => h.runner.publish(n as never);
+  (h.runner as unknown as { closeTasksWith: (id: string) => string[] }).closeTasksWith = (id) => store.closeWith(id).map((t) => `#${t.number} ${t.title}`);
+  const id = ids[0]!;
+  const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
+  await b.ctx.db.insert('tokens', { hash: await sha256('phone-token'), name: 'iphone', kind: 'phone', expiresAt: Date.now() + 1e9, createdAt: Date.now() });
+  const strip = async () => ((await backendCall(b.ctx, mods.phone.thread!, { token: 'phone-token', threadId: id })) as { thread: { doneTasks?: unknown } }).thread.doneTasks;
+  // Commands the phone queued, taken and run by the runner as they would be.
+  const tick = async (change: Record<string, unknown>) => {
+    await backendCall(b.ctx, mods.phone.update!, { token: 'phone-token', threadId: id, change });
+    deliver!(await backendCall(b.ctx, mods.sync.pendingCommands!, { key: 'owner-key', runnerId: 'mini0000001' }));
+    for (let i = 0; i < 20 && ((await backendCall(b.ctx, mods.sync.pendingCommands!, { key: 'owner-key', runnerId: 'mini0000001' })) as unknown[]).length; i++) await new Promise((r) => setTimeout(r, 10));
+    await sync.flushNow();
+  };
+  assert.deepEqual(await strip(), { closes: [], offers: [{ text: row }] });
+  // The agent finishes the user's task here: it waits on the archive, ticked.
+  store.update(mine.id, { state: 'done', by: 'agent', addThread: id });
+  await sync.flushNow();
+  assert.deepEqual(await strip(), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }], offers: [{ text: row }] });
+  // Ticked on the phone: added to Backlog, and the row says which number.
+  await tick({ trackOffer: row });
+  const added = store.offerTask({ threadId: id, text: row })!;
+  assert.equal(added.list, 'Backlog');
+  assert.deepEqual(((await strip()) as { offers: unknown[] }).offers, [{ text: row, number: added.number }]);
+  // Unticked, then ticked again, on the phone.
+  await tick({ taskClosing: { taskId: mine.id, on: false } });
+  assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, false);
+  await tick({ taskClosing: { taskId: mine.id, on: true } });
+  // Archived on the phone: it closes, as the card said, and the row has no strip.
+  await tick({ archive: true });
+  assert.equal(store.get(mine.id)!.state, 'done');
+  assert.equal(await strip(), undefined);
+  const notes = (h.runner.events(id, {}).events as { type: string; text?: string }[]).filter((e) => e.type === 'system.note').map((e) => e.text);
+  assert.ok(notes.includes('Closed with this thread: #1 Release notes page.'));
+  await sync.stop();
 });

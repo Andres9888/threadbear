@@ -667,6 +667,21 @@ async function main(): Promise<void> {
     hosted: () => hostedPages(),
     publish: (n) => runner.publish(n),
   });
+  // The done card's Tasks strip for the phone and the website (sync.ts
+  // doneTasks; docs/protocol/task-workspace.md, "On the phone and the website").
+  const doneTaskCard = {
+    shown: (threadId: string, next: readonly string[], pickOne: boolean) => taskStore.doneTasks(threadId, next, pickOne),
+    threads: () => taskStore.doneTaskThreads(),
+    track: (threadId: string, row: string) => {
+      // Its projects that aren't archived, as the Mac's tick takes them.
+      const live = (runner.peek(threadId).projects ?? []).map((p) => p.id).filter((id) => { const p = projects.find(id); return p && !p.archived; }).slice(0, 12);
+      taskStore.trackOffer(threadId, row, live);
+    },
+    setClosing: (threadId: string, taskId: string, on: boolean) => {
+      if (!taskStore.workspace()) throw new Error('Tasks is off on this Mac.');
+      taskStore.setClosing(taskId, on, threadId);
+    },
+  };
   // What the task tools drive: the new runner's tasks once this one hands over.
   const taskControl = taskRouter(taskStore, () => primaryLink, { draining: () => draining });
   // Presence as the Convex mirror last checked it, for the line a phone
@@ -1385,7 +1400,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), screen: () => screen.info() }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), doneTasks: doneTaskCard, screen: () => screen.info() }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {

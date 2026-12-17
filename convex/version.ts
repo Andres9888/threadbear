@@ -659,4 +659,10 @@
 //    stops getting memory until the main Mac switches it on. A runner from
 //    before reads the answer as nothing new and keeps what it has; a backend
 //    from before gives no `access`, which a runner takes as on.
-export const API_VERSION = 144;
+// 145: thread rows carry `doneTasks` ({ closes: [{ taskId, number, title,
+//    on }], offers: [{ text, number? }] }), the done card's Tasks strip with
+//    the Tasks experiment on, and phone:update takes `{ trackOffer: text }`
+//    and `{ taskClosing: { taskId, on } }` for its ticks
+//    (docs/protocol/task-workspace.md, "On the phone and the website"). An
+//    older runner sends no strip, so no app offers the ticks to it.
+export const API_VERSION = 145;
