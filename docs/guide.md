@@ -1676,6 +1676,15 @@ unlink that thread in the task details to prevent automatic relinking.
 The librarian leaves unstarted work in **Backlog** and **Up next** alone
 during cleanup, however long ago you saved it.
 
+Once a day the librarian closes subtasks an agent added when the work is
+shown finished: every thread linked to it has finished (archived, or idle
+with nothing asked of you), and one of their reports, a comment on the
+task, or the project's state says that very work is done. It leaves a
+comment on the task saying what showed it, and nothing else: no thread,
+no inbox item, no question. A subtask with no linked thread, or one whose
+thread is still going, stays open, and when in doubt it stays open. One
+nobody touches for over two weeks folds into the quiet line instead.
+
 With **Ready tasks** on, the desktop librarian checks new messages from
 you and completed replies for conditions in to-do titles. Try “Read the
 notes when I’m on the bus”. Saying you plan to catch a bus is too early.

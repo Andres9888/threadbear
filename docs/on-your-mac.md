@@ -1189,6 +1189,10 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   project's open tasks and questions that nobody has changed in a week or
   that are 12 hours overdue, with its brief, notes and latest threads' last
   replies, the same way, and closes the ones the answer says are settled.
+  With `taskWorkspace` on, subtasks agents added go instead, whenever all
+  their linked threads have finished, to Opus with their parent, comments,
+  project state and those threads' last replies; one the answer shows done
+  is closed with the proof as a comment.
   Each librarian look also
   checks status-stratified recent sibling threads on Haiku (with an Opus
   second opinion on any proposed relay) to steer running threads, settle

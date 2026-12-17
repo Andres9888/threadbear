@@ -89,6 +89,29 @@ The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
 task the user added themselves. An agent's own check-back is a schedule.
 
+## Closing an agent's subtask
+
+With the experiment on, the librarian's daily task pass treats a subtask
+an agent added (`by: 'agent'`, a `parentId`, type task, open, with no open
+subtasks of its own) apart from stale cleanup (`runner/src/task-proof.ts`).
+It doesn't wait for the task to go stale. It is shown to a model only when
+it has linked threads and every one has finished: archived, or idle with
+its latest Done card needing nothing, no asks held behind jobs, no pending
+approval and no snooze or wait. A linked thread that is private, outside
+or gone keeps it out. The model gets the subtask, its parent, its recent
+comments, its project's state (unless the project has a private folder)
+and each thread's last report, and closes one only when that text says
+the very work is done, naming the thread (or `comment`, `project`) that
+shows it. A verdict naming a thread the subtask isn't linked to is
+ignored. A closed one is set `done` by the librarian with the proof as its
+comment ("Finished (thread 52886c4b): landed in ..."), and a line in the
+librarian's log. Nothing else: no thread, inbox item or question. One kept
+open isn't shown again until the task or one of its threads changes (a new
+turn, an archive), or a week passes. With the experiment off, subtasks go
+through stale cleanup as before. Agent subtasks no longer go through stale
+cleanup with the experiment on: one with no proof sinks into the Tasks
+page's quiet line after two weeks instead.
+
 ## Offers on the done card
 
 An agent offers a top-level task as a `next` row that starts `Track: `
