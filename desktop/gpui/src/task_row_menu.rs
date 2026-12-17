@@ -4,7 +4,11 @@
 use crate::app::Threadbear;
 use crate::project_tasks::TaskMenuAction;
 use crate::sidebar::{MenuAction, MenuRow};
+use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
+use serde_json::json;
+use std::collections::HashSet;
 use threadbear_core::project_tasks::{lists_in, Owner, Priority, ProjectTask, State, WorkKind};
 
 pub(crate) const LIST_PRESETS: [&str; 4] = ["Backlog", "Milestone 1", "Milestone 2", "Ideas"];
@@ -175,8 +179,8 @@ impl Threadbear {
     }
 
     /// Everything a task's row offers on a right-click: open it, start a
-    /// thread, tick it, each field the drawer has, copy, and Delete (the
-    /// row's drop, with Undo; nothing deletes a task for good).
+    /// thread, tick it, each field the drawer has, copy, and Delete… (for
+    /// good, after asking; Status › Dropped and the row's × only drop).
     pub(crate) fn task_row_menu(&self, task: &ProjectTask) -> Vec<MenuRow> {
         let ids = || (task.project_id.clone(), task.id.clone());
         let closed = task.state.closed();
@@ -248,19 +252,16 @@ impl Threadbear {
             "number",
             act(TaskMenuAction::Copy(format!("#{}", task.number))),
         ));
-        if !closed {
-            let (pid, tid) = ids();
-            rows.push(MenuRow::separator());
-            rows.push(MenuRow::item(
-                "Delete",
-                "trash",
-                act(TaskMenuAction::SetState {
-                    project_id: pid,
-                    task_id: tid,
-                    state: State::Dropped,
-                }),
-            ));
-        }
+        let (pid, tid) = ids();
+        rows.push(MenuRow::separator());
+        rows.push(MenuRow::item(
+            "Delete…",
+            "trash",
+            act(TaskMenuAction::Delete {
+                project_id: pid,
+                task_id: tid,
+            }),
+        ));
         rows
     }
 
@@ -283,5 +284,122 @@ impl Threadbear {
         };
         let rows = self.task_row_menu(&task);
         self.open_menu(None, rows, position, false, window, cx);
+    }
+
+    /// The task and everything under it, here and in the order the runner
+    /// would remove them (`tasks.delete` takes the subtasks too).
+    fn task_and_descendants(&self, task: &ProjectTask) -> Vec<ProjectTask> {
+        let all = self.storage_tasks_for(&task.project_id);
+        let mut out = vec![task.clone()];
+        let mut seen = HashSet::from([task.id.clone()]);
+        let mut at = 0;
+        while at < out.len() {
+            let parent = out[at].id.clone();
+            for t in all {
+                if t.parent_id.as_deref() == Some(parent.as_str()) && seen.insert(t.id.clone()) {
+                    out.push(t.clone());
+                }
+            }
+            at += 1;
+        }
+        out
+    }
+
+    /// Asks first: deleting is for good, subtasks, comments and history too.
+    pub(crate) fn ask_delete_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.task_for(project_id, task_id) else {
+            return;
+        };
+        let under = self.task_and_descendants(&task).len() - 1;
+        let title = format!("Delete \u{201C}{}\u{201D}?", task.title);
+        let description = match under {
+            0 => "It's gone for good, with its comments and history. This can't be undone.".to_owned(),
+            1 => "It's gone for good, with its subtask and their comments and history. This can't be undone.".to_owned(),
+            n => format!("It's gone for good, with its {n} subtasks and their comments and history. This can't be undone."),
+        };
+        let (entity, pid, tid) = (
+            cx.entity().downgrade(),
+            project_id.to_owned(),
+            task_id.to_owned(),
+        );
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (entity, pid, tid) = (entity.clone(), pid.clone(), tid.clone());
+            alert
+                .title(title.clone())
+                .description(description.clone())
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Delete")
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, _, cx| {
+                    entity
+                        .update(cx, |this, cx| this.confirmed_delete_task(&pid, &tid, cx))
+                        .ok();
+                    true
+                })
+        });
+    }
+
+    /// Gone at once, and back if the runner refuses (an older one, or a
+    /// backend that can't delete yet).
+    pub(crate) fn confirmed_delete_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.task_for(project_id, task_id) else {
+            return;
+        };
+        let gone: HashSet<String> = self
+            .task_and_descendants(&task)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        if let Some(list) = self.tasks.by_project.get_mut(project_id) {
+            list.retain(|t| !gone.contains(&t.id));
+        }
+        self.tasks.memberships.take();
+        if self
+            .tasks
+            .selected
+            .get(project_id)
+            .is_some_and(|id| gone.contains(id))
+        {
+            self.select_project_task(project_id, None, cx);
+        }
+        if self
+            .tasks
+            .last_undo
+            .as_ref()
+            .is_some_and(|u| u.restores.iter().any(|e| gone.contains(&e.task_id)))
+        {
+            self.tasks.last_undo = None;
+        }
+        self.notify_task_panes(cx);
+        cx.notify();
+        let going = crate::call_action(
+            self.client.clone(),
+            "tasks.delete",
+            json!({ "taskId": task_id }),
+        );
+        cx.spawn(async move |this, cx| {
+            let result = going.await;
+            this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.load_project_tasks(cx);
+                    this.show_error(error.message, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }

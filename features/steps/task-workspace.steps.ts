@@ -120,3 +120,27 @@ When('I right-click the task {string} in Tasks and choose {string}', async funct
   await rightClickTask(this, title, true);
   await this.app.do({ cmd: 'menu-popover', click: line });
 });
+
+Then('a dialog offers {string}', async function (this: ThreadbearWorld, list: string) {
+  const wanted = list.split(' | ');
+  let seen: string[] = [];
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    seen = JSON.parse(okValue(await this.app.do({ cmd: 'dialogs' }))) as string[];
+    if (seen.some((d) => wanted.every((w) => d.includes(w)))) return;
+    if (Date.now() > deadline) throw new Error(`no dialog with ${list}: ${JSON.stringify(seen)}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+});
+
+When('I press {string} in the dialog', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'click', title });
+});
+
+Then('the runner has no task {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`no task "${title}" on the runner`, async () => {
+    const { task } = JSON.parse(okValue(await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } }))) as { task?: unknown };
+    return task === undefined;
+  });
+});
+

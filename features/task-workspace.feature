@@ -242,12 +242,16 @@ Feature: Tasks across projects
     And the thread has 1 task control named "Urgent priority"
 
   @projects.tasks @task-workspace
-  Scenario: A task's right-click menu has every field, and Delete drops it
+  Scenario: A task's right-click menu has every field, and Delete removes it for good after asking
     When I click "Tasks" in the activity bar
     And I right-click the task "Relay keys" in Tasks
-    Then the row's menu offers "Open | Draft a thread for it | Mark done | Status | Priority | List | Projects | Owner | Type | Copy title | Copy #5 | Delete"
-    When I right-click the task "Relay keys" in Tasks and choose "Delete"
-    Then the task "Relay keys" is dropped with 0 linked threads
-    And the thread has 0 task controls named "Open task Relay keys"
+    Then the row's menu offers "Open | Draft a thread for it | Mark done | Status | Priority | List | Projects | Owner | Type | Copy title | Copy #5 | Delete…"
+    When I right-click the task "Relay keys" in Tasks and choose "Mark done"
+    Then the task "Relay keys" is done with 0 linked threads
     When I press the control "Put the task back as it was"
     Then the task "Relay keys" is waiting with 0 linked threads
+    When I right-click the task "Relay keys" in Tasks and choose "Delete…"
+    Then a dialog offers "Delete | Cancel"
+    When I press "Delete" in the dialog
+    Then the runner has no task "Relay keys"
+    And the thread has 0 task controls named "Open task Relay keys"

@@ -16,7 +16,7 @@ import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
-import { PROJECT_TASK_METADATA_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
+import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
 // Who adds what (docs/protocol/task-workspace.md): the top level of the list is
@@ -184,6 +184,12 @@ export class ProjectTaskStore {
   // back as a row Convex had, and its change go. A change to one goes by
   // flush, from Convex's rev.
   private uploaded = new Set<string>();
+  // Deleted for good here (tasks.delete) and not yet in Convex: kept in
+  // tasks.json until sync:deleteProjectTasks has them, and their rows
+  // ignored meanwhile, so a delete made offline isn't undone by the next
+  // snapshot.
+  private deleting = new Set<string>();
+  private deletingNow?: Promise<void>;
   private unsubscribe?: () => void;
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
@@ -193,7 +199,7 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; offers?: [string, TaskOffer][]; closing?: [string, TaskClosing][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; offers?: [string, TaskOffer][]; closing?: [string, TaskClosing][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
     for (const [id, offer] of saved?.offers ?? []) if (this.items.has(id) && typeof offer?.threadId === 'string' && typeof offer.text === 'string') this.offers.set(id, offer);
@@ -201,6 +207,7 @@ export class ProjectTaskStore {
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
+    for (const id of saved?.deleting ?? []) if (typeof id === 'string') this.deleting.add(id);
     if (!this.adopted) for (const id of saved?.uploaded ?? []) if (typeof id === 'string' && this.items.has(id)) this.uploaded.add(id);
   }
 
@@ -211,6 +218,7 @@ export class ProjectTaskStore {
       this.expireReady();
       this.connect();
       void this.flush();
+      void this.sendDeletes();
     };
     tick();
     this.timer = setInterval(tick, RETRY_MS);
@@ -621,6 +629,59 @@ export class ProjectTaskStore {
     return task;
   }
 
+  // Gone for good, with everything under it and their history: only the
+  // user's app asks (tasks.delete); agents drop. Answers every id removed.
+  remove(ref: string): string[] {
+    this.writable();
+    const task = this.items.get(ref);
+    if (!task) throw bad(`No task ${ref}.`);
+    const src = this.deps.source();
+    if (src && (src.apiVersion ?? 0) < TASK_DELETE_API_VERSION) {
+      throw new RpcError(ErrorCode.other, "This Convex backend can't delete tasks yet: update it, or drop the task instead.");
+    }
+    const gone = [task, ...this.descendants(task.id)];
+    for (const t of gone) {
+      // Convex may have it (or will, from a first upload part way): it goes
+      // there too. One only ever made here just goes.
+      if (this.adopted || this.uploaded.has(t.id) || this.pending.get(t.id) !== undefined) this.deleting.add(t.id);
+      this.items.delete(t.id);
+      this.pending.delete(t.id);
+      this.uploaded.delete(t.id);
+      this.activityQueue.delete(t.id);
+      this.ready.delete(t.id);
+      this.offers.delete(t.id);
+      this.closing.delete(t.id);
+    }
+    this.save();
+    this.publish([...new Set(gone.map((t) => t.projectId))]);
+    void Promise.resolve().then(() => this.sendDeletes());
+    return gone.map((t) => t.id);
+  }
+
+  // Deletes made here, to Convex, a call's worth at a time.
+  private sendDeletes(): Promise<void> {
+    const src = !this.frozen && this.deps.on() ? this.deps.source() : undefined;
+    if (!src || !this.deleting.size || (src.apiVersion ?? 0) < TASK_DELETE_API_VERSION) return Promise.resolve();
+    this.deletingNow ??= (async () => {
+      try {
+        // After any write already on its way, which could put a row back.
+        await this.adopting?.catch(() => undefined);
+        await this.flushing;
+        while (this.deleting.size && !this.frozen) {
+          const ids = [...this.deleting].slice(0, MAX_TASKS_PER_CALL);
+          await src.post('mutation', 'sync:deleteProjectTasks', { key: src.key, runnerId: src.runnerId, ids });
+          for (const id of ids) this.deleting.delete(id);
+          this.save();
+        }
+      } catch (e) {
+        this.deps.log.warn('project tasks: deleting in Convex failed, trying again later', { error: String(e) });
+      } finally {
+        this.deletingNow = undefined;
+      }
+    })();
+    return this.deletingNow;
+  }
+
   // ------------------------------------------------------------- Convex
 
   private connect(): void {
@@ -667,6 +728,11 @@ export class ProjectTaskStore {
         for (const r of res ?? []) {
           const sent = chunk.find((t) => t.id === r.id);
           if (!sent) continue;
+          // Deleted here while this was on its way: Convex's goes next.
+          if (this.deleting.has(r.id)) {
+            this.uploaded.add(r.id);
+            continue;
+          }
           this.acknowledgeActivity(r,tasks.find(s=>s.task.id===r.id)?.activity);
           this.uploaded.add(r.id);
           const now = this.items.get(r.id);
@@ -722,7 +788,7 @@ export class ProjectTaskStore {
     const projects = new Set<string>();
     const next = new Map<string, ProjectTask>();
     for (const row of rows) {
-      if (!row || typeof row.id !== 'string') continue;
+      if (!row || typeof row.id !== 'string' || this.deleting.has(row.id)) continue;
       const local = this.items.get(row.id);
       if (this.pending.has(row.id) && local) next.set(row.id, local);
       else next.set(row.id, mergeLegacyMeta({ ...row, threadIds: row.threadIds ?? [] }, local, supportsMeta));
@@ -760,6 +826,8 @@ export class ProjectTaskStore {
         })) as PutResult[];
         const projects = new Set<string>();
         for (const r of res ?? []) {
+          // Deleted here while this was on its way: Convex's goes next.
+          if (this.deleting.has(r.id)) continue;
           const now = this.items.get(r.id);
           const packet = sent.find((s) => s.task.id === r.id);
           const was = packet?.task;
@@ -904,7 +972,7 @@ export class ProjectTaskStore {
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.offers.size ? { offers: [...this.offers].filter(([id]) => this.items.has(id)) } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.offers.size ? { offers: [...this.offers].filter(([id]) => this.items.has(id)) } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -1100,6 +1168,11 @@ export function taskMethods(store: ProjectTaskStore, opts: { autoTitle?: (task: 
         return { task: store.forDisplay(store.setClosing(taskId, p.closing)) };
       }
       return { task: store.forDisplay(store.update(taskId, taskEdit(p))) };
+    },
+    'tasks.delete': (p) => {
+      const taskId = str(p.taskId, 'taskId');
+      if (!taskId) throw bad('taskId is needed.');
+      return { deleted: store.remove(taskId) };
     },
   };
 }

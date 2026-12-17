@@ -17,16 +17,26 @@ import { titleTask } from '../../src/task-titles.ts';
 type Put = { tasks: { task: ProjectTask; baseRev?: number }[]; adopt?: boolean };
 
 // A stand-in for Convex's projectTasks table, with putProjectTasks' rev rule.
-function fakeConvex() {
+function fakeConvex(opts: { apiVersion?: number } = {}) {
   const rows = new Map<string, ProjectTask>();
   const listeners: ((v: unknown) => void)[] = [];
   const calls: Put[] = [];
+  const deletes: string[][] = [];
   let failing = false;
   const notify = () => listeners.forEach((l) => l([...rows.values()]));
   const source: TasksSource = {
     key: 'k',
     runnerId: 'r',
+    ...(opts.apiVersion ? { apiVersion: opts.apiVersion } : {}),
     post: async (_kind, fn, args) => {
+      if (fn === 'sync:deleteProjectTasks') {
+        if (failing) throw new Error('offline');
+        const ids = (args as unknown as { ids: string[] }).ids;
+        deletes.push(ids);
+        for (const id of ids) rows.delete(id);
+        queueMicrotask(notify);
+        return ids;
+      }
       assert.equal(fn, 'sync:putProjectTasks');
       if (failing) throw new Error('offline');
       const a = args as unknown as Put;
@@ -50,7 +60,7 @@ function fakeConvex() {
       return () => listeners.splice(listeners.indexOf(onUpdate), 1);
     },
   };
-  return { rows, calls, source, notify, fail: (f: boolean) => (failing = f) };
+  return { rows, calls, deletes, source, notify, fail: (f: boolean) => (failing = f) };
 }
 
 function make(opts: { source?: () => TasksSource | undefined; home?: string; on?: boolean; workspace?: boolean } = {}) {
@@ -885,4 +895,65 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');
   }
+});
+
+test('deleting a task takes it and its subtasks out for good, here and in Convex, even offline across a restart', async () => {
+  const cx = fakeConvex({ apiVersion: 146 });
+  const { store, home } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const parent = store.create({ projectId: 'p1', title: 'Parent', by: 'you' });
+  const child = store.create({ projectId: 'p1', title: 'Child', parentId: parent.id, by: 'you' });
+  const other = store.create({ projectId: 'p1', title: 'Stays', by: 'you' });
+  await settle();
+  assert.ok(cx.rows.has(parent.id) && cx.rows.has(child.id));
+  cx.fail(true);
+  const deleted = taskMethods(store)['tasks.delete']({ taskId: parent.id }) as { deleted: string[] };
+  assert.deepEqual(new Set(deleted.deleted), new Set([parent.id, child.id]));
+  assert.equal(store.get(parent.id), undefined);
+  assert.equal(store.get(child.id), undefined);
+  // Convex still has them, and its snapshot doesn't bring them back.
+  await settle();
+  cx.notify();
+  await settle();
+  assert.equal(store.get(parent.id), undefined);
+  assert.ok(store.get(other.id));
+  // Kept across a restart until Convex has deleted them too.
+  store.stop();
+  cx.fail(false);
+  const again = make({ home, source: () => cx.source });
+  again.store.start();
+  await settle();
+  assert.equal(cx.rows.has(parent.id), false);
+  assert.equal(cx.rows.has(child.id), false);
+  assert.ok(cx.rows.has(other.id));
+  assert.equal(again.store.get(parent.id), undefined);
+  const saved = JSON.parse(fs.readFileSync(path.join(home, 'tasks.json'), 'utf8')) as { deleting?: string[] };
+  assert.equal(saved.deleting, undefined);
+  again.store.stop();
+});
+
+test("against a backend before API 146 a delete is refused, and the task stays", async () => {
+  const cx = fakeConvex();
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const t = store.create({ projectId: 'p1', title: 'Keep me', by: 'you' });
+  assert.throws(() => store.remove(t.id), (e: unknown) => e instanceof RpcError && /drop the task instead/.test(e.message));
+  assert.ok(store.get(t.id));
+  store.stop();
+});
+
+test('a task Convex never had is just deleted, with nothing left to send', () => {
+  const { store, home, sent } = make();
+  const t = store.create({ projectId: 'p1', title: 'Local only', by: 'you' });
+  assert.deepEqual(store.remove(t.id), [t.id]);
+  assert.equal(store.get(t.id), undefined);
+  assert.throws(() => store.remove(t.id), /No task/);
+  const saved = JSON.parse(fs.readFileSync(path.join(home, 'tasks.json'), 'utf8')) as { deleting?: string[]; tasks: ProjectTask[] };
+  assert.equal(saved.deleting, undefined);
+  assert.equal(saved.tasks.length, 0);
+  const last = sent.at(-1) as { method: string; params: { tasks: ProjectTask[] } };
+  assert.equal(last.method, 'tasks.updated');
+  assert.equal(last.params.tasks.length, 0);
 });

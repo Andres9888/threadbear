@@ -2659,6 +2659,7 @@ async function dispatch(client, method, p) {
     case 'tasks.list':
     case 'tasks.create':
     case 'tasks.update':
+    case 'tasks.delete':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return taskRequest(method, p);
     // The Connectors gateway (docs/protocol/panels.md, "Connectors"): a made-up
@@ -4723,6 +4724,19 @@ function taskRequest(method, p) {
   }
   const workspace = process.env.TB_MOCK_TASK_WORKSPACE === '1';
   if (method === 'tasks.list') return { on: true, workspace, tasks: tasksOf(p.projectId) };
+  // Gone for good, with everything under it (project-tasks-store.ts remove).
+  if (method === 'tasks.delete') {
+    const top = projectTasks.find((x) => x.id === p.taskId);
+    if (!top) throw rpcError(-32602, `No task ${p.taskId}.`);
+    const gone = new Set([top.id]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const x of projectTasks) if (x.parentId && gone.has(x.parentId) && !gone.has(x.id)) grew = gone.add(x.id) && true;
+    }
+    projectTasks = projectTasks.filter((x) => !gone.has(x.id));
+    broadcast('tasks.updated', { projectId: top.projectId, tasks: tasksOf(top.projectId) });
+    return { deleted: [...gone] };
+  }
   let task;
   if (method === 'tasks.create') {
     if (workspace) p = { ...p, projectId: p.projectId ?? p.projectIds?.[0] ?? 'unfiled' };

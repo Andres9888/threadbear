@@ -204,8 +204,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (memory-sync.ts MEMORY_ACCESS_API_VERSION, memory-access.ts).
 // API 145: thread rows carry `doneTasks`, the done card's Tasks strip, and
 // phone:update takes trackOffer and taskClosing (DONE_TASKS_API_VERSION).
-export const BACKEND_API_VERSION = 145;
+// API 146: sync:deleteProjectTasks, a task deleted for good (tasks.delete).
+export const BACKEND_API_VERSION = 146;
 export const TASK_WORKSPACE_API_VERSION = 141;
+export const TASK_DELETE_API_VERSION = 146;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.

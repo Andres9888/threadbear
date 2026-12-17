@@ -1643,8 +1643,10 @@ columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
 tasks. On desktop, right-click a task to open it, draft a thread for it,
 mark it done, change its status, priority, list, projects, owner or type,
-copy its title or number, or delete it. Delete drops the task, with Undo:
-it stays under done and dropped tasks, as the row's × does.
+copy its title or number, or delete it. Delete asks first, then removes the
+task for good with its subtasks, comments and history, on every device; it
+can't be undone. To put a task aside instead, drop it with the row's × or
+Status › Dropped: it stays under done and dropped tasks, with Undo.
 Press Shift-Command-N on Mac to capture a task from anywhere. It's one
 box: type a short title, or say the whole thing however it comes out.
 Return saves it to **Backlog** and closes straight away (Shift-Return adds

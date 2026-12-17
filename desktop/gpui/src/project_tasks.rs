@@ -52,6 +52,11 @@ pub(crate) enum TaskMenuAction {
     },
     /// Copies the words to the clipboard (a title, `#12`).
     Copy(String),
+    /// A row's right-click Delete…: asks, then deletes it for good.
+    Delete {
+        project_id: String,
+        task_id: String,
+    },
     SortProjects(crate::task_workspace::ProjectSort),
     FilterProjects(crate::task_workspace::ProjectFilter),
     SortTasks(threadbear_core::task_view::TaskSort),
@@ -136,7 +141,7 @@ pub(crate) struct TasksState {
     pub(crate) workspace: bool,
     pub(crate) page: crate::task_workspace::Workspace,
     // Secondary project views never duplicate the authoritative storage groups.
-    memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
+    pub(crate) memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
     pub(crate) by_project: HashMap<String, Vec<ProjectTask>>,
     /// Each project's new-task field, made the first time its page draws.
     pub(crate) adding: HashMap<String, (Entity<InputState>, Subscription)>,
@@ -1235,6 +1240,10 @@ impl Threadbear {
                 }
             }
             TaskMenuAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            TaskMenuAction::Delete {
+                project_id,
+                task_id,
+            } => self.ask_delete_task(&project_id, &task_id, window, cx),
             TaskMenuAction::ToggleProject {
                 project_id,
                 task_id,
