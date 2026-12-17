@@ -2692,6 +2692,11 @@ async function dispatch(client, method, p) {
             Object.assign(service, { enabled: true, state: 'signed_out' });
           }
           if (service && p.action === 'open') service.state = 'connected';
+          // Set up with an agent: a thread that makes the user's own app.
+          if (service?.setup === 'agent' && p.action === 'setup') {
+            const made = await dispatch(client, 'threads.create', { text: `Set up ${service.title} for my agents.`, title: `Set up ${service.title}` });
+            return { ...sharedConnectors, threadId: made.thread.id, thread: made.thread };
+          }
         }
         return sharedConnectors;
       }

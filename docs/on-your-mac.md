@@ -1510,7 +1510,10 @@ If you add a service in Settings > Connectors, the runner starts its own
 MCP server on 127.0.0.1 port 8796. It connects to the services you select
 and opens sign-in in your browser. Its choices, keys, sign-ins and SQLite
 call history live under `secrets/shared-connectors` in the runner data
-folder. The log includes arguments, which can include message text, for
+folder. Setting Slack up with an agent writes the Client ID and Client
+Secret you give it to `secrets/clients/slack.json` there (owner-only), read
+from the secret cards' answer files, which it then deletes; it sends them
+only to Slack, when you sign in and when the sign-in renews. The log includes arguments, which can include message text, for
 up to 90 days before pruning. For a connected Gmail account available to Codex, Threadbear
 checks the Codex Gmail profile and compares label names and IDs when a
 Codex session starts. [Sharing across runners](shared-connectors.md)

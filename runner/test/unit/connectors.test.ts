@@ -667,6 +667,126 @@ test('reload cuts long polls short, waits a while for other calls, and a stop wh
   assert.equal(hub['host'].state, 'available');
 });
 
+// Slack lets agents in only through an app each workspace makes for itself
+// (Marketplace apps aside), so Settings › Connectors offers a thread that
+// walks the user through making one (connector-setups/slack.md). Its keys
+// reach the runner only as ask_secret's answers, never through the thread.
+test("a service that needs the user's own app: a setup thread, then keys only from ask_secret's answers", async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const { SecretStore } = await import('../../src/secrets.ts');
+  const home = tmpDir();
+  const store = new SecretStore(path.join(home, 'secrets'));
+  const started: { text: string; title: string }[] = [];
+  const opened: string[] = [];
+  const hub = new SharedConnectors({
+    home,
+    port: 0,
+    startSetup: (p) => (started.push(p), { id: 'setup-thread' }),
+    askedDir: () => store.dir,
+    answerOwner: (name) => store.ownerOf(name),
+    open: async (url) => void opened.push(url),
+  });
+  t.after(() => hub.stop());
+  const row = (id: string) => hub.status().services.find((s) => s.id === id);
+  assert.equal(row('slack')?.setup, 'agent');
+  assert.equal(row('notion')?.setup, undefined);
+  await assert.rejects(hub.configure({ action: 'enable', id: 'slack' }), /Set up with an agent/);
+  await assert.rejects(hub.configure({ action: 'setup', id: 'notion' }), /no app of your own/);
+
+  const setup = await hub.configure({ action: 'setup', id: 'slack' });
+  assert.equal('threadId' in setup && setup.threadId, 'setup-thread');
+  assert.equal(started[0].title, 'Set up Slack');
+  assert.doesNotMatch(started[0].text, /\{\{/);
+  const link = /https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_json=(\S+)/.exec(started[0].text);
+  assert.ok(link, started[0].text);
+  const manifest = JSON.parse(decodeURIComponent(link[1]));
+  assert.deepEqual(manifest.oauth_config, {
+    redirect_urls: ['http://127.0.0.1:0/oauth/callback'],
+    scopes: { user: ['chat:write', 'channels:read', 'channels:history', 'users:read', 'search:read.public'] },
+    pkce_enabled: false,
+  });
+  assert.equal(manifest.settings.is_mcp_enabled, true);
+  assert.equal(manifest.settings.token_rotation_enabled, false);
+
+  const clientId = store.write('1234.5678', 'setup-thread');
+  const secret = store.write('sample-secret', 'setup-thread');
+  const elsewhere = path.join(home, 'elsewhere');
+  fs.writeFileSync(elsewhere, 'not an answer');
+  const save = (p: Record<string, unknown>) => hub.saveClient({ id: 'slack', clientIdFile: clientId.file, secretFile: secret.file, byThread: 'setup-thread', ...p });
+  await assert.rejects(save({ secretFile: elsewhere }), /ask_secret gave you/);
+  await assert.rejects(save({ secretFile: secret.askpass }), /ask_secret gave you/);
+  await assert.rejects(save({ secretFile: path.join(store.dir, '..', 'asked', '..', path.basename(secret.file)) }), /ask_secret gave you/);
+  if (process.platform !== 'win32') {
+    const planted = path.join(store.dir, 'a'.repeat(32));
+    fs.symlinkSync(elsewhere, planted);
+    await assert.rejects(save({ secretFile: planted }), /ask_secret gave you/);
+    // Even the user's own call doesn't follow a link planted among the answers.
+    await assert.rejects(hub.saveClient({ id: 'slack', clientId: '1.2', secretFile: planted }), /gone/);
+  }
+  // A thread can't hand over the secret itself, only its answer file, and
+  // only its own: another thread's answer is refused.
+  await assert.rejects(save({ secretFile: undefined, clientSecret: 'inline' }), /ask_secret gave you/);
+  await assert.rejects(save({ secretFile: store.write('their-secret', 'other-thread').file }), /ask_secret gave you/);
+  // Only the thread Set up with an agent started may save keys at all.
+  const theirs = { clientIdFile: store.write('1.2', 'other-thread').file, secretFile: store.write('s', 'other-thread').file };
+  await assert.rejects(save({ ...theirs, byThread: 'other-thread' }), /Only the thread Set up with an agent started/);
+  await assert.rejects(save({ id: 'notion' }), /no app of your own/);
+  const blank = store.write('   ', 'setup-thread');
+  await assert.rejects(save({ secretFile: blank.file }), /Client Secret doesn't look right/);
+  // A secret can't pass as the Client ID, which goes in the sign-in page's address.
+  await assert.rejects(save({ clientIdFile: secret.file }), /Client ID doesn't look right/);
+
+  // From a thread nothing opens: the user clicks Connect in Settings.
+  const saved = await save({});
+  assert.equal(saved.opened, false);
+  assert.deepEqual(opened, []);
+  const clients = path.join(home, 'secrets', 'shared-connectors', 'secrets', 'clients', 'slack.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(clients, 'utf8')), { client_id: '1234.5678', client_secret: 'sample-secret' });
+  if (process.platform !== 'win32') assert.equal(fs.statSync(clients).mode & 0o777, 0o600);
+  for (const f of [clientId.file, clientId.askpass, secret.file, secret.askpass]) assert.equal(fs.existsSync(f), false, 'a used answer is removed');
+  assert.equal(row('slack')?.setup, undefined);
+  assert.equal(row('slack')?.enabled, true);
+  // Its setup thread is done with: a second save from it is refused.
+  await assert.rejects(save({ clientIdFile: store.write('3.4', 'setup-thread').file, secretFile: store.write('t', 'setup-thread').file }), /Only the thread/);
+  for (let i = 0; i < 100 && hub.setupStatus('slack').state === 'connecting'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(hub.setupStatus('slack').state, 'signed_out');
+  assert.throws(() => hub.setupStatus('invented'), /Unknown service/);
+
+  // Once someone has signed in, swapping the app behind it is the user's.
+  const tokens = path.join(home, 'secrets', 'shared-connectors', 'secrets', 'oauth', 'slack.json');
+  fs.mkdirSync(path.dirname(tokens), { recursive: true });
+  fs.writeFileSync(tokens, JSON.stringify({ tokens: { 'https://slack.com': { access_token: 'sample', token_type: 'bearer' } } }));
+  await hub.configure({ action: 'setup', id: 'slack' });
+  const otherId = store.write('9.9', 'setup-thread');
+  const otherSecret = store.write('other-secret', 'setup-thread');
+  await assert.rejects(save({ clientIdFile: otherId.file, secretFile: otherSecret.file }), /already signed in/);
+  // The user may, which signs the old app out and opens the new sign-in.
+  const mine = await hub.saveClient({ id: 'slack', clientId: '9.9', clientSecret: 'other-secret' });
+  assert.equal(mine.opened, true);
+  assert.match(opened[0], /\/admin\/login\?next=%2Fadmin%2Fconnect%2Fslack&code=/);
+  assert.equal(JSON.parse(fs.readFileSync(clients, 'utf8')).client_id, '9.9');
+  assert.equal(fs.existsSync(tokens), false, "the old app's sign-in goes with it");
+  // Keys go only to the catalog's own Slack, not an entry of the same name
+  // pointing somewhere else.
+  const elsewhereSlack = { id: 'slack', title: 'Slack', prefix: 'slack', type: 'http', url: 'https://mcp.example.org/mcp', auth: { type: 'oauth', client: 'static' } };
+  sharedConfig(home, 'upstreams.json', [elsewhereSlack]);
+  await assert.rejects(hub.saveClient({ id: 'slack', clientId: '9.9', clientSecret: 'x' }), /no app of your own/);
+  assert.equal(row('slack')?.setup, undefined);
+});
+
+test('the built-in rules let Slack drafts through and ask before sending or scheduling', async () => {
+  const { loadConfig: loadConnectorConfig } = await import('../../src/connector-engine/src/config.ts');
+  const { decide } = await import('../../src/connector-engine/src/policy.ts');
+  const examplesDir = path.join(import.meta.dirname, '..', '..', 'src', 'connector-engine', 'config');
+  const { policy } = loadConnectorConfig({ configDir: tmpDir(), examplesDir });
+  const action = (toolName: string) => decide(policy, { agentId: 'thread-a', upstreamId: toolName.split('__')[0], toolName, args: {} }).action;
+  assert.equal(action('slack__slack_send_message_draft'), 'allow');
+  assert.equal(action('slack__slack_send_message'), 'ask');
+  assert.equal(action('slack__slack_schedule_message'), 'ask');
+  assert.equal(action('gmail__send_message'), 'ask');
+  assert.equal(action('slack__slack_search_public'), 'allow');
+});
+
 function sharedConfig(home: string, name: string, value: unknown) {
   const dir = path.join(home, 'secrets', 'shared-connectors', 'config');
   fs.mkdirSync(dir, { recursive: true });

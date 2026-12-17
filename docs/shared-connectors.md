@@ -32,6 +32,21 @@ host start, except for the runner allowlist, which is checked on every request.
   `http://127.0.0.1:8796/oauth/callback` or your shared HTTPS origin followed
   by `/oauth/callback`. Save its downloaded JSON privately as
   `secrets/clients/google.json` here. Both services use that Google login.
+- Slack lets agents in only through an app your workspace makes for itself,
+  so its row says **Needs your own Slack app** and offers **Set up with an
+  agent** instead of Add. That starts a thread that opens Slack's Create an
+  app page already filled in (public channels only, and this host's
+  `/oauth/callback` as its sign-in address), asks you for the new app's
+  Client ID and Client Secret with secret cards, saves them privately as
+  `secrets/clients/slack.json` here and adds Slack; then you click
+  **Connect** beside it and Allow. The thread never sees the secret, and it can't swap the app once you've signed
+  in. To use a different app later, click **Manage** beside Slack, then
+  **Disconnect**, and set it up again. Agents can read and search public channels and save
+  drafts; sending or scheduling a message asks you first. A workspace that
+  only lets admins add apps needs an admin's OK first.
+- A built-in service with `"client":"static"` in its `auth` takes a client
+  you made yourself from `secrets/clients/<id>.json`: `{"client_id":"…",
+  "client_secret":"…"}`, with the redirect URI as above.
 - To add your own HTTPS MCP server, copy the
   [service list](../runner/src/connector-engine/config/upstreams.example.json)
   to `config/upstreams.json` and add an entry like the one below. For a bearer
@@ -74,8 +89,11 @@ keep their own signed grants until expiry or runner revocation.
 ## Who can approve a call
 
 The [default policy](../runner/src/connector-engine/config/policy.example.json)
-asks about tools with names such as send and delete. Check the names your
-server uses. To require approval for every call on a new service, put
+asks about tools with names such as send and delete, and about scheduling a
+message, but lets Slack's `slack_send_message_draft` through: a draft waits
+for you to send it. A `config/policy.json` of your own doesn't pick up later
+changes to the default, so copy those rules across if you want them. Check
+the names your server uses. To require approval for every call on a new service, put
 `{"tool":"example__*","action":"ask"}` first in the rules in your copy at
 `config/policy.json`. Local requests appear as one-time approvals in the
 thread. When switching providers, keep the approval ID to check the same

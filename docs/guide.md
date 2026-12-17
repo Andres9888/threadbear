@@ -2987,6 +2987,16 @@ A send held by the built-in service asks for your approval in the thread.
 The host can limit which accounts each provider can use. Threadbear applies
 those limits automatically when you switch providers.
 
+Slack only lets agents in through an app your own workspace makes, so its
+row says **Needs your own Slack app** and has **Set up with an agent**
+instead of Add. That starts a thread that opens Slack's page for making the
+app with everything filled in. You pick your workspace, click Create and
+Install and Allow, then paste the app's Client ID and Client Secret into the
+cards the thread shows (the agent never sees the secret). Then click
+**Connect** beside Slack and Allow once more on Slack's sign-in page. Agents can then read and search your public channels and save drafts
+for you to send. Sending or scheduling a message asks you first. If your
+workspace only lets admins add apps, Slack says so, and you'll need an admin.
+
 Sharing is optional. Google needs a Google Cloud client, and sharing with
 another runner needs a host that runner can reach. See
 [Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing

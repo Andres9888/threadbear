@@ -526,7 +526,7 @@ async function main(): Promise<void> {
       if (!st?.rt.turn) return 'expired';
       const answer = await runner.requestApproval(st, st.rt.generation, {
         name: 'mcp__threadbear_shared__' + record.tool,
-        title: record.tool.endsWith('__send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
+        title: record.tool.endsWith('send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
         input: JSON.parse(record.argsJson),
         signal,
         canAlwaysAllow: false,
@@ -539,6 +539,10 @@ async function main(): Promise<void> {
       }
       return connectorAnswer(answer);
     },
+    startSetup: (p) => runner.create({ text: p.text, title: p.title, worktree: false, startedBy: { kind: 'runner', label: 'Connectors', why: p.title } }).thread,
+    askedDir: () => runner.secrets.dir,
+    answerOwner: (name) => runner.secrets.ownerOf(name),
+    answerUsed: (name) => runner.secrets.forget(name),
   });
   const sessionMcpServers = (opts?: { threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
     const out: Record<string, RunnerMcpServer> = {};
@@ -2003,6 +2007,18 @@ async function main(): Promise<void> {
     if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
     if (params.action === 'enable' || params.action === 'disable' || params.action === 'reload') runner.dropSpare('shared connections changed');
     return shared.configure(params);
+  };
+  // A setup thread's app keys (connector-setups/): rpc-gate.ts lets Auto
+  // and Full threads call it, and sets byThread to the caller.
+  methods['connectors.saveClient'] = async (params) => {
+    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    const saved = await shared.saveClient(params);
+    runner.dropSpare('shared connections changed');
+    return saved;
+  };
+  methods['connectors.setupStatus'] = (params) => {
+    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    return shared.setupStatus(params.id);
   };
   // The Data view of a page with tables (API 123): its tables with their row
   // counts, a page of one table's rows, or removing one row. The app only;
