@@ -25,7 +25,7 @@ export function isAgentSubtask(t: ProjectTask): boolean {
 // needing nothing, no background jobs it's holding asks behind, and nothing
 // it's hibernating on. A thread that's running, waiting on the user, snoozed
 // or waiting on runs or other threads is still going.
-export function hasThreadFinished(rec: ThreadRecord): boolean {
+function hasThreadFinished(rec: ThreadRecord): boolean {
   if (rec.archivedAt) return true;
   if (rec.status !== 'idle' && rec.status !== 'stopped') return false;
   if (rec.snoozedUntil || rec.snoozedUntilRestart || rec.waitingOn?.some((w) => !w.done) || rec.waitingOnRuns?.length) return false;
