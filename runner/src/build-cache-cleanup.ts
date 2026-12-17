@@ -1,7 +1,9 @@
 // Automatic cleanup for Threadbear's own build caches.
 //
-// Desktop Rust targets, update build caches, iPhone derived data and check.sh's
-// shared cargo folders can add up to tens of gigabytes over a few days. Left
+// Desktop Rust targets, update build caches, iPhone derived data, check.sh's
+// shared cargo folders and idle worktrees' node_modules (some 560 MB each:
+// two dozen filled the disk on 17 Dec) can add up to tens of gigabytes over a
+// few days. Left
 // unchecked, a Mac with little free space fills up and breaks atomic thread
 // saves and runner updates. This sweeps idle and stale caches hourly, and
 // sweeps aggressively whenever free disk drops below 10 GiB (checked every 10
@@ -287,6 +289,15 @@ export function findCargoBuildDirs(worktree: string): string[] {
     }
   }
   return found;
+}
+
+// Installed npm packages: a real `node_modules` folder (not a link) at the
+// worktree's top or one level in (e.g. `runner/node_modules`), returned as
+// forward-slash relative paths.
+function findPackageDirs(worktree: string): string[] {
+  return ['', ...childRealDirs(worktree)]
+    .map((a) => (a ? `${a}/node_modules` : 'node_modules'))
+    .filter((rel) => isRealDir(path.join(worktree, rel)));
 }
 
 function isCargoProfileDir(dir: string): boolean {
@@ -611,7 +622,10 @@ export class BuildCacheCleaner {
 
         const kept = keeps.get(main);
         const dirs = findCargoBuildDirs(wt).filter((rel) => !kept?.has(rel));
-        if (!dirs.length) continue;
+        // An open thread's packages only go when the disk is low: in a repo
+        // whose check doesn't reinstall them, the thread finds them missing.
+        const packages = pass === 'idle' || low ? findPackageDirs(wt).filter((rel) => !kept?.has(rel)) : [];
+        if (!dirs.length && !packages.length) continue;
 
         cwds ??= (await (this.deps.cwds ?? processCwds)())?.map((c) => realpath(c));
         // If we cannot enumerate live process cwds, stop rather than risk deleting
@@ -626,8 +640,29 @@ export class BuildCacheCleaner {
           if (!(await git(wt, ['check-ignore', '-q', '--', rel])).ok) continue;
           await this.cleanCargoTarget(dir, () => !stop() && match.still(admin), match.why, cleared, stop);
         }
+        for (const rel of packages) {
+          if (stop()) return;
+          if (!(await git(wt, ['check-ignore', '-q', '--', rel])).ok) continue;
+          await this.clearPackages(path.join(wt, rel), () => !stop() && match.still(admin), match.why, cleared);
+        }
       }
     }
+  }
+
+  // A worktree's own node_modules, renamed aside and deleted. A link to the
+  // main checkout's is never one (findPackageDirs skips links). Setup runs
+  // again when a spare or archived worktree is reused, and ./check.sh
+  // reinstalls missing packages (Threadbear's own repo).
+  private async clearPackages(dir: string, stillSafe: () => boolean, why: string, cleared: ClearedCache[]): Promise<void> {
+    if (!isRealDir(dir) || this.now() - latestMtime(dir) < QUIET_WINDOW_MS || !stillSafe()) return;
+    const aside = path.join(path.dirname(dir), `${CLEARING_PREFIX}node_modules-${this.now()}-${process.pid}-${++this.clearSeq}`);
+    try {
+      fs.renameSync(dir, aside);
+    } catch {
+      return;
+    }
+    cleared.push({ path: dir, why });
+    await fs.promises.rm(aside, { recursive: true, force: true }).catch(() => undefined);
   }
 
   private async cleanSharedCaches(low: boolean, cleared: ClearedCache[], which: string[], stop: () => boolean): Promise<void> {

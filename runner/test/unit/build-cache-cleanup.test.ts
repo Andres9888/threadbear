@@ -66,7 +66,7 @@ function makeGitRepoWithSlots() {
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
-  fs.writeFileSync(path.join(main, '.gitignore'), 'desktop/target/\napp/.build/\n');
+  fs.writeFileSync(path.join(main, '.gitignore'), 'desktop/target/\napp/.build/\nnode_modules\n');
   fs.mkdirSync(path.join(main, 'desktop'), { recursive: true });
   fs.writeFileSync(path.join(main, 'desktop', 'Cargo.toml'), '[package]\nname = "x"\n');
   runGit(main, 'init', '-q', '-b', 'main');
@@ -253,6 +253,79 @@ test('worktrees: cleans spare, archived, and idle open worktrees while protectin
   assert.equal(lowCleared.length, 1);
   assert.equal(fs.existsSync(path.join(openRecent.wt, 'desktop', 'target', 'debug', 'deps')), false);
   assert.ok(3 * 3_600_000 >= OPEN_WORKTREE_LOW_IDLE_MS);
+});
+
+function makePackages(dir: string, mtime = QUIET): void {
+  fs.mkdirSync(path.join(dir, 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pkg', 'index.js'), 'x');
+  fs.writeFileSync(path.join(dir, '.package-lock.json'), '{}');
+  setMtimeRecursive(dir, mtime);
+}
+
+test('worktrees: clears spare and archived worktrees\' own node_modules, open ones only on low disk, never a link or a fresh install', async () => {
+  const { base, main, addSlot, runGit } = makeGitRepoWithSlots();
+  const home = path.join(base, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  // The main checkout's install, which worktrees link to.
+  const mainPackages = path.join(main, 'node_modules');
+  makePackages(mainPackages);
+
+  const spare = addSlot('slot-spare');
+  runGit(main, 'worktree', 'lock', '--reason', SPARE, spare.wt);
+  makePackages(path.join(spare.wt, 'runner', 'node_modules'));
+  fs.symlinkSync(mainPackages, path.join(spare.wt, 'node_modules'));
+
+  const archived = addSlot('slot-archived', 'thread/11111111');
+  makePackages(path.join(archived.wt, 'node_modules'));
+  makePackages(path.join(archived.wt, 'mock-runner', 'node_modules'), FRESH);
+
+  const openIdle = addSlot('slot-open-idle', 'thread/22222222');
+  makePackages(path.join(openIdle.wt, 'runner', 'node_modules'));
+
+  const busy = addSlot('slot-busy', 'thread/33333333');
+  makePackages(path.join(busy.wt, 'runner', 'node_modules'));
+
+  const idleFor = new Date(NOW - OPEN_WORKTREE_IDLE_MS - 3_600_000).toISOString();
+  const rec = (id: string, wt: string, branch: string, extra: Partial<ThreadSummaryLike> = {}): ThreadSummaryLike => ({
+    id,
+    status: 'idle',
+    lastActivityAt: idleFor,
+    worktree: { repo: main, mainCheckout: main, path: wt, branch, base: 'HEAD' },
+    ...extra,
+  });
+  const records = [
+    rec('11111111-aaaa', archived.wt, 'thread/11111111', { archivedAt: new Date(NOW - 3_600_000).toISOString() }),
+    rec('22222222-aaaa', openIdle.wt, 'thread/22222222'),
+    rec('33333333-aaaa', busy.wt, 'thread/33333333', { archivedAt: new Date(NOW - 3_600_000).toISOString() }),
+  ];
+  const cleaner = (free: number) => new BuildCacheCleaner({
+    home,
+    log: nullLogger,
+    enabled: true,
+    records: () => records,
+    cacheRoot: path.join(base, 'empty-caches'),
+    sharedBuildsRoot: path.join(base, 'empty-shared'),
+    now: () => NOW,
+    freeBytes: () => free,
+    cwds: async () => [path.join(busy.wt, 'runner')],
+    ...mockLocks(() => false),
+  });
+
+  const cleared = await cleaner(50 * 1024 ** 3).sweep('hourly');
+  assert.deepEqual(new Set(cleared.map((c) => path.relative(base, c.path))), new Set([
+    'repo-threads/slot-spare/runner/node_modules',
+    'repo-threads/slot-archived/node_modules',
+  ]));
+  assert.equal(fs.lstatSync(path.join(spare.wt, 'node_modules')).isSymbolicLink(), true, 'a link to the main checkout stays');
+  assert.equal(fs.existsSync(path.join(mainPackages, 'pkg', 'index.js')), true, 'the main checkout\'s install stays');
+  assert.equal(fs.existsSync(path.join(archived.wt, 'mock-runner', 'node_modules', 'pkg')), true, 'a fresh install stays');
+  assert.equal(fs.existsSync(path.join(openIdle.wt, 'runner', 'node_modules', 'pkg')), true, 'an open thread keeps its packages while disk is fine');
+  assert.equal(fs.existsSync(path.join(busy.wt, 'runner', 'node_modules', 'pkg')), true, 'a worktree something runs in stays');
+  assert.deepEqual(fs.readdirSync(archived.wt).filter((n) => n.startsWith('.threadbear-clearing-')), [], 'nothing left aside');
+
+  const lowCleared = await cleaner(LOW_DISK_FREE_BYTES - 1).ifLow('low disk');
+  assert.deepEqual(lowCleared.map((c) => path.relative(base, c.path)), ['repo-threads/slot-open-idle/runner/node_modules']);
+  assert.equal(fs.existsSync(path.join(busy.wt, 'runner', 'node_modules', 'pkg')), true);
 });
 
 test('shared caches: cleans stale update-desktop, update/build, ios-builds, check-desktop-target and local-builds while honoring locks and appstore', async () => {

@@ -3643,10 +3643,15 @@ Threadbear also clears its own stale build caches automatically so a full
 disk doesn't break saves, checks or runner updates. Every hour it removes
 git-ignored Cargo build folders (such as `desktop/target`) from spare and
 kept-archived worktrees, and from open threads idle for two days, plus
-week-old update, check and non-App-Store iOS build caches. When free space
-drops below 10 GiB (checked every ten minutes and before each runner update
-build), it clears non-busy build caches (including open worktrees idle for
-two hours) until 20 GiB is free. Anything with an active build lock, a live
+week-old update, check and non-App-Store iOS build caches. Spare and
+archived worktrees also lose their own git-ignored `node_modules` (never a
+link to the main checkout's): setup installs them again when the worktree
+is reused. When free space drops below 10 GiB (checked every ten minutes
+and before each runner update build), it clears non-busy build caches
+(including open worktrees idle for two hours, and their `node_modules`,
+which `./check.sh` reinstalls) until 20 GiB is free. On 17 Dec the disk
+filled up: two dozen worktrees' `node_modules` (about 560 MB each) were
+never cleared. Anything with an active build lock, a live
 process inside it or a write in the last 30 minutes is skipped, and main
 checkouts, borrowed worktrees and your own files are never touched.
 
