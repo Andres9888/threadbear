@@ -931,9 +931,10 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   ) {
     delete out.nextSuggested;
   }
-  // Another lab's review goes first, then the done card's loose ends: the
-  // Mac has both, and the card still says Done without them.
-  for (const f of ['review', 'looseEnds', 'asks', 'next', 'links', 'projects']) {
+  // Another lab's review goes first, then the Tasks strip (its offers stay
+  // follow-ups), then the done card's loose ends: the Mac has them all, and
+  // the card still says Done without them.
+  for (const f of ['review', 'doneTasks', 'looseEnds', 'asks', 'next', 'links', 'projects']) {
     if (docBytes(out) <= CAP.threadDoc) break;
     delete out[f];
     if (f === 'next') {

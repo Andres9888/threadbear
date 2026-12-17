@@ -187,7 +187,7 @@ The phone and the website draw the strip as the Mac does, with its words,
 between the loose ends and the follow-ups. A tick is `phone:update` with
 `{ trackOffer: text }` or `{ taskClosing: { taskId, on } }`, queued as an
 `update` command like an archive, so one sent before an archive is applied
-first. The runner adds an offer only if the card standing now still has
+first; the apps keep Archive off while a tick is on its way, so it is. The runner adds an offer only if the card standing now still has
 it (the scrubbed words map back to the real row), saving it as the Mac's
 tick does: Backlog, the thread's live projects, the first 80 characters
 the title and the whole text in details, and the same task on a second
@@ -195,7 +195,10 @@ tick. An untick names the thread, which must be the one the task waits
 on. Either way the runner writes the row again before it says done; the
 apps show the tick at once and put it back with the reason if refused.
 Any change to the tasks marks the threads whose strip it can change, so a
-tick on the Mac shows on the phone, and the other way round. The Android
+tick on the Mac shows on the phone, and the other way round; switching
+Tasks on or off marks every open done card. A row too big for the
+mirror loses its strip before its loose ends and follow-ups (offers then
+show as follow-ups). The Android
 app and another Mac's relay of this runner's threads don't draw it yet:
 there an offer is still a follow-up.
 

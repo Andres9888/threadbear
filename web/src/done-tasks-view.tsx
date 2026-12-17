@@ -1,8 +1,7 @@
 // The done card's Tasks strip on the website (done-tasks.ts says what's in it).
-import type { ReactNode } from 'react';
 import type { CloseRow, OfferRow } from './done-tasks';
 
-export function DoneTasksStrip({ closes, offers, busy, onClose, onOffer, children }: { closes: CloseRow[]; offers: OfferRow[]; busy: boolean; onClose: (c: CloseRow) => void; onOffer: (o: OfferRow) => void; children?: ReactNode }) {
+export function DoneTasksStrip({ closes, offers, busy, onClose, onOffer }: { closes: CloseRow[]; offers: OfferRow[]; busy: boolean; onClose: (c: CloseRow) => void; onOffer: (o: OfferRow) => void }) {
   if (!closes.length && !offers.length) return null;
   return (
     <div className="choices done-tasks">
@@ -27,7 +26,6 @@ export function DoneTasksStrip({ closes, offers, busy, onClose, onOffer, childre
           ) : null}
         </button>
       ))}
-      {children}
     </div>
   );
 }

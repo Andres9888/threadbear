@@ -219,6 +219,8 @@ struct DoneCard: View {
                 .buttonStyle(.bordered)
                 .tint(.secondary)
                 .controlSize(.small)
+                // A Tasks tick still on its way goes first: archiving now could close a task it unticked.
+                .disabled(tasksBusy)
                 .accessibilityLabel(archived ? "Back to the inbox" : "Archive")
             }
             if !looseEnds.isEmpty { looseEndsList }
@@ -260,7 +262,8 @@ struct DoneCard: View {
                     .disabled(busy)
                     .accessibilityAddTraits(ticked ? .isSelected : [])
                 }
-                if !picked.isEmpty {
+                // Only a follow-up still shown: one ticked before it became a task offer sends nothing.
+                if followUps.contains(where: picked.contains) {
                     Button {
                         sendTaps += 1
                         send()

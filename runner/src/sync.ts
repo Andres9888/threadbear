@@ -1012,6 +1012,8 @@ export type SyncDeps = {
   doneTasks?: {
     shown(threadId: string, next: readonly string[], pickOne: boolean): DoneTasks | undefined;
     threads(): Set<string>;
+    // Tasks switched on: a change sends every open done card again.
+    on?(): boolean;
     track(threadId: string, row: string): void;
     setClosing(threadId: string, taskId: string, on: boolean): void;
   };
@@ -2093,6 +2095,7 @@ export class ConvexSync {
   // Threads whose row last went up with a Tasks strip: a change to the tasks
   // can take it away, which the task store no longer knows about.
   private withDoneTasks = new Set<string>();
+  private doneTasksOn: boolean | undefined;
   // start({ hold }) till release(): see release.
   private holding = false;
   private earliest = new Map<string, number | null>(); // threadId -> seq of its first text message (null: none yet)
@@ -2232,6 +2235,7 @@ export class ConvexSync {
   constructor(deps: SyncDeps) {
     this.deps = deps;
     this.runnerId = deps.config.runnerId ?? 'runner';
+    this.doneTasksOn = deps.doneTasks?.on?.();
     this.name = deps.config.name ?? defaultRunnerName();
     const { enabled, url } = deps.config;
     if (!enabled) this.off = 'sync.enabled is false';
@@ -3777,6 +3781,24 @@ export class ConvexSync {
         this.mark(n.params.thread);
         this.scheduleFlush();
         break;
+      case 'settings.updated': {
+        // Tasks switched on or off: every open done card gains or loses its strip.
+        const on = this.deps.doneTasks?.on?.();
+        if (on === this.doneTasksOn) break;
+        this.doneTasksOn = on;
+        for (const t of this.deps.runner.list(['inbox', 'snoozed'])) {
+          if (t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) this.mark(t);
+        }
+        for (const id of this.withDoneTasks) {
+          try {
+            this.mark(this.getThread(id));
+          } catch {
+            this.withDoneTasks.delete(id);
+          }
+        }
+        this.scheduleFlush();
+        break;
+      }
       case 'tasks.updated': {
         // An offer added, a close ticked or settled: the done cards that show them.
         const ids = new Set([...(this.deps.doneTasks?.threads() ?? []), ...this.withDoneTasks]);

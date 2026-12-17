@@ -701,7 +701,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
     <section className="card">
       <h2>
         Done
-        <button className="btn plain" style={{ marginLeft: 'auto' }} disabled={archiving} onClick={onArchive}>
+        <button className="btn plain" style={{ marginLeft: 'auto' }} disabled={archiving || taskCmd.busy} title={taskCmd.busy ? 'Saving your task tick first' : undefined} onClick={onArchive}>
           Archive
         </button>
       </h2>
@@ -734,9 +734,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
         busy={taskCmd.busy || holding}
         onClose={(c) => tick(c.key, !c.on, { taskClosing: { taskId: c.taskId, on: !c.on } })}
         onOffer={(o) => tick(o.key, true, { trackOffer: o.row })}
-      >
-        <CommandNote command={taskCmd} />
-      </DoneTasksStrip>
+      />
       {tasks.followUps.length ? (() => {
         return (
           <div className="choices">
@@ -780,6 +778,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
     {sending.watch}
     <CommandNote command={sending} />
     <CommandNote command={stopCmd} />
+    <CommandNote command={taskCmd} />
     <div className={`box ${t.pendingApproval || asks.length ? 'asking' : ''}`}>
       {card}
       <form

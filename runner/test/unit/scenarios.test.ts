@@ -401,7 +401,8 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
     return run;
   };
   let publish: (n: unknown) => void = () => {};
-  const store = new ProjectTaskStore({ home: tmpDir(), on: () => true, workspace: () => true, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => true, publish: (n) => publish(n) });
+  let tasksOn = true;
+  const store = new ProjectTaskStore({ home: tmpDir(), on: () => true, workspace: () => tasksOn, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => true, publish: (n) => publish(n) });
   const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
   let deliver: ((v: unknown) => void) | undefined;
   const row = 'Track: Turn on import sorting in CI';
@@ -416,6 +417,7 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
     doneTasks: {
       shown: (id: string, next: readonly string[], pickOne: boolean) => store.doneTasks(id, next, pickOne),
       threads: () => store.doneTaskThreads(),
+      on: () => tasksOn,
       track: (id: string, text: string) => store.trackOffer(id, text, ['p1']),
       setClosing: (id: string, taskId: string, on: boolean) => store.setClosing(taskId, on, id),
     },
@@ -447,6 +449,16 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
   await tick({ taskClosing: { taskId: mine.id, on: false } });
   assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, false);
   await tick({ taskClosing: { taskId: mine.id, on: true } });
+  // Tasks switched off in Settings: the strip goes; on again, it's back.
+  const switched = async (on: boolean) => {
+    tasksOn = on;
+    h.runner.publish({ method: 'settings.updated', params: { settings: {} } } as never);
+    await sync.flushNow();
+  };
+  await switched(false);
+  assert.equal(await strip(), undefined);
+  await switched(true);
+  assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, true);
   // Archived on the phone: it closes, as the card said, and the row has no strip.
   await tick({ archive: true });
   assert.equal(store.get(mine.id)!.state, 'done');

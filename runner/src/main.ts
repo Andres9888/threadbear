@@ -672,6 +672,7 @@ async function main(): Promise<void> {
   const doneTaskCard = {
     shown: (threadId: string, next: readonly string[], pickOne: boolean) => taskStore.doneTasks(threadId, next, pickOne),
     threads: () => taskStore.doneTaskThreads(),
+    on: () => taskStore.workspace(),
     track: (threadId: string, row: string) => {
       // Its projects that aren't archived, as the Mac's tick takes them.
       const live = (runner.peek(threadId).projects ?? []).map((p) => p.id).filter((id) => { const p = projects.find(id); return p && !p.archived; }).slice(0, 12);
