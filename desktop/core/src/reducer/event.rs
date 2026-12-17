@@ -227,6 +227,17 @@ pub struct LooseEnd {
     pub text: String,
     pub thread_id: Option<String>,
     pub at: Option<String>,
+    /// The PR an `unmerged` one names, drawn as its chip in the words.
+    pub pr: Option<LooseEndPr>,
+}
+
+/// A loose end's PR (`url`, `label`, `after`): "[components-submissions-
+/// directory #59] isn't merged", its chip opening the PR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LooseEndPr {
+    pub url: String,
+    pub label: String,
+    pub after: String,
 }
 
 impl LooseEnds {
@@ -253,6 +264,7 @@ impl LooseEnd {
             text: text.to_owned(),
             thread_id: None,
             at: None,
+            pr: None,
         }
     }
 
@@ -292,6 +304,27 @@ impl LooseEnd {
             text: c.get("text")?.as_str()?.to_owned(),
             thread_id: string_strict(c, "threadId").ok()?,
             at: string_strict(c, "at").ok()?,
+            // A runner from before has none; one that's odd is left out,
+            // and the line is its words.
+            pr: LooseEndPr::decode(c),
+        })
+    }
+}
+
+impl LooseEndPr {
+    fn decode(c: &Object) -> Option<LooseEndPr> {
+        let url = c.get("url")?.as_str()?;
+        let label = c.get("label")?.as_str()?.trim();
+        crate::pull_requests::PrRef::parse(url)?;
+        (!label.is_empty()).then(|| LooseEndPr {
+            url: url.to_owned(),
+            label: label.to_owned(),
+            after: c
+                .get("after")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
         })
     }
 }
