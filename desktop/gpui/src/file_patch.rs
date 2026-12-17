@@ -111,6 +111,7 @@ impl PatchPreview {
                 tipped(
                     h_flex()
                         .id(path.clone())
+                        .aria_expanded(!state.read(cx).is_file_collapsed(&path))
                         .w_full()
                         .min_w_0()
                         .gap(px(8.))
@@ -127,14 +128,14 @@ impl PatchPreview {
                             div()
                                 .text_color(style::removed_text(cx))
                                 .child(format!("−{}", file.deletions())),
-                        )
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |s, cx| {
-                                s.set_file_collapsed(&path, !s.is_file_collapsed(&path), cx);
-                            })
-                        }),
+                        ),
                     format!("Show or hide changes to {name}"),
                 )
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| {
+                        s.set_file_collapsed(&path, !s.is_file_collapsed(&path), cx);
+                    })
+                })
             });
         if let Some((position, range)) = finder.and_then(|f| self.current_match(f)) {
             diff = diff.search_match(position, range);
