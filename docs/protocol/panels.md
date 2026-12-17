@@ -497,8 +497,8 @@ returns fresh status for `action` dismiss, enable/disable/open with a service
 on-disk settings without restarting the runner. It takes no path or credentials,
 waits up to 30 s for local calls to finish, and refuses if any are still
 running then or remote connector sessions are active. Long polls (Gmail's
-`wait_for_mail`) don't hold it up: it ends them early, each answering as if
-its wait ran out. Open starts sign-in on the host.
+`wait_for_mail` with a `historyId`) don't hold it up: it ends them early, each
+answering as if its wait ran out. Open starts sign-in on the host.
 Changes affect new sessions. Local held calls use thread approval cards.
 On hosts with provider limits,
 each session gets only services allowed for its provider and its runner.

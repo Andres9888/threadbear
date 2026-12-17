@@ -183,7 +183,7 @@ export class Gateway {
   private readonly idleWaiters = new Set<() => void>();
   // Of those, the long polls (gmailLongPolls), which stopLongPolls ends.
   private longPolls = 0;
-  private stopping = new AbortController();
+  private readonly stopping = new AbortController();
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
@@ -210,14 +210,18 @@ export class Gateway {
         if (this.callsInFlight({ longPolls }) === 0) done();
       };
       const timer = setTimeout(done, timeoutMs);
+      // Don't keep a stopping process alive for the rest of the wait.
+      timer.unref?.();
       this.idleWaiters.add(check);
     });
   }
 
-  /** Ends the long polls running now, each answering as if its wait ran out. */
+  /**
+   * Ends the long polls running now, each answering as if its wait ran out,
+   * and any started after it at once: the host is closing for good.
+   */
   stopLongPolls(): void {
     this.stopping.abort();
-    this.stopping = new AbortController();
   }
 
   get owner(): Owner {
@@ -537,16 +541,21 @@ export class Gateway {
   ): Promise<ToolResult> {
     const started = Date.now();
     const { config } = connection;
-    const longPoll = config.type === "google" && config.service === "gmail" ? gmailLongPolls.get(original) : undefined;
+    const longPoll = config.type === "google" && config.service === "gmail" ? gmailLongPolls(original, args) : undefined;
     const stop = longPoll && this.stopping.signal;
-    if (longPoll) this.longPolls++;
+    if (longPoll) {
+      this.longPolls++;
+      // A reload waiting on the other calls may be able to go now.
+      for (const check of [...this.idleWaiters]) check();
+    }
     try {
-      const upstreamResult = await connection
-        .callTool(original, args, { signal: stop ? AbortSignal.any(signal ? [signal, stop] : [stop]) : signal })
+      const upstreamResult = await (stop?.aborted
+        ? Promise.reject(new Error("Connectors is closing"))
+        : connection.callTool(original, args, { signal: stop ? AbortSignal.any(signal ? [signal, stop] : [stop]) : signal }))
         .catch((error: unknown) => {
           // Stopped for a reload: answer as if the wait ran out.
           if (!stop?.aborted || !longPoll) throw error;
-          return textResult(JSON.stringify(longPoll(args), null, 2));
+          return textResult(JSON.stringify(longPoll(), null, 2));
         });
       const bytes = resultBytes(upstreamResult);
       const tooBig = bytes > MAX_RESULT_BYTES;

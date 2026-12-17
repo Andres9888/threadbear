@@ -609,8 +609,8 @@ test('reload cuts long polls short, waits a while for other calls, and a stop wh
   const fakeGmail = (s: ReturnType<typeof server>) => {
     const gmail = s.manager.get('gmail')!;
     s.manager.resolve = (name) => ({ connection: gmail, original: name.slice('gmail__'.length) });
-    gmail.callTool = (original, _args, { signal } = {}) =>
-      original === 'wait_for_mail'
+    gmail.callTool = (original, args, { signal } = {}) =>
+      original === 'wait_for_mail' && args.historyId
         ? new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('Request cancelled'))))
         : answer.promise.then(() => ({ content: [{ type: 'text', text: '{}' }] }));
     const watcher = { id: 'watcher', title: 'Mail watcher', upstreams: ['gmail'], toolSeparator: '__' as const };
@@ -630,6 +630,9 @@ test('reload cuts long polls short, waits a while for other calls, and a stop wh
   assert.equal(settled, false);
   answer.resolve();
   await search;
+  // Woken by the last ordinary call ending, not by the 30 s limit.
+  const prompt = await Promise.race([reload, new Promise<'slow'>((r) => setTimeout(r, 2_000, 'slow'))]);
+  assert.notEqual(prompt, 'slow');
   assert.equal((await reload).state, 'running');
   assert.notEqual(server(), first);
   for (const result of await Promise.all(waits)) {
@@ -639,8 +642,15 @@ test('reload cuts long polls short, waits a while for other calls, and a stop wh
 
   const second = server();
   const again = fakeGmail(second);
+  // Once the host is closing, a long poll that only now arrives answers at once.
+  second.gateway.stopLongPolls();
+  const late = await again('wait_for_mail', { historyId: '7' });
+  assert.deepEqual(JSON.parse((late.content[0] as { text: string }).text), { historyId: '7', newMail: false });
   answer = Promise.withResolvers<void>();
   const stuck = again('search_threads');
+  // A first wait_for_mail only fetches a historyId: it holds a reload like any call.
+  const bootstrap = again('wait_for_mail');
+  assert.equal(second.gateway.callsInFlight({ longPolls: false }), 2);
   const timedOut = t.mock.method(second.gateway, 'drain', async () => {});
   await assert.rejects(hub.configure({ action: 'reload' }), /Finish pending connector calls/);
   timedOut.mock.restore();
@@ -651,6 +661,7 @@ test('reload cuts long polls short, waits a while for other calls, and a stop wh
   const stopping = hub.stop();
   answer.resolve();
   await stuck;
+  await bootstrap;
   await assert.rejects(waiting, /Connectors are changing/);
   await stopping;
   assert.equal(hub['host'].state, 'available');
