@@ -894,6 +894,16 @@ pub(crate) fn row_words(
     cx: &mut App,
 ) -> AnyElement {
     let retina = window.scale_factor() >= 2.;
+    // Words next to words as one run, so a space between them stays with
+    // the word before it.
+    let mut merged: Vec<RowPiece> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        match (merged.last_mut(), piece) {
+            (Some(RowPiece::Words(before)), RowPiece::Words(more)) => before.push_str(&more),
+            (_, piece) => merged.push(piece),
+        }
+    }
+    let pieces = merged;
     let mut line = h_flex()
         .flex_wrap()
         .items_center()
