@@ -35,7 +35,7 @@ const ThreadReviews = lazy(() => import('./review-board'));
 import { OpenReview } from './review-open';
 import { NewThread, ProjectPage, ProjectsList, RunnerPage, RunnersList, ScheduledList, SchedulePage, UsageList, UsagePage } from './pages';
 import { duration, fold, isNote, splitTurns } from './turns';
-import { folderName } from './format';
+import { folderName, linkWords } from './format';
 import * as Icon from './icons';
 import { reviewSeq, type LabReviewLedger } from './lab-review';
 
@@ -760,7 +760,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
                 >
                   <span className={pickOne ? 'radio' : 'radio check'} />
                   <span>
-                    {n}
+                    {linkWords(n)}
                     {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
                   </span>
                 </button>

@@ -306,7 +306,9 @@ steps, the card shows them under "Or pick one" with radio buttons (and
 a Recommended badge if the agent recommends one) so clicking one picks
 just that direction. Not sure what one means? Click the ? at its right
 to ask; it toggles the same way, so you can ask about several, tick
-others, and send them all together.
+others, and send them all together. A PR, thread or task a follow-up
+names is a chip in its words, as in your own messages: click the chip to
+open it (a PR opens beside the thread), and the row stays as it was.
 
 Before you archive, the Done card says what's still open, so you don't
 have to ask the agent first. Threadbear checks it itself: commits on the
@@ -314,7 +316,7 @@ thread's worktree branch that aren't on main, files in its worktree that
 aren't committed (or, for a thread with no worktree of its own, files it
 changed that aren't committed and commits it made that aren't pushed),
 work it pushed that isn't on main yet (naming the PR when one is open on
-GitHub), threads it started that are still working or waiting for you,
+GitHub, as a chip that opens it), threads it started that are still working or waiting for you,
 and a background job it's still running (archiving would stop it). The
 agent adds the things only it knows, like a reply it's waiting on from
 someone. They're listed under "Still open": a thread opens from its line,

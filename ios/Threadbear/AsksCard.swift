@@ -246,7 +246,7 @@ struct DoneCard: View {
                                 .foregroundStyle(ticked ? Color.accentColor : .secondary)
                                 .contentTransition(.symbolEffect(.replace))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(step).multilineTextAlignment(.leading)
+                                Text(AskAnswer.linkWords(step)).multilineTextAlignment(.leading)
                                 if suggested {
                                     HStack(spacing: 3) {
                                         Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(AsksCard.recommendedStar)

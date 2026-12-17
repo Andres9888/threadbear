@@ -20,7 +20,7 @@ import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
 import { nullLogger } from '../../src/log.ts';
 import { isPlaceNote } from '../../src/place-notes.ts';
-import type { Ask, ImageRef, LabReviewLedger } from '../../src/protocol.ts';
+import type { Ask, ImageRef, LabReviewLedger, LooseEnd } from '../../src/protocol.ts';
 import type { Post, Upload } from '../../src/sync.ts';
 
 const OWNER = 'owner-key';
@@ -80,6 +80,8 @@ export type Play = {
   proposePlan(text: string): void;
   /** Turns on the done card's loose ends, with a check-in booked for this thread. */
   looseEnds(checkIn: { title: string; at: string }): void;
+  /** The done card's check also finds this (an open PR it pushed, which needs git and GitHub to find for real). */
+  openPr(end: LooseEnd): void;
   /** A review by another lab has given this ledger's findings to the
    * agent (runner/lab-review.ts), so the next end_turn answers them. */
   reviewed(ledger: LabReviewLedger): void;
@@ -191,7 +193,7 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
   };
   const views = { here: here(), relay: await viaRelay(), phone: await viaPhone() };
   await sync.stop();
-  return { views, refused, backend: b, threadId: id, runnerId: RUNNER, relay, relayEvents };
+  return { views, refused, backend: b, threadId: id, runnerId: RUNNER, relay, relayEvents, runner: h.runner };
 }
 
 // Without a subscriber of its own a ConvexSync opens a real Convex client for its url, and
@@ -317,6 +319,14 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         const mine = thread.id;
         const others = h.runner.schedulesFor;
         h.runner.schedulesFor = (t) => (t === mine ? [{ id: `s-${mine}`, title: checkIn.title, text: '', whenText: '', paused: false, createdAt: '', updatedAt: '', runs: 0, threadId: t, nextRunAt: checkIn.at }] : (others?.(t) ?? []));
+      },
+      openPr: (end) => {
+        const mine = thread.id;
+        const gather = h.runner.gatherLooseEnds;
+        h.runner.gatherLooseEnds = async function (st) {
+          const ends = await gather.call(this, st);
+          return st.rec.id === mine ? [end, ...ends] : ends;
+        };
       },
     });
   }

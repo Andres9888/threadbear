@@ -1902,7 +1902,7 @@ export function buildThreadbearTools(
     .array(z.string())
     .max(3)
     .optional()
-    .describe('With needs "nothing": up to 3 worthwhile follow-ups in the user\'s voice (8 to 15 words, self-contained). Omit if none, or pass [] to clear carried-over follow-ups.');
+    .describe('With needs "nothing": up to 3 follow-ups in the user\'s voice (8 to 15 words). [] clears carried-over items. Link a PR, thread or task it names: it shows as a chip.');
   const nextPickArg = z
     .enum(['any', 'one'])
     .optional()

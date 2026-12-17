@@ -396,9 +396,11 @@ export type ThreadSummary = {
 // unmerged: work it pushed to a branch (an open PR) that isn't on the
 // remote's default branch. scheduled: a schedule that will message it
 // again (at: when), which doesn't stop an archive. Clients show any other
-// kind as its text.
+// kind as its text. An unmerged one naming an open PR also has url (the
+// PR's address), label (the chip's words, "<repo> #59") and after (the
+// words after the chip); text is still the whole line. Not sent to Convex.
 type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
-export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string };
+export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string };
 
 export type ShareAccess = 'off' | 'link';
 

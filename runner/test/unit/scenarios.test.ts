@@ -18,7 +18,7 @@ import type { LabReviewLedger } from '../../src/protocol.ts';
 import assert from 'node:assert/strict';
 import { playInto, threeWays, type View } from '../helpers/routes.ts';
 import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
-import { SCENARIOS } from '../helpers/scenario-list.ts';
+import { OPEN_PR, SCENARIOS } from '../helpers/scenario-list.ts';
 import { phoneReviewScenario } from '../helpers/phone-review-scenario.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { makePng } from '../helpers/png.ts';
@@ -163,6 +163,17 @@ test("a thread's questions, reads and replies are the same on every route", asyn
       assert.ok(view.messages.some((m) => m.role === 'user' && m.text === 'Start it.' && m.origin === 'phone'));
     }
   }
+});
+
+// 17 Dec 2026: the Mac draws an open PR as a chip from url, label and
+// after. Convex's row keeps a loose end's words only (its validator takes
+// no more), so the other routes show the same line as text.
+test("an open PR's chip stays on this runner, and every route shows its words", async () => {
+  const scenario = SCENARIOS.find((s) => s.name === 'a done card with an open PR to merge')!;
+  const { views, refused, runner, threadId } = await threeWays(scenario.play);
+  assert.deepEqual(refused, []);
+  assert.deepEqual(runner.get(threadId).looseEnds?.ends, [OPEN_PR]);
+  for (const view of Object.values(views)) assert.deepEqual(view.looseEnds, [OPEN_PR.text]);
 });
 
 test('a missing verdict stays distinct from a pass on every route', async () => {
