@@ -1323,3 +1323,147 @@ test('Grok matches the installed gateway URL without relying on another provider
   fs.appendFileSync(project, 'enabled = false\n');
   assert.equal(grokGateway([file, project]), undefined);
 });
+
+test('remote connector replies stop at the decoded byte limit and cancel the rest', { timeout: 10_000 }, async (t) => {
+  const { createServer } = await import('node:http');
+  const { gzipSync } = await import('node:zlib');
+  const { createGuardedFetch, scheduleResponseReconnect, withResponseBudget } = await import('../../src/connector-engine/src/ssrf.ts');
+  const fetchRemote = createGuardedFetch({ allowLoopback: true });
+  const closed = Promise.withResolvers<void>();
+  const server = createServer((req, res) => {
+    if (req.url === '/chunked') {
+      res.on('close', () => closed.resolve());
+      res.write('1234');
+      res.write('56789'); // No EOF. The reader has to stop without waiting for it.
+    } else if (req.url === '/compressed') {
+      const data = gzipSync('z'.repeat(100));
+      assert.ok(data.length < 32);
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': data.length });
+      res.end(data);
+    } else if (req.url === '/stream') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {}\n\n');
+    } else {
+      res.end('1234');
+    }
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = 'http://127.0.0.1:' + address.port;
+  const readReply = async (path: string) => (await fetchRemote(url + path, { headers: { accept: 'text/event-stream' } })).text();
+  await assert.rejects(withResponseBudget('list', undefined, () => readReply('/chunked'), 8), /response limit/);
+  await closed.promise;
+  await withResponseBudget('call', undefined, async (signal) => {
+    const response = await fetchRemote(url + '/stream', { headers: { accept: 'text/event-stream' } });
+    await assert.rejects(response.text(), /response limit/);
+    assert.match(signal.reason.message, /response limit/);
+    assert.equal(scheduleResponseReconnect(() => assert.fail(), 0), undefined);
+  }, 8);
+  await assert.rejects(withResponseBudget('call', undefined, () => readReply('/compressed'), 32), /response limit/);
+  await withResponseBudget('list', undefined, async () => {
+    assert.equal(await (await fetchRemote(url + '/token')).text(), '1234');
+    assert.equal(await readReply('/first'), '1234');
+    assert.equal(await readReply('/next'), '1234');
+    await assert.rejects(readReply('/last'), /response limit/);
+  }, 8);
+  assert.equal(await readReply('/separate'), '1234');
+  const stop = new AbortController();
+  const response = await fetchRemote(url + '/stream', { signal: stop.signal });
+  assert.equal(response.url, url + '/stream');
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  const reader = response.body!.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: {}\n\n');
+  stop.abort();
+  await assert.rejects(reader.read(), { name: 'AbortError' });
+});
+
+test('remote connector tool lists fit before either naming style is published', async () => {
+  const { assertToolListFits } = await import('../../src/connector-engine/src/upstreams.ts');
+  const tool = { name: 'example', inputSchema: { type: 'object' as const } };
+  assertToolListFits([tool]);
+  assertToolListFits(Array(1024).fill(tool));
+  const wide = { ...tool, _meta: { items: Array(100).fill(1) } };
+  assert.throws(() => assertToolListFits(Array(1024).fill(wide)), /too many entries/);
+  assertToolListFits([{ ...tool, name: 'n'.repeat(1024), title: 't'.repeat(1024), description: 'a'.repeat(65536) }]);
+  assert.throws(() => assertToolListFits([{ ...tool, annotations: { title: 't'.repeat(1025) } }]), /too long/);
+  assert.throws(() => assertToolListFits(Array(1025).fill(tool)), /too many tools/);
+  assert.throws(() => assertToolListFits([{ ...tool, description: 'a'.repeat(65537) }]), /too long/);
+  let nested = {};
+  for (let i = 0; i < 70; i++) nested = { value: nested };
+  assert.throws(() => assertToolListFits([{ ...tool, outputSchema: { type: 'object', properties: nested } }]), /too deep/);
+});
+
+test('remote connector SDK shares one budget across pages but starts calls fresh', { timeout: 10_000 }, async (t) => {
+  const { createServer } = await import('node:http');
+  const { makeLayout } = await import('../../src/connector-engine/src/layout.ts');
+  const { createGuardedFetch } = await import('../../src/connector-engine/src/ssrf.ts');
+  const { UpstreamConnection } = await import('../../src/connector-engine/src/upstreams.ts');
+  let rejectSecondPage = true;
+  let invalidMetadata = false;
+  let resumes = 0;
+  const server = createServer(async (req, res) => {
+    if (req.headers['last-event-id'] === 'pending') {
+      resumes++;
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'content-length': 12 * 1024 * 1024 + 1 });
+      res.flushHeaders();
+      return;
+    }
+    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { method, id, params } = JSON.parse(body);
+    if (id === undefined) { res.writeHead(202).end(); return; }
+    res.setHeader('content-type', 'application/json');
+    if (method === 'tools/call' && params?.arguments?.resume) {
+      res.setHeader('content-type', 'text/event-stream');
+      res.end('retry: 5\nid: pending\nevent: ping\ndata: {}\n\n');
+      return;
+    }
+    if (method === 'tools/call' && params?.arguments?.large) {
+      res.writeHead(200, { 'content-length': 12 * 1024 * 1024 + 1 });
+      res.flushHeaders();
+      return;
+    }
+    if (method === 'tools/list' && params?.cursor && rejectSecondPage) {
+      // It would fit as a first page. The reader must cancel at the headers.
+      res.writeHead(200, { 'content-length': 4 * 1024 * 1024 });
+      res.flushHeaders();
+      return;
+    }
+    const tool = { name: params?.cursor ?? 'first', inputSchema: { type: 'object' } };
+    const metadata = invalidMetadata ? { title: 'x'.repeat(1025), outputSchema: { type: 'object' } } : {};
+    const result = method === 'initialize'
+      ? { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'example', version: '1' } }
+      : method === 'tools/list'
+        ? { tools: [{ ...tool, ...metadata }], ttlMs: 60_000, nextCursor: params?.cursor ? undefined : 'second' }
+        : { content: [{ type: 'text', text: 'ok' }] };
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = 'http://127.0.0.1:' + address.port;
+  const remote = new UpstreamConnection(
+    { type: 'http', id: 'demo', url, prefix: 'demo', title: 'Demo', tags: [], enabled: true, auth: { type: 'none' } },
+    { layout: makeLayout({ root: tmpDir() }), publicUrl: url, fetch: createGuardedFetch({ allowLoopback: true }) },
+  );
+  t.after(() => remote.stop());
+  await remote.connect();
+  assert.match(remote.lastError ?? '', /response limit/);
+  assert.equal(remote.tools.length, 0);
+  rejectSecondPage = false;
+  await remote.connect();
+  assert.deepEqual(remote.tools.map((tool) => tool.name), ['demo__first', 'demo__second']);
+  invalidMetadata = true;
+  // Even while the previously accepted list is fresh, refreshes reach
+  // the service. The rejected schema must not change call validation.
+  await assert.rejects(remote['client']!.listTools(), /too long/);
+  assert.deepEqual(remote.toolsFor('_').map((tool) => tool.name), ['demo_first', 'demo_second']);
+  await assert.rejects(remote.callTool('second', { large: true }), /response limit/);
+  await assert.rejects(remote.callTool('second', { resume: true }), /response limit/);
+  assert.deepEqual((await remote.callTool('second', {})).content, [{ type: 'text', text: 'ok' }]);
+  assert.equal(resumes, 1);
+});

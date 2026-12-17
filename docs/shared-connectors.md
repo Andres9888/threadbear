@@ -57,6 +57,15 @@ host start, except for the runner allowlist, which is checked on every request.
 {"id":"example","title":"Example","prefix":"example","type":"http","url":"https://example.org/mcp","auth":{"type":"bearer"}}
 ```
 
+For remote MCP servers, the host counts bytes after decompression. It stops
+reading at 12 MiB per HTTP response, including a streamed response. A tool
+result still has to fit in 10 MiB. If it doesn't fit, ask for a smaller page.
+
+The tool list has a separate 4 MiB allowance across all its pages. A service
+can list up to 1,024 tools. Names and titles can have up to 1,024 characters
+each and descriptions up to 65,536. The host rejects the whole list if the
+metadata exceeds 100,000 values or goes more than 64 levels deep.
+
 ## Limit accounts by provider
 
 By default, providers share the same services. To limit them, create
