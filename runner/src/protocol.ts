@@ -6,6 +6,9 @@ import type { WaitState } from './wait-state.ts';
 
 export const PROTOCOL_VERSION = 1;
 
+// The existing note row carries only text. The relay restores this one as an error.
+export const MISSING_LOGIN_PREFIX = 'Login unavailable on ';
+
 // cursor, opencode and grok run over ACP (adapters/acp/); each turns up as a
 // login only where its CLI is installed and logged in (adapters/acp/agents.ts).
 export type Provider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'grok' | 'antigravity';
@@ -997,7 +1000,7 @@ export type EventBody =
   // recovery leaves for queued messages a restart stopped, true when any was
   // someone's own (restart.ts).
   | { type: 'system.note'; text: string; wake?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.
   | {

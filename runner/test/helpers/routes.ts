@@ -14,7 +14,7 @@
 // steady as a unit test.
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeHarness, tmpDir } from './fakes.ts';
+import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from './fakes.ts';
 import { call, load, memoryBackend } from './convex-memory.ts';
 import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
@@ -96,6 +96,7 @@ export type Play = {
   stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
+  loseCodexLogin(): Promise<void>;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
   /** The email watcher passes the idle thread an email (runner/mail.ts passMail), which holds it back until Alex writes (runner/outside.ts). */
@@ -211,7 +212,9 @@ const NO_SUBSCRIBER = { subscribe: () => () => undefined, close: () => undefined
  */
 // `extra`: more of the sync's deps (a test's own subscriber, commands), given the harness.
 export async function playInto(post: Post, runner: { key: string; runnerId: string; name: string }, plays: ((p: Play) => void | Promise<void>)[], upload: Upload = async () => 'st', extra?: (h: ReturnType<typeof makeHarness>) => Record<string, unknown>) {
-  const h = makeHarness();
+  const accounts = new FakeAccounts(withCodex());
+  const h = makeHarness(tmpDir(), {}, { accounts });
+  h.runner.ownName = runner.name;
   const sync = new ConvexSync({ config: { enabled: true, url: 'https://x.convex.cloud', name: runner.name, runnerId: runner.runnerId }, key: runner.key, home: h.cfg.home, runner: h.runner, version: '0.1.0+test', release: 'rel1', startedAt: '2026-10-27T00:00:00.000Z', clock: h.clock, log: nullLogger, post, upload, subscriber: NO_SUBSCRIBER, ...extra?.(h) } as never);
   const ids: string[] = [];
   // Proposals in global/RULES.md, as the vault would list them (proposeRule).
@@ -274,6 +277,16 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         h.adapter.last.sink.exited(new Error(error), unread);
       },
       stopForHandover: () => h.runner.stopThreadForHandover(h.runner.mustGet(thread.id)),
+      loseCodexLogin: async () => {
+        h.runner.update({ threadId: thread.id, accountId: 'codex-main' });
+        const before = accounts.base;
+        accounts.base = before.filter((a) => a.id !== 'codex-main');
+        h.runner.rescanAccounts();
+        h.runner.send(thread.id, 'Continue', [], { origin: 'phone' });
+        await tick();
+        accounts.base = before;
+        h.runner.rescanAccounts();
+      },
       loginMoved: () => {
         const st = h.runner.threads.get(thread.id)!;
         h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit, back at 11:30 am');

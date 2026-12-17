@@ -66,6 +66,21 @@ for (const s of SCENARIOS) {
   });
 }
 
+test('a missing login reaches the phone and the remote failed turn, other errors stay local', async () => {
+  const { views, relayEvents } = await threeWays(async (p) => {
+    p.say('Ready.');
+    p.endTurn({ needs: 'nothing' });
+    await p.loseCodexLogin();
+  });
+  const message = 'Login unavailable on mac-mini. Sign in to Codex there, then send your message again.';
+  assert.deepEqual(views.phone.notes, [message]);
+  assert.equal(views.phone.failed, true);
+  assert.equal(relayEvents.findLast((e) => e.type === 'turn.completed')?.error, message);
+  const other = await threeWays((p) => p.fail('Login unavailable on private-host. Private CLI output.'));
+  assert.deepEqual(other.views.phone.notes, []);
+  assert.doesNotMatch(JSON.stringify(other.relayEvents), /private-host/);
+});
+
 test('each known difference is still a difference, and says why', async () => {
   const all = await Promise.all(SCENARIOS.map((s) => threeWays(s.play)));
   for (const k of KNOWN) {

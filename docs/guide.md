@@ -2224,9 +2224,12 @@ tooltip names the login; a signed-out login shows "Signed out" there.
 Either way the row has Sign in…, so a scheduled job on that login doesn't
 fail overnight. Once it's signed back in, confetti pops from its row
 (or from the thread's sign-in line) if you're looking at it. Threadbear learns this from each login's own
-`claude auth status`. For a thread on
-another Mac the line says which Mac to sign in on, as Terminal here would
-only sign in this Mac.
+`claude auth status`.
+
+If a thread's login is missing, Threadbear names the runner that needs it.
+For example, if your thread runs on Cloud, sign in to Codex on Cloud
+and send your message again. Signing in on your Mac only changes the
+logins available on your Mac.
 
 To stop signing in every month, a Claude login's row in Usage has
 Year-long token…. It opens Terminal on `claude setup-token` for that login:
