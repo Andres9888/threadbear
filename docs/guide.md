@@ -725,8 +725,9 @@ shown on the composer (the box you type in) and changed by clicking it.
   Allow lets through the ticked ones and refuses the rest, and Deny all
   refuses them all. The iPhone shows the first and asks about the rest one
   at a time.
-- **Auto**: on Claude threads, a separate safety check approves or blocks
-  each action, and a card shows only when it can't decide. The card says
+- **Auto**: on Claude threads this is Claude Code's own auto mode: its
+  safety check approves or blocks each action, and a card shows only when it
+  can't decide. The card says
   why it couldn't, in the check's own words, and an action it stops
   outright leaves a note in the thread saying why. It's for work on
   text you didn't write, like an error report or a web page. It catches a lot
@@ -774,27 +775,27 @@ it's a command built from something only known as it runs, like
 URLs, patterns and prompt text in a patch don't count, only what it runs. Even
 once you allow it, a patch from a repo you haven't trusted waits for you in Patches.
 
-On macOS and Linux, shell commands in Ask before edits, Auto and Plan first run
-inside Claude Code's OS sandbox so they can't reach Threadbear's secrets, its
-self-updating checkout or its protected `.threadbear` patch folders (everywhere
-on macOS; the thread's folder, its parents and home on Linux). On a Mac the
-sandbox still lets them reach the system's network settings and certificate
-checks, so a local backend (a local Convex deployment, say), `gh` and Git over
-HTTPS work in these threads. Git over SSH goes through the sandbox's proxy, so
-it reaches the server, with keys from your SSH agent; a plain `ssh` to a
-machine is blocked there, so use Full access for that. Claude's sandbox
-also blocks reading `~/.ssh` and other credential stores by default and keeps
-`.git/config` read-only (so `git push -u` fails even when
-`git push origin HEAD` works). To let restricted threads use SSH keys, add
-`"sandbox": { "filesystem": { "allowRead": ["~/.ssh"] } }` to your Claude
-`settings.json` (`~/.claude/settings.json`, or that login's own config folder if
-it isn't linked); setting `"sandbox": { "credentials": { "preset": "none" } }`
-turns off Claude's default read blocks for every credential store (SSH, AWS,
-gcloud, GnuPG and so on), while keeping Threadbear's own secrets locked.
-`sandbox.excludedCommands` isn't allowed below Full access. Separate from the
-sandbox, Auto mode also guards extra folders outside the thread's folder: add
-them to `permissions.additionalDirectories` in Claude's settings, or switch the
-thread to Full access.
+Threadbear doesn't sandbox the shell commands of a thread in Ask before
+edits, Auto or Plan first: they run as your Mac user account, as they do in
+Full access. In Auto, Claude's safety check is told that Threadbear's keys and
+the files it runs or trusts by itself (its settings, releases, records and
+`.threadbear` patch folders) are off limits, so it blocks the agent's own
+attempts to read or change them, while running `tb` and reading Threadbear's
+logs and threads stay allowed. An `ask_secret` answer is kept with
+Threadbear's keys, so below Full access the agent's commands are refused it,
+as they were before; on Full access they read it.
+Claude's check sees each action that your saved rules don't already allow,
+so a command an Always allow rule covers runs without it.
+Threadbear itself also refuses a command or file tool that names its secrets,
+and an edit to its files or patch folders. None of this stops a program or
+script the agent runs from reaching them, just as it could reach your SSH
+keys: Auto is a check on what the agent does, not isolation. To sandbox shell
+commands, turn on Claude Code's own sandbox in your Claude `settings.json`
+(`~/.claude/settings.json`, or that login's own config folder if it isn't
+linked); Threadbear leaves it as you set it. For work you don't trust at all,
+use a separate machine or a cloud runner. Auto mode also guards extra folders
+outside the thread's folder: add them to `permissions.additionalDirectories`
+in Claude's settings, or switch the thread to Full access.
 
 The mode belongs to one thread. On the Mac a new thread starts on the
 mode you last picked for one, as it does the model (Plan first aside, which
@@ -3082,9 +3083,9 @@ What a doorbell does depends on your mail: for IMAP (iCloud, Fastmail, a work se
 
 ### Who can change the watcher's scripts
 
-The runner runs your mail commands by itself, so a thread that isn't on Full access can't change the scripts they name, or anything else in a script's folder: its edits are refused or ask you, and its shell commands can't write there. Keep the scripts in a folder of their own (the recipe does) and name each by its full path in the command. If a script sits in a folder other work shares (your home folder, the top of a git checkout, a `bin` folder, or the folder the watcher's threads start in), only the script file itself is protected, and if Threadbear can't tell which script a command runs, nothing is (it follows a `cd` first, a program found on your PATH and a `sh -c '...'` string). The runner's log says which when it starts. What a script loads from somewhere else, like installed packages, isn't covered. The files of standing decisions (`mailWatch.decisions`) are kept the same way, each file alone. To change a script or a decision, do it yourself or from a thread on Full access.
+The runner runs your mail commands by itself, so a thread that isn't on Full access can't change the scripts they name, or anything else in a script's folder, with its edit tools: its edits are refused or ask you, and in Auto Claude's safety check is told not to change them. Its shell commands aren't confined, though, on any platform, so a script or program one runs can still write there: the fingerprint below is what catches that. Keep the scripts in a folder of their own (the recipe does) and name each by its full path in the command. If a script sits in a folder other work shares (your home folder, the top of a git checkout, a `bin` folder, or the folder the watcher's threads start in), only the script file itself is protected, and if Threadbear can't tell which script a command runs, nothing is (it follows a `cd` first, a program found on your PATH and a `sh -c '...'` string). The runner's log says which when it starts. What a script loads from somewhere else, like installed packages, isn't covered. The files of standing decisions (`mailWatch.decisions`) are kept the same way, each file alone. To change a script or a decision, do it yourself or from a thread on Full access.
 
-The runner also keeps a fingerprint of the scripts and the decisions, and takes a change only when it was made while no thread below Full access was running, during a Full access thread's step that names the file, or by the runner itself (the memory vault writing your rules). A change made while only threads below Full access were running is held: the watcher stops running its commands (its status says which file) and reads the decisions as they were. If that was your own change, have a Full access thread touch the file (`touch <file>`) and it's taken. On Windows, shell commands aren't held back this way yet.
+The runner also keeps a fingerprint of the scripts and the decisions, and takes a change only when it was made while no thread below Full access was running, during a Full access thread's step that names the file, or by the runner itself (the memory vault writing your rules). A change made while only threads below Full access were running is held: the watcher stops running its commands (its status says which file) and reads the decisions as they were. If that was your own change, have a Full access thread touch the file (`touch <file>`) and it's taken. This goes by the time the system says the file changed, which a program can set on Windows, so there a shell command below Full access can get a change past it. A change made later by a program such a thread left running, once no thread below Full access is running, is taken too.
 
 ## The prompts macOS shows you
 <!-- slug: macos-prompts -->
@@ -3471,11 +3472,16 @@ Trust button. Open its files to read them first. To stop trusting a repo
 later, run `tb untrust-patches <thread id> <patch file>`.
 
 A thread in Ask before edits, Auto or Plan, or Codex or another agent
-below Full access, can't write a `.threadbear` folder at all, so nothing
-it writes runs as you through a patch. If one could have changed it
-anyway (on Windows, or Linux outside your project folder), the repo's
-patches in that folder wait for you again, saying "Changed while a thread
-without Full access could have written it".
+below Full access, can't write a `.threadbear` folder with its edit
+tools, and in Auto Claude's safety check is told not to write one. Its
+shell commands aren't confined, though. Where one could have changed a
+patch folder (on Linux and Windows while a Claude thread is below Full,
+and anywhere while a Codex turn has extra access or another agent runs a
+command you allowed), the repo's patches in that folder wait for you
+again, saying "Changed while a thread without Full access could have
+written it". On a Mac, a Claude thread's shell command below Full can
+change a patch folder without that being noticed, so for work you don't
+trust, use a separate machine or a cloud runner.
 
 A patch may import only files inside its own `.threadbear` folder and
 Node's built-ins (`node:fs`), as anything else is a file any agent may

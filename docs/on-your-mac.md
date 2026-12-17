@@ -1746,22 +1746,21 @@ Claude, Codex and OpenCode logins when opened, at most once a minute per login.
 A Claude or Codex version change triggers a fresh read for that provider.
 The 10-second login scan also checks if the Claude executable changed on disk.
 OpenCode checks effort levels in the same temporary session after listing models.
-Codex compatibility checks run with an isolated home and minimal environment. Ask/Auto Claude
-shells on macOS and Linux require an OS sandbox that cannot read or write the runner
-secrets directory. If it can't run (a Linux machine without working bubblewrap and
-socat), sessions still start but restricted shell calls are refused with the reason;
-Full access remains available. The same sandbox keeps them from writing the
-rest of the data folder, where a link straight in the data folder leads, and
-the email watcher's scripts. A `runner.json` that's a link is replaced by a plain
-copy of the file it points at the first time the runner reads it, so settings
-are only ever read from the data folder.
-On Windows, Claude's sandbox isn't available yet, so
-Ask/Auto shells there keep only the command-text secrets guard (Mike's choice,
-1 Dec 2026) until it is.
+Codex compatibility checks run with an isolated home and minimal environment. The runner
+sends Claude no sandbox settings (since 17 Dec 2026), so Ask, Auto and Plan
+Claude shells run as your user unless you turn on Claude Code's own sandbox in
+your Claude settings. Every Claude session is given auto mode rules as flag
+settings, naming the runner's secrets directory, the rest of the data folder,
+where a link straight in the data folder leads, the email watcher's scripts
+and `.threadbear` folders as off limits; below Full access the runner also
+refuses a command or file tool naming the secrets, `ask_secret` answers
+included, so a thread's commands read an answer only on Full access. A `runner.json` that's a link is replaced
+by a plain copy of the file it points at the first time the runner reads it,
+so settings are only ever read from the data folder.
 
 `secrets/process-registry-key` is a random key generated locally, separate from the
 runner bearer. It signs fresh-nonce process-registry replies during local handovers.
-Ask/Auto shells also cannot write the managed CLI cache under `tools/`.
+Ask/Auto file tools also cannot write the managed CLI cache under `tools/`.
 
 Cached Codex installs keep the pinned archives they were extracted from, in
 `tools/codex/<version>/archives/`. The runner verifies the saved signed bundles
