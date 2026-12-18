@@ -674,8 +674,8 @@ To paste a picture instead, right-click it in the transcript and choose
 Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
 in the panel's bar.
 
-On the desktop, a picture on its own between paragraphs in a reply has
-a thin frame that lights up under the pointer. Click it to see it over the
+On the desktop, a picture on its own line in a reply (or several, one per
+line) shows full size, with a thin frame that lights up under the pointer. Click it to see it over the
 window and press Escape to close. When you open a picture from a grid,
 use the arrows or the left and right keys to see the others in the grid.
 
