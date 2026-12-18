@@ -746,7 +746,8 @@ test("one runner writes the index at a time: another's lock is waited out, and a
 test('folder "/" is every thread', async () => {
   const home = tmpDir();
   new Thread(path.join(home, 'threads'), A).add(user('root folder test with a vole'));
-  const recs = new Map([[A, meta(A, '/tmp/somewhere')]]);
+  // Resolved as a real one would be (D:\tmp\somewhere on Windows, where "/" is D:\).
+  const recs = new Map([[A, meta(A, path.resolve('/tmp/somewhere'))]]);
   const s = runnerSide(home, recs);
   try {
     s.start();
@@ -865,7 +866,7 @@ test('a draining runner still finds and reads the threads it let go of, and says
   const threadsDir = path.join(home, 'threads');
   new Thread(threadsDir, A).add(user('drain test with an echidna'), agent('and a numbat'));
   new Thread(threadsDir, B).add(user('kept one with an echidna too'));
-  const recs = new Map([A, B].map((id) => [id, meta(id, `/tmp/repo-${id.slice(0, 1)}`)]));
+  const recs = new Map([A, B].map((id) => [id, meta(id, path.resolve(`/tmp/repo-${id.slice(0, 1)}`))]));
   const priv = new Set<string>();
   const s = runnerSide(home, recs, undefined, { isPrivate: (id) => priv.has(id) });
   try {
