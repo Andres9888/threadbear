@@ -27,8 +27,13 @@ const READ_CHUNK = 1024 * 1024;
 // Threads whose withhold state is kept between slices.
 const STATES = 64;
 // Ranked search: documents looked at first, and the most it widens to.
-const FIRST_ROWS = 3000;
-const MAX_ROWS = 300_000;
+// Each look scores every matching event again, and asking for more costs
+// little more than asking for fewer (only the times of those used are read).
+const FIRST_ROWS = 20_000;
+const MAX_ROWS = 2_000_000;
+const EXACT_READS = 20_000;
+// How much of an event a snippet is looked for in (and scrubbed again).
+const SNIPPET_SPAN = 4000;
 
 export type Cut = { from: number; to: number };
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string };
@@ -60,6 +65,7 @@ export class ArchiveIndex {
   private threadsDir: string;
   private scrub: (text: string) => string;
   private states = new Map<string, DocBuilder>();
+  private writes = new Map<string, StatementSync>();
   private insert: StatementSync;
   private delRange: StatementSync;
 
@@ -78,7 +84,7 @@ export class ArchiveIndex {
     }
     this.db.exec(`CREATE TABLE IF NOT EXISTS threads(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, cuts TEXT NOT NULL DEFAULT '', first_ts INTEGER, last_ts INTEGER)`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, off UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
-    this.db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)").run(want);
+    this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", want);
     this.insert = this.db.prepare('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool, off) VALUES (?, ?, ?, ?, ?, ?)');
     this.delRange = this.db.prepare('DELETE FROM docs WHERE rowid BETWEEN ? AND ?');
     // FTS5's own rows can have ids past 2^53, which run() would report as a number.
@@ -88,6 +94,18 @@ export class ArchiveIndex {
 
   close(): void {
     this.db.close();
+  }
+
+  // A change. FTS5's own rows can have ids past 2^53, and a statement's
+  // last insert id would be read as a number, which throws.
+  private write(sql: string, ...params: (string | number | null)[]): void {
+    let st = this.writes.get(sql);
+    if (!st) {
+      st = this.db.prepare(sql);
+      st.setReadBigInts(true);
+      this.writes.set(sql, st);
+    }
+    st.run(...params);
   }
 
   setScrub(scrub: (text: string) => string): void {
@@ -132,7 +150,7 @@ export class ArchiveIndex {
     this.db.exec('BEGIN');
     try {
       this.delRange.run(r.n * THREAD, r.n * THREAD + THREAD - 1);
-      this.db.prepare('DELETE FROM threads WHERE n = ?').run(r.n);
+      this.write('DELETE FROM threads WHERE n = ?', r.n);
       this.db.exec('COMMIT');
     } catch (e) {
       this.db.exec('ROLLBACK');
@@ -164,7 +182,7 @@ export class ArchiveIndex {
         r = undefined;
       }
       if (!r) {
-        this.db.prepare('INSERT INTO threads(id) VALUES (?)').run(id);
+        this.write('INSERT INTO threads(id) VALUES (?)', id);
         r = this.row(id)!;
       }
       const base = r.n * THREAD;
@@ -210,9 +228,7 @@ export class ArchiveIndex {
             last = doc.ts;
           }
         }, () => Date.now() - started >= maxMs);
-        this.db
-          .prepare('UPDATE threads SET seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts) WHERE n = ?')
-          .run(seq, offset, cutKey, first ?? null, last ?? null, r.n);
+        this.write('UPDATE threads SET seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts) WHERE n = ?', seq, offset, cutKey, first ?? null, last ?? null, r.n);
         this.db.exec('COMMIT');
       } catch (e) {
         this.db.exec('ROLLBACK');
@@ -267,16 +283,16 @@ export class ArchiveIndex {
     return this.row(id)?.n;
   }
 
-  // `times`: since and until in the query too (exact mode); ranked mode
-  // checks them on the rows it reads, as each is a read of that row's
-  // stored columns and the ranking never needs them for the rest.
-  private filters(o: SearchOptions, params: (number | string)[], times: boolean): string {
+  // since and until are a read of a row's stored columns for every match,
+  // but reading only the best and filtering after needed up to five times
+  // as many reads again when most were outside the dates.
+  private filters(o: SearchOptions, params: (number | string)[]): string {
     let sql = '';
-    if (times && o.since !== undefined) {
+    if (o.since !== undefined) {
       sql += ' AND ts >= ?';
       params.push(o.since);
     }
-    if (times && o.until !== undefined) {
+    if (o.until !== undefined) {
       sql += ' AND ts < ?';
       params.push(o.until);
     }
@@ -313,19 +329,19 @@ export class ArchiveIndex {
     // needed. The lean to recent events is at most RECENCY_BOOST, so once
     // the events read reach BM25 b, nothing further can lean past b with the
     // whole lean: everything read that scores better than that is in its
-    // final place. More are read only when that isn't enough threads.
+    // final place. When scores are close that can mean reading very many,
+    // so past EXACT_READS the rest go in as read. More are asked for only
+    // when those aren't enough threads.
     const cols = this.db.prepare('SELECT ts, kind, tool, off FROM docs WHERE rowid = ?');
     const boost = 1 + RECENCY_BOOST;
-    for (let rows = FIRST_ROWS; ; rows *= 5) {
+    for (let rows = FIRST_ROWS; ; rows *= 10) {
       const params: (number | string)[] = [q.match];
-      const where = this.filters(o, params, false);
+      const where = this.filters(o, params);
       params.push(rows);
       const found = this.db.prepare(`SELECT rowid, bm25(docs) AS b FROM docs WHERE docs MATCH ?${where} ORDER BY b LIMIT ?`).all(...params) as { rowid: number; b: number }[];
       const all = found.length < rows || rows >= MAX_ROWS;
       const order: number[] = [];
       const byThread = new Map<number, DocRow[]>();
-      // Read but not yet placed, best (lowest) score first.
-      const held: { d: DocRow; s: number }[] = [];
       const place = (d: DocRow) => {
         const n = Math.floor(d.rowid / THREAD);
         let list = byThread.get(n);
@@ -337,20 +353,16 @@ export class ArchiveIndex {
         if (list.length < per) list.push(d);
       };
       const enough = () => order.length >= skip + limit + 1;
+      // Read but not yet placed, best (lowest) score first.
+      const held = new MinHeap<DocRow>();
       for (let i = 0; i < found.length && !enough(); i++) {
         const f = found[i];
         const c = cols.get(f.rowid) as Omit<DocRow, 'rowid'> | undefined;
-        if (c && (o.since === undefined || c.ts >= o.since) && (o.until === undefined || c.ts < o.until)) {
-          const d = { rowid: f.rowid, ...c };
-          const sc = f.b * recencyFactor(now - c.ts);
-          let at = held.length;
-          while (at > 0 && held[at - 1].s > sc) at--;
-          held.splice(at, 0, { d, s: sc });
-        }
-        const bar = i + 1 < found.length ? found[i + 1].b * boost : all ? Infinity : found[i].b * boost;
-        while (held.length && held[0].s < bar && !enough()) place(held.shift()!.d);
+        if (c) held.push(f.b * recencyFactor(now - c.ts), { rowid: f.rowid, ...c });
+        const bar = i >= EXACT_READS || (all && i + 1 === found.length) ? Infinity : i + 1 < found.length ? found[i + 1].b * boost : f.b * boost;
+        while (held.size && held.min() < bar && !enough()) place(held.pop()!);
       }
-      if (all) while (held.length && !enough()) place(held.shift()!.d);
+      while (held.size && !enough()) place(held.pop()!);
       if (!enough() && !all) continue;
       const page = order.slice(skip, skip + limit);
       const threads = page.flatMap((n) => {
@@ -366,7 +378,7 @@ export class ArchiveIndex {
     if (!q) return { threads: [], words: [] };
     const limit = o.limit ?? 20;
     const params: (number | string)[] = [q.match];
-    let where = this.filters(o, params, true);
+    let where = this.filters(o, params);
     const at = /^(-?\d+)\.(\d+)$/.exec(o.cursor ?? '');
     if (at) {
       where += ' AND (ts < ? OR (ts = ? AND rowid < ?))';
@@ -389,18 +401,29 @@ export class ArchiveIndex {
   }
 
   private hit(id: string, d: DocRow, want: string[]): Hit {
-    const text = this.textAt(id, d);
+    const raw = this.rawAt(id, d);
+    let text: string | undefined;
+    if (raw !== undefined) {
+      // Only the part around the words is scrubbed again: an 8 MB result
+      // took seconds whole.
+      const [from, to] = around(raw, want, SNIPPET_SPAN);
+      text = this.scrubbed(raw.slice(from, to));
+    }
     return { seq: d.rowid % THREAD, ts: d.ts, kind: d.kind, ...(d.tool ? { tool: d.tool } : {}), snippet: text === undefined ? '' : snippet(text, want) };
   }
 
-  // An indexed event's text again, scrubbed as it went in.
-  private textAt(id: string, d: DocRow): string | undefined {
+  // An indexed event's text again, as it was before scrubbing.
+  private rawAt(id: string, d: DocRow): string | undefined {
     if (d.kind.startsWith('withheld')) return undefined;
     const e = readLineAt(this.file(id), d.off);
     if (!e) return undefined;
     const raw = e.type === 'tool.result' && e.truncated && e.blobPath ? (this.blobText(id, e.blobPath) ?? e.text ?? '') : eventText(e);
+    return raw.length > MAX_DOC_CHARS ? raw.slice(0, MAX_DOC_CHARS) : raw;
+  }
+
+  private scrubbed(text: string): string | undefined {
     try {
-      return this.scrub(raw.length > MAX_DOC_CHARS ? raw.slice(0, MAX_DOC_CHARS) : raw);
+      return this.scrub(text);
     } catch {
       return undefined;
     }
@@ -408,7 +431,8 @@ export class ArchiveIndex {
 
   /**
    * Events fromSeq..toSeq as indexed (scrubbed, withheld tools named but
-   * empty), at most `maxChars` of text; `charOffset` skips into the first.
+   * empty), at most about `maxChars` of text; `charOffset` skips that many
+   * characters of the first event (as it is before scrubbing).
    */
   range(id: string, fromSeq: number, toSeq: number, maxChars: number, charOffset = 0): RangeAnswer {
     const r = this.row(id);
@@ -419,14 +443,16 @@ export class ArchiveIndex {
     let used = 0;
     for (const d of rows) {
       const seq = d.rowid - base;
-      const whole = this.textAt(id, d) ?? '';
-      const skip = out.length === 0 ? Math.min(charOffset, whole.length) : 0;
       const left = maxChars - used;
       if (left <= 0) return { events: out, next: seq };
-      const piece = whole.slice(skip, skip + left);
-      out.push({ seq, ts: d.ts, kind: d.kind, ...(d.tool ? { tool: d.tool } : {}), text: piece, ...(skip ? { cut: skip } : {}) });
+      const raw = this.rawAt(id, d) ?? '';
+      const skip = out.length === 0 ? Math.min(charOffset, raw.length) : 0;
+      // Cut where a word ends, so no secret is scrubbed in halves.
+      const [from, to] = wordEdges(raw, skip, Math.min(raw.length, skip + left));
+      const piece = this.scrubbed(raw.slice(from, to)) ?? '[held back: the secret check failed]';
+      out.push({ seq, ts: d.ts, kind: d.kind, ...(d.tool ? { tool: d.tool } : {}), text: piece, ...(from ? { cut: from } : {}) });
       used += piece.length + 80;
-      if (skip + piece.length < whole.length) return { events: out, next: seq, nextOffset: skip + piece.length };
+      if (to < raw.length) return { events: out, next: seq, nextOffset: to };
     }
     return { events: out };
   }
@@ -444,6 +470,78 @@ export class ArchiveIndex {
     const r = this.db.prepare('SELECT first_ts, last_ts FROM threads WHERE id = ?').get(id) as { first_ts: number | null; last_ts: number | null } | undefined;
     return { ...(r?.first_ts != null ? { first: r.first_ts } : {}), ...(r?.last_ts != null ? { last: r.last_ts } : {}) };
   }
+}
+
+// Lowest score first.
+class MinHeap<T> {
+  private items: { s: number; v: T }[] = [];
+  get size(): number {
+    return this.items.length;
+  }
+  min(): number {
+    return this.items[0].s;
+  }
+  push(s: number, v: T): void {
+    const a = this.items;
+    a.push({ s, v });
+    for (let i = a.length - 1; i > 0; ) {
+      const p = (i - 1) >> 1;
+      if (a[p].s <= a[i].s) break;
+      [a[p], a[i]] = [a[i], a[p]];
+      i = p;
+    }
+  }
+  pop(): T | undefined {
+    const a = this.items;
+    const top = a[0];
+    const last = a.pop();
+    if (a.length && last) {
+      a[0] = last;
+      for (let i = 0; ; ) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < a.length && a[l].s < a[m].s) m = l;
+        if (r < a.length && a[r].s < a[m].s) m = r;
+        if (m === i) break;
+        [a[m], a[i]] = [a[i], a[m]];
+        i = m;
+      }
+    }
+    return top?.v;
+  }
+}
+
+// Where around `want` a snippet comes from: the first place any of them is,
+// with room either side, on word edges.
+function around(text: string, want: string[], span: number): [number, number] {
+  if (text.length <= span) return [0, text.length];
+  const lower = text.toLowerCase();
+  let at = -1;
+  for (const w of want) {
+    const i = lower.indexOf(w);
+    if (i >= 0 && (at < 0 || i < at)) at = i;
+  }
+  const start = Math.max(0, (at < 0 ? 0 : at) - span / 2);
+  return wordEdges(text, start, Math.min(text.length, start + span));
+}
+
+// [from, to) moved out to the nearest whitespace (up to 16 KB each way), so
+// scrubbing a piece never sees half a value: a run longer than that is cut.
+export function wordEdges(text: string, from: number, to: number): [number, number] {
+  const reach = 16 * 1024;
+  let a = from;
+  if (a > 0) {
+    const lo = Math.max(0, a - reach);
+    const back = text.slice(lo, a).search(/\s\S*$/);
+    a = back >= 0 ? lo + back + 1 : lo;
+  }
+  let b = to;
+  if (b < text.length) {
+    const fwd = text.slice(b, b + reach).search(/\s/);
+    b = fwd >= 0 ? b + fwd : Math.min(text.length, b + reach);
+  }
+  return [a, b];
 }
 
 /**

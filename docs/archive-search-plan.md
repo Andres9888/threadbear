@@ -1,9 +1,10 @@
 # Threadbear Archive: every word of every thread, searchable from any computer
 
 Plan written 18 Dec 2026 (thread c9504ec5), and changed the same day
-after an Opus review found thirteen problems. No code yet. It replaces
-the search parts of docs/convex-archive-plan.md (11 Dec), and it changes
-that plan's "Agent Archive stays an add-on" decision: Mike asked on 16
+after an Opus review found thirteen problems. Stage 1 is built (see
+"Stages"). It replaces the search parts of docs/convex-archive-plan.md
+(11 Dec), and it changes that plan's "Agent Archive stays an add-on"
+decision: Mike asked on 16
 Dec for what Agent Archive does to be built into Threadbear instead,
 like PlugBear and BrowserBear. "Threadbear Archive" is his working name
 (see "Still to decide").
@@ -408,7 +409,39 @@ stops offering Agent Archive's thread search.
 1. **Search on each runner.** A SQLite full-text index of the runner's
    own threads, tool output and `blobs/` text included, and the agent
    tools over it. Useful by itself, covers anyone with one computer, and
-   needs nothing from Convex.
+   needs nothing from Convex. **Built 18 Dec 2026**, behind
+   `archiveSearch` (runner/src/experiments/archiveSearch.md). What
+   turned out different:
+   - On the replay, built from the real threads folder by the runner's
+     own code (scrubbed, withheld tools left out, `blobs/` text whole):
+     opened threads 89.9% in the top ten and 93.7% in the top twenty with
+     the recency lean (the plan's 92.4% and 94.9%), 86.1% and 92.4%
+     without it (87.3% and 94.9%); agreement 81.9% at ten with the lean
+     and 80.9% without (83.1% and 82.1%). Within 3 points everywhere. Where
+     the measured design found a thread this doesn't, the answer was in
+     a tool now withheld as reading a secret file, or the thread came
+     just outside the top ten.
+   - The index is 0.79 GB for 4,572 threads, 38% of the event text and
+     not 28.8%: it also keeps each event's time, kind, tool and byte
+     offset, as the text itself isn't copied (a snippet is read from
+     `events.ndjson` again). Building all of it took 13.5 minutes of
+     one core at background priority, nearly all of it the scrubbing,
+     and the runner gives it at most half a core, so about half an hour
+     on the M5.
+   - Searches with many common words are slow: a ranked search with
+     snippets took a median of 0.5 seconds, 2.2 at the 95th percentile
+     and 10.6 at worst (exact mode 0.05, 0.3 and 2.9), all at background
+     priority on the M5, as SQLite scores every event holding any of the
+     words. Leaving out words in more than one event in ten (test 4's
+     lever) is the fix if agents notice. Past the 20,000 best by BM25,
+     events take their place as read rather than strictly by the lean.
+   - A search_threads answer isn't indexed (it would make every thread
+     that searched for a word look like one about it); a read_thread
+     answer is, as dropping those cost 3 of 79 opened threads.
+   - A secret learned after its text was indexed stays in the index's
+     words until the thread is indexed again, but never reaches an
+     agent: snippets and reads are scrubbed again as they're shown. The
+     purge is stage 3's.
 2. **Text to Convex.** The older plan's stage 1 with the changes under
    "The files", after test 1.
 3. **Index segments and the search action, the main Mac's threads

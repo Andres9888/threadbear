@@ -347,3 +347,22 @@ test('the runner side: a worker indexes, follows new events and deletes, and sea
   }
   assert.ok(fs.existsSync(path.join(home, 'archive-search', 'index.db')));
 });
+
+test('a piece of a long event is cut on word edges, so a secret is never scrubbed in halves', () => {
+  const secret = 'Zq7xW9pL2mN4vB8kR3tY';
+  const { index, threadsDir } = setup([secret]);
+  const t = new Thread(threadsDir, A);
+  const long = `${'word '.repeat(2000)}key ${secret} ${'more '.repeat(2000)}`;
+  const at = long.indexOf(secret);
+  t.add(user(long));
+  index.catchUp(A);
+  for (let skip = at - 3; skip <= at + 3; skip++) {
+    for (const max of [at - skip + 5, at - skip + 12]) {
+      const r = index.range(A, 1, 1, Math.max(1, max), skip);
+      const text = r.events.map((e) => e.text).join('');
+      for (let n = 6; n <= secret.length; n++) assert.ok(!text.includes(secret.slice(0, n)) && !text.includes(secret.slice(-n)), `skip ${skip} max ${max}`);
+    }
+  }
+  const hit = index.search({ query: 'key' }).threads[0].hits[0];
+  assert.ok(!hit.snippet.includes(secret.slice(0, 8)));
+});

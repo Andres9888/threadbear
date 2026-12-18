@@ -21,10 +21,11 @@ export type RawDoc = { seq: number; ts: number; kind: DocKind; tool?: string; te
 const OPEN_PER_THREAD = 200;
 const SAFE_JOBS = 500;
 
-// Results that are copies of other threads' text (a search's snippets, a
-// read of another thread): indexing them would make every thread that
-// searched for a word look like one about it.
-const COPY_TOOLS = /(?:^|__)(?:search_threads|read_thread)$/;
+// A search's own answer: snippets of other threads, which would make every
+// thread that searched for a word look like one about it. A read_thread's
+// answer stays: on Mike's replay a thread that had read another was what an
+// agent went on to open in 3 of 79 searches.
+const COPY_TOOLS = /(?:^|__)search_threads$/;
 
 type Open = { seq: number; name: string; withheld?: string; background: boolean; docs: number[] };
 

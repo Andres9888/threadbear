@@ -1171,7 +1171,7 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   looks every minute whether the experiment is on, and every ten minutes
   over the whole list of threads, dropping deleted and moved ones. Nothing
   leaves the Mac; search results go only to the agent that asked. On
-  Mike's 4,500 threads the file is about 30% of the size of their events.
+  Mike's 4,500 threads the file is about 40% of the size of their events.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's
