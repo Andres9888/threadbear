@@ -403,52 +403,6 @@ struct WorkedView: View {
     }
 }
 
-/// "6 min later · Mine the repo finished": a thin rule with the wait in the
-/// middle, before a turn the agent started by itself (TurnGap). Quiet, like
-/// a chat app's day divider, as on the Mac.
-/// "Moved to alex@example.org: mike@example.net hit its 5-hour limit, back
-/// at 11:30 am.": the runner's line when a thread's login ran out and it
-/// moved to another or is waiting for room. Quiet and centred, as on the
-/// Mac, and on as many lines as it needs.
-struct LoginNoteView: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 2)
-    }
-}
-
-struct GapView: View {
-    let gap: TurnGap
-
-    var body: some View {
-        HStack(spacing: 10) {
-            rule
-            Text(gap.label)
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(1)
-            rule
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var rule: some View {
-        Rectangle()
-            .fill(.quaternary)
-            .frame(height: 1 / UIScreen.main.scale)
-            .frame(minWidth: 24)
-    }
-}
-
 /// What a turn's working is made of, in its fold or a work: link's sheet.
 struct WorkedItems: View {
     let worked: WorkedTurn
@@ -469,8 +423,8 @@ struct WorkedItems: View {
                     }
                 case let .tools(run): ToolRunView(items: run)
                 case let .worked(inner): WorkedView(worked: inner)
-                case let .gap(gap): GapView(gap: gap)
-                case let .note(note): LoginNoteView(text: note.text)
+                case let .gap(gap): NoteRow(gap: gap)
+                case let .note(note): NoteRow(note: note)
                 }
             }
         }
@@ -480,11 +434,13 @@ struct WorkedItems: View {
 /// Buttons that wrap onto the next line when they don't fit.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Between lines, when it isn't `spacing`.
+    var lineSpacing: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let rows = arrange(proposal.width ?? .infinity, subviews)
         let width = rows.map { $0.width }.max() ?? 0
-        let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, rows.count - 1))
+        let height = rows.reduce(0) { $0 + $1.height } + (lineSpacing ?? spacing) * CGFloat(max(0, rows.count - 1))
         return CGSize(width: proposal.width ?? width, height: height)
     }
 
@@ -497,7 +453,7 @@ struct FlowLayout: Layout {
                 subviews[i].place(at: CGPoint(x: x, y: y), proposal: .init(width: min(size.width, bounds.width), height: size.height))
                 x += min(size.width, bounds.width) + spacing
             }
-            y += row.height + spacing
+            y += row.height + (lineSpacing ?? spacing)
         }
     }
 

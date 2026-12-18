@@ -336,8 +336,8 @@ struct ThreadView: View {
                             MessageView(message: message, pinned: pins.under[message.seq] ?? [], folds: message.folds && message.seq != opening)
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
-                        case let .gap(gap): GapView(gap: gap)
-                        case let .note(note): LoginNoteView(text: note.text)
+                        case let .gap(gap): NoteRow(gap: gap)
+                        case let .note(note): NoteRow(note: note)
                         }
                     }
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }
@@ -1024,6 +1024,10 @@ struct MessageView: View {
 
     var body: some View {
         switch message.role {
+        case .user where folds && !open && message.isFromSchedule:
+            // A schedule's: a calendar pill on a line, like a note's, that
+            // opens the whole message.
+            NoteRow(pill: NotePill(schedule: ScheduledHeader(message.text)?.title ?? "Sent by a schedule", gist: message.gist), at: message.at) { open = true }
         case .user where folds && !open:
             FoldedMessageLine(message: message) { open = true }
         case .user where message.agentHeader != nil:
@@ -1072,7 +1076,7 @@ struct MessageView: View {
         // Drawn by the thread as an item of its own (ThreadItem.note); here
         // only if one is ever handed a message view.
         case .note:
-            LoginNoteView(text: message.text)
+            NoteRow(note: message)
         }
     }
 
@@ -1233,34 +1237,28 @@ private struct CardTopLine<Content: View>: View {
     }
 }
 
-/// A message from a schedule or another thread's agent, folded to one line
-/// (Mike, 3 Dec 2026, as on the Mac: email doorbell checks and threads
-/// briefing each other each ran a card tall). The clock and the schedule's
-/// name, or the arrow and the sending thread, kept whole up to 40% of the
-/// line; then its gist (what a check found, or the first sentence),
-/// truncating; then a chevron. A tap opens the card, whose top line folds
-/// it again. `PhoneMessage.folds` says which messages fold.
+/// A message from another thread's agent, folded to one line (Mike, 3 Dec
+/// 2026, as on the Mac: threads briefing each other each ran a card tall).
+/// The arrow and the sending thread, kept whole up to 40% of the line; then
+/// its gist (its first sentence), truncating; then a chevron. A tap opens
+/// the card, whose top line folds it again. `PhoneMessage.folds` says which
+/// messages fold; a schedule's folds to a pill instead (NoteRow).
 struct FoldedMessageLine: View {
     var message: PhoneMessage
     var open: () -> Void
 
     var body: some View {
-        let schedule = message.isFromSchedule
         Button(action: open) {
             FoldedLineLayout {
-                Image(systemName: schedule ? "clock" : "arrow.turn.down.right")
+                Image(systemName: "arrow.turn.down.right")
                     .imageScale(.small)
                     .foregroundStyle(.tertiary)
-                if schedule {
-                    Text(scheduleName).lineLimit(1).foregroundStyle(.secondary)
-                } else {
-                    Text(senderName)
-                        .lineLimit(1)
-                        .foregroundStyle(.tint)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
+                Text(senderName)
+                    .lineLimit(1)
+                    .foregroundStyle(.tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 Text(message.gist).lineLimit(1).foregroundStyle(.secondary)
                 Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(.tertiary)
             }
@@ -1271,11 +1269,6 @@ struct FoldedMessageLine: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Shows the whole message")
-    }
-
-    private var scheduleName: String {
-        guard let header = ScheduledHeader(message.text) else { return "Sent by a schedule" }
-        return header.title.isEmpty ? "Untitled" : header.title
     }
 
     private var senderName: String {

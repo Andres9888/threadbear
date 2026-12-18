@@ -3,6 +3,7 @@
   "platforms": [
     "desktop",
     "web",
+    "ios",
     "android"
   ],
   "cases": [

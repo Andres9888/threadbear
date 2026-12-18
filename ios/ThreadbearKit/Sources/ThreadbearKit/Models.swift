@@ -685,9 +685,13 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
     /// words: "Codex answered" (backend API 98). A turn it started gets
     /// the divider "5 min later · Codex answered", as the Mac draws it.
     public var wakeReason: String?
+    /// On a `note` row: what its pill says, worked out by the runner
+    /// (NotePill, backend API 149). Absent from an older runner or backend,
+    /// when the phone reads the sentence itself.
+    public var noteCard: NoteCard?
     @FlexibleDate public var at: Date
 
-    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, at: Date) {
+    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, noteCard: NoteCard? = nil, at: Date) {
         self.seq = seq
         self.role = role
         self.text = text
@@ -701,10 +705,11 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         self.buttons = buttons
         self.answers = answers
         self.wakeReason = wakeReason
+        self.noteCard = noteCard
         self._at = FlexibleDate(wrappedValue: at)
     }
 
-    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, at }
+    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, noteCard, at }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -725,6 +730,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         buttons = (try? c.decodeIfPresent([MessageButton].self, forKey: .buttons)).flatMap { $0 }
         answers = (try? c.decodeIfPresent([AskAnswer].self, forKey: .answers)).flatMap { $0 }
         wakeReason = (try? c.decodeIfPresent(String.self, forKey: .wakeReason)).flatMap { $0 }
+        noteCard = (try? c.decodeIfPresent(NoteCard.self, forKey: .noteCard)).flatMap { $0 }
         _at = try c.decode(FlexibleDate.self, forKey: .at)
     }
 
@@ -743,6 +749,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         try c.encodeIfPresent(buttons, forKey: .buttons)
         try c.encodeIfPresent(answers, forKey: .answers)
         try c.encodeIfPresent(wakeReason, forKey: .wakeReason)
+        try c.encodeIfPresent(noteCard, forKey: .noteCard)
         try c.encode(_at, forKey: .at)
     }
 }
