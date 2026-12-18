@@ -49,6 +49,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
+import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
@@ -69,7 +70,7 @@ import { ConnectorsMonitor, claudeSessionGateway, connectorsMethods, serviceStat
 import { DEFAULT_RECIPES_FOLDER, Recipes, recipeMethods } from './recipes.ts';
 import { createLogger } from './log.ts';
 import { hidIdleMs, isAtMac, screenLocked } from './presence.ts';
-import { ThreadStore } from './store.ts';
+import { ThreadStore, type ThreadRecord } from './store.ts';
 import { AccountRegistry } from './accounts.ts';
 import { ClaudeAdapter, cliEnv } from './adapters/claude/adapter.ts';
 import { REFUSALS_FILE, SignInState } from './sign-in-state.ts';
@@ -183,6 +184,8 @@ async function main(): Promise<void> {
   // librarian send copied conversations to a model, or stops process
   // groups a copied run/ names, which are the live runner's.
   const copyOfReal = realCopy(cfg.home);
+  // The thread index (archive-search.ts), made once the runner is.
+  let archiveSearch: ArchiveSearch | undefined;
   if (copyOfReal) cfg.sync.enabled = false;
   // On Windows, the secrets folder is made private before the token is
   // written into it (win-acl.ts); chmod does that on a Mac. If Windows
@@ -579,7 +582,7 @@ async function main(): Promise<void> {
     registry,
     log,
     mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, experimentOn(cfg.home, 'multiReview')),
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, experimentOn(cfg.home, 'multiReview'), archiveTools),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -601,7 +604,7 @@ async function main(): Promise<void> {
   // What Codex and ACP agents get beside the tools: the rich blocks and
   // live pages.
   const richGuidance = () => `${RICH_BLOCKS_LINE} ${LIVE_PAGES_LINE} ${WEB_PAGES_LINE}`;
-  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl, multiReview: experimentOn(cfg.home, 'multiReview') });
+  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl, multiReview: experimentOn(cfg.home, 'multiReview'), archive: archiveTools });
   // One app-server per live Codex thread, each starting what E says is
   // current, with the same threadbear tools as dynamic tools.
   const codex = new CodexAdapter({
@@ -754,6 +757,8 @@ async function main(): Promise<void> {
   });
   // remember and propose_rule, for sessions that start while the experiment is on.
   const vaultTools = () => (experimentOn(cfg.home, VAULT_EXPERIMENT) ? memoryTools : undefined);
+  // search_threads and read_thread's ranges, while archiveSearch is on (archive-search.ts).
+  const archiveTools = () => (archiveSearch?.on() ? archiveSearch : undefined);
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
   // main thread only, and the look runs git.
   const trustWorker = box ? undefined : new TrustOffThread();
@@ -1722,6 +1727,30 @@ async function main(): Promise<void> {
     loginDirs: () => accounts.list(),
     settings: () => peekRunnerJson(cfg.home).archive,
   });
+  // Every word of this runner's own threads, searchable by its agents
+  // (archive-search.ts, docs/archive-search-plan.md stage 1). Never in a
+  // box, and not on a dev runner's copy of the real data.
+  const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined =>
+    st && !st.rt.deleted && !movesRef?.gone(st.rec.id)
+      ? { id: st.rec.id, title: st.rec.title, cwd: st.rec.cwd, lastActivityAt: st.rec.lastActivityAt, projects: (st.rec.projects ?? []).map((p) => p.id), ...(st.rec.rewinds ? { rewinds: st.rec.rewinds } : {}), ...(st.rec.withheldSeqs ? { withheldSeqs: st.rec.withheldSeqs } : {}) }
+      : undefined;
+  archiveSearch =
+    box || copyOfReal
+      ? undefined
+      : new ArchiveSearch({
+          home: cfg.home,
+          log,
+          on: () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT),
+          known: scrubber.known,
+          scrub: (text) => scrubber.text(text),
+          threads: () => [...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []),
+          thread: (id) => indexedThread(runner.threads.get(id)),
+          projectIds: (q) => {
+            const p = projects.find(q);
+            return p ? [p.id] : [];
+          },
+        });
+  if (archiveSearch) runner.onNotification((n) => archiveSearch?.notify(n));
   // Asking the Open Anything box for a thread by what it's about (thread-ask.ts).
   const threadAsk = new ThreadAsk({
     threads: () =>
@@ -2849,6 +2878,7 @@ async function main(): Promise<void> {
       mailWatch.start();
     }
     if (!box && !copyOfReal) agentArchive.start();
+    archiveSearch?.start();
     if (!box && !copyOfReal) recipes.start();
     vaultRules?.start();
     if (!copyOfReal) loginSharer.start();
@@ -2987,6 +3017,7 @@ async function main(): Promise<void> {
     spareWeek.stop();
     mailWatch.stop();
     agentArchive.shutdown();
+    archiveSearch?.close();
     // A CLI started ahead for the Open Anything box (thread-ask.ts).
     models.stopWarm();
     recipes.stop();
@@ -3067,6 +3098,8 @@ async function main(): Promise<void> {
       spareWeek.stop();
       // And keeps Agent Archive's list and builds its sync (THREADBEAR-2J).
       agentArchive.stop();
+      // And keeps the thread index (its database is one writer's).
+      archiveSearch?.close();
       // The app asks the new release from here on (thread-ask.ts).
       models.stopWarm();
       librarian.stop();

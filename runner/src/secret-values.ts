@@ -228,7 +228,20 @@ export class KnownValues {
   }
 
   get count(): number {
-    return new Set([...this.sticky, ...[...this.sources.values()].flatMap((s) => s.values)]).size;
+    return this.values().length;
+  }
+
+  // Every value it masks now, for a worker thread's own copy (`adopt`): the
+  // thread index scrubs off the main thread (archive-worker.ts). In memory only.
+  values(): string[] {
+    return [...new Set([...this.sticky, ...[...this.sources.values()].flatMap((s) => s.values)])];
+  }
+
+  // Masks exactly these from now on, as another copy's `values()` gave them.
+  adopt(values: string[]): void {
+    this.sticky = new Set(values);
+    this.sources.clear();
+    this.pattern = undefined;
   }
 
   // A value just learned for certain: an answer to ask_secret, the moment it's
