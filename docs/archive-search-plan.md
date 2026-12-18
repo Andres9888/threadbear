@@ -629,9 +629,9 @@ stops offering Agent Archive's thread search.
        epoch it looked up to, unless something lowered it meanwhile. A
        piece whose scrub masked a value newer than `cov` as it was indexed
        counts as found, since the copy in Convex may not have had it
-       masked. A value gone is forgotten as soon as anything is built or
-       looked at without it, so if it comes back it's new; gone and back
-       with nothing built (a file read mid-write) costs nothing. A look's
+       masked. A value gone is forgotten once anything is built or looked
+       at without it, so if it comes back it's new (round 3 below: only
+       after five minutes, and nothing is built or looked at meanwhile). A look's
        progress through a thread, the piece before included, stays in
        memory; a restart mid-thread looks at that thread again. A
        stretch's values are sent to the index worker just before it's
@@ -682,6 +682,80 @@ stops offering Agent Archive's thread search.
        caps would allow 179,200 files (76,800 a runner key), so for small
        files the file caps (50,000 and 20,000, the rows' bound) bind
        first; for the usual backfill file of about 250 KB, the bytes do.
+   - Round 3 (19 Dec) found three more that blocked landing, and some
+     smaller ones:
+     - An index from stage 1 has no `vm` on its pieces (which values its
+       scrub masked), and every such piece counted as holding a new
+       value, so every value learned would have dropped and sent again
+       every thread, forever. Now a stage 1 piece counts so only in a
+       thread whose text in Convex this index hasn't vouched for (`cov`
+       0: another runner's before a move-in note, or Convex holding more
+       than this index sent) and only if anything in it was masked
+       (`[REDACTED]`); text this index built from that piece was masked
+       the same way.
+     - A thread the index was still reading a slice at a time (a big file,
+       just moved here or read again after a rules change) could be
+       uploaded or dropped before its "Moved from" note was read, with
+       the other runner's text taken for this runner's: sent masked with
+       this runner's values only, or dropped from 0 for older rules. Now,
+       until the index has read all of a thread's file, the upload does
+       nothing for it but a drop a redo asks for (a secret, a tool
+       withheld, a rewind): no question to Convex, no rules drop, no send.
+     - A stretch built past what the index knew was sent (an index made
+       again under an uploader still holding Convex's marks) set `cov` as
+       if it vouched for the text before it. Now `cov` rises only for a
+       stretch built from the thread's very start or just past what's
+       vouched for; one past that sets `cov` to 0 and the thread is looked
+       at. When the index worker starts again the uploader reads Convex's
+       marks again and gives them to it before anything more is built. A
+       file read again from the start also sets `cov` to 0, its rows being
+       new.
+     - Every write of `cov`, `sent` and `vm` was gone over against the
+       rule above (round 2); the review report lists each and why it
+       holds.
+     - A value missing when the runner starts (a folder that answered
+       late) and back within five minutes keeps its epoch: until then no
+       stretch is built and no look starts without it, so nothing is
+       looked at again for it. A start with the same values as before
+       costs nothing; a value gone for good holds uploads back for five
+       minutes after it went, then is forgotten, and back later it's new,
+       so every thread with text in Convex is looked at once (about 5 s of
+       work for the 200 threads above). Which values a piece's scrub
+       masked is checked, not only guessed: unless the values found
+       account for the whole mask, it counts as the newest.
+     - A value learned makes a live thread that already holds it masked
+       (an answer to `ask_secret` the agent quoted) redo its newest
+       stretch once: the index can't tell text it built from text it
+       didn't. Cheap, and it never drops another runner's text past what
+       a secret found would.
+     - What's guaranteed for text from before a move-in note: Convex keeps
+       it as the other runner uploaded it, under its rules and values.
+       This runner drops it from the first event where it finds a value it
+       knows (in its own copy, or masked there by its scrub as it went in),
+       a tool withheld or a rewind. It doesn't drop it for a pattern its own
+       newer scrub rules redact that the other runner's didn't: its copy
+       shows `[REDACTED]` there, which says nothing about what the other
+       runner sent, and dropping every redacted stretch would lose most
+       moved threads' history. Stage 3 can rebuild that text from either
+       runner. Left as it is on purpose.
+     - Smaller ones: a `stale` answer asks Convex for the thread's mark
+       again, so its rules and how far it holds are Convex's and the index
+       hears of it; `textThread` and `addText` check the thread is the
+       runner's before saying it's closed (a runner key's own thread on
+       its way out is refused, so only the owner key is told `closed`);
+       a stretch is at most 16 files on both sides (one constant); a
+       finished catch-up lets a look start at once; threads no longer in
+       the index leave the live list; a look keeps only the tail of the
+       piece before.
+     - Not changed: the route takes 600 upload URLs an hour a runner. A
+       live thread sends at most a file every five minutes, so about 50
+       threads busy at once reach it; then sending pauses 15 minutes
+       (drops go on every look) and the text goes in the next hour. Rare
+       enough not to raise it.
+     - A rebuild for the index's FORMAT alone redoes nothing in Convex. Any
+       change to what's withheld, scrubbed or cut out of a document that
+       Convex's copy must follow needs `SCRUB_RULES_VERSION` bumped, which
+       drops and sends again this runner's text (tested).
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

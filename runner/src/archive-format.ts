@@ -58,7 +58,13 @@ const MAX_HEADER = 8 * 1024 * 1024;
 const MAX_ROWS = 200_000;
 const MAX_NAMES = 10_000;
 const MAX_NAME = 1000;
-const MAX_PARTS = 64;
+/**
+ * The most files one stretch may be: the backend's addText refuses more
+ * (convex/archive.ts uses this), and packFiles never makes more. A stretch
+ * is at most about MAX_FILE + MAX_EVENT bytes (archive-upload.ts), about
+ * three files.
+ */
+export const MAX_PARTS = 16;
 /** The most a block's compressed bytes may be. */
 const MAX_BLOCK_BYTES = 16 * 1024 * 1024;
 /**

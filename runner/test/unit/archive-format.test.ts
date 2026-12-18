@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { ARCHIVE_FORMAT, blockText, inflateRaw, MAX_BLOCK_TEXT, packFiles, readHeader, type ArchiveBlock } from '../../src/archive-format.ts';
+import { ARCHIVE_FORMAT, blockText, inflateRaw, MAX_BLOCK_TEXT, MAX_PARTS, packFiles, readHeader, type ArchiveBlock } from '../../src/archive-format.ts';
 import { hasImageSignature } from '../../src/image-budget.ts';
 
 const META = { rules: 7, threadId: '11111111-aaaa-4000-8000-000000000001', fromSeq: 10, toSeq: 40 };
@@ -191,4 +191,15 @@ test('ten files or more: part numbers of two digits never make a file longer tha
   assert.throws(() => readHeader(out), /a row/);
   const bomb = new Uint8Array(zlib.deflateRawSync(Buffer.alloc(20 * 1024 * 1024)));
   assert.throws(() => blockText(bomb, MAX_BLOCK_TEXT * 2), new RegExp(`more than ${3 * MAX_BLOCK_TEXT} bytes`), 'never past 3 bytes a character of the most a block holds');
+});
+
+test("a stretch is at most MAX_PARTS files, the backend's own limit: as many fit, one more is refused before anything goes", () => {
+  const text = crypto.randomBytes(3000).toString('base64');
+  const one = packFiles(META, [block(10, text)], 1 << 20)[0]!.length;
+  // A block a file, part numbers of two digits: room for those.
+  const at = (n: number) => packFiles(META, Array.from({ length: n }, (_, i) => block(10 + i, text)), one + 16);
+  const files = at(MAX_PARTS);
+  assert.equal(files.length, MAX_PARTS);
+  assert.deepEqual(files.map((f) => (readHeader(f) as { header: { parts: number } }).header.parts), Array(MAX_PARTS).fill(MAX_PARTS));
+  assert.throws(() => at(MAX_PARTS + 1), new RegExp(`${MAX_PARTS + 1} files for one stretch, over ${MAX_PARTS}`));
 });

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
-import { ARCHIVE_FORMAT } from '../../src/archive-format.ts';
+import { ARCHIVE_FORMAT, MAX_PARTS } from '../../src/archive-format.ts';
 
 const OWNER = 'owner-key';
 const MINI_KEY = 'tbr_mac-mini';
@@ -174,8 +174,16 @@ test('a stretch must start past the mark; the same one again is answered ok and 
     await upload(b, OWNER, LAPTOP, `p${i}`, 100);
     many.push({ storageId: `p${i}`, sha256: SHA('b') });
   }
+  assert.equal(many.length, MAX_PARTS + 1);
   assert.ok('refused' in (await add(b, OWNER, LAPTOP, T, 10, 10, many)));
   assert.equal(many.some((f) => b.hasFile(f.storageId)), false, 'the files of a refused stretch go');
+  // As many as the runner's packFiles ever makes: taken.
+  const most = [];
+  for (let i = 0; i < MAX_PARTS; i++) {
+    await upload(b, OWNER, LAPTOP, `q${i}`, 100);
+    most.push({ storageId: `q${i}`, sha256: SHA('d') });
+  }
+  assert.deepEqual([(await add(b, OWNER, LAPTOP, T, 10, 10, most)).throughSeq, b.rows('archiveText').filter((r) => r.fromSeq === 10).length], [10, MAX_PARTS]);
   await upload(b, OWNER, LAPTOP, 'nt', 100);
   assert.ok('refused' in (await add(b, OWNER, LAPTOP, 'not a thread!', 0, 0, [{ storageId: 'nt', sha256: SHA('c') }])));
   assert.equal(b.hasFile('nt'), false);
@@ -187,7 +195,7 @@ test('a stretch must start past the mark; the same one again is answered ok and 
   // Its rows going (a takeover's clear): nothing goes in meanwhile.
   await b.ctx.db.insert('threadClears', { threadId: T, runnerId: LAPTOP, clearState: { kind: 'clearing', moving: false, retryAt: Date.now() + 60_000 }, clearStateTimers: [] });
   await upload(b, OWNER, LAPTOP, 'a5', 100);
-  assert.deepEqual(await add(b, OWNER, LAPTOP, T, 10, 12, [{ storageId: 'a5', sha256: SHA('5') }]), { closed: true });
+  assert.deepEqual(await add(b, OWNER, LAPTOP, T, 11, 12, [{ storageId: 'a5', sha256: SHA('5') }]), { closed: true });
   assert.equal(b.hasFile('a5'), false);
 });
 
@@ -462,6 +470,15 @@ test("a thread's mark, or why it won't take any, asked before anything of it is 
   assert.deepEqual(await call(b.ctx, archive.textThread, { key: MINI_KEY, runnerId: MINI, threadId: M }), { refused: "not this runner's thread" });
   assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: M }), { refused: "not this runner's thread" });
   assert.equal(await outcome(call(b.ctx, archive.textThread, { key: MINI_KEY, runnerId: CLOUD, threadId: C })), 'forbidden');
+  // A closed id: said so to the owner key, whose thread it still is; a runner
+  // key's is no longer its own once it's going, and another's closed id is
+  // refused like any other of another's (whether it's closed isn't told).
+  for (const [threadId, runnerId] of [[T, LAPTOP], [C, CLOUD]] as const) {
+    await b.ctx.db.insert('threadClears', { threadId, runnerId, clearState: { kind: 'clearing', moving: false, retryAt: Date.now() + 60_000 }, clearStateTimers: [] });
+  }
+  assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { closed: true });
+  assert.deepEqual(await call(b.ctx, archive.textThread, { key: MINI_KEY, runnerId: MINI, threadId: C }), { refused: "not this runner's thread" });
+  assert.deepEqual(await call(b.ctx, archive.textThread, { key: CLOUD_KEY, runnerId: CLOUD, threadId: C }), { refused: "not this runner's thread" });
 });
 
 test("a stretch half uploaded is deleted at once and given back; one a stretch names, or another runner's, is left", async () => {

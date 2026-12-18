@@ -9,7 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ArchiveIndex } from '../../src/archive-index.ts';
+import { ArchiveIndex, maskedEpoch } from '../../src/archive-index.ts';
+import { DatabaseSync } from 'node:sqlite';
 import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
 import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
@@ -54,11 +55,14 @@ const turnEnd: Ev = { type: 'turn.completed', turnId: 't' };
 // An index as the worker keeps one (archive-worker.ts): the values it masks
 // with, noted with their epochs, and a piece its scrub masked a known value
 // in said so (as the newest epoch: the worker's answer when it can't tell which).
-function openIndex(dbFile: string, threadsDir: string, known: KnownValues): ArchiveIndex {
+// A value gone is forgotten at once unless a test says how long it's waited for.
+function openIndex(dbFile: string, threadsDir: string, known: KnownValues, o: { forgetMs?: number; now?: () => number } = {}): ArchiveIndex {
   let masked = 0;
   const index: ArchiveIndex = new ArchiveIndex({
     dbFile,
     threadsDir,
+    forgetMs: o.forgetMs ?? 0,
+    ...(o.now ? { now: o.now } : {}),
     scrub: (t) => {
       const m = known.mask(t);
       if (m !== t) masked = index.valuesEpoch();
@@ -72,6 +76,18 @@ function openIndex(dbFile: string, threadsDir: string, known: KnownValues): Arch
     },
   });
   index.noteValues(known.values());
+  // Read to the end unless a test asks for a slice: the upload waits for a
+  // thread read whole, and a busy machine can stop a slice short.
+  const catchUp = index.catchUp.bind(index);
+  index.catchUp = (id, cuts, maxMs) => {
+    if (maxMs !== undefined) return catchUp(id, cuts, maxMs);
+    let events = 0;
+    for (;;) {
+      const r = catchUp(id, cuts);
+      events += r.events;
+      if (r.done) return { done: true, events };
+    }
+  };
   return index;
 }
 function setup(values: string[] = []) {
@@ -777,7 +793,7 @@ test("one very big event is cut to what one event may take, said in the header, 
   const blob = Array.from({ length: 4 }, () => crypto.randomBytes(768 * 1024).toString('base64')).join('\n');
   fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'big.txt'), blob);
   t.add(call('r', 'Bash', { command: 'cat big' }), result('r', blob.slice(0, 100), { truncated: true, blobPath: '/x/big.txt' }), turnEnd);
-  index.catchUp(A);
+  while (!index.catchUp(A).done);
   const limits = { maxFile: 1536 * 1024, maxEvent: 2 * 1024 * 1024 };
   const be = new FakeBackend();
   await uploader({ index, backend: () => be.api, limits }).run();
@@ -1085,7 +1101,7 @@ test("nothing of a thread Convex won't take is uploaded; a stretch half up when 
   const big = setup();
   const t = new Thread(big.threadsDir, A);
   for (let i = 0; i < 6; i++) t.add(agent(crypto.randomBytes(200 * 1024).toString('base64')));
-  big.index.catchUp(A);
+  while (!big.index.catchUp(A).done);
   const be2 = new FakeBackend();
   let n = 0;
   be2.refuseUpload = () => ++n === 2;
@@ -1105,4 +1121,227 @@ test("nothing of a thread Convex won't take is uploaded; a stretch half up when 
   assert.equal(be3.stored.get(A)!.throughSeq, 1);
   assert.equal(w.status().state, 'up');
   assert.match(String(w.status().skipReason), /inflate: bad code/);
+});
+
+// ---- review round 3
+
+const NEXT = 'Xr5tB2nM8kQ4wP7zL3vJ';
+const moved: Ev = { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' };
+
+test("an index from stage 1 (no `vm` kept): its own text, uploaded from it, isn't redone for a value learned after, nor a second; another runner's text before a move-in note with anything masked still counts as unknown", async () => {
+  const { index, threadsDir, dbFile } = setup([SECRET]);
+  new Thread(threadsDir, A).add(user(`my key ${SECRET}`), agent('plain words'), user('more'));
+  new Thread(threadsDir, B).add(user('theirs'), user(`their key ${SECRET}`), moved, user('here'));
+  index.catchUp(A);
+  index.catchUp(B);
+  index.close();
+  // As stage 1 left it: no `vm`, nothing of the upload's.
+  const db = new DatabaseSync(dbFile);
+  db.exec('ALTER TABLE rows DROP COLUMN vm; DROP TABLE kept; DROP TABLE vals;');
+  for (const c of ['settled', 'redo', 'moved_in', 'sent', 'cov', 'again']) db.exec(`ALTER TABLE threads DROP COLUMN ${c}`);
+  db.exec("DELETE FROM meta WHERE key IN ('gen', 'salt')");
+  db.close();
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([SECRET]);
+  const up = openIndex(dbFile, threadsDir, known);
+  const nulls = () => (up.db.prepare('SELECT count(*) AS c FROM rows WHERE vm IS NULL').get() as { c: number }).c;
+  assert.ok(nulls() > 0);
+  up.catchUp(A);
+  up.catchUp(B);
+  assert.ok(nulls() > 0, 'read again to fill in what the upload needs, its rows as they were');
+  const be = new FakeBackend();
+  be.rows.push({ threadId: B, fromSeq: 0, toSeq: 2, part: 0, storageId: 'theirs', sha256: 'x' });
+  be.stored.set(B, { threadId: B, throughSeq: 2, rules: SCRUB_RULES_VERSION });
+  const u = uploader({ index: up, backend: () => be.api });
+  await u.run();
+  assert.deepEqual([...be.texts(A).keys()], [1, 2, 3]);
+  const ofA = be.rows.filter((r) => r.threadId === A).map((r) => r.storageId);
+  scanAll(up, known);
+  assert.equal(stateOf(up, A)!.redo, undefined, 'built from those rows, masked as they are');
+  assert.equal(stateOf(up, B)!.redo, 2, "the other runner's, with something masked: it may hold what was masked here");
+  // A value learned, and a second: its own text, which holds neither, stays.
+  for (const values of [[SECRET, LATE], [SECRET, LATE, NEXT]]) {
+    learn(up, known, values);
+    assert.ok(up.scanNext(), 'looked at for it');
+    scanAll(up, known);
+    assert.equal(stateOf(up, A)!.redo, undefined, values.join());
+  }
+  const drops = be.calls.filter((c) => c.startsWith('dropText')).length;
+  await u.run();
+  assert.equal(be.calls.filter((c) => c.startsWith('dropText')).length, drops + 1, "only B's");
+  assert.deepEqual(be.rows.filter((r) => r.threadId === A).map((r) => r.storageId), ofA);
+  assert.equal(be.rows.some((r) => r.storageId === 'theirs'), false);
+});
+
+test("a moved-in thread read a slice at a time: nothing of it is asked about, sent or dropped for older rules until all of it is in, then only from its note on", async () => {
+  const { index, threadsDir, known, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('on the other runner'), agent(`with ${LATE}, a value only it knew`), user('more of theirs'), moved, user('here now'));
+  // The other runner never uploaded it.
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api });
+  assert.equal(index.catchUp(A, [], 0).done, false);
+  assert.deepEqual([stateOf(index, A)!.whole, stateOf(index, A)!.movedIn], [false, -1]);
+  assert.ok(stateOf(index, A)!.settled >= 0);
+  await u.run();
+  assert.deepEqual(be.calls, [], 'not even asked about');
+  while (!index.catchUp(A, [], 0).done);
+  await u.run();
+  assert.deepEqual(be.rows.map((r) => [r.fromSeq, r.toSeq]), [[4, 5]]);
+  assert.ok(![...be.texts(A).values()].join().includes(LATE));
+  // Another runner's text there, and this runner's after it, under rules older than this runner's now.
+  const be2 = new FakeBackend();
+  be2.rows.push({ threadId: A, fromSeq: 0, toSeq: 3, part: 0, storageId: 'theirs', sha256: 'x' });
+  be2.stored.set(A, { threadId: A, throughSeq: 3, rules: SCRUB_RULES_VERSION });
+  await uploader({ index, backend: () => be2.api }).run();
+  be2.stored.set(A, { ...be2.stored.get(A)!, rules: SCRUB_RULES_VERSION - 1 });
+  // The rules bumped: the index is built again, a slice at a time.
+  index.db.prepare("UPDATE meta SET value = 'old' WHERE key = 'format'").run();
+  index.close();
+  const rebuilt = openIndex(dbFile, threadsDir, known);
+  assert.equal(rebuilt.catchUp(A, [], 0).done, false);
+  const before = be2.calls.length;
+  const u2 = uploader({ index: rebuilt, backend: () => be2.api });
+  await u2.run();
+  assert.deepEqual(be2.calls.slice(before), [], "no drop from 0, nothing sent");
+  assert.ok(be2.rows.some((r) => r.storageId === 'theirs'));
+  while (!rebuilt.catchUp(A, [], 0).done);
+  await u2.run();
+  assert.ok(be2.calls.includes('dropText 4') && !be2.calls.includes('dropText 0'), be2.calls.join());
+  assert.deepEqual(be2.rows.map((r) => [r.storageId === 'theirs', r.fromSeq]), [[true, 0], [false, 4]]);
+  assert.equal(be2.stored.get(A)!.rules, SCRUB_RULES_VERSION);
+});
+
+test("an index made again under an uploader whose marks are cached: a stretch past what the index knows was sent vouches for nothing before it, which is looked at; told, the uploader reads the marks again", async () => {
+  const { index, threadsDir, dbFile } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('nothing'), user(`the password is ${LATE} ok`), agent('noted'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  let current = index;
+  const src: TextSource = {
+    state: () => source(current).state(),
+    chunk: (a) => source(current).chunk(a),
+    clearRedo: (id, redo, again) => source(current).clearRedo(id, redo, again),
+    cleared: (id) => source(current).cleared(id),
+    sent: (marks) => source(current).sent(marks),
+  };
+  const u = uploader({ index, backend: () => be.api, source: src });
+  await u.run();
+  assert.ok(be.texts(A).get(2)!.includes(LATE));
+  index.close();
+  fs.rmSync(path.dirname(dbFile), { recursive: true });
+  // Made again with the value known (so its rows mask it), the uploader still holding Convex's mark.
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([LATE]);
+  current = openIndex(dbFile, threadsDir, known);
+  t.add(user('one more'));
+  current.catchUp(A);
+  const marks = be.marksCalls;
+  await u.run();
+  assert.equal(be.marksCalls, marks, 'the cached marks');
+  assert.ok(be.calls.includes('addText 4'));
+  scanAll(current, known);
+  assert.equal(stateOf(current, A)!.redo, 2, 'what came before the stretch is looked at, and found');
+  await u.run();
+  assert.ok(![...be.texts(A).values()].join().includes(LATE));
+  // Told the index's worker started again: the marks are read again and given to it.
+  u.forgetMarks();
+  await u.run();
+  assert.equal(be.marksCalls, marks + 1);
+});
+
+test('a value missing at a start and back within a few minutes keeps its epoch: nothing is built or looked at without it meanwhile, and nothing is looked at again; one gone for good is forgotten', async () => {
+  const clock = { t: T0 };
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const dbFile = path.join(home, 'archive-search', 'index.db');
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([SECRET, LATE]);
+  const o = { forgetMs: 5 * 60_000, now: () => clock.t };
+  const index = openIndex(dbFile, threadsDir, known, o);
+  new Thread(threadsDir, A).add(user('plain'), user('plain too'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  await uploader({ index, backend: () => be.api }).run();
+  assert.equal(index.scanNext(), undefined);
+  const epoch = index.valuesEpoch();
+  index.close();
+  // Started again, a folder's values not read yet.
+  known.adopt([SECRET]);
+  const again = openIndex(dbFile, threadsDir, known, o);
+  assert.equal(again.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 }), undefined, 'waits for it');
+  assert.equal(again.scanNext(), undefined);
+  clock.t += 60_000;
+  learn(again, known, [SECRET, LATE]);
+  assert.equal(again.valuesEpoch(), epoch, 'no new epoch');
+  assert.equal(again.scanNext(), undefined, 'nothing to look at again');
+  assert.ok(again.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 }));
+  // Gone for longer than that: forgotten, and back it's new, so looked for.
+  learn(again, known, [SECRET]);
+  clock.t += 5 * 60_000;
+  assert.ok(again.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 }));
+  learn(again, known, [SECRET, LATE]);
+  assert.ok(again.valuesEpoch() > epoch);
+  assert.ok(again.scanNext());
+});
+
+test("a piece's `vm` names the newest value masked in it: a guess from the values found, checked, and the newest of all when the guess doesn't account for the mask", () => {
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([SECRET, LATE]);
+  const epochs = new Map([[SECRET, 1], [LATE, 2]]);
+  const upTo = (e: number) => {
+    const m = new KnownValues({ env: {}, folders: false });
+    m.adopt([...epochs].filter(([, x]) => x <= e).map(([v]) => v));
+    return (t: string) => m.mask(t);
+  };
+  const of = (text: string) => maskedEpoch(text, known.mask(text), epochs, 2, upTo);
+  assert.equal(of(`only ${SECRET} here`), 1);
+  assert.equal(of(`both ${SECRET} and ${LATE}`), 2);
+  // The older one whole, the newer cut off at the end: not the older one's.
+  const cut = `old ${SECRET} and the new one cut off ${LATE.slice(0, 14)}`;
+  assert.notEqual(known.mask(cut), upTo(1)(cut));
+  assert.equal(of(cut), 2);
+  assert.equal(of(`nothing of either ${LATE.slice(0, 14)}`), 2);
+});
+
+test("a thread's file read again from the start: its rows are new, so what was looked at in the old ones counts for nothing and it's looked at again", async () => {
+  const { index, threadsDir, known } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('plain'), user('plain too'));
+  index.catchUp(A);
+  await uploader({ index, backend: () => new FakeBackend().api }).run();
+  learn(index, known, [LATE]);
+  scanAll(index, known);
+  assert.equal(index.scanNext(), undefined);
+  const text = fs.readFileSync(t.file);
+  fs.rmSync(t.file);
+  fs.writeFileSync(t.file, text);
+  index.catchUp(A);
+  assert.equal(stateOf(index, A)!.again, 1);
+  assert.ok(index.scanNext(), 'due a look');
+});
+
+test("Convex's mark not what was cached (stale): asked again, so its rules and how far it holds are Convex's, and the index hears of it", async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('one'), user('two'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  // Meanwhile Convex came to hold more of it, under older rules (another runner's, an answer lost).
+  be.rows.push({ threadId: A, fromSeq: 3, toSeq: 9, part: 0, storageId: 'elsewhere', sha256: 'x' });
+  be.stored.set(A, { threadId: A, throughSeq: 9, rules: SCRUB_RULES_VERSION - 1 });
+  t.add(user('three'));
+  index.catchUp(A);
+  await u.run();
+  const at = be.calls.indexOf('addText 3');
+  assert.ok(at >= 0);
+  assert.ok(be.calls.slice(at).includes('thread'), 'asked');
+  assert.ok(be.calls.slice(at).includes('dropText 0'), 'its older rules seen, so dropped and sent again');
+  assert.equal(be.stored.get(A)!.rules, SCRUB_RULES_VERSION);
+  // And what Convex held past what the index sent is looked at (`cov` 0).
+  const s = index.db.prepare('SELECT sent, cov FROM threads WHERE id = ?').get(A) as { sent: number; cov: number };
+  assert.deepEqual([s.sent >= 9, s.cov], [true, 0]);
 });

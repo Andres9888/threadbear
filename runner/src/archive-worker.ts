@@ -15,7 +15,7 @@
 // slice, so it takes at most half a core and leaves the machine to what
 // Mike's doing.
 import { parentPort, workerData } from 'node:worker_threads';
-import { ArchiveIndex, type Cut, type ScanCursor } from './archive-index.ts';
+import { ArchiveIndex, maskedEpoch, type Cut, type ScanCursor } from './archive-index.ts';
 import { KnownValues } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
@@ -52,25 +52,28 @@ let epochs = new Map<string, number>();
 // The newest epoch of a value the scrub masked since the index last asked (maskedBy).
 let maskedSince = 0;
 
+// The values of each epoch and before, as a matcher of their own (maskedEpoch).
+const upTo = new Map<number, KnownValues>();
+function masksUpTo(epoch: number): (text: string) => string {
+  let m = upTo.get(epoch);
+  if (!m) {
+    m = new KnownValues({ env: {}, folders: false });
+    m.adopt([...epochs].filter(([, e]) => e <= epoch).map(([v]) => v));
+    upTo.set(epoch, m);
+  }
+  const matcher = m;
+  return (text) => matcher.mask(text);
+}
+
 // The values now, to the index: a new one is given an epoch, which every
 // thread the archive holds text of is behind, so it's looked at for it.
 function noteValues(values: string[]): void {
   if (role !== 'index' || !index) return;
   index.noteValues(values);
   epochs = new Map(values.map((v) => [v, index!.epochOf(v) ?? index!.valuesEpoch()]));
+  upTo.clear();
   scanMaybe = true;
   statusDue = true;
-}
-
-// Which values masked the text, by their epochs: the newest. One it can't
-// tell (a value cut off at the end, say) counts as the newest of all.
-function maskedEpoch(text: string): number {
-  let best = 0;
-  for (const [v, e] of epochs) {
-    if (e <= best) continue;
-    if (text.includes(v) || text.includes(JSON.stringify(v).slice(1, -1)) || (/\s/.test(v) && text.replace(/\s+/g, ' ').includes(v.replace(/\s+/g, ' ')))) best = e;
-  }
-  return best || index!.valuesEpoch();
 }
 
 // The values a thread's look looks for: those known now newer than its `cov`.
@@ -97,7 +100,7 @@ function post(m: ArchiveReply): void {
 function scrub(text: string): string {
   if (!known) throw new Error('no secret values yet');
   const masked = known.mask(text);
-  if (masked !== text) maskedSince = Math.max(maskedSince, maskedEpoch(text));
+  if (masked !== text) maskedSince = Math.max(maskedSince, maskedEpoch(text, masked, epochs, index!.valuesEpoch(), masksUpTo));
   return redactSecrets(masked).text;
 }
 
@@ -139,6 +142,8 @@ function indexed(id: string): void {
   live.delete(id);
   backfill = backfill.filter((b) => b.id !== id);
   statusDue = true;
+  // All of it in: one the look passed over (not all in yet) may be due now.
+  scanMaybe = true;
 }
 
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {

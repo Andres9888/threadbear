@@ -841,10 +841,13 @@ runner, the phone and the website never do, and see no change.
   this runner's to upload), which the mark records in `holes`. Answers `{
   ok, throughSeq, usage }`; the same stretch again answers ok and deletes
   the repeat's files; `{ stale, throughSeq }` for one at or before the
-  mark, past it without `gap`, or over a file still there; `{ closed }`
-  while the thread's rows are being cleared; `{ refused }` for another
-  runner's thread or a stretch out of bounds (an unknown format, more than
-  16 files, an id that isn't a thread's); `{ notAllowed }` for a runner key
+  mark, past it without `gap`, or over a file still there; `{ refused }`
+  for another runner's thread or a stretch out of bounds (an unknown
+  format, more than `MAX_PARTS` = 16 files, the most the runner's
+  `packFiles` makes, an id that isn't a thread's); `{ closed }` while the
+  thread's rows are being cleared, only once it's known to be the
+  caller's (a runner key's thread on its way out is no longer its own, so
+  refused: whether another's id is closed is never told); `{ notAllowed }` for a runner key
   the owner hasn't allowed, files or none; `{ over }` when the cap or
   allowance, looked at again then, is passed. Every answer deletes the
   files it doesn't keep. No files: the mark moves alone (a stretch whose
@@ -862,8 +865,10 @@ runner, the phone and the website never do, and see no change.
   marks a page at a time, with its usage and the deployment's total and cap.
   `archive:textThread({ key, runnerId, threadId })`: one thread's `{
   throughSeq, rules? }` (-1 for none), `{ refused }` if it isn't the
-  runner's thread (or there's none), `{ closed }` for a closed id. The
-  runner asks it before uploading anything of a thread it has no mark for.
+  runner's thread (or there's none), `{ closed }` for a closed id of the
+  caller's, checked in that order. The runner asks it before uploading
+  anything of a thread it has no mark for, and again when `addText` says
+  `stale`.
   A mark's `holes` are every seq up to it the archive doesn't hold; one
   with `mixed` (two joined past 100) may hold some stored text after all,
   so a reader looks for files there before calling it missing.
@@ -874,8 +879,11 @@ runner, the phone and the website never do, and see no change.
   moves with the thread, and the new runner never
   uploads what came before its "Moved from" note: only the old runner knew
   those events' secrets. That text stays under the rules it went up with
-  until stage 3; the new runner still drops it from a secret it finds in
-  it, a tool withheld or a rewind, leaving a hole. `storageInUse` counts an archive file as in use.
+  until stage 3; the new runner still drops it from a value it knows that
+  it finds in it, a tool withheld or a rewind, leaving a hole, but not
+  for a pattern only its own newer scrub rules redact. It does nothing for
+  a thread until its index has read the whole file, so where the note is
+  is known. `storageInUse` counts an archive file as in use.
   `tb runner revoke --purge` takes a runner's archive rows, files, tickets
   and counts too, and leftover archive text keeps a thread id from being
   another runner key's to claim.

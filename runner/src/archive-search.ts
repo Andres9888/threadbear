@@ -720,6 +720,9 @@ export class ArchiveSearch implements ArchiveToolControl {
         fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
         this.valuesKey = '';
         await this.index.start([values()], init);
+        // A worker started again, its database maybe made again: the
+        // uploader's marks are read again and given to it before more goes.
+        this.uploader?.forgetMarks();
         this.excluded = new Set([...this.excluded, ...(await this.index.call<string[]>({ kind: 'excluded' }, 30_000))]);
       } finally {
         // Not started (or stopped meanwhile): the lock waits for the next try, not held through the backoff.

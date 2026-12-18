@@ -41,8 +41,8 @@ const MAX_FILE = 9 * 1024 * 1024 + 512 * 1024;
 const MAX_BLOCK = 9 * 1024 * 1024;
 // What one event may put in Convex, compressed: past it the rest of it is
 // a note (archive-index.ts chunk). With a stretch closing past MAX_FILE
-// bytes, a stretch is at most about three files, far under the backend's
-// MAX_PARTS.
+// bytes, a stretch is at most about three files, far under MAX_PARTS
+// (archive-format.ts), which the backend takes.
 const MAX_EVENT = 16 * 1024 * 1024;
 // A thread being worked on goes this long after its first text waiting at
 // the most: another computer sees a turn within a few minutes of it, and a
@@ -207,6 +207,16 @@ export class ArchiveUploader {
     return { ...this.stat };
   }
 
+  /**
+   * The index's worker started again, or its database was made again: what
+   * it knew of the marks may be gone, so they're read again and given to it
+   * (TextSource.sent) before anything more is built.
+   */
+  forgetMarks(): void {
+    this.marks = undefined;
+    this.waiting.clear();
+  }
+
   /** An event of a thread: it's being worked on. A turn's end sends it soon. */
   noteEvent(threadId: string, type: string | undefined): void {
     if (this.closed) return;
@@ -287,6 +297,13 @@ export class ArchiveUploader {
       this.skips.delete(id);
     }
     const { threads, excluded, uncleared } = await this.deps.source.state();
+    // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
+    const inIndex = new Set(threads.map((t) => t.id));
+    for (const id of this.live.keys()) {
+      if (inIndex.has(id)) continue;
+      this.live.delete(id);
+      this.waiting.delete(id);
+    }
     // First every drop due, whatever happens to the sending (decision 1 of
     // the stage 2 review, round 2): private threads, then each thread's redo.
     await this.dropPrivate(b, marks, excluded, uncleared, now);
@@ -371,22 +388,27 @@ export class ArchiveUploader {
   // older rules), only from its own start: the other runner's text before
   // its move-in note isn't this runner's to upload again, so it stays as
   // the other runner sent it (docs/archive-search-plan.md, stage 2).
-  // False: it can't be sent yet (read again, but not all of it yet, so
-  // where its move-in note is isn't known; its other drops go meanwhile).
+  // Until the index has read all of its file (`whole`), where its move-in
+  // note is isn't known, so where its own start is isn't either: only the
+  // drop a redo asks for goes, and false says nothing of it is asked about
+  // or sent (decision 2 of the stage 2 review, round 3).
   private async settle(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>): Promise<boolean> {
-    const own = Math.max(0, t.movedIn);
-    const again = t.again && t.whole ? t.again : undefined;
     let from = t.redo ?? Infinity;
-    if (again) from = Math.min(from, own);
-    const mark = marks.get(t.id);
-    if (mark && (mark.rules ?? 0) < SCRUB_RULES_VERSION && mark.throughSeq >= own) from = Math.min(from, own);
+    let again: number | undefined;
+    if (t.whole) {
+      const own = Math.max(0, t.movedIn);
+      again = t.again;
+      if (again) from = Math.min(from, own);
+      const mark = marks.get(t.id);
+      if (mark && (mark.rules ?? 0) < SCRUB_RULES_VERSION && mark.throughSeq >= own) from = Math.min(from, own);
+    }
     if (from !== Infinity) {
       // Asked of the backend whatever the cached mark says, and to the end:
       // nothing the index no longer holds as it was may stay.
       await this.dropFrom(b, t.id, from, marks);
       if (t.redo !== undefined || again) await this.deps.source.clearRedo(t.id, t.redo, again);
     }
-    return !t.again || t.whole;
+    return t.whole;
   }
 
   private async dropFrom(b: ArchiveTextBackend, id: string, from: number, marks: Map<string, TextMark>): Promise<void> {
@@ -440,8 +462,16 @@ export class ArchiveUploader {
       if ('notAllowed' in answer) throw new NotAllowed('not allowed');
       if ('over' in answer) throw Object.assign(new Error("over the archive's cap or allowance"), { data: { kind: 'retryLater' } });
       if ('refused' in answer) throw new ThreadFault(`the archive refused it: ${answer.refused}`);
-      marks.set(t.id, { threadId: t.id, throughSeq: answer.throughSeq, rules: c.rules });
-      if ('ok' in answer && answer.usage) this.stat.usage = answer.usage;
+      if ('stale' in answer) {
+        // Convex's mark isn't what was cached (an answer lost, another
+        // runner's): asked again, so its rules and what it holds are what
+        // Convex says, and the index hears of it (TextSource.sent).
+        marks.delete(t.id);
+        this.asked.delete(t.id);
+      } else {
+        marks.set(t.id, { threadId: t.id, throughSeq: answer.throughSeq, rules: c.rules });
+        if (answer.usage) this.stat.usage = answer.usage;
+      }
       from = this.firstToSend(t, marks);
     }
     if (from <= t.settled || !l) return;

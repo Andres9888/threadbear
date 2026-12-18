@@ -31,6 +31,11 @@ import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 
 // Bumped when what a document holds changes: the index is built again.
+// A rebuild for FORMAT alone redoes nothing in Convex (archive-upload.ts
+// drops and sends this runner's text again only for older scrub rules):
+// any change to what is withheld, scrubbed or cut out of a document that
+// the archive's text in Convex must follow needs SCRUB_RULES_VERSION
+// (redaction.ts) bumped too, not only this.
 const FORMAT = 4;
 const THREAD = 2 ** 32;
 // Pieces an event can have, and so the most seqs a thread can have here.
@@ -66,6 +71,14 @@ const COMMON = 0.1;
 const MAX_SKIP = 500;
 // What either side of a piece is masked with it, for a value across the cut.
 const AROUND = 4096;
+// A value gone (a .env edited, a folder that didn't answer this time) is
+// kept this long before it's forgotten; meanwhile no stretch is built and
+// no look starts without it (chunk, scanNext), so one back within it keeps
+// its epoch and nothing is looked at again for it.
+const FORGET_MS = 5 * 60_000;
+// What a known value is masked as (secret-values.ts): a stage 1 piece, with
+// no `vm`, that has none had no known value masked in it.
+const MASKED = '[REDACTED]';
 
 export type Cut = { from: number; to: number };
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
@@ -142,8 +155,10 @@ export class ArchiveIndex {
   // since it was last asked, 0 for none: what a piece's `vm` records.
   private maskedBy: () => number;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean; forgetMs?: number; now?: () => number }) {
     this.threadsDir = o.threadsDir;
+    this.forgetMs = o.forgetMs ?? FORGET_MS;
+    this.now = o.now ?? Date.now;
     this.scrub = o.scrub;
     this.mask = o.mask ?? ((t) => t);
     this.maskedBy = o.maskedBy ?? (() => 0);
@@ -211,7 +226,8 @@ export class ArchiveIndex {
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
     // `vm`: the highest epoch of a known value the scrub masked in it as it
-    // went in, 0 for none, NULL from before this was kept (as if any).
+    // went in, 0 for none. NULL: indexed by stage 1, before this was kept
+    // (scanStep says what that counts as).
     this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB, vm INTEGER DEFAULT 0)');
     if (!(this.db.prepare('PRAGMA table_info(rows)').all() as { name: string }[]).some((c) => c.name === 'vm')) this.db.exec('ALTER TABLE rows ADD COLUMN vm INTEGER');
     // `maybe`: the archive may still hold some of it (it was indexed, so may
@@ -275,19 +291,38 @@ export class ArchiveIndex {
   private gen = 0;
   private newestKnown = 0;
   private salt = '';
+  private forgetMs: number;
+  private now: () => number;
+  // Values gone (present 0), by keyed hash: since when, this run.
+  private goneSince = new Map<string, number>();
 
   private loadValues(): void {
     this.gen = Number((this.db.prepare("SELECT value FROM meta WHERE key = 'gen'").get() as { value: string }).value);
     this.salt = (this.db.prepare("SELECT value FROM meta WHERE key = 'salt'").get() as { value: string }).value;
     this.newestKnown = (this.db.prepare('SELECT max(epoch) AS newest FROM vals WHERE present = 1').get() as { newest: number | null }).newest ?? 0;
+    const gone = new Set((this.db.prepare('SELECT h FROM vals WHERE present = 0').all() as { h: string }[]).map((r) => r.h));
+    for (const h of this.goneSince.keys()) if (!gone.has(h)) this.goneSince.delete(h);
+    for (const h of gone) if (!this.goneSince.has(h)) this.goneSince.set(h, this.now());
   }
 
-  // Values gone are forgotten once anything is built or looked at without
-  // them (a stretch, a scan): back again, they're new, past every `cov`.
-  // Until then one gone and back (a file read mid-write, a first look that
-  // hadn't read every folder yet) keeps its epoch, and nothing is looked at again.
-  private forgetGone(): void {
-    this.write('DELETE FROM vals WHERE present = 0');
+  /**
+   * Values gone for FORGET_MS are forgotten (back again, they're new, past
+   * every `cov`). False while one gone more recently is still waited for:
+   * nothing is built or looked at without it until then (chunk, scanNext),
+   * so one back in time (a file read mid-write, a folder that answered late
+   * after a start) keeps its epoch and nothing is looked at again for it.
+   */
+  private forgetGone(): boolean {
+    const now = this.now();
+    let waiting = false;
+    for (const [h, since] of this.goneSince) {
+      if (now - since < this.forgetMs) waiting = true;
+      else {
+        this.write('DELETE FROM vals WHERE h = ? AND present = 0', h);
+        this.goneSince.delete(h);
+      }
+    }
+    return !waiting;
   }
 
   private hashOf(value: string): string {
@@ -297,8 +332,8 @@ export class ArchiveIndex {
   /**
    * The values the scrub and the upload's masking know now (archive-worker.ts
    * gives every change). One not known before is given a new epoch, newer
-   * than any thread's `cov`; one gone and back before anything was built or
-   * looked at without it (forgetGone) keeps its own.
+   * than any thread's `cov`; one gone and back before it was forgotten
+   * (forgetGone: nothing is built or looked at without it meanwhile) keeps its own.
    */
   noteValues(values: string[]): void {
     const now = new Map(values.map((v) => [this.hashOf(v), v]));
@@ -473,8 +508,10 @@ export class ArchiveIndex {
       if (r && r.offset > 0 && (size < r.offset || String(st.ino) !== r.ino || markOf(fd, r.offset) !== r.mark)) {
         // Read again from the start: what this runner uploaded of it is
         // redone (`again`), and what the upload knew of it stays.
+        // Its rows are made again from a file that changed under them: what
+        // was looked at in the old ones says nothing of the new (`cov` 0).
         const u = this.upload(r.n);
-        if (u) had = { ...u, again: u.again + 1 };
+        if (u) had = { ...u, again: u.again + 1, cov: 0 };
         this.drop(id);
         r = undefined;
       }
@@ -1069,8 +1106,9 @@ export class ArchiveIndex {
     if (this.newestKnown === 0) return undefined;
     const t = this.read('SELECT n, cov FROM threads WHERE sent >= 0 AND cov < ? AND settled >= sent ORDER BY n LIMIT 1').get(this.newestKnown) as { n: number; cov: number } | undefined;
     if (!t) return undefined;
-    // Looked at for the values known now, all of them: one gone is forgotten.
-    this.forgetGone();
+    // Looked at for the values known now, all of them: a value gone only
+    // a moment is waited for, one gone longer forgotten.
+    if (!this.forgetGone()) return undefined;
     return { n: t.n, next: t.n * THREAD, cov: t.cov, epoch: this.gen };
   }
 
@@ -1097,11 +1135,18 @@ export class ArchiveIndex {
       const text = row.z ? zlib.inflateRawSync(row.z).toString('utf8') : '';
       const before = c.prev && c.prev.seq === seq ? c.prev.text.slice(-AROUND) : '';
       const after = row.id % PIECES < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
-      if (text && (row.vm === null || row.vm > c.cov || found(text, before, after))) {
+      // Masked as it went in with a value newer than `cov`: Convex's copy may
+      // not have it masked (text this index didn't build), so found. A stage 1
+      // piece (no `vm`) counts so only in a thread none of whose text in
+      // Convex this index has vouched for (`cov` 0: another runner's, or
+      // Convex holding more than it sent), and only if anything in it was
+      // masked: text it built from that piece itself was masked the same.
+      const unknown = row.vm === null ? c.cov === 0 && text.includes(MASKED) : row.vm > c.cov;
+      if (text && (unknown || found(text, before, after))) {
         this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', seq, seq, c.n);
         return finish();
       }
-      c.prev = { seq, text };
+      c.prev = { seq, text: text.slice(-AROUND) };
       c.next = row.id + 1;
     }
     return finish();
@@ -1117,11 +1162,13 @@ export class ArchiveIndex {
    * bigger than `maxBlock` goes as a note saying so, and an event's pieces
    * past `maxEvent` compressed bytes as one note, its seq in `cut`; so a
    * stretch is at most about maxBytes + maxEvent. Records how far it went
-   * (noteSent) before it answers. Undefined when the thread isn't here.
+   * (noteSent) before it answers. Undefined when the thread isn't here, or
+   * while a value gone only a moment is waited for (forgetGone): built
+   * without it, it would have to be looked for again if it came back.
    */
   chunk(id: string, from: number, to: number, o: { maxChars: number; maxBlock: number; maxBytes?: number; maxEvent?: number }): ChunkBlocks | undefined {
     const r = this.row(id);
-    if (!r) return undefined;
+    if (!r || !this.forgetGone()) return undefined;
     const maxBytes = o.maxBytes ?? Infinity;
     const maxEvent = o.maxEvent ?? Infinity;
     const base = r.n * THREAD;
@@ -1135,10 +1182,14 @@ export class ArchiveIndex {
     let eventBytes = 0;
     let prev = '';
     // Recorded before it answers: Convex may hold it from now on, masked
-    // with every value known now (one gone is forgotten: built without it).
+    // with every value known now. `cov` rises only for what this builds
+    // from the thread's very start (nothing of it was in Convex before, as
+    // the index knows); a stretch past what it knew was sent (Convex's mark
+    // ahead of an index made again, say) leaves text before it the index
+    // can't vouch for: `cov` 0, and it's looked at. Otherwise what's built
+    // follows on from what's vouched for, and `cov` stays.
     const done = (c: ChunkBlocks): ChunkBlocks => {
-      this.forgetGone();
-      this.write('UPDATE threads SET cov = CASE WHEN sent < 0 THEN ? ELSE cov END, sent = max(sent, ?) WHERE n = ?', this.gen, c.toSeq, r.n);
+      this.write('UPDATE threads SET cov = CASE WHEN ? > sent + 1 THEN 0 WHEN sent < 0 THEN ? ELSE cov END, sent = max(sent, ?) WHERE n = ?', from, this.gen, c.toSeq, r.n);
       return c;
     };
     for (const row of this.read('SELECT id, ts, kind, tool, len, z FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(lo, hi) as Iterable<{ id: number; ts: number; kind: string; tool: string | null; len: number; z: Uint8Array | null }>) {
@@ -1187,6 +1238,24 @@ export class ArchiveIndex {
     const r = this.read('SELECT first_ts, last_ts FROM threads WHERE id = ?').get(id) as { first_ts: number | null; last_ts: number | null } | undefined;
     return { ...(r?.first_ts != null ? { first: r.first_ts } : {}), ...(r?.last_ts != null ? { last: r.last_ts } : {}) };
   }
+}
+
+/**
+ * Which known values the scrub masked in `text` (`masked`: as its mask left
+ * it), by their epochs (noteValues): the newest, for a piece's `vm`. A guess
+ * from the values found in it, checked: unless masking with only the values
+ * that old (`masksUpTo`) gives the same, it counts as `newest` (a value cut
+ * off at the end, say, or one found as part of a longer word that masking
+ * passed over, beside a newer one it can't name).
+ */
+export function maskedEpoch(text: string, masked: string, epochs: Map<string, number>, newest: number, masksUpTo: (epoch: number) => (text: string) => string): number {
+  let best = 0;
+  for (const [v, e] of epochs) {
+    if (e <= best) continue;
+    if (text.includes(v) || text.includes(JSON.stringify(v).slice(1, -1)) || (/\s/.test(v) && text.replace(/\s+/g, ' ').includes(v.replace(/\s+/g, ' ')))) best = e;
+  }
+  if (!best || best >= newest) return newest;
+  return masksUpTo(best)(text) === masked ? best : newest;
 }
 
 // The note a runner writes on a thread another runner moved to it

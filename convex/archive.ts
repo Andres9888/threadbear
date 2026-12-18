@@ -23,14 +23,14 @@ import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
 import { ARCHIVE_CAP_BYTES, archiveRoom, archiveTotal, archiveUsageRow, countArchive, discardTextUpload, dropTextFile, holesThrough, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, withHole } from './archiveFiles';
-import { ARCHIVE_FORMAT } from '../runner/src/archive-format';
+import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
 // this is far past a busy hour, and a backfill's pace). Every ticket counts
 // for its day, whatever became of its file (archiveFiles.ts).
 const TEXT_UPLOADS_PER_HOUR = 600;
-// Files in one stretch (one event's text can be bigger than one file), and events.
-const MAX_PARTS = 16;
+// Files in one stretch (one event's text can be bigger than one file: the
+// runner's packFiles makes at most MAX_PARTS, archive-format.ts), and events.
 const MAX_EVENTS = 100_000;
 const MARKS_PAGE = 500;
 // Files a dropText takes out a call (a stretch's parts all together, so a few more at most).
@@ -185,15 +185,17 @@ export const addText = mutation({
       await discard();
       return { notAllowed: true as const };
     }
-    if (await closedId(ctx, a.threadId)) {
-      await discard();
-      return { closed: true as const };
-    }
-    // A thread that's there, and this runner's (the owner key too: no text for an id with no thread).
+    // A thread that's there, and this runner's (the owner key too: no text
+    // for an id with no thread); asked first, so whether some other thread
+    // is closed is never told.
     const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', a.threadId)).unique();
     if (!row || (await ownThread(ctx, caller, a.threadId)) !== 'yes') {
       await discard();
       return { refused: "not this runner's thread" };
+    }
+    if (await closedId(ctx, a.threadId)) {
+      await discard();
+      return { closed: true as const };
     }
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', a.threadId)).first();
     const expected = (mark?.throughSeq ?? -1) + 1;
@@ -301,9 +303,10 @@ export const textThread = query({
     const caller = await runnerAuth(ctx, key, 'textThread');
     await actAs(ctx, caller, runnerId);
     if (!isThreadId(threadId)) return { refused: 'not a thread id' };
-    if (await closedId(ctx, threadId)) return { closed: true as const };
+    // Its own thread first: whether another's is closed is never told.
     const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
     if (!row || (await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
+    if (await closedId(ctx, threadId)) return { closed: true as const };
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
     return { throughSeq: mark?.throughSeq ?? -1, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}) };
   },
