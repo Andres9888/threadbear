@@ -1652,19 +1652,25 @@ can't be undone. To put a task aside instead, drop it with the row's × or
 Status › Dropped: it stays under done and dropped tasks, with Undo.
 Press Shift-Command-N on Mac to capture a task from anywhere. It's one
 box: type a short title, or say the whole thing however it comes out.
-Return saves it to **Backlog** and closes straight away (Shift-Return adds
-a line). Anything longer than a short line keeps all your words as the
-task's description and starts with a rough title from its first words; a
-small model writes a short title in the background a few seconds later,
-unless you've renamed it by then. Under the box, chips set the priority,
-projects, tags, due date and kind. Click one, or press Shift-Command with
-P (priority), O (project), L (tags), D (due) or K (kind), then type to
-search. In the priority menu, 0 to 4 pick no priority, urgent, high,
-medium or low. The project starts filled in when Threadbear can tell: the
-open thread's project, the project the Tasks list is filtered to, or one
-whose name and tasks share a word with what you typed. A suggested project is
-violet with a sparkle until you change or clear it. Command-Return saves
-from anywhere in the box. A task can also have subtasks. Starting work opens a draft you can edit.
+Return saves it and closes straight away (Shift-Return adds a line).
+Anything longer than a short line keeps all your words as the task's
+description and starts with a rough title from its first words. Under the
+box, chips set the list, priority, projects, tags, due date and kind. Each
+starts on automatic, in blue with "auto": a few seconds after you save, a
+small model fills in the ones your words give a reason for ("urgent", "by
+Friday", a project's name, "it's a bug") and a short title for long text,
+and leaves the rest empty. It never changes one you've set, or one you
+change before it's done. Filled-in fields say "auto" on the task until you
+change them. To set one yourself, click it, or press Shift-Command with B
+(list), P (priority), O (project), L (tags), D (due) or K (kind), then type
+to search. Picking "No priority" (or no project, tags, due date or kind)
+keeps it empty, and Automatic at the top of each menu hands it back. In
+the priority menu, 0 to 4 pick no priority, urgent, high, medium or low.
+The project starts filled in when Threadbear can tell: the open thread's
+project, the project the Tasks list is filtered to, or one whose name and
+tasks share a word with what you typed; the model can still change it if
+your words clearly name another. Command-Return saves from anywhere in the
+box. A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.
 
 Open a task to read its changes and comments together. On desktop, each

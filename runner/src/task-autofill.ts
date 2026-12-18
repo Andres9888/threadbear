@@ -1,0 +1,175 @@
+// Fills in a task saved from the New task box (tasks.create's autoFields,
+// docs/protocol/projects.md, "Tasks"). The box saves at once with whatever
+// Mike picked and everything he typed; the fields he left on automatic
+// (a better title for long text, the list, priority, projects, tags, due
+// date and kind) are filled here by the small model, in the background,
+// taking as long as it takes. It only sets what the words give a reason
+// for, and a field changed meanwhile, by Mike or an agent, stays.
+import type { Logger } from './log.ts';
+import type { GenerateParams, ModelResult } from './models/index.ts';
+import type { AutoField, ProjectTask, TaskEdit } from './project-tasks-store.ts';
+import { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX } from './project-task-limits.ts';
+import { cleanTitle } from './runner/messages.ts';
+
+// The lists a task can be put on by the model: Up next and Ideas only when
+// the words say so; Backlog is where it already is.
+export const AUTO_LISTS = ['Backlog', 'Up next', 'Ideas'] as const;
+const TAGS_MAX = 3;
+const TAG_MAX = 24;
+const PROJECTS_MAX = 3;
+
+const TITLE_RULES = [
+  'title: 3 to 8 words saying what is to be done, starting with the verb when it is something to do.',
+  '  Write it as a person would say it, keeping small words like "the". Keep names, numbers and specific things exactly as written.',
+  '  Sentence case: a capital for the first word and for names only. No quotes, no full stop, no dashes, no emoji. Never mention tasks, titles or the person.',
+];
+
+const RULES: Record<Exclude<AutoField, 'title'>, string[]> = {
+  list: [`list: "Up next" only when they say it's the next thing to do, "Ideas" when it's an idea or something to think about rather than to do, else null.`],
+  priority: [`priority: one of ${TASK_PRIORITIES.join(', ')}, only when the words say how urgent or important it is ("urgent", "asap", "today", "when I get a chance"), else null.`],
+  projects: ['projects: ids from the projects list below that the text is clearly about, by name or by subject, else []. Keep the current one unless the text clearly points elsewhere.'],
+  tags: [`tags: up to ${TAGS_MAX} short lowercase topic words for what it's about, reusing existing tags when one fits, else [].`],
+  due: ['due: a date as YYYY-MM-DD, only when the words name a day or deadline ("today", "by Friday", "next week"), worked out from today\'s date below, else null.'],
+  kind: [`kind: one of ${TASK_KINDS.join(', ')} for work on something being built (a bug to fix, a feature to add, a chore to tidy), else null. Everyday errands are null.`],
+};
+
+export type TaskFillDeps = {
+  generate?: (p: GenerateParams) => Promise<ModelResult<string>>;
+  find(id: string): ProjectTask | undefined;
+  update(id: string, e: TaskEdit): ProjectTask;
+  markAutoFilled(id: string, fields: AutoField[]): void;
+  log: Logger;
+  now(): number;
+  // The live projects the model may put it in, and the tags already used.
+  projects(): { id: string; title: string }[];
+  tags(): string[];
+  // The folder the task's project works in, for the private-folder check.
+  cwd?(task: ProjectTask): string | undefined;
+};
+
+function localDay(ms: number): { iso: string; weekday: string } {
+  const d = new Date(ms);
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return { iso, weekday: d.toLocaleDateString('en-GB', { weekday: 'long' }) };
+}
+
+function system(fields: AutoField[], today: { iso: string; weekday: string }, projects: { id: string; title: string }[], tags: string[]): string {
+  const rules = fields.flatMap((f) => (f === 'title' ? TITLE_RULES : RULES[f]));
+  return [
+    'You fill in a task in a to-do list from what the person typed. The text was often dictated, so it can ramble or mishear words.',
+    'Reply with one JSON object and nothing else, with only these keys:',
+    ...rules,
+    'Leave a field null (or [] for lists) unless the text gives a reason for it. Never guess.',
+    '',
+    `Today is ${today.weekday} ${today.iso}.`,
+    ...(fields.includes('projects') ? ['Projects (id: name):', ...projects.map((p) => `${p.id}: ${p.title}`)] : []),
+    ...(fields.includes('tags') && tags.length ? ['Existing tags: ' + tags.join(', ')] : []),
+  ].join('\n');
+}
+
+// The JSON object in a reply, fenced or not.
+function parse(reply: string): Record<string, unknown> | undefined {
+  const start = reply.indexOf('{');
+  const end = reply.lastIndexOf('}');
+  if (start < 0 || end <= start) return undefined;
+  try {
+    const v: unknown = JSON.parse(reply.slice(start, end + 1));
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+function validDue(v: unknown, todayIso: string): string | undefined {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return undefined;
+  const at = Date.parse(v + 'T00:00:00Z');
+  const today = Date.parse(todayIso + 'T00:00:00Z');
+  if (!Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== v) return undefined;
+  // Not in the past, and not past two years out.
+  return at >= today && at - today <= 731 * DAY ? v : undefined;
+}
+
+function validTags(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const tags = [...new Set(v.filter((t): t is string => typeof t === 'string').map((t) => t.trim().toLowerCase().replace(/^#/, '')).filter((t) => t && t.length <= TAG_MAX && /^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u.test(t)))].slice(0, TAGS_MAX);
+  return tags.length ? tags : undefined;
+}
+
+// What it filled in, or undefined when it left the task as it was.
+export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: readonly AutoField[]): Promise<AutoField[] | undefined> {
+  const text = (task.details ?? task.title).trim();
+  // A short line is its own title already.
+  const fields = wanted.filter((f) => f !== 'title' || Boolean(task.details?.trim()));
+  if (!d.generate || !text || !fields.length) return undefined;
+  const today = localDay(d.now());
+  const projects = fields.includes('projects') ? d.projects() : [];
+  const current = task.projectIds?.length ? `\nCurrent projects: ${task.projectIds.join(', ')}` : '';
+  const res = await d.generate({ feature: 'task-titles', cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60)), prompt: `Text: ${text.slice(0, 4000)}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
+  if (!res.ok) {
+    d.log.info('task fields kept', { taskId: task.id, reason: res.reason });
+    return undefined;
+  }
+  const got = parse(res.value);
+  if (!got) {
+    d.log.info('task fields kept', { taskId: task.id, reason: 'unreadable' });
+    return undefined;
+  }
+  const now = d.find(task.id);
+  if (!now) return undefined;
+  // Each field only while it's still as it was saved: one changed meanwhile
+  // is whoever changed it's.
+  const same = (f: AutoField): boolean => {
+    switch (f) {
+      case 'title': return now.title === task.title;
+      case 'list': return now.list === task.list;
+      case 'priority': return now.priority === task.priority;
+      case 'projects': return JSON.stringify(now.projectIds ?? []) === JSON.stringify(task.projectIds ?? []);
+      case 'tags': return JSON.stringify(now.tags ?? []) === JSON.stringify(task.tags ?? []);
+      case 'due': return now.due === task.due;
+      case 'kind': return now.kind === task.kind;
+    }
+  };
+  const edit: TaskEdit = {};
+  const filled: AutoField[] = [];
+  for (const f of fields) {
+    if (!same(f)) continue;
+    const v = got[f];
+    if (f === 'title' && typeof v === 'string') {
+      const title = cleanTitle(v).replace(/\.$/, '');
+      if (title && title.length <= TASK_TITLE_MAX && title !== now.title) edit.title = title;
+    } else if (f === 'list' && typeof v === 'string' && (AUTO_LISTS as readonly string[]).includes(v) && v !== (now.list ?? 'Backlog')) {
+      edit.list = v;
+      filled.push(f);
+    } else if (f === 'priority' && typeof v === 'string' && (TASK_PRIORITIES as readonly string[]).includes(v)) {
+      edit.priority = v as TaskEdit['priority'];
+      filled.push(f);
+    } else if (f === 'kind' && typeof v === 'string' && (TASK_KINDS as readonly string[]).includes(v)) {
+      edit.kind = v as TaskEdit['kind'];
+      filled.push(f);
+    } else if (f === 'due') {
+      const due = validDue(v, today.iso);
+      if (due) {
+        edit.due = due;
+        filled.push(f);
+      }
+    } else if (f === 'tags') {
+      const tags = validTags(v);
+      if (tags) {
+        edit.tags = tags;
+        filled.push(f);
+      }
+    } else if (f === 'projects' && Array.isArray(v)) {
+      const known = new Set(projects.map((p) => p.id));
+      const ids = [...new Set(v.filter((id): id is string => typeof id === 'string' && known.has(id)))].slice(0, PROJECTS_MAX);
+      if (ids.length && JSON.stringify(ids) !== JSON.stringify(now.projectIds ?? [])) {
+        edit.projectIds = ids;
+        filled.push(f);
+      }
+    }
+  }
+  if (edit.title === undefined && !filled.length) return undefined;
+  d.update(task.id, { ...edit, rev: now.rev, by: 'librarian' });
+  if (filled.length) d.markAutoFilled(task.id, filled);
+  return edit.title !== undefined ? ['title', ...filled] : filled;
+}

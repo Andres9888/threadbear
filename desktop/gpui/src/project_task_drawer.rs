@@ -712,6 +712,27 @@ impl Threadbear {
                 )
                 .child(h_flex().flex_1().min_w_0().items_center().child(value))
         };
+        // A value the runner's small model filled in from what was typed
+        // (task-autofill.ts): a quiet blue "auto" after it until it's changed.
+        let mark = |field: &str, value: AnyElement| -> AnyElement {
+            if !task.auto_filled.iter().any(|f| f == field) {
+                return value;
+            }
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(value)
+                .child(crate::highlights::tipped(
+                    div()
+                        .id(SharedString::from(format!("task-auto-{field}")))
+                        .flex_none()
+                        .text_size(px(style::size::SMALL))
+                        .text_color(hsla(213. / 360., 0.85, 0.68, 0.95))
+                        .child("auto"),
+                    "Filled in from what you wrote. Change it to make it yours",
+                ))
+                .into_any_element()
+        };
 
         v_flex()
             .w_full()
@@ -720,14 +741,20 @@ impl Threadbear {
             .border_b_1()
             .border_color(style::hairline(cx))
             .when(self.task_workspace_on(), |el| {
-                el.child(prop_row("Projects", self.render_task_memberships(task, cx)))
-                    .child(prop_row("Tags", self.render_task_tags(task, window, cx)))
+                el.child(prop_row(
+                    "Projects",
+                    mark("projects", self.render_task_memberships(task, cx)),
+                ))
+                .child(prop_row(
+                    "Tags",
+                    mark("tags", self.render_task_tags(task, window, cx)),
+                ))
             })
             .child(prop_row(
                 "List",
                 h_flex()
                     .gap(px(6.))
-                    .child(self.render_prop_list(task, cx))
+                    .child(mark("list", self.render_prop_list(task, cx)))
                     .when(
                         self.task_workspace_on()
                             && task.state == State::Todo
@@ -763,15 +790,24 @@ impl Threadbear {
                     )
                     .into_any_element(),
             ))
-            .child(prop_row("Type", self.render_prop_type(task, cx)))
+            .child(prop_row(
+                "Type",
+                mark("kind", self.render_prop_type(task, cx)),
+            ))
             .child(prop_row(
                 "Status",
                 self.render_prop_status(task, status, cx),
             ))
-            .child(prop_row("Priority", self.render_prop_priority(task, cx)))
+            .child(prop_row(
+                "Priority",
+                mark("priority", self.render_prop_priority(task, cx)),
+            ))
             .child(prop_row("Owner", self.render_prop_owner(task, cx)))
             .child(prop_row("Threads", self.render_prop_threads(task, cx)))
-            .child(prop_row("Due date", self.render_prop_due(task, cx)))
+            .child(prop_row(
+                "Due date",
+                mark("due", self.render_prop_due(task, cx)),
+            ))
             .child(prop_row("Links", self.render_prop_links(task, cx)))
             .into_any_element()
     }

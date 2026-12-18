@@ -4748,9 +4748,10 @@ function taskRequest(method, p) {
     if (!workspace || p.projectId !== 'unfiled') needProject(p.projectId);
     const n = Math.max(0, ...tasksOf(p.projectId).map((x) => x.number)) + 1;
     task = { id: 't_' + crypto.randomBytes(5).toString('hex'), number: n, projectId: p.projectId, type: p.type ?? 'task', title: String(p.title ?? '').trim(), state: p.state ?? 'todo', threadIds: [], order: n, by: 'you', rev: 1, createdAt: iso(), updatedAt: iso() };
-    // autoTitle is kept so a spec can see it was asked for; the real runner
-    // retitles in the background instead (task-titles.ts).
-    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'offer', 'autoTitle']) {
+    // autoTitle and autoFields are kept so a spec can see what was left on
+    // automatic; the real runner fills those in the background instead
+    // (task-autofill.ts).
+    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'offer', 'autoTitle', 'autoFields']) {
       if (p[key] !== undefined && p[key] !== null) task[key] = p[key];
     }
     if (!task.title) throw rpcError(-32602, 'A task needs a title.');

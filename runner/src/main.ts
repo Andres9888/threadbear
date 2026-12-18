@@ -59,7 +59,7 @@ import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
-import { titleTask } from './task-titles.ts';
+import { fillTask } from './task-autofill.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
@@ -1910,9 +1910,19 @@ async function main(): Promise<void> {
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
     ...taskMethods(taskStore, {
-      autoTitle: (task) => {
-        titleTask({ generate: (p) => models.generate(p), find: (id) => taskStore.find(id), update: (id, e) => taskStore.update(id, e), log, cwd: (t) => projects.find(t.projectId)?.folders[0] }, task)
-          .catch((err: unknown) => log.warn('task title failed', { taskId: task.id, error: String(err) }));
+      autoFill: (task, fields) => {
+        fillTask({
+          generate: (p) => models.generate(p),
+          find: (id) => taskStore.find(id),
+          update: (id, e) => taskStore.update(id, e),
+          markAutoFilled: (id, f) => taskStore.markAutoFilled(id, f),
+          log,
+          now: () => realClock.now(),
+          projects: () => projects.list().map((p) => ({ id: p.id, title: p.title })),
+          tags: () => [...new Set(taskStore.list().flatMap((t) => t.tags ?? []))],
+          cwd: (t) => projects.find(t.projectId)?.folders[0],
+        }, task, fields)
+          .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) }));
       },
     }),
     ...livePageMethods(livePages, livePagesOn),

@@ -388,16 +388,27 @@ doesn't repeat a review within 7 days unless the task changes.
 | Method | Params | Reply |
 | --- | --- | --- |
 | `tasks.list` | `{ projectId? }` | `{ tasks: ProjectTask[], on: boolean }` |
-| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId?, autoTitle? }` | `{ task }` |
+| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId?, autoTitle?, autoFields? }` | `{ task }` |
 | `tasks.update` | `{ taskId, rev?, title?, type?, state?, owner?, parentId?, details?, answer?, options?, due?, list?, priority?, kind?, links?, addThread?, beforeId? }` | `{ task }` |
 | `tasks.delete` | `{ taskId }` | `{ deleted: string[] }` |
 
-`autoTitle: true` (the New task box, for anything longer than a short line)
-says `title` is a rough one and `details` is everything typed: after
-answering, the runner asks the small model for a short title from the
-details (`task-titles.ts`, feature `task-titles`) and sets it with `by:
-"librarian"`, unless the title changed meanwhile. No pool, no room or a
-private folder leaves the rough title. An older runner ignores the flag.
+`autoFields` (the New task box) lists the fields Mike left on automatic,
+from `title`, `list`, `priority`, `projects`, `tags`, `due` and `kind`;
+`autoTitle: true` is the older way to say `title` alone. `title` in it
+says `title` is a rough one and `details` is everything typed. After
+answering, the runner asks the small model once (`task-autofill.ts`,
+feature `task-titles`) for those fields from the details (or the title,
+for a short line), with today's date, the live projects and the tags in
+use, and sets the ones the words give a reason for with `by:
+"librarian"`: a list only Up next or Ideas, a due date not in the past,
+projects it knows, at most three short tags. A field changed meanwhile
+stays. No pool, no room, an unreadable answer or a private folder leaves
+the task as saved. An older runner ignores `autoFields`.
+
+Each task the runner sends carries `autoFilled`, the fields the model
+filled (and `projects` at once when one was sent to be checked), kept in
+`tasks.json` on this runner only. A field leaves it when anyone else
+changes it; the app shows "auto" beside those.
 
 `tasks.delete` removes a task for good, with its subtasks, comments and
 history, and answers every id it removed. Only the user's app calls it (the

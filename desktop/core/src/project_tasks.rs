@@ -32,6 +32,11 @@ pub struct ProjectTask {
     pub ready: Option<ReadyTask>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub closing: Option<TaskClosing>,
+    /// The fields the runner's small model filled in from what was typed
+    /// (`list`, `priority`, `projects`, `tags`, `due`, `kind`), until someone
+    /// changes them. Local to its runner (runner/src/task-autofill.ts).
+    #[serde(default)]
+    pub auto_filled: Vec<String>,
     pub id: String,
     pub number: u32,
     pub project_id: String,

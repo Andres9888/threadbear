@@ -10,7 +10,7 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
-import { titleTask } from '../../src/task-titles.ts';
+import { fillTask } from '../../src/task-autofill.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -676,47 +676,81 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.throws(() => taskMethods(make().store)['tasks.create']({ title: 'Off' }), /projectId/);
 });
 
-test('a task saved with autoTitle keeps its rough title until the model gives a better one', async () => {
-  const { store } = make({ workspace: true });
-  const said = 'I need to register for the Acme drone photo offer so we can make some money from my pics.';
-  const asked: ProjectTask[] = [];
-  const rpc = taskMethods(store, { autoTitle: (t) => asked.push(t) });
-  const { task } = rpc['tasks.create']({ title: 'Register for the Acme drone photo offer', details: said, autoTitle: true }) as { task: ProjectTask };
+test('a task saved with autoFields gets the ones its words give a reason for, and keeps everything else', async () => {
+  const { store, home } = make({ workspace: true });
+  const said = 'need to fix uploads stalling on flaky wifi in the p1 app, pretty urgent, ideally by tuesday';
+  const asked: [ProjectTask, string[]][] = [];
+  const rpc = taskMethods(store, { autoFill: (t, f) => asked.push([t, f]) });
+  const { task } = rpc['tasks.create']({ title: 'Fix uploads stalling', details: said, projectIds: ['p2'], autoFields: ['title', 'list', 'priority', 'projects', 'tags', 'due', 'kind'] }) as { task: ProjectTask & { autoFilled?: string[] } };
+  assert.deepEqual(task.autoFilled, ['projects'], 'a guessed project shows as automatic at once');
   rpc['tasks.create']({ title: 'Short one', autoTitle: true });
   rpc['tasks.create']({ title: 'Typed title', details: 'Typed details' });
-  assert.deepEqual(asked.map((t) => t.id), [task.id], 'only a task with details and autoTitle is titled');
+  rpc['tasks.create']({ title: 'Call the bank today', autoFields: ['priority', 'due'] });
+  assert.deepEqual(asked.map(([t]) => t.title), ['Fix uploads stalling', 'Call the bank today'], 'a short line with only autoTitle, or nothing automatic, asks nothing');
+  assert.throws(() => rpc['tasks.create']({ title: 'Bad', autoFields: ['colour'] }), /autoFields/);
 
-  let answer: string | undefined = 'Title: Register for the Acme photo offer.';
+  let answer: string | undefined = '```json\n{"title":"Fix uploads stalling on flaky wifi.","list":null,"priority":"high","projects":["p1","nope"],"tags":["Uploads","#wifi","way too long a tag to keep here"],"due":"2026-12-22","kind":"bug"}\n```';
+  const systems: string[] = [];
   const prompts: string[] = [];
   const deps = {
-    generate: async (p: { prompt: string }) => {
+    generate: async (p: { prompt: string; system?: string }) => {
       prompts.push(p.prompt);
+      systems.push(p.system ?? '');
       return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'haiku' };
     },
     find: (id: string) => store.get(id),
     update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    markAutoFilled: (id: string, f: Parameters<typeof store.markAutoFilled>[1]) => store.markAutoFilled(id, f),
     log: nullLogger,
+    now: () => Date.parse('2026-12-18T12:00:00'),
+    projects: () => [{ id: 'p1', title: 'Uploader' }, { id: 'p2', title: 'Garden' }],
+    tags: () => ['uploads'],
   };
-  assert.equal(await titleTask(deps, asked[0]), 'Register for the Acme photo offer');
-  assert.match(prompts[0], /make some money from my pics/, 'the model reads the details');
-  assert.equal(store.get(task.id)!.title, 'Register for the Acme photo offer');
-  assert.equal(store.get(task.id)!.details, said, 'the words stay as they were said');
+  const [first, fields] = asked[0];
+  assert.deepEqual(await fillTask(deps, first, fields as never), ['title', 'priority', 'projects', 'tags', 'due', 'kind']);
+  assert.match(prompts[0], /stalling on flaky wifi/, 'the model reads what was typed');
+  assert.match(prompts[0], /Current projects: p2/);
+  assert.match(systems[0], /Today is Friday 2026-12-18/);
+  assert.match(systems[0], /p1: Uploader/);
+  const filled = store.get(task.id)!;
+  assert.equal(filled.title, 'Fix uploads stalling on flaky wifi');
+  assert.equal(filled.priority, 'high');
+  assert.equal(filled.kind, 'bug');
+  assert.equal(filled.due, '2026-12-22');
+  assert.deepEqual(filled.projectIds, ['p1'], 'only projects it knows');
+  assert.deepEqual(filled.tags, ['uploads', 'wifi'], 'tags trimmed to short plain words');
+  assert.equal(filled.list, 'Backlog', 'no reason given, so the list stays');
+  assert.equal(filled.details, said, 'the words stay as they were said');
+  const shown = store.forDisplay(filled) as { autoFilled?: string[] };
+  assert.deepEqual(shown.autoFilled?.sort(), ['due', 'kind', 'priority', 'projects', 'tags']);
   const log = await store.activity({ taskId: task.id });
   assert.equal(log.items.at(-1)?.by, 'librarian');
 
-  // Renamed while the model thought: Mike's title stays.
-  const second = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
-  store.update(second.task.id, { title: 'Mine', by: 'you' });
-  assert.equal(await titleTask(deps, second.task), undefined);
-  assert.equal(store.get(second.task.id)!.title, 'Mine');
+  // Mike changes one: that one is his, the rest stay automatic, across a restart.
+  rpc['tasks.update']({ taskId: task.id, priority: 'low' });
+  assert.deepEqual((store.forDisplay(store.get(task.id)!) as { autoFilled?: string[] }).autoFilled?.sort(), ['due', 'kind', 'projects', 'tags']);
+  store.stop();
+  const again = make({ workspace: true, home }).store;
+  assert.deepEqual((again.forDisplay(again.get(task.id)!) as { autoFilled?: string[] }).autoFilled?.sort(), ['due', 'kind', 'projects', 'tags']);
 
-  // No room, or an answer too long to be a title: the rough one stays.
-  const third = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
+  // Changed while the model thought: Mike's value stays; a past date or an
+  // unknown priority is left out.
+  const second = rpc['tasks.create']({ title: 'Rough', details: said, autoFields: ['title', 'priority', 'due'] }) as { task: ProjectTask };
+  store.update(second.task.id, { title: 'Mine', priority: 'low', by: 'you' });
+  answer = '{"title":"Something else","priority":"high","due":"2026-12-01"}';
+  assert.equal(await fillTask(deps, second.task, ['title', 'priority', 'due']), undefined);
+  assert.equal(store.get(second.task.id)!.title, 'Mine');
+  assert.equal(store.get(second.task.id)!.priority, 'low');
+  assert.equal(store.get(second.task.id)!.due, undefined);
+
+  // No room, or an answer that isn't JSON: nothing changes.
+  const third = rpc['tasks.create']({ title: 'Rough', details: said, autoFields: ['title', 'priority'] }) as { task: ProjectTask };
   answer = undefined;
-  assert.equal(await titleTask(deps, third.task), undefined);
-  answer = 'word '.repeat(30);
-  assert.equal(await titleTask(deps, third.task), undefined);
+  assert.equal(await fillTask(deps, third.task, ['title', 'priority']), undefined);
+  answer = 'Title: Register for the Acme photo offer';
+  assert.equal(await fillTask(deps, third.task, ['title', 'priority']), undefined);
   assert.equal(store.get(third.task.id)!.title, 'Rough');
+  assert.equal(store.get(third.task.id)!.priority, undefined);
 });
 
 test('activity uploads with the change once, even across an offline restart', async () => {

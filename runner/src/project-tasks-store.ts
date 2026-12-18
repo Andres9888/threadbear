@@ -28,6 +28,29 @@ export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an exis
 // this runner only (docs/protocol/task-workspace.md, "Closing with the
 // thread").
 export type TaskClosing = { threadId: string; on: boolean };
+// The fields the New task box left for the small model to fill in
+// (tasks.create's autoFields, task-autofill.ts), and the ones it has filled:
+// shown on the task as automatic until someone else changes them. Kept on
+// this runner only, like a closing note.
+export const AUTO_FIELDS = ['title', 'list', 'priority', 'projects', 'tags', 'due', 'kind'] as const;
+export type AutoField = (typeof AUTO_FIELDS)[number];
+export function autoFields(v: unknown): AutoField[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || v.some((f) => typeof f !== 'string' || !(AUTO_FIELDS as readonly string[]).includes(f))) throw bad(`autoFields is a list of ${AUTO_FIELDS.join(', ')}.`);
+  return [...new Set(v as AutoField[])];
+}
+// Which shown fields an edit changes, by the names autoFields uses.
+function editedFields(e: TaskEdit): AutoField[] {
+  const out: AutoField[] = [];
+  if (e.title !== undefined) out.push('title');
+  if (e.list !== undefined) out.push('list');
+  if (e.priority !== undefined) out.push('priority');
+  if (e.projectIds !== undefined) out.push('projects');
+  if (e.tags !== undefined) out.push('tags');
+  if (e.due !== undefined) out.push('due');
+  if (e.kind !== undefined) out.push('kind');
+  return out;
+}
 // The ones waiting on a thread, as its done card shows them off this Mac
 // (the thread row's `doneTasks` in Convex, API 145;
 // docs/protocol/task-workspace.md, "On the phone and the website").
@@ -151,6 +174,7 @@ type PutResult = { id: string; rev?: number; conflict?: ProjectTask; full?: bool
 export class ProjectTaskStore {
   private ready = new Map<string, ReadyEntry>();
   private closing = new Map<string, TaskClosing>();
+  private autoFilled = new Map<string, AutoField[]>();
   private file: string;
   private items = new Map<string, ProjectTask>();
   // Changed here and not yet in Convex: the rev Convex had when the change
@@ -182,10 +206,14 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
     for (const [id, c] of saved?.closing ?? []) if (this.items.has(id) && typeof c?.threadId === 'string') this.closing.set(id, { threadId: c.threadId, on: c.on !== false });
+    for (const [id, fields] of saved?.autoFilled ?? []) {
+      const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (AUTO_FIELDS as readonly string[]).includes(f)) : [];
+      if (this.items.has(id) && kept.length) this.autoFilled.set(id, kept);
+    }
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
@@ -255,12 +283,25 @@ export class ProjectTaskStore {
     return !entry || entry.snapshot !== getTaskSnapshot(task) || hasExpired(entry, this.deps.clock.now());
   }
 
-  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; closing?: TaskClosing } {
+  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; closing?: TaskClosing; autoFilled?: AutoField[] } {
     const closing = isClosed(task) ? undefined : this.closing.get(task.id);
-    const shown = closing ? { ...task, closing } : task;
+    const autoFilled = this.autoFilled.get(task.id);
+    const shown = closing || autoFilled ? { ...task, ...(closing ? { closing } : {}), ...(autoFilled ? { autoFilled } : {}) } : task;
     const entry = this.ready.get(task.id);
     if (entry?.state !== 'ready' || !this.readyOn() || !isConditionalTask(task) || this.canSuggest(task)) return shown;
     return { ...shown, ready: entry.hint };
+  }
+
+  // Fields the small model filled on a task (task-autofill.ts), added to
+  // any it filled before; the task shows them as automatic.
+  markAutoFilled(id: string, fields: readonly AutoField[]): void {
+    if (!this.items.has(id) || !fields.length) return;
+    const had = this.autoFilled.get(id) ?? [];
+    const all = [...new Set([...had, ...fields])];
+    if (all.length === had.length) return;
+    this.autoFilled.set(id, all);
+    this.save();
+    this.publish([this.items.get(id)!.projectId]);
   }
 
   // The top level of the list is the user's, and so is anything they added:
@@ -536,6 +577,17 @@ export class ProjectTaskStore {
     this.check(task);
     // Any other state anyone sets settles it: closed, or back to work.
     let noted = Boolean(withThread);
+    // Someone else changed a field the small model filled: it's theirs now.
+    const auto = this.autoFilled.get(id);
+    if (auto && e.by !== 'librarian') {
+      const edited = editedFields(e);
+      const left = auto.filter((f) => !edited.includes(f));
+      if (left.length !== auto.length) {
+        noted = true;
+        if (left.length) this.autoFilled.set(id, left);
+        else this.autoFilled.delete(id);
+      }
+    }
     if (withThread) this.closing.set(id, { threadId: withThread, on: true });
     else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
     if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
@@ -586,6 +638,7 @@ export class ProjectTaskStore {
       this.activityQueue.delete(t.id);
       this.ready.delete(t.id);
       this.closing.delete(t.id);
+      this.autoFilled.delete(t.id);
     }
     this.save();
     this.publish([...new Set(gone.map((t) => t.projectId))]);
@@ -907,7 +960,7 @@ export class ProjectTaskStore {
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -1066,9 +1119,10 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
-// autoTitle: gives a task saved with `autoTitle` a better title, in the
-// background (task-titles.ts); the reply doesn't wait for it.
-export function taskMethods(store: ProjectTaskStore, opts: { autoTitle?: (task: ProjectTask) => void } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+// autoFill: fills in a task's fields left on automatic (`autoFields`, or
+// the older `autoTitle` for its title alone) in the background
+// (task-autofill.ts); the reply doesn't wait for it.
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: (task: ProjectTask, fields: AutoField[]) => void } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
@@ -1085,8 +1139,12 @@ export function taskMethods(store: ProjectTaskStore, opts: { autoTitle?: (task: 
       const title = str(p.title, 'title');
       if (!projectId || title === undefined) throw bad('projectId and title are needed.');
       const e = taskEdit(p);
+      const auto = autoFields(p.autoFields) ?? [];
+      if (p.autoTitle === true && !auto.includes('title')) auto.push('title');
       const task = store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), by: 'you' });
-      if (p.autoTitle === true && task.details) opts.autoTitle?.(task);
+      // A guessed project shows as automatic from the start.
+      if (auto.includes('projects') && task.projectIds?.length) store.markAutoFilled(task.id, ['projects']);
+      if (auto.length && (task.details || auto.some((f) => f !== 'title'))) opts.autoFill?.(task, auto);
       // With its local hints, as tasks.updated sends it: the app keeps
       // whichever copy came last.
       return { task: store.forDisplay(task) };

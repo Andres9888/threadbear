@@ -195,12 +195,12 @@ Feature: Tasks across projects
     And I press the control "New task from anywhere"
     Then New task has even gaps around Save and no shortcut badges
     When I hold ⌘
-    Then New task has even gaps around Save and all five shortcut badges
+    Then New task has even gaps around Save and all six shortcut badges
     When I let go of ⌘
     Then New task has even gaps around Save and no shortcut badges
     When I press Tab
     And I hold ⌘
-    Then New task has even gaps around Save and all five shortcut badges
+    Then New task has even gaps around Save and all six shortcut badges
     When I let go of ⌘
     Then New task has even gaps around Save and no shortcut badges
 
@@ -225,6 +225,7 @@ Feature: Tasks across projects
     And I press Return
     Then the thread has 0 task controls named "Choose projects for this task"
     And the task "Book the van for the market stall" was saved to be titled in the background, with "I need to book the van for the market stall so we can carry the tables on Saturday." as its details
+    And the task "Book the van for the market stall" was saved with "title list priority projects tags due kind" left on automatic
 
   @projects.tasks @task-workspace
   Scenario: New task takes a priority and suggests a project from the title's words
@@ -236,7 +237,22 @@ Feature: Tasks across projects
     And I press the control "Set priority to Urgent"
     And I press Return
     Then the task "Resume uploads on flaky wifi" was saved as urgent priority in project "p_3b1d9e20"
+    And the task "Resume uploads on flaky wifi" was saved with "list projects tags due kind" left on automatic
     And the thread has 1 task control named "Urgent priority"
+
+  @projects.tasks @task-workspace
+  Scenario: New task leaves every field it isn't given on automatic, and No priority keeps it empty
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Water the plants" where the cursor is
+    And I press Return
+    Then the task "Water the plants" was saved with "list priority projects tags due kind" left on automatic
+    When I press the control "New task from anywhere"
+    And I type "Sweep the yard" where the cursor is
+    And I press the control "Set priority"
+    And I press the control "Remove the priority"
+    And I press Return
+    Then the task "Sweep the yard" was saved with "list projects tags due kind" left on automatic
 
   @projects.tasks @task-workspace
   Scenario: A task's right-click menu has every field, and Delete removes it for good after asking

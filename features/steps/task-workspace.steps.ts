@@ -20,8 +20,8 @@ When('I click Save task in the New task dialog', async function (this: Threadbea
   await this.app.do({ cmd: 'click', tip });
 });
 
-Then(/^New task has even gaps around Save and (no|all five) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
-  const expected = count === 'no' ? '' : '⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
+Then(/^New task has even gaps around Save and (no|all six) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
+  const expected = count === 'no' ? '' : '⌘⇧B ⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
   const { above, below, keys } = JSON.parse(await this.app.do({ cmd: 'task-capture-layout' })) as {
     above: number; below: number; keys: string[];
   };
@@ -75,6 +75,14 @@ Then('the task {string} was saved to be titled in the background, with {string} 
     const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
     const { task } = JSON.parse(okValue(response)) as { task?: { details?: string; autoTitle?: boolean } };
     return task?.details === details && task.autoTitle === true;
+  });
+});
+
+Then('the task {string} was saved with {string} left on automatic', async function (this: ThreadbearWorld, title: string, fields: string) {
+  await this.until(`"${title}" saved with ${fields} on automatic`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { autoFields?: string[] } };
+    return (task?.autoFields ?? []).join(' ') === fields;
   });
 });
 
