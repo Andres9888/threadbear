@@ -168,6 +168,68 @@ fn with_facts(mut v: NoteView, facts: Vec<NoteFact>) -> NoteView {
     v
 }
 
+/// The line between replies when the agent picked up again by itself ("8
+/// min later · Mine the repo finished"), as a pill like a note's: the sun of
+/// a wake, how long it waited, then what woke it. It opens only when there's
+/// more than the pill shows: several things finished, or what finished
+/// didn't fit (Mike, 18 Dec 2026: "should be labelled like this as well").
+pub fn gap_view(gap: &super::TurnGap) -> NoteView {
+    use super::event::BackgroundKind;
+    let later = super::TurnGap::later(gap.milliseconds());
+    let label = gap.label();
+    let cause = label
+        .split_once(" · ")
+        .map(|(_, cause)| first_line(cause).trim().to_owned());
+    let mut v = view(NoteKind::Wake, NoteTone::Info, &later, cause.clone(), "");
+    let finished: Vec<NoteFact> = gap
+        .woke_by
+        .iter()
+        .filter(|t| !t.description.trim().is_empty())
+        .take(4)
+        .map(|t| {
+            fact(
+                if t.kind == BackgroundKind::Agent {
+                    "Sub-agent"
+                } else {
+                    "Background job"
+                },
+                &clip(first_line(&t.description), 120),
+            )
+        })
+        .collect();
+    let cut = v.detail.as_deref() != cause.as_deref().map(|c| c.trim_end_matches('.'))
+        || label.contains('\n');
+    if gap.runner_wake.is_none() && (finished.len() > 1 || cut) {
+        v.full = label;
+        v = with_facts(v, finished);
+    } else {
+        v.full = v.pill_text();
+    }
+    v
+}
+
+/// A schedule's message, folded, as a pill like a note's: the calendar, the
+/// schedule's name and what its check found (or the brief's first
+/// sentence). Clicking it opens the whole message, so it has no box of its
+/// own (Mike, 18 Dec 2026: the old grey line looked out of place beside the
+/// pills).
+pub fn schedule_view(title: &str, gist: &str) -> NoteView {
+    let title = if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title
+    };
+    let mut v = view(
+        NoteKind::Schedule,
+        NoteTone::Info,
+        &clip(title, HEADLINE_CHARS),
+        Some(gist.to_owned()),
+        "",
+    );
+    v.full = v.pill_text();
+    v
+}
+
 /// Reads a note's sentence into what its pill and box show.
 pub fn note_view(text: &str) -> NoteView {
     let full = text.trim().to_owned();
@@ -1087,5 +1149,40 @@ mod tests {
             "Couldn't do the thing because of a long reason that goes on for a while longer.",
         );
         assert_eq!(v.tone, NoteTone::Warning);
+    }
+
+    #[test]
+    fn a_wait_line_is_a_wake_pill() {
+        use crate::reducer::event::{BackgroundKind, BackgroundTask};
+        use crate::reducer::TurnGap;
+        let restart = TurnGap {
+            from: 0.,
+            to: 480.,
+            woke_by: vec![],
+            runner_wake: Some("The Threadbear app restarted onto f49286a47".into()),
+        };
+        let v = gap_view(&restart);
+        assert_eq!(v.kind, NoteKind::Wake);
+        assert_eq!(v.headline, "8 min later");
+        assert_eq!(
+            v.detail.as_deref(),
+            Some("The Threadbear app restarted onto f49286a47")
+        );
+        assert!(!v.opens());
+        let two = TurnGap {
+            from: 0.,
+            to: 44.,
+            woke_by: vec![
+                BackgroundTask::new(BackgroundKind::Agent, "Mine the repo", true),
+                BackgroundTask::new(BackgroundKind::Agent, "Check the docs", true),
+            ],
+            runner_wake: None,
+        };
+        let v = gap_view(&two);
+        assert_eq!(v.headline, "44s later");
+        assert!(v.opens());
+        assert_eq!(v.facts.len(), 2);
+        assert_eq!(v.facts[0].label, "Sub-agent");
+        assert_eq!(v.facts[0].value, "Mine the repo");
     }
 }

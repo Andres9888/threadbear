@@ -3386,6 +3386,25 @@ async function dispatch(client, method, p) {
       setStatus(id, 'idle');
       return { thread: t.summary };
     }
+    case 'mock.scheduleWake': {
+      // A thread its agent put to sleep until its PR watch ran, then woken
+      // by the watch's message, whose check printed tab-separated fields
+      // (thread 9390dd2c, 18 Dec 2026): the folded line drew the fields as
+      // wide gaps and a commit's whole hash.
+      const t = need(p.threadId);
+      const id = t.summary.id;
+      persist(id, { type: 'user.message', text: 'Watch the docs PR and tell me when Seth reviews it', images: [] }, 'turn_ask');
+      persist(id, { type: 'turn.started' }, 'turn_ask');
+      persist(id, { type: 'assistant.text', itemId: 'ask_m', text: 'Watching it every 30 minutes.', final: true }, 'turn_ask');
+      persist(id, { type: 'turn.completed', outcome: 'completed', durationMs: 5000, needs: 'nothing' }, 'turn_ask');
+      persist(id, { type: 'system.note', text: 'Hibernating until "Watch Cascade Delete docs PR #65178" runs, as the agent was asked to.' });
+      persist(id, { type: 'user.message', text: '[Scheduled: "Watch Cascade Delete docs PR #65178", Every 30 minutes]\n\nLook at the PR again.\n\nIts check found this:\n\n```\nPR #65178 changed: OPEN\t2\t2\t893d05f92c81ec8bd996c5aa01\n```', images: [], origin: 'schedule' }, 'turn_watch');
+      persist(id, { type: 'turn.started' }, 'turn_watch');
+      persist(id, { type: 'assistant.text', itemId: 'watch_m', text: 'Seth approved it and it merged.', final: true }, 'turn_watch');
+      persist(id, { type: 'turn.completed', outcome: 'completed', durationMs: 5000, needs: 'nothing' }, 'turn_watch');
+      setStatus(id, 'idle');
+      return { thread: t.summary };
+    }
     case 'mock.cardAnswer': {
       // A daily brief's shape (thread 3fdaaeec, 12 Nov): a schedule's
       // message, a reply ending on a card, Mike's answer to it with his own

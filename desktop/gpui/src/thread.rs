@@ -2549,6 +2549,10 @@ impl ThreadPane {
                     if message.folds() && self.feed.model().opening_message() != Some(row.id.as_str()) {
                         out["expanded"] = json!(self.row_open(row));
                         out["gist"] = json!(message.gist());
+                        // A schedule's is a pill (rows/note.rs, schedule_pill_row).
+                        if let Some(h) = message.scheduled_header() {
+                            out["note"] = json!({ "kind": "Schedule", "warning": false, "pill": threadbear_core::reducer::schedule_view(&h.title, &message.gist()).pill_text(), "facts": [] });
+                        }
                     }
                 }
                 // My message's changed drafts, drawn as chips under its words

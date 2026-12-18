@@ -2359,6 +2359,12 @@ export class Runner {
   sayScheduled(st: ThreadState, into: boolean): void {
     if (st.rt.deleted || this.stopping || this.refusing || this.draining) return;
     if ((st.rt.waitState === 'scheduled') !== into) return;
+    // Its schedule's own message already woke it: the state above was worked
+    // out just before that turn began, and the line came out under the
+    // message saying a schedule would bring it back that same minute (Mike,
+    // 18 Dec 2026: "Hibernating until", the check, then "Moved to
+    // Hibernating").
+    if (into && (st.rt.turn || st.rec.queue.length > 0)) return;
     const now = this.clock.now();
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (!into) {

@@ -1070,12 +1070,11 @@ impl TranscriptModel {
                         self.messaged_turns.insert(turn.clone());
                     }
                 }
-                self.append(Row::new(
-                    &format!("u:{seq}"),
-                    seq,
-                    turn_id,
-                    RowContent::User(message),
-                ));
+                let mut row =
+                    Row::new(&format!("u:{seq}"), seq, turn_id, RowContent::User(message));
+                // The time a folded schedule's message shows on its pill.
+                row.at = (!event.ts.is_empty()).then(|| event.ts.clone());
+                self.append(row);
             }
 
             EventPayload::ThreadRewound(rewind) => {

@@ -51,3 +51,12 @@ Feature: Quietly archived threads
     Then the transcript shows the line "Archived by Quiet inbox on Tue 24 Nov, 8:10 pm: it finished with nothing for you"
     When I choose Should Have Shown Me for "Morning brief"
     Then the transcript shows the line "Brought back from the archive by you on Wed 25 Nov, 9:40 am: Quiet inbox shouldn't have hidden it."
+
+  # Thread 9390dd2c (18 Dec 2026): a schedule's message, folded, drew as the
+  # old grey line beside the new pills, with its check's tab-separated fields
+  # as wide gaps and a commit's whole hash. Now it's a pill with the words.
+  @transcript.schedulepill
+  Scenario: A schedule's message folds to a pill with its check's words
+    Given a thread its PR watch woke, called "Watch the docs PR"
+    When I open the thread "Watch the docs PR"
+    Then the folded schedule message shows the pill "Watch Cascade Delete docs PR #65178 PR #65178 changed: OPEN"

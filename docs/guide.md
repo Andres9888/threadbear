@@ -188,9 +188,10 @@ out, as they're often the answer. When the agent carries on by itself
 after that (to check its change once the app restarts, say), the
 follow-up joins the same line, so there's still one reply to read. When
 it picks up again because a sub-agent or a background job finished, a
-thin line between its messages says how long it waited and what finished
-("6 min later · Mine the repo finished"), or what Threadbear told it
-when its own message started the turn ("5 min later · Codex answered").
+pill with a sun between its messages says how long it waited and what
+finished ("6 min later · Mine the repo finished"), or what Threadbear told
+it when its own message started the turn ("5 min later · Codex answered");
+on the desktop, click it to see everything that finished.
 The iPhone and Android apps and the website draw the same line. When
 it needs something from you, a card under the reply asks, and each answer
 says what happens if you pick it. If you'd rather have a few short
@@ -202,7 +203,8 @@ thread opens that thread.
 
 A message from a schedule or from another thread's agent shows as one
 line on the desktop, the iPhone, the Android app and the website: the schedule's name or the sending thread, then what
-the schedule's check found or the message's first sentence (an agent can
+the schedule's check found (its words, not the raw fields after them) or the message's first sentence. On the desktop a
+schedule's line is a pill with a calendar, like Threadbear's own notes (an agent can
 give its message a subject, which then comes first). Click the line
 to read the whole message, and click its top line to fold it again. The
 message a thread starts with stays open, since it says what the thread is

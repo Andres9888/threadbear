@@ -11,6 +11,7 @@
 // small grey words, "grey blobs of text dumped here". What a note says is
 // read from its sentence by core's `note_view`.
 use super::row_wrap;
+use super::work::gap_tip;
 use crate::style::px;
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
@@ -21,17 +22,23 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::f32::consts::PI;
 use std::rc::Rc;
-use threadbear_core::reducer::{note_view, NoteKind, NoteTone, NoteView, Row, RowContent};
+use threadbear_core::reducer::{
+    gap_view, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row, RowContent, TurnGap,
+};
 
 /// The pill's height; the line runs through its middle.
 const PILL_HEIGHT: f32 = 26.;
 /// The opened box's corners.
 const BOX_RADIUS: f32 = 14.;
 const ICON_SIZE: f32 = 13.;
+/// Room above and below each pill, so two in a row don't touch (Mike, 18
+/// Dec 2026: "a little bit of padding between these").
+const ROW_SPACE: f32 = 8.;
 /// Opening and closing: a little bounce, settled in about a third of a second.
 const SPRING: SpringConfig = SpringConfig::new(340., 24., 1.);
 
 type Press = Rc<dyn Fn(&mut Window, &mut App)>;
+type Probe = Rc<dyn Fn() -> AnyElement>;
 
 /// A button in an opened note.
 struct NoteButton {
@@ -79,8 +86,12 @@ fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
 /// The note's time on its pill: "9:02 am" today, "Thu 9:02 am" this week,
 /// "12 Dec" before that.
 fn note_time(at: Option<&str>) -> Option<String> {
+    pill_time(threadbear_core::inbox::parse_ms(at?)?)
+}
+
+/// A time in milliseconds since 1970 as a pill shows it.
+fn pill_time(ms: i64) -> Option<String> {
     use threadbear_core::chrono::{Datelike as _, Local, TimeZone as _};
-    let ms = threadbear_core::inbox::parse_ms(at?)?;
     let when = Local.timestamp_millis_opt(ms).single()?;
     let now = Local::now();
     let clock = if style::uses_24_hour_clock() {
@@ -208,19 +219,112 @@ impl ThreadPane {
         note: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let view = Rc::new(note_view(note));
-        let opens = view.opens();
-        let open = opens && self.row_open(row);
-        let paint = Paint::new(&view, cx);
-        let buttons: Rc<Vec<NoteButton>> = Rc::new(if opens {
+        let view = note_view(note);
+        let buttons = if view.opens() {
             self.note_buttons(ix, &view)
         } else {
             vec![]
-        });
-        let pill = PillParts {
+        };
+        let (time, tip) = (
+            note_time(row.at.as_deref()),
+            row.content.note_tip().map(SharedString::from),
+        );
+        self.pill_row(row, view, time, tip, buttons, None, cx)
+    }
+
+    /// `GapRowCell`, as a pill: how long the agent waited before it picked up
+    /// again by itself, and what woke it, at the time it woke. The tip says
+    /// when the wait began, and everything that finished.
+    pub(crate) fn gap_row(
+        &mut self,
+        row: &Row,
+        gap: &TurnGap,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let time = pill_time((gap.to * 1000.) as i64);
+        let tip = Some(SharedString::from(gap_tip(gap)));
+        #[cfg(feature = "automation")]
+        let probe = Some(self.gap_probe(&row.id));
+        #[cfg(not(feature = "automation"))]
+        let probe = None;
+        self.pill_row(row, gap_view(gap), time, tip, vec![], probe, cx)
+    }
+
+    /// A schedule's message, folded: its pill on the line, which opens the
+    /// whole message in its place (`message_card`), as the old line did.
+    pub(crate) fn schedule_pill_row(
+        &mut self,
+        row: &Row,
+        title: &str,
+        gist: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = schedule_view(title, gist);
+        let paint = Paint::new(&view, cx);
+        let parts = PillParts {
             row_id: row.id.clone(),
             time: note_time(row.at.as_deref()),
-            tip: row.content.note_tip(),
+            tip: Some("Show the whole message".into()),
+            probe: None,
+            open: false,
+            toggle: Some({
+                let (pane, row) = (cx.entity().downgrade(), row.clone());
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    let _ = pane.update(cx, |this, cx| this.toggle_row(&row, cx));
+                }) as Press
+            }),
+        };
+        let body = div()
+            .relative()
+            .w_full()
+            .pt(px(PILL_HEIGHT / 2.))
+            .pb(px(ROW_SPACE + PILL_HEIGHT / 2.))
+            .child(div().w_full().h(px(1.)).bg(paint.hairline))
+            .child(
+                h_flex()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(PILL_HEIGHT))
+                    .justify_center()
+                    .child(
+                        h_flex()
+                            .max_w(relative(0.9))
+                            .min_w_0()
+                            .rounded_full()
+                            .bg(paint.page)
+                            .child(note_pill(&view, &parts, &paint, 0.)),
+                    ),
+            );
+        row_wrap(row, div().pt(px(ROW_SPACE)).child(body))
+    }
+
+    /// The pill on its line, and the box it opens into.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one row's parts, each from its own caller"
+    )]
+    fn pill_row(
+        &mut self,
+        row: &Row,
+        view: NoteView,
+        time: Option<String>,
+        tip: Option<SharedString>,
+        buttons: Vec<NoteButton>,
+        probe: Option<Probe>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = Rc::new(view);
+        let opens = view.opens();
+        let open = opens && self.row_open(row);
+        let paint = Paint::new(&view, cx);
+        let buttons = Rc::new(buttons);
+        let pill = PillParts {
+            row_id: row.id.clone(),
+            time,
+            tip,
+            probe,
             open,
             toggle: opens.then(|| {
                 let (pane, row) = (cx.entity().downgrade(), row.clone());
@@ -244,8 +348,11 @@ impl ThreadPane {
                 let settled = shown.min(1.);
                 // The box: the line across the column is its top edge, and
                 // its sides and bottom come in as it opens.
+                // At least a point tall: GPUI draws no border round a box
+                // with no height, so a closed note lost its line.
                 let mut frame = div()
                     .w_full()
+                    .min_h(px(1.))
                     .border_t(px(1.))
                     .border_l(px(settled))
                     .border_r(px(settled))
@@ -262,8 +369,12 @@ impl ThreadPane {
                             .child(note_box(&view, &buttons, &paint, shown, height.clone())),
                     );
                 }
+                // Closed, the pill hangs half its height below the line:
+                // room for that, then the space before the next row.
                 el.pt(px(PILL_HEIGHT / 2.))
-                    .pb(px(4. + 6. * settled))
+                    .pb(px(ROW_SPACE
+                        + PILL_HEIGHT / 2. * (1. - settled)
+                        + 4. * settled))
                     .child(frame)
                     .child(
                         h_flex()
@@ -286,7 +397,7 @@ impl ThreadPane {
                     )
             },
         );
-        row_wrap(row, div().pt(px(4.)).child(body))
+        row_wrap(row, div().pt(px(ROW_SPACE)).child(body))
     }
 }
 
@@ -333,7 +444,9 @@ impl Paint {
 struct PillParts {
     row_id: String,
     time: Option<String>,
-    tip: Option<&'static str>,
+    tip: Option<SharedString>,
+    /// Marks where the words were drawn, for the scripted app's checks.
+    probe: Option<Probe>,
     open: bool,
     toggle: Option<Press>,
 }
@@ -389,10 +502,12 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
         )
         .child(
             div()
+                .relative()
                 .flex_none()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if warning { tint } else { paint.label })
-                .child(view.headline.clone()),
+                .child(view.headline.clone())
+                .when_some(parts.probe.clone(), |d, probe| d.child(probe())),
         )
         .when_some(view.detail.clone(), |p, detail| {
             p.child(
@@ -422,7 +537,7 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
             .hover(move |s| s.bg(hover))
             .on_click(move |_, window, cx| toggle(window, cx));
     }
-    match (parts.tip, opens) {
+    match (parts.tip.clone(), opens) {
         (Some(tip), _) => pill.tip(tip).into_any_element(),
         (None, true) => pill
             .tip(if parts.open {

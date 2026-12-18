@@ -56,3 +56,17 @@ Then('the note starting {string} is open and lists {string}', async function (th
     return Boolean(row?.expanded && row.note?.facts.some(([l]) => l === label) && (row.height ?? 0) > 60);
   });
 });
+
+// mock.scheduleWake: a PR watch's message waking a sleeping thread.
+Given('a thread its PR watch woke, called {string}', async function (this: ThreadbearWorld, title: string) {
+  const id = 'thread_schedule_wake';
+  await this.app.do({ cmd: 'mock', method: 'thread', params: { id, title } });
+  await this.app.do({ cmd: 'mock', method: 'scheduleWake', params: { threadId: id } });
+  await this.until(`"${title}" in the sidebar`, (d) => this.thread(d, title));
+});
+
+Then('the folded schedule message shows the pill {string}', async function (this: ThreadbearWorld, pill: string) {
+  const row = await this.until(`a folded schedule message with the pill "${pill}"`, (d) => d.transcript.rows.find((r) => r.kind === 'user' && r.note?.kind === 'Schedule' && r.note.pill === pill));
+  assert.equal(row.expanded, false);
+});
+
