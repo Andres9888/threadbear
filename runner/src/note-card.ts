@@ -9,8 +9,8 @@
 // The Rust counts some lengths in bytes (a cut's last space, a session note's
 // detail), and so does this, so a sentence with accents cuts the same.
 
-export type NoteCardKind = 'hibernate' | 'wake' | 'archive' | 'inbox' | 'schedule' | 'login' | 'folder' | 'outside' | 'saved' | 'other';
-export const NOTE_CARD_KINDS: readonly NoteCardKind[] = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'];
+type NoteCardKind = 'hibernate' | 'wake' | 'archive' | 'inbox' | 'schedule' | 'login' | 'folder' | 'outside' | 'saved' | 'other';
+const NOTE_CARD_KINDS: readonly NoteCardKind[] = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'];
 
 export type NoteCard = {
   kind: NoteCardKind;
@@ -69,7 +69,7 @@ function fact(label: string, value: string): Fact {
   return { label, value: noDots(value.trim()).trim() };
 }
 
-export function clipNote(text: string, max: number): string {
+function clipNote(text: string, max: number): string {
   const t = noDots(text.trim()).trim();
   if (chars(t) <= max) return t;
   let cut = [...t].slice(0, max).join('');

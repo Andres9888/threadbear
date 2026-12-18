@@ -10,9 +10,9 @@
 // sentence in the box. Tests: node --test web/src/note-card.test.ts
 import { gapParts, type TurnGap } from './turns.ts';
 
-export const NOTE_KINDS = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
+const NOTE_KINDS = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
-export type NoteFact = { label: string; value: string };
+type NoteFact = { label: string; value: string };
 
 // As the backend sends it on a note row. A kind this page doesn't know yet
 // draws as "other".

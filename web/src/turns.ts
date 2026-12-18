@@ -36,7 +36,7 @@ export type TurnMessage = {
   at: string;
 };
 
-export type WokeTask = { kind: string; description: string };
+type WokeTask = { kind: string; description: string };
 
 // The wait before a turn the agent started by itself, or the runner's own
 // message did with its reason: "6 min later · Mine the repo finished",
