@@ -12,7 +12,7 @@
 // answers (rpc-gate.ts), so an agent can neither answer the card nor forge one.
 import crypto from 'node:crypto';
 import type { Ask } from './protocol.ts';
-import type { AppendProposal, MemoryVault, RuleProposalNote } from './memory-vault.ts';
+import { pendingChange, type AppendProposal, type MemoryVault, type RuleProposalNote } from './memory-vault.ts';
 
 // Cards a turn's rules get at most; the rest wait in Librarian, as the last card says.
 const MAX_RULE_CARDS = 3;
@@ -69,7 +69,7 @@ export function ruleProposalHost(o: { on: () => boolean; vault: Pick<MemoryVault
 // `sig` signs which thread's card, which ask on it, which proposal and its
 // file, the project, and the words shown (ruleBinding), as thread.json isn't
 // signed: two projects can share a title, so the words alone don't say which.
-export type RuleAsk = { index: number; id: string; question: string; rel: string; where: string; lines: string[]; project?: RuleProject; more?: number; sig?: string };
+export type RuleAsk = { index: number; id: string; question: string; rel: string; where: string; lines: string[]; replaces?: string[]; project?: RuleProject; more?: number; sig?: string };
 // A crew rule's project, as the card names it: `folder` (its first folder,
 // else its id) when another live project has the same title, so a card for
 // one can't read as one for the other (Runner.noteRuleProposal).
@@ -116,17 +116,23 @@ function targetLabel(rel: string, project?: RuleProject): string | undefined {
 }
 
 const quoted = (lines: string[]) => lines.map((l) => `"${l}"`).join(' and ');
+// A line it replaces, on the card: it's in the approved rules already and
+// the signed proposal names it whole, so a long one is cut to fit.
+const MAX_RETIRED = 120;
+const clip = (l: string) => (l.length > MAX_RETIRED ? `${l.slice(0, MAX_RETIRED - 1).trimEnd()}…` : l);
 
 /**
- * The ask's words for a proposal: where it goes (and how many more wait in
- * Librarian, on the last card), then its exact lines, last and literal, so
- * nothing in a rule can change what comes before or hide any of itself.
+ * The ask's words for a proposal: where it goes, the lines it replaces (and
+ * how many more wait in Librarian, on the last card), then its exact lines,
+ * last and literal, so nothing in a rule can change what comes before or
+ * hide any of itself.
  */
-function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines'>, project?: RuleProject, more = 0): { question: string; where: string } | undefined {
+function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines' | 'replaces'>, project?: RuleProject, more = 0): { question: string; where: string } | undefined {
   const where = targetLabel(p.targetPath, project);
   if (!where || !p.lines.length) return undefined;
   const rest = more ? ` (${more} more ${more === 1 ? 'waits' : 'wait'} in Librarian > Memory)` : '';
-  const question = `Add ${p.lines.length > 1 ? 'these rules' : 'this rule'} to ${literal(where)}${rest}: ${quoted(p.lines.map(literal))}`;
+  const instead = p.replaces?.length ? `, in place of ${quoted(p.replaces.map((l) => literal(clip(l))))}` : '';
+  const question = `Add ${p.lines.length > 1 ? 'these rules' : 'this rule'} to ${literal(where)}${instead}${rest}: ${quoted(p.lines.map(literal))}`;
   return question.length <= MAX_QUESTION + rest.length ? { question, where } : undefined;
 }
 
@@ -149,14 +155,14 @@ export function ruleAsks(notes: RuleProposalNote[], host: RuleProposalHost, from
     seen.add(n.id);
     const change = host.change(n.id);
     // Gone, or in the file already: nothing waits.
-    if (!change?.waiting.length) continue;
+    if (!change || !pendingChange(change)) continue;
     const q = ruleQuestion(change, n.project);
     if (!q || held.length >= Math.min(room, MAX_RULE_CARDS) || held.some((h) => words(h.question) === words(q.question))) {
       rest++;
       left.push(n.id);
       continue;
     }
-    held.push({ index: from + held.length, id: n.id, question: q.question, rel: change.targetPath, where: q.where, lines: change.lines, ...(n.project ? { project: n.project } : {}), change });
+    held.push({ index: from + held.length, id: n.id, question: q.question, rel: change.targetPath, where: q.where, lines: change.lines, ...(change.replaces ? { replaces: change.replaces } : {}), ...(n.project ? { project: n.project } : {}), change });
   }
   const last = held.at(-1);
   if (last && rest) {
@@ -196,17 +202,19 @@ export function unclearNote(held: RuleAsk[]): string {
 }
 
 // What the card showed, made again from the signed proposal: its file and
-// lines must be the ask's, and its words the same.
+// lines must be the ask's, and its words (which name any lines it replaces) the same.
 function showsProposal(held: RuleAsk, p: AppendProposal, shown: string): boolean {
-  if (p.targetPath !== held.rel || p.lines.length !== held.lines.length || p.lines.some((l, i) => l !== held.lines[i])) return false;
+  const same = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((l, i) => l === b[i]);
+  if (p.targetPath !== held.rel || !same(p.lines, held.lines) || !same(p.replaces, held.replaces)) return false;
   const q = ruleQuestion(p, held.project, held.more ?? 0)?.question;
   return q !== undefined && words(q) === words(held.question) && words(q) === words(shown);
 }
 
-// Its lines all in the file now: approved (here, in Librarian or by another card).
+// Its lines all in the file now, and none it replaces: approved (here, in
+// Librarian or by another card).
 function inFile(held: RuleAsk, host: RuleProposalHost): boolean {
   const have = new Set((host.read(held.rel) ?? '').split('\n').map((l) => l.trim()));
-  return held.lines.every((l) => have.has(l.trim()));
+  return held.lines.every((l) => have.has(l.trim())) && !(held.replaces ?? []).some((l) => have.has(l.trim()));
 }
 
 /**
@@ -223,13 +231,14 @@ export function settleRuleAsk(held: RuleAsk, pick: 'add' | 'skip', host: RulePro
     return { note: `The user picked ${pick === 'add' ? 'Add' : 'Skip'} on the card for the rule ${rule}, but the proposal behind it isn't what the card showed, so nothing was changed and it waits in Librarian > Memory. Tell the user.`, resolved: false, refused: true };
   }
   // In the file already: nothing to add, so nothing was skipped either.
-  if (!p.waiting.length) {
+  if (!pendingChange(p)) {
     host.settle(held.id, pick === 'add');
     return { note: alreadyNote(held), resolved: true };
   }
   const res = host.settle(held.id, pick === 'add');
   if (res.ok) {
-    return { note: pick === 'add' ? `The user added the rule ${rule} to ${held.where} from its card.` : `The user skipped the rule ${rule} on its card, so it was dismissed and not added to ${held.where}.`, resolved: true };
+    const instead = p.replaces?.length ? `, in place of ${quoted(p.replaces)},` : '';
+    return { note: pick === 'add' ? `The user added the rule ${rule} to ${held.where}${instead} from its card.` : `The user skipped the rule ${rule} on its card, so it was dismissed and not added to ${held.where}.`, resolved: true };
   }
   if (!host.change(held.id)) return { note: goneNote(held, host), resolved: true };
   return { note: `The user picked ${pick === 'add' ? 'Add' : 'Skip'} on the rule ${rule}, but it couldn't be done (${res.error ?? 'unknown error'}), so it still waits in Librarian > Memory.`, resolved: false };
@@ -249,7 +258,7 @@ function goneNote(held: RuleAsk, host: RuleProposalHost): string {
 export function ruleAskSettled(held: RuleAsk, host: RuleProposalHost): string | undefined {
   const p = host.change(held.id);
   if (!p) return goneNote(held, host);
-  return p.waiting.length ? undefined : alreadyNote(held);
+  return pendingChange(p) ? undefined : alreadyNote(held);
 }
 
 /** The notes as one line for the front of the agent's next message. */

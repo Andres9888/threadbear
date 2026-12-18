@@ -1644,6 +1644,87 @@ test('propose_rule makes a signed append: approving it adds exactly its line to 
   assert.deepEqual(r.vault.listProposals(), []);
 });
 
+test('propose_rule with replaces swaps the old line out on approval, in its place, and refuses a match of none or several', async () => {
+  const r = rig();
+  r.vault.writeUserRule('global/RULES.md', '# R\n- a\n');
+  const slack = '- For a Slack link or a question about Slack, run `slack-read <link|question>`.';
+  r.vault.writeUserRule('global/rules/browser-and-apps.md', `# Browser\n- Use BrowserBear first.\n${slack}\n- Then ComputerCub.\n  - Slack desktop is a last resort.\n`);
+  const tools = memoryTools({ cwd: r.repo, projects, permissionMode: 'full' }, r.memory);
+  const topic = { scope: 'global', topic: 'browser-and-apps' };
+  // A part that names no line, or several, is refused and nothing is proposed.
+  assert.match((await call(tools, 'propose_rule', { ...topic, rule: 'x', replaces: ['Discord'] })).text, /matches no line in the global rule topic browser-and-apps.*nothing was proposed/);
+  assert.match((await call(tools, 'propose_rule', { ...topic, rule: 'x', replaces: ['Slack'] })).text, /matches 2 lines .*"- For a Slack link.*Give more of the one you mean/);
+  assert.match((await call(tools, 'propose_rule', { ...topic, rule: slack, replaces: ['question about Slack'] })).text, /same as the line it replaces/);
+  assert.deepEqual(r.vault.listProposals(), []);
+
+  // A unique part: the revised line goes where the old one was, and Librarian's diff shows it go.
+  const revised = 'For Slack, pick by what you need: `slack-read` for a link, the connector for a search.';
+  const said = await call(tools, 'propose_rule', { ...topic, rule: revised, replaces: ['question about Slack'] });
+  assert.equal(said.error, false, said.text);
+  assert.match(said.text, /in place of "- For a Slack link or a question about Slack/);
+  const [p] = r.vault.listProposals();
+  const after = `# Browser\n- Use BrowserBear first.\n- ${revised}\n- Then ComputerCub.\n  - Slack desktop is a last resort.\n`;
+  assert.equal(p!.proposedText, after);
+  assert.deepEqual(r.vault.appendProposal(p!.id), { id: p!.id, targetPath: 'global/rules/browser-and-apps.md', lines: [`- ${revised}`], replaces: [slack], waiting: [`- ${revised}`], retiring: [slack] });
+  // The same line added without replaces is a different proposal, not this one.
+  await call(tools, 'propose_rule', { ...topic, rule: revised });
+  assert.equal(r.vault.listProposals().length, 2);
+  assert.equal(r.vault.dismissProposal(r.vault.listProposals().find((x) => x.id !== p!.id)!.id).ok, true);
+
+  // Rules changed since (a line added): still swapped in place, the rest kept.
+  r.vault.writeUserRule('global/rules/browser-and-apps.md', `# Browser\n- Use BrowserBear first.\n${slack}\n- Then ComputerCub.\n  - Slack desktop is a last resort.\n- New one.\n`);
+  assert.equal(r.vault.approveProposal(p!.id).ok, true);
+  assert.equal(r.vault.read('global/rules/browser-and-apps.md'), `${after}- New one.\n`);
+
+  // An exact line, with or without its dash, keeps a nested line's indent; one already gone just adds.
+  await call(tools, 'propose_rule', { ...topic, rule: 'Slack desktop only when asked.', replaces: ['Slack desktop is a last resort.'] });
+  const nested = r.vault.listProposals()[0]!;
+  assert.match(nested.proposedText, /\n- Then ComputerCub\.\n  - Slack desktop only when asked\.\n- New one\.\n$/);
+  r.vault.writeUserRule('global/rules/browser-and-apps.md', '# Browser\n');
+  assert.equal(r.vault.appendProposal(nested.id)!.retiring!.length, 0);
+  assert.equal(r.vault.listProposals()[0]!.proposedText, '# Browser\n- Slack desktop only when asked.\n');
+  assert.equal(r.vault.dismissProposal(nested.id).ok, true);
+
+  // The line it replaces is signed too: changed on disk, the proposal is no proposal.
+  await call(tools, 'propose_rule', { scope: 'global', rule: 'b', replaces: ['- a'] });
+  const id = r.vault.listProposals()[0]!.id;
+  const file = path.join(r.dataDir, 'memory-vault-proposals', id);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"- a"', '"# R"'));
+  assert.deepEqual(r.vault.listProposals(), []);
+  assert.match(r.vault.approveProposal(id).error!, /signature/);
+  assert.equal(r.vault.read('global/RULES.md'), '# R\n- a\n');
+  // Only lines of the file as it is can be named, even calling the vault directly.
+  assert.equal(r.vault.proposeLines('global/RULES.md', ['- b'], {}, ['- not there']).outcome, 'rejected');
+  // Several old lines: the new one takes the first one's place, the others go.
+  r.vault.writeUserRule('global/RULES.md', '# R\n- a\n- keep\n- c\n');
+  await call(tools, 'propose_rule', { scope: 'global', rule: 'b', replaces: ['- a', 'c'] });
+  assert.equal(r.vault.listProposals()[0]!.proposedText, '# R\n- b\n- keep\n');
+  assert.match((await call(tools, 'propose_rule', { scope: 'global', rule: 'd', replaces: ['a', 'b', 'c', 'd', 'e', 'f'] })).text, /at most 5 lines/);
+  assert.equal(toolTitle('mcp__threadbear__propose_rule', { scope: 'global', rule: 'b', replaces: ['a'] }, r.repo), 'Propose a revised rule: b');
+});
+
+test('rule cards: a revised rule names the line it replaces, and Add swaps it', async () => {
+  const r = cardRig();
+  const t = cardThread(r);
+  const said = await t.propose({ rule: 'Never ask before running tests.', replaces: ['Existing rule'] });
+  assert.match(said, /in place of "- Existing rule"\. The user gets an Add or Skip card/);
+  await t.end();
+  const q = 'Add this rule to your global rules, in place of "- Existing rule": "- Never ask before running tests."';
+  assert.deepEqual(t.card().asks, [{ action: q, options: ['Add', 'Skip'] }]);
+  t.answer(q, 'Add');
+  assert.equal(r.vault.read('global/RULES.md'), '# Rules\n- Never ask before running tests.\n');
+  assert.match(t.told(), /added the rule "- Never ask before running tests\." to your global rules, in place of "- Existing rule", from its card/);
+  // A long line it replaces is cut on the card; the rule itself never is.
+  const long = `Old ${'x'.repeat(200)}`;
+  r.vault.writeUserRule('global/RULES.md', `# Rules\n- ${long}\n`);
+  const t2 = cardThread(r);
+  await t2.propose({ rule: 'Short.', replaces: ['Old x'] });
+  await t2.end();
+  const action = t2.card().asks![0]!.action;
+  assert.match(action, /in place of "- Old x+…": "- Short\."$/);
+  assert.ok(action.length < 200);
+});
+
 test('rule cards: a proposal swapped in thread.json, or changed on disk, is refused; the card never does other than it showed', async () => {
   const r = cardRig();
   const t = cardThread(r);

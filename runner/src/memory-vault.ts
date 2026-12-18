@@ -67,13 +67,21 @@ const APPEND_SUFFIX = '.append';
 const APPEND_CONTEXT = 'threadbear-memory-vault-append-v1\n';
 
 /**
- * A rule proposal that only ever adds lines (propose_rule's): its file and
- * the exact lines, signed with the runner's token (MemoryVault.proposeLines).
+ * A rule proposal of lines to add (propose_rule's): its file and the exact
+ * lines, signed with the runner's token (MemoryVault.proposeLines).
  * Approving it puts those lines on the end of the file as it is then,
- * leaving out any already in it, and can never take anything out. `waiting`
- * is the lines not in the file now: none, and approving it changes nothing.
+ * leaving out any already in it, and takes nothing out but `replaces`: the
+ * exact lines it updates, also signed, which it takes the place of where the
+ * first of them is (applyLines). `waiting` is the lines not in the file now
+ * and `retiring` the replaced ones still in it: neither, and approving it
+ * changes nothing (pendingChange).
  */
-export type AppendProposal = { id: string; targetPath: string; lines: string[]; waiting: string[] };
+export type AppendProposal = { id: string; targetPath: string; lines: string[]; waiting: string[]; replaces?: string[]; retiring?: string[] };
+
+/** Whether approving it would still change the file. */
+export function pendingChange(p: Pick<AppendProposal, 'waiting' | 'retiring'>): boolean {
+  return p.waiting.length > 0 || (p.retiring?.length ?? 0) > 0;
+}
 
 /** `current` with `lines` on its end, leaving out any line it has already. */
 function appendLines(current: string, lines: string[]): string {
@@ -86,6 +94,27 @@ function appendLines(current: string, lines: string[]): string {
   }
   if (!add.length) return current;
   return current.trim() ? `${current.trimEnd()}\n${add.join('\n')}\n` : `${add.join('\n')}\n`;
+}
+
+/**
+ * `current` with `lines` in place of `replaces` (each matched by its trimmed
+ * text): the new lines where the first replaced one was, with its indent, and
+ * the others taken out. None of them in it, and it's appendLines.
+ */
+function applyLines(current: string, lines: string[], replaces: string[] = []): string {
+  const gone = new Set(replaces.map((l) => l.trim()));
+  const rows = current.split('\n');
+  const at = rows.findIndex((l) => gone.has(l.trim()));
+  if (at < 0) return appendLines(current, lines);
+  const indent = /^\s*/.exec(rows[at]!)![0];
+  const have = new Set(rows.filter((l) => !gone.has(l.trim())).map((l) => l.trim()));
+  const add: string[] = [];
+  for (const l of lines) {
+    if (have.has(l.trim())) continue;
+    have.add(l.trim());
+    add.push(indent + l.trim());
+  }
+  return rows.flatMap((l, i) => (i === at ? add : gone.has(l.trim()) ? [] : [l])).join('\n');
 }
 
 const SIG_CONTEXT = 'threadbear-memory-vault-v1\n';
@@ -1015,8 +1044,10 @@ export class MemoryVault {
     return crypto.createHmac('sha256', this.token).update('threadbear-rule-card-v1\n').update(text, 'utf8').digest('hex');
   }
 
-  private appendMac(rel: string, lines: string[]): string {
-    return crypto.createHmac('sha256', this.token).update(APPEND_CONTEXT).update(`${rel}\n${lines.join('\n')}`, 'utf8').digest('hex');
+  // The lines it replaces follow a NUL, which no line has, so they can't be read as lines it adds.
+  private appendMac(rel: string, lines: string[], replaces: string[] = []): string {
+    const tail = replaces.length ? `\n\u0000replaces\n${replaces.join('\n')}` : '';
+    return crypto.createHmac('sha256', this.token).update(APPEND_CONTEXT).update(`${rel}\n${lines.join('\n')}${tail}`, 'utf8').digest('hex');
   }
 
   /**
@@ -1024,27 +1055,33 @@ export class MemoryVault {
    * signed with the runner's token and named by what it adds, so nothing on
    * disk can change what approving it does (AppendProposal). Each line is one
    * line; from an untrusted session it's an offer, as write's are.
+   * `replaces`: lines of the file now that these update, each exactly as it is.
    */
-  proposeLines(relPath: string, rawLines: string[], opts: VaultWriteOpts = {}): VaultWriteResult {
+  proposeLines(relPath: string, rawLines: string[], opts: VaultWriteOpts = {}, rawReplaces: string[] = []): VaultWriteResult {
     this.ensureInit();
     const rel = normalizeVaultPath(relPath);
     if (!rel || !isTier1VaultPath(rel)) return { outcome: 'rejected', path: relPath, reason: 'Not a Tier-1 rule path.' };
     const lines = rawLines.map((l) => (opts.scrub ? opts.scrub(l) : l).trim());
-    if (!lines.length || lines.some((l) => !l || /[\u0000-\u001f\u007f\u2028\u2029]/.test(l))) return { outcome: 'rejected', path: rel, reason: 'Each rule is one line of text.' };
-    const after = appendLines(this.read(rel) ?? '', lines);
+    const isLine = (l: string) => l !== '' && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(l);
+    if (!lines.length || !lines.every(isLine)) return { outcome: 'rejected', path: rel, reason: 'Each rule is one line of text.' };
+    const current = this.read(rel) ?? '';
+    const have = new Set(current.split('\n').map((l) => l.trim()));
+    const replaces = [...new Set(rawReplaces.map((l) => l.trim()))];
+    if (!replaces.every((l) => isLine(l) && have.has(l))) return { outcome: 'rejected', path: rel, reason: 'Each line it replaces must be a line of the file as it is.' };
+    const after = applyLines(current, lines, replaces);
     const limit = isGlobalRulesPath(rel) ? MAX_RULES_BODY : MAX_MEMORY_FILE;
     if (Buffer.byteLength(after, 'utf8') > limit) return { outcome: 'rejected', path: rel, reason: `File exceeds the ${limit}-byte limit.` };
     const source = opts.remoteRunner ? (/^[A-Za-z0-9_-]{1,64}$/.test(opts.remoteRunner) ? opts.remoteRunner : 'remote-runner') : opts.externalContext ? 'external-context' : undefined;
     if (source) return { outcome: 'quarantined_offer', path: this.offer(source, rel, after), reason: `Blocked Tier-1 write from ${source}; saved as untrusted offer.` };
-    const mac = this.appendMac(rel, lines);
+    const mac = this.appendMac(rel, lines, replaces);
     const dest = path.join(this.proposalsDir, `${mac.slice(0, 12)}-${rel.replace(/\//g, '__')}${APPEND_SUFFIX}`);
-    atomicWriteFileSync(dest, `${JSON.stringify({ target: rel, lines, mac })}\n`, 0o600);
+    atomicWriteFileSync(dest, `${JSON.stringify({ target: rel, lines, ...(replaces.length ? { replaces } : {}), mac })}\n`, 0o600);
     return { outcome: 'proposed_tier1', path: dest, reason: 'Tier-1 rule requires user approval; saved in memory-vault-proposals/.' };
   }
 
-  // An append proposal read and checked: its signature over its file and
-  // lines, and its id naming both. Anything else is no proposal.
-  private readAppend(id: string): { targetPath: string; lines: string[] } | undefined {
+  // An append proposal read and checked: its signature over its file, lines
+  // and any it replaces, and its id naming them. Anything else is no proposal.
+  private readAppend(id: string): { targetPath: string; lines: string[]; replaces?: string[] } | undefined {
     const targetPath = isAppendId(id) ? decodeProposalTarget(id) : undefined;
     if (!targetPath) return undefined;
     let dir: string;
@@ -1056,18 +1093,20 @@ export class MemoryVault {
       return undefined;
     }
     const raw = readPlainFile(path.join(dir, id));
-    let p: { target?: unknown; lines?: unknown; mac?: unknown };
+    let p: { target?: unknown; lines?: unknown; replaces?: unknown; mac?: unknown };
     try {
       p = JSON.parse(raw ?? '') as typeof p;
     } catch {
       return undefined;
     }
-    if (p.target !== targetPath || !Array.isArray(p.lines) || !p.lines.length || !p.lines.every((l) => typeof l === 'string' && l && !/[\r\n]/.test(l)) || typeof p.mac !== 'string') return undefined;
-    const lines = p.lines as string[];
-    const want = Buffer.from(this.appendMac(targetPath, lines), 'utf8');
+    const lineList = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((l) => typeof l === 'string' && l && !/[\r\n\u0000]/.test(l));
+    if (p.target !== targetPath || !lineList(p.lines) || (p.replaces !== undefined && !lineList(p.replaces)) || typeof p.mac !== 'string') return undefined;
+    const lines = p.lines;
+    const replaces = p.replaces ?? [];
+    const want = Buffer.from(this.appendMac(targetPath, lines, replaces), 'utf8');
     const got = Buffer.from(p.mac, 'utf8');
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want) || id.slice(0, 12) !== p.mac.slice(0, 12)) return undefined;
-    return { targetPath, lines };
+    return { targetPath, lines, ...(replaces.length ? { replaces } : {}) };
   }
 
   // A Tier-1 file's approved text, '' for one never written (or removed
@@ -1085,7 +1124,7 @@ export class MemoryVault {
     const p = this.readAppend(id);
     if (!p) return undefined;
     const have = new Set((this.read(p.targetPath) ?? '').split('\n').map((l) => l.trim()));
-    return { id, ...p, waiting: p.lines.filter((l) => !have.has(l.trim())) };
+    return { id, ...p, waiting: p.lines.filter((l) => !have.has(l.trim())), ...(p.replaces ? { retiring: p.replaces.filter((l) => have.has(l.trim())) } : {}) };
   }
 
   /** Explicit user-approved write for Tier-1 files (e.g. from Settings or UI approval). */
@@ -2731,7 +2770,7 @@ export class MemoryVault {
         }
         if (!p || at.isSymbolicLink() || !at.isFile()) continue;
         const currentText = this.read(targetPath) ?? '';
-        const proposedText = appendLines(currentText, p.lines);
+        const proposedText = applyLines(currentText, p.lines, p.replaces);
         out.push({ id: e.name, targetPath, bytes: Buffer.byteLength(proposedText, 'utf8'), createdAt: at.mtime.toISOString(), preview: p.lines[0]!.slice(0, 160), currentText, proposedText });
         continue;
       }
@@ -2781,13 +2820,14 @@ export class MemoryVault {
     const abs = path.join(realDir, id);
     if (!abs.startsWith(realDir + path.sep)) return { ok: false, error: 'Invalid proposal path.' };
     if (isAppendId(id)) {
-      // Its signed lines on the end of the file as it is now: nothing taken out.
+      // Its signed lines on the end of the file as it is now, or in place of
+      // the signed lines it replaces: nothing else taken out.
       if (!fs.existsSync(abs)) return { ok: false, error: 'Proposal not found.' };
       const p = this.readAppend(id);
       if (!p) return { ok: false, error: "Proposal's signature doesn't match: it was changed on disk." };
       const current = this.approvedText(targetPath);
       if (current === undefined) return { ok: false, error: "The rules it adds to can't be read as approved, so nothing was changed." };
-      const after = appendLines(current, p.lines);
+      const after = applyLines(current, p.lines, p.replaces);
       if (after !== current) {
         const res = this.writeUserRule(targetPath, after);
         if (res.outcome !== 'written') return { ok: false, error: res.reason };
@@ -2959,7 +2999,7 @@ export type MemoryThread = {
   taint?: ThreadTaint;
 };
 type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
-type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
+type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string; replaces?: string | string[] };
 
 // A rule a thread's agent proposed with propose_rule, for the card its turn
 // ends with (rule-cards.ts): the proposal's id, and the project whose crew
@@ -3051,6 +3091,28 @@ function checkRuleTopicName(vault: MemoryVault, topic: string): void {
   if (!RULE_TOPIC_SLUG.test(topic)) throw new Error(notName);
   const other = names.find((n) => n.toLowerCase() === `${topic}.md`);
   if (other) throw new Error(`A rule topic named ${other.slice(0, -3)} exists already; give that name to add to it.`);
+}
+
+/**
+ * The lines of `current` a rule replaces (propose_rule's `replaces`), each
+ * named by its exact text or a part only it has, as they are in the file.
+ * One that names no line, or several, is refused.
+ */
+function replacedLines(current: string, raw: string | string[] | undefined, where: string): string[] {
+  const asked = (typeof raw === 'string' ? [raw] : (raw ?? [])).map((q) => q.trim()).filter(Boolean);
+  const rows = [...new Set(current.split('\n').map((l) => l.trim()).filter(Boolean))];
+  if (asked.length > 5) throw new Error('replaces names at most 5 lines, so nothing was proposed.');
+  const out: string[] = [];
+  for (const q of asked) {
+    if (/[\r\n\u2028\u2029]/.test(q)) throw new Error('Each of replaces must be one line, so nothing was proposed.');
+    const bare = q.replace(/^[-*+]\s+/, '');
+    const exact = rows.filter((l) => l === q || l.replace(/^[-*+]\s+/, '') === bare);
+    const hits = exact.length ? exact : rows.filter((l) => l.includes(q));
+    if (!hits.length) throw new Error(`replaces "${oneLine(q, 80)}" matches no line in ${where}, so nothing was proposed. Give the old line's exact text, or a part only it has.`);
+    if (hits.length > 1) throw new Error(`replaces "${oneLine(q, 80)}" matches ${hits.length} lines in ${where} (${hits.slice(0, 3).map((l) => `"${oneLine(l, 60)}"`).join(', ')}), so nothing was proposed. Give more of the one you mean.`);
+    if (!out.includes(hits[0]!)) out.push(hits[0]!);
+  }
+  return out;
 }
 
 /** A topic name as a file slug: `Deploy flags` is `deploy-flags`. */
@@ -3184,16 +3246,18 @@ export function memoryToolControl(deps: {
       // Topics are written out only once the vault has the global rules (vault-rules.ts).
       if (topic && vault.read('global/RULES.md') === undefined) throw new Error('No global rules (RULES.md) are approved yet, so a rule topic would reach no thread. Propose the rule without topic instead.');
       const rel = project ? `projects/${project.id}/CREW.md` : topic ? `global/rules/${topic}.md` : 'global/RULES.md';
-      const where = project ? `the "${project.title}" project's crew rules (CREW.md)` : topic ? `the global rule topic ${topic} (global/rules/${topic}.md)` : 'the global rules (RULES.md)';
+      let where = project ? `the "${project.title}" project's crew rules (CREW.md)` : topic ? `the global rule topic ${topic} (global/rules/${topic}.md)` : 'the global rules (RULES.md)';
       const current = vault.read(rel) ?? '';
       const line = /^[-*+]\s/.test(rule) ? rule : `- ${rule}`;
-      if (current.split('\n').some((l) => l.trim() === line.trim())) return `That rule is in ${where} already, so nothing was proposed.`;
+      const replaces = replacedLines(current, a.replaces, where);
+      if (replaces.includes(line.trim())) throw new Error('rule is the same as the line it replaces, so nothing was proposed.');
+      if (!replaces.length && current.split('\n').some((l) => l.trim() === line.trim())) return `That rule is in ${where} already, so nothing was proposed.`;
       // Rules are instructions by nature and the user reads each before it
       // applies, so they aren't screened like memories; untrusted callers
       // still only reach memory-offers/. Only ever an append, signed: what
       // approving it does can't change on disk (AppendProposal).
       const opts = trust(t);
-      const r = vault.proposeLines(rel, [line], opts);
+      const r = vault.proposeLines(rel, [line], opts, replaces);
       if (r.outcome === 'rejected') throw new Error(`Not proposed: ${r.reason}`);
       deps.onChange?.();
       if (r.outcome !== 'proposed_tier1') return held(r, opts);
@@ -3201,6 +3265,7 @@ export function memoryToolControl(deps: {
       // one started from outside or at another runner's request (taint), or
       // on another runner (which only reaches memory-offers/ above anyway).
       const carded = !t.taint && !deps.remoteRunner?.() && deps.proposed?.(t.id, { id: path.basename(r.path), ...(project ? { project } : {}) });
+      if (replaces.length) where += `, in place of ${replaces.map((l) => `"${oneLine(l, 80)}"`).join(' and ')}`;
       return carded
         ? `Proposed for ${where}. The user gets an Add or Skip card for it under your reply, so don't ask about it in your own end_turn asks.`
         : `Proposed for ${where}. Nothing changes until the user approves it in the Memory panel.`;

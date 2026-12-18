@@ -23,7 +23,9 @@ on, also `remember` (saves a topic to the memory vault: `scope` `repo`,
 `propose_rule` (`scope` `global` or `project`, `project`, `topic`, an
 existing topic's name or a new lowercase one, for a global rule topic once
 a `RULES.md` is approved,
-`rule`, one line: only ever a proposal the user approves, which appends just that line; its answer says when he gets
+`rule`, one line, and `replaces`, the old lines it revises, each by its exact text or a part only
+it has, refused if that names no line or several: only ever a proposal the user approves, which
+appends just that line, or puts it in place of the lines it replaces; its answer says when he gets
 an Add or Skip card for it under the reply, which the runner adds, so the
 agent doesn't ask about it itself: needs-you.md, "Rule asks"; one already in
 the rules isn't proposed again)

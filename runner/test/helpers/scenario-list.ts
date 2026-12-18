@@ -189,6 +189,15 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'a revised rule, its Add or Skip ask naming the line it replaces',
+    shows: ['Add this rule to your global rules, in place of "- Lint before landing.": "- Lint and test before landing."', 'Add', 'Skip'],
+    play: (p) => {
+      p.proposeRule('- Lint and test before landing.', ['- Lint before landing.']);
+      p.say('I proposed the revised rule.');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
     name: 'two asks, one with a link to look at',
     shows: ['Deploy the fix?', 'See the diff', 'Plug in the phone and say when.'],
     play: (p) => {

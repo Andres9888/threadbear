@@ -2469,12 +2469,13 @@ export function buildThreadbearTools(
         ),
         tool(
           'propose_rule',
-          "Proposes a standing rule for every thread (RULES.md) or a project's threads (its CREW.md). It applies only once the user approves it.",
+          "Proposes a standing rule for every thread (RULES.md) or a project's (its CREW.md), applied once the user approves it.",
           {
             scope: z.enum(['global', 'project']),
             project: whichProject,
-            topic: z.string().max(60).optional().describe('Global only: a rule topic name (like testing) instead of RULES.md.'),
+            topic: z.string().max(60).optional().describe('Global only: a rule topic, like testing, not RULES.md.'),
             rule: z.string().min(1).max(2000).describe('The rule, one line.'),
+            replaces: z.array(z.string()).optional().describe('Old line(s) it replaces, or a unique part.'),
           },
           handle(async (args) => memory.proposeRule(await memoryThread(), args)),
         ),
