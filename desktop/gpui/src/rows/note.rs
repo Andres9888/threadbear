@@ -377,12 +377,15 @@ impl ThreadPane {
                     // The line across the column, drawn on its own as
                     // well: a frame with only a top border (closed, its
                     // sides at zero) drew no line at all on Tinker Desk.
+                    // It draws in from each end as the box's corners round,
+                    // or a straight stub pokes out past each curve (Mike,
+                    // 19 Dec 2026).
                     .child(
                         div()
                             .absolute()
                             .top(px(PILL_HEIGHT / 2.))
-                            .left_0()
-                            .right_0()
+                            .left(px(BOX_RADIUS * settled))
+                            .right(px(BOX_RADIUS * settled))
                             .h(px(1.))
                             .bg(mix(paint.hairline, paint.tint.opacity(0.32), settled)),
                     )
