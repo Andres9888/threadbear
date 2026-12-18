@@ -126,7 +126,7 @@ export type NewTask = WorkspaceFields & {
 
 // null clears a field; undefined leaves it.
 // The agent behind a change, for its activity (task-activity.ts).
-export type TaskAgent = { provider: string; model?: string };
+type TaskAgent = { provider: string; model?: string };
 
 export type TaskEdit = WorkspaceFields & {
   by?: TaskBy;
