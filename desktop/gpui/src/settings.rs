@@ -63,6 +63,9 @@ pub struct Saved {
     pub task_sort: Option<threadbear_core::task_view::TaskSort>,
     /// The Tasks page's grouping. None groups nothing.
     pub task_group: Option<threadbear_core::task_view::TaskGroup>,
+    /// The Tasks page's layout: the list, status columns or a month. None
+    /// is the list.
+    pub task_layout: Option<threadbear_core::task_calendar::TaskLayout>,
     /// The Tasks page's filter switches: done and dropped tasks shown,
     /// subtasks as rows of their own, and tasks agents added hidden.
     pub task_show_closed: Option<bool>,

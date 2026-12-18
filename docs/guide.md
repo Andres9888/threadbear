@@ -1682,8 +1682,15 @@ added can be hidden. Click the arrow on a row to unfold its subtasks under
 it, and again on any of those to go a level deeper: open ones first, then
 finished ones. A subtask an agent added that nobody has touched for two
 weeks sinks into one dim line at the bottom of its parent, **N quiet for
-over two weeks**. Click it to see them. Nothing asks you about those. The last icon swaps the list for a board of status
-columns. Use the filter and sort buttons next to **Projects** to narrow
+over two weeks**. Click it to see them. Nothing asks you about those. The last icon lays the tasks out as the list,
+a board of status columns, or a calendar (grouping is the list's own). The
+calendar shows a month, Monday first, each task on the day it's due, subtasks
+included: red once it's late, struck through once done. Use the arrows to
+change month and Today to come back. A day with more than four tasks shows
+three and **+N more**, which lists the rest. Drag a task onto another day to
+change its due date, or onto **No due date** under the month to clear it.
+That list starts folded; open it to drag its tasks onto a day. On this month,
+open tasks due before it are listed under the month too. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
 tasks. Click the **Projects** or **Tags** heading to fold it, or drag one
 above the other to swap them, as with the Threads sidebar's sections; the

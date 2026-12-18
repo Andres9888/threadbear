@@ -61,6 +61,7 @@ pub(crate) enum TaskMenuAction {
     FilterProjects(crate::task_workspace::ProjectFilter),
     SortTasks(threadbear_core::task_view::TaskSort),
     GroupTasks(threadbear_core::task_view::TaskGroup),
+    LayTasksOut(threadbear_core::task_calendar::TaskLayout),
     ToggleShown(crate::task_workspace::Shown),
     ToggleProject {
         project_id: String,
@@ -1216,6 +1217,11 @@ impl Threadbear {
             }
             TaskMenuAction::GroupTasks(group) => {
                 self.settings.saved.task_group = Some(group);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
+            TaskMenuAction::LayTasksOut(layout) => {
+                self.settings.saved.task_layout = Some(layout);
                 self.save_settings_soon(cx);
                 cx.notify();
             }

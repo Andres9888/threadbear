@@ -1,4 +1,5 @@
 //! The Tasks experiment. All views share the project drawer and its revisioned writes.
+mod calendar;
 mod list;
 
 use crate::app::Threadbear;
@@ -16,6 +17,7 @@ use std::collections::BTreeSet;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
 use threadbear_core::task_badge::Rules as BadgeRules;
+use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
 
 /// A switch in the Tasks page's filter menu.
@@ -106,8 +108,10 @@ pub(crate) struct Workspace {
     pub(crate) filter: Filter,
     projects_folded: bool,
     tags_folded: bool,
-    /// Status columns in place of the list.
-    board: bool,
+    /// The month the calendar shows, as its first day. None is this month.
+    month: Option<threadbear_core::task_capture::NaiveDate>,
+    /// The calendar's tasks with no due date, unfolded under the month.
+    undated_open: bool,
     quick: Option<Entity<crate::task_capture::TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
     pub(crate) seen: BTreeSet<String>,
@@ -589,6 +593,24 @@ impl Threadbear {
         self.settings.saved.task_group.unwrap_or_default()
     }
 
+    fn task_layout(&self) -> TaskLayout {
+        self.settings.saved.task_layout.unwrap_or_default()
+    }
+
+    fn task_layout_menu(&self) -> Vec<MenuRow> {
+        let selected = self.task_layout();
+        std::iter::once(MenuRow::heading("Lay tasks out as"))
+            .chain(TaskLayout::ALL.into_iter().map(|layout| {
+                MenuRow::item(
+                    layout.title(),
+                    layout.symbol(),
+                    MenuAction::ProjectTask(TaskMenuAction::LayTasksOut(layout)),
+                )
+                .checked(layout == selected)
+            }))
+            .collect()
+    }
+
     fn task_sort_menu(&self) -> Vec<MenuRow> {
         let selected = self.task_sort();
         std::iter::once(MenuRow::heading("Sort tasks by"))
@@ -712,11 +734,22 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// The icons beside the add box: what shows, the sort, the grouping, and
-    /// the board.
+    /// The icons beside the add box: what shows, the sort, the grouping (the
+    /// list's own: columns go by status and the calendar by day), and the
+    /// layout.
     fn render_task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let (show, sort, group) = (self.task_show(), self.task_sort(), self.task_group());
-        let board = self.tasks.page.board;
+        let layout = self.task_layout();
+        let grouping = (layout == TaskLayout::List).then(|| {
+            self.render_task_menu_tool(
+                "task-group",
+                "rectangle.3.group",
+                "Group tasks".into(),
+                group != TaskGroup::default(),
+                Self::task_group_menu,
+                cx,
+            )
+        });
         h_flex()
             .flex_none()
             .gap(px(2.))
@@ -736,32 +769,15 @@ impl Threadbear {
                 Self::task_sort_menu,
                 cx,
             ))
+            .children(grouping)
             .child(self.render_task_menu_tool(
-                "task-group",
-                "rectangle.3.group",
-                "Group tasks".into(),
-                group != TaskGroup::default(),
-                Self::task_group_menu,
+                "task-layout",
+                layout.symbol(),
+                "Lay tasks out as a list, columns or a calendar".into(),
+                layout != TaskLayout::default(),
+                Self::task_layout_menu,
                 cx,
             ))
-            .child(
-                self.render_task_tool(
-                    "task-board",
-                    "square.grid.2x2",
-                    if board {
-                        "Show the task list"
-                    } else {
-                        "Show task columns"
-                    }
-                    .into(),
-                    board,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.tasks.page.board = !this.tasks.page.board;
-                    cx.notify();
-                })),
-            )
             .into_any_element()
     }
 
@@ -774,7 +790,7 @@ impl Threadbear {
         cx: &Context<Self>,
     ) -> AnyElement {
         let (task, status) = (line.task, line.status);
-        let board = self.tasks.page.board;
+        let board = self.task_layout() == TaskLayout::Columns;
         let selected = self
             .tasks
             .active_drawer
@@ -956,6 +972,12 @@ impl Threadbear {
                     .child(when),
             ),
         );
+        // On the calendar, a row drags onto a day to be due then.
+        if self.task_layout() == TaskLayout::Calendar {
+            row = row.on_drag(self.task_drag_pill(task, status), |drag, _, _, cx| {
+                cx.new(|_| drag.clone())
+            });
+        }
         tipped(row, format!("Open task {}", task.title))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_workspace_task(&id, window, cx)
@@ -1036,7 +1058,7 @@ impl Threadbear {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         // Columns hold cards, which don't unfold.
-        if self.tasks.page.board {
+        if self.task_layout() == TaskLayout::Columns {
             let card =
                 |line: &Line| self.render_workspace_task(line, section, sort, Fold::default(), cx);
             return lines.iter().map(card).collect();
@@ -1103,7 +1125,6 @@ impl Threadbear {
     pub(crate) fn reveal_ready_tasks(&mut self) {
         if self.has_unread_tasks() {
             self.tasks.page.filter = Filter::All;
-            self.tasks.page.board = false;
         }
     }
 
@@ -1211,7 +1232,8 @@ impl Threadbear {
         if !self.task_workspace_on() {
             return div().into_any_element();
         }
-        let board = self.tasks.page.board;
+        let layout = self.task_layout();
+        let board = layout == TaskLayout::Columns;
         let (show, sort) = (self.task_show(), self.task_sort());
         let group = if board {
             TaskGroup::Status
@@ -1273,6 +1295,8 @@ impl Threadbear {
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
         let lines = task_view::lines(&matching, &all, show, sort);
+        let calendar = (layout == TaskLayout::Calendar)
+            .then(|| self.render_task_calendar(&matching, &all, &lines, (sort, show), cx));
         let empty = lines.is_empty();
         let mut sections = task_view::sections(lines, group, &projects);
         if board {
@@ -1288,7 +1312,7 @@ impl Threadbear {
         } else {
             v_flex().w_full()
         };
-        if empty && hidden == 0 && ready.is_none() {
+        if calendar.is_none() && empty && hidden == 0 && ready.is_none() {
             rows = rows.child(
                 div()
                     .p(px(16.))
@@ -1296,7 +1320,7 @@ impl Threadbear {
                     .child("No tasks here yet"),
             );
         }
-        for section in &sections {
+        for section in sections.iter().filter(|_| calendar.is_none()) {
             let mut column = v_flex()
                 .flex_none()
                 .when(board, |el| el.w(px(272.)).gap(px(6.)))
@@ -1404,7 +1428,7 @@ impl Threadbear {
                     .pb(px(16.))
                     .children(undo)
                     .children(ready)
-                    .child(rows)
+                    .child(calendar.unwrap_or_else(|| rows.into_any_element()))
                     .children(closed),
             )
             .into_any_element()

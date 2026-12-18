@@ -34,9 +34,26 @@ Feature: Tasks across projects
     When I press the control "Show Needs you in Tasks"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 0 task controls named "Open task Relay keys"
-    When I press the control "Show task columns"
+    When I press the control "Lay tasks out as a list, columns or a calendar"
+    And I choose "Columns" in the menu
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
-    And the thread has 1 task control named "Show the task list"
+    And the thread has 0 task controls named "Group tasks"
+    When I press the control "Lay tasks out as a list, columns or a calendar"
+    And I choose "List" in the menu
+    Then the thread has 1 task control named "Group tasks"
+
+  @projects.tasks @task-workspace
+  Scenario: The calendar puts each task on the day it's due, subtasks too
+    When I click "Tasks" in the activity bar
+    And I press the control "Lay tasks out as a list, columns or a calendar"
+    And I choose "Calendar" in the menu
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
+    And the thread has 1 task control named "Open task Retry with backoff"
+    And the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Next month"
+    Then the thread has 1 task control named "Go to this month"
+    When I press the control "Go to this month"
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
 
   @projects.tasks @task-workspace
   Scenario: The Tasks button counts what's pressing, and its right-click chooses what counts
