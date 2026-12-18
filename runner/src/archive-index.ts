@@ -71,11 +71,17 @@ const COMMON = 0.1;
 const MAX_SKIP = 500;
 // What either side of a piece is masked with it, for a value across the cut.
 const AROUND = 4096;
-// A value gone (a .env edited, a folder that didn't answer this time) is
-// kept this long before it's forgotten; meanwhile no stretch is built and
-// no look starts without it (chunk, scanNext), so one back within it keeps
-// its epoch and nothing is looked at again for it.
-const FORGET_MS = 5 * 60_000;
+// For this long after the index opens, a value known before and missing now
+// (a folder whose .env answered late) is waited for: no stretch is built
+// without it, and a look only starts on a thread already looked at for it
+// (chunk, scanNext), so one back in time keeps its epoch and nothing is
+// looked at again for it. After that, a value gone is forgotten at the next
+// stretch or look, and back it's new: nothing waits on a value gone later
+// (a key rotated, a .env rewritten every minute).
+const HOLD_MS = 3 * 60_000;
+// The most threads a thread's number may reach: its rows' ids (n * THREAD
+// + ...) stay exact in a JavaScript number.
+const MAX_N = 2 ** 21 - 1;
 // What a known value is masked as (secret-values.ts): a stage 1 piece, with
 // no `vm`, that has none had no known value masked in it.
 const MASKED = '[REDACTED]';
@@ -132,7 +138,9 @@ export type UploadState = { id: string; settled: number; redo?: number; again?: 
 // Where a scan is (scanStep): the thread, the next row, the `cov` it started
 // from and the epoch it looks up to, the piece before (for a value across
 // two), and whether it's done with this thread.
-export type ScanCursor = { n: number; next: number; cov: number; epoch: number; prev?: { seq: number; text: string }; done?: boolean };
+// `n` and `id`: the row it began on (n is never used again, so a thread
+// dropped or read again since is a row of another number).
+export type ScanCursor = { n: number; id: string; next: number; cov: number; epoch: number; prev?: { seq: number; text: string }; done?: boolean };
 // One stretch of a thread's documents, as the archive's files hold them.
 export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean; cut?: number[] };
 // The note that stands for a piece too big for one archive file, and for the rest of an event too big for one stretch.
@@ -155,10 +163,11 @@ export class ArchiveIndex {
   // since it was last asked, 0 for none: what a piece's `vm` records.
   private maskedBy: () => number;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean; forgetMs?: number; now?: () => number }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean; holdMs?: number; now?: () => number }) {
     this.threadsDir = o.threadsDir;
-    this.forgetMs = o.forgetMs ?? FORGET_MS;
+    this.holdMs = o.holdMs ?? HOLD_MS;
     this.now = o.now ?? Date.now;
+    this.openedAt = this.now();
     this.scrub = o.scrub;
     this.mask = o.mask ?? ((t) => t);
     this.maskedBy = o.maskedBy ?? (() => 0);
@@ -176,7 +185,10 @@ export class ArchiveIndex {
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     const have = (this.db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value?: string } | undefined)?.value;
-    if (have !== want) {
+    // Thread numbers near their end: built again, numbered from 1.
+    const nearEnd = Number((this.db.prepare("SELECT value FROM meta WHERE key = 'nextn'").get() as { value?: string } | undefined)?.value ?? 0) > MAX_N / 2;
+    if (have !== want || nearEnd) {
+      this.db.exec("DELETE FROM meta WHERE key = 'nextn'");
       // Another format, or text scrubbed under other rules: built again.
       // `excluded` stays: a thread that was ever private never goes in.
       // What the archive's upload knows of each thread stays too (`kept`):
@@ -240,6 +252,10 @@ export class ArchiveIndex {
     this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('gen', '0')");
     this.db.exec(`INSERT OR IGNORE INTO meta(key, value) VALUES('salt', '${crypto.randomBytes(32).toString('hex')}')`);
     this.db.exec("DELETE FROM meta WHERE key = 'scanned'");
+    // The next thread's number: never one used before (SQLite's own would
+    // reuse the highest after it's dropped), from past any there now.
+    this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('nextn', '1')");
+    this.db.exec("UPDATE meta SET value = CAST(max(CAST(value AS INTEGER), coalesce((SELECT max(n) FROM threads), 0) + 1) AS TEXT) WHERE key = 'nextn'");
     // A thread moved here: the other runner may have uploaded all of it
     // before its note, which this runner's values must be looked for in.
     if (!cols.includes('cov')) this.db.exec('UPDATE threads SET sent = moved_in - 1 WHERE moved_in > 0 AND sent < moved_in - 1');
@@ -273,6 +289,14 @@ export class ArchiveIndex {
     this.counted = 0;
   }
 
+  // A new thread row's number, never one used before (ScanCursor).
+  private nextN(): number {
+    const n = Number((this.read("SELECT value FROM meta WHERE key = 'nextn'").get() as { value: string }).value);
+    if (n > MAX_N) throw new Error('the thread index has run out of thread numbers: it is built again at the next start');
+    this.write("UPDATE meta SET value = ? WHERE key = 'nextn'", String(n + 1));
+    return n;
+  }
+
   // What the archive's upload knew of a thread not in the index (now): from
   // before the index was built again, or a mark for one not read yet.
   private keptTable(): void {
@@ -291,38 +315,34 @@ export class ArchiveIndex {
   private gen = 0;
   private newestKnown = 0;
   private salt = '';
-  private forgetMs: number;
+  private holdMs: number;
   private now: () => number;
-  // Values gone (present 0), by keyed hash: since when, this run.
-  private goneSince = new Map<string, number>();
+  private openedAt: number;
+  // Values gone (present 0), by keyed hash, with their epochs.
+  private gone = new Map<string, number>();
 
   private loadValues(): void {
     this.gen = Number((this.db.prepare("SELECT value FROM meta WHERE key = 'gen'").get() as { value: string }).value);
     this.salt = (this.db.prepare("SELECT value FROM meta WHERE key = 'salt'").get() as { value: string }).value;
     this.newestKnown = (this.db.prepare('SELECT max(epoch) AS newest FROM vals WHERE present = 1').get() as { newest: number | null }).newest ?? 0;
-    const gone = new Set((this.db.prepare('SELECT h FROM vals WHERE present = 0').all() as { h: string }[]).map((r) => r.h));
-    for (const h of this.goneSince.keys()) if (!gone.has(h)) this.goneSince.delete(h);
-    for (const h of gone) if (!this.goneSince.has(h)) this.goneSince.set(h, this.now());
+    this.gone = new Map((this.db.prepare('SELECT h, epoch FROM vals WHERE present = 0').all() as { h: string; epoch: number }[]).map((r) => [r.h, r.epoch]));
   }
 
   /**
-   * Values gone for FORGET_MS are forgotten (back again, they're new, past
-   * every `cov`). False while one gone more recently is still waited for:
-   * nothing is built or looked at without it until then (chunk, scanNext),
-   * so one back in time (a file read mid-write, a folder that answered late
-   * after a start) keeps its epoch and nothing is looked at again for it.
+   * Until when building waits for values gone (HOLD_MS after the index
+   * opened, while any value known before is missing), or undefined.
    */
-  private forgetGone(): boolean {
-    const now = this.now();
-    let waiting = false;
-    for (const [h, since] of this.goneSince) {
-      if (now - since < this.forgetMs) waiting = true;
-      else {
-        this.write('DELETE FROM vals WHERE h = ? AND present = 0', h);
-        this.goneSince.delete(h);
-      }
-    }
-    return !waiting;
+  holdUntil(): number | undefined {
+    const until = this.openedAt + this.holdMs;
+    return this.gone.size && this.now() < until ? until : undefined;
+  }
+
+  // Values gone are forgotten, once the hold is over (holdUntil): back
+  // again, they're new, past every `cov`.
+  private forgetGone(): void {
+    if (!this.gone.size || this.holdUntil() !== undefined) return;
+    this.write('DELETE FROM vals WHERE present = 0');
+    this.gone.clear();
   }
 
   private hashOf(value: string): string {
@@ -333,7 +353,7 @@ export class ArchiveIndex {
    * The values the scrub and the upload's masking know now (archive-worker.ts
    * gives every change). One not known before is given a new epoch, newer
    * than any thread's `cov`; one gone and back before it was forgotten
-   * (forgetGone: nothing is built or looked at without it meanwhile) keeps its own.
+   * (forgetGone, after the hold at a start) keeps its own.
    */
   noteValues(values: string[]): void {
     const now = new Map(values.map((v) => [this.hashOf(v), v]));
@@ -519,7 +539,7 @@ export class ArchiveIndex {
         // Or what it knew before the index was built again, or of a mark read before it was in (`kept`).
         const kept = this.read('SELECT redo, again, sent, cov FROM kept WHERE id = ?').get(id) as Upload | undefined;
         const u = had ?? kept;
-        this.write('INSERT INTO threads(id, redo, again, sent, cov) VALUES (?, ?, ?, ?, ?)', id, u?.redo ?? null, u?.again ?? 0, u?.sent ?? -1, u?.cov ?? 0);
+        this.write('INSERT INTO threads(n, id, redo, again, sent, cov) VALUES (?, ?, ?, ?, ?, ?)', this.nextN(), id, u?.redo ?? null, u?.again ?? 0, u?.sent ?? -1, u?.cov ?? 0);
         if (kept) this.write('DELETE FROM kept WHERE id = ?', id);
         r = this.row(id)!;
       }
@@ -1075,14 +1095,17 @@ export class ArchiveIndex {
    * so every value known is looked for in it (`cov` 0). Never lowered. For
    * a thread not in yet, kept for when it is.
    */
-  noteSent(id: string, through: number): void {
+  noteSent(id: string, through: number, doubt = false): void {
+    // `doubt`: Convex's mark wasn't what the upload thought (a stale answer),
+    // so what it holds may not be this index's build, wherever `sent` is.
+    const sql = (table: string) => `UPDATE ${table} SET cov = CASE WHEN ? > sent OR ? THEN 0 ELSE cov END, sent = max(sent, ?) WHERE id = ?`;
     if (this.row(id)) {
-      this.write('UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?) WHERE id = ?', through, through, id);
+      this.write(sql('threads'), through, doubt ? 1 : 0, through, id);
       return;
     }
     if (this.isExcluded(id)) return;
     this.write('INSERT OR IGNORE INTO kept(id) VALUES (?)', id);
-    this.write('UPDATE kept SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?) WHERE id = ?', through, through, id);
+    this.write(sql('kept'), through, doubt ? 1 : 0, through, id);
   }
 
   /**
@@ -1104,21 +1127,33 @@ export class ArchiveIndex {
    */
   scanNext(): ScanCursor | undefined {
     if (this.newestKnown === 0) return undefined;
-    const t = this.read('SELECT n, cov FROM threads WHERE sent >= 0 AND cov < ? AND settled >= sent ORDER BY n LIMIT 1').get(this.newestKnown) as { n: number; cov: number } | undefined;
+    // Looked at for the values known now, all of them: one gone is
+    // forgotten, but while the hold at a start waits for one, only a thread
+    // already looked at for it (`cov` at or past its epoch) is looked at.
+    this.forgetGone();
+    const floor = this.holdUntil() !== undefined ? Math.max(...this.gone.values()) : 0;
+    // All of its file read (`size` set), so every row up to `sent` is in as it will be.
+    const t = this.read('SELECT n, id, cov FROM threads WHERE sent >= 0 AND cov < ? AND cov >= ? AND size >= 0 ORDER BY n LIMIT 1').get(this.newestKnown, floor) as { n: number; id: string; cov: number } | undefined;
     if (!t) return undefined;
-    // Looked at for the values known now, all of them: a value gone only
-    // a moment is waited for, one gone longer forgotten.
-    if (!this.forgetGone()) return undefined;
-    return { n: t.n, next: t.n * THREAD, cov: t.cov, epoch: this.gen };
+    return { n: t.n, id: t.id, next: t.n * THREAD, cov: t.cov, epoch: this.gen };
   }
 
   /** One step of a thread's look (scanNext): where it got to, `done` once it's through. */
   scanStep(found: (text: string, before: string, after: string) => boolean, cursor: ScanCursor, maxMs: number): ScanCursor {
     const started = Date.now();
     const c = cursor;
-    const t = this.read('SELECT sent, cov, redo, settled FROM threads WHERE n = ?').get(c.n) as { sent: number; cov: number; redo: number | null; settled: number } | undefined;
-    // Gone (dropped, or read again as a new row), or not all in yet: left as it is.
-    if (!t || t.settled < t.sent) return { ...c, done: true };
+    const t = this.read('SELECT id, sent, cov, redo, settled, size, moved_in FROM threads WHERE n = ?').get(c.n) as { id: string; sent: number; cov: number; redo: number | null; settled: number; size: number; moved_in: number } | undefined;
+    // Gone (dropped, or read again as a row of another number), or not all
+    // read just now: stopped, nothing recorded, and looked at again later.
+    if (!t || t.id !== c.id || t.size < 0) return { ...c, done: true };
+    // What Convex may hold past what's settled here (a file read again
+    // shorter, a tool another runner left open before a move): no row says
+    // what it is, so it's dropped from there (the other runner uploaded no
+    // further than its own settled, so that drops nothing of theirs).
+    if (t.settled < t.sent && (t.redo === null || t.redo > t.settled + 1)) {
+      this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', t.settled + 1, t.settled + 1, c.n);
+      t.redo = t.settled + 1;
+    }
     const base = c.n * THREAD;
     // What's redone anyway goes up masked: only what's before it.
     const upTo = Math.min(t.sent, t.redo === null ? Infinity : t.redo - 1, MAX_SEQ);
@@ -1137,11 +1172,14 @@ export class ArchiveIndex {
       const after = row.id % PIECES < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
       // Masked as it went in with a value newer than `cov`: Convex's copy may
       // not have it masked (text this index didn't build), so found. A stage 1
-      // piece (no `vm`) counts so only in a thread none of whose text in
-      // Convex this index has vouched for (`cov` 0: another runner's, or
-      // Convex holding more than it sent), and only if anything in it was
-      // masked: text it built from that piece itself was masked the same.
-      const unknown = row.vm === null ? c.cov === 0 && text.includes(MASKED) : row.vm > c.cov;
+      // piece (no `vm`) counts so only where Convex's copy can be another
+      // runner's: before the thread's move-in note, in a look from `cov` 0,
+      // and only if anything in it was masked (`[REDACTED]`, which a pattern
+      // rule writes too: such a piece is dropped, fail-safe). Anywhere else
+      // its text in Convex was built by this index from that piece, masked
+      // the same (an index from before stage 2 uploaded nothing, and one
+      // made again has no stage 1 pieces).
+      const unknown = row.vm === null ? c.cov === 0 && seq < t.moved_in && text.includes(MASKED) : row.vm > c.cov;
       if (text && (unknown || found(text, before, after))) {
         this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', seq, seq, c.n);
         return finish();
@@ -1163,12 +1201,13 @@ export class ArchiveIndex {
    * past `maxEvent` compressed bytes as one note, its seq in `cut`; so a
    * stretch is at most about maxBytes + maxEvent. Records how far it went
    * (noteSent) before it answers. Undefined when the thread isn't here, or
-   * while a value gone only a moment is waited for (forgetGone): built
-   * without it, it would have to be looked for again if it came back.
+   * during the hold at a start (holdUntil): built without a value it waits
+   * for, it would have to be looked for again if it came back.
    */
   chunk(id: string, from: number, to: number, o: { maxChars: number; maxBlock: number; maxBytes?: number; maxEvent?: number }): ChunkBlocks | undefined {
     const r = this.row(id);
-    if (!r || !this.forgetGone()) return undefined;
+    if (!r || this.holdUntil() !== undefined) return undefined;
+    this.forgetGone();
     const maxBytes = o.maxBytes ?? Infinity;
     const maxEvent = o.maxEvent ?? Infinity;
     const base = r.n * THREAD;

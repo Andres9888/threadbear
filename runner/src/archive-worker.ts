@@ -93,6 +93,14 @@ function scanDue(): boolean {
   return Boolean(scan);
 }
 
+// A look on a thread dropped or taken out stops there, nothing recorded
+// (scanStep would see its row gone too).
+function stopLook(id: string): void {
+  if (scan?.cursor.id !== id) return;
+  scan = undefined;
+  scanMaybe = true;
+}
+
 function post(m: ArchiveReply): void {
   parentPort!.postMessage(m);
 }
@@ -174,7 +182,11 @@ function answer(req: ArchiveRequest): unknown {
       // Held ones (their folder's secrets not read yet) stay, but wait.
       const keep = new Set(req.threads.map((t) => t.id));
       const hold = new Set(req.hold ?? []);
-      for (const id of index.ids()) if (!keep.has(id)) index.drop(id);
+      for (const id of index.ids()) {
+        if (keep.has(id)) continue;
+        index.drop(id);
+        stopLook(id);
+      }
       for (const id of failed.keys()) if (!keep.has(id)) failed.delete(id);
       backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts));
       statusDue = true;
@@ -196,6 +208,7 @@ function answer(req: ArchiveRequest): unknown {
       backfill = backfill.filter((b) => b.id !== req.threadId);
       if (req.kind === 'exclude') index.exclude(req.threadId);
       else index.drop(req.threadId);
+      stopLook(req.threadId);
       statusDue = true;
       return undefined;
     case 'excluded':
@@ -207,7 +220,7 @@ function answer(req: ArchiveRequest): unknown {
     case 'status':
       return stats();
     case 'uploadState':
-      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds() };
+      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdUntil: index.holdUntil() };
     case 'clearRedo':
       index.clearRedo(req.threadId, req.redo, req.again);
       return undefined;
@@ -215,7 +228,7 @@ function answer(req: ArchiveRequest): unknown {
       index.noteCleared(req.threadId);
       return undefined;
     case 'sent':
-      for (const [id, through] of req.marks) index.noteSent(id, through);
+      for (const [id, through] of req.marks) index.noteSent(id, through, req.doubt);
       scanMaybe = true;
       return undefined;
     case 'chunk': {

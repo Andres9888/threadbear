@@ -630,8 +630,8 @@ stops offering Agent Archive's thread search.
        piece whose scrub masked a value newer than `cov` as it was indexed
        counts as found, since the copy in Convex may not have had it
        masked. A value gone is forgotten once anything is built or looked
-       at without it, so if it comes back it's new (round 3 below: only
-       after five minutes, and nothing is built or looked at meanwhile). A look's
+       at without it, so if it comes back it's new (round 4 below: except
+       in the first three minutes after a start). A look's
        progress through a thread, the piece before included, stays in
        memory; a restart mid-thread looks at that thread again. A
        stretch's values are sent to the index worker just before it's
@@ -689,10 +689,9 @@ stops offering Agent Archive's thread search.
        value, so every value learned would have dropped and sent again
        every thread, forever. Now a stage 1 piece counts so only in a
        thread whose text in Convex this index hasn't vouched for (`cov`
-       0: another runner's before a move-in note, or Convex holding more
-       than this index sent) and only if anything in it was masked
-       (`[REDACTED]`); text this index built from that piece was masked
-       the same way.
+       0) and only if anything in it was masked (`[REDACTED]`); text this
+       index built from that piece was masked the same way. (Round 4
+       narrowed it to pieces before a move-in note.)
      - A thread the index was still reading a slice at a time (a big file,
        just moved here or read again after a rules change) could be
        uploaded or dropped before its "Moved from" note was read, with
@@ -714,13 +713,8 @@ stops offering Agent Archive's thread search.
        rule above (round 2); the review report lists each and why it
        holds.
      - A value missing when the runner starts (a folder that answered
-       late) and back within five minutes keeps its epoch: until then no
-       stretch is built and no look starts without it, so nothing is
-       looked at again for it. A start with the same values as before
-       costs nothing; a value gone for good holds uploads back for five
-       minutes after it went, then is forgotten, and back later it's new,
-       so every thread with text in Convex is looked at once (about 5 s of
-       work for the 200 threads above). Which values a piece's scrub
+       late) and back soon keeps its epoch, so nothing is looked at again
+       for it (round 4 below has the rule as it is now). Which values a piece's scrub
        masked is checked, not only guessed: unless the values found
        account for the whole mask, it counts as the newest.
      - A value learned makes a live thread that already holds it masked
@@ -737,7 +731,11 @@ stops offering Agent Archive's thread search.
        shows `[REDACTED]` there, which says nothing about what the other
        runner sent, and dropping every redacted stretch would lose most
        moved threads' history. Stage 3 can rebuild that text from either
-       runner. Left as it is on purpose.
+       runner. Left as it is on purpose. One exception: a piece indexed
+       by stage 1 (no record of what its scrub masked) before a move-in
+       note, in a thread whose text Convex holds that this index hasn't
+       vouched for, counts as holding a value if it shows `[REDACTED]` at
+       all, a pattern's included, so it's dropped (round 4).
      - Smaller ones: a `stale` answer asks Convex for the thread's mark
        again, so its rules and how far it holds are Convex's and the index
        hears of it; `textThread` and `addText` check the thread is the
@@ -756,6 +754,59 @@ stops offering Agent Archive's thread search.
        change to what's withheld, scrubbed or cut out of a document that
        Convex's copy must follow needs `SCRUB_RULES_VERSION` bumped, which
        drops and sends again this runner's text (tested).
+   - Round 4 (19 Dec): Opus found nothing blocking; Neon two, now fixed,
+     with the smaller ones from both:
+     - SQLite gave a dropped thread's number to the next thread in, and a
+       look that spans slices kept only the number, so it could go on in
+       another thread, or the same thread read again, and record it looked
+       at with most of it unread. Thread numbers now come from a counter
+       in the index and are never used again (an index near the end of
+       them is built again at a start), a look carries the thread's id and
+       number and stops with nothing recorded if its row is gone or not all
+       read, and the worker stops a look whose thread it drops.
+     - While building waited for a missing value, each look asked Convex
+       about every thread not yet uploaded, thousands on Mike's Mac, and
+       held the drops behind that. Now the index says up front that it's
+       waiting (`tb status` shows it), and that look does its drops and
+       nothing else. Apart from that, a look asks about at most 8 threads,
+       and each question counts against the look's share of stretches
+       (20 for live threads, 4 for the rest) whatever comes of it. A look
+       makes at most: 400 pages of marks (once an hour, after a pause, or
+       when the index worker starts); for up to 50 private threads and
+       every thread with a drop due, dropText until done (one call each,
+       200 files a call); then at most 8 questions and 24 stretches between
+       them, each up to 16 files (two calls each) and one addText. The
+       first stretch of a thread with no mark now costs two of the share,
+       so a first backfill goes about half as fast as before.
+     - The hold, as it is now: for the first three minutes after the
+       index opens, a value known before and missing now (a folder that
+       answered late) is waited for. Meanwhile no stretch is built, and a
+       look only starts on a thread already looked at for every missing
+       value (`cov` at or past their epochs), so a look for a value learned
+       meanwhile goes on at once for nearly every thread. One back within
+       those minutes keeps its epoch. After them nothing waits: a value
+       gone (a key rotated, a .env rewritten every minute) is forgotten
+       at the next stretch or look, and back it's new. Worst case between
+       a value learned and the old text holding it gone from Convex: 5 s
+       to reach the worker, then, only within three minutes of a start
+       and only for a thread not yet looked at for a missing value, up to
+       those three minutes, then the look itself (about a minute of work
+       for all of Mike's text at full speed, four at a quarter core), then
+       30 s to the next look of the upload.
+     - A stage 1 piece counts as maybe holding a value only before a
+       move-in note (and only in a look from `cov` 0, and only if it shows
+       `[REDACTED]`, a pattern's included): anywhere else Convex's copy
+       was built by this index from that piece. So a runner that knew no
+       values when its threads first went up no longer sends them all
+       again on its first value.
+     - After a stale answer, what Convex holds is vouched for by none of
+       it (`cov` 0), even below what the index recorded sending.
+     - A thread whose settled seq stays below how far Convex may hold it
+       (a file read again shorter, a tool the other runner left open
+       before a move) was never looked at. Now a look needs only the
+       whole file read; it marks such a thread to redo from just past its
+       settled seq (dropping nothing of the other runner's, which went no
+       further than its own settled) and looks at the rest.
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

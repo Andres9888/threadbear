@@ -881,7 +881,8 @@ runner, the phone and the website never do, and see no change.
   those events' secrets. That text stays under the rules it went up with
   until stage 3; the new runner still drops it from a value it knows that
   it finds in it, a tool withheld or a rewind, leaving a hole, but not
-  for a pattern only its own newer scrub rules redact. It does nothing for
+  for a pattern only its own newer scrub rules redact (except in text its
+  index read before stage 2, where any `[REDACTED]` counts). It does nothing for
   a thread until its index has read the whole file, so where the note is
   is known. `storageInUse` counts an archive file as in use.
   `tb runner revoke --purge` takes a runner's archive rows, files, tickets

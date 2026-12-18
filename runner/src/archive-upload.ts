@@ -56,8 +56,11 @@ const TURN_CHARS = 16 * 1024;
 const TICK_MS = 30_000;
 const NUDGE_MS = 8_000;
 // Stretches a look sends: of threads being worked on, and of the rest.
+// A thread asked about (TextThreadAnswer) counts as a stretch of these too.
 const LIVE_CHUNKS = 20;
 const BACKFILL_CHUNKS = 4;
+// And threads asked about at most, a look, whatever comes of it.
+const ASKS_A_LOOK = 8;
 // Private threads whose text it makes sure is gone, a look.
 const DROPS_A_LOOK = 50;
 // dropText takes out a page of files a call (convex/archive.ts DROP_ROWS):
@@ -108,17 +111,19 @@ export type BuiltChunk = { fromSeq: number; toSeq: number; files: Uint8Array[]; 
 /** The thread index's writer (archive-worker.ts), as archive-search.ts asks it. */
 export type TextSource = {
   // `uncleared`: private threads whose text Convex may still hold.
-  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[] }>;
+  // `holdUntil`: nothing is built until then (ArchiveIndex.holdUntil).
+  state(): Promise<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdUntil?: number }>;
   // `fault`: building it failed, for a reason of that thread's own.
   chunk(a: { threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }): Promise<BuiltChunk | { fault: string } | undefined>;
   clearRedo(threadId: string, redo: number | undefined, again: number | undefined): Promise<void>;
   // A private thread made sure gone from Convex: not asked about again.
   cleared(threadId: string): Promise<void>;
   // How far Convex holds each: what a value learned later is looked for in.
-  sent(marks: [string, number][]): Promise<void>;
+  // `doubt`: Convex's mark wasn't what was cached, so none of it is vouched for.
+  sent(marks: [string, number][], doubt?: boolean): Promise<void>;
 };
 export type UploadStatus = {
-  state: 'up' | 'starting' | 'over' | 'error' | 'tooOld' | 'off' | 'notAllowed';
+  state: 'up' | 'starting' | 'over' | 'error' | 'tooOld' | 'off' | 'notAllowed' | 'held';
   sent: number;
   bytes: number;
   // Threads with text not uploaded yet, at the last look.
@@ -296,7 +301,7 @@ export class ArchiveUploader {
       this.refused.delete(id);
       this.skips.delete(id);
     }
-    const { threads, excluded, uncleared } = await this.deps.source.state();
+    const { threads, excluded, uncleared, holdUntil } = await this.deps.source.state();
     // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
     const inIndex = new Set(threads.map((t) => t.id));
     for (const id of this.live.keys()) {
@@ -327,18 +332,26 @@ export class ArchiveUploader {
     }
     // A runner key the owner hasn't allowed: drops only, nothing new goes.
     if (this.stat.usage?.allowance === 0) return this.pause('notAllowed', behind());
+    // The index waiting for a value missing at its start: drops only, no
+    // question to Convex and nothing built, until then.
+    if (holdUntil !== undefined && holdUntil > now) {
+      this.stat = { ...this.stat, state: 'held', behind: behind(), retryAt: new Date(holdUntil).toISOString() };
+      return;
+    }
     let live = LIVE_CHUNKS;
     let backfill = BACKFILL_CHUNKS;
+    let asks = ASKS_A_LOOK;
     // Threads being worked on first, then the rest newest first (state's order).
     const order = [...threads.filter((t) => this.live.has(t.id)), ...threads.filter((t) => !this.live.has(t.id))];
     for (const t of order) {
       if (this.closed || !this.deps.on()) return;
       if (this.isSkipped(t.id, now) || notReady.has(t.id)) continue;
       try {
-        const share = { live, backfill };
+        const share = { live, backfill, asks };
         await this.send(b, t, marks, share, now);
         live = share.live;
         backfill = share.backfill;
+        asks = share.asks;
       } catch (e) {
         // Not allowed, or over the cap or allowance: no more sent for now, and the drops go on.
         if (e instanceof NotAllowed) return this.pause('notAllowed', behind());
@@ -420,7 +433,7 @@ export class ArchiveUploader {
   }
 
   // What's settled past its mark, within the look's share.
-  private async send(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, share: { live: number; backfill: number }, now: number): Promise<void> {
+  private async send(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, share: { live: number; backfill: number; asks: number }, now: number): Promise<void> {
     let from = this.firstToSend(t, marks);
     const l = this.live.get(t.id);
     if (t.settled < from) {
@@ -430,6 +443,8 @@ export class ArchiveUploader {
     }
     const maxFile = this.deps.limits?.maxFile ?? MAX_FILE;
     const key = l ? 'live' : 'backfill';
+    // A stale answer: Convex's mark isn't what was cached.
+    let doubt = false;
     while (from <= t.settled) {
       if (share[key] <= 0) return;
       if (this.isPrivate(t.id)) return;
@@ -439,8 +454,17 @@ export class ArchiveUploader {
       const holding = l !== undefined && now - l.since < HOLD_MS;
       const w = this.waiting.get(t.id);
       if (holding && w && w.from === from && w.to === t.settled && !(l.turnEnded && w.chars >= TURN_CHARS)) return;
-      // Nothing of a thread Convex won't take is uploaded: one with no mark is asked first.
-      if (!marks.has(t.id) && !(await this.ask(b, t, marks, now))) return;
+      // Nothing of a thread Convex won't take is uploaded: one with no mark
+      // is asked first. Each question counts against the look's share,
+      // whatever comes of it, so no look asks about every thread.
+      if (!marks.has(t.id) && (this.asked.get(t.id) ?? 0) <= now) {
+        if (share.asks <= 0) return;
+        share.asks--;
+        share[key]--;
+        if (!(await this.ask(b, t, marks, now, doubt))) return;
+        doubt = false;
+        if (share[key] <= 0) return;
+      }
       from = this.firstToSend(t, marks);
       if (from > t.settled) break;
       const c = await this.deps.source.chunk({ threadId: t.id, from, to: t.settled, maxChars: this.deps.limits?.chunkChars ?? CHUNK_CHARS, maxBlock: MAX_BLOCK, maxFile, maxEvent: this.deps.limits?.maxEvent ?? MAX_EVENT });
@@ -468,6 +492,7 @@ export class ArchiveUploader {
         // Convex says, and the index hears of it (TextSource.sent).
         marks.delete(t.id);
         this.asked.delete(t.id);
+        doubt = true;
       } else {
         marks.set(t.id, { threadId: t.id, throughSeq: answer.throughSeq, rules: c.rules });
         if (answer.usage) this.stat.usage = answer.usage;
@@ -481,15 +506,15 @@ export class ArchiveUploader {
 
   // A thread with no mark here: Convex's mark for it, before any of it
   // goes (one moved here, or a mark not read yet). False: it won't take it.
-  private async ask(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, now: number): Promise<boolean> {
-    if ((this.asked.get(t.id) ?? 0) > now) return true;
+  // `doubt`: asked after a stale answer, so the index vouches for none of what Convex holds.
+  private async ask(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, now: number, doubt: boolean): Promise<boolean> {
     const a = await b.thread(t.id);
     if ('refused' in a) throw new ThreadFault(`the archive won't take it: ${a.refused}`);
     if ('closed' in a) return false;
     this.asked.set(t.id, now + MARKS_MS);
     if (a.throughSeq < 0) return true;
     marks.set(t.id, { threadId: t.id, throughSeq: a.throughSeq, ...(a.rules !== undefined ? { rules: a.rules } : {}) });
-    await this.deps.source.sent([[t.id, a.throughSeq]]);
+    await this.deps.source.sent([[t.id, a.throughSeq]], doubt);
     // Uploaded under older rules: dropped (from this runner's own start) before more goes.
     const own = Math.max(0, t.movedIn);
     if ((a.rules ?? 0) < SCRUB_RULES_VERSION && a.throughSeq >= own) await this.dropFrom(b, t.id, own, marks);
@@ -599,6 +624,8 @@ export function formatArchiveUpload(s: UploadStatus): string {
       return '  archive upload: waiting, the Convex backend is too old for it (it deploys with the next update)';
     case 'starting':
       return '  archive upload: waiting for sync';
+    case 'held':
+      return `  archive upload: waiting until ${s.retryAt ?? 'soon'} for secret values still being read since the start (drops still go); ${sent}`;
     case 'notAllowed':
       return "  archive upload: waiting, the main Mac hasn't allowed this runner to upload archive text (archive:allowTextUploads)";
     case 'over':
