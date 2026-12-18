@@ -3,6 +3,7 @@
 //! before the month (on this month) and the ones with no due date over it,
 //! to drag onto a day.
 use super::*;
+
 use crate::task_pills::Pill;
 use threadbear_core::task_calendar::{
     by_local_day, local_due, month_of, shift_month, weeks, Datelike as _,
@@ -405,7 +406,7 @@ impl Threadbear {
             .when(closed, |el| el.text_color(style::secondary_text(cx)))
             .when(selected, |el| el.border_1().border_color(style::accent(cx)))
             .hover(move |s| s.bg(hover))
-            .child(status_icon(status, cx))
+            .child(status_or_filling(task, status, cx))
             .when(task.priority.is_some(), |el| {
                 el.child(list::render_priority(task.priority, cx))
             })
