@@ -877,7 +877,9 @@ runner, the phone and the website never do, and see no change.
   files raises it, and it comes back with `ok` when there is one. Stage 3:
   every stretch recorded takes the next `rev` (deployment-wide, one more
   each time), stamped on its files and the mark, and the thread gets a
-  number (`num`) if it has none; `ok` says both. An index upload can't be
+  number (`num`) if it has none; `ok` says both, with the mark's `holes`
+  (`[]` for none), and `stale` says the same of the mark when it's the
+  caller's (API 153). An index upload can't be
   named as a stretch's text (`forbidden`).
 - **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq,
   keep? })` deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
@@ -934,7 +936,8 @@ runner, the phone and the website never do, and see no change.
   throughSeq, rules?, high?, holes?, rev?, num? }` (-1 for none; `high`,
   `holes`, `rev` and `num` only when the mark is the caller's, so never
   another runner's mid-move, and the same in `textMarks` and `dropText`;
-  `rev` 0 for a stage 2 mark), `{ refused }` if it isn't the
+  `rev` 0 for a stage 2 mark, `holes` `[]` for none: an answer with
+  `rev` is about the caller's own mark, one without it never is), `{ refused }` if it isn't the
   runner's thread (or there's none), `{ closed }` for a closed id of the
   caller's, checked in that order. The runner asks it before uploading
   anything of a thread it has no mark for, and again when `addText` says

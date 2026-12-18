@@ -272,3 +272,60 @@ test('a bad segment is an error, never an answer', async () => {
   const cut = bytes.subarray(0, 100);
   await assert.rejects(SegmentReader.open(async () => cut), SegmentError);
 });
+
+test('whatever time the writer is given (far future, NaN, negative, infinite), the reader reads it back, clamped into its range', async () => {
+  const r = rng(11);
+  const odd = [Number.NaN, -Infinity, Infinity, -5, 0, 1, Date.parse('+020000-01-01T00:00:00.000Z'), 9e15, Number.MAX_VALUE, Number.MIN_SAFE_INTEGER];
+  const docs = Array.from({ length: 300 }, (_, i) => ({ num: 1 + Math.floor(i / 50), seq: i % 50, piece: 0, ts: i < odd.length ? odd[i]! : (r() - 0.2) * 1e16, text: `when ${i}` }));
+  const { bytes } = build(docs);
+  const seg = await SegmentReader.open(reader(bytes, 1 << 20).read);
+  const p = (await seg.lookup('when'))!;
+  assert.equal(p.df, 300);
+  const want = docs.map((d) => (!(d.ts > 0) ? 0 : Math.min(0xffffffff, Math.floor(d.ts / 60_000))));
+  assert.deepEqual([...p.ts], want);
+  assert.equal(p.ts[0], 0, 'NaN: undated');
+  assert.equal(p.ts[6], 0xffffffff, 'the year 20000, past the top: the top');
+});
+
+test("the writer refuses a negative or fractional seq, piece or thread, and takes a lone surrogate as U+FFFD, as the index's UTF-8 has it", () => {
+  const w = new SegmentWriter({ runnerId: 'r1', rules: 1, t0: 0, t1: null, builtRev: 0, buildSeq: 1 });
+  assert.throws(() => w.thread(-1), SegmentError);
+  assert.throws(() => w.thread(1.5), SegmentError);
+  w.thread(1);
+  assert.throws(() => w.add(1, -1, 0, 'x'), SegmentError);
+  assert.throws(() => w.add(-1, 0, 0, 'x'), SegmentError);
+  assert.throws(() => w.add(1.5, 0, 0, 'x'), SegmentError);
+  assert.deepEqual(ftsTokens('a\uD800b c\uDC00'), ftsTokens('a\uFFFDb c\uFFFD'));
+  assert.deepEqual(ftsTokens('\uD800\u0301\uDC00'), ftsTokens('\uFFFD\u0301\uFFFD'), 'never two lone halves joined');
+});
+
+test("a corrupt term count or a front header that isn't an object of the right fields is a SegmentError, before anything big is made", async () => {
+  const docs = Array.from({ length: 200 }, (_, i) => ({ num: 1, seq: i, piece: 0, ts: 0, text: i === 7 ? 'rare' : `common${i % 3}` }));
+  const { bytes, header } = build(docs);
+  const term = new TextEncoder().encode('rare');
+  const dict = bytes.subarray(header.dictStart, header.postingsStart);
+  let at = -1;
+  for (let i = 0; i + 5 < dict.length && at < 0; i++) if (dict[i] === 4 && term.every((b, k) => dict[i + 1 + k] === b)) at = header.dictStart + i + 5;
+  assert.ok(at > 0 && bytes[at] === 1, 'its df, one byte');
+  // More postings than its bytes could hold, or none.
+  for (const df of [127, 0]) {
+    const bad = Uint8Array.from(bytes);
+    bad[at] = df;
+    const seg = await SegmentReader.open(reader(bad, 1 << 20).read);
+    await assert.rejects(seg.lookup('rare'), SegmentError, String(df));
+  }
+  // The front's JSON: null, not an object, or a field of the wrong kind.
+  const front = (json: string) => {
+    const out = Uint8Array.from(bytes);
+    const magic = 'TBSEG1\n'.length;
+    const j = new TextEncoder().encode(json);
+    out.fill(0, magic, SLOT_BYTES);
+    new DataView(out.buffer).setUint32(magic, j.length, true);
+    out.set(j, magic + 4);
+    return out;
+  };
+  for (const json of ['null', '[]', '7', JSON.stringify({ ...header, runnerId: 5 }), JSON.stringify({ ...header, docs: -1 }), JSON.stringify({ ...header, rules: '1' })]) {
+    await assert.rejects(SegmentReader.open(reader(front(json), 1 << 20).read), SegmentError, json.slice(0, 30));
+  }
+  await SegmentReader.open(reader(front(JSON.stringify(header)), 1 << 20).read);
+});

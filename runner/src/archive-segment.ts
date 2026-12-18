@@ -95,6 +95,11 @@ for (let c = 0; c < 128; c++) {
   ASCII_TO[c] = String.fromCharCode(c + FTS5_RUNS[r * 3 + 2]!);
 }
 
+// ASCII word characters fold as toLowerCase folds them (A-Z only), the table says (a test holds it).
+function asciiWord(text: string, from: number, to: number): string {
+  return text.slice(from, to).toLowerCase();
+}
+
 /**
  * ftsTokens a stretch at a time (a build gives a big row in a few slices):
  * feed() the text in order, cut anywhere but inside a surrogate pair, then
@@ -103,20 +108,45 @@ for (let c = 0; c < 128; c++) {
 export class Tokens {
   readonly out: string[] = [];
   private word = '';
+  // Each word given to it rather than kept in `out` (a big row's words
+  // counted as they come, never all held at once).
+  private sink?: (word: string) => void;
+
+  constructor(sink?: (word: string) => void) {
+    if (sink) this.sink = sink;
+  }
+
+  private push(word: string): void {
+    if (this.sink) this.sink(word);
+    else this.out.push(word);
+  }
 
   feed(text: string, from = 0, to = text.length): void {
     let word = this.word;
-    const out = this.out;
+    // A run of ASCII word characters from `start`, taken whole as it ends
+    // (sliced and folded at once: no string made a character at a time).
+    let start = -1;
     for (let i = from; i < to; i++) {
       let c = text.charCodeAt(i);
       if (c < 128) {
         const kind = ASCII_KIND[c];
-        if (kind === 1) word += ASCII_TO[c];
-        else if (kind === 0 && word) {
-          out.push(word);
+        if (kind === 1) {
+          if (start < 0) start = i;
+          continue;
+        }
+        if (start >= 0) {
+          word += asciiWord(text, start, i);
+          start = -1;
+        }
+        if (kind === 0 && word) {
+          this.push(word);
           word = '';
         }
         continue;
+      }
+      if (start >= 0) {
+        word += asciiWord(text, start, i);
+        start = -1;
       }
       if (c >= 0xd800 && c < 0xdc00 && i + 1 < to) {
         const lo = text.charCodeAt(i + 1);
@@ -125,19 +155,22 @@ export class Tokens {
           i++;
         }
       }
+      // A lone surrogate is U+FFFD, as it is once in UTF-8 (the index, a segment's terms).
+      if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
       const r = runOf(c);
       const kind = FTS5_RUNS[r * 3 + 1];
       if (kind === 1) word += String.fromCodePoint(c + FTS5_RUNS[r * 3 + 2]!);
       else if (kind === 0 && word) {
-        out.push(word);
+        this.push(word);
         word = '';
       }
     }
+    if (start >= 0) word += asciiWord(text, start, to);
     this.word = word;
   }
 
   end(): string[] {
-    if (this.word) this.out.push(this.word);
+    if (this.word) this.push(this.word);
     this.word = '';
     return this.out;
   }
@@ -205,8 +238,12 @@ export function utf8(text: string): Uint8Array {
 
 /** A ms time as a posting has it: whole minutes since 1970, a time before it as 0. */
 export function minuteOf(ts: number): number {
-  return Math.floor(Math.max(0, ts) / 60_000);
+  // Undated (0) for a time that isn't one; the last minute a segment can say for one past it.
+  if (!(ts > 0)) return 0;
+  return Math.min(MAX_MINUTE, Math.floor(ts / 60_000));
 }
+// The last minute a posting can hold (a u32), about the year 10136.
+const MAX_MINUTE = 0xffffffff;
 
 /** Unsigned LEB128, appended to `out`. */
 export function putVar(out: number[], n: number): void {
@@ -243,6 +280,7 @@ class Cursor {
     for (let i = 0; i < 8; i++) {
       const b = this.byte();
       n += (b & 0x7f) * scale;
+      if (n > Number.MAX_SAFE_INTEGER) throw new SegmentError('a number too big in a segment');
       if (b < 0x80) return n;
       scale *= 0x80;
     }
@@ -274,13 +312,16 @@ function parseFront(bytes: Uint8Array): SegmentHeader {
   if (bytes.length < SLOT_BYTES || magic.some((b, i) => bytes[i] !== b)) throw new SegmentError('not a segment');
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(magic.length, true);
   if (len > SLOT_BYTES - magic.length - 4) throw new SegmentError("a segment's header is too long");
-  let h: SegmentHeader;
+  let parsed: unknown;
   try {
-    h = JSON.parse(decoder.decode(bytes.subarray(magic.length + 4, magic.length + 4 + len))) as SegmentHeader;
+    parsed = JSON.parse(decoder.decode(bytes.subarray(magic.length + 4, magic.length + 4 + len)));
   } catch {
     throw new SegmentError("a segment's header isn't JSON");
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new SegmentError("a segment's header isn't an object");
+  const h = parsed as SegmentHeader;
   const whole = (n: unknown, max = Number.MAX_SAFE_INTEGER) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= max;
+  if (!whole(h.rules) || typeof h.runnerId !== 'string' || !whole(h.builtRev) || !whole(h.buildSeq) || !whole(h.docs) || !whole(h.tokens)) throw new SegmentError("a segment's header has a field of the wrong kind");
   if (h.format !== SEGMENT_FORMAT) throw new SegmentError(`segment format ${String(h.format)} isn't known`);
   if (h.tokenizer !== SEGMENT_TOKENIZER) throw new SegmentError(`segment tokenizer ${String(h.tokenizer)} isn't known`);
   if (!whole(h.slots, 1 << 20) || h.slots < 1 || !whole(h.seed, 0xffffffff) || !whole(h.bytes, MAX_SEGMENT_BYTES)) throw new SegmentError("a segment's header is out of bounds");
@@ -359,6 +400,7 @@ export class SegmentReader {
         else at = c.num();
         if (inline) c.take(n);
         if (len !== term.length || !t.every((b, i) => b === term[i])) continue;
+        if (df < 1 || df > h.docs) throw new SegmentError('a term in more documents than its segment has');
         if (inline) return decodePostings(window.subarray(at, at + n), df);
         if (h.postingsStart + at + n > h.bytes) throw new SegmentError('postings past the segment');
         return decodePostings(await this.read(h.postingsStart + at, h.postingsStart + at + n), df);
@@ -378,7 +420,8 @@ function decodePostings(bytes: Uint8Array, df: number): Postings {
       c.num();
     }
   }
-  if (df > bytes.length) throw new SegmentError('postings shorter than their count');
+  // A posting is 4 bytes or more: checked before anything is made for `df` of them.
+  if (df * 4 > bytes.length) throw new SegmentError('postings shorter than their count');
   const p: Postings = { df, hi: new Uint32Array(df), lo: new Uint32Array(df), ts: new Uint32Array(df), tf: new Uint8Array(df), norm: new Uint8Array(df) };
   let num = 0;
   let i = 0;

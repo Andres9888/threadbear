@@ -945,44 +945,81 @@ stops offering Agent Archive's thread search.
        `archive-segment-build.ts`) as outlined: 2 KiB dictionary slots
        read as a 4 KiB window, tokens as FTS5's `unicode61` makes them
        (a table generated from this SQLite, `archive-tokens.ts`; a test
-       holds it to FTS5), cut at 64 characters and 128 bytes, a unix
-       minute a posting, 8 MiB parts (`PART_BYTES`) up to 256 MiB, up to
-       4 repacks with a new seed and then a failed build.
+       holds it to FTS5 at every code point), cut at 64 characters and
+       128 bytes, a unix minute a posting (clamped into a u32, NaN
+       undated), 8 MiB parts (`PART_BYTES`) up to 256 MiB, up to 4
+       repacks with a new seed and then a failed build. The reader
+       refuses a bad front header, an oversized number or a term count
+       its bytes can't hold before it makes anything for it.
      - In `index.db`: `ze` on each row (the epoch it's known clean of),
        the `rows_ts` index, `confirmed` (what Convex says it holds of each
-       thread: through, high, rev, holes), `nums`, and `periods` with
-       their dirt. Every cause touches its periods in its own
-       transaction: an insert at or below the mark, a delete (a file read
-       again, a rewind, a cut), a mark moving either way, holes changing,
-       a rev the index hadn't heard of, and an ok for a stretch. An
-       existing index opens without a rebuild: the new column and tables
-       are added, the `rows_ts` index is built once at that open, and the
-       first marks read marks every period holding Convex's text dirty.
-     - The build (`archive-build.ts`): steps 1, 2, 4 and 5, in the index
-       worker a 50 ms slice at a time, into `archive-search/build/`,
-       which goes when the build ends however it ends and at the worker's
-       start. Only seqs up to the smaller of Convex's mark and this
-       index's `sent`, no plain hole (a mixed one is indexed, as it may
-       hold text), no private thread (one made private mid-build aborts
-       it), no left-out note. A row not known clean of every value known
-       is masked as `chunk()` masks it and, found clean, stamped at
-       `buildGen`, never above; values changing between slices abort the
-       build. A thread with no number yet is left out and counted.
+       thread: through, high, rev, holes), `nums`, and `dirt` by UTC day.
+       Every cause touches its days in its own transaction: an insert at
+       or below the mark, a delete (a file read again, a rewind, a cut, a
+       withhold), a mark moving either way, holes changing, a rev the
+       index hadn't heard of, and an ok for a stretch. A period of
+       plan(now) is dirty when any of its days is, so a midnight or a
+       month end never leaves a period of an old layout to build. Only an
+       answer about this runner's own mark changes `confirmed` (Convex
+       always gives `rev` and `holes` for that, stale answers included,
+       and neither for another runner's); one that leaves out holes
+       leaves them as they were. An existing index opens without a
+       rebuild: the new column and tables are added, the `rows_ts` index
+       is built once at that open, and the first marks read marks every
+       day holding Convex's text dirty.
+     - The build (`archive-build.ts`) keeps one rule, written at its top:
+       a segment holds only text this runner scrubbed and uploaded itself
+       (from the first seq it may send, past a move-in note, as the
+       upload goes by), that Convex still holds as far as it knows when
+       the build ends (up to the mark, in no hole, mixed ones included),
+       checked against every value known and the private set as the main
+       thread knows them when the build ends. One check holds it:
+       `buildMark()`, the values' epochs, the private set and a count of
+       every removal (a row deleted or put again, Convex holding less),
+       taken at the snapshot and compared at every slice and at the end,
+       after the main thread has sent its values and swept for private
+       threads. Anything changed aborts the build, which is run again (3
+       tries). Steps 1, 2, 4 and 5, in the index worker a 50 ms slice at
+       a time, one build at a time from its snapshot to its end, into
+       `archive-search/build/` (0700, files 0600), which goes when the
+       build ends however it ends and at the worker's start. A row not
+       known clean of every value known is masked as `chunk()` masks it
+       and, found clean, stamped at `buildGen`, never above. A thread
+       with no number yet is left out and counted; a period with no words
+       writes no segment.
      - Thread numbers come from `archive:nums`, called only from API 153;
        against 152 nothing is built and `tb status` says so.
      - Only `tb archive build [--period <date>] [--keep <dir>]` and tests
-       start a build, and a finished build is thrown away with its
-       periods still dirty: step 3 (Convex's live segments, `builtRev` is
-       0 until then) and steps 6 and 7 (the upload, `putSegments`,
-       recording periods clean) are piece B's.
+       start a build, and a finished build is thrown away with its days
+       still dirty: step 3 (Convex's live segments, `builtRev` is 0 until
+       then) and steps 6 and 7 (the upload, `putSegments`, clearing a
+       built period's days not touched since its snapshot) are piece B's.
      - Found while building: the outline's "one-step probe" reads two
        slots, so a term's entry is in its home slot or the next, and
        the dictionary has one slot more than it hashes into so the last
-       home slot has a next. A slice stops after the piece of work it's
-       in (a row, 64K characters of its words, or a small piece of
-       writing the segment out), so it can run over: on a copy of the
-       real index the longest was 89 ms against 50. Sorting a period's
-       terms (up to 55 ms) is the biggest piece left whole.
+       home slot has a next; the dictionary needs no order, so nothing is
+       sorted. A slice stops after the piece of work it's in (a row, 64K
+       characters of its words, a few thousand terms or a megabyte of
+       the segment written out), so it can run over: on a copy of the
+       real index the longest was 84 ms against 50.
+   - Open for piece B (from A3's review): a first build of every period
+     at half the worker's time can pass the 30-minute `BUILD_MS`, and
+     piece B schedules builds, so it splits them or waits longer; a
+     planned period with no live segment that matches it (a layout
+     changed at a midnight or a month end, nothing touched since) is
+     also to build; the uploader now waits on the index taking each of
+     Convex's answers (`confirm`) before its own bookkeeping, and a
+     failed index call holds that up until the next look; and a piece
+     cut short in Convex (`TOO_BIG`, `CUT_SHORT`) is built from its whole
+     row text, so a segment finds words Convex's copy doesn't show (the
+     show step hides them).
+   - Open for stage 4 (from A3's review): only the runner that uploaded
+     a stretch (`uploadedBy`) can index it safely, as only it knew the
+     secret values it was scrubbed and masked with. So after a move, the
+     text before the move-in note is in no segment: the new runner never
+     builds from it, and the old one has given the thread up. Until
+     stage 4 handles it, it isn't findable through segments, and the
+     completeness line must say so.
    - Next: segments in Convex (piece B, the open points above), then
      search on the Mac (API 154).
 4. **Other runners.** They publish (the ownership check, the caps,

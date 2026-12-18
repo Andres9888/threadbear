@@ -15,7 +15,7 @@ import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
-import { formatBuild } from '../../src/archive-build.ts';
+import { formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
@@ -311,7 +311,7 @@ class FakeBackend {
     const m = this.stored.get(a.threadId);
     const expected = (m?.throughSeq ?? -1) + 1;
     const overlaps = this.rows.some((r) => r.threadId === a.threadId && r.toSeq >= a.fromSeq);
-    if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1 });
+    if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1, ...(m ? { rev: m.rev ?? 0, holes: m.holes ?? [] } : {}) });
     if (this.full && a.files.length && !(this.v152 && isResend(m, a.toSeq))) return (discard(), { over: true });
     for (const [part, f] of a.files.entries()) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, storageId: f.storageId, sha256: f.sha256 });
     const holes = a.fromSeq > expected ? [...(m?.holes ?? []), { from: expected, to: a.fromSeq - 1 }] : m?.holes;
@@ -321,7 +321,7 @@ class FakeBackend {
     // The deployment's revision, one more a stretch (stage 3).
     const rev = ++this.rev;
     this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, rev, ...(holes ? { holes } : {}), ...h });
-    return { ok: true, throughSeq: a.toSeq, rev, ...h, usage: this.usage() };
+    return { ok: true, throughSeq: a.toSeq, rev, holes: holes ?? [], ...h, usage: this.usage() };
   }
   usage() {
     return { bytes: 0, files: this.rows.length, total: this.total, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
@@ -773,6 +773,103 @@ test('tb archive build: against a 152 backend nothing is built and status says w
     const out = formatBuild(r);
     assert.ok(!out.includes('zebrafish') && !out.includes('plain'), 'nothing of the text');
     assert.match(out, /1 threads, \d+ rows, \d+ tokens/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("tb archive build masks with the values the main thread knows and leaves out threads private as it starts and as it ends; one build at a time; a failed one leaves nothing behind", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const V1 = 'Vq1mR8pX2qL7wN5tZ9bJ';
+  const V2 = 'Vq2nT2xQ8pL4vR9mK3zH';
+  const ta = new Thread(threadsDir, A);
+  ta.add(user(`alpha ${V1} and ${V2}`), agent('noted'), turnEnd);
+  new Thread(threadsDir, B).add(user('bravo words'), turnEnd);
+  const known = new KnownValues({ env: {}, folders: false });
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  let failNums = false;
+  const api: ArchiveTextBackend = {
+    ...be.api,
+    runnerId: 'laptop000001',
+    nums: async (ids) => {
+      if (failNums) throw new Error('offline');
+      return ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : threadId === B ? 2 : 3 }));
+    },
+  };
+  // Each of a build's two looks for private threads (as it starts, as it ends), counted by the calls for A.
+  let looks = 0;
+  let atEnd: (() => void) | undefined;
+  let privateNow = new Set<string>();
+  const s = new ArchiveSearch({
+    home,
+    log: nullLogger,
+    on: () => true,
+    known,
+    scrub: (t) => t,
+    threads: () => [...recs.values()],
+    thread: (id) => recs.get(id),
+    isPrivate: (id) => {
+      if (id === A && ++looks % 2 === 0) atEnd?.();
+      return privateNow.has(id);
+    },
+    ids: () => [...recs.keys()],
+    text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+    limits: { tickMs: 3_600_000 },
+  });
+  const words = async (r: BuildResult, keep: string, ...ws: string[]) => {
+    assert.ok('periods' in r, JSON.stringify(r));
+    const p = r.periods.find((x) => !x.empty)!;
+    const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
+    const out: Record<string, number[]> = {};
+    for (const w of ws) out[w] = [...((await seg.lookup(w))?.hi ?? [])];
+    return out;
+  };
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 3 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
+    }, 'uploaded');
+    // Learned on the main thread a moment ago, not yet sent to the worker: masked all the same.
+    known.adopt([V1]);
+    looks = 0;
+    let keep = path.join(tmpDir(), 'one');
+    assert.deepEqual(await words(await s.build({ keep }), keep, 'alpha', V1.toLowerCase(), V2.toLowerCase(), 'bravo'), { alpha: [1], [V1.toLowerCase()]: [], [V2.toLowerCase()]: [1], bravo: [2] });
+    // Learned after the last slice, and B made private then: that build is thrown away, and the next one has neither.
+    atEnd = () => {
+      atEnd = undefined;
+      known.adopt([V1, V2]);
+      privateNow = new Set([B]);
+    };
+    looks = 0;
+    keep = path.join(tmpDir(), 'two');
+    assert.deepEqual(await words(await s.build({ keep }), keep, 'alpha', V2.toLowerCase(), 'bravo'), { alpha: [1], [V2.toLowerCase()]: [], bravo: [] });
+    // One at a time.
+    ta.add(user('charlie'), turnEnd);
+    await s.range(A, { fromSeq: 4 });
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 5;
+    }, 'uploaded again');
+    const both = await Promise.allSettled([s.build(), s.build()]);
+    assert.deepEqual(both.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+    assert.match(String((both.find((x) => x.status === 'rejected') as PromiseRejectedResult).reason), /a build is already running/);
+    // The numbers call failing between the snapshot and the run (a new thread has none yet): nothing is left pending.
+    const C = '33333333-cccc-4000-8000-000000000003';
+    new Thread(threadsDir, C).add(user('delta'), turnEnd);
+    recs.set(C, meta(C));
+    await s.range(C, { fromSeq: 1 });
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(C)?.throughSeq ?? -1) >= 1;
+    }, 'the new one uploaded');
+    failNums = true;
+    await assert.rejects(s.build(), /offline/);
+    failNums = false;
+    const after = await s.build();
+    assert.ok('periods' in after, JSON.stringify(after));
   } finally {
     await s.close();
   }
@@ -2573,7 +2670,7 @@ test("every answer of Convex's reaches the index (confirm): an ok with its stret
   await u.run();
   assert.deepEqual(index.confirmedOf(A), { through: 3, high: 3, rev: 1, holes: [] });
   assert.equal(index.dirtyPeriods().length, 1, "the ok's stretch");
-  index.db.exec('UPDATE periods SET dirty = 0');
+  index.db.exec('DELETE FROM dirt');
   a.add(user('four'));
   index.catchUp(A);
   lose = true;

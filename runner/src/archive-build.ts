@@ -2,31 +2,39 @@
 // index's worker (archive-worker.ts), a slice at a time: steps 1, 2, 4 and 5
 // of the outline's "A build" (the hold, forgetGone and the snapshot are
 // ArchiveIndex.buildSnapshot; the nums are the runner's, archive:nums).
+//
+// THE RULE. A finished segment holds only words of text that
+//   (a) this runner scrubbed and uploaded itself: seqs from the thread's
+//       first own seq (firstOwnSeq: past a move-in note) up to what this
+//       index sent;
+//   (b) Convex still holds as far as this runner knows when the build
+//       ENDS: up to Convex's mark of it, in no hole of it;
+//   (c) was checked against every value known, and the private set, as
+//       the main thread knows them when the build ENDS.
+// Anything else is left out or aborts the build (which is then run again,
+// ArchiveSearch.build); leaving text out is always allowed, as the next
+// build and the show step cover it. One mechanism holds it across the
+// build: ArchiveIndex.buildMark(), the values' epochs, the private set and
+// a count of every removal (a row deleted, Convex holding less), taken at
+// the snapshot and compared at the start of every slice and once more at
+// the end (finish), after the main thread has sent its values and swept
+// for private threads (ArchiveSearch.build). Text added meanwhile is not a
+// removal: the build is then an older view, still true, and its days stay
+// dirty. Piece B's upload relies on that last check: nothing of a build
+// goes anywhere before finish() has passed.
+//
 // Each period's segment is written into temporary files under the index's
-// folder (`build/`), removed when the build ends, however it ends, and at
-// the worker's start.
-//
-// Steps 3, 6 and 7 (Convex's live segments, the upload, putSegments and
-// recording the periods clean) are piece B's: until then a finished build
-// is thrown away and its periods stay dirty. Only `tb archive build` and
+// folder (`build/`, the folder 0700, each file 0600), removed when the
+// build ends, however it ends, and at the worker's start. Steps 3, 6 and 7
+// (Convex's live segments, the upload, putSegments and recording the
+// periods clean) are piece B's: until then a finished build is thrown away
+// (or moved to --keep) and its days stay dirty. Only `tb archive build` and
 // tests start one: nothing schedules a build whose result goes nowhere.
-//
-// The rules it keeps, each where it's kept below:
-// - only what Convex holds: seqs up to the thread's `through` (and no
-//   further than this index built), none in a hole (a mixed one may hold
-//   text, so it's indexed: a search shows only what Convex holds);
-// - nothing private: an excluded thread has no rows, and one made private
-//   mid-build aborts it (buildMark);
-// - no known value (inv 5): a row known clean of every value known
-//   (`ze` ≥ newestKnown) is used as it is, any other masked as chunk()
-//   masks it, and found clean, stamped `ze = buildGen`, never above; at the
-//   start of every slice, and at the end, a change to the values aborts it;
-// - left-out notes and withheld rows (no text) aren't indexed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, type ArchiveIndex, type BuildSnapshot, type Hole } from './archive-index.ts';
 import type { Period } from './archive-periods.ts';
-import { PART_BYTES, SegmentError } from './archive-segment.ts';
+import { PART_BYTES } from './archive-segment.ts';
 import { SegmentWriter, type SegmentStats } from './archive-segment-build.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 
@@ -34,9 +42,15 @@ import { SCRUB_RULES_VERSION } from './redaction.ts';
 const ROWS = 256;
 const WRITE_BYTES = 1 << 20;
 
-export type PeriodBuilt = SegmentStats & { t0: number; t1: number | null; threads: number; noNum: number; masked: number; stamped: number; parts: number; ms: number };
+// `empty`: no words in the period to build from: no segment written.
+export type PeriodBuilt = SegmentStats & { t0: number; t1: number | null; threads: number; noNum: number; masked: number; stamped: number; parts: number; ms: number; empty?: true };
 type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: number; g: Generator<void, { stats: SegmentStats }> };
 export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string } | { aborted: string } | { failed: string };
+// What step() says: more to do (undefined), every period written and the
+// final check still to come (finish), or how it ended.
+export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string };
+
+const CHANGED = 'the secret values, the private threads or what Convex holds changed during the build';
 
 /** The build's folder: removed at the worker's start, and when a build ends. */
 export function buildDir(dbFile: string): string {
@@ -48,7 +62,6 @@ export class SegmentBuild {
   private snap: BuildSnapshot;
   private dir: string;
   private runnerId: string;
-  private keep?: string;
   private period = 0;
   private thread = 0;
   private after = -1;
@@ -56,41 +69,43 @@ export class SegmentBuild {
   private periodAt = 0;
   private stats = { masked: 0, stamped: 0, noNum: 0 };
   private done: PeriodBuilt[] = [];
-  // Rows read ahead for the thread being built, last first.
-  private rows: { id: number; ts: number; z: Uint8Array | null; ze: number }[] = [];
+  // The rows next of the thread being built, last first: which, never
+  // their text, read only as each is built (rowText). Kept across slices
+  // only because a slice that starts after any removal aborts.
+  private rows: { id: number; ts: number; text: number; ze: number }[] = [];
   // The period's segment being written out, and a row's words being read.
   private out?: Out;
   private adding?: Generator<void, void>;
+  private over = false;
 
-  constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string; keep?: string }) {
+  constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string }) {
     this.index = index;
     this.snap = snap;
     this.dir = o.dir;
     this.runnerId = o.runnerId;
-    if (o.keep) this.keep = o.keep;
     fs.rmSync(this.dir, { recursive: true, force: true });
-    fs.mkdirSync(this.dir, { recursive: true });
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     // Each period's threads in num order (a segment keys them so); one with no num yet is left out, and said.
     for (const p of snap.periods) p.threads.sort((a, b) => (a.num ?? Infinity) - (b.num ?? Infinity));
   }
 
   /**
-   * About `maxMs` of work: undefined while there's more, else how it ended.
-   * Each piece of work is a row read and masked, 64K characters of its
-   * words (SegmentWriter.adding), or a small piece of writing a period's
-   * segment out (finishing), so a slice runs over by at most one; at least
-   * one a slice, however short (tests give 0).
+   * About `maxMs` of work. Each piece of work is a row read and masked,
+   * 64K characters of its words (SegmentWriter.adding), or a small piece
+   * of writing a period's segment out (finishing), so a slice runs over by
+   * at most one; at least one a slice, however short (tests give 0).
    */
-  step(maxMs: number): BuildResult | undefined {
+  step(maxMs: number): BuildStep {
+    if (this.over) return { failed: 'the build has ended' };
     const started = Date.now();
     try {
-      // Values changed since the snapshot (or a thread made private): nothing of it may go anywhere.
-      if (this.index.buildMark() !== this.snap.mark) return this.end({ aborted: 'the secret values (or the private threads) changed during the build' });
+      // The rule's one check: anything changed since the snapshot that could make what's built untrue.
+      if (this.index.buildMark() !== this.snap.mark) return this.end({ aborted: CHANGED });
       const clean: number[] = [];
       try {
         do {
           const p = this.snap.periods[this.period];
-          if (!p) return this.end({ buildSeq: this.snap.buildSeq, periods: this.done });
+          if (!p) return { ready: true };
           // A big row's words, a stretch a piece of work.
           if (this.adding) {
             if (this.adding.next().done) this.adding = undefined;
@@ -108,7 +123,8 @@ export class SegmentBuild {
           }
           const t = p.threads[this.thread];
           if (!t) {
-            this.startOut(p);
+            if (this.writer.documents) this.startOut(p);
+            else this.periodEmpty(p);
             continue;
           }
           if (t.num === undefined) {
@@ -118,7 +134,6 @@ export class SegmentBuild {
           }
           if (this.after < 0) this.writer.thread(t.num);
           if (!this.rows.length) {
-            // Read ahead, kept across slices: one row a piece of work.
             this.rows = this.index.periodRows(t.n, p, this.after, ROWS).reverse();
             if (!this.rows.length) {
               this.thread++;
@@ -129,9 +144,12 @@ export class SegmentBuild {
           const r = this.rows.pop()!;
           this.after = r.id;
           const seq = Math.floor((r.id % 2 ** 32) / 256);
-          if (seq > t.through || inHole(t.holes, seq) || !r.z) continue;
-          const { raw, masked } = this.index.rowText(r.id, r.z);
-          if (isLeftOutNote(raw)) continue;
+          // (a) and (b): this runner's own text, that Convex holds.
+          if (seq < t.from || seq > t.through || inHole(t.holes, seq) || !r.text) continue;
+          const row = this.index.rowText(r.id);
+          if (!row || isLeftOutNote(row.raw)) continue;
+          const { raw, masked } = row;
+          // (c): known clean of every value known, or masked now and stamped clean if it was.
           let text = raw;
           if (r.ze < this.snap.newestKnown) {
             text = masked();
@@ -148,8 +166,24 @@ export class SegmentBuild {
       }
       return undefined;
     } catch (e) {
-      return this.end({ failed: e instanceof SegmentError ? e.message : e instanceof Error ? e.message : String(e) });
+      return this.end({ failed: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  /**
+   * The end of a build whose every period is written (step said ready),
+   * called once the main thread has sent the values it knows now and
+   * swept for threads made private (ArchiveSearch.build): the rule's last
+   * check, then the result, its files moved to `keep` if asked. Piece B
+   * uploads only after this has passed.
+   */
+  finish(keep?: string): BuildResult {
+    if (this.over || this.snap.periods[this.period]) return this.end({ failed: 'the build is not ready to end' });
+    if (this.index.buildMark() !== this.snap.mark) return this.end({ aborted: CHANGED });
+    const r: BuildResult = { buildSeq: this.snap.buildSeq, periods: this.done };
+    if (!keep) return this.end(r);
+    const moved = moveAll(this.dir, keep);
+    return this.end(moved === true ? { ...r, kept: keep } : { failed: `the segments couldn't be moved to ${keep} (${moved}); none were kept` });
   }
 
   // A period's segment out into its parts, PART_BYTES each but the last, a
@@ -160,7 +194,7 @@ export class SegmentBuild {
       for (let at = 0; at < bytes.length; ) {
         if (out.inPart >= PART_BYTES) {
           this.closeOut();
-          out.fd = fs.openSync(path.join(this.dir, `${p.t0}.${++out.part}`), 'w');
+          out.fd = fs.openSync(path.join(this.dir, `${p.t0}.${++out.part}`), 'wx', 0o600);
           out.inPart = 0;
         }
         const n = Math.min(bytes.length - at, PART_BYTES - out.inPart, WRITE_BYTES - out.used);
@@ -187,9 +221,20 @@ export class SegmentBuild {
     this.closeOut();
     this.done.push({ ...stats, t0: p.t0, t1: p.t1, threads: p.threads.length, ...this.stats, parts: out.part + 1, ms: Date.now() - this.periodAt });
     this.out = undefined;
+    this.next();
+  }
+
+  // Nothing to build from (no thread, or none with words this runner may index): no segment.
+  private periodEmpty(p: BuildSnapshot['periods'][number]): void {
+    this.done.push({ docs: 0, tokens: 0, terms: 0, slots: 0, packings: 0, dictFill: 0, bytes: 0, postingsBytes: 0, t0: p.t0, t1: p.t1, threads: p.threads.length, ...this.stats, parts: 0, ms: Date.now() - this.periodAt, empty: true });
+    this.next();
+  }
+
+  private next(): void {
     this.period++;
     this.thread = 0;
     this.after = -1;
+    this.rows = [];
     this.writer = undefined;
   }
 
@@ -200,29 +245,63 @@ export class SegmentBuild {
     this.out.fd = -1;
   }
 
-  // However it ends, its files go (piece B uploads them first); `keep`
-  // moves them to a folder of the caller's instead (tb archive build --keep).
-  private end(r: BuildResult): BuildResult {
-    this.closeOut();
-    this.snap.periods = [];
-    if (this.keep && 'periods' in r) {
-      fs.mkdirSync(this.keep, { recursive: true });
-      for (const f of fs.readdirSync(this.dir)) fs.renameSync(path.join(this.dir, f), path.join(this.keep, f));
-      r = { ...r, kept: this.keep };
+  // However it ends, its files go (piece B uploads them first, finish() moves them to --keep).
+  private end<R extends BuildResult>(r: R): R {
+    this.over = true;
+    try {
+      this.closeOut();
+    } catch {
+      // Going anyway.
     }
+    this.snap.periods = [];
+    this.rows = [];
     fs.rmSync(this.dir, { recursive: true, force: true });
     return r;
   }
 
-  /** Stopped from outside (the index closing): its files go. */
+  /** Stopped from outside (the index closing, the caller gone): its files go. */
   stop(): void {
-    this.closeOut();
-    fs.rmSync(this.dir, { recursive: true, force: true });
+    this.end({ aborted: 'stopped' });
   }
 }
 
+// Every hole, mixed ones too: a mixed range (two holes joined past 100,
+// convex/archiveFiles.ts) may hold stored text, but also plain gaps whose
+// text Convex doesn't hold, and which are which isn't known here. So what
+// Convex holds inside one isn't findable through segments; only a thread
+// with over 100 holes has one.
 function inHole(holes: Hole[], seq: number): boolean {
-  return holes.some((h) => !h.mixed && h.from <= seq && seq <= h.to);
+  return holes.some((h) => h.from <= seq && seq <= h.to);
+}
+
+// Each file of `from` into `to` (made 0700 if new), renamed, or copied and
+// removed across volumes, each 0600. True, or what went wrong, with every
+// file already moved taken out again so no part of a set is left.
+function moveAll(from: string, to: string): true | string {
+  const moved: string[] = [];
+  try {
+    fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+    for (const f of fs.readdirSync(from)) {
+      const dest = path.join(to, f);
+      if (fs.existsSync(dest)) throw new Error(`${f} is there already`);
+      try {
+        fs.renameSync(path.join(from, f), dest);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+        fs.copyFileSync(path.join(from, f), dest, fs.constants.COPYFILE_EXCL);
+        moved.push(dest);
+        fs.chmodSync(dest, 0o600);
+        fs.rmSync(path.join(from, f));
+        continue;
+      }
+      moved.push(dest);
+      fs.chmodSync(dest, 0o600);
+    }
+    return true;
+  } catch (e) {
+    for (const f of moved) fs.rmSync(f, { force: true });
+    return e instanceof Error ? e.message : String(e);
+  }
 }
 
 /** `tb archive build`'s lines: per period its sizes and timings, never its text. */
@@ -234,6 +313,10 @@ export function formatBuild(r: BuildResult): string {
   const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}, nothing uploaded (piece B)${r.kept ? `, files kept in ${r.kept}` : ''}`];
   for (const p of r.periods) {
     const span = p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`;
+    if (p.empty) {
+      lines.push(`  ${span}: empty (${p.threads} threads${p.noNum ? `, ${p.noNum} with no number yet` : ''}, no words to index), no segment`);
+      continue;
+    }
     lines.push(
       `  ${span}: ${p.threads} threads${p.noNum ? ` (${p.noNum} with no number yet, left out)` : ''}, ${p.docs} rows, ${p.tokens} tokens, ${p.terms} terms`,
       `    ${mib(p.bytes)} in ${p.parts} part${p.parts === 1 ? '' : 's'} (postings ${mib(p.postingsBytes)}), dictionary ${p.slots} slots ${Math.round(p.dictFill * 100)}% full, packed ${p.packings}x`,

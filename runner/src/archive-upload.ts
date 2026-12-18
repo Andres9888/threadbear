@@ -30,7 +30,7 @@
 // this runner finds in it, a tool withheld or a rewind still takes it out.
 import type { Logger } from './log.ts';
 import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
-import { ARCHIVE_FORMAT } from './archive-format.ts';
+import { ARCHIVE_FORMAT, firstOwnSeq } from './archive-format.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 import { BACKFILL_SHARE } from './archive-limits.ts';
 
@@ -125,7 +125,7 @@ export type AddText = { threadId: string; fromSeq: number; toSeq: number; rules:
 // runner's mark): its mark. `notAllowed`: a runner key the owner hasn't
 // allowed. `over`: past the cap or the allowance now. `refused`: for good,
 // for this thread (not its own, or a stretch it can't take).
-export type AddTextAnswer = ({ ok: true; throughSeq: number; usage?: ArchiveUsage } & MarkExtra) | { closed: true } | { stale: true; throughSeq: number } | { refused: string } | { notAllowed: true } | { over: true };
+export type AddTextAnswer = ({ ok: true; throughSeq: number; usage?: ArchiveUsage } & MarkExtra) | { closed: true } | ({ stale: true; throughSeq: number } & MarkExtra) | { refused: string } | { notAllowed: true } | { over: true };
 // `more`: there's more to take out, in another call. `refused`: not this runner's thread.
 // With `keep` (152) the mark stays at -1 with its `high` when nothing's left; without, it's deleted.
 export type DropAnswer = ({ throughSeq: number; more: boolean } & MarkExtra) | { refused: string };
@@ -360,7 +360,7 @@ export class ArchiveUploader {
 
   // The first seq of a thread this runner would send: past its mark, and only its own (after a move).
   private firstToSend(t: UploadState, marks: Map<string, TextMark>): number {
-    return Math.max((marks.get(t.id)?.throughSeq ?? -1) + 1, t.movedIn, 0);
+    return Math.max((marks.get(t.id)?.throughSeq ?? -1) + 1, firstOwnSeq(t.movedIn));
   }
 
   private async pass(): Promise<void> {
@@ -555,7 +555,7 @@ export class ArchiveUploader {
     let from = t.redo ?? Infinity;
     let again: number | undefined;
     if (t.whole) {
-      const own = Math.max(0, t.movedIn);
+      const own = firstOwnSeq(t.movedIn);
       again = t.again;
       if (again) from = Math.min(from, own);
       const mark = marks.get(t.id);
@@ -749,7 +749,7 @@ export class ArchiveUploader {
     if (a.throughSeq < 0) return true;
     await this.deps.source.sent([[t.id, a.throughSeq]]);
     // Uploaded under older rules: dropped (from this runner's own start) before more goes.
-    const own = Math.max(0, t.movedIn);
+    const own = firstOwnSeq(t.movedIn);
     if ((a.rules ?? 0) < SCRUB_RULES_VERSION && a.throughSeq >= own && !(await this.dropFrom(b, t.id, own, marks))) {
       await this.dropRefused(t, marks, now);
       return false;

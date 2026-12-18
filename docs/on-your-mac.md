@@ -1169,14 +1169,15 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   it. With the experiment off, nothing is uploaded.
   For the next stage (search from other computers) the index also keeps,
   in the same file, what Convex says it holds of each thread, each
-  thread's number in Convex, and which periods (before 2024, then each
-  month, this month's weeks, and today) have changed since Convex last
-  had them. `tb archive build [--period <date>] [--keep <folder>]` runs a
+  thread's number in Convex, and which UTC days have changed since
+  Convex last had them (a period, before 2024, then each month, this
+  month's weeks, and today, is to build when any of its days has). `tb archive build [--period <date>] [--keep <folder>]` runs a
   trial build of those periods' search segments (backend API 153) into
   `archive-search/build/`, prints each one's sizes and timings, never its
   text, and deletes the files, or moves them to `--keep`. Nothing builds
-  one on its own and nothing of it is uploaded yet; against an older
-  backend `tb status` says none is built.
+  one on its own and nothing of it is uploaded yet; a period with no
+  words writes none and says it's empty, and one build runs at a time.
+  Against an older backend `tb status` says none is built.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's

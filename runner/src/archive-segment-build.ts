@@ -41,12 +41,11 @@ type Term = {
   df: number;
   // Closed groups: [arena ref, byte length, num] for each.
   groups: number[];
-  // The last closed group's num, and the open group's entries (this thread's).
+  // The last closed group's num, and the open group's entries (this
+  // thread's), four numbers each (key, minute, tf, norm); null when none,
+  // as most terms are most of the time.
   lastNum: number;
-  lo: number[];
-  ts: number[];
-  tf: number[];
-  norm: number[];
+  open: number[] | null;
 };
 
 export type SegmentBuildOptions = {
@@ -88,6 +87,11 @@ export class SegmentWriter {
     this.o = o;
   }
 
+  /** Documents with words so far (none: an empty segment, never written). */
+  get documents(): number {
+    return this.docs;
+  }
+
   /** Postings so far: the arena's size, for the size cap. */
   get bytes(): number {
     return this.arena.length * ARENA_BLOCK;
@@ -109,10 +113,18 @@ export class SegmentWriter {
 
   /** add() a little at a time: it yields after each YIELD_CHARS of text read for words. */
   *adding(seq: number, piece: number, ts: number, text: string): Generator<void, void> {
+    if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(piece) || seq < 0 || piece < 0 || piece > 255 || seq > 0xffffff) throw new SegmentError('a document out of bounds');
     const key = seq * 256 + piece;
-    if (this.num < 0 || key <= this.lastKey || piece > 255 || seq > 0xffffff) throw new SegmentError('documents out of order');
+    if (this.num < 0 || key <= this.lastKey) throw new SegmentError('documents out of order');
     this.lastKey = key;
-    const tokens = new Tokens();
+    // Each word counted as it's read (cut as a query word is).
+    const tf = new Map<string, number>();
+    let count = 0;
+    const tokens = new Tokens((w) => {
+      const cut = cutToken(w);
+      tf.set(cut, (tf.get(cut) ?? 0) + 1);
+      count++;
+    });
     for (let at = 0; at < text.length; ) {
       let to = Math.min(text.length, at + YIELD_CHARS);
       // Never between the halves of a surrogate pair.
@@ -121,59 +133,55 @@ export class SegmentWriter {
       at = to;
       if (at < text.length) yield;
     }
-    const words = tokens.end().map(cutToken);
-    if (!words.length) return;
-    const tf = new Map<string, number>();
-    for (const w of words) tf.set(w, (tf.get(w) ?? 0) + 1);
-    const norm = normOf(words.length);
+    tokens.end();
+    if (!count) return;
+    const norm = normOf(count);
     const minute = minuteOf(ts);
     this.docs++;
-    this.tokens += words.length;
+    this.tokens += count;
     for (const [w, n] of tf) {
       let t = this.terms.get(w);
       if (!t) {
-        t = { df: 0, groups: [], lastNum: 0, lo: [], ts: [], tf: [], norm: [] };
+        t = { df: 0, groups: [], lastNum: 0, open: null };
         this.terms.set(w, t);
       }
-      if (!t.lo.length) this.touched.push(t);
+      if (!t.open) {
+        t.open = [];
+        this.touched.push(t);
+      }
       t.df++;
-      t.lo.push(key);
-      t.ts.push(minute);
-      t.tf.push(Math.min(MAX_TF, n));
-      t.norm.push(norm);
-      if (t.lo.length >= GROUP_ENTRIES) this.close(t);
+      t.open.push(key, minute, Math.min(MAX_TF, n), norm);
+      if (t.open.length >= GROUP_ENTRIES * 4) this.close(t);
     }
   }
 
   // This thread's entries of each term it had, as groups in the arena.
   private flush(): void {
-    for (const t of this.touched) if (t.lo.length) this.close(t);
+    for (const t of this.touched) if (t.open) this.close(t);
     this.touched = [];
   }
 
   private close(t: Term): void {
+    const e = t.open!;
     const out: number[] = [];
     putVar(out, this.num - t.lastNum);
-    putVar(out, t.lo.length);
-    putVar(out, t.ts[0]!);
+    putVar(out, e.length / 4);
+    putVar(out, e[1]!);
     let seq = 0;
-    let minute = t.ts[0]!;
-    for (let i = 0; i < t.lo.length; i++) {
-      const s = Math.floor(t.lo[i]! / 256);
-      const piece = t.lo[i]! % 256;
+    let minute = e[1]!;
+    for (let i = 0; i < e.length; i += 4) {
+      const s = Math.floor(e[i]! / 256);
+      const piece = e[i]! % 256;
       putVar(out, (s - seq) * 2 + (piece ? 1 : 0));
       if (piece) putVar(out, piece);
-      putVar(out, zigzag(t.ts[i]! - minute));
-      out.push(t.tf[i]!, t.norm[i]!);
+      putVar(out, zigzag(e[i + 1]! - minute));
+      out.push(e[i + 2]!, e[i + 3]!);
       seq = s;
-      minute = t.ts[i]!;
+      minute = e[i + 1]!;
     }
     t.groups.push(this.put(out), out.length, this.num);
     t.lastNum = this.num;
-    t.lo = [];
-    t.ts = [];
-    t.tf = [];
-    t.norm = [];
+    t.open = null;
   }
 
   private put(bytes: number[]): number {
@@ -216,17 +224,18 @@ export class SegmentWriter {
   *finishing(write: (bytes: Uint8Array) => void): Generator<void, Finished> {
     this.flush();
     yield;
-    // Each term's place in the postings, and its dictionary entry.
-    const entries: { term: Uint8Array; bytes: Uint8Array }[] = [];
-    const lists: { t: Term; skip: number[] }[] = [];
+    // Each term's place in the postings, and its dictionary entry (whose
+    // bytes start with the term). In the map's order: the format needs no
+    // order, so nothing is sorted. Each term goes from the map as its entry
+    // is made, so the two are never both whole.
+    let entries: Uint8Array[] | null = [];
+    const lists: { groups: number[]; skip: number[] }[] = [];
     let offset = 0;
     let dictBytes = 0;
-    const sorted = [...this.terms.keys()].sort();
-    yield;
     let n = 0;
-    for (const w of sorted) {
+    for (const [w, t] of this.terms) {
       if (++n % YIELD_TERMS === 0) yield;
-      const t = this.terms.get(w)!;
+      this.terms.delete(w);
       const term = utf8(w);
       let len = 0;
       for (let i = 1; i < t.groups.length; i += 3) len += t.groups[i]!;
@@ -258,14 +267,15 @@ export class SegmentWriter {
       } else {
         putVar(head, offset);
         entry = Uint8Array.from(head);
-        lists.push({ t, skip });
+        lists.push({ groups: t.groups, skip });
         offset += total;
       }
       if (entry.length > MAX_ENTRY) throw new SegmentError(`a dictionary entry of ${entry.length} bytes`);
-      entries.push({ term, bytes: entry });
+      entries.push(entry);
       dictBytes += entry.length;
     }
-    let slots = this.o.slots ?? Math.max(MIN_SLOTS, Math.ceil(dictBytes / FILL_BYTES), Math.ceil(entries.length / FILL_TERMS));
+    const terms = entries.length;
+    let slots = this.o.slots ?? Math.max(MIN_SLOTS, Math.ceil(dictBytes / FILL_BYTES), Math.ceil(terms / FILL_TERMS));
     const home = this.o.home ?? homeSlot;
     let packed: Uint8Array | undefined;
     let seed = 0;
@@ -277,6 +287,7 @@ export class SegmentWriter {
       packed = yield* pack(entries, slots, (term) => home(seed, term, slots));
       yield;
     }
+    entries = null;
     if (!packed) throw new SegmentError(`the dictionary didn't pack in ${packings} tries`);
     const postingsStart = SLOT_BYTES * (slots + 2);
     const bytes = postingsStart + offset;
@@ -301,50 +312,52 @@ export class SegmentWriter {
     write(frontBytes(header));
     write(packed);
     let since = 0;
-    for (const { t, skip } of lists) {
+    for (const { groups, skip } of lists) {
       if (skip.length) write(Uint8Array.from(skip));
-      for (let i = 0; i < t.groups.length; i += 3) {
-        write(this.slice(t.groups[i]!, t.groups[i + 1]!));
-        since += t.groups[i + 1]!;
+      for (let i = 0; i < groups.length; i += 3) {
+        write(this.slice(groups[i]!, groups[i + 1]!));
+        since += groups[i + 1]!;
         if (since >= YIELD_BYTES) {
           since = 0;
           yield;
         }
       }
     }
-    return { header, stats: { docs: this.docs, tokens: this.tokens, terms: entries.length, slots, packings, dictFill: dictBytes / (slots * SLOT_BYTES), bytes, postingsBytes: offset } };
+    return { header, stats: { docs: this.docs, tokens: this.tokens, terms, slots, packings, dictFill: dictBytes / (slots * SLOT_BYTES), bytes, postingsBytes: offset } };
   }
 }
 
 // One pass: slot i takes what slot i-1 passed on (it must all fit), then
 // its own entries, and passes on what doesn't fit to i+1 (the last slot's
 // to the extra one). Undefined when a slot can't hold what it was passed.
-function* pack(entries: { term: Uint8Array; bytes: Uint8Array }[], slots: number, home: (term: Uint8Array) => number): Generator<void, Uint8Array | undefined> {
-  const own: { term: Uint8Array; bytes: Uint8Array }[][] = Array.from({ length: slots }, () => []);
+function* pack(entries: Uint8Array[], slots: number, home: (term: Uint8Array) => number): Generator<void, Uint8Array | undefined> {
+  const own: Uint8Array[][] = Array.from({ length: slots }, () => []);
   for (let i = 0; i < entries.length; i++) {
     if (i && i % YIELD_TERMS === 0) yield;
     const e = entries[i]!;
-    own[home(e.term)]!.push(e);
+    own[home(e.subarray(1, 1 + e[0]!))]!.push(e);
   }
   yield;
   const out = new Uint8Array((slots + 1) * SLOT_BYTES);
-  let passed: { bytes: Uint8Array }[] = [];
+  let passed: Uint8Array[] = [];
   for (let i = 0; i <= slots; i++) {
     if (i && i % YIELD_SLOTS === 0) yield;
     let at = i * SLOT_BYTES;
     const end = at + SLOT_BYTES;
     for (const e of passed) {
-      if (at + e.bytes.length > end) return undefined;
-      out.set(e.bytes, at);
-      at += e.bytes.length;
+      if (at + e.length > end) return undefined;
+      out.set(e, at);
+      at += e.length;
     }
     passed = [];
     for (const e of own[i] ?? []) {
-      if (at + e.bytes.length <= end) {
-        out.set(e.bytes, at);
-        at += e.bytes.length;
+      if (at + e.length <= end) {
+        out.set(e, at);
+        at += e.length;
       } else passed.push(e);
     }
+    // Done with: let it go as the pass moves on.
+    if (i < slots) own[i] = [];
   }
   return passed.length ? undefined : out;
 }

@@ -32,7 +32,7 @@ import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
-import type { BuildResult } from './archive-build.ts';
+import type { BuildResult, BuildStep } from './archive-build.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -55,7 +55,9 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'sent'; marks: [string, number][]; doubt?: boolean }
   | { kind: 'confirm'; marks: Confirm[]; stretch?: { id: string; from: number; to: number }; complete?: boolean }
   | { kind: 'buildStart'; at?: number }
-  | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; keep?: string }
+  | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string }
+  | { kind: 'buildEnd'; keep?: string }
+  | { kind: 'buildCancel' }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
@@ -306,6 +308,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
   };
   private uploader?: ArchiveUploader;
+  // A segment build under way (build): one at a time.
+  private buildingNow = false;
   private index: Side;
   private query: Side;
   private writing = true;
@@ -397,31 +401,70 @@ export class ArchiveSearch implements ArchiveToolControl {
    * A build of index segments into temporary files (archive-build.ts;
    * `tb archive build`): every dirty period, or the one holding `at` (ms
    * since 1970). Piece B uploads them; until then each is thrown away (or
-   * kept in `keep`) and its period stays dirty. Waits out the hold at a
-   * start; built again from its snapshot when the values change under it,
-   * up to BUILD_TRIES times.
+   * kept in `keep`) and its days stay dirty. One at a time, from its
+   * snapshot to its end. Waits out the hold at a start. Before the
+   * snapshot and again before the end, the values known now go to the
+   * worker and every thread is looked at for being private (fresh: the
+   * rule's (c), archive-build.ts); anything changed under it, it's built
+   * again from a new snapshot, up to BUILD_TRIES times.
    */
   async build(o: { at?: number; keep?: string } = {}): Promise<BuildResult> {
     const backend = this.deps.text?.backend();
     if (!this.writing || !this.index.ready) throw new Error("the thread index isn't running here (thread search is off, or another runner writes it)");
     if (!backend || backend === 'tooOld' || !backend.nums) throw new Error(SEGMENTS_TOO_OLD);
-    let last: BuildResult = { aborted: 'not started' };
-    for (let tries = 0; tries < BUILD_TRIES; tries++) {
-      type Start = { wait: number } | { buildSeq: number; periods: number; needNums: string[] };
-      let start: Start;
-      for (;;) {
-        start = await this.index.call<Start>({ kind: 'buildStart', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
-        if (!('wait' in start)) break;
-        const wait = start.wait;
-        await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
+    if (this.buildingNow) throw new Error('a build is already running');
+    this.buildingNow = true;
+    try {
+      let last: BuildResult = { aborted: 'not started' };
+      for (let tries = 0; tries < BUILD_TRIES; tries++) {
+        let started = false;
+        try {
+          await this.freshForBuild();
+          type Start = { wait: number } | { buildSeq: number; periods: number; needNums: string[] };
+          let start: Start;
+          for (;;) {
+            start = await this.index.call<Start>({ kind: 'buildStart', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
+            if (!('wait' in start)) break;
+            const wait = start.wait;
+            await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
+          }
+          started = true;
+          // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
+          const nums: { threadId: string; num: number }[] = [];
+          for (let i = 0; i < start.needNums.length; i += NUMS_A_CALL) nums.push(...(await backend.nums(start.needNums.slice(i, i + NUMS_A_CALL))));
+          const ran = await this.index.call<BuildStep>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '' }, BUILD_MS);
+          if (ran && 'ready' in ran) {
+            // The end: fresh values and the private sweep again, then the worker's last check.
+            await this.freshForBuild();
+            last = await this.index.call<BuildResult>({ kind: 'buildEnd', ...(o.keep ? { keep: o.keep } : {}) }, 5 * 60_000);
+          } else last = ran ?? { failed: 'no answer' };
+          started = false;
+          if (!('aborted' in last)) return last;
+        } finally {
+          // Failed or timed out between the snapshot and the end: the worker forgets it (and its files).
+          if (started) await this.index.call<void>({ kind: 'buildCancel' }, 30_000).catch(() => undefined);
+        }
       }
-      // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
-      const nums: { threadId: string; num: number }[] = [];
-      for (let i = 0; i < start.needNums.length; i += NUMS_A_CALL) nums.push(...(await backend.nums(start.needNums.slice(i, i + NUMS_A_CALL))));
-      last = await this.index.call<BuildResult>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '', ...(o.keep ? { keep: o.keep } : {}) }, BUILD_MS);
-      if (!('aborted' in last)) return last;
+      return last;
+    } finally {
+      this.buildingNow = false;
     }
-    return last;
+  }
+
+  // Every thread looked at for being private now, not at the last minute's
+  // sweep (exclude goes to the worker); then, once every folder's secrets
+  // have been read, the values known this moment to the worker. Its
+  // messages are read in order, so what comes next sees both.
+  private async freshForBuild(): Promise<void> {
+    if (this.deps.isPrivate) {
+      const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
+      for (let i = 0; i < ids.length; i += SWEEP_CHUNK) {
+        if (i) await new Promise((r) => setImmediate(r));
+        for (const id of ids.slice(i, i + SWEEP_CHUNK)) if (this.deps.isPrivate(id) === true) this.exclude(id);
+      }
+    }
+    if (!(await this.deps.known.settled(30_000))) throw new Error('the secret values are still being read; try again');
+    this.sendValues();
   }
 
   private get searchMs(): number {
