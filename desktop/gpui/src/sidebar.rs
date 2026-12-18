@@ -470,6 +470,8 @@ impl MenuRow {
 #[derive(Clone, Debug)]
 pub(crate) enum MenuAction {
     Star(bool),
+    /// New task linked to the thread (inbox_priority.rs).
+    TrackAsTask,
     Archive,
     Unarchive,
     /// Back to the inbox, labelled a wrong hide (quiet_inbox.rs).
@@ -1629,6 +1631,7 @@ impl Threadbear {
             // A box over the window, so the thread isn't opened to rename it
             // (header.rs). Clicking the bar's title still edits it in place.
             MenuAction::Rename => self.rename_in_box(id, window, cx),
+            MenuAction::TrackAsTask => self.track_thread_as_task(&id, window, cx),
             MenuAction::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
             // BearDock isn't in this app yet, so a thread opens in the main pane.
             MenuAction::OpenInPanel => self.open_thread_in_panel(id, cx),
@@ -1714,6 +1717,7 @@ impl Threadbear {
                 MenuRow::item("Star", "star", MenuAction::Star(true))
             },
         ]);
+        rows.extend(self.thread_task_menu_row(t));
         rows.push(MenuRow::submenu(
             "Hibernate",
             "moon.zzz",
@@ -1866,12 +1870,20 @@ impl Threadbear {
     }
 
     fn sort_menu_rows(&self) -> Vec<MenuRow> {
+        // Priority first goes by tasks, so only with the Tasks page on.
+        let tasks = self.task_workspace_on();
         std::iter::once(MenuRow::heading("Sort by"))
-            .chain(InboxOrder::ALL.into_iter().map(|order| {
-                let mut row = MenuRow::item(order.title(), order.symbol(), MenuAction::Sort(order));
-                row.checked = order == self.sidebar.order;
-                row
-            }))
+            .chain(
+                InboxOrder::ALL
+                    .into_iter()
+                    .filter(move |o| *o != InboxOrder::Priority || tasks)
+                    .map(|order| {
+                        let mut row =
+                            MenuRow::item(order.title(), order.symbol(), MenuAction::Sort(order));
+                        row.checked = order == self.sidebar.order;
+                        row
+                    }),
+            )
             .collect()
     }
 
@@ -3323,7 +3335,11 @@ impl Threadbear {
 
     /// `InboxOrderMenu`: the sort button at the end of the Inbox heading.
     fn render_sort_button(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let order = self.sidebar.order;
+        // Priority first with the Tasks page off sorts as Needs you first.
+        let order = match self.sidebar.order {
+            InboxOrder::Priority if !self.task_workspace_on() => InboxOrder::NeedsYou,
+            order => order,
+        };
         self.render_inbox_menu_button(
             "sort-inbox",
             "arrow.up.arrow.down",
@@ -3827,9 +3843,16 @@ impl Threadbear {
             .event_watch
             .as_ref()
             .filter(|watch| mode == RowMode::Hibernating && !watch.stopped && !t.is_remote());
+        // The thread's most pressing open task, as a pill before the place
+        // (inbox_priority.rs): not on a nested thread's line, a watch's, or
+        // an archived row.
+        let task_pill = (child.is_none() && watch.is_none() && !t.is_archived())
+            .then(|| self.render_row_task_pill(&t.id, cx))
+            .flatten();
         let second_line = h_flex()
             .items_baseline()
             .gap(px(6.))
+            .children(task_pill)
             .child(match (watch, child) {
                 (Some(watch), _) => div()
                     .id(place_id)
@@ -5795,11 +5818,18 @@ pub(crate) fn automation(
                         .menu
                         .as_ref()
                         .ok_or_else(|| format!("no menu showing to pick {title:?}"))?;
-                    let row = m
-                        .rows
-                        .iter()
-                        .find(|r| r.title == title)
-                        .ok_or_else(|| format!("no row {title}"))?;
+                    // "Priority > High": a line in a submenu, by its path.
+                    let mut rows = &m.rows;
+                    let mut found = None;
+                    for part in title.split(" > ") {
+                        let row = rows
+                            .iter()
+                            .find(|r| r.title == part)
+                            .ok_or_else(|| format!("no row {part}"))?;
+                        rows = &row.children;
+                        found = Some(row);
+                    }
+                    let row = found.ok_or_else(|| format!("no row {title}"))?;
                     // `trailing`: the line's button at its right end instead
                     // (the Hibernate presets' "Or if inbox empties").
                     let action = if cmd["trailing"].as_bool() == Some(true) {

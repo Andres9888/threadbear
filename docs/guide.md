@@ -38,7 +38,17 @@ in that rail has its name under it. In a window too short for all of them,
 the names go and the icons stay, with their names in their tooltips.
 The arrows at the end of the Inbox heading
 sort it newest first or oldest first instead, which is handy for working
-through a long inbox from the bottom up. Whatever the order, a thread that's
+through a long inbox from the bottom up. With Tasks on, **Priority first**
+goes by the task linked to each thread: urgent, overdue or due today first,
+then high, then due in the next three days, then medium. Threads with a
+low-priority task or none keep the Needs you first order below them. A
+subtask with no priority or due date of its own takes its parent's. A thread
+whose task has a priority or due date shows it as a small pill at the start
+of its second line (priority bars or a red **!**, the task's number, and the
+day it's due, amber today and red when late); click it to open the task.
+Right-click a thread for **Priority** to change its task's (a heading per
+task when it has several), or **Track as Task…** on one with no task, which
+opens New task with the thread's title, linked to it when you save. Whatever the order, a thread that's
 stopped mid-turn on a card for you (a password, a question, a permission)
 stays at the top, as the card closes if nobody answers it. The icon left
 of the arrows groups the Inbox by project, folder or machine (machine once

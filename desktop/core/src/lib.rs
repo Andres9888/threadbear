@@ -36,6 +36,7 @@ pub mod highlights;
 pub mod home;
 pub mod html_tags;
 pub mod inbox;
+pub mod inbox_priority;
 pub mod inline_chips;
 pub mod investigate;
 pub mod juice;

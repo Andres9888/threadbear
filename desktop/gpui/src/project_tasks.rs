@@ -175,6 +175,9 @@ pub(crate) struct TasksState {
     pub(crate) last_undo: Option<TaskUndo>,
     next_undo: u64,
     pub(crate) generation: u64,
+    /// Each thread's most pressing open task, for the Inbox's rows and its
+    /// Priority first order (inbox_priority.rs), and what it was built from.
+    pub(crate) thread_index: crate::inbox_priority::ThreadIndexCache,
     list_generation: u64,
     updated_during_load: HashSet<String>,
     optimistic_during_load: HashMap<String, ProjectTask>,

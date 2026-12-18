@@ -186,6 +186,9 @@ pub(crate) struct TaskCapture {
     _keys: Option<Subscription>,
     saving: bool,
     error: Option<String>,
+    /// The thread it was opened for (a row's Track as Task…): the new task
+    /// is linked to it.
+    thread_id: Option<String>,
     /// The ⌘-held keys were on show when it last drew.
     hints_shown: bool,
 }
@@ -275,6 +278,7 @@ impl TaskCapture {
             _keys: keys,
             saving: false,
             error: None,
+            thread_id: None,
             hints_shown: false,
         }
     }
@@ -829,6 +833,9 @@ impl TaskCapture {
         }
         if let Some(due) = self.due {
             params["due"] = json!(due.format("%Y-%m-%d").to_string());
+        }
+        if let Some(thread) = &self.thread_id {
+            params["threadId"] = json!(thread);
         }
         let going = crate::call_action(app.read(cx).client.clone(), "tasks.create", params);
         self.saving = true;
@@ -1617,6 +1624,31 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_task_capture_linked(text, projects, why, None, window, cx);
+    }
+
+    /// New task for a thread (its row's Track as Task…), linked to it on save.
+    pub(crate) fn show_task_capture_for_thread(
+        &mut self,
+        text: &str,
+        projects: Vec<String>,
+        thread_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let projects = suggested_projects(&projects, None, |id| self.live_project(id), 12);
+        self.show_task_capture_linked(text, projects, None, Some(thread_id), window, cx);
+    }
+
+    fn show_task_capture_linked(
+        &mut self,
+        text: &str,
+        projects: Vec<String>,
+        why: Option<&'static str>,
+        thread_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.task_workspace_on() || window.has_active_dialog(cx) {
             return;
         }
@@ -1624,6 +1656,7 @@ impl Threadbear {
         let view = cx.new(|cx| {
             let mut form = TaskCapture::new(app, true, window, cx);
             form.prefill(text, projects, why, window, cx);
+            form.thread_id = thread_id;
             form
         });
         let body = view.read(cx).body.clone();
