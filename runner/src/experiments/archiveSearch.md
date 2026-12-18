@@ -4,7 +4,7 @@ name: Thread search
 title: Agents search every word of this computer's threads, tool output included
 added: 2026-12-18
 on: false
-reminder: 00000000
+reminder: 2e0613d3
 ---
 
 ## What it does
