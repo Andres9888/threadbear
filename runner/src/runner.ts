@@ -184,7 +184,6 @@ import { describeWatch, type EventWatch } from './event-watch.ts';
 import { eventWatchesPart, type EventWatchesPart } from './runner/event-watches.ts';
 import { hibernationPart, leastAuthority, type HibernationPart } from './runner/hibernation.ts';
 import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
-import { experimentOn } from './experiments.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { councilPart, type CouncilPart, type CouncilRun } from './runner/council.ts';
@@ -3903,10 +3902,10 @@ export class Runner {
       // Mike's words reached the agent (Gemini's sixth review): not before.
       if (rt.turn?.freshWork) rt.turn.clearsCarry = true;
       // Recheck after pool selection and setup. A different provider has
-      // different billing, and a queued message can outlive the experiment.
+      // different billing, and the model may have changed while it queued.
       if (msg.fastOnce) {
         const login = this.accounts.get(rec.accountId);
-        if (login?.provider === msg.fastOnce && rec.provider === msg.fastOnce && experimentOn(this.cfg.home, 'sendFastOnce') &&
+        if (login?.provider === msg.fastOnce && rec.provider === msg.fastOnce &&
             modelRow(login, rec.model ?? login.defaultModel)?.supportsFastMode) {
           input.fastOnce = true;
         } else {

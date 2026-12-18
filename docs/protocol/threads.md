@@ -78,7 +78,7 @@ deleted when the command finishes, cancels, expires or lapses.
 
 ## Send fast once
 
-With the sendFastOnce experiment, the desktop may give a local
+The desktop may give a local
 `threads.create` or `threads.send` the provider in `fastOnce`. Only the
 owner can request it. An ordinary send omits it. It applies to one new
 turn, never to steering, a thread preference, a schedule or a different

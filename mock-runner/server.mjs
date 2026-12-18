@@ -568,7 +568,6 @@ function mockExperiments() {
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
     ...(process.env.TB_MOCK_SVG_PREVIEWS ? ['svgPreviews'] : []),
-    ...(process.env.TB_MOCK_SEND_FAST ? ['sendFastOnce'] : []),
   ];
 }
 

@@ -1981,7 +1981,7 @@ To hide the arrow, turn off Settings > Appearance > Message box > Show
 the corner arrow on Send. Right-clicking Send still opens the same menu.
 A schedule sends only words, so pictures in the box stay there.
 
-With the **Send fast once** experiment, open the Send menu on a local, idle
+For one quicker reply, open the Send menu on a local, idle
 thread or a new one with a draft. If the model supports Fast, **Send fast
 once** sends immediately and applies only to that reply. Claude uses paid
 credits and Codex uses more of your allowance. Return sends as usual.
