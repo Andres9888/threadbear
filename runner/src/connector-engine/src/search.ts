@@ -241,7 +241,8 @@ function stem(word: string): string {
 /** How many of the keywords appear in the text, by stem. */
 export function matchCount(text: string, kw: readonly string[]): number {
   const stems = new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map(stem));
-  const near = (part: string) => [...stems].some((s) => s.length > 3 && part.length > 3 && (s.startsWith(part) || part.startsWith(s)));
+  // One word as the start of another counts from five letters up: "stan" is not "stanley".
+  const near = (part: string) => [...stems].some((s) => Math.min(s.length, part.length) >= 5 && (s.startsWith(part) || part.startsWith(s)));
   let count = 0;
   for (const keyword of kw) {
     const parts = (keyword.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map(stem);
@@ -250,9 +251,26 @@ export function matchCount(text: string, kw: readonly string[]): number {
   return count;
 }
 
+/** Markdown links as their text: "[the plan](https://…)" becomes "the plan". */
+function linkText(text: string): string {
+  return text.replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, "$1");
+}
+
+/** Text for a snippet, without the link addresses that would fill it. */
+function withoutAddresses(text: string): string {
+  return (
+    linkText(text)
+      // Slack's <https://…|label> and <@U123|name>, then a bare <https://…>.
+      .replace(/<[^<>|\s]+\|([^<>]*)>/g, "$1")
+      .replace(/<https?:\/\/[^<>\s]*>/g, "")
+      // A long address left on its own keeps only where it leads.
+      .replace(/https?:\/\/(?:www\.)?([^\s/?#]+)\S*/g, (url: string, host: string) => (url.length > 40 ? `${host}/…` : url))
+  );
+}
+
 /** The text on one line, cut to about `width` characters around the first keyword in it. */
 export function snippetAround(text: string, kw: readonly string[], width = SNIPPET_CHARS): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = withoutAddresses(text).replace(/\s+/g, " ").trim();
   if (flat.length <= width) return flat;
   const lower = flat.toLowerCase();
   let at = -1;
@@ -391,7 +409,7 @@ function calendarSource(service: Service): Source {
           ref: `${service.prefix}:${str(event.eventId)}`,
           title: summary || "(no title)",
           ...(DAY.test(start) ? { day: start } : { at }),
-          snippet: [location ? `at ${location.slice(0, 80)}` : "", guests ? `${guests} guests` : ""].filter(Boolean).join(" · "),
+          snippet: [location ? `at ${withoutAddresses(location).slice(0, 80)}` : "", guests ? `${guests} guests` : ""].filter(Boolean).join(" · "),
           matches,
           score: matches * 10 + matchCount(summary, ctx.kw) * 3 + recency(at, ctx.now),
         };
@@ -770,11 +788,13 @@ export async function runSearch(rawArgs: unknown, services: readonly Service[], 
   );
 
   // The same invite in two accounts (same title, same minute) shows once.
+  // A source left with nothing that way isn't one where nothing was found.
   const shown = new Map<string, { hit: Hit; label: string }>();
+  const folded = new Set<Source>();
   for (const result of results) {
     const { twins, label } = result.source;
-    if (!twins) continue;
-    result.hits = result.hits.filter((hit) => {
+    if (!twins || !result.hits.length) continue;
+    const kept = result.hits.filter((hit) => {
       if (hit.at === undefined) return true;
       const key = `${twins}|${hit.title.trim().toLowerCase()}|${Math.floor(hit.at / 60_000)}`;
       const first = shown.get(key);
@@ -782,13 +802,17 @@ export async function runSearch(rawArgs: unknown, services: readonly Service[], 
       else if (first.label !== label) first.hit.also = [...(first.hit.also ?? []), label];
       return !first || first.label === label;
     });
+    if (!kept.length) folded.add(result.source);
+    result.hits = kept;
   }
 
   const lines = [`Keywords: ${base.kw.join(", ")}`];
   const empty: string[] = [];
   for (const { source, hits, error } of results) {
     if (error !== undefined) failed.push(`${source.label} (${error})`);
-    else if (!hits.length) empty.push(source.label);
+    else if (!hits.length) {
+      if (!folded.has(source)) empty.push(source.label);
+    }
     else {
       lines.push(`## ${source.label}${hits.length > limit ? ` (top ${limit} of ${hits.length})` : ""}`);
       for (const hit of hits.slice(0, limit)) lines.push(...hitLines(hit, timeZone));
@@ -881,9 +905,11 @@ async function openGmail(call: Ctx["call"], id: string, timeZone: string): Promi
   const parts = messages.map((message) => {
     const at = time(message.date);
     const files = list(message.attachments).map((file) => str(record(file).filename)).filter(Boolean);
+    // A calendar invitation repeats each link as a google.com/url redirect to it.
+    const body = str(message.body).replace(/(https?:\/\/\S+)\s+<?https:\/\/www\.google\.com\/url\?q=[^\s>]*>?/g, "$1");
     return [
       `--- ${at === undefined ? str(message.date) : localTime(at, timeZone)} · ${str(message.from)}`,
-      withoutQuotes(str(message.body)),
+      withoutQuotes(body),
       ...(files.length ? [`Attachments: ${files.join(", ")}`] : []),
     ].join("\n");
   });
@@ -923,7 +949,7 @@ async function openChat(call: Ctx["call"], rest: string, timeZone: string): Prom
     const sent = typeof message.sentAt === "number" ? message.sentAt : undefined;
     const files = list(message.attachments).map((file) => str(record(file).fileName)).filter(Boolean);
     return (
-      `${sent === undefined ? "" : `${localTime(sent, timeZone)} `}${message.isFromMe ? "me" : str(message.senderName) || "?"}: ${str(message.body)}` +
+      `${sent === undefined ? "" : `${localTime(sent, timeZone)} `}${message.isFromMe ? "me" : str(message.senderName) || "?"}: ${linkText(str(message.body))}` +
       (files.length ? ` [files: ${files.join(", ")}]` : "") +
       (sent === at ? "  <- this message" : "")
     );
@@ -947,7 +973,7 @@ async function openNotion(call: Ctx["call"], id: string): Promise<Opened> {
   const to = whole.lastIndexOf("</content>");
   const content = from >= 0 && to > from ? whole.slice(from + "<content>".length, to) : whole;
   // A recorded call's transcript is mostly the address behind each line.
-  const text = content.replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, "$1").trim();
+  const text = linkText(content).trim();
   return { title: str(data.title) || "Notion page", text };
 }
 

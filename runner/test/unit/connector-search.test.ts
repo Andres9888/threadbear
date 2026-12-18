@@ -76,11 +76,27 @@ test('keywords come from the question: names, numbers and long words, in the ord
 test('keyword overlap counts by stem, and a snippet is cut around the first keyword', () => {
   assert.equal(matchCount('Ana booked the studios for recording', ['studio', 'record', 'budget']), 2);
   assert.equal(matchCount('nothing here', ['studio']), 0);
+  // A short name isn't a longer one: a word counts as the start of another from five letters up.
+  assert.equal(matchCount('Chat with Joan Lee', ['Joanna']), 0);
+  assert.equal(matchCount('Joanna called', ['Joan']), 0);
+  assert.equal(matchCount('two recordings of it', ['record']), 1);
+  assert.equal(matchCount('the budgeting meeting', ['budget']), 1);
   const long = 'x'.repeat(400) + ' the studio is booked ' + 'y'.repeat(400);
   const cut = snippetAround(long, ['studio'], 220);
   assert.match(cut, /^….*studio.*…$/);
   assert.ok(cut.length <= 222);
   assert.equal(snippetAround('short  text\nhere', ['x']), 'short text here');
+});
+
+test('a snippet spends its room on words, not on link addresses', () => {
+  const long = 'https://www.example.com/pages/studio-budget-2027-final-version-abc123?view=full';
+  assert.equal(snippetAround(`[The plan](${long}) is ready, ![chart](https://example.com/c.png) attached`, []), 'The plan is ready, chart attached');
+  assert.equal(snippetAround(`See <${long}|the budget doc> and <${long}> from <@U01|ana> in <#C01|studio>`, []), 'See the budget doc and from ana in studio');
+  assert.equal(snippetAround(`Notes are at ${long} for you`, []), 'Notes are at example.com/… for you');
+  assert.equal(snippetAround('Short ones stay: https://example.com/a', []), 'Short ones stay: https://example.com/a');
+  // The keyword is found in what is left, so the cut lands on words.
+  const cut = snippetAround(`${`[a](${long}) `.repeat(40)} the studio is booked ${'y'.repeat(300)}`, ['studio']);
+  assert.match(cut, /^… ?(?:a )+the studio is booked y+…$/);
 });
 
 // ------------------------------------------------------------------ Gmail
@@ -278,7 +294,7 @@ test('Messages: one ask with the keywords joined, cut to the dates, one hit per 
     {
       search_messages: () => ({
         results: [
-          message(chat, 'Ana', at, 'The studio budget is fine by me'),
+          message(chat, 'Ana', at, '[The studio](https://example.com/s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) budget is fine by me'),
           message(chat, 'Ana', at + 10 * 60_000, 'studio budget again'),
           message(chat, 'Ana', at + 3 * 3_600_000, 'About the studio'),
           message('signal:group-1', 'Studio crew', at - 40 * DAY, 'old studio budget chat', { isGroup: true }),
@@ -294,6 +310,7 @@ test('Messages: one ask with the keywords joined, cut to the dates, one hit per 
   const lines = text.split('\n').filter((l) => l.startsWith('- '));
   assert.equal(lines[0], `- Chat with Ana (whatsapp) · Ana · 2026-12-10 10:00 · +1 similar [chats:${chat}@${at}]`);
   assert.match(text, /· me · 2026-12-10 15:00 \[/);
+  assert.match(text, /\n {2}The studio budget is fine by me\n/);
   assert.equal(lines.length, 3);
   assert.doesNotMatch(text, /Studio crew/);
   assert.deepEqual(splitMessageRef(`${chat}@${at}`), { chat, at });
@@ -353,7 +370,10 @@ test('the same invite in two accounts shows once, marked as also in the other', 
   const text = await search({ query: 'studio tour', keywords: ['studio'] }, [personal, work]);
   assert.match(text, /- Invitation: Studio tour · Ana · 2026-12-17 09:30 · also in Gmail \(work\) \[gmail:p1\]/);
   assert.doesNotMatch(text, /mail2:w1/);
-  assert.match(text, /Nothing found in: Gmail \(work\)\./);
+  // Everything the work mailbox had is shown under the other one, so it isn't "nothing found".
+  assert.doesNotMatch(text, /Nothing found in/);
+  const quiet = gmail('mail3', () => ({ threads: [] }), 'Gmail (old)');
+  assert.match(await search({ query: 'studio tour', keywords: ['studio'] }, [personal, work, quiet]), /Nothing found in: Gmail \(old\)\.\n/);
 });
 
 test('limit is per source, four by default and ten at most, and the heading says how many there were', async () => {
@@ -490,7 +510,7 @@ test('open: a mail thread shows each message once, without the quoted history', 
       get_thread: () => ({
         threadId: 't1',
         messages: [
-          { messageId: 'm1', date: 'Thu, 17 Dec 2026 01:30:00 +0000', from: 'Ana Lee <ana@example.com>', to: 'sam@example.com', subject: 'Studio budget', body: 'Here is the budget.\n\nAna', attachments: [{ filename: 'budget.pdf', mimeType: 'application/pdf', size: 10 }] },
+          { messageId: 'm1', date: 'Thu, 17 Dec 2026 01:30:00 +0000', from: 'Ana Lee <ana@example.com>', to: 'sam@example.com', subject: 'Studio budget', body: 'Here is the budget.\r\nJoin: https://meet.example.com/abc-defg\t\r\nhttps://www.google.com/url?q=https%3A%2F%2Fmeet.example.com%2Fabc-defg&sa=D&ust=1\r\n\r\nAna', attachments: [{ filename: 'budget.pdf', mimeType: 'application/pdf', size: 10 }] },
           {
             messageId: 'm2',
             date: 'Thu, 17 Dec 2026 02:00:00 +0000',
@@ -507,7 +527,7 @@ test('open: a mail thread shows each message once, without the quoted history', 
   assert.deepEqual(mail.calls[0], { tool: 'get_thread', args: { threadId: 't1' } });
   assert.equal(
     opened.text.split('\n').slice(2).join('\n'),
-    'Subject: Studio budget\n\n--- 2026-12-17 09:30 · Ana Lee <ana@example.com>\nHere is the budget.\n\nAna\nAttachments: budget.pdf\n\n--- 2026-12-17 10:00 · Sam <sam@example.com>\nLooks right.\nYes to that.',
+    'Subject: Studio budget\n\n--- 2026-12-17 09:30 · Ana Lee <ana@example.com>\nHere is the budget.\nJoin: https://meet.example.com/abc-defg\n\nAna\nAttachments: budget.pdf\n\n--- 2026-12-17 10:00 · Sam <sam@example.com>\nLooks right.\nYes to that.',
   );
 });
 
@@ -544,13 +564,13 @@ test('open: a chat is read from ten minutes before the message, and an old messa
   const at = Date.UTC(2026, 11, 10, 2, 0, 0);
   const chat = 'whatsapp:6100000001@lid';
   const line = (sentAt: number, body: string, isFromMe = false) => ({ body, sentAt, senderName: isFromMe ? 'Sam' : 'Ana', isFromMe });
-  let reply: unknown = { chat: { chatId: chat, title: 'Ana' }, messages: [line(at + 60_000, 'Great', true), line(at - 60_000, 'Are you free?'), line(at, 'The studio budget is fine')] };
+  let reply: unknown = { chat: { chatId: chat, title: 'Ana' }, messages: [line(at + 60_000, 'Great', true), line(at - 60_000, 'Are you free? [Map](https://example.com/map)'), line(at, 'The studio budget is fine')] };
   const messages = service('chats', { search_messages: () => ({}), read_chat: () => reply });
   const opened = await runOpen({ ref: `chats:${chat}@${at}` }, [messages], opts);
   assert.deepEqual(messages.calls[0], { tool: 'read_chat', args: { chatId: chat, sinceMs: at - 600_000, limit: 100 } });
   assert.equal(
     opened.text.split('\n').slice(2).join('\n'),
-    '2026-12-10 09:59 Ana: Are you free?\n2026-12-10 10:00 Ana: The studio budget is fine  <- this message\n2026-12-10 10:01 me: Great',
+    '2026-12-10 09:59 Ana: Are you free? Map\n2026-12-10 10:00 Ana: The studio budget is fine  <- this message\n2026-12-10 10:01 me: Great',
   );
   assert.match(opened.text, /^Chat with Ana · /);
 
