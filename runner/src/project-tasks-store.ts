@@ -516,12 +516,20 @@ export class ProjectTaskStore {
     if (fields.tags !== undefined) task.tags = [...new Set(fields.tags.map((s) => s.trim()).filter(Boolean))];
   }
 
-  threadBrief(threadId: string): string | undefined {
+  // `text` is the message the brief goes before: a task chip in it
+  // (`[#41 Title](task:t_…)`, docs/protocol/projects.md) stands for the
+  // task's words, so the agent is told which task to read.
+  threadBrief(threadId: string, text = ''): string | undefined {
     const open = this.list().filter((t) => !isClosed(t) && t.threadIds.includes(threadId));
     const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closing.get(t.id)?.on ? 'closes when the user archives its thread' : t.state) + ')');
-    const context = refs.length
+    const named = [...new Set([...text.matchAll(/\(task:(t_[A-Za-z0-9]{10})\)/g)].map((m) => m[1]))]
+      .map((id) => this.items.get(id))
+      .filter((t): t is ProjectTask => !!t && !t.threadIds.includes(threadId))
+      .slice(0, 10)
+      .map((t) => t.id + ' (#' + t.number + ', ' + t.state + ')');
+    const context = (refs.length
       ? 'Linked open tasks: ' + refs.join(', ') + '. A link never asks you to start work. '
-      : '';
+      : '') + (named.length ? 'Tasks named in this message: ' + named.join(', ') + '. Read each with list_tasks task. ' : '');
     return '[Threadbear] ' + context +
       'Check list_tasks for existing work. Keep its status and key decisions current with update_tasks. ' + TASK_GUIDANCE;
   }

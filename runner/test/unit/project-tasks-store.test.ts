@@ -1155,6 +1155,21 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
   }
 });
 
+test("the Tasks brief names the tasks in the user's message, so a chip alone is enough to go on", () => {
+  const { store } = make({ workspace: true });
+  const task = store.create({ projectId: 'p1', title: 'Decide on hooks', by: 'you' });
+  const text = `[#${task.number} Decide on hooks](task:${task.id}) let's settle this, and [#9 Gone](task:t_0000000000)`;
+  const brief = store.threadBrief('new', text) ?? '';
+  assert.match(brief, new RegExp(`Tasks named in this message: ${task.id} \\(#${task.number}, todo\\)\\. Read each with list_tasks task\\.`));
+  assert.doesNotMatch(brief, /t_0000000000/);
+  // Once the thread is linked to it, it's named once, as linked.
+  store.update(task.id, { addThread: 'new' });
+  const linked = store.threadBrief('new', text) ?? '';
+  assert.equal(linked.split(task.id).length, 2);
+  assert.doesNotMatch(linked, /named in this message/);
+  assert.doesNotMatch(store.threadBrief('new') ?? '', /named in this message/);
+});
+
 test('deleting a task takes it and its subtasks out for good, here and in Convex, even offline across a restart', async () => {
   const cx = fakeConvex({ apiVersion: 146 });
   const { store, home } = make({ source: () => cx.source });

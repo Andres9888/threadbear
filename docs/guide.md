@@ -1739,8 +1739,9 @@ The project starts filled in when Threadbear can tell: the open thread's
 project, the project the Tasks list is filtered to, or one whose name and
 tasks share a word with what you typed; the model can still change it if
 your words clearly name another. Command-Return saves from anywhere in the
-box. A task can also have subtasks. Starting work opens a draft you can edit.
-Only sending the draft starts a thread.
+box. A task can also have subtasks. Starting work opens a draft holding the
+task's chip, for you to add to; the agent reads the task itself. Only sending
+the draft starts a thread, and it's linked to the task if the chip is still in it.
 
 To add tasks from an iPhone Shortcut or a script, give it a key that can
 only add tasks: pick a long random key, set `TASK_CAPTURE_KEY_SHA256` (its

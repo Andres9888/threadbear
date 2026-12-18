@@ -1540,23 +1540,24 @@ impl Threadbear {
             );
             return;
         }
-        let mut words = task.title.clone();
-        if let Some(details) = &task.details {
-            words.push_str(&format!("\n\n{details}"));
-        }
-        for child in self
-            .storage_tasks_for(&task.project_id)
-            .iter()
-            .filter(|t| t.parent_id.as_deref() == Some(task.id.as_str()) && !t.state.closed())
-        {
-            words.push_str(&format!("\n• {}", child.title));
-        }
         let project = task
             .memberships()
             .iter()
             .find_map(|id| self.project(id))
             .cloned();
-        self.start_thread_about(words, window, cx);
+        // The task's chip, not a copy of its words (Mike, 19 Dec): the
+        // agent reads the rest, comments included, with list_tasks.
+        self.start_thread_about(String::new(), window, cx);
+        let chip =
+            threadbear_core::inline_chips::task_reference(&task.id, task.number, &task.title) + " ";
+        composer.update(cx, |c, cx| {
+            c.insert_pieces(
+                threadbear_core::inline_chips::draft_pieces(&chip, 0),
+                &[],
+                window,
+                cx,
+            );
+        });
         self.choose_new_thread_runner(None, true, cx);
         self.new_thread.picks.project = project.as_ref().map(|p| p.id.clone());
         self.new_thread.picks.cwd = project.as_ref().and_then(|p| p.folders.first().cloned());

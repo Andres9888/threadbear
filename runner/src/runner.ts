@@ -953,7 +953,7 @@ export type RunnerDeps = {
   // Projects (projects.ts): their folders' patches, the brief a session
   // starts with, and the summary's `projects`. Started by start().
   projects?: Projects;
-  taskNews?: (threadId: string) => string | undefined;
+  taskNews?: (threadId: string, text?: string) => string | undefined;
   /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
   /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
@@ -1114,7 +1114,7 @@ export class Runner {
   models?: Pick<Models, 'generate'> & { isPrivateFolder?(cwd: string): boolean };
   crossThreadOn?: () => boolean;
   projects?: Projects;
-  taskNews?: (threadId: string) => string | undefined;
+  taskNews?: (threadId: string, text?: string) => string | undefined;
   /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
   /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
@@ -3870,7 +3870,7 @@ export class Runner {
     // Projects the session hasn't been told about: one it was put in while
     // live, or since it last ran. A fresh session got them as instructions.
     // Kept for the next message when this one is a command.
-    const tasks = !command && !rec.outside ? this.taskNews?.(rec.id) : undefined;
+    const tasks = !command && !rec.outside ? this.taskNews?.(rec.id, text) : undefined;
     if (tasks) text = tasks + '\n\n' + text;
     const news = command ? undefined : this.projectNews(rec);
     if (news) text = `${news}\n\n${text}`;

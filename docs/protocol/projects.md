@@ -321,7 +321,10 @@ backend before 122. The app only talks to its runner.
 An explicit task reference in a desktop message is ordinary Markdown text,
 `[#41 Short title](task:t_1234567890)`. The ID after `task:` is the task
 tool's full ID. Numbers alone can repeat across projects. Readers without
-task chips keep the words. A reference never changes the task.
+task chips keep the words. A reference never changes the task. The note
+before an agent's turn names the tasks its message references, by ID, for
+the agent to read with `list_tasks`; Draft a thread puts only the chip in
+the draft, not the task's words.
 
 ```ts
 type ProjectTask = {

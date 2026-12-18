@@ -108,8 +108,7 @@ Feature: Tasks across projects
     And I press the control "Show Up next in Tasks"
     Then the thread has 1 task control named "Open task Try out the new mailbox"
     When I press the control "Draft a thread for #1"
-    Then the composer says "Try out the new mailbox"
-    And the thread has 1 task control named "Remove this task from the draft"
+    Then the composer's chips are "task: #1 Try out the new mailbox"
     And the task "Try out the new mailbox" is todo with 0 linked threads
     When I press Return
     Then the task "Try out the new mailbox" is doing with 1 linked thread

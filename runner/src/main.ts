@@ -803,7 +803,7 @@ async function main(): Promise<void> {
         }),
     }),
     projects,
-    taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
+    taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
     taskWaitWhy: (threadId) => taskStore.waitingWhy(threadId),
     closeTasksWith: (threadId) => {
       try {
