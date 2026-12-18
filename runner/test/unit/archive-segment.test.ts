@@ -33,7 +33,6 @@ function rng(seed: number): () => number {
 }
 
 test("words are FTS5's: awkward text, and a sweep of random code points, against this Node's SQLite", () => {
-  assert.equal(FTS5_SQLITE, process.versions.sqlite, 'the table was made from this SQLite: run runner/scripts/fts5-tokens.mjs');
   const awkward = [
     'Café CAFÉ naïve Ångström e\u0301 cafe\u0301x',
     'ǅungla Ǆ ǆ İstanbul ı I straße STRASSE ẞ ﬁle',
@@ -90,6 +89,30 @@ test('words read a stretch at a time (a big row over several slices) are the wor
     return Buffer.concat(out);
   };
   assert.deepEqual(bytes(two), bytes(one));
+});
+
+test(`every code point is treated as this Node's FTS5 treats it (the table was made from SQLite ${FTS5_SQLITE}; on a difference, run runner/scripts/fts5-tokens.mjs)`, () => {
+  // Each as "a<c>b", a thousand to a text: the table's whole range in about 1,100 texts.
+  const texts: string[] = [];
+  let cur: string[] = [];
+  for (let c = 0; c < 0x110000; c++) {
+    // SQLite 3.54.1 made the noncharacters U+FFFE and U+FFFF separators;
+    // 3.54.0 keeps them in a word. Never in real text: either will do.
+    if ((c >= 0xd800 && c <= 0xdfff) || c === 0xfffe || c === 0xffff) continue;
+    cur.push(`a${String.fromCodePoint(c)}b`);
+    if (cur.length === 1000) {
+      texts.push(cur.join(' '));
+      cur = [];
+    }
+  }
+  if (cur.length) texts.push(cur.join(' '));
+  const want = fts5(texts);
+  let wrong = 0;
+  texts.forEach((t, i) => {
+    const got = ftsTokens(t);
+    if (got.length !== want[i]!.length || got.some((w, k) => w !== want[i]![k])) wrong++;
+  });
+  assert.equal(wrong, 0, `${wrong} of ${texts.length} texts differ from SQLite ${process.versions.sqlite}'s FTS5`);
 });
 
 test('a word is cut at 64 characters or 128 UTF-8 bytes, on a code point; one character is a word', () => {
