@@ -964,8 +964,9 @@ export const appSchema = defineSchema({
     rules: v.optional(v.number()),
     // Stretches up to throughSeq the archive doesn't hold and nobody will
     // upload again (archiveFiles.ts addHole): a move-in's gap before its
-    // note, a file a move had no room for. Never a silent hole.
-    holes: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
+    // note, a file a move had no room for. Never a silent hole. `mixed`:
+    // past MAX_HOLES two were joined, so some of it may be stored after all.
+    holes: v.optional(v.array(v.object({ from: v.number(), to: v.number(), mixed: v.optional(v.boolean()) }))),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])

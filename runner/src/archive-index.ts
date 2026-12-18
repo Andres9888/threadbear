@@ -28,7 +28,7 @@ import { openSqlite } from './sqlite.ts';
 import type { PersistedEvent } from './protocol.ts';
 import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
-import type { ArchiveBlock } from './archive-format.ts';
+import { MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
 
 // Bumped when what a document holds changes: the index is built again.
 const FORMAT = 4;
@@ -98,6 +98,8 @@ export type CatchUp = { done: boolean; events: number };
 // Masks the values known now in a piece of scrubbed text, with what's either side of it.
 export type Mask = (text: string, before: string, after: string) => string;
 
+// What the archive's upload knows of a thread, kept across its row going and coming back.
+type Upload = { redo: number | null; again: number; sent: number; cov: number };
 type ThreadRow = { n: number; id: string; seq: number; offset: number; cuts: string; ino: string | null; mark: string | null; size: number; mtime: number; moved_in: number };
 type DocRow = { rowid: number; ts: number; kind: string; tool: string | null };
 type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; movedIn: number };
@@ -109,7 +111,15 @@ type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; move
 // other cuts, the file rewritten), until the upload has seen it. `movedIn`:
 // the seq of the last "Moved from" note, so the events before it are
 // another runner's and never uploaded from here, or -1.
-export type UploadState = { id: string; settled: number; redo?: number; movedIn: number; lastTs: number };
+// `redo`: what changed from that seq on since it was uploaded. `again`: its
+// file was read again from the start, so what this runner uploaded is redone
+// (from its move-in note on; a count, so a clear can't lose a newer one).
+// `whole`: the index has read all of its file (so its move-in note is known).
+export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; lastTs: number; whole: boolean };
+// Where a scan is (scanStep): the thread, the next row, the `cov` it started
+// from and the epoch it looks up to, the piece before (for a value across
+// two), and whether it's done with this thread.
+export type ScanCursor = { n: number; next: number; cov: number; epoch: number; prev?: { seq: number; text: string }; done?: boolean };
 // One stretch of a thread's documents, as the archive's files hold them.
 export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean; cut?: number[] };
 // The note that stands for a piece too big for one archive file, and for the rest of an event too big for one stretch.
@@ -128,10 +138,15 @@ export class ArchiveIndex {
   private deadline = Infinity;
   private late = false;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; readOnly?: boolean }) {
+  // The highest epoch (noteValues) of the known values the scrub has masked
+  // since it was last asked, 0 for none: what a piece's `vm` records.
+  private maskedBy: () => number;
+
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean }) {
     this.threadsDir = o.threadsDir;
     this.scrub = o.scrub;
     this.mask = o.mask ?? ((t) => t);
+    this.maskedBy = o.maskedBy ?? (() => 0);
     const want = `${FORMAT}/${SCRUB_RULES_VERSION}`;
     if (o.readOnly) {
       this.db = openSqlite(o.dbFile, { readOnly: true });
@@ -149,14 +164,30 @@ export class ArchiveIndex {
     if (have !== want) {
       // Another format, or text scrubbed under other rules: built again.
       // `excluded` stays: a thread that was ever private never goes in.
-      // A thread whose text the archive may hold in Convex is uploaded
-      // again whole (`kept`): the rows built again are masked with today's
-      // values, so they can't show what a value learned since its upload
-      // should take out of Convex (scanSent).
-      this.db.exec('CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY, redo INTEGER NOT NULL)');
+      // What the archive's upload knows of each thread stays too (`kept`):
+      // how far Convex may hold it and for which values that's been looked
+      // at (`sent`, `cov`), and what's still to redo. Its text in Convex is
+      // still what it was: older rules go again by its mark (archive-upload.ts),
+      // and nothing else of it needs to.
+      this.keptTable();
       const old = this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'threads'").get() ? (this.db.prepare('PRAGMA table_info(threads)').all() as { name: string }[]).map((c) => c.name) : [];
-      if (old.includes('sent')) this.db.exec('INSERT OR REPLACE INTO kept(id, redo) SELECT id, 0 FROM threads WHERE sent >= 0 OR redo IS NOT NULL');
+      if (old.includes('sent')) {
+        const col = (name: string, or: string) => (old.includes(name) ? name : or);
+        this.db.exec(`INSERT OR REPLACE INTO kept(id, redo, again, sent, cov) SELECT id, redo, ${col('again', '0')}, sent, ${col('cov', '0')} FROM threads WHERE sent >= 0 OR redo IS NOT NULL OR ${col('again', '0')} != 0`);
+      }
       this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS rows; DROP TABLE IF EXISTS threads;');
+      // Dropping a contentless_unindexed FTS5 table leaves its docs_content
+      // behind (SQLite 3.54), which then stops it being made again, and
+      // defensive mode won't drop a shadow table: let it, for this.
+      if (this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'docs_content'").get()) {
+        const db = this.db as DatabaseSync & { enableDefensive?: (on: boolean) => void };
+        db.enableDefensive?.(false);
+        try {
+          this.db.exec('DROP TABLE docs_content');
+        } finally {
+          db.enableDefensive?.(true);
+        }
+      }
       this.db.exec("DELETE FROM meta WHERE key = 'rows'");
     }
     this.db.exec(
@@ -168,14 +199,35 @@ export class ArchiveIndex {
     if (!cols.includes('settled')) {
       this.db.exec('ALTER TABLE threads ADD COLUMN settled INTEGER NOT NULL DEFAULT -1; ALTER TABLE threads ADD COLUMN redo INTEGER; ALTER TABLE threads ADD COLUMN moved_in INTEGER NOT NULL DEFAULT -1; UPDATE threads SET size = -1;');
     }
-    // How far the archive may have uploaded it (noteSent): what a value
-    // learned later is looked for in (scanSent).
+    // How far the archive may have uploaded it (noteSent, chunk), and the
+    // newest epoch of values (noteValues) every piece up to there has been
+    // masked with as it went up or looked at for since (`cov`, scanStep).
     if (!cols.includes('sent')) this.db.exec('ALTER TABLE threads ADD COLUMN sent INTEGER NOT NULL DEFAULT -1');
-    this.db.exec('CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY, redo INTEGER NOT NULL)');
+    // `again`: read again from the start (its file rewritten), so what this
+    // runner uploaded of it is redone: from its move-in note, never the other
+    // runner's text before it (UploadState.again).
+    if (!cols.includes('cov')) this.db.exec('ALTER TABLE threads ADD COLUMN cov INTEGER NOT NULL DEFAULT 0; ALTER TABLE threads ADD COLUMN again INTEGER NOT NULL DEFAULT 0');
+    this.keptTable();
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
-    this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB)');
-    this.db.exec('CREATE TABLE IF NOT EXISTS excluded(id TEXT PRIMARY KEY)');
+    // `vm`: the highest epoch of a known value the scrub masked in it as it
+    // went in, 0 for none, NULL from before this was kept (as if any).
+    this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB, vm INTEGER DEFAULT 0)');
+    if (!(this.db.prepare('PRAGMA table_info(rows)').all() as { name: string }[]).some((c) => c.name === 'vm')) this.db.exec('ALTER TABLE rows ADD COLUMN vm INTEGER');
+    // `maybe`: the archive may still hold some of it (it was indexed, so may
+    // have gone up): dropped from Convex once, then 0 (archive-upload.ts).
+    this.db.exec('CREATE TABLE IF NOT EXISTS excluded(id TEXT PRIMARY KEY, maybe INTEGER NOT NULL DEFAULT 1)');
+    if (!(this.db.prepare('PRAGMA table_info(excluded)').all() as { name: string }[]).some((c) => c.name === 'maybe')) this.db.exec('ALTER TABLE excluded ADD COLUMN maybe INTEGER NOT NULL DEFAULT 1');
+    // The secret values the archive's upload has known, by keyed hash (never
+    // the values), each with the epoch it was learned in (noteValues).
+    this.db.exec('CREATE TABLE IF NOT EXISTS vals(h TEXT PRIMARY KEY, epoch INTEGER NOT NULL, present INTEGER NOT NULL)');
+    this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('gen', '0')");
+    this.db.exec(`INSERT OR IGNORE INTO meta(key, value) VALUES('salt', '${crypto.randomBytes(32).toString('hex')}')`);
+    this.db.exec("DELETE FROM meta WHERE key = 'scanned'");
+    // A thread moved here: the other runner may have uploaded all of it
+    // before its note, which this runner's values must be looked for in.
+    if (!cols.includes('cov')) this.db.exec('UPDATE threads SET sent = moved_in - 1 WHERE moved_in > 0 AND sent < moved_in - 1');
+    this.loadValues();
     this.write("INSERT OR IGNORE INTO meta(key, value) VALUES('rows', '0')");
     this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", want);
     this.stopwatch();
@@ -205,8 +257,82 @@ export class ArchiveIndex {
     this.counted = 0;
   }
 
+  // What the archive's upload knew of a thread not in the index (now): from
+  // before the index was built again, or a mark for one not read yet.
+  private keptTable(): void {
+    const cols = (this.db.prepare('PRAGMA table_info(kept)').all() as { name: string }[]).map((c) => c.name);
+    if (cols.length && !cols.includes('cov')) this.db.exec('DROP TABLE kept');
+    this.db.exec('CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY, redo INTEGER, again INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT -1, cov INTEGER NOT NULL DEFAULT 0)');
+  }
+
   close(): void {
     this.db.close();
+  }
+
+  // ---- the secret values the archive's upload masks with (noteValues)
+
+  // The epoch the newest values were learned in, and the newest of those known now.
+  private gen = 0;
+  private newestKnown = 0;
+  private salt = '';
+
+  private loadValues(): void {
+    this.gen = Number((this.db.prepare("SELECT value FROM meta WHERE key = 'gen'").get() as { value: string }).value);
+    this.salt = (this.db.prepare("SELECT value FROM meta WHERE key = 'salt'").get() as { value: string }).value;
+    this.newestKnown = (this.db.prepare('SELECT max(epoch) AS newest FROM vals WHERE present = 1').get() as { newest: number | null }).newest ?? 0;
+  }
+
+  // Values gone are forgotten once anything is built or looked at without
+  // them (a stretch, a scan): back again, they're new, past every `cov`.
+  // Until then one gone and back (a file read mid-write, a first look that
+  // hadn't read every folder yet) keeps its epoch, and nothing is looked at again.
+  private forgetGone(): void {
+    this.write('DELETE FROM vals WHERE present = 0');
+  }
+
+  private hashOf(value: string): string {
+    return crypto.createHmac('sha256', this.salt).update(value).digest('hex');
+  }
+
+  /**
+   * The values the scrub and the upload's masking know now (archive-worker.ts
+   * gives every change). One not known before is given a new epoch, newer
+   * than any thread's `cov`; one gone and back before anything was built or
+   * looked at without it (forgetGone) keeps its own.
+   */
+  noteValues(values: string[]): void {
+    const now = new Map(values.map((v) => [this.hashOf(v), v]));
+    const had = new Map((this.read('SELECT h, present FROM vals').all() as { h: string; present: number }[]).map((r) => [r.h, r.present]));
+    this.db.exec('BEGIN');
+    try {
+      let fresh = false;
+      for (const h of now.keys()) {
+        const was = had.get(h);
+        if (was === undefined) {
+          if (!fresh) this.gen++;
+          fresh = true;
+          this.write('INSERT INTO vals(h, epoch, present) VALUES (?, ?, 1)', h, this.gen);
+        } else if (!was) this.write('UPDATE vals SET present = 1 WHERE h = ?', h);
+      }
+      for (const [h, present] of had) if (present && !now.has(h)) this.write('UPDATE vals SET present = 0 WHERE h = ?', h);
+      if (fresh) this.write("UPDATE meta SET value = ? WHERE key = 'gen'", String(this.gen));
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      this.loadValues();
+      throw e;
+    }
+    this.loadValues();
+  }
+
+  /** A value's epoch, if it's one noteValues has had. */
+  epochOf(value: string): number | undefined {
+    return (this.read('SELECT epoch FROM vals WHERE h = ?').get(this.hashOf(value)) as { epoch: number } | undefined)?.epoch;
+  }
+
+  /** The newest epoch: every value known now was learned in it or before. */
+  valuesEpoch(): number {
+    return this.gen;
   }
 
   setScrub(scrub: (text: string) => string): void {
@@ -249,12 +375,26 @@ export class ArchiveIndex {
 
   /** Takes a thread out for good: it was in a private folder. */
   exclude(id: string): void {
+    // In the index (or known to the upload), so maybe uploaded: made sure gone from Convex once.
+    const maybe = this.row(id) || this.read('SELECT 1 AS x FROM kept WHERE id = ?').get(id) ? 1 : 0;
     this.drop(id);
-    this.write('INSERT OR IGNORE INTO excluded(id) VALUES (?)', id);
+    this.write('DELETE FROM kept WHERE id = ?', id);
+    this.write('INSERT OR IGNORE INTO excluded(id, maybe) VALUES (?, ?)', id, maybe);
+    if (maybe) this.write('UPDATE excluded SET maybe = 1 WHERE id = ?', id);
   }
 
   excludedIds(): string[] {
     return (this.read('SELECT id FROM excluded').all() as { id: string }[]).map((r) => r.id);
+  }
+
+  /** Private threads whose text the archive may still hold in Convex (exclude). */
+  unclearedIds(): string[] {
+    return (this.read('SELECT id FROM excluded WHERE maybe != 0').all() as { id: string }[]).map((r) => r.id);
+  }
+
+  /** A private thread made sure gone from Convex: not asked about again. */
+  noteCleared(id: string): void {
+    this.write('UPDATE excluded SET maybe = 0 WHERE id = ?', id);
   }
 
   private isExcluded(id: string): boolean {
@@ -329,17 +469,20 @@ export class ArchiveIndex {
       let r = this.row(id);
       // Not the file it read (rewritten, cut short, replaced, or a thread
       // that moved away and came back): again from the start.
-      let again = false;
+      let had: Upload | undefined;
       if (r && r.offset > 0 && (size < r.offset || String(st.ino) !== r.ino || markOf(fd, r.offset) !== r.mark)) {
+        // Read again from the start: what this runner uploaded of it is
+        // redone (`again`), and what the upload knew of it stays.
+        const u = this.upload(r.n);
+        if (u) had = { ...u, again: u.again + 1 };
         this.drop(id);
         r = undefined;
-        again = true;
       }
       if (!r) {
-        // Read again from the start: what the archive uploaded of it is redone.
-        // Or uploaded before the index was built again (`kept`).
-        const kept = this.read('SELECT redo FROM kept WHERE id = ?').get(id) as { redo: number } | undefined;
-        this.write('INSERT INTO threads(id, redo) VALUES (?, ?)', id, again ? 0 : (kept?.redo ?? null));
+        // Or what it knew before the index was built again, or of a mark read before it was in (`kept`).
+        const kept = this.read('SELECT redo, again, sent, cov FROM kept WHERE id = ?').get(id) as Upload | undefined;
+        const u = had ?? kept;
+        this.write('INSERT INTO threads(id, redo, again, sent, cov) VALUES (?, ?, ?, ?, ?)', id, u?.redo ?? null, u?.again ?? 0, u?.sent ?? -1, u?.cov ?? 0);
         if (kept) this.write('DELETE FROM kept WHERE id = ?', id);
         r = this.row(id)!;
       }
@@ -409,8 +552,13 @@ export class ArchiveIndex {
         done = !got.stopped;
         // As far as nothing can change any more: up to the oldest tool still open.
         const settled = Math.min(seq, state.builder.oldestOpen() - 1);
+        // Moved here: the other runner may have uploaded everything before
+        // its note, which is looked at for this runner's values (`cov` 0).
+        const theirs = state.movedIn - 1;
         this.write(
-          'UPDATE threads SET settled = ?, moved_in = ?, redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          'UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?), settled = ?, moved_in = ?, redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          theirs,
+          theirs,
           settled,
           state.movedIn,
           Number.isFinite(this.redoFrom) ? this.redoFrom : null,
@@ -443,9 +591,10 @@ export class ArchiveIndex {
   }
 
   // `words`: what's searchable, when it isn't all of it (a note of ours isn't).
-  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined, words = body): void {
+  // `vm`: what maskedBy said of it (its scrub's), 0 for a note of ours or nothing.
+  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined, words = body, vm = 0): void {
     this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, words, ts, kind, tool ?? null);
-    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z) VALUES (?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null);
+    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z, vm) VALUES (?, ?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null, vm);
     this.count(1);
   }
 
@@ -461,6 +610,7 @@ export class ArchiveIndex {
       return;
     }
     try {
+      this.maskedBy();
       // Scrubbed whole, and only then kept or cut: a call's input field by
       // field first, as full sync does, which knows what a field's name says.
       const pieces: Iterable<string | { note: string }> = doc.blob
@@ -469,8 +619,10 @@ export class ArchiveIndex {
           ? [this.scrub(`${doc.text}\n${inputText(scrubEveryString(doc.input, this.scrub))}`)]
           : [this.scrub(doc.text)];
       let i = 0;
+      // Each piece is scrubbed as it's given out, so what was masked since it last asked is that piece's.
       for (const p of pieces) {
-        if (typeof p === 'string') this.insert(at + i++, p, doc.ts, doc.kind, doc.tool);
+        const vm = this.maskedBy();
+        if (typeof p === 'string') this.insert(at + i++, p, doc.ts, doc.kind, doc.tool, p, vm);
         else this.insert(at + i++, p.note, doc.ts, doc.kind, doc.tool, '');
       }
     } catch {
@@ -861,57 +1013,98 @@ export class ArchiveIndex {
 
   /** Every thread in the index, newest first, as the upload needs it. */
   uploadState(): UploadState[] {
-    const rows = this.read('SELECT id, settled, redo, moved_in, coalesce(last_ts, 0) AS last FROM threads ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; moved_in: number; last: number }[];
-    return rows.map((r) => ({ id: r.id, settled: r.settled, movedIn: r.moved_in, lastTs: r.last, ...(r.redo !== null ? { redo: r.redo } : {}) }));
+    const rows = this.read('SELECT id, settled, redo, again, moved_in, size, coalesce(last_ts, 0) AS last FROM threads ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; again: number; moved_in: number; size: number; last: number }[];
+    return rows.map((r) => ({ id: r.id, settled: r.settled, movedIn: r.moved_in, lastTs: r.last, whole: r.size >= 0, ...(r.redo !== null ? { redo: r.redo } : {}), ...(r.again ? { again: r.again } : {}) }));
   }
 
-  /** The upload has dealt with the thread's documents changing from `redo` on: forgotten, unless they changed again from further back. */
-  clearRedo(id: string, redo: number): void {
-    this.write('UPDATE threads SET redo = NULL WHERE id = ? AND redo >= ?', id, redo);
+  private upload(n: number): Upload | undefined {
+    return this.read('SELECT redo, again, sent, cov FROM threads WHERE n = ?').get(n) as Upload | undefined;
   }
 
   /**
-   * The archive may hold the thread's text up to `through` in Convex: what
-   * a value learned later is looked for in (scanSent). Never lowered.
+   * The upload has dealt with the thread's documents changing from `redo`
+   * on, and with `again`: forgotten, unless they changed again since (from
+   * further back, or read again once more).
+   */
+  clearRedo(id: string, redo: number | undefined, again = 0): void {
+    if (redo !== undefined) this.write('UPDATE threads SET redo = NULL WHERE id = ? AND redo >= ?', id, redo);
+    if (again) this.write('UPDATE threads SET again = 0 WHERE id = ? AND again = ?', id, again);
+  }
+
+  /**
+   * Convex holds the thread's text up to `through` (its mark, read from
+   * Convex): past what this index knew it had sent, it's text this index
+   * didn't build (another runner's, or before the index was made again),
+   * so every value known is looked for in it (`cov` 0). Never lowered. For
+   * a thread not in yet, kept for when it is.
    */
   noteSent(id: string, through: number): void {
-    this.write('UPDATE threads SET sent = max(sent, ?) WHERE id = ?', through, id);
+    if (this.row(id)) {
+      this.write('UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?) WHERE id = ?', through, through, id);
+      return;
+    }
+    if (this.isExcluded(id)) return;
+    this.write('INSERT OR IGNORE INTO kept(id) VALUES (?)', id);
+    this.write('UPDATE kept SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?) WHERE id = ?', through, through, id);
   }
 
   /**
-   * Values learned after text went up (decision 1 of the stage 2 review):
-   * every piece of every thread the archive may hold, up to how far it may,
-   * looked at with `found` (true when masking would change it, given the
-   * text either side), from `cursor` on, for at most `maxMs`. A thread
-   * where one is found is marked to redo from that seq, so the upload drops
-   * its text in Convex from there and sends it again masked. Answers where
-   * to go on from, or undefined once it's been through them all.
+   * The invariant the archive's upload keeps (decision 2 of the stage 2
+   * review, round 2): for every thread, every piece up to `sent` has been
+   * masked with every value known now as it went up, or looked at for it
+   * since. A thread's `cov` is the epoch (noteValues) up to which that holds;
+   * this finds the next whose `cov` is behind the newest value known, and
+   * scanStep looks at it a slice at a time. `found` says whether masking
+   * with the values known as the look began that are newer than its `cov`
+   * changes a piece (given the text either side). A piece
+   * whose scrub masked a value newer than `cov` as it went in (its `vm`)
+   * counts as found, as the text the archive holds may not have had it
+   * masked. Found: the thread is redone from that seq (the upload drops its
+   * text in Convex from there, before anything else, and sends it again
+   * masked). Once it's been through every piece up to `sent` as it is then
+   * (stretches built meanwhile included), `cov` goes up to the epoch it
+   * looked for, unless something lowered it meanwhile. Undefined: no thread is due.
    */
-  scanSent(found: (text: string, before: string, after: string) => boolean, cursor: { n: number; id: number } | undefined, maxMs: number): { n: number; id: number } | undefined {
+  scanNext(): ScanCursor | undefined {
+    if (this.newestKnown === 0) return undefined;
+    const t = this.read('SELECT n, cov FROM threads WHERE sent >= 0 AND cov < ? AND settled >= sent ORDER BY n LIMIT 1').get(this.newestKnown) as { n: number; cov: number } | undefined;
+    if (!t) return undefined;
+    // Looked at for the values known now, all of them: one gone is forgotten.
+    this.forgetGone();
+    return { n: t.n, next: t.n * THREAD, cov: t.cov, epoch: this.gen };
+  }
+
+  /** One step of a thread's look (scanNext): where it got to, `done` once it's through. */
+  scanStep(found: (text: string, before: string, after: string) => boolean, cursor: ScanCursor, maxMs: number): ScanCursor {
     const started = Date.now();
-    const threads = this.read('SELECT n, sent FROM threads WHERE sent >= 0 AND n >= ? ORDER BY n').all(cursor?.n ?? 0) as { n: number; sent: number }[];
-    // At least one piece a call, however short the time: it always gets on.
+    const c = cursor;
+    const t = this.read('SELECT sent, cov, redo, settled FROM threads WHERE n = ?').get(c.n) as { sent: number; cov: number; redo: number | null; settled: number } | undefined;
+    // Gone (dropped, or read again as a new row), or not all in yet: left as it is.
+    if (!t || t.settled < t.sent) return { ...c, done: true };
+    const base = c.n * THREAD;
+    // What's redone anyway goes up masked: only what's before it.
+    const upTo = Math.min(t.sent, t.redo === null ? Infinity : t.redo - 1, MAX_SEQ);
+    const hi = base + upTo * PIECES + PIECES - 1;
+    const finish = () => {
+      this.write('UPDATE threads SET cov = CASE WHEN cov < ? THEN cov ELSE ? END WHERE n = ?', c.cov, c.epoch, c.n);
+      return { ...c, done: true };
+    };
     let looked = 0;
-    for (const t of threads) {
-      const base = t.n * THREAD;
-      const lo = cursor && cursor.n === t.n ? cursor.id : base;
-      const hi = base + Math.min(MAX_SEQ, t.sent) * PIECES + PIECES - 1;
-      let prev: { seq: number; text: string } | undefined;
-      for (const row of this.read('SELECT id, z FROM rows WHERE id BETWEEN ? AND ? AND z IS NOT NULL ORDER BY id').iterate(lo, hi) as Iterable<{ id: number; z: Uint8Array }>) {
-        if (looked++ && Date.now() - started >= maxMs) return { n: t.n, id: row.id };
-        const seq = Math.floor((row.id - base) / PIECES);
-        const text = zlib.inflateRawSync(row.z).toString('utf8');
-        const before = prev && prev.seq === seq ? prev.text.slice(-AROUND) : '';
-        const after = row.id % PIECES < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
-        if (found(text, before, after)) {
-          this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', seq, seq, t.n);
-          break;
-        }
-        prev = { seq, text };
+    for (const row of this.read('SELECT id, z, vm FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(c.next, hi) as Iterable<{ id: number; z: Uint8Array | null; vm: number | null }>) {
+      // At least one piece a call, however short the time: it always gets on.
+      if (looked++ && Date.now() - started >= maxMs) return { ...c, next: row.id };
+      const seq = Math.floor((row.id - base) / PIECES);
+      const text = row.z ? zlib.inflateRawSync(row.z).toString('utf8') : '';
+      const before = c.prev && c.prev.seq === seq ? c.prev.text.slice(-AROUND) : '';
+      const after = row.id % PIECES < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
+      if (text && (row.vm === null || row.vm > c.cov || found(text, before, after))) {
+        this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', seq, seq, c.n);
+        return finish();
       }
-      cursor = undefined;
+      c.prev = { seq, text };
+      c.next = row.id + 1;
     }
-    return undefined;
+    return finish();
   }
 
   /**
@@ -941,8 +1134,11 @@ export class ArchiveIndex {
     let lastSeq = -1;
     let eventBytes = 0;
     let prev = '';
+    // Recorded before it answers: Convex may hold it from now on, masked
+    // with every value known now (one gone is forgotten: built without it).
     const done = (c: ChunkBlocks): ChunkBlocks => {
-      this.noteSent(id, c.toSeq);
+      this.forgetGone();
+      this.write('UPDATE threads SET cov = CASE WHEN sent < 0 THEN ? ELSE cov END, sent = max(sent, ?) WHERE n = ?', this.gen, c.toSeq, r.n);
       return c;
     };
     for (const row of this.read('SELECT id, ts, kind, tool, len, z FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(lo, hi) as Iterable<{ id: number; ts: number; kind: string; tool: string | null; len: number; z: Uint8Array | null }>) {
@@ -965,7 +1161,8 @@ export class ArchiveIndex {
       prev = raw;
       let z: Uint8Array = text === raw ? row.z : zlib.deflateRawSync(text, { level: 6 });
       let len = text.length;
-      if (z.length > o.maxBlock) {
+      // Past what a reader takes of one block (archive-format.ts MAX_BLOCK_TEXT) too.
+      if (z.length > o.maxBlock || len > MAX_BLOCK_TEXT) {
         const note = TOO_BIG(Math.round(z.length / 1024));
         z = zlib.deflateRawSync(note);
         len = note.length;

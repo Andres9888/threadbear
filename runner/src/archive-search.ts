@@ -48,7 +48,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
   | { kind: 'uploadState' }
-  | { kind: 'clearRedo'; threadId: string; redo: number }
+  | { kind: 'clearRedo'; threadId: string; redo?: number; again?: number }
+  | { kind: 'cleared'; threadId: string }
   | { kind: 'sent'; marks: [string, number][] }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
@@ -349,9 +350,15 @@ export class ArchiveSearch implements ArchiveToolControl {
         ...(deps.now ? { now: deps.now } : {}),
         ...(text.limits ? { limits: text.limits } : {}),
         source: {
-          state: () => this.index.call<{ threads: UploadState[]; excluded: string[] }>({ kind: 'uploadState' }, 30_000),
-          chunk: (a) => this.index.call<BuiltChunk | undefined>({ kind: 'chunk', ...a }, 60_000),
-          clearRedo: (threadId, redo) => this.index.call<void>({ kind: 'clearRedo', threadId, redo }, 30_000),
+          state: () => this.index.call<{ threads: UploadState[]; excluded: string[]; uncleared: string[] }>({ kind: 'uploadState' }, 30_000),
+          // The values known this moment go first (the worker reads its
+          // messages in order), so the stretch is masked with every one.
+          chunk: (a) => {
+            this.sendValues();
+            return this.index.call<BuiltChunk | { fault: string } | undefined>({ kind: 'chunk', ...a }, 60_000);
+          },
+          clearRedo: (threadId, redo, again) => this.index.call<void>({ kind: 'clearRedo', threadId, ...(redo !== undefined ? { redo } : {}), ...(again ? { again } : {}) }, 30_000),
+          cleared: (threadId) => this.index.call<void>({ kind: 'cleared', threadId }, 30_000),
           sent: (marks) => this.index.call<void>({ kind: 'sent', marks }, 30_000),
         },
         // Private now, asked as it's about to go (the sweep, a minute apart,

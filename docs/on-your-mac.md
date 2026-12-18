@@ -1185,11 +1185,14 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   tools have finished, older threads slowly, newest first. Each file goes
   up through a one-hour upload ticket (`archive:textUploadUrl`, then
   `archive:addText`); what's been uploaded is asked of Convex
-  (`archive:textMarks`) and kept only in memory. Each stretch is masked
-  again with the secret values known as it's built; when the runner learns
-  new ones, the index worker looks for them in what it has already sent and
-  has those threads sent again masked, keeping a sha256 of each value it
-  has looked for (never the value) in the index file. It stops when the
+  (`archive:textMarks`, and `archive:textThread` for a thread it has no
+  mark for) and kept only in memory. Each stretch is masked again with the
+  secret values known as it's built; when the runner learns new ones, the
+  index worker looks for them in what it has already sent and has those
+  threads sent again masked, keeping a keyed hash of each value it has
+  known (never the value) and, for each thread, how far it has been looked
+  at, in the index file. A live thread's text waits up to five minutes so
+  a few short turns go as one file. It stops when the
   deployment holds 700 MiB of archive text, which `tb status` shows, and
   a runner key uploads nothing until the owner allows it. With the
   experiment off, nothing is uploaded.

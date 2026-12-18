@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { ARCHIVE_FORMAT, blockText, inflateRaw, packFiles, readHeader, type ArchiveBlock } from '../../src/archive-format.ts';
+import { ARCHIVE_FORMAT, blockText, inflateRaw, MAX_BLOCK_TEXT, packFiles, readHeader, type ArchiveBlock } from '../../src/archive-format.ts';
 import { hasImageSignature } from '../../src/image-budget.ts';
 
 const META = { rules: 7, threadId: '11111111-aaaa-4000-8000-000000000001', fromSeq: 10, toSeq: 40 };
@@ -156,4 +156,39 @@ test('every file is under the size by its bytes, not the estimate: names that gr
   const files = packFiles(META, blocks, max);
   for (const f of files) assert.ok(f.length <= max, `a file of ${f.length}`);
   assert.deepEqual(readBack(files).map((b) => b.seq), blocks.map((b) => b.seq));
+});
+
+test('ten files or more: part numbers of two digits never make a file longer than the one that fitted; a row past what a block may hold is refused', () => {
+  // Twelve blocks a file each, the limit at and just past one block's file
+  // with one-digit part numbers: every file under it, or the block said not
+  // to fit (the runner cuts it first), never a file built over the limit.
+  const text = crypto.randomBytes(3000).toString('base64');
+  const blocks = Array.from({ length: 12 }, (_, i) => block(10 + i, text));
+  const one = packFiles(META, blocks.slice(0, 1), 1 << 20)[0]!.length;
+  let fitted = 0;
+  for (let max = one; max <= one + 8; max++) {
+    let files: Uint8Array[];
+    try {
+      files = packFiles(META, blocks, max);
+    } catch (e) {
+      assert.match((e as Error).message, /can't fit/);
+      continue;
+    }
+    fitted++;
+    assert.equal(files.length, 12);
+    for (const f of files) assert.ok(f.length <= max, `a file of ${f.length} over ${max}`);
+  }
+  assert.ok(fitted > 0);
+  // Past MAX_BLOCK_TEXT characters in a row: refused, as a Convex function couldn't hold it.
+  const [f] = packFiles(META, [block(10, 'hello')], 1 << 20);
+  const n = new DataView(f!.buffer, f!.byteOffset).getUint32(8);
+  const doc = JSON.parse(new TextDecoder().decode(f!.subarray(12, 12 + n)));
+  const body = new TextEncoder().encode(JSON.stringify({ ...doc, rows: [[10, 0, 1, 0, -1, 7, MAX_BLOCK_TEXT + 1]] }));
+  const out = new Uint8Array(12 + body.length);
+  out.set(f!.subarray(0, 8));
+  new DataView(out.buffer).setUint32(8, body.length);
+  out.set(body, 12);
+  assert.throws(() => readHeader(out), /a row/);
+  const bomb = new Uint8Array(zlib.deflateRawSync(Buffer.alloc(20 * 1024 * 1024)));
+  assert.throws(() => blockText(bomb, MAX_BLOCK_TEXT * 2), new RegExp(`more than ${3 * MAX_BLOCK_TEXT} bytes`), 'never past 3 bytes a character of the most a block holds');
 });

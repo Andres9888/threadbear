@@ -18,10 +18,14 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 export const ARCHIVE_CAP_BYTES = 700 * 1024 * 1024;
 // What a runner key may store, once the owner allows it at all.
 export const RUNNER_ARCHIVE_BYTES = 300 * 1024 * 1024;
-// The least a file counts as (a file is about 250 KB on Mike's threads), and
-// so the most files there can be: 44,800 in the deployment, 19,200 a runner key.
-export const MIN_TEXT_CHARGE = 16 * 1024;
-// And the files themselves, counted too, in case the charge ever changes.
+// The least a file counts as: about what its row and its stored file's own
+// overhead cost, so tiny files can't pile up uncounted, and under what a
+// short turn's file is (a backfill's file is about 250 KB; a live thread
+// holds its text until it's worth a file, archive-upload.ts HOLD_MS).
+export const MIN_TEXT_CHARGE = 4 * 1024;
+// The files themselves, counted on their own: the rows' bound. At the
+// least charge the byte caps would allow 179,200 and 76,800 files, so for
+// small files these bind first; at the usual size the bytes do.
 export const ARCHIVE_CAP_FILES = 50_000;
 export const RUNNER_ARCHIVE_FILES = 20_000;
 // A ticket's life, and an upload never attached in this long is deleted.
@@ -111,28 +115,35 @@ export async function pruneTextUploads(ctx: MutationCtx, max: number): Promise<n
   return n;
 }
 
-export type Hole = { from: number; to: number };
+// What a reader may take from a mark's holes: every seq the archive doesn't
+// hold up to throughSeq is in one (never a silent hole). A hole without
+// `mixed` holds nothing stored; one with it (two joined past MAX_HOLES)
+// may have some of its seqs stored after all, so a reader looks for files
+// there and says what it can't find is missing.
+export type Hole = { from: number; to: number; mixed?: boolean };
 
-/** Holes as they are after adding from..to: in order, joined where they touch, at most MAX_HOLES (the closest merged, so one is never lost). */
+/** Holes as they are after adding from..to: in order, joined where they touch, at most MAX_HOLES (the closest two joined and said `mixed`, so one is never lost). */
 export function withHole(holes: Hole[] | undefined, from: number, to: number): Hole[] {
   const all = [...(holes ?? []), { from, to }].sort((a, b) => a.from - b.from);
   const out: Hole[] = [];
   for (const h of all) {
     const last = out[out.length - 1];
-    if (last && h.from <= last.to + 1) last.to = Math.max(last.to, h.to);
-    else out.push({ ...h });
+    if (last && h.from <= last.to + 1) {
+      last.to = Math.max(last.to, h.to);
+      if (h.mixed) last.mixed = true;
+    } else out.push({ ...h });
   }
   while (out.length > MAX_HOLES) {
     let best = 0;
     for (let i = 1; i < out.length - 1; i++) if (out[i + 1]!.from - out[i]!.to < out[best + 1]!.from - out[best]!.to) best = i;
-    out.splice(best, 2, { from: out[best]!.from, to: out[best + 1]!.to });
+    out.splice(best, 2, { from: out[best]!.from, to: out[best + 1]!.to, mixed: true });
   }
   return out;
 }
 
 /** Holes up to `through` only (what's past it was dropped and goes up again). */
 export function holesThrough(holes: Hole[] | undefined, through: number): Hole[] | undefined {
-  const out = (holes ?? []).filter((h) => h.from <= through).map((h) => ({ from: h.from, to: Math.min(h.to, through) }));
+  const out = (holes ?? []).filter((h) => h.from <= through).map((h) => ({ ...h, to: Math.min(h.to, through) }));
   return out.length ? out : undefined;
 }
 

@@ -7,14 +7,15 @@
 //
 // The index worker's queues, in order: a thread read_thread is waiting on,
 // threads with new events (from the live stream), threads whose indexing
-// failed and are due to be tried again, then the catch-up of everything
-// else, newest first. Each turn indexes one thread for at most SLICE_MS and
+// failed and are due to be tried again, then the look for values the
+// archive's text in Convex wasn't masked with (which gets at least one
+// slice in SCAN_SHARE while threads are live), then the catch-up of
+// everything else, newest first. Each turn indexes one thread for at most SLICE_MS and
 // then lets messages in. The catch-up sleeps as long as it worked after each
 // slice, so it takes at most half a core and leaves the machine to what
 // Mike's doing.
-import crypto from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
-import { ArchiveIndex, type Cut } from './archive-index.ts';
+import { ArchiveIndex, type Cut, type ScanCursor } from './archive-index.ts';
 import { KnownValues } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
@@ -34,35 +35,59 @@ const failed = new Map<string, { cuts: Cut[]; tries: number; due: number; error:
 const urgent: { id: number; threadId: string; cuts: Cut[]; until: number }[] = [];
 let wake: (() => void) | undefined;
 let statusDue = false;
-// Values learned since text went up: each batch looked for in what the
-// archive may hold (ArchiveIndex.scanSent), in turn. `hashes` is what's
-// remembered once it's done (meta 'scanned': sha256s, never the values).
-const scans: { matcher: KnownValues; hashes: string[]; cursor?: { n: number; id: number } }[] = [];
-const hashOf = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
+// The look through what the archive may hold in Convex for values it
+// wasn't masked with (ArchiveIndex.scanNext, scanStep): where it is in a
+// thread, and the values it looks for there, fixed as that thread's look began.
+let scan: { cursor: ScanCursor; found: (text: string, before: string, after: string) => boolean } | undefined;
+// Whether a thread may be due a look: asked of the index when something
+// changed, or at most this often (a thread whose index caught up to its mark).
+let scanMaybe = true;
+let scanAskedAt = 0;
+const SCAN_ASK_MS = 5000;
+// Of the slices while live threads are being indexed, the look gets at least one in this many.
+const SCAN_SHARE = 4;
+let liveTurns = 0;
+// Each value known now and the epoch it was learned in (ArchiveIndex.noteValues).
+let epochs = new Map<string, number>();
+// The newest epoch of a value the scrub masked since the index last asked (maskedBy).
+let maskedSince = 0;
 
-function scanned(): Set<string> {
-  const row = index!.db.prepare("SELECT value FROM meta WHERE key = 'scanned'").get() as { value?: string } | undefined;
-  return new Set(row?.value ? (JSON.parse(row.value) as string[]) : []);
-}
-function saveScanned(set: Set<string>): void {
-  index!.db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES('scanned', ?)").run(JSON.stringify([...set]));
-}
-
-// The values now: those not looked for yet are queued. One no longer known
-// is forgotten, so if it's learned again it's looked for again.
+// The values now, to the index: a new one is given an epoch, which every
+// thread the archive holds text of is behind, so it's looked at for it.
 function noteValues(values: string[]): void {
   if (role !== 'index' || !index) return;
-  const now = new Map(values.map((v) => [hashOf(v), v]));
-  const done = scanned();
-  for (const h of done) if (!now.has(h)) done.delete(h);
-  saveScanned(done);
-  const queued = new Set(scans.flatMap((x) => x.hashes));
-  const fresh = [...now].filter(([h]) => !done.has(h) && !queued.has(h));
-  if (!fresh.length) return;
-  const matcher = new KnownValues({ env: {}, folders: false });
-  matcher.adopt(fresh.map(([, v]) => v));
-  scans.push({ matcher, hashes: fresh.map(([h]) => h) });
+  index.noteValues(values);
+  epochs = new Map(values.map((v) => [v, index!.epochOf(v) ?? index!.valuesEpoch()]));
+  scanMaybe = true;
   statusDue = true;
+}
+
+// Which values masked the text, by their epochs: the newest. One it can't
+// tell (a value cut off at the end, say) counts as the newest of all.
+function maskedEpoch(text: string): number {
+  let best = 0;
+  for (const [v, e] of epochs) {
+    if (e <= best) continue;
+    if (text.includes(v) || text.includes(JSON.stringify(v).slice(1, -1)) || (/\s/.test(v) && text.replace(/\s+/g, ' ').includes(v.replace(/\s+/g, ' ')))) best = e;
+  }
+  return best || index!.valuesEpoch();
+}
+
+// The values a thread's look looks for: those known now newer than its `cov`.
+function scanFor(cov: number): (text: string, before: string, after: string) => boolean {
+  const matcher = new KnownValues({ env: {}, folders: false });
+  matcher.adopt([...epochs].filter(([, e]) => e > cov).map(([v]) => v));
+  return (text, before, after) => matcher.maskBetween(text, before, after) !== text;
+}
+
+function scanDue(): boolean {
+  if (scan) return true;
+  if (!index || (!scanMaybe && Date.now() - scanAskedAt < SCAN_ASK_MS)) return false;
+  scanMaybe = false;
+  scanAskedAt = Date.now();
+  const cursor = index.scanNext();
+  if (cursor) scan = { cursor, found: scanFor(cursor.cov) };
+  return Boolean(scan);
 }
 
 function post(m: ArchiveReply): void {
@@ -71,7 +96,15 @@ function post(m: ArchiveReply): void {
 
 function scrub(text: string): string {
   if (!known) throw new Error('no secret values yet');
-  return redactSecrets(known.mask(text)).text;
+  const masked = known.mask(text);
+  if (masked !== text) maskedSince = Math.max(maskedSince, maskedEpoch(text));
+  return redactSecrets(masked).text;
+}
+
+function maskedBy(): number {
+  const e = maskedSince;
+  maskedSince = 0;
+  return e;
 }
 
 function mask(text: string, before: string, after: string): string {
@@ -111,8 +144,9 @@ function indexed(id: string): void {
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   index?.close();
   index = undefined;
-  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, readOnly: role === 'query' });
-  scans.length = 0;
+  index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, maskedBy, readOnly: role === 'query' });
+  scan = undefined;
+  scanMaybe = true;
   if (known) noteValues(known.values());
 }
 
@@ -168,22 +202,31 @@ function answer(req: ArchiveRequest): unknown {
     case 'status':
       return stats();
     case 'uploadState':
-      return { threads: index.uploadState(), excluded: index.excludedIds() };
+      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds() };
     case 'clearRedo':
-      index.clearRedo(req.threadId, req.redo);
+      index.clearRedo(req.threadId, req.redo, req.again);
+      return undefined;
+    case 'cleared':
+      index.noteCleared(req.threadId);
       return undefined;
     case 'sent':
       for (const [id, through] of req.marks) index.noteSent(id, through);
+      scanMaybe = true;
       return undefined;
     case 'chunk': {
       // The archive's files for one stretch of the thread (archive-format.ts),
-      // masked with the values known now.
+      // masked with the values known now. A failure is that thread's own
+      // (a block that won't fit, a row that won't inflate): said as such.
       if (!known) throw new Error('no secret values yet');
-      const c = index.chunk(req.threadId, req.from, req.to, { maxChars: req.maxChars, maxBlock: req.maxBlock, maxBytes: req.maxFile, maxEvent: req.maxEvent });
-      if (!c) return undefined;
-      // Nothing in it (events that make no document): no file, only the mark moves.
-      const files = !c.blocks.length ? [] : packFiles({ rules: SCRUB_RULES_VERSION, threadId: req.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, ...(c.cut ? { cut: c.cut } : {}) }, c.blocks, req.maxFile);
-      return { fromSeq: c.fromSeq, toSeq: c.toSeq, files, events: new Set(c.blocks.map((b) => b.seq)).size, chars: c.chars, full: c.full, rules: SCRUB_RULES_VERSION };
+      try {
+        const c = index.chunk(req.threadId, req.from, req.to, { maxChars: req.maxChars, maxBlock: req.maxBlock, maxBytes: req.maxFile, maxEvent: req.maxEvent });
+        if (!c) return undefined;
+        // Nothing in it (events that make no document): no file, only the mark moves.
+        const files = !c.blocks.length ? [] : packFiles({ rules: SCRUB_RULES_VERSION, threadId: req.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, ...(c.cut ? { cut: c.cut } : {}) }, c.blocks, req.maxFile);
+        return { fromSeq: c.fromSeq, toSeq: c.toSeq, files, events: new Set(c.blocks.map((b) => b.seq)).size, chars: c.chars, full: c.full, rules: SCRUB_RULES_VERSION };
+      } catch (e) {
+        return { fault: e instanceof Error ? e.message : String(e) };
+      }
     }
     case 'catchUp':
       // Answered by the pump, when it's done or out of time.
@@ -220,7 +263,8 @@ async function pump(): Promise<void> {
     }
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
-    if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scans.length)) {
+    const scanning = index && known ? scanDue() : false;
+    if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scanning)) {
       const nextDue = Math.min(...[...failed.values()].map((f) => f.due));
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
       wake = undefined;
@@ -245,7 +289,8 @@ async function pump(): Promise<void> {
       await yieldNow();
       continue;
     }
-    if (live.size) {
+    // Live threads first, but a look that's due gets a slice in SCAN_SHARE.
+    if (live.size && !(scanning && ++liveTurns >= SCAN_SHARE)) {
       const [id, cuts] = live.entries().next().value!;
       live.delete(id);
       try {
@@ -257,24 +302,26 @@ async function pump(): Promise<void> {
       await yieldNow();
       continue;
     }
-    // Values learned since text went up, before the backfill: until it's
-    // looked, Convex may hold one (the upload masks what it sends from now).
-    const scan = scans[0];
+    // Values the archive's text in Convex may not have been masked with,
+    // before the backfill: until it's looked, Convex may hold one.
     if (scan) {
+      liveTurns = 0;
+      const s = scan;
       try {
-        scan.cursor = index.scanSent((text, before, after) => scan.matcher.maskBetween(text, before, after) !== text, scan.cursor, SLICE_MS);
-        if (!scan.cursor) {
-          scans.shift();
-          const done = scanned();
-          for (const h of scan.hashes) done.add(h);
-          saveScanned(done);
+        const next = index.scanStep(s.found, s.cursor, SLICE_MS);
+        if (next.done) {
+          scan = undefined;
+          scanMaybe = true;
           statusDue = true;
-        }
+        } else s.cursor = next;
       } catch (e) {
+        scan = undefined;
         post({ log: `looking for newly learned values failed: ${e instanceof Error ? e.message : String(e)}` });
         await sleep(RETRY_MS);
       }
-      await sleep(Math.max(5, Date.now() - started));
+      // With nothing live, low priority: as long asleep as it worked.
+      if (live.size) await yieldNow();
+      else await sleep(Math.max(5, Date.now() - started));
       continue;
     }
     const next = backfill[0]!;

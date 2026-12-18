@@ -288,6 +288,47 @@ export const dropText = mutation({
   },
 });
 
+/**
+ * Whether the runner may upload this thread's text, and its mark if it has
+ * one (-1 for none): asked before anything of a thread with no mark goes,
+ * so nothing is uploaded for one it won't take. `refused`: not the
+ * runner's thread (or no such thread); `closed`: a closed id.
+ */
+export const textThread = query({
+  args: { key: v.string(), runnerId: v.string(), threadId: v.string() },
+  returns: v.union(v.object({ throughSeq: v.number(), rules: v.optional(v.number()) }), v.object({ refused: v.string() }), v.object({ closed: v.literal(true) })),
+  handler: async (ctx, { key, runnerId, threadId }) => {
+    const caller = await runnerAuth(ctx, key, 'textThread');
+    await actAs(ctx, caller, runnerId);
+    if (!isThreadId(threadId)) return { refused: 'not a thread id' };
+    if (await closedId(ctx, threadId)) return { closed: true as const };
+    const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+    if (!row || (await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
+    const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+    return { throughSeq: mark?.throughSeq ?? -1, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}) };
+  },
+});
+
+/**
+ * Uploads of the runner's own that no stretch names, deleted now and given
+ * back (a stretch whose other files didn't all go up), rather than in a
+ * day. One a stretch names, or another runner's, is left as it is.
+ */
+export const discardText = mutation({
+  args: { key: v.string(), runnerId: v.string(), storageIds: v.array(v.id('_storage')) },
+  returns: v.null(),
+  handler: async (ctx, { key, runnerId, storageIds }) => {
+    const caller = await runnerAuth(ctx, key, 'discardText');
+    await actAs(ctx, caller, runnerId);
+    if (storageIds.length > 4 * MAX_PARTS) throw new ConvexError({ kind: 'badArgs', message: 'too many files' });
+    for (const storageId of storageIds) {
+      const u = await ctx.db.query('archiveUploads').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first();
+      if (u && u.runnerId === runnerId && !u.attachedAt) await discardTextUpload(ctx, u);
+    }
+    return null;
+  },
+});
+
 /** This runner's marks, a page at a time, and its archive usage. */
 export const textMarks = query({
   args: { key: v.string(), runnerId: v.string(), cursor: v.optional(v.string()) },

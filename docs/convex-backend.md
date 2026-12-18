@@ -632,15 +632,19 @@ experiment. The runner uploads each thread's scrubbed text as files in
 - `archiveUploads`: one-hour tickets from `archive:textUploadUrl` for
   the `/archive/upload` route, kept by hash for a day whatever becomes of
   their file (the hourly count of 600 counts them); unattached files are
-  swept by `pruneTextUploads` from `pruneFiles`.
+  swept by `pruneTextUploads` from `pruneFiles`, or straight away by
+  `archive:discardText` when the rest of a stretch didn't go up.
 - `archiveText`: one row per file (thread, sequence range, part of
   parts, rules and format versions, real size from `_storage`). In
   `storageInUse`, cleared with the thread (`clearRows`, file and all),
   carried by a move (`rehomeText`), purged with its runner.
 - `archiveMarks`: each thread's "uploaded up to" sequence number, rules
-  version and `holes` (stretches nobody will upload again). `addText`
-  accepts only a range starting just after it, or further with `gap`.
-- `archiveUsage`: bytes (each file at least 16 KiB) and files per runner;
+  version and `holes` (stretches nobody will upload again; `mixed` on one
+  joined past 100, which may hold some stored text). `addText` accepts
+  only a range starting just after it, or further with `gap`;
+  `archive:textThread` gives one thread's mark, or why it won't take any,
+  before a runner uploads anything of a thread with no mark.
+- `archiveUsage`: bytes (each file at least 4 KiB) and files per runner;
   the deployment total is their sum, capped at 700 MiB and 50,000 files.
   A runner key uploads only once `archive:allowTextUploads` (owner only)
   allows it, up to 300 MiB and 20,000 files; a new, revoked or audited

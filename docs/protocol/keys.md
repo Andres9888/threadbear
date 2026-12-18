@@ -438,10 +438,12 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `projectIcons` | its own | `runnerId` |
 | `setProjectIcon` | its own | `runnerId`, and the file no other runner's row uses |
 | `iconUploadUrl` | any runner | a one-use URL, tied to the key that asked, that records the upload as its runner's; 300 an hour, 10 MB a file, 200 MB an hour |
-| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size against the archive's own allowance and cap |
+| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size (at least 4 KB) against the archive's own allowance and cap |
 | `addText` | its own | `runnerId`; one stretch of the thread's text: the thread its runner's, the files its own unnamed archive uploads, starting past the thread's mark (API 151) |
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
+| `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
+| `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
 | `setAccounts` | its own | `runnerId`; each reading read no later than now, resets no further off than their window allows |
 | `upsertAccounts` | its own | as `setAccounts` |
@@ -808,23 +810,27 @@ runner, the phone and the website never do, and see no change.
   Convex refuses a suffix range. A stretch too big for one file (10 MB) goes
   as several `part`s in one `addText`; a single piece too big for any file
   goes as a note saying it stays on the runner, and an event's text past
-  16 MB compressed as one note, its seq in the header's `cut`. Each piece
-  is masked again with the values the runner knows as the file is built.
-  A reader checks the header's bounds before trusting it (`readHeader`) and
-  inflates a block to no more than its row's length allows.
+  16 MB compressed as one note, its seq in the header's `cut`; a piece of
+  more than 4M characters is a note too. Each piece is masked again with
+  the values the runner knows as the file is built. A reader checks the
+  header's bounds before trusting it (`readHeader`; a row says at most 4M
+  characters) and inflates a block to no more than its row's length
+  allows (12 MB at most).
 - **Uploading.** `archive:textUploadUrl({ key, runnerId })` gives a
   one-use URL on `/archive/upload` (any key but a box's; a runner key's
   only once the owner has called `archive:allowTextUploads({ key,
   runnerId, allowed })`). The route claims the ticket before reading the
   body, stores the file, records it (`archiveUploads`) and counts its real
-  size, at least 16 KB, in `archiveUsage` (the archive's own allowance:
+  size, at least 4 KB, in `archiveUsage` (the archive's own allowance:
   never `runnerStorage`, the pictures'). An empty body is refused. 429 at
   the deployment's cap (700 MB or 50,000 files to start) or a runner key's
   allowance (300 MB, 20,000 files); a runner then waits and says so in `tb
   status`. An upload no row names a day later is deleted and given back
   (`sync:pruneFiles`), whichever key made it. A ticket's row stays its day
   whatever happens to its file, so deleting one never gives back a place in
-  the 600 an hour. Replacing, revoking or auditing away a runner key clears
+  the 600 an hour. `archive:discardText({ key, runnerId, storageIds })`
+  deletes the runner's own uploads no row names at once (a stretch whose
+  other files didn't go up), and leaves any other. Replacing, revoking or auditing away a runner key clears
   its `allowTextUploads`, as it does its memory switch.
 - **Recording.** `archive:addText({ key, runnerId, threadId, fromSeq,
   toSeq, rules, format, events, files: [{ storageId, sha256 }], gap? })`:
@@ -854,13 +860,22 @@ runner, the phone and the website never do, and see no change.
   upload left; `{ refused }` for a thread that isn't the caller's.
 - **Marks.** `archive:textMarks({ key, runnerId, cursor? })`: the runner's
   marks a page at a time, with its usage and the deployment's total and cap.
+  `archive:textThread({ key, runnerId, threadId })`: one thread's `{
+  throughSeq, rules? }` (-1 for none), `{ refused }` if it isn't the
+  runner's thread (or there's none), `{ closed }` for a closed id. The
+  runner asks it before uploading anything of a thread it has no mark for.
+  A mark's `holes` are every seq up to it the archive doesn't hold; one
+  with `mixed` (two joined past 100) may hold some stored text after all,
+  so a reader looks for files there before calling it missing.
 - **Lifecycle.** `archiveText` is among the tables a thread clear empties
   (its files and bytes go too, and its mark) and a move carries to the new
   runner, charged to that runner's archive allowance; one with no room for
   a file drops it, and its stretch goes into the mark's `holes`. The mark
   moves with the thread, and the new runner never
   uploads what came before its "Moved from" note: only the old runner knew
-  those events' secrets. `storageInUse` counts an archive file as in use.
+  those events' secrets. That text stays under the rules it went up with
+  until stage 3; the new runner still drops it from a secret it finds in
+  it, a tool withheld or a rewind, leaving a hole. `storageInUse` counts an archive file as in use.
   `tb runner revoke --purge` takes a runner's archive rows, files, tickets
   and counts too, and leftover archive text keeps a thread id from being
   another runner key's to claim.

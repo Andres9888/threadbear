@@ -694,7 +694,8 @@
 //    sends none, and an older backend gets the asks without.
 // 151: the archive's text files (archive.ts; docs/protocol/keys.md, "Archive text"):
 //    archive:textUploadUrl, the /archive/upload route, archive:addText,
-//    dropText, textMarks and the owner's allowTextUploads, with tables of
+//    dropText, textMarks, textThread, discardText and the owner's
+//    allowTextUploads, with tables of
 //    their own (archiveUploads, archiveText, archiveMarks, archiveUsage).
 //    Only a runner with the archiveSearch experiment on calls them (runner
 //    ARCHIVE_TEXT_API_VERSION); an older runner, phone or website sees no

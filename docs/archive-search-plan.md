@@ -514,8 +514,11 @@ stops offering Agent Archive's thread search.
      index's own answers are), and its compressed text used as it is when
      that changes nothing. A thread is
      uploaded only up to its "settled" sequence number (before its oldest
-     still-open tool), and a live thread waits until its turn ends, a
-     chunk is full or two minutes pass with nothing new.
+     still-open tool), and a live thread holds its text until its turn
+     ends with at least 16K characters waiting, a chunk is full, or five
+     minutes pass from its first text waiting (so another computer sees a
+     turn within about five and a half minutes, and a few short turns go
+     as one file).
    - The format (`runner/src/archive-format.ts`, no dependencies, used by
      the runner and Convex): a magic line, a JSON header (format, rules
      version, thread, sequence range, part of parts, and a row per block)
@@ -527,10 +530,12 @@ stops offering Agent Archive's thread search.
      scrubbed text whole would be 48.0 MB (25.9%, the plan's 26.5%), so
      one block per event costs about half as much again; that's the
      price of fetching a few KB per hit. Building the files took 0.7 s
-     once the index existed (before the review's change below that masks
-     each piece again as its file is built, which inflates every piece once
-     more; not measured since), and all 108,312 blocks read back identical
-     to the index's text.
+     once the index existed; with every piece masked again as its file
+     is built (the review's change below), 11.0 s for the same 200
+     threads (289 files, 71.1 MB, 18 Dec, round 2), about 40 ms a 1 MB
+     file, all of it the regular expression of the 42 values known run
+     over 162M characters. All 108,312 blocks read
+     back identical to the index's text.
    - Every key, the owner's too, uploads through its own route
      (`/archive/upload`, one-hour tickets) and is counted at the file's
      real size, never against the picture allowance. A runner key may
@@ -541,7 +546,11 @@ stops offering Agent Archive's thread search.
    - A thread moved to another runner keeps its files (they and its
      "uploaded up to" mark move with it, charged to the new runner if it
      has room, else dropped). The new runner doesn't upload again what
-     came before the "Moved from" note.
+     came before the "Moved from" note: that text stays under the rules
+     and the values the other runner uploaded it with until stage 3,
+     which can rebuild it from either runner. What the new runner does
+     drop from it: anything at or after a secret it finds there, a tool
+     withheld or a rewind (a hole, said, beats a leak).
    - A retracted or rewound event, a thread whose cuts changed, or newer
      redaction rules drop the thread's files from that point and upload
      again. Older threads are uploaded newest first, four chunks a pass,
@@ -555,20 +564,12 @@ stops offering Agent Archive's thread search.
        (`sent`, set as a stretch is built and from Convex's marks), a
        slice at a time before the backfill; a thread where one is found
        is marked to redo from that seq, so its files are dropped and sent
-       again masked. Which values it has looked for is kept as sha256s in
-       the index's `meta`, never the values, and a value no longer known
-       is forgotten so it's looked for again if it comes back. It costs
-       one look through everything uploaded per batch of new values (the
-       first time stage 2 runs, nothing is uploaded yet, so nothing). An
-       index built again (a format or rules change) marks every thread
-       that had text uploaded to redo, as its rebuilt rows no longer show
-       what was sent.
+       again masked. (Round 2 below replaced how it keeps track.)
      - dropText takes out 200 files a call; the runner calls it until it
        says there's no more, and only then forgets the redo or the mark.
        It drops by who has the thread now, so mid-move the new runner's
-       drop takes out the old one's files; a private thread is dropped
-       once per start for each of this runner's private threads, whatever
-       the cached marks say; a redo always asks the backend. Whether a
+       drop takes out the old one's files; a redo always asks the backend,
+       whatever the cached marks say. Whether a
        thread is private is asked again just before each stretch goes.
      - A replaced, revoked or audited-away runner key loses its
        `allowTextUploads`; `tb runner revoke --purge` takes its archive
@@ -576,8 +577,9 @@ stops offering Agent Archive's thread search.
        thread id from another runner key.
      - Ticket rows stay their day whatever happens to their file, so a
        discard or a drop never gives back a place in the 600 URLs an
-       hour. A file counts as at least 16 KB, and a runner key may hold at
-       most 20,000 files (the deployment 50,000); an empty upload is
+       hour. A file counts as at least 4 KB (16 KB until round 2), and a
+       runner key may hold at most 20,000 files (the deployment 50,000); an
+       empty upload is
        refused. A runner key not allowed can't write a mark and isn't
        shown the deployment's total; the cap is looked at again when a
        stretch is named.
@@ -603,6 +605,83 @@ stops offering Agent Archive's thread search.
        for the main Mac to allow it) instead of failing every half hour.
      - addText and dropText take only thread ids, and the owner key can't
        upload for an id with no thread.
+   - Round 2 of the same reviews (18 Dec) found three more things that
+     blocked landing, and what changed:
+     - At the cap or a runner key's allowance, the first thread with
+       anything to send stopped the whole look, so the drops of threads
+       after it (a secret found, a tool withheld, a rewind) never ran
+       while the cap held. Now every look does every drop due first, for
+       every thread, and only then sends; reaching the cap or the
+       allowance, or not being allowed, stops the sending for a pause and
+       never the drops, which go on every look.
+     - "Which values has this text been looked at for" claimed more than
+       it had: a value marked looked-for before Convex's marks were read,
+       with the index made again, after a move-in, or gone and back
+       during a look. Now one rule holds for every thread: every piece up
+       to how far Convex may hold it has been masked with every value
+       known now as it went up, or looked at for it since. The index keeps
+       each value it has known by a keyed hash (never the value) with the
+       epoch it was learned in, and each thread a `cov`: the epoch up to
+       which the rule holds. A stretch built sets it (masked with every
+       value known); text Convex holds that this index didn't build (a
+       mark read past what it sent, a move-in's text before its note, an
+       index made again) sets it to 0; a thread's look raises it to the
+       epoch it looked up to, unless something lowered it meanwhile. A
+       piece whose scrub masked a value newer than `cov` as it was indexed
+       counts as found, since the copy in Convex may not have had it
+       masked. A value gone is forgotten as soon as anything is built or
+       looked at without it, so if it comes back it's new; gone and back
+       with nothing built (a file read mid-write) costs nothing. A look's
+       progress through a thread, the piece before included, stays in
+       memory; a restart mid-thread looks at that thread again. A
+       stretch's values are sent to the index worker just before it's
+       built, so it's masked with a value learned a moment before.
+     - The bound between a value learned and the old text holding it
+       gone from Convex: the values reach the index worker within 5 s
+       (at once, for a stretch about to be built); the look gets at least
+       one slice in four of the worker while live threads are being
+       indexed, else up to half a core; it went through the 200 threads
+       above (162M characters) in 5.3 s at full speed, so all of Mike's
+       text, once all uploaded (about 1.7G characters), takes about a minute
+       of work, two at half a core, four at a quarter; then the next
+       look of the upload (every 30 s, drops first, cap or no cap) drops
+       it.
+     - An index built again or a thread file read again dropped a
+       moved-in thread's text from 0, the other runner's included, for
+       good. Now an index built again keeps what the upload knew of each
+       thread (how far it sent, `cov`, a pending redo) and redoes
+       nothing: its text in Convex is still what it was. A file read
+       again redoes what this runner uploaded, from its move-in note,
+       once the index has read the whole file. This runner has the
+       earlier events too, but uploading them would mask them with its
+       values, not the other runner's, so it leaves them.
+     - Smaller ones: a private thread is dropped from Convex once, only
+       if it may have text there (it was indexed, or Convex has a mark
+       for it), then remembered as cleared, so a runner key's private
+       threads no longer call dropText every hour; a thread with no mark
+       is asked about (`archive:textThread`) before anything of it is
+       uploaded, so one Convex won't take costs no upload; a stretch whose
+       files didn't all go up has the ones that did deleted at once
+       (`archive:discardText`); building a stretch that fails (a row that
+       won't inflate, a block that won't fit) is that thread's fault, not
+       the whole upload's; part numbers can't push a file over the size it
+       fitted in; a block holds at most 4M characters (a note past it),
+       so a reader inflates at most 12 MB; a live thread's held stretch
+       isn't built again until there's more; holes joined past 100 are
+       said to be `mixed`; dropping the index's full-text table for a
+       rebuild left one of its tables behind (an SQLite quirk with
+       `contentless_unindexed`), which made building again fail, a bug
+       since stage 1.
+     - The least a file counts as is 4 KB, not 16 KB, and a live
+       thread holds short turns together (above). For a thread of 100
+       short turns (about 8K characters, 2.5 KB compressed, each): turns a
+       minute or two apart go about 3 to 5 to a file, so 20 to 35 files
+       of 7 to 12 KB, about 250 KB counted for 250 KB stored; turns more
+       than five minutes apart are a file each, 100 files counted 400 KB
+       for 250 KB stored (16 KB a file counted 1.6 MB). At 4 KB the byte
+       caps would allow 179,200 files (76,800 a runner key), so for small
+       files the file caps (50,000 and 20,000, the rows' bound) bind
+       first; for the usual backfill file of about 250 KB, the bytes do.
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

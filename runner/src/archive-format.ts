@@ -51,6 +51,26 @@ export type ArchiveMeta = Pick<ArchiveHeader, 'rules' | 'threadId' | 'fromSeq' |
 /** A block as read back: where it is in the file (from the file's first byte). */
 export type BlockAt = { seq: number; piece: number; ts: number; kind: string; tool?: string; start: number; end: number; len: number };
 
+// What a reader takes from a file before it reads a block: a header past
+// this, or rows, names or sizes out of these bounds, isn't one of ours
+// (stage 3 reads them inside Convex, from files any allowed runner wrote).
+const MAX_HEADER = 8 * 1024 * 1024;
+const MAX_ROWS = 200_000;
+const MAX_NAMES = 10_000;
+const MAX_NAME = 1000;
+const MAX_PARTS = 64;
+/** The most a block's compressed bytes may be. */
+const MAX_BLOCK_BYTES = 16 * 1024 * 1024;
+/**
+ * The most characters one block holds: the runner writes a piece past it
+ * as a note saying so (archive-index.ts chunk), and a reader refuses a row
+ * that says more. A block inflates to at most 3 bytes a character (UTF-8
+ * for UTF-16), so 12 MiB, and a Convex function reading one (stage 3) holds
+ * that and the string, well under its 64 MiB.
+ */
+export const MAX_BLOCK_TEXT = 4 * 1024 * 1024;
+const MAX_TEXT_BYTES = 3 * MAX_BLOCK_TEXT;
+
 const enc = new TextEncoder();
 
 function header(meta: ArchiveMeta, part: number, parts: number, blocks: ArchiveBlock[]): Uint8Array {
@@ -108,32 +128,23 @@ export function packFiles(meta: ArchiveMeta, blocks: ArchiveBlock[], maxBytes: n
   if (cur.length || !groups.length) groups.push(cur);
   // The estimate is only that (a long thread id, escaped names): a file
   // over the size is split in two until each fits.
+  // Fitted with part numbers as long as they can be (MAX_PARTS), so the
+  // real ones never make a file longer than the one that fitted.
   const fitted: ArchiveBlock[][] = [];
   const fit = (g: ArchiveBlock[]) => {
-    if (file(meta, 0, 1, g).length <= maxBytes) return void fitted.push(g);
+    if (file(meta, MAX_PARTS - 1, MAX_PARTS, g).length <= maxBytes) return void fitted.push(g);
     if (g.length < 2) throw new Error(`a block of ${g[0]?.z?.length ?? 0} bytes can't fit in a file of ${maxBytes}`);
     const half = g.length >> 1;
     fit(g.slice(0, half));
     fit(g.slice(half));
   };
   for (const g of groups) fit(g);
+  if (fitted.length > MAX_PARTS) throw new Error(`${fitted.length} files for one stretch, over ${MAX_PARTS}`);
   const files = fitted.map((g, i) => file(meta, i, fitted.length, g));
   // Part numbers are a few bytes: still checked, as the route refuses a byte over.
   for (const f of files) if (f.length > maxBytes) throw new Error(`a file of ${f.length} bytes is over ${maxBytes}`);
   return files;
 }
-
-// What a reader takes from a file before it reads a block: a header past
-// this, or rows, names or sizes out of these bounds, isn't one of ours
-// (stage 3 reads them inside Convex, from files any allowed runner wrote).
-const MAX_HEADER = 8 * 1024 * 1024;
-const MAX_ROWS = 200_000;
-const MAX_NAMES = 10_000;
-const MAX_NAME = 1000;
-const MAX_PARTS = 64;
-/** The most a block's compressed bytes may be, and what one inflates to at most. */
-const MAX_BLOCK_BYTES = 16 * 1024 * 1024;
-const MAX_TEXT_BYTES = 64 * 1024 * 1024;
 
 const isCount = (n: unknown, max = Number.MAX_SAFE_INTEGER): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= max;
 const isNames = (a: unknown): a is string[] => Array.isArray(a) && a.length <= MAX_NAMES && a.every((s) => typeof s === 'string' && s.length <= MAX_NAME);
@@ -156,7 +167,7 @@ function checkHeader(h: unknown): ArchiveHeader {
   for (const r of x.rows as unknown[]) {
     if (!Array.isArray(r) || r.length !== 7) bad('a row');
     const [seq, piece, ts, kind, tool, z, len] = r as unknown[];
-    if (!isCount(seq) || !isCount(piece) || !isCount(ts) || !isCount(kind, kinds.length - 1) || !(tool === -1 || isCount(tool, tools.length - 1)) || !isCount(z, MAX_BLOCK_BYTES) || !isCount(len, MAX_TEXT_BYTES)) bad('a row');
+    if (!isCount(seq) || !isCount(piece) || !isCount(ts) || !isCount(kind, kinds.length - 1) || !(tool === -1 || isCount(tool, tools.length - 1)) || !isCount(z, MAX_BLOCK_BYTES) || !isCount(len, MAX_BLOCK_TEXT)) bad('a row');
   }
   return h as ArchiveHeader;
 }
