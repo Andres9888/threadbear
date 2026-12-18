@@ -617,9 +617,9 @@ impl Threadbear {
             .w_full()
             .flex_none()
             .h(px(crate::header::HEADER_HEIGHT))
-            .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, _| {
+            .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, cx| {
                 if e.click_count == 2 {
-                    window.zoom_window();
+                    threadbear_dock::platform::toggle_zoom(window, cx);
                 } else {
                     window.start_window_move();
                 }

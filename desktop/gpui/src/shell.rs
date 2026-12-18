@@ -1351,7 +1351,7 @@ impl Threadbear {
             Command::HideOthers => cx.hide_other_apps(),
             Command::ShowAll => cx.unhide_other_apps(),
             Command::Minimize => window.minimize_window(),
-            Command::Zoom => window.zoom_window(),
+            Command::Zoom => threadbear_dock::platform::toggle_zoom(window, cx),
             Command::BringAllToFront => crate::window_menu::bring_all_to_front(cx),
             Command::Close => crate::window_menu::close_window(window, cx),
         }

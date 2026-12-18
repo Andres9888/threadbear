@@ -1355,7 +1355,7 @@ background too if you turn on Settings > Appearance > Move panels by their
 background (a panel with its title hidden always moves from its
 background). On a title or tab a plain drag works too. A quick drag on the empty part of a
 bar moves the whole window instead, as there's no title bar, and a
-double-click there zooms it. While you drag, the panel shrinks under the
+double-click there zooms it (another puts it back). While you drag, the panel shrinks under the
 pointer and shows where it will go when you let go:
 
 - Over another panel's bar, a tab with its name shows there: let go to
