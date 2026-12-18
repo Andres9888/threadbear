@@ -126,10 +126,19 @@ private fun animationsOff(): Boolean {
  * `openMessage` (a schedule's folded message) tapping it opens the whole
  * message instead of a box of its own.
  */
+/**
+ * Every note that opens starts open: the parity run's emulator sets it
+ * (MainActivity, `notesOpen`), so a note's whole sentence is on the screen
+ * for its check to read, as the iPhone's `-ThreadbearNotesOpen` does.
+ */
+object NotesStartOpen {
+    @Volatile var on = false
+}
+
 @Composable
 fun NoteLine(view: NoteView, at: Instant?, key: String, openMessage: (() -> Unit)? = null) {
     val boxes = openMessage == null && view.opens
-    var open by rememberSaveable(key) { mutableStateOf(false) }
+    var open by rememberSaveable(key) { mutableStateOf(NotesStartOpen.on) }
     val expanded = boxes && open
     val still = animationsOff()
     val t by animateFloatAsState(
