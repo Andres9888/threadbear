@@ -363,6 +363,17 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    // /council (experiment `council`): the runner writes the answer into
+    // the thread as a reply, in a turn of its own with no CLI.
+    name: "a council's answer arrives as a reply the runner wrote",
+    shows: ["Council's answer", 'Answer A is the base.'],
+    play: (p) => {
+      p.say('Two ways to do it.');
+      p.endTurn({ needs: 'nothing' });
+      p.councilAnswered('### Decision\nAnswer A is the base.\n\n### Dissent\nB would keep the index on the phone.');
+    },
+  },
+  {
     name: 'Alex sends two pictures placed in his words',
     shows: ['should look like', 'They differ in colour.'],
     play: (p) => {

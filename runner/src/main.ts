@@ -2907,6 +2907,8 @@ async function main(): Promise<void> {
   step('held reports', () => runner.settleAllHeld());
   // Reviews a runner that went away owed (runner/lab-review.ts).
   step('owed reviews', () => runner.startOwedReviews());
+  // Folder copies no council wants any more (runner/council.ts).
+  step('council copies', () => runner.sweepCouncilCopies());
   // A box restored from a save: its worktree's setup again (box-save.ts).
   if (box && !box.broken && box.restored && !box.secrets.setUp) {
     void runner

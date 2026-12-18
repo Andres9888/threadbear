@@ -1,5 +1,5 @@
 // A throwaway copy of a folder as it stands, for another agent to build and
-// test in without touching the folder itself (docs/panel-plan.md, "The
+// test in without touching the folder itself (docs/council-plan.md, "The
 // copies"). The copy is a clone with a git folder of its own, at
 // <root>/<id>, with the runner's record of it beside it at <root>/<id>.json:
 // not a worktree, so nothing that lists worktrees meets it and it takes no

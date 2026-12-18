@@ -105,6 +105,8 @@ export type Play = {
   quietlyArchived(why: string): void;
   /** Alex brings it back with "Should have shown me" (threads.update's unarchive verdict). */
   shouldHaveShown(): void;
+  /** A council the thread asked for (/council, runner/council.ts) ends with this as its chair's pick, and the runner writes its answer into the idle thread. */
+  councilAnswered(verdict: string): void;
 };
 
 export async function threeWays(play: (p: Play) => void | Promise<void>) {
@@ -320,6 +322,13 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       },
       shouldHaveShown: () => {
         h.runner.update({ threadId: thread.id, archived: false, verdict: 'shouldHaveShown' });
+      },
+      councilAnswered: (verdict) => {
+        const st = h.runner.threads.get(thread.id)!;
+        const at = new Date(h.clock.now()).toISOString();
+        const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: `seat-${letter}`, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
+        st.rec.council = { id: 'c1', question: 'Where should the index live?', startedAt: at, endedAt: at, deadline: at, phase: 'answered', seats: [seat('A', 'Codex'), seat('B', 'Grok')], chair: { who: 'Claude', threadId: 'chair', state: 'answered', answer: verdict } };
+        h.runner.deliverCouncil(st);
       },
       queuedReminder: (text, scheduleId) => {
         h.runner.send(thread.id, text, [], { origin: 'schedule', scheduleId, queue: true });

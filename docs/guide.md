@@ -2732,6 +2732,69 @@ while weekly limits come out about the same in most of their tests. Some apps
 change the label the SDK sends to get around it. Threadbear leaves the label
 as it is for now.
 
+### Council
+<!-- slug: council -->
+
+With the [Council](#experiments) experiment on, you can put a design
+question to models from three labs at once. Type `/council` and the
+question in a thread:
+
+```
+/council should search run on the phone or on the runner?
+```
+
+Each lab's model gets the question and its own copy of the thread's
+folder, with your work in progress in it, and works alone: it can read the
+code, run things and build a rough version to test its idea. None of them
+sees the others' answers or hears which way the thread's own agent leans.
+Each has up to 20 minutes and must come back with a design, the strongest
+rival to it, one claim that would sink it if false, and how to check that
+claim. Then a fresh chair, which sees the answers as A, B and C without
+the models' names, picks one design to build on. It doesn't count votes or
+blend them, and it keeps what the others disagreed with.
+
+While this goes on the thread sits under Running, with the seats' threads
+listed under it. Open one to watch it work. When the chair is done the
+thread comes back to your inbox with **Council's answer**: the decision,
+what decided it, what is worth taking from the others, the dissent and
+the open questions, then who sat and a link to each seat's thread. The
+thread's own agent takes no part. It is told the answer with your next
+message, so "go with it" is enough to carry on.
+
+- **Stopping.** `/council stop`, or Stop on the thread, ends it and puts
+  the seats' threads away. So does archiving or deleting the thread.
+- **Writing to the thread meanwhile.** Your message goes to the thread's
+  own agent as usual and the council carries on. Its answer arrives after
+  whatever the thread is doing.
+- **Who sits.** One model per lab, on a login of yours with room: the
+  models under Big or risky changes in Settings › Code review first, then
+  your other labs. With logins on only two labs you get a council of two,
+  and with one it doesn't start. A login billed per token (OpenCode) sits
+  only if you name it. To pick the seats or the chair yourself, add
+  `councilSeats` (a list) or `councilChair` to `runner.json`, each entry
+  like `{ "provider": "codex", "model": "gpt-6.2-astra", "effort": "high" }`.
+  Without `councilChair`, a Claude login chairs on its usual model.
+- **What a seat may do.** What the thread itself may, and no more: a
+  thread on Ask gets seats that ask (their approval cards are in their own
+  threads). Seats work in copies, so nothing they change touches your
+  folder, and `tb land` refuses to run for them. A folder that isn't a git
+  repo can't be copied, so there the seats read it where it is and are
+  told to change nothing. A folder a pool is kept for only gets seats on
+  that pool's logins.
+- **If it runs short.** A seat whose answer leaves a part out is asked
+  once more. One that still does, or that runs out of time, is left out of
+  the chair's reading, and the answer says so. With one answer left there
+  is nothing to choose between, so you get that answer as it came, under
+  "The council ran short".
+- **What it costs.** Three models working for up to 20 minutes and a
+  chair, each on its own login's limits, and a few CLIs running at once on
+  your Mac. One council runs per thread at a time.
+
+The copies are kept while the thread is open, so a seat's thread still
+opens on what it built, and deleted when you archive the thread or ask it
+another question. A council carries on when the runner restarts for an
+update.
+
 ## Standing instructions
 <!-- slug: instructions -->
 

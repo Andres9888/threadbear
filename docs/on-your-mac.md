@@ -421,6 +421,23 @@ from Slack's CDN and cached under `watch-photos/` in the runner data folder.
 Email comes from the existing email watcher. Other Threadbear reports use the
 same checks as waiting for a thread. The first match stops the remaining checks.
 
+- **Council (an experiment, off by default)**
+  `/council <question>` in a thread starts up to three more threads, one per
+  lab on your own logins, and then one more for the chair. Each seat works
+  in its own copy of the thread's folder, `folder-copies/<id>` in the runner
+  data folder with a `<id>.json` beside it: a git clone that shares the
+  folder's objects, has no remote, and holds the work in progress as it
+  stood (files git ignores, like `.env` and `node_modules`, stay behind).
+  Each seat's lab sees the question and whatever its agent reads there, as
+  it would for any thread on that login. A folder that can't be copied (not a git repo, say) is read where
+  it is. Seats get the access the thread has and no more, and `tb land`
+  refuses to run from a copy or for a council's thread. The runner sets a
+  timer of 20 minutes for the seats and 10 for the chair, and stops them
+  when it runs out. The copies stay until the thread is archived, deleted or
+  asks again, or go at once when a council is stopped or gives no answer.
+  Each time the runner starts it deletes any copy older than six hours that
+  no open thread's council lists.
+
 - **Optional ⌘K search review**
   Turn on the activity log and create a separate file in the data folder to opt in.
   Put an `until` time in `activity/search-review.json`

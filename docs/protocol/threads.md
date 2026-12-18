@@ -221,6 +221,11 @@ was typed, and the runner decides (`runner/src/slash-commands.ts`):
   id or title (and for Claude, its aliases). With no argument, or one that
   doesn't match, a `system.note` says what the thread is on and the
   choices.
+- **`/council <question>`, both providers, while the `council` experiment
+  is on** (off, the name goes to the CLI like any other). The runner
+  starts a council from the thread (below, "A council"). `/council stop`
+  ends one, and `/council` alone gets a `system.note` saying how to use
+  it.
 - **Claude.** Everything else goes to the CLI as typed, which runs its own
   commands and skills and answers the ones it can't ("isn't available in
   this environment"). `/help`, `/rewind`, `/resume`, `/login`, `/logout`,
@@ -244,7 +249,7 @@ it, and nothing goes in front of its text (the phone's line, project news
 wait for the next message).
 
 `threads.commands` lists what the picker shows: Threadbear's (`/model`,
-`/effort`, and Codex's mapped ones), then the CLI's for the thread's login
+`/effort`, `/council` while its experiment is on, and Codex's mapped ones), then the CLI's for the thread's login
 and folder, with Claude's terminal-only ones left out. Claude's come from
 the live session's `supportedCommands()`, or a CLI started with no prompt
 in the folder (a second or two); Codex's are its `skills/list`. Cached for
@@ -282,6 +287,47 @@ looks for the file: `skills/<name>/SKILL.md`, then `commands/<name>.md`
 (a `:` in the name is a folder), under the login's config folder for
 `user` and the thread's folder's `.claude` for `project`. Codex's
 `skills/list` gives the path and scope itself (`repo` is `project`).
+
+
+### A council
+
+`/council <question>` (experiment `council`, docs/council-plan.md "What is
+built") is a command the runner answers, whose turn stays open for the
+few seconds it takes to copy the thread's folder for each seat: a
+`system.note` "Council · starting", then one naming who sits ("Council ·
+round 1: ..."), then `turn.completed`. Nothing goes to the thread's own
+agent.
+
+- **The seats and the chair are threads.** Each is an ordinary thread
+  with `startedBy: { kind: 'thread', label: 'Council', threadId: <the
+  asking thread> }`, titled `Council · seat A · <lab>` or `Council ·
+  chair`, so a client lists them under the thread that asked as it does
+  any thread another started. A seat's folder is its own copy of the
+  asking thread's folder (`<data dir>/folder-copies/<id>`); the chair's is
+  the asking thread's.
+- **The asking thread waits under Running.** It is snoozed with one
+  `waitingOn` entry per working seat (then one for the chair), each
+  marked `council: true`, so `waitState` is `onThreads`. Unlike other
+  waits, a seat finishing wakes nobody: the runner reads the seats'
+  replies itself. A `system.note` says when the chair starts ("Council ·
+  the chair is deciding: ...").
+- **The answer is a turn the runner writes.** When the council ends, the
+  thread gets `user.message` with `origin: 'runner'` and `wakeReason: 'The
+  council answered'` (text "The council has answered.", "The council ran
+  short." or "The council gave no answer."), then `turn.started`, one
+  `assistant.text` with `final: true` holding the answer as markdown (it
+  opens `## Council's answer`, `## The council ran short` or `## The
+  council gave no answer`, and links each seat's thread as
+  `thread:<id>`), and `turn.completed` (outcome `completed`). No CLI turn
+  runs. The thread is marked unread. A client that shows a wake reason
+  for a runner's message needs nothing new.
+- **Stopping.** `/council stop`, `threads.interrupt` on the asking thread
+  while it has no turn, archiving it or deleting it all end the council:
+  a `system.note` "The council stopped: ..." and the thread leaves its
+  wait. The seats' turns are interrupted and their threads archived.
+- A message the user sends the asking thread meanwhile starts an ordinary
+  turn there, with a `system.note` that the council is still going; the
+  answer's turn follows whatever the thread is doing when it arrives.
 
 ## Context breakdown
 

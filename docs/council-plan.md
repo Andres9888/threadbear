@@ -1,10 +1,13 @@
-# Panel: several labs work one design question, and evidence settles it
+# Council: several labs work one design question, and evidence settles it
 
 Plan written 18 Dec 2026 (thread c8610cd8), and changed the same day
 after an Opus review of it against the code found fifteen problems, none
-needing a redesign. No code yet. It came out of a four-lab run of the
-thing it describes, done by hand with the `delegate` skill, and the
-skill now runs panels this way while this is unbuilt (see "The trial").
+needing a redesign. It came out of a four-lab run of the thing it
+describes, done by hand with the `delegate` skill, and the skill still
+runs them this way for the trial (see "The trial"). Mike named it
+Council the same day (it was "panel" until then, which already meant
+two other things here). The first part is built, behind the `council`
+experiment: see "What is built".
 
 Today Mike gets a second opinion by asking an agent to "ask the panel":
 a private shell-script skill that sends one question to Codex, Gemini,
@@ -14,6 +17,72 @@ login tokens on 16 Dec, nobody else can use it, and Mike can't see it
 happen. Threadbear already starts several labs at once to review a big
 code change (docs/guide.md, "Review by another lab"). This is the same
 idea for a question instead of a diff.
+
+## What is built
+
+Behind the `council` experiment (off unless runner.json turns it on),
+18 Dec 2026: `/council <question>` with a plain result.
+
+- **The run.** Up to three seats on three labs, each a thread of its
+  own in its own copy of the folder, with no more access than the asking
+  thread has. Each must answer under four headings (Design, Rival,
+  Killable claim, Measurement). A reply without them gets one reminder,
+  then counts as running short. Then a chair reads the answers by letter
+  and picks one base design, with what decided it, what to take from the
+  others, the dissent and the open questions. `runner/src/council.ts`
+  has the record, the briefs and the rules; `runner/src/runner/council.ts`
+  starts and stops the threads.
+- **What you see.** The asking thread goes under Running, waiting on the
+  seats' threads (listed under it), with a note for each stage
+  ("Council · round 1", "Council · the chair is deciding"). It ends with
+  "Council's answer" as a message the runner writes: the chair's words,
+  then who sat under each letter, with links to their threads. `/council
+  stop`, or Stop while it waits, ends one early.
+- **The asking thread's agent** takes no part and hears nothing while it
+  runs. It is told the answer with the user's next message, unless a
+  seat had less access than the thread has by then.
+- **Limits.** 20 minutes for the seats, 10 for the chair, one council
+  per thread at a time. A seat or chair can't start a council, and `tb
+  land` refuses in one and in any seat's copy. A login billed per token
+  sits only when runner.json's `councilSeats` names it.
+- **Who sits.** runner.json `councilSeats` (the same shape as
+  `labPanel`), else the review panel's list followed by every other lab,
+  one seat per lab, on a login with room that the folder's pool allows.
+  The chair is runner.json `councilChair`, else the folder's Claude
+  login on its default model.
+
+Tried for real on 18 Dec, on a dev runner in a scratch repo with the
+cheapest models: Codex and Grok sat, a second Codex login chaired, and
+"Council's answer" was in the thread 1 minute 40 seconds after the
+question. The copies went when the thread was archived.
+
+Where it departs from the plan below, and why:
+
+- **It carries on across a runner handover**, which the plan left for
+  later. Mike's runner moves to a new release many times a day, so a
+  council tied to the runner it started on would rarely finish. What
+  happens next is worked out from the records each time, and only the
+  deadline's timer is in memory.
+- **A message from the user while one runs goes to the thread's agent**,
+  as it always has, and the council carries on. Passing it to the seats
+  as a fact waits for the attack round, which is where they would read
+  it.
+- **The copies are kept until the asking thread is archived or asks
+  again**, so a seat's thread still opens on what it built. One that was
+  stopped or gave no answer loses its copies at once.
+- **A seat whose login runs out drops out** at the deadline. Moving it
+  to the next lab, as a review does, isn't built.
+- **A seat on Ask before edits** shows its approval cards in its own
+  thread, under the asking thread in the sidebar, not in the asking
+  thread's chat, and its clock doesn't stop for them.
+- **The chair is a thread**, in the asking thread's folder and told to
+  change nothing, not a bare model call: it can open a file to check a
+  claim.
+
+Not built yet, in the order the plan has them: the fresh-eyes check, the
+shared measurement and its Evidence numbers, the attack round, the
+answer card with its buttons, Finish now, `ask_council`, the choice on a
+decision card, keeping what a seat built, and the group chat.
 
 ## What it has to do
 
@@ -27,7 +96,7 @@ In Mike's words, 18 Dec:
    like max mode ... but across providers."
 2. Watch it: "watch them discuss it in real time, almost like a chat".
    He picked a group chat inside the thread that asked, which folds
-   away when the panel is done.
+   away when the council is done.
 3. Full power for each model: "giving it the full power is the right
    move but maybe we need to eval this".
 4. Four ways to start one: "models can invoke this ... when it wants to
@@ -43,7 +112,7 @@ card with only the result.
 
 ## The idea
 
-A panel is an evidence trial more than a debate. Three models from
+A council is an evidence trial more than a debate. Three models from
 three labs each work the question alone, with tools, in a copy of the
 folder. Each comes back with a design, a real rival to it, and the
 measurement that would tell the two apart. One measurement is run and
@@ -53,7 +122,7 @@ fresh model that took no part picks one design and keeps the dissent.
 
 ```text
   the asking thread                      (stays in Running throughout)
-     |  /panel, a card choice, or the agent's own call
+     |  /council, a card choice, or the agent's own call
      v
   brief: goal, constraints, open question   (the agent's favourite sealed)
      |
@@ -68,7 +137,7 @@ fresh model that took no part picks one design and keeps the dissent.
      +--> A, B, C attack the leader, names hidden, citing evidence
      |
      v
-  chair: one design, dissent kept, open questions --> Panel's answer card
+  chair: one design, dissent kept, open questions --> Council's answer card
      |
      v
   the asking agent writes the plan; the strongest dissenter reviews it
@@ -86,7 +155,7 @@ Gemini 4 Neon and Grok 4.7 each explored it alone with full tools and
 the web (round 1, 3 to 8 minutes each), got each other's answers with
 names hidden plus a sheet of evidence, and answered again. A fresh Fable
 seat summed up. About 20 minutes in all. The chair's summary and about
-35 prior-art links are in `docs/panel-design/`; the seats' own answers
+35 prior-art links are in `docs/council-design/`; the seats' own answers
 and the evidence sheet are in
 `~/dev/me/misc/council-sketches/panel-debate/` on Mike's Mac.
 
@@ -107,7 +176,7 @@ What came out, 4 of 4 after round 2:
 - A change of position cites evidence. The measurement is checked by
   someone other than whoever proposed it.
 - Agreeing on the headline is no reason to skip the attack round.
-- The agent may start a panel under a cap only Mike can raise.
+- The agent may start a council under a cap only Mike can raise.
 - No vote and no blend: one design is picked and dissent is kept.
 - Test it blind against one strong model on the same budget before
   trusting it.
@@ -115,8 +184,8 @@ What came out, 4 of 4 after round 2:
 Where they split, 2 against 2, and what this plan does:
 
 - **Who picks the measurement and writes the verdict:** a fresh model
-  off the panel, or the asking thread. The plan takes the fresh model.
-  The asking thread has a favourite exactly when a panel is most
+  off the council, or the asking thread. The plan takes the fresh model.
+  The asking thread has a favourite exactly when a council is most
   wanted, and a review afterwards can't undo a slanted pick. The asking
   thread still writes the plan that follows.
 - **The fresh-eyes check:** always, or only when the seats share an
@@ -137,7 +206,7 @@ What the run showed about itself:
   Mike prefers it, and every paper they cited tests questions with
   right answers, not open design. Hence "How we'll know it works".
 
-Prior art worth naming (the full list is `docs/panel-design/prior-art.md`):
+Prior art worth naming (the full list is `docs/council-design/prior-art.md`):
 [Karpathy's LLM Council](https://github.com/karpathy/llm-council) for
 hiding names when models read each other;
 [Perplexity's Model Council](https://www.perplexity.ai/hub/blog/introducing-model-council)
@@ -159,9 +228,9 @@ live view.
    message, fenced as data the way `reviewBrief` does
    (`runner/src/runner/lab-review.ts`), then the open question. The
    constraints are whatever that message states. When an agent starts
-   the panel, or offers it on a card, the question is the agent's: a
+   the council, or offers it on a card, the question is the agent's: a
    short one, with options if it has them, and separately its own
-   favourite answer. The favourite is stored on the panel and shown to
+   favourite answer. The favourite is stored on the council and shown to
    the user on the card. No seat and no chair sees it. A cheap model
    reads the agent's question for leading wording, and the strip and
    the card say so when it finds some.
@@ -206,24 +275,24 @@ live view.
    objection nobody withdrew and who holds it, open questions with the
    check that would settle each, and any change of position that cited
    nothing. No vote.
-9. **After.** A panel the user started, by the command or a card
+9. **After.** A council the user started, by the command or a card
    choice, ends on the card and waits for them: the agent writes the
-   plan when they press Write the plan. A panel the agent started
+   plan when they press Write the plan. A council the agent started
    itself wakes the agent with the verdict and it carries on with its
    work. Either way the agent says where it departs from the verdict
    and why, and the seat that dissented most reviews the written plan.
 
 ## What you see
 
-Sketches: `docs/panel-design/` (open `1-live.html` in a browser and
+Sketches: `docs/council-design/` (open `1-live.html` in a browser and
 press Play).
 
-- **The thread stays in Running** for the whole panel, with a line
-  under its title saying where it's up to ("Panel · round 1", "Panel ·
+- **The thread stays in Running** for the whole council, with a line
+  under its title saying where it's up to ("Council · round 1", "Council ·
   measuring"), as a thread waiting on threads it started does now. The
   seats' own threads stay out of the sidebar and are listed under
   Threads it started in Highlights.
-- **A strip at the top of the panel** names the seats, says each works
+- **A strip at the top of the council** names the seats, says each works
   in its own copy, and shows the time limit.
 - **One bubble per seat per round.** While a seat works, the bubble
   shows its current step ("Reading the archive plan", "Building a
@@ -238,53 +307,55 @@ press Play).
 - **While it runs** three buttons sit over the message box: Add a fact
   (goes to every seat, labelled as the user's), Finish now (the chair
   sums up what there is) and Stop. A message typed in the box goes to
-  every seat too, from any device: while a panel runs, a message is a
+  every seat too, from any device: while a council runs, a message is a
   fact for the seats' next round. It doesn't wake the asking agent and
   doesn't reset the agent's cap. (Today a message from the user drops
   a pending review and starts the agent's turn, `runner/src/runner.ts`;
-  a panel must not go the same way.) There is no private line to one
-  seat while the panel runs. Dropping one seat and extending the limit
+  a council must not go the same way.) There is no private line to one
+  seat while the council runs. Dropping one seat and extending the limit
   were suggested and are left out of the first version: Finish now and
   Stop cover the need with two fewer controls.
 - **A seat that needs approval.** In a thread on Ask before edits the
   seats run on Ask too (`reviewMode`), and their threads are out of the
   sidebar. So a seat's approval card shows in the asking thread's chat,
   named for the seat, and its clock stops while the card waits.
-- **When it ends** the chat folds to one line ("Panel worked for 14m: 3
-  models, 2 rounds, 1 measurement") and the Panel's answer card takes
+- **When it ends** the chat folds to one line ("Council worked for 14m: 3
+  models, 2 rounds, 1 measurement") and the Council's answer card takes
   its place: the decision, what decided it, what is still disputed and
   by whom, anything a seat built with a Keep button, and the time and
   rough cost. Its buttons: Write the plan, Test the disputed point, Ask
-  a follow-up. A panel the user started comes to the inbox as Needs
+  a follow-up. A council the user started comes to the inbox as Needs
   you.
 - **A seat that dropped out** (out of room, failed twice, timed out
-  with nothing) is named on the strip and on the card. The panel never
+  with nothing) is named on the strip and on the card. The council never
   swaps in another model silently.
 - **Phone and website:** the same card, and while it runs a status line
   with Stop and Finish now. The bubbles can come later.
 
 ## Starting one, and its limits
 
-- **`/panel <question>`**, one of Threadbear's own commands beside
+- **`/council <question>`**, one of Threadbear's own commands beside
   `/model` and `/effort` (`runner/src/slash-commands.ts`,
   `THREADBEAR_COMMANDS`), so it works on Mac, phone and website and in
-  any provider's thread. With no question it asks about the thread's
-  open decision.
+  any provider's thread. With no question it says how to use it (asking
+  about the thread's open decision needs the card choice, below). While
+  the experiment is on it wins over a skill or CLI command of the same
+  name.
 - **A choice on a decision card.** An agent facing a big decision
-  marks its `end_turn` ask with a new optional `panel: true`, and the
-  card adds "Ask the panel first" to its choices. Picking it starts the
-  panel with that question and its options. It has to be a field: a
+  marks its `end_turn` ask with a new optional `council: true`, and the
+  card adds "Ask the council first" to its choices. Picking it starts the
+  council with that question and its options. It has to be a field: a
   picked option comes back to the runner as plain answer text
   (`desktop/core/src/composer.rs`), which it couldn't tell from words.
   A session that started before the field existed doesn't offer the
   choice.
-- **The agent itself**, through a small `ask_panel` tool: a short
+- **The agent itself**, through a small `ask_council` tool: a short
   question, optional options, and its own favourite. Capped at one
-  panel between two of the user's messages, a cap only the user can
-  raise in Settings. A panel started this way says so in the thread and
+  council between two of the user's messages, a cap only the user can
+  raise in Settings. A council started this way says so in the thread and
   why.
 - **A button above the message box** needs no app change: a patch
-  action whose `prompt` is `/panel` (`runner/src/runner/patches.ts`
+  action whose `prompt` is `/council` (`runner/src/runner/patches.ts`
   sends it as a message, and commands are caught before the CLI). Mike
   had a built-in Second opinion button there removed in December, so
   this stays a patch a folder can add.
@@ -295,23 +366,23 @@ Limits, all enforced by the runner:
   caps a turn's length today, so this is new.
 - A seat never has more access than the asking thread
   (`heldMode`, as `startReviewer` does), and a thread held back by an
-  email starts no panel by itself.
-- A seat's thread is marked as a panel seat. The mark does what
+  email starts no council by itself.
+- A seat's thread is marked as a council seat. The mark does what
   `reviewOf` does for a review thread (its edits start no code review)
-  and more that `reviewOf` doesn't: `tb land`, a push and `ask_panel`
+  and more that `reviewOf` doesn't: `tb land`, a push and `ask_council`
   all refuse in a seat.
 - Seats come from the logins in the asking thread's pool, so a Convex
-  folder's panel stays on Convex logins. Who sits on it is a list in
+  folder's council stays on Convex logins. Who sits on it is a list in
   Settings beside the two reviewer lists.
 - A login billed per token (OpenCode today, `paidPerToken`) sits only
-  if the user ticked it in the panel list, and the strip marks it. One
+  if the user ticked it in the council list, and the strip marks it. One
   roaming Gemini review used half of a US$90 monthly cap in two hours
   before reviews got a reading budget.
 - A seat whose login runs out in round 1 goes to the next lab in the
   list, the way `replaceReviewer` does for reviews, and the strip says
   so. After round 1 it drops out, since a new model would have no
-  round-1 answer to defend. Two labs able to sit make a panel of two.
-  With one, there is no panel and the thread says why.
+  round-1 answer to defend. Two labs able to sit make a council of two.
+  With one, there is no council and the thread says why.
 - The chair is a fresh session that reads only the answers and the
   evidence: the pool's strongest Claude model to begin with, set in
   Settings beside the seats.
@@ -319,9 +390,9 @@ Limits, all enforced by the runner:
 A time limit is the first cap because it works the same on every lab.
 A cap on tokens is under "Still to decide".
 
-Where a panel lives: its state (the round, the seats, the copies'
+Where a council lives: its state (the round, the seats, the copies'
 paths, the evidence, the sealed favourite) is on the asking thread's
-record. So a runner handing over to a new release picks the panel up
+record. So a runner handing over to a new release picks the council up
 where it was, and a round owed while the old runner drains starts on
 the next one, as `startOwedReview` does for a review. Archiving the
 asking thread stops the seats, keeps the evidence and deletes the
@@ -358,22 +429,22 @@ lock.
   crash left, for a starting runner to sweep up.
 - A folder with over 1 GB of untracked files that aren't ignored gets
   no copy (a repo with no `.gitignore` for its packages or data would
-  be written out whole, once a seat): the panel is read-only there, as
+  be written out whole, once a seat): the council is read-only there, as
   for a folder that isn't a repo.
 - What a copy doesn't have: ignored files (`.env`, build output), the
   insides of submodules, and the repo's other branches as names (their
   commits are there, `origin/main` isn't).
 - Deleted when the asking thread is archived, without the checks a
   thread's worktree gets. Keep on the card turns one into a branch
-  (`panel/<id>/<seat>`) for the asking thread. Bringing a kept branch
+  (`council/<id>/<seat>`) for the asking thread. Bringing a kept branch
   into the folder counts as the asking thread's own change for review
   by another lab, whatever its size: a seat's edits are reviewed by
   nobody until then.
-- Evidence scripts and their output are kept with the panel whatever
+- Evidence scripts and their output are kept with the council whatever
   happens to the copies.
 - They don't count against the spare worktrees kept for new threads.
 - A folder that isn't a git repo: seats read it in place and are told
-  not to write, and the strip says the panel is read-only.
+  not to write, and the strip says the council is read-only.
 - Builds, test suites and simulators in a copy follow the same rules as
   any thread on that runner (background priority, `one-build.sh`, the
   simulator cap). Nothing stops three seats each starting a build
@@ -397,31 +468,31 @@ Reused, or copied as a pattern:
 
 New:
 
-- The panel itself: its rounds, the hiding of names, the evidence step
+- The council itself: its rounds, the hiding of names, the evidence step
   and the chair. It shares the pieces above with code review but is not
   built into `lab-review.ts`, which is shaped around a diff, a verdict
   and a checklist of findings.
 - How the asking thread waits. The runner drives the rounds from the
-  panel's record, and the thread waits on the panel as one new kind of
+  council's record, and the thread waits on the council as one new kind of
   wait that wakes it once, with the verdict. Today's `waitOn` wakes a
   thread as soon as the threads it waits on end a turn, which would
   hand the agent with the sealed favourite every round-1 answer, and
   `deliverPanel` only handles review verdicts
   (`runner/src/runner/hibernation.ts`).
 - The copies, and the per-seat time limit.
-- `/panel`, `ask_panel`, and the card choice.
+- `/council`, `ask_council`, and the card choice.
 - The rows the apps draw: the strip, the bubbles, the evidence bubble,
   the folded line and the card, each with its entry in
   `runner/src/draw-parity.ts`. Add a fact, Finish now, Stop and Keep
   are actions, with rows in `runner/src/parity.ts`.
 
-What `ask_panel` costs: Claude threads load only `end_turn` up front
+What `ask_council` costs: Claude threads load only `end_turn` up front
 and find other tools by name, so there it costs a name. Codex and the
 other agents load every tool's description at the start of a thread
 (about 42 KB today, `runner/context-budget.json`), so there it costs
 its description, which should stay under 700 bytes. It is a tool of its
 own and not a field on `end_turn`, which is already a quarter of that
-budget. The card choice's `panel: true` is on `end_turn` and should
+budget. The card choice's `council: true` is on `end_turn` and should
 cost a line.
 
 ## What can go wrong, and the guard
@@ -440,23 +511,23 @@ cost a line.
   the asking thread, the pass mark is stated first, and the seat it
   hurts checks it.
 - **Cost.** Three seats, one measurement, three rounds at most, a time
-  limit per seat, one agent-started panel between the user's messages.
+  limit per seat, one agent-started council between the user's messages.
 - **A seat answers with nothing.** An answer without the expected
-  headings counts as a failure: one retry, then the panel runs short
+  headings counts as a failure: one retry, then the council runs short
   and says so.
 
 ## How we'll know it works
 
 Two questions, kept apart.
 
-**Does a panel beat one strong model given the same budget?** On about
-ten real design decisions, run the panel and, beside it, one model at
+**Does a council beat one strong model given the same budget?** On about
+ten real design decisions, run the council and, beside it, one model at
 its highest effort with the same brief, told to propose a rival and
 run the measurement itself. Mike reads the two answers unlabelled and
 picks. Also count: problems a review finds in each plan, decisions
 reversed within two weeks, and answers containing an idea no seat had
-in round 1. If the single model matches the panel most of the time,
-the panel shrinks to the fresh-eyes check plus a review of the plan.
+in round 1. If the single model matches the council most of the time,
+the council shrinks to the fresh-eyes check plus a review of the plan.
 
 **Does each part earn its cost?**
 
@@ -466,11 +537,11 @@ the panel shrinks to the fresh-eyes check plus a review of the plan.
 - The attack round: on a sample of runs where round 2 would be skipped,
   run it anyway and compare the two answers blind for corrections, new
   mistakes and cost.
-- Agent-started panels: how many Mike calls unneeded over two weeks.
+- Agent-started councils: how many Mike calls unneeded over two weeks.
 
 ## The trial
 
-Until any of this is built, the `delegate` skill's panel recipe runs
+Until any of this is built, the `delegate` skill's council recipe runs
 this protocol by hand: three labs with full tools in their own copies,
 the fresh-eyes seat, a chair-picked measurement, the attack round, and
 the verdict. Each run also starts the single-model arm beside it and
@@ -482,16 +553,17 @@ and the stages below go ahead, change or stop on what that shows.
 
 Behind one experiment, off by default and on for Mike.
 
-1. **The run, with a plain result.** `/panel` only. Copies, three
-   seats, fresh eyes, the chair, the measurement, the attack round, the
-   limits, and surviving a runner handover. The thread shows one live
-   line while it runs, with Stop and Finish now, and the Panel's answer
-   card at the end. Useful by itself, and it replaces the skill's CLI
-   seats with Threadbear's own logins and pools.
+1. **The run, with a plain result.** `/council` only. Built: the
+   copies, three seats, the chair, the limits, a plain answer, and
+   carrying on across a runner handover ("What is built"). Still to
+   come in this stage: fresh eyes, the measurement, the attack round,
+   Finish now, and the Council's answer card in place of the plain
+   message. Useful by itself, and it replaces the skill's CLI seats with
+   Threadbear's own logins and pools.
 2. **The group chat.** The strip, the bubbles with each seat's current
    step, the evidence bubble, the buttons over the message box, and the
    fold when it ends. Desktop first.
-3. **The other ways in.** The card choice, then `ask_panel` with its
+3. **The other ways in.** The card choice, then `ask_council` with its
    cap. Mike's standing "ask Gemini for a second opinion" rule can
    point here once it's in.
 4. **Keeping what a seat built**, as a branch from the card.
@@ -500,26 +572,21 @@ Behind one experiment, off by default and on for Mike.
 
 ## Still to decide
 
-1. **The name.** "Panel" already means two things here: the panels
-   beside a thread (docs/protocol/panels.md) and the review panel for
-   big changes. `/panel` could be read as either. Council, debate and
-   round table are the other candidates. Mike has said both "ask the
-   panel" and "have a debate".
-2. **Who writes the verdict.** This plan takes a fresh chair. Two of
+1. **Who writes the verdict.** This plan takes a fresh chair. Two of
    four seats wanted the asking thread, guarded by its sealed favourite
    and a dissenter's review. The blind comparison could run both.
-3. **The agent's cap.** One panel between the user's messages to
+2. **The agent's cap.** One council between the user's messages to
    begin with. A daily allowance may fit better once there is data.
-4. **How much the snapshot copies.** Untracked files are copied and
+3. **How much the snapshot copies.** Untracked files are copied and
    ignored ones aren't, so a seat that builds installs dependencies
    first. Whether to link `node_modules` in, as borrowed worktrees do,
    waits for the first seat that needs it.
-5. **Whether full power stays the default**, after the read-only
+4. **Whether full power stays the default**, after the read-only
    comparison.
-6. **A cap on tokens as well as time**, and whether a seat can be
+5. **A cap on tokens as well as time**, and whether a seat can be
    dropped or the limit extended mid-run. The chair's summary asked for
    all three; the first version has the time limit, Finish now and
    Stop.
-7. **Fresh eyes from another lab.** It is a Claude call today because
+6. **Fresh eyes from another lab.** It is a Claude call today because
    that is what `Models.generate` can make. A seat's lab could do it
    once there is a no-tools call on other providers.

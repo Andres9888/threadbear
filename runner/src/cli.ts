@@ -32,6 +32,8 @@ import { pickRunner } from './moves.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
 import { untrustedGit } from './safe-git.ts';
+import { COUNCIL_LABEL, COUNCIL_NO_LAND } from './council.ts';
+import { folderCopiesRoot } from './folder-copy.ts';
 
 // As the runner does (main.ts): on Windows a program named without a path
 // is never taken from the folder tb runs in, as `tb land` runs git and gh in
@@ -338,6 +340,11 @@ async function main(argv: string[]): Promise<number> {
   // In a process of its own, which a time limit stopping this tb can't
   // reach once its check has started (land-detach.ts).
   if (cmd === 'land') {
+    // Never from a council seat's copy of a folder (runner/council.ts).
+    if (isInside(realpath(process.cwd()), realpath(folderCopiesRoot(cfg.home)))) {
+      console.error(COUNCIL_NO_LAND);
+      return 1;
+    }
     const dryRun = Boolean(values['dry-run']);
     const allowFormat = typeof values['allow-format'] === 'string' ? values['allow-format'] : undefined;
     const full = Boolean(values.full);
@@ -432,6 +439,8 @@ async function resolveLandTarget(
   let notThreads = '';
   if (threadId) {
     const t = threadSummary ?? (await threadFromRunner(cfg, threadId));
+    // A council's seat or chair, wherever it has wandered to.
+    if (t?.startedBy?.kind === 'thread' && t.startedBy.label === COUNCIL_LABEL) return { error: COUNCIL_NO_LAND };
     if (t?.worktree) {
       const top = await checkoutTop(here);
       // Git finding no checkout where a folder above has a .git (unreadable,
