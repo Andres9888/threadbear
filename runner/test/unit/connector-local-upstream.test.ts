@@ -99,3 +99,44 @@ test("a local upstream's requests stay on its own address: no other port, name o
   // And the everyday guard is as it was.
   await assert.rejects(createGuardedFetch()(`${origin}/mcp`), /Refusing/);
 });
+
+test('a connection stopped while it is still saying hello sends nothing more when the answer comes', async (t) => {
+  const heard: string[] = [];
+  let answer: (() => void) | undefined;
+  const asked = new Promise<void>((resolve) => {
+    const server = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { id, method } = JSON.parse(body || '{}') as { id?: number; method?: string };
+      heard.push(method ?? req.method ?? '');
+      if (method !== 'initialize') return void res.writeHead(202).end();
+      answer = () => {
+        const result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'example', version: '1' } };
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      };
+      resolve();
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const origin = `http://127.0.0.1:${address.port}`;
+      const connection = new UpstreamConnection(
+        { type: 'http', id: 'notes', url: `${origin}/mcp`, prefix: 'notes', title: 'Notes', tags: [], enabled: true, auth: { type: 'none' }, local: true },
+        { layout: makeLayout({ root: tmpDir() }), publicUrl: 'https://host.example.com', fetch: createGuardedFetch(), localFetch: (o: string) => createGuardedFetch({ only: o }) },
+      );
+      started = { connection, done: connection.connect() };
+    });
+  });
+  let started: { connection: InstanceType<typeof UpstreamConnection>; done: Promise<void> } | undefined;
+  await asked;
+  assert.ok(started && answer);
+  // A reload: the old connection is stopped before its hello was answered.
+  await started.connection.stop();
+  answer();
+  // connect() waits for its "initialized" note to be taken before it
+  // settles, so one sent would have been heard by now.
+  await started.done;
+  assert.deepEqual(heard.filter((method) => method !== 'DELETE'), ['initialize']);
+  assert.equal(started.connection.tools.length, 0);
+});

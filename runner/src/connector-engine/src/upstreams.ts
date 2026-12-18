@@ -251,6 +251,10 @@ export class UpstreamConnection {
   private readonly log: Logger;
   private views = emptyViews();
   private client?: Client;
+  // The client while it is still saying hello. Closed on stop like the
+  // ready one, or a slow service's late answer would get one more request,
+  // token and all, at the address this connection was made for.
+  private starting?: Client;
   private connecting?: Promise<void>;
   private backoffMs = MIN_BACKOFF_MS;
   private retryTimer?: NodeJS.Timeout;
@@ -414,7 +418,12 @@ export class UpstreamConnection {
           this.scheduleRetry();
         }
       };
-      await client.connect(transport, { timeout: this.deps.connectTimeoutMs ?? 30_000 });
+      this.starting = client;
+      try {
+        await client.connect(transport, { timeout: this.deps.connectTimeoutMs ?? 30_000 });
+      } finally {
+        if (this.starting === client) this.starting = undefined;
+      }
       // Stopped, signed out or reconnected while this was starting: close
       // it, or a stdio child outlives the gateway (seen under heavy load).
       if (generation !== this.generation || this.stopped) {
@@ -807,9 +816,10 @@ export class UpstreamConnection {
   }
 
   private async closeClient(): Promise<void> {
-    const client = this.client;
+    const clients = [this.client, this.starting];
     this.client = undefined;
-    if (client) await client.close().catch(() => {});
+    this.starting = undefined;
+    for (const client of clients) if (client) await client.close().catch(() => {});
   }
 
   async stop(): Promise<void> {
