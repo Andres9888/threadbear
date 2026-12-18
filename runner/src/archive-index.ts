@@ -383,8 +383,9 @@ export class ArchiveIndex {
     }
   }
 
-  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined): void {
-    this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, body, ts, kind, tool ?? null);
+  // `words`: what's searchable, when it isn't all of it (a note of ours isn't).
+  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined, words = body): void {
+    this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, words, ts, kind, tool ?? null);
     this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z) VALUES (?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null);
     this.count(1);
   }
@@ -400,13 +401,16 @@ export class ArchiveIndex {
     try {
       // Scrubbed whole, and only then kept or cut: a call's input field by
       // field first, as full sync does, which knows what a field's name says.
-      const pieces: Iterable<string> = doc.blob
+      const pieces: Iterable<string | { note: string }> = doc.blob
         ? (this.blobPieces(id, doc.blob) ?? [this.scrub(doc.text)])
         : doc.input
           ? [this.scrub(`${doc.text}\n${inputText(scrubEveryString(doc.input, this.scrub))}`)]
           : [this.scrub(doc.text)];
       let i = 0;
-      for (const p of pieces) this.insert(at + i++, p, doc.ts, doc.kind, doc.tool);
+      for (const p of pieces) {
+        if (typeof p === 'string') this.insert(at + i++, p, doc.ts, doc.kind, doc.tool);
+        else this.insert(at + i++, p.note, doc.ts, doc.kind, doc.tool, '');
+      }
     } catch {
       // The check itself failed: nothing of it goes in.
       this.dropSeqs(base, doc.seq, doc.seq);
@@ -420,7 +424,7 @@ export class ArchiveIndex {
   // scrubbing either side apart gives what scrubbing them together does,
   // so no secret is split between two pieces. Undefined when there's no
   // such file to read.
-  private blobPieces(id: string, blob: string): Iterable<string> | undefined {
+  private blobPieces(id: string, blob: string): Iterable<string | { note: string }> | undefined {
     const file = path.join(this.threadsDir, id, 'blobs', path.basename(blob));
     let fd: number;
     let size: number;
@@ -449,7 +453,8 @@ export class ArchiveIndex {
         let want = target;
         let pieces = 0;
         // What's not read or not yet given out, as a note in its place.
-        const leftOut = (why: string) => `\n[The rest of this output, about ${Math.round((size - pos + Buffer.byteLength(pending)) / 1024)} KB, isn't in the thread index: ${why}.]`;
+        // Shown where the rest would be, never searched for.
+        const leftOut = (why: string) => ({ note: `${pieces ? '\n' : ''}[The rest of this output, about ${Math.round((size - pos + Buffer.byteLength(pending)) / 1024)} KB, isn't in the thread index: ${why}.]` });
         for (;;) {
           while (!ended && pending.length < want + SEAM) {
             const n = pos < size ? fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos) : 0;
@@ -748,32 +753,36 @@ export class ArchiveIndex {
       let pos = 0;
       let text = '';
       let rest = false;
+      // Offsets are in the text as kept (its stored length), whatever
+      // masking a value learned since does to what's shown, so pages
+      // neither overlap nor skip; each part is masked with the text either
+      // side of it.
+      let taken = 0;
       for (let k = 0; k < pieces.length; k++) {
-        // A piece wholly before charOffset by its stored length, not read.
-        if (pos + pieces[k].len <= skip && k + 1 < pieces.length) {
+        // A piece wholly before charOffset, not read.
+        if (pos + pieces[k].len <= skip) {
           pos += pieces[k].len;
           continue;
         }
-        const t = this.textAt(pieces[k].rowid);
-        if (pos + t.length <= skip) {
-          pos += t.length;
-          continue;
-        }
+        const raw = this.rawText(pieces[k].rowid);
         const from = Math.max(0, skip - pos);
-        const room = left - text.length;
-        let end = Math.min(t.length, from + room);
+        const room = Math.max(0, left - text.length);
+        let end = Math.min(raw.length, from + room);
         // Never half a surrogate pair.
-        if (end < t.length && /[\uD800-\uDBFF]/.test(t[end - 1] ?? '')) end--;
-        text += t.slice(from, end);
-        pos += t.length;
-        if (end < t.length || (text.length >= left && k + 1 < pieces.length)) {
+        if (end < raw.length && /[\uD800-\uDBFF]/.test(raw[end - 1] ?? '')) end--;
+        const before = (from < AROUND && k > 0 ? this.rawText(pieces[k - 1].rowid).slice(-AROUND) : '') + raw.slice(Math.max(0, from - AROUND), from);
+        const after = raw.slice(end, end + AROUND) + (end + AROUND > raw.length && k + 1 < pieces.length ? this.rawText(pieces[k + 1].rowid).slice(0, AROUND) : '');
+        text += this.mask(raw.slice(from, end), before.slice(-AROUND), after.slice(0, AROUND));
+        taken += end - from;
+        pos += raw.length;
+        if (end < raw.length || (text.length >= left && k + 1 < pieces.length)) {
           rest = true;
           break;
         }
       }
       out.push({ ...head, text, ...(skip ? { from: skip } : {}) });
       used += text.length + 80;
-      if (rest) return { events: out, next: seq, nextOffset: skip + text.length };
+      if (rest) return { events: out, next: seq, nextOffset: skip + taken };
     }
     return { events: out };
   }

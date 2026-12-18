@@ -8,7 +8,7 @@ import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { exactMatch, rankedMatch, recencyFactor, snippet, words } from '../../src/archive-docs.ts';
 import { ArchiveIndex, cleanCut, type Cut } from '../../src/archive-index.ts';
-import { ArchiveSearch, formatRange, formatSearch, keptThreadIds, privateThread, type ArchiveToolControl, type IndexedThread } from '../../src/archive-search.ts';
+import { ArchiveSearch, FolderPrivacy, formatRange, formatSearch, keptThreadIds, lockHolderAlive, privateThread, type ArchiveToolControl, type IndexedThread } from '../../src/archive-search.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets } from '../../src/redaction.ts';
 import { buildThreadbearTools, type ThreadControl } from '../../src/threadbear-mcp.ts';
@@ -499,6 +499,31 @@ test('a blob with nowhere to cut cleanly is indexed up to there, with a note in 
   assert.match(text, /The rest of this output, about \d+ KB, isn't in the thread index: nowhere in it could be cut/);
   assert.ok(!text.includes('withheld'), 'not withheld as a failed check');
   assert.equal(index.range(A, 2, 2, 1_000_000).events[0].kind, 'result');
+  // Shown, never searched for, and on a piece of its own from the start: no blank line first.
+  assert.match(index.range(A, 2, 2, 1_000_000).events[0].text, /^\[The rest of this output/);
+  assert.equal(index.search({ query: 'thread index nowhere', mode: 'exact' }).threads.length, 0);
+});
+
+test("a value learned after a blob was indexed doesn't make paging through it overlap or skip", () => {
+  const { index, threadsDir, known } = setup();
+  const value = 'Vx8pQ2wL7nK4mZ9rT5yH';
+  const t = new Thread(threadsDir, A);
+  // Three pieces; the value only early in the first, so masking it shortens that piece as shown.
+  let whole = '';
+  for (let i = 0; whole.length < 2.5 * 1024 * 1024; i++) whole += i > 0 && i < 6 ? `value ${value} line ${i}\n` : `${'w'.repeat(90)} line ${i}\n`;
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'r1.txt'), whole);
+  t.add(call('r1', 'Bash', { command: 'make' }), result('r1', 'x', { truncated: true, blobPath: 'r1.txt' }));
+  index.catchUp(A, [], 60_000);
+  known.add(value);
+  let text = '';
+  let from: { seq: number; off: number } | undefined = { seq: 2, off: 0 };
+  while (from) {
+    const r = index.range(A, from.seq, 2, 300_000, from.off);
+    text += r.events.map((e) => e.text).join('');
+    from = r.next === 2 ? { seq: 2, off: r.nextOffset! } : undefined;
+  }
+  assert.ok(!text.includes(value));
+  assert.equal(text, whole.replaceAll(value, '[REDACTED]'));
 });
 
 test('exact: every event with all the words, newest first, a page at a time', () => {
@@ -905,11 +930,11 @@ test('a thread whose folder turns private leaves the index for good, and its too
   b.add(user('open one with a tarsier'));
   const recs = new Map([A, B].map((id) => [id, meta(id)]));
   const priv = new Set<string>();
-  const s = runnerSide(home, recs, undefined, { privateIds: () => [...priv], limits: { tickMs: 50 } });
+  const s = runnerSide(home, recs, undefined, { ids: () => [A, B], isPrivate: (id) => priv.has(id), limits: { tickMs: 50 } });
   try {
     s.start();
     await until(async () => (await s.search(C, { query: 'tarsier' })).includes('11111111'), 'indexed');
-    // The folder's marked private: main.ts's threads() leaves it out, and privateIds() names it.
+    // The folder's marked private: main.ts's threads() leaves it out, and isPrivate() says so.
     priv.add(A);
     recs.delete(A);
     s.notify({ method: 'thread.updated', params: { thread: { id: A } } });
@@ -975,4 +1000,228 @@ test('a value learned since, cut off at the end of the last piece after starting
   const masked = known.maskBetween('mQ7xL4v', 'output so far Pw9fK2', '');
   assert.ok(!masked.includes('mQ7xL4v'), masked);
   assert.equal(known.maskBetween('plain text', 'before it', ''), 'plain text');
+});
+
+test("the index never makes the shared scrubber look again and again at an archived thread's folder", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const old = tmpDir();
+  const live = tmpDir();
+  new Thread(threadsDir, A).add(user('once test with a kinkajou'));
+  new Thread(threadsDir, B).add(user('live one with a kinkajou'));
+  const known = new KnownValues({ env: {}, folders: true, home: tmpDir() });
+  const onceOnly = (known as unknown as { onceOnly: Set<string> }).onceOnly;
+  // As sync.ts notes them: an archived thread's folder looked at once.
+  known.noteFolder(old, true);
+  const recs = new Map([
+    [A, { ...meta(A, old), archived: true }],
+    [B, meta(B, live)],
+  ]);
+  const s = runnerSide(home, recs, known);
+  try {
+    s.start();
+    await until(async () => (await s.search(C, { query: 'kinkajou' })).includes('Every thread here is indexed'), 'indexed');
+    // Its catch-up, a live event and a read: still looked at once.
+    s.notify({ method: 'thread.event', params: { threadId: A, event: { type: 'assistant.text', seq: 1 } } });
+    assert.match(await s.range(A, { fromSeq: 1 }), /kinkajou/);
+    await until(async () => (await s.search(C, { query: 'kinkajou' })).includes('11111111'));
+    assert.ok(onceOnly.has(old), "the archived thread's folder is still looked at once");
+    assert.ok(!onceOnly.has(live), 'a live thread’s every few minutes, as sync does');
+  } finally {
+    await s.close();
+  }
+});
+
+test('the private check keeps each folder’s answer, forgets them all when the private list changes, and reads a thread’s folders each time', () => {
+  let folders = ['/work/secret'];
+  let walks = 0;
+  let now = 0;
+  const privacy = new FolderPrivacy({
+    folders: () => folders,
+    mainCheckout: (d) => {
+      walks++;
+      return d === '/work/secret-threads/slot-1' ? '/work/secret' : d;
+    },
+    now: () => now,
+  });
+  const recs = Array.from({ length: 4600 }, (_, i) => ({ cwd: `/work/repo-${i % 40}` }));
+  for (const r of recs) assert.equal(privacy.thread(r), false);
+  assert.equal(walks, 40, 'once per folder, not per thread');
+  now += 59 * 60_000 / 60;
+  for (const r of recs) privacy.thread(r);
+  assert.equal(walks, 40, 'a minute later: nothing looked at again');
+  // A thread's worktree record changes: its folders are read from the record, so at once.
+  assert.equal(privacy.thread({ cwd: '/work/open', worktree: { mainCheckout: '/work/secret' } }), true);
+  assert.equal(privacy.thread({ cwd: '/work/secret-threads/slot-1' }), true);
+  // A folder marked private (as a draining runner reads it from runner.json): at once.
+  folders = ['/work/secret', '/work/repo-3'];
+  assert.equal(privacy.thread({ cwd: '/work/repo-3' }), true);
+  // Nothing private: nothing touches the disk.
+  folders = [];
+  walks = 0;
+  for (const r of recs) privacy.thread(r);
+  assert.equal(walks, 0);
+});
+
+test('the private sweep skips threads already out and lets other work run between chunks', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('sweep test with a quoll'));
+  const ids = [A, ...Array.from({ length: 1000 }, (_, i) => `${String(i).padStart(8, '0')}-eeee-4000-8000-000000000000`)];
+  const asked = new Map<string, number>();
+  // Which event-loop turn each look happened in.
+  let turn = 0;
+  const turnOf = new Map<string, number>();
+  const s = runnerSide(home, new Map([[A, meta(A)]]), undefined, {
+    ids: () => ids,
+    isPrivate: (id) => {
+      asked.set(id, (asked.get(id) ?? 0) + 1);
+      if (!turnOf.has(id)) turnOf.set(id, turn);
+      return id !== A;
+    },
+  });
+  try {
+    const ticking = setInterval(() => turn++, 0);
+    s.start();
+    await until(async () => (await s.search(B, { query: 'quoll' })).includes('11111111') && asked.size === ids.length, 'up');
+    const before = new Map(asked);
+    await (s as unknown as { sweepPrivate(): Promise<void> }).sweepPrivate();
+    clearInterval(ticking);
+    assert.ok(ids.slice(1).every((id) => asked.get(id) === before.get(id)), 'excluded ones not looked at again');
+    assert.equal(asked.get(A), (before.get(A) ?? 0) + 1);
+    // The first sweep (1,000 private) ran in chunks: other work ran between them.
+    assert.ok(new Set(turnOf.values()).size > 1, 'more than one turn');
+  } finally {
+    await s.close();
+  }
+});
+
+test('handing over waits for a thread just left out for good to be written down', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('handover exclude with a cuscus'));
+  const s = runnerSide(home, new Map([[A, meta(A)]]));
+  try {
+    s.start();
+    await until(async () => (await s.search(B, { query: 'cuscus' })).includes('11111111'), 'up');
+    (s as unknown as { exclude(id: string): void }).exclude(A);
+    await s.stopWriting();
+  } finally {
+    await s.close();
+  }
+  const db = new ArchiveIndex({ dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir, scrub: (t) => t, readOnly: true });
+  assert.deepEqual(db.excludedIds(), [A]);
+});
+
+test('read_thread on a cold runner knows a thread left out for good, before answering anything', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('cold test with a bilby'));
+  fs.mkdirSync(path.join(home, 'archive-search'), { recursive: true });
+  const index = new ArchiveIndex({ dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir, scrub: (t) => t });
+  index.exclude(A);
+  index.close();
+  const s = runnerSide(home, new Map([[A, meta(A)]]));
+  try {
+    s.start();
+    await assert.rejects(s.range(A, { fromSeq: 1 }), /isn't one this computer's index has/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("the writer's lock: a holder ps can't describe counts as running, a stale one is taken only if it's still the one read", async () => {
+  assert.equal(lockHolderAlive(5, () => null, () => false, () => true), true, "ps failed: don't take it");
+  assert.equal(lockHolderAlive(5, () => ({ command: 'launchd' }), (_, i) => i.command.includes('main.ts'), () => true), false, 'a reused pid');
+  assert.equal(lockHolderAlive(5, () => ({ command: 'node main.ts' }), (_, i) => i.command.includes('main.ts'), () => true), true);
+  assert.equal(lockHolderAlive(5, () => assert.fail('not asked'), () => true, () => false), false, 'gone');
+  const home = tmpDir();
+  new Thread(path.join(home, 'threads'), A).add(user('race lock with a dibbler'));
+  fs.mkdirSync(path.join(home, 'archive-search'), { recursive: true });
+  const lock = path.join(home, 'archive-search', 'writer.lock');
+  fs.writeFileSync(lock, '999999');
+  // Another runner takes the stale lock over between this one reading it and removing it.
+  const s = runnerSide(home, new Map([[A, meta(A)]]), undefined, {
+    alive: (pid) => {
+      if (pid === 999999) fs.writeFileSync(lock, String(process.ppid));
+      return pid !== 999999;
+    },
+  });
+  try {
+    s.start();
+    await until(async () => s.status()?.state === 'waiting', 'waiting');
+    assert.equal(fs.readFileSync(lock, 'utf8'), String(process.ppid), "the other runner's lock stands");
+    assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((f) => /\.(stale|tmp)$/.test(f)), []);
+    // And a writer waiting on another's lock doesn't spin: its next try is seconds away.
+    const timer = (s as unknown as { retryTimer?: { _idleTimeout: number } }).retryTimer;
+    assert.ok(!timer || timer._idleTimeout >= 1000, `${timer?._idleTimeout}`);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a tool reading a secret file by any key, or a list of them, has those folders looked at', async () => {
+  const looked: (string | undefined)[] = [];
+  const known = new KnownValues({ env: {}, folders: false });
+  known.lookSoon = (dir) => void looked.push(dir);
+  const s = runnerSide(tmpDir(), new Map([[A, meta(A, '/tmp/repo')]]), known);
+  s.start();
+  await s.close();
+  // Closed, it takes no notice: as on, from here.
+  (s as unknown as { closed: boolean }).closed = false;
+  s.notify({ method: 'thread.event', params: { threadId: A, event: { type: 'tool.call', seq: 1, itemId: 'c1', name: 'exec', kind: 'command', title: 'exec', input: { files: ['/srv/app/.env'] } } } });
+  s.notify({ method: 'thread.event', params: { threadId: A, event: { type: 'tool.call', seq: 2, itemId: 'c2', name: 'Read', kind: 'read', title: 'Read', input: { paths: ['/srv/other/.env.local'] } } } });
+  s.notify({ method: 'thread.event', params: { threadId: A, event: { type: 'tool.call', seq: 3, itemId: 'c3', name: 'Bash', kind: 'command', title: 'Bash', input: { cmd: 'cat /srv/third/.env' } } } });
+  assert.deepEqual(looked, ['/srv/app', '/srv/other', '/srv/third']);
+});
+
+test('a first event the scrub makes too long to show is read in shorter pages that go on where each ends', async () => {
+  const home = tmpDir();
+  const t = new Thread(path.join(home, 'threads'), A);
+  t.add(user(`start ${'ab '.repeat(8000)}end`));
+  const recs = new Map([[A, meta(A)]]);
+  // The runner's scrub doubling every b: 24,000 characters become 32,000.
+  const s = new ArchiveSearch({ home, log: nullLogger, on: () => true, known: new KnownValues({ env: {}, folders: false }), scrub: (x) => x.replaceAll('b', 'bb'), threads: () => [...recs.values()], thread: (id) => recs.get(id) });
+  try {
+    s.start();
+    await until(async () => (await s.range(A, { fromSeq: 1 })).includes('#1'), 'indexed');
+    let got = '';
+    let args: { fromSeq: number; charOffset?: number } | undefined = { fromSeq: 1 };
+    for (let i = 0; args && i < 10; i++) {
+      const out = await s.range(A, args);
+      assert.ok(out.length < 40_000);
+      assert.ok(!out.includes('(cut here'), 'never trimmed');
+      got += out.split('\n').filter((l) => l.startsWith('start') || l.startsWith('ab') || l.startsWith('a') || l.includes('end')).join('');
+      const m = /More: read_thread with fromSeq=(\d+)(?: and charOffset=(\d+))?/.exec(out);
+      args = m ? { fromSeq: Number(m[1]), ...(m[2] ? { charOffset: Number(m[2]) } : {}) } : undefined;
+    }
+    assert.equal((got.match(/a/g) ?? []).length, 8000 + 1, 'every a once (and the one in start)');
+    assert.ok(got.endsWith('end'));
+  } finally {
+    await s.close();
+  }
+});
+
+test('exact past its deadline says its events are not the newest of all', () => {
+  const text = formatSearch({ threads: [{ threadId: A, hits: [{ seq: 1, ts: T0, kind: 'user', snippet: 'x', cursor: 'c' }] }], words: ['x'], cut: true }, { query: 'x', mode: 'exact', pending: 0, thread: (id) => meta(id), scrub: (s) => s });
+  assert.match(text, /^Events holding every word that the search got to before it ran out of time \(not the newest of all\)/);
+});
+
+test("the runner's notifications cost no settings read each: streamed text and other methods are passed over", async () => {
+  let reads = 0;
+  const s = runnerSide(tmpDir(), new Map([[A, meta(A)]]), undefined, {
+    on: () => {
+      reads++;
+      return false;
+    },
+  });
+  s.start();
+  const after = reads;
+  for (let i = 0; i < 1000; i++) {
+    s.notify({ method: 'thread.event', params: { threadId: A, event: { type: 'assistant.delta', seq: i } } });
+    s.notify({ method: 'thread.event', params: { threadId: A, event: { type: 'assistant.text', seq: i } } });
+    s.notify({ method: 'runner.notice', params: {} });
+  }
+  assert.equal(reads, after);
+  await s.close();
 });

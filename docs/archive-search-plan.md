@@ -465,7 +465,14 @@ stops offering Agent Archive's thread search.
      that came from one aren't indexed, and a thread that was ever
      private stays out for good: the index keeps a list of them that
      outlives a rebuild, and one whose folder is made private leaves
-     within a minute (hidden from answers at once). Nothing new is
+     within a minute (hidden from answers at once). Whether a folder is
+     private is worked out once per folder and kept half an hour (forgotten
+     when the private list changes; a draining runner reads that list from
+     runner.json), and the minute's sweep looks a few hundred threads at a
+     time, skipping those already out: 8 to 30 ms over Mike's 4,610 threads
+     where it took 0.4 to 0.5 s in one go. The index only adds folders to
+     the scrubber's list as sync would (an archived thread's looked at
+     once), so it never makes sync wait on more looking. Nothing new is
      indexed from a folder until its `.env` values have been read, by
      read_thread's catch-up and the look over every thread as by live
      events. A thread started from outside or at

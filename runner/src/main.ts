@@ -49,7 +49,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, keptThreadIds, privateThread, type IndexedThread } from './archive-search.ts';
+import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
@@ -74,7 +74,7 @@ import { ThreadStore, type ThreadRecord } from './store.ts';
 import { AccountRegistry } from './accounts.ts';
 import { ClaudeAdapter, cliEnv } from './adapters/claude/adapter.ts';
 import { REFUSALS_FILE, SignInState } from './sign-in-state.ts';
-import { ProcessRegistry, killGroup } from './proc.ts';
+import { ProcessRegistry, killGroup, processInfo } from './proc.ts';
 import { Runner } from './runner.ts';
 import { startOwnThread } from './own-threads.ts';
 import { heldBackBrief, heldBackTitle } from './updates/held-thread.ts';
@@ -1732,19 +1732,20 @@ async function main(): Promise<void> {
   // box, and not on a dev runner's copy of the real data. A thread in a
   // private folder (or a worktree of one, or one that came from one) isn't
   // in it, as nothing from there may go to a model.
-  // Each folder's answer kept a minute (and while the private list is the same).
-  const privateChecks = new Map<string, { at: number; key: string; private: boolean }>();
-  const searchable = (rec: ThreadRecord): boolean => {
-    const key = `${JSON.stringify(models.privateFolders())}\u0000${rec.cwd}\u0000${rec.handoff?.fromCwd ?? ''}\u0000${rec.moved?.fromCwd ?? ''}\u0000${rec.worktree?.mainCheckout ?? ''}`;
-    if (rec.wasPrivate || rec.sample) return false;
-    const was = privateChecks.get(rec.id);
-    if (was && was.key === key && Date.now() - was.at < 60_000) return !was.private;
-    const isPrivate = privateThread(rec, (c) => models.isPrivateFolder(c), mainCheckoutPath);
-    if (privateChecks.size > 20_000) privateChecks.clear();
-    privateChecks.set(rec.id, { at: Date.now(), key, private: isPrivate });
-    return !isPrivate;
+  // A draining runner's own settings stop changing (the new runner's take
+  // them), so it reads the private folders from runner.json, every 2 s at most.
+  let drainFolders: { at: number; list: string[] } | undefined;
+  const privateFolderList = (): string[] => {
+    if (!draining) return models.privateFolders();
+    if (!drainFolders || Date.now() - drainFolders.at > 2000) {
+      const list = peekRunnerJson(cfg.home).models?.privateFolders;
+      drainFolders = { at: Date.now(), list: Array.isArray(list) ? list.filter((f): f is string => typeof f === 'string' && f.trim() !== '').map((f) => path.resolve(expandHome(f))) : models.privateFolders() };
+    }
+    return drainFolders.list;
   };
-  const asIndexed = (rec: ThreadRecord): IndexedThread => ({ id: rec.id, title: rec.title, cwd: rec.cwd, lastActivityAt: rec.lastActivityAt, projects: (rec.projects ?? []).map((p) => p.id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}), ...(rec.withheldSeqs ? { withheldSeqs: rec.withheldSeqs } : {}) });
+  const privacy = new FolderPrivacy({ folders: privateFolderList, mainCheckout: mainCheckoutPath });
+  const searchable = (rec: ThreadRecord): boolean => !privacy.thread(rec);
+  const asIndexed = (rec: ThreadRecord): IndexedThread => ({ id: rec.id, title: rec.title, cwd: rec.cwd, lastActivityAt: rec.lastActivityAt, ...(rec.archivedAt ? { archived: true } : {}), projects: (rec.projects ?? []).map((p) => p.id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}), ...(rec.withheldSeqs ? { withheldSeqs: rec.withheldSeqs } : {}) });
   const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined => (st && !st.rt.deleted && !movesRef?.gone(st.rec.id) && searchable(st.rec) ? asIndexed(st.rec) : undefined);
   // Threads a draining runner still keeps (or had when it went, until
   // they're taken in here): this runner indexes them, as that one no longer writes.
@@ -1768,15 +1769,15 @@ async function main(): Promise<void> {
           kept: keptIds,
           isPrivate: (id) => {
             const rec = runner.threads.get(id)?.rec ?? store.load(id);
-            return !rec || !searchable(rec);
+            return rec ? !searchable(rec) : undefined;
           },
-          privateIds: () => [...[...runner.threads.values()].map((st) => st.rec), ...keptIds().flatMap((id) => keptRecord(id) ?? [])].filter((rec) => !searchable(rec)).map((rec) => rec.id),
+          ids: () => [...runner.threads.keys(), ...keptIds()],
           // A draining runner has let go of most of its threads, so from disk.
           starter: (id) => {
             const rec = runner.threads.get(id)?.rec ?? store.load(id);
             return rec ? { startedBy: rec.startedBy, outsideAt: rec.outsideAt } : undefined;
           },
-          alive: (pid) => runnerAlive(pid),
+          alive: (pid) => lockHolderAlive(pid, processInfo, (p, info) => runnerAlive(p, info)),
           projectIds: (q) => {
             const p = projects.find(q);
             return p ? [p.id] : [];
