@@ -2258,6 +2258,19 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
     }
   };
+  // tb archive build (docs/protocol/connection.md, "archive.build"): a trial
+  // build of the archive's index segments, its sizes and timings (API 153).
+  methods['archive.build'] = async (p) => {
+    const { at, keep } = (p ?? {}) as { at?: unknown; keep?: unknown };
+    if (at !== undefined && (typeof at !== 'number' || !Number.isFinite(at))) throw new RpcError(ErrorCode.badParams, 'at must be a time in ms');
+    if (keep !== undefined && (typeof keep !== 'string' || !path.isAbsolute(keep))) throw new RpcError(ErrorCode.badParams, 'keep must be an absolute folder');
+    if (!archiveSearch) throw new RpcError(ErrorCode.badParams, 'thread search is off on this runner');
+    try {
+      return { build: await archiveSearch.build({ ...(at !== undefined ? { at } : {}), ...(keep !== undefined ? { keep } : {}) }) };
+    } catch (e) {
+      throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
+    }
+  };
   // Mike's runner order (docs/protocol/runners.md, "Other runners' threads"): every
   // runner's id, this one's too. The answer comes back as remoteThreads.updated.
   methods['runners.setOrder'] = async (p) => {

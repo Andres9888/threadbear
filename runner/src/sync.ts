@@ -216,7 +216,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 152: the archive's text limit, re-sends and kept marks (ARCHIVE_LIMITS_API_VERSION).
 // API 153: phone:createTask's autoFields, kept on the row as `autoFill` for
 // this runner's model to fill in (project-tasks-store.ts heard).
-export const BACKEND_API_VERSION = 153;
+// API 154: thread numbers for the archive's index segments (archive:nums, ARCHIVE_NUMS_API_VERSION).
+export const BACKEND_API_VERSION = 154;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -226,6 +227,10 @@ const ARCHIVE_TEXT_API_VERSION = 151;
 // mark (dropText `keep`). Sent only to a backend of 152 or later, which an
 // older one would refuse as arguments it doesn't know.
 const ARCHIVE_LIMITS_API_VERSION = 152;
+// API 154: archive:nums, the numbers the index segments key threads by
+// (archive-build.ts). Against an older backend no segment is built, and
+// tb status says why; nothing else changes.
+const ARCHIVE_NUMS_API_VERSION = 154;
 const TASK_BADGE_API_VERSION = 148;
 // From this one a note row (role "note") carries `noteCard`, so the phones
 // and the website draw its pill as the Mac does; before it the validator
@@ -3407,6 +3412,8 @@ export class ConvexSync {
       discard: async (storageIds) => {
         await post('mutation', 'archive:discardText', { storageIds });
       },
+      runnerId,
+      ...(this.backendApiVersion >= ARCHIVE_NUMS_API_VERSION ? { nums: async (threadIds: string[]) => (await post('mutation', 'archive:nums', { threadIds })) as { threadId: string; num: number }[] } : {}),
     };
   }
 

@@ -147,6 +147,11 @@ export type ArchiveTextBackend = {
   thread(threadId: string): Promise<TextThreadAnswer>;
   // Uploads of its own no stretch names (one of a stretch's files failed): deleted now, not in a day.
   discard(storageIds: string[]): Promise<void>;
+  // This runner's id, and the numbers of up to 200 of its threads with a
+  // mark (153; archive:nums): what the index segments key them by
+  // (archive-build.ts). Undefined before 153: no segment is built.
+  runnerId?: string;
+  nums?(threadIds: string[]): Promise<{ threadId: string; num: number }[]>;
 };
 export type BuiltChunk = { fromSeq: number; toSeq: number; files: Uint8Array[]; events: number; chars: number; full: boolean; rules: number };
 /** The thread index's writer (archive-worker.ts), as archive-search.ts asks it. */

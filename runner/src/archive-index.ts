@@ -94,6 +94,12 @@ export type Hole = { from: number; to: number; mixed?: boolean };
 // What Convex said of a thread (archive-upload.ts gives each answer): how
 // far it holds it, as the mark has it.
 export type Confirm = { id: string; through: number; high?: number; rev?: number; holes?: Hole[]; num?: number };
+// A build's snapshot (ArchiveIndex.buildSnapshot): the `dseq` its periods
+// are clean up to once put, the values' epoch it masks with, and each
+// period's threads up to what Convex holds of them (`through`, also no
+// further than this index built).
+type BuildThread = { n: number; id: string; through: number; holes: Hole[]; num?: number };
+export type BuildSnapshot = { dseq: number; buildGen: number; newestKnown: number; mark: string; buildSeq: number; periods: (Period & { threads: BuildThread[] })[] };
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
 type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
 export type SearchOptions = {
@@ -802,7 +808,7 @@ export class ArchiveIndex {
         let pieces = 0;
         // What's not read or not yet given out, as a note in its place.
         // Shown where the rest would be, never searched for.
-        const leftOut = (why: string) => ({ note: `${pieces ? '\n' : ''}[The rest of this output, about ${Math.round((size - pos + Buffer.byteLength(pending)) / 1024)} KB, isn't in the thread index: ${why}.]` });
+        const leftOut = (why: string) => ({ note: leftOutNote(pieces > 0, Math.round((size - pos + Buffer.byteLength(pending)) / 1024), why) });
         for (;;) {
           while (!ended && pending.length < want + SEAM) {
             const n = pos < size ? fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos) : 0;
@@ -1295,6 +1301,84 @@ export class ArchiveIndex {
     }
   }
 
+  // ---- building segments (archive-build.ts)
+
+  /**
+   * What a build must not run across: values learned, back or gone
+   * (`gen`, the newest known, the set gone), and threads made private.
+   * Changed since its snapshot, the build is thrown away (inv 5).
+   */
+  buildMark(): string {
+    const excluded = (this.read('SELECT count(*) AS c FROM excluded').get() as { c: number }).c;
+    return `${this.gen}/${this.newestKnown}/${[...this.gone.keys()].sort().join(',')}/${excluded}`;
+  }
+
+  /**
+   * A build's steps 1 and 2: once nothing is held for (holdLeft) and gone
+   * values are forgotten, one read of `dseq`, the values' epoch and, for
+   * each period, its threads with what Convex holds of each and its num;
+   * then `buildSeq` goes up. `{ wait }`: held for that long yet.
+   */
+  buildSnapshot(periods: Period[]): BuildSnapshot | { wait: number } {
+    const held = this.holdLeft();
+    if (held !== undefined) return { wait: held };
+    this.forgetGone();
+    this.db.exec('BEGIN');
+    try {
+      const meta = (key: string) => Number((this.read('SELECT value FROM meta WHERE key = ?').get(key) as { value: string }).value);
+      const buildSeq = meta('buildSeq') + 1;
+      this.write("UPDATE meta SET value = ? WHERE key = 'buildSeq'", String(buildSeq));
+      const snap: BuildSnapshot = { dseq: meta('dseq'), buildGen: this.gen, newestKnown: this.newestKnown, mark: this.buildMark(), buildSeq, periods: [] };
+      for (const p of periods) {
+        const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER) as { n: number }[]).map((r) => r.n);
+        const threads: BuildThread[] = [];
+        for (const n of ns) {
+          const t = this.read('SELECT t.id, t.sent, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; through: number | null; holes: string | null; num: number | null } | undefined;
+          // Nothing Convex holds of it (or more than this index ever built): nothing to index.
+          const through = Math.min(t?.through ?? -1, t?.sent ?? -1);
+          if (!t || through < 0) continue;
+          threads.push({ n, id: t.id, through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
+        }
+        snap.periods.push({ ...p, threads });
+      }
+      this.db.exec('COMMIT');
+      return snap;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  /** Thread numbers Convex gave (archive:nums). */
+  noteNums(nums: { threadId: string; num: number }[]): void {
+    for (const x of nums) this.write('INSERT OR REPLACE INTO nums(id, num) VALUES (?, ?)', x.threadId, x.num);
+  }
+
+  /** Up to `limit` of a thread's rows in a period after `after`, in order (text still compressed). */
+  periodRows(n: number, p: Period, after: number, limit: number): { id: number; ts: number; z: Uint8Array | null; ze: number }[] {
+    const lo = Math.max(after + 1, n * THREAD);
+    return this.read('SELECT id, ts, z, ze FROM rows WHERE id BETWEEN ? AND ? AND ts >= ? AND ts < ? ORDER BY id LIMIT ?').all(lo, n * THREAD + THREAD - 1, p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER, limit) as { id: number; ts: number; z: Uint8Array | null; ze: number }[];
+  }
+
+  /** A row's text as kept, and masked with the values known now as chunk() masks it (with the pieces either side). */
+  rowText(id: number, z: Uint8Array): { raw: string; masked: () => string } {
+    const raw = zlib.inflateRawSync(z).toString('utf8');
+    return { raw, masked: () => this.textAt(id) };
+  }
+
+  /** Rows a build masked and found clean: known clean of the values of `gen`, never lowered. */
+  noteClean(ids: number[], gen: number): void {
+    if (!ids.length) return;
+    this.db.exec('BEGIN');
+    try {
+      for (const id of ids) this.write('UPDATE rows SET ze = ? WHERE id = ? AND ze < ?', gen, id, gen);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
   /** What Convex said of a thread (confirm), or undefined. */
   confirmedOf(id: string): { through: number; high?: number; rev: number; holes: Hole[] } | undefined {
     const r = this.read('SELECT through, high, rev, holes FROM confirmed WHERE id = ?').get(id) as { through: number; high: number | null; rev: number; holes: string | null } | undefined;
@@ -1512,6 +1596,19 @@ function isNum(x: unknown): x is number {
 // Where a rewind or cut starts, as a seq dropText takes: whole, and from 0 at the least.
 function seqFrom(x: number): number {
   return Math.max(0, Math.floor(x));
+}
+
+// The note a piece stands for when the rest of a blob is left out
+// (blobPieces): shown, never searched (FTS5 is given nothing of it), and
+// never in a segment either (isLeftOutNote).
+export function leftOutNote(after: boolean, kb: number, why: string): string {
+  return `${after ? '\n' : ''}[The rest of this output, about ${kb} KB, isn't in the thread index: ${why}.]`;
+}
+const LEFT_OUT = /^\n?\[The rest of this output, about \d+ KB, isn't in the thread index: [^\]]*\.\]$/;
+
+/** Whether a row's text is a left-out note (leftOutNote), which no index has the words of. */
+export function isLeftOutNote(text: string): boolean {
+  return LEFT_OUT.test(text);
 }
 
 // A row id's seq.

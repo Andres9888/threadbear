@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ArchiveIndex } from '../../src/archive-index.ts';
+import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
+import { buildDir, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
+import { partsReader, SegmentReader, segmentTokens } from '../../src/archive-segment.ts';
 import { periodOf, plan, UNDATED_END } from '../../src/archive-periods.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets } from '../../src/redaction.ts';
@@ -35,7 +37,7 @@ class Thread {
 }
 const user = (text: string): Ev => ({ type: 'user.message', text, images: [] });
 
-function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsDir?: string; clock?: { t: number } } = {}) {
+function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsDir?: string; clock?: { t: number }; scrub?: (t: string) => string } = {}) {
   const home = tmpDir();
   const threadsDir = o.threadsDir ?? path.join(home, 'threads');
   const dbFile = o.dbFile ?? path.join(home, 'index.db');
@@ -47,7 +49,8 @@ function open(o: { values?: string[]; holdMs?: number; dbFile?: string; threadsD
     threadsDir,
     holdMs: o.holdMs ?? 0,
     clock: () => clock.t,
-    scrub: (t) => redactSecrets(known.mask(t)).text,
+    now: () => clock.t,
+    scrub: o.scrub ?? ((t) => redactSecrets(known.mask(t)).text),
     mask: (t, b, a) => known.maskBetween(t, b, a),
   });
   index.noteValues(known.values());
@@ -199,4 +202,205 @@ test('an index from before stage 3 opens without a rebuild: rows keep their text
   assert.deepEqual((again.db.prepare('SELECT ze FROM rows').all() as { ze: number }[]).map((r) => r.ze), [0]);
   assert.ok(again.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'rows_ts'").get());
   assert.equal(again.search({ query: 'one' }).threads.length, 1, 'not built again');
+});
+
+// ---- the build (archive-build.ts)
+
+const C = '33333333-cccc-4000-8000-000000000003';
+const NUMS: Record<string, number> = { [A]: 1, [B]: 2 };
+
+// What the upload's answers do: `sent` as it went up, then Convex's mark.
+function held(index: ArchiveIndex, marks: Confirm[]): void {
+  for (const m of marks) index.noteSent(m.id, m.through);
+  index.confirm(marks);
+}
+
+type Built = { r: BuildResult; dir: string; keep: string; buildGen: number };
+// A build as the worker runs it, a slice of `sliceMs` at a time (0: one piece
+// of work a slice), `between` after each; the segments kept to read back.
+function build(index: ArchiveIndex, dbFile: string, o: { at?: number; nums?: Record<string, number>; sliceMs?: number; between?: (slice: number) => void } = {}): Built {
+  const periods = o.at !== undefined ? [periodOf(plan(NOW), o.at)] : index.dirtyPeriods().map((p) => ({ t0: p.t0, t1: p.t1 }));
+  const snap = index.buildSnapshot(periods);
+  if ('wait' in snap) throw new Error(`held for ${snap.wait} ms`);
+  for (const p of snap.periods) for (const t of p.threads) t.num ??= (o.nums ?? NUMS)[t.id];
+  const keep = path.join(tmpDir(), 'kept');
+  const dir = buildDir(dbFile);
+  const b = new SegmentBuild(index, snap, { dir, runnerId: 'laptop000001', keep });
+  for (let i = 0; ; i++) {
+    const r = b.step(o.sliceMs ?? 1000);
+    if (r) return { r, dir, keep, buildGen: snap.buildGen };
+    o.between?.(i);
+  }
+}
+const periodsOf = (r: BuildResult): PeriodBuilt[] => {
+  assert.ok('periods' in r, JSON.stringify(r));
+  return r.periods;
+};
+async function reader(keep: string, t0: number): Promise<SegmentReader> {
+  return SegmentReader.open(
+    partsReader(async (part, start, end) => {
+      const f = fs.readFileSync(path.join(keep, `${t0}.${part}`));
+      return new Uint8Array(f.subarray(start, end));
+    }),
+  );
+}
+// Each posting as "num:seq".
+async function hits(seg: SegmentReader, word: string): Promise<string[]> {
+  const p = await seg.lookup(word);
+  return p ? [...p.hi].map((hi, i) => `${hi}:${Math.floor(p.lo[i]! / 256)}`) : [];
+}
+const maxZe = (index: ArchiveIndex) => (index.db.prepare('SELECT max(ze) AS z FROM rows').get() as { z: number }).z;
+
+test("a build takes only what Convex holds: up to the mark, no plain hole (a mixed one is in), no private thread, none without a number; its files go", async () => {
+  const { index, threadsDir, catchUp, dbFile } = open();
+  const OCT = Date.UTC(2026, 9, 1);
+  new Thread(threadsDir, A).add(OCT, user('alpha one'), user('bravo two'), user('charlie three'), user('delta four'), user('echo five'));
+  new Thread(threadsDir, B).add(OCT, user('foxtrot private'));
+  new Thread(threadsDir, C).add(OCT, user('golf numberless'));
+  for (const id of [A, B, C]) catchUp(id);
+  held(index, [
+    { id: A, through: 4, rev: 1, holes: [{ from: 2, to: 2 }, { from: 3, to: 3, mixed: true }] },
+    { id: B, through: 1, rev: 1 },
+    { id: C, through: 1, rev: 1 },
+  ]);
+  index.exclude(B);
+  const { r, dir, keep, buildGen } = build(index, dbFile, { sliceMs: 0 });
+  const [oct] = periodsOf(r);
+  assert.equal(periodsOf(r).length, 1);
+  assert.deepEqual([oct!.t0, oct!.threads, oct!.noNum], [OCT, 2, 1], 'A, and C left out with no number; B gone with its rows');
+  assert.ok(!fs.existsSync(dir), 'the temporary files went');
+  assert.ok(fs.existsSync(path.join(keep, `${OCT}.0`)));
+  const seg = await reader(keep, OCT);
+  assert.deepEqual(await hits(seg, 'alpha'), ['1:1']);
+  assert.deepEqual(await hits(seg, 'bravo'), [], 'in a plain hole');
+  assert.deepEqual(await hits(seg, 'charlie'), ['1:3'], 'a mixed hole may hold it');
+  assert.deepEqual(await hits(seg, 'delta'), ['1:4']);
+  assert.deepEqual(await hits(seg, 'echo'), [], 'past the mark');
+  assert.deepEqual(await hits(seg, 'foxtrot'), []);
+  assert.deepEqual(await hits(seg, 'golf'), []);
+  // Exact search equals a scan of what went in.
+  const rows = index.db.prepare('SELECT id, z FROM rows WHERE id >> 32 = (SELECT n FROM threads WHERE id = ?) ORDER BY id').all(A) as { id: number; z: Uint8Array }[];
+  for (const word of ['one', 'two', 'three', 'four', 'five']) {
+    const scan = rows
+      .filter((x) => [1, 3, 4].includes(Math.floor((x.id % 2 ** 32) / 256)) && segmentTokens(index.rowText(x.id, x.z).raw).includes(word))
+      .map((x) => `1:${Math.floor((x.id % 2 ** 32) / 256)}`);
+    assert.deepEqual(await hits(seg, word), scan, word);
+  }
+  assert.ok(maxZe(index) <= buildGen);
+  assert.deepEqual(dirty(index), ['2026-10-01'], "thrown away (piece B records a put): still dirty");
+});
+
+test('values changing between two slices stop the build: nothing kept, and no `ze` above the build\'s epoch', () => {
+  const { index, threadsDir, catchUp, dbFile, known } = open({ values: [SECRET] });
+  new Thread(threadsDir, A).add(Date.UTC(2026, 9, 1), ...Array.from({ length: 600 }, (_, i) => user(`row ${i} words`)));
+  catchUp(A);
+  held(index, [{ id: A, through: 600, rev: 1 }]);
+  // Rows with ze 0 (from before stage 3), so the build masks and stamps them.
+  index.db.exec('UPDATE rows SET ze = 0');
+  const LATER = 'Pw4nX8qL3zT6vK9mB2rY';
+  const { r, dir, keep, buildGen } = build(index, dbFile, {
+    sliceMs: 0,
+    between: (i) => {
+      if (i !== 1) return;
+      known.adopt([SECRET, LATER]);
+      index.noteValues(known.values());
+    },
+  });
+  assert.ok('aborted' in r, JSON.stringify(r));
+  assert.ok(!fs.existsSync(dir) && !fs.existsSync(keep));
+  assert.ok(maxZe(index) <= buildGen);
+  assert.ok((index.db.prepare('SELECT count(*) AS c FROM rows WHERE ze = ?').get(buildGen) as { c: number }).c > 0, 'the rows masked before it stopped are stamped, at the epoch they were masked with');
+  assert.ok(index.valuesEpoch() > buildGen);
+});
+
+test('a value gone at a start holds the build; once forgotten it builds; back again, the rows a build found clean are masked for it', async () => {
+  const V = 'Vk3mR8pX2qL7wN5tZ9bJ';
+  const W = 'Wd6nT2xQ8pL4vR9mK3zH';
+  const first = open({ values: [V, W], holdMs: 60_000 });
+  first.index.close();
+  const clock = { t: NOW };
+  const { index, threadsDir, catchUp, dbFile, known } = open({ dbFile: first.dbFile, threadsDir: first.threadsDir, values: [W], holdMs: 60_000, clock });
+  const OCT = Date.UTC(2026, 9, 1);
+  // In while V is gone: the scrub doesn't know it, so it's kept as written.
+  new Thread(threadsDir, A).add(OCT, user(`plain ${V} words`));
+  catchUp(A);
+  held(index, [{ id: A, through: 1, rev: 1 }]);
+  assert.ok('wait' in index.buildSnapshot([{ t0: OCT, t1: Date.UTC(2026, 10, 1) }]), 'held while a value is gone');
+  clock.t += 61_000;
+  const one = build(index, dbFile);
+  assert.deepEqual(await hits(await reader(one.keep, OCT), V.toLowerCase()), ['1:1'], 'not a value known now');
+  // Back: newer than the build that found the row clean, so masked.
+  known.adopt([W, V]);
+  index.noteValues(known.values());
+  assert.ok(index.valuesEpoch() > one.buildGen);
+  const two = build(index, dbFile);
+  const seg = await reader(two.keep, OCT);
+  assert.deepEqual(await hits(seg, V.toLowerCase()), []);
+  assert.deepEqual(await hits(seg, 'plain'), ['1:1']);
+  assert.equal(periodsOf(two.r)[0]!.masked, 1);
+});
+
+test('a random sweep: wherever a row says it is clean of the values known (`ze` ≥ the newest), masking it changes nothing', () => {
+  // mulberry32
+  let seed = 7;
+  const rand = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) % n;
+  };
+  const pool = Array.from({ length: 12 }, (_, i) => `Sv${i}q7xW9pL2mN4vB8kR3t${i}`);
+  const { index, threadsDir, catchUp, dbFile, known } = open({ values: [] });
+  const t = new Thread(threadsDir, A);
+  let checked = 0;
+  for (let round = 0; round < 40; round++) {
+    const op = rand(4);
+    if (op === 0) {
+      known.adopt(pool.filter(() => rand(3) === 0));
+      index.noteValues(known.values());
+    } else if (op === 1) {
+      t.add(Date.UTC(2026, 9, 1), ...Array.from({ length: 1 + rand(4) }, () => user(`text ${rand(3) ? 'plain' : pool[rand(pool.length)]} and ${rand(3) ? 'words' : pool[rand(pool.length)]}`)));
+      catchUp(A);
+      held(index, [{ id: A, through: t.seq, rev: round }]);
+    } else {
+      const change = op === 3;
+      build(index, dbFile, {
+        sliceMs: 0,
+        between: () => {
+          if (!change || rand(2)) return;
+          known.adopt(pool.filter(() => rand(2) === 0));
+          index.noteValues(known.values());
+        },
+      });
+    }
+    const newest = (index.db.prepare('SELECT max(epoch) AS e FROM vals WHERE present = 1').get() as { e: number | null }).e ?? 0;
+    for (const r of index.db.prepare('SELECT id, z, ze FROM rows WHERE z IS NOT NULL').all() as { id: number; z: Uint8Array; ze: number }[]) {
+      if (r.ze < newest) continue;
+      const raw = index.rowText(r.id, r.z).raw;
+      assert.equal(known.mask(raw), raw, `round ${round}`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 20, `${checked} rows checked`);
+});
+
+test("a left-out note is never in a segment, and the note and its test agree", async () => {
+  assert.ok(isLeftOutNote(leftOutNote(false, 12, 'it has more pieces than an event can')));
+  assert.ok(isLeftOutNote(leftOutNote(true, 0, 'nowhere in it could be cut without maybe splitting a secret')));
+  assert.ok(!isLeftOutNote(`say ${leftOutNote(false, 1, 'x')}`));
+  // A scrub that makes runs of k one k: nowhere in the blob cuts cleanly, so most of it is a note.
+  const { index, threadsDir, catchUp, dbFile } = open({ scrub: (x) => x.replace(/k{2,}/g, 'k') });
+  const OCT = Date.UTC(2026, 9, 1);
+  const t = new Thread(threadsDir, A);
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'r1.txt'), 'k'.repeat(6 * 1024 * 1024));
+  t.add(OCT, { type: 'tool.call', itemId: 'r1', name: 'Bash', kind: 'command', title: 'Bash', input: { command: 'cat zebrafish' } }, { type: 'tool.result', itemId: 'r1', ok: true, text: 'kkk', truncated: true, blobPath: 'r1.txt', images: [] });
+  catchUp(A);
+  held(index, [{ id: A, through: 2, rev: 1 }]);
+  const notes = (index.db.prepare('SELECT id, z FROM rows WHERE z IS NOT NULL').all() as { id: number; z: Uint8Array }[]).filter((r) => isLeftOutNote(index.rowText(r.id, r.z).raw));
+  assert.equal(notes.length, 1, 'the note is a row of its own');
+  const { r, keep } = build(index, dbFile);
+  const seg = await reader(keep, OCT);
+  assert.deepEqual(await hits(seg, 'zebrafish'), ['1:1']);
+  for (const word of ['rest', 'output', 'nowhere', 'splitting']) assert.deepEqual(await hits(seg, word), [], word);
+  assert.equal(periodsOf(r)[0]!.docs, 1, 'the call alone: the note is all there is of the result');
 });

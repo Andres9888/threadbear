@@ -14,7 +14,9 @@ import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
 import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
-import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
+import { ArchiveSearch, formatArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
+import { formatBuild } from '../../src/archive-build.ts';
+import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
 import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource, type TextThreadAnswer } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
@@ -719,6 +721,58 @@ test('the runner side uploads what its index holds, read back the same: never a 
     assert.ok(![...be.stored.keys()].includes(B), 'never the private one');
     assert.ok(![...be.stored.keys()].includes(C), 'nor one whose folder is unread');
     assert.match(String(s.status()?.upload?.state), /up/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('tb archive build: against a 152 backend nothing is built and status says why; from 153 it builds what went up, with the numbers Convex gives', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('plain words about a zebrafish'), agent('noted'), turnEnd);
+  const known = new KnownValues({ env: {}, folders: false });
+  known.adopt([SECRET]);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)]]);
+  const be = new FakeBackend();
+  const asked: string[][] = [];
+  let api: ArchiveTextBackend = be.api;
+  const s = new ArchiveSearch({
+    home,
+    log: nullLogger,
+    on: () => true,
+    known,
+    scrub: (t) => t,
+    threads: () => [...recs.values()],
+    thread: (id) => recs.get(id),
+    isPrivate: () => false,
+    ids: () => [A],
+    text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+  });
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 3;
+    }, 'uploaded');
+    assert.equal(s.status()?.segments, 'tooOld');
+    assert.match(formatArchiveSearch(s.status()!), /archive index segments: none built: the Convex backend is older than API 153/);
+    await assert.rejects(s.build(), /older than API 153/);
+    api = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => (asked.push(ids), ids.map((threadId) => ({ threadId, num: 7 }))) };
+    assert.equal(s.status()?.segments, undefined);
+    const keep = path.join(tmpDir(), 'kept');
+    const r = await s.build({ keep });
+    assert.ok('periods' in r, JSON.stringify(r));
+    assert.deepEqual(asked, [[A]]);
+    const [p] = r.periods;
+    assert.equal(p!.threads, 1);
+    assert.ok(!fs.existsSync(path.join(home, 'archive-search', 'build')), 'its temporary files went');
+    const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p!.t0}.${part}`)).subarray(start, end))));
+    const z = await seg.lookup('zebrafish');
+    assert.deepEqual(z && [...z.hi], [7]);
+    assert.equal(seg.header.runnerId, 'laptop000001');
+    const out = formatBuild(r);
+    assert.ok(!out.includes('zebrafish') && !out.includes('plain'), 'nothing of the text');
+    assert.match(out, /1 threads, \d+ rows, \d+ tokens/);
   } finally {
     await s.close();
   }
@@ -2442,7 +2496,7 @@ test("an older-rules drop Convex refuses keeps its count and reads the marks ear
   assert.ok(be.marksCalls <= again + 1 + 2, `${be.marksCalls - again} reads in two hours`);
 });
 
-test("a 152 runner against a backend with stage 3's groundwork: the new answer fields change nothing, and it never asks for numbers", async () => {
+test("the upload against a backend with stage 3's groundwork: the new answer fields change nothing, and it never asks for numbers (a build does, from 153)", async () => {
   const run = async (extra: boolean) => {
     const clock = { t: T0 };
     const { index, threadsDir } = setup();
@@ -2491,8 +2545,8 @@ test("a 152 runner against a backend with stage 3's groundwork: the new answer f
   assert.deepEqual(stage3, plain);
   assert.ok(!plain.used.includes('nums'), plain.used.join());
   assert.ok(plain.calls.includes('dropText 0') && plain.calls.includes('dropText 1'), plain.calls.join());
-  // Nor does the runner's Convex client have such a call.
-  assert.doesNotMatch(fs.readFileSync(new URL('../../src/sync.ts', import.meta.url), 'utf8'), /archive:nums/);
+  // The runner's Convex client has the call only for a backend of 153 or later.
+  assert.match(fs.readFileSync(new URL('../../src/sync.ts', import.meta.url), 'utf8'), /backendApiVersion >= ARCHIVE_NUMS_API_VERSION \? \{ nums: .*'archive:nums'/);
 });
 
 test("every answer of Convex's reaches the index (confirm): an ok with its stretch, and after a lost answer the next marks read", async () => {

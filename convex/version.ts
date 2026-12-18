@@ -721,8 +721,8 @@
 // `rev`, `num` and `holes` in the archive's answers (only for the caller's
 // own mark, as `high` now is), and uploads and usage of kind `index`.
 // Runners of 152 ignore the new answer fields; the runner that first calls
-// nums or reads rev bumps this (to the next number past 153) and copes with
-// a backend without them.
+// nums or reads rev bumps this (154, below) and copes with a backend
+// without them.
 // 153: the phone's New task box. phone:createTask takes `autoFields` (any of
 //    title, list, priority, projects, tags, due, kind; anything else is
 //    badArgs) and the fields picked by hand, `list`, `priority`, `due`
@@ -738,4 +738,11 @@
 // takes `screen` but drops it (a row's old one goes with its next
 // heartbeat); sync:runnersList and sync:otherRunnersList no longer return
 // it; relay:queueCommand refuses `screen.set` and `screen.token` calls.
-export const API_VERSION = 153;
+// 154: the archive's stage 3 groundwork, numbered now that a runner relies
+//    on it (docs/archive-search-plan.md; in since piece A2, the note above).
+//    A runner calls archive:nums (its index segments' thread numbers) only
+//    from 154 (sync.ts ARCHIVE_NUMS_API_VERSION): against 153 or older it
+//    builds no segment and tb status says why; the answers' new fields it
+//    reads where they are and does without where they aren't. Older runners
+//    ignore them.
+export const API_VERSION = 154;

@@ -14,12 +14,15 @@
 // then lets messages in. The catch-up sleeps as long as it worked after each
 // slice, so it takes at most half a core and leaves the machine to what
 // Mike's doing.
+import fs from 'node:fs';
 import { parentPort, workerData } from 'node:worker_threads';
-import { ArchiveIndex, maskedEpoch, type Cut } from './archive-index.ts';
+import { ArchiveIndex, maskedEpoch, type BuildSnapshot, type Cut } from './archive-index.ts';
 import { Looks } from './archive-looks.ts';
 import { KnownValues } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
+import { buildDir, SegmentBuild, type BuildResult } from './archive-build.ts';
+import { plan, periodOf, type Period } from './archive-periods.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
 
 const SLICE_MS = 50;
@@ -47,6 +50,11 @@ let liveTurns = 0;
 let epochs = new Map<string, number>();
 // The newest epoch of a value the scrub masked since the index last asked (maskedBy).
 let maskedSince = 0;
+// A build of index segments (archive-build.ts), one at a time: its
+// snapshot (buildStart), then its slices once the runner has its nums
+// (buildRun), answered when it ends.
+let snapshot: BuildSnapshot | undefined;
+let building: { build: SegmentBuild; id: number } | undefined;
 
 // The values of each epoch and before, as a matcher of their own (maskedEpoch).
 const upTo = new Map<number, KnownValues>();
@@ -138,8 +146,12 @@ function indexed(id: string): void {
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   // First, so no look of the old database survives a new one that fails to open.
   looks.reset();
+  stopBuild('the index opened again');
   index?.close();
   index = undefined;
+  // A build's files left by a runner that stopped mid-build: never kept.
+  if (role === 'index') fs.rmSync(buildDir(req.dbFile), { recursive: true, force: true });
+  dbFile = req.dbFile;
   index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, maskedBy, readOnly: role === 'query' });
   if (known) noteValues(known.values());
 }
@@ -219,6 +231,27 @@ function answer(req: ArchiveRequest): unknown {
       for (const [id, through] of req.marks) index.noteSent(id, through, req.doubt);
       looks.changed();
       return undefined;
+    case 'buildStart': {
+      // Steps 1 and 2: every dirty period, or the one holding `at`, as laid out now.
+      if (building) throw new Error('a build is already running');
+      // Before the values arrive every row would look clean of them: nothing is built.
+      if (!known) throw new Error('no secret values yet');
+      const periods: Period[] = req.at !== undefined ? [periodOf(plan(Date.now()), req.at)] : index.dirtyPeriods().map((p) => ({ t0: p.t0, t1: p.t1 }));
+      const s = index.buildSnapshot(periods);
+      if ('wait' in s) return s;
+      snapshot = s;
+      return { buildSeq: s.buildSeq, periods: s.periods.length, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
+    }
+    case 'buildRun': {
+      // Step 4's nums in, then step 5, a slice at a time (pump), answered as it ends.
+      if (!snapshot || building) throw new Error('no build to run');
+      index.noteNums(req.nums);
+      const nums = new Map(req.nums.map((x) => [x.threadId, x.num]));
+      for (const p of snapshot.periods) for (const t of p.threads) t.num ??= nums.get(t.id);
+      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId, ...(req.keep ? { keep: req.keep } : {}) }), id: req.id };
+      snapshot = undefined;
+      return LATER;
+    }
     case 'confirm':
       index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });
       return undefined;
@@ -244,6 +277,15 @@ function answer(req: ArchiveRequest): unknown {
   }
 }
 const LATER = Symbol('later');
+let dbFile: string | undefined;
+
+function stopBuild(why: string): void {
+  snapshot = undefined;
+  if (!building) return;
+  building.build.stop();
+  post({ id: building.id, ok: true, value: { aborted: why } satisfies BuildResult });
+  building = undefined;
+}
 
 parentPort?.on('message', (req: ArchiveRequest) => {
   let reply: ArchiveReply | undefined;
@@ -273,7 +315,7 @@ async function pump(): Promise<void> {
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
     const scanning = index && known ? looks.due() : false;
-    if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scanning)) {
+    if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scanning && !building)) {
       // Woken for a thread due to be tried again, or a parked look due to go on.
       const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity);
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
@@ -325,6 +367,18 @@ async function pump(): Promise<void> {
         await sleep(RETRY_MS);
       }
       // With nothing live, low priority: as long asleep as it worked.
+      if (live.size) await yieldNow();
+      else await sleep(Math.max(5, Date.now() - started));
+      continue;
+    }
+    // A build (tb archive build), before the backfill: a slice, then as long asleep as it worked.
+    if (building) {
+      const b = building;
+      const r = b.build.step(SLICE_MS);
+      if (r) {
+        building = undefined;
+        post({ id: b.id, ok: true, value: r });
+      }
       if (live.size) await yieldNow();
       else await sleep(Math.max(5, Date.now() - started));
       continue;

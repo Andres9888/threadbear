@@ -32,6 +32,7 @@ import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
+import type { BuildResult } from './archive-build.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -53,11 +54,14 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'cleared'; threadId: string }
   | { kind: 'sent'; marks: [string, number][]; doubt?: boolean }
   | { kind: 'confirm'; marks: Confirm[]; stretch?: { id: string; from: number; to: number }; complete?: boolean }
+  | { kind: 'buildStart'; at?: number }
+  | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; keep?: string }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
 // tb status's: whether it's up, and how far it's got.
-export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus } & Partial<ArchiveStats>;
+// `segments`: 'tooOld' when the backend can't give thread numbers yet (API 153), so no index segment is built.
+export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; segments?: 'tooOld' } & Partial<ArchiveStats>;
 export type ArchiveReply =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: string }
@@ -92,6 +96,12 @@ const VALUES_MS = 5000;
 // as stuck and started again.
 const SEARCH_MS = 4000;
 const STUCK_MS = 10_000;
+// A segment build (`tb archive build`): its longest wait, threads a call of
+// archive:nums, and builds started again when the values change under one.
+const BUILD_MS = 30 * 60_000;
+const NUMS_A_CALL = 200;
+const BUILD_TRIES = 3;
+const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 153 (it deploys with the next update)';
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
 // Starting a worker again after it failed: 1 s, doubling, up to 5 minutes.
@@ -383,6 +393,37 @@ export class ArchiveSearch implements ArchiveToolControl {
     return this.uploader?.run() ?? Promise.resolve();
   }
 
+  /**
+   * A build of index segments into temporary files (archive-build.ts;
+   * `tb archive build`): every dirty period, or the one holding `at` (ms
+   * since 1970). Piece B uploads them; until then each is thrown away (or
+   * kept in `keep`) and its period stays dirty. Waits out the hold at a
+   * start; built again from its snapshot when the values change under it,
+   * up to BUILD_TRIES times.
+   */
+  async build(o: { at?: number; keep?: string } = {}): Promise<BuildResult> {
+    const backend = this.deps.text?.backend();
+    if (!this.writing || !this.index.ready) throw new Error("the thread index isn't running here (thread search is off, or another runner writes it)");
+    if (!backend || backend === 'tooOld' || !backend.nums) throw new Error(SEGMENTS_TOO_OLD);
+    let last: BuildResult = { aborted: 'not started' };
+    for (let tries = 0; tries < BUILD_TRIES; tries++) {
+      type Start = { wait: number } | { buildSeq: number; periods: number; needNums: string[] };
+      let start: Start;
+      for (;;) {
+        start = await this.index.call<Start>({ kind: 'buildStart', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
+        if (!('wait' in start)) break;
+        const wait = start.wait;
+        await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
+      }
+      // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
+      const nums: { threadId: string; num: number }[] = [];
+      for (let i = 0; i < start.needNums.length; i += NUMS_A_CALL) nums.push(...(await backend.nums(start.needNums.slice(i, i + NUMS_A_CALL))));
+      last = await this.index.call<BuildResult>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '', ...(o.keep ? { keep: o.keep } : {}) }, BUILD_MS);
+      if (!('aborted' in last)) return last;
+    }
+    return last;
+  }
+
   private get searchMs(): number {
     return this.deps.limits?.searchMs ?? SEARCH_MS;
   }
@@ -514,7 +555,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.on()) return undefined;
     if (this.writing && this.waiting) return { on: true, state: 'waiting' };
     const side = this.writing ? this.index : this.query;
-    const upload = this.writing && this.uploader ? { upload: this.uploader.status() } : {};
+    const b = this.deps.text?.backend();
+    const upload = this.writing && this.uploader ? { upload: this.uploader.status(), ...(b && b !== 'tooOld' && !b.nums ? { segments: 'tooOld' as const } : {}) } : {};
     if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}), ...upload };
     if (side.error) return { on: true, state: 'down', error: side.error };
     return { on: true, state: 'starting' };
@@ -1024,7 +1066,8 @@ export function formatArchiveSearch(s: ArchiveStatus): string {
   const mb = Math.round((s.bytes ?? 0) / 1e6);
   const behind = [s.pending ? `${s.pending} to catch up` : '', s.failed ? `${s.failed} failed (tried again later)` : ''].filter(Boolean).join(', ');
   const line = `Thread search: ${s.threads} threads indexed (${mb} MB)${behind ? `, ${behind}` : ', up to date'}.`;
-  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}` : line;
+  const segments = s.segments === 'tooOld' ? `\n  archive index segments: none built: ${SEGMENTS_TOO_OLD}` : '';
+  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}${segments}` : line;
 }
 
 function when(ts: number): string {
