@@ -195,9 +195,11 @@ function reply(h: H, id: string, text: string, input: Record<string, unknown> = 
   s.result();
 }
 
-// The command is its own turn, which waits on the copies (real git).
+// The command is its own turn, which waits on the copies (real git). That takes
+// about 4 s on the M5 and longer on a slower or busy machine, so wait by the clock.
 async function until(what: string, ok: () => boolean): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
     if (ok()) return;
     await new Promise((r) => setTimeout(r, 10));
   }
