@@ -18,6 +18,11 @@ const git = (cwd: string, ...args: string[]) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   }).trim();
+// git in a copy as its owner would run it: with the machine's own config,
+// as the copy was checked out (git for Windows' says core.autocrlf=true,
+// so the copy has CRLF and the pinned config above sees every file changed).
+const copyGit = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const write = (dir: string, file: string, text: string) => {
   fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
   fs.writeFileSync(path.join(dir, file), text);
@@ -98,17 +103,17 @@ test('a copy has the uncommitted and untracked work, not the ignored files, and 
   assert.ok(!fs.existsSync(path.join(copy.dir, '.env')));
 
   // A repo of its own: no remote, on the commit that holds the work, clean.
-  assert.equal(git(copy.dir, 'remote'), '');
-  assert.equal(git(copy.dir, 'rev-parse', 'HEAD'), copy.base);
-  assert.equal(git(copy.dir, 'rev-parse', 'HEAD^'), head);
-  assert.equal(git(copy.dir, 'status', '--porcelain'), '');
-  assert.deepEqual(git(copy.dir, 'diff', '--name-only', head, copy.base).split('\n').sort(), ['a.txt', 'app/link', 'app/new.md', 'gone.txt', 'staged.txt']);
+  assert.equal(copyGit(copy.dir, 'remote'), '');
+  assert.equal(copyGit(copy.dir, 'rev-parse', 'HEAD'), copy.base);
+  assert.equal(copyGit(copy.dir, 'rev-parse', 'HEAD^'), head);
+  assert.equal(copyGit(copy.dir, 'status', '--porcelain'), '');
+  assert.deepEqual(copyGit(copy.dir, 'diff', '--name-only', head, copy.base).split('\n').sort(), ['a.txt', 'app/link', 'app/new.md', 'gone.txt', 'staged.txt']);
 
   // What's done in the copy stays in the copy.
   write(copy.dir, 'a.txt', 'the seat was here\n');
-  git(copy.dir, 'commit', '-qam', 'in the copy');
+  copyGit(copy.dir, 'commit', '-qam', 'in the copy');
   assert.equal(fingerprint(src), before);
-  assert.equal(git(copy.dir, 'diff', '--name-only', copy.base), 'a.txt');
+  assert.equal(copyGit(copy.dir, 'diff', '--name-only', copy.base), 'a.txt');
 });
 
 test('a clean folder is copied at its HEAD, with no commit added', async () => {
@@ -116,7 +121,7 @@ test('a clean folder is copied at its HEAD, with no commit added', async () => {
   const head = git(src, 'rev-parse', 'HEAD');
   const copy = await copyOf(root, src);
   assert.equal(copy.base, head);
-  assert.equal(git(copy.dir, 'rev-parse', 'HEAD'), head);
+  assert.equal(copyGit(copy.dir, 'rev-parse', 'HEAD'), head);
   assert.equal(read(copy.dir, 'app/readme.md'), 'app\n');
 });
 
