@@ -477,7 +477,11 @@ there. A path with lines after it, in a link or in a reply's code
 marked beside their numbers and scrolled to. If an agent already has that page
 open in Chrome through [BrowserBear](https://github.com/mikecann/browserbear)
 (say, a sign-in page it wants you to use), the click brings the agent's tab
-into your Chrome window rather than opening a second one. A link to a file
+into your Chrome window rather than opening a second one. When Chrome is
+your browser and has more than one window open, a web link's right-click
+menu has **Open in Chrome**, listing every window under its profile's name,
+so the page opens as a new tab in the one you pick; the first time, macOS
+asks whether Threadbear may control Chrome. A link to a file
 without its whole path (`shorts-plan/candidates.md`) is looked for from the
 thread's folder, as a path in a reply's code is. On the phone and the web,
 links to files on the Mac only say so. A link that isn't a web page (one

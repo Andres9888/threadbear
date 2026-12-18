@@ -1660,12 +1660,23 @@ on that page (`desktop/gpui/src/agent_browser.rs`). Only the link goes there, an
 web address.
 
 When Google Chrome is your default browser and is running, a web link's
-right-click menu reads Chrome's `Local State`
-(`~/Library/Application Support/Google/Chrome/Local State`) for the
-profiles with a window open, their names and account pictures, so it can
-offer "Open in Chrome: <profile>". Choosing one runs
+right-click menu asks Chrome for its open windows (each one's id, whether
+it's incognito, and its title) by running `/usr/bin/osascript` with a
+fixed script, which macOS asks you to allow the first time
+(`desktop/gpui/src/open_gate.rs`, `chrome_window_listing`). With more than
+one window, it reads each profile's newest session file
+(`~/Library/Application Support/Google/Chrome/<profile>/Sessions/Session_*`)
+for the window ids in it, to put each window under its profile's name, and
+keeps nothing else from it; the profiles' names come from Chrome's
+`Local State` (`~/Library/Application Support/Google/Chrome/Local State`).
+Choosing a window runs a second fixed script with the link and the
+window's id as its arguments, opening the link as a new tab there, only
+ever for a web address and only while Chrome is running. If Chrome can't
+be asked (you haven't allowed it yet, or said no), the menu reads `Local State` for the
+profiles with a window open, their names and account pictures, and offers
+"Open in Chrome: <profile>" instead. Choosing one runs
 `/usr/bin/open -na "Google Chrome" --args --profile-directory=<profile> <link>`,
-only ever for a web address (`desktop/gpui/src/open_gate.rs`). Nothing else of Chrome's is read.
+only ever for a web address. Nothing else of Chrome's is read.
 
 The Browser panel also uses that private socket to list the pages agents
 associate with threads, ask for a small still of each and bring a page's real
