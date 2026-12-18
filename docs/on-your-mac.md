@@ -571,6 +571,11 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   linked if that's the Keychain), it starts `codex app-server` on `~/.codex`
   for a moment and asks (`config/read`, `hooks/list`; no thread, no model),
   again only when `~/.codex`'s `config.toml` or `hooks.json` changes.
+  Before any Codex process starts on a login, `~/.codex` included, it also
+  deletes `state/plugins/<plugin>/codex-home/auth.json` in that login's folder
+  if there is one: a second copy of the login (an old Codex Security plugin
+  made them), which spoils the real one on its next token refresh. It goes by
+  the file's name only and never opens it.
 - **With the Memory vault experiment on, your global rules come from the
   vault** (`runner/src/vault-rules.ts`), on your main Mac's own runner only
   (never another runner, a box or a dev runner). Until a `global/RULES.md`
