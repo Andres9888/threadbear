@@ -44,7 +44,10 @@ struct NoteRow: View {
     }
 
     var body: some View {
-        let opens = tap == nil && pill.opens
+        // With `-ThreadbearNotesOpen` a schedule's folded message opens a box
+        // too, so its words cut short on a narrow screen are in the picture
+        // (the parity run reads it; 19 Dec, "The live runner now ha…").
+        let opens = tap == nil ? pill.opens : Self.startOpen
         let shown = opens && open
         NoteFrame(pill: pill, time: at.map { NotePill.time($0) }, opens: opens, taps: tap != nil,
                   open: shown, progress: shown ? 1 : 0, measured: measured,
