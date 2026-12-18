@@ -299,8 +299,8 @@ what's new; live threads go on to `L`; at `L` new text waits. Text sent
 again (a secret found in it, a tool withheld, a rewind, newer rules)
 isn't held back by the 65% stop or by `L`: Convex knows it's a re-send
 from the thread's mark, which remembers how far its stored text reached,
-and lets it go up to 64 MiB past `L`, one margin for the whole
-deployment. Past that it waits too (say `L` was lowered far under what's
+and lets it go up to 64 MiB and 2,000 files past `L`, one margin for the
+whole deployment. Past that it waits too (say `L` was lowered far under what's
 stored), and `tb status` says so. A drop is never checked against
 anything. Lowering `L` deletes nothing. Making room by deleting old text
 (eviction) is stage 6.
@@ -309,7 +309,9 @@ Deploying 152: the default goes from stage 2's fixed 700 MiB cap to
 450 MiB, so a deployment already holding more than 450 MiB of archive
 text stops taking new text (older runners included, which read the new
 cap) until the owner raises the limit (`tb archive limits 700M` keeps
-the old one). Nothing is deleted. A runner of 152 against a 151 backend
+the old one); one holding more than 514 MiB (450 + the 64 MiB margin)
+also holds back re-sends, so a redo there waits too, while its drop
+still goes. Nothing is deleted. A runner of 152 against a 151 backend
 behaves as before: no 65% stop, and no re-sends past the cap.
 
 **A secret found later.** The word is blocked from queries and snippets

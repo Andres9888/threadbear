@@ -642,7 +642,9 @@ experiment. The runner uploads each thread's scrubbed text as files in
   version and `holes` (stretches nobody will upload again; `mixed` on one
   joined past 100, which may hold some stored text), and from API 152
   `high`, how far the runner's stored text of it has reached (only a
-  stretch with files raises it; a move clears it). `addText` accepts
+  stretch of its own with files raises it; a move clears it as it reaches
+  the thread's text, and files the move gives the new runner count as its
+  own after that). `addText` accepts
   only a range starting just after it, or further with `gap`;
   `archive:textThread` gives one thread's mark, or why it won't take any,
   before a runner uploads anything of a thread with no mark. A drop with

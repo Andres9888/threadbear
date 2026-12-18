@@ -666,3 +666,15 @@ test("a drop to the start keeps the mark at -1 with its high; textThread, textMa
   await call(b.ctx, sync.removeThreads, { key: OWNER, threadIds: [T], runnerId: LAPTOP });
   assert.equal(mark(b, T), undefined);
 });
+
+test("mid-move, an empty stretch from the thread's new runner doesn't carry the old runner's high over", async () => {
+  const b = await setup();
+  // The thread is the main Mac's now; the move hasn't reached its mark, still the mini's with high 1000.
+  await upsert(b, OWNER, T, LAPTOP);
+  await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: MINI, throughSeq: 1000, high: 1000, updatedAt: 1 });
+  assert.equal((await add(b, OWNER, LAPTOP, T, 1001, 1001, [])).ok, true);
+  assert.deepEqual([mark(b, T)!.runnerId, mark(b, T)!.high], [LAPTOP, undefined]);
+  // So its drop to nothing keeps no mark, and nothing of it is a re-send.
+  await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true });
+  assert.equal(mark(b, T), undefined);
+});

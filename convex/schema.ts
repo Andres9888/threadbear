@@ -978,9 +978,12 @@ export const appSchema = defineSchema({
     // stored files of (API 152; none: none known, as stage 2's marks). A
     // stretch past throughSeq and up to it is text Convex held before, sent
     // again (a redo), which the limit holds back less (archiveFiles.ts
-    // archiveRoom). Only stored files raise it (an empty stretch doesn't),
-    // and a move clears it: the runner it goes to never sends the other's
-    // text again. A runner's drop keeps the mark (`keep`), at -1 when
+    // archiveRoom). Only this runner's stored files raise it (an empty
+    // stretch doesn't, nor does another runner's mark mid-move), and a move
+    // clears it as it reaches the thread's text. The other runner's files a
+    // move gives it are its own after that, so a drop of them can raise it
+    // again: re-sends over seqs it never sends, bounded by its allowance
+    // like anything it stores. A runner's drop keeps the mark (`keep`), at -1 when
     // nothing's left, so this stays; a thread cleared, a runner purged, a
     // thread made private or an older runner's drop deletes it.
     high: v.optional(v.number()),

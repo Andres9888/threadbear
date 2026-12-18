@@ -915,9 +915,11 @@ runner, the phone and the website never do, and see no change.
   and its backfill doesn't stop at 65% (that backend says no `limit`).
   What stays true of the re-send margin: it's one 64 MiB for the whole
   deployment above `L`, and above each runner key's allowance; only text
-  Convex stored of the thread (a stretch with files, the runner's own, not
-  a moved-in thread's other runner's) and has since dropped can use it, so
-  a key can't mint it from nothing, but an allowed runner key behaving
+  Convex stored of the thread as the runner's (a stretch with files it
+  stored, or files a move gave it and counted in its allowance; never
+  another runner's `high`: a move clears it, and an empty stretch mid-move
+  doesn't carry it over) and has since dropped can use it, so a key can't
+  mint it from nothing, but an allowed runner key behaving
   badly could fill it with new text once (upload a little, drop it, send
   more back in its place). That is accepted: it's bounded, it's the
   owner's own allowed runner, and stage 6's eviction makes room.
@@ -933,11 +935,18 @@ runner, the phone and the website never do, and see no change.
   remembered and asked again after 5 minutes, then 30, then a day or more
   (doubling, to 16 days, spread), or an hour after once it has new events;
   a `closed` one (asked, or told by `addText`) after ten minutes. A
-  `dropText` refused waits a minute, then two, then five (or not at all
-  once the runner's mark for the thread shows in marks read since), then
-  a day doubling to 16 days like a question's: a move that completes is
-  picked up within minutes, and one Convex never takes costs a call every
-  8 to 16 days. A redo of a thread none of whose text was ever in Convex
+  `dropText` refused waits a minute, then two, then five, then a day
+  doubling to 16 days like a question's; but whenever marks read since the
+  refusal show the runner's mark for the thread (Convex holds its text as
+  the runner's), it's tried then, whatever the tries, at most once a read.
+  Marks are read hourly, and once more ten minutes after the first refusal
+  of a thread that had a mark, so a move that completes is picked up within
+  minutes, and a drop Convex would take waits an hour at most while Convex
+  shows the mark; a private thread's refused drop is tried the same way.
+  One Convex never takes and holds no mark of the runner's for costs a
+  call every 8 to 16 days (a private one, nothing: there's nothing of the
+  runner's to drop). Such a redo also needs every mark read (not cut off
+  at 400 pages) before it's taken as never in Convex. A redo of a thread none of whose text was ever in Convex
   (the index never built a stretch of it, Convex has no mark of the
   runner's for it, and it didn't come from another runner) calls nothing.
   A mark's `holes` are every seq up to it the archive doesn't hold; one

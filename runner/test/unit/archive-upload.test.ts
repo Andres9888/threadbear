@@ -2145,7 +2145,7 @@ test('a redo of a thread Convex may hold text of still drops: one moved here, or
   assert.ok(be.calls.includes('dropText 1'), be.calls.join());
 });
 
-test("a drop refused with a mark cached isn't tried every look: the refusal stales the mark, and it backs off to days", async () => {
+test("a drop refused with a mark cached isn't tried every look: at most once a marks read while Convex shows it, and backing off to days once it doesn't", async () => {
   const clock = { t: T0 };
   const { index, threadsDir } = setup();
   const a = new Thread(threadsDir, A);
@@ -2166,13 +2166,20 @@ test("a drop refused with a mark cached isn't tried every look: the refusal stal
     await u.run();
   }
   assert.ok(dropCalls(be) <= 3, `${dropCalls(be)} drops in five minutes`);
-  // For good: over three months, a few minutes' tries, then a day doubling to 16.
+  // While Convex shows this runner's mark: once a marks read (hourly, and one more soon after the first refusal).
+  for (let i = 0; i < 10 * 120; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.ok(dropCalls(be) <= 3 + 2 + 10, `${dropCalls(be)} drops in ten hours`);
+  // Convex has no mark of this runner's for it any more: a few minutes' tries are spent, then a day doubling to 16.
+  be.stored.delete(A);
+  const was = dropCalls(be);
   for (let i = 0; i < 4 * 90; i++) {
     clock.t += 6 * 3600_000;
     await u.run();
   }
-  assert.ok(dropCalls(be) <= 18, `${dropCalls(be)} drops in 90 days`);
-  // The last two months at the steady rate: one every 8 to 16 days.
+  assert.ok(dropCalls(be) - was <= 9, `${dropCalls(be) - was} drops in 90 days`);
   const before = dropCalls(be);
   for (let i = 0; i < 4 * 60; i++) {
     clock.t += 6 * 3600_000;
@@ -2181,7 +2188,55 @@ test("a drop refused with a mark cached isn't tried every look: the refusal stal
   assert.ok(dropCalls(be) - before <= 8, `${dropCalls(be) - before} drops in 60 days`);
 });
 
-test('a private thread whose drop Convex keeps refusing is tried less and less often', async () => {
+test('a refused drop whose tries are spent goes at the first marks read that shows its mark once Convex would take it', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  be.notMine.add(A);
+  a.add({ type: 'thread.rewound', fromSeq: 1, toSeq: 2 });
+  index.catchUp(A);
+  // Refused through its short tries: its next wait is half a day or more.
+  for (let i = 0; i < 30; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.ok(stateOf(index, A)!.refusal!.tries >= 4 && stateOf(index, A)!.refusal!.until - clock.t > 11 * 3600_000);
+  // The move completes: within the hour's marks read, it's dropped.
+  be.notMine.clear();
+  for (let i = 0; i < 70 * 2 && stateOf(index, A)!.redo !== undefined; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(stateOf(index, A)!.redo, undefined, 'dropped within the hour');
+  assert.equal(stateOf(index, A)!.refusal, undefined);
+});
+
+test('a drop refused for a thread that had a mark reads the marks again a few minutes on, once', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  const reads = be.marksCalls;
+  be.notMine.add(A);
+  a.add({ type: 'thread.rewound', fromSeq: 1, toSeq: 2 });
+  index.catchUp(A);
+  for (let i = 0; i < 40; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(be.marksCalls, reads + 1, 'one read ten minutes on, then the hourly ones');
+});
+
+test("a private thread whose drop Convex refuses while it holds the thread's mark is tried each marks read, never left a day", async () => {
   const clock = { t: T0 };
   const { index, threadsDir } = setup();
   new Thread(threadsDir, A).add(user('one'), user('two'));
@@ -2196,11 +2251,19 @@ test('a private thread whose drop Convex keeps refusing is tried less and less o
     await u.run();
   }
   assert.ok(dropCalls(be) <= 4, `${dropCalls(be)} drops in ten minutes`);
-  for (let i = 0; i < 4 * 30; i++) {
-    clock.t += 6 * 3600_000;
+  // Hours on, still refused: once a marks read, not every look.
+  for (let i = 0; i < 6 * 120; i++) {
+    clock.t += 30_000;
     await u.run();
   }
-  assert.ok(dropCalls(be) <= 11, `${dropCalls(be)} drops in a month`);
+  assert.ok(dropCalls(be) <= 4 + 2 + 6, `${dropCalls(be)} drops in six hours`);
+  // Convex would take it now: gone within the hour, and cleared for good.
+  be.notMine.clear();
+  for (let i = 0; i < 70 * 2 && be.stored.has(A); i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(be.stored.has(A), false, 'dropped within the hour');
 });
 
 test("a re-send the route turns away as over pauses every send, and its body isn't sent again each look", async () => {
@@ -2310,4 +2373,61 @@ test("a rewind's fractional fromSeq is a whole seq", () => {
   t.add(user('one'), user('two'), user('three'), { type: 'thread.rewound', fromSeq: 1.5, toSeq: 2 });
   index.catchUp(A);
   assert.equal(stateOf(index, A)!.redo, 1);
+});
+
+test("while new text waits, a thread with no mark is asked about once, not hourly, and one with nothing of this runner's to send again isn't", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  // A sent before (sent 2) but Convex has no mark for it; B moved here, never uploaded by this runner.
+  new Thread(threadsDir, A).add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  index.noteSent(A, 2);
+  new Thread(threadsDir, B).add(user('before'), { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' }, user('after'));
+  index.catchUp(B);
+  const be = new FakeBackend();
+  // The backfill stopped: only re-sends go.
+  be.total = 500;
+  be.limit = 700;
+  const u = uploader({ index, backend: () => be.api, clock });
+  for (let i = 0; i < 6 * 120; i++) {
+    await u.run();
+    clock.t += 30_000;
+  }
+  assert.deepEqual(be.asked, [A], `${be.asked.length} questions in six hours`);
+});
+
+test('marks cut off at MARK_PAGES vouch for nothing: a redo of a thread never sent still drops', async () => {
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), { type: 'thread.rewound', fromSeq: 1, toSeq: 1 });
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const api = be.api;
+  // A runner with more marks than the runner reads.
+  await uploader({ index, backend: () => ({ ...api, marks: async () => ({ ...(await api.marks()), next: 'more' }) }) }).run();
+  assert.ok(be.calls.includes('dropText 1'), be.calls.join());
+});
+
+test("a stretch whose uploads are gone before it's recorded is that thread's fault, not the look's", async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  new Thread(threadsDir, B).add(user('two'));
+  index.catchUp(A);
+  index.catchUp(B);
+  const be = new FakeBackend();
+  const api = be.api;
+  const u = uploader({
+    index,
+    backend: () => ({
+      ...api,
+      addText: async (a) => {
+        if (a.threadId === A) throw Object.assign(new Error("name a file it didn't upload"), { data: { kind: 'forbidden' } });
+        return api.addText(a);
+      },
+    }),
+  });
+  await u.run();
+  assert.ok(be.stored.has(B));
+  assert.notEqual(u.status().state, 'error');
+  assert.equal(u.status().skipped, 1);
 });

@@ -290,8 +290,11 @@ export const addText = mutation({
       await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, bytes: sizes[part]! });
     }
     const holes = a.fromSeq > expected ? withHole(mark?.holes, expected, a.fromSeq - 1) : mark?.holes;
-    // Only files stored raise `high`: a stretch with nothing in it isn't text Convex held.
-    const high = uploads.length ? Math.max(mark?.high ?? -1, a.toSeq) : mark?.high;
+    // Only files stored raise `high`: a stretch with nothing in it isn't
+    // text Convex held. Another runner's `high` (mid-move, before the move
+    // reaches the mark) is never carried over to this one.
+    const prevHigh = mark?.runnerId === a.runnerId ? mark.high : undefined;
+    const high = uploads.length ? Math.max(prevHigh ?? -1, a.toSeq) : prevHigh;
     if (mark) await ctx.db.patch('archiveMarks', mark._id, { runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, holes, high, updatedAt: now });
     else await ctx.db.insert('archiveMarks', { threadId: a.threadId, runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), ...(high !== undefined ? { high } : {}), updatedAt: now });
     return { ok: true as const, throughSeq: a.toSeq, ...(high !== undefined ? { high } : {}), usage: await usageOf(ctx, a.runnerId, charged) };

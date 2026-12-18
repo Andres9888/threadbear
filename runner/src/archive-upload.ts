@@ -93,11 +93,15 @@ const REFUSAL_MAX_MS = 16 * REFUSAL_MS;
 const REFUSAL_MOVED_MS = 3600_000;
 // A drop Convex refused (the thread not this runner's as Convex sees it,
 // say mid-move) waits less at first: a minute, two, then five, spread the
-// same way, and not at all once this runner's mark for it shows in marks
-// read from Convex since; so a move that completes is picked up within
-// minutes. Refused past those, it's one Convex won't take: then a day,
-// doubling up to 16 days as a question's refusal, whatever the marks say.
+// same way; then a day, doubling up to 16 days as a question's refusal.
+// But whenever marks read from Convex since the refusal show this runner's
+// mark for the thread (Convex holds its text as this runner's), it's tried
+// then, whatever the tries: at most once a read, as a refusal takes the
+// cached mark out. Marks are read hourly, and once more DROP_MARKS_MS after
+// the first refusal of a thread that had a mark, so a slow move is seen in
+// minutes. One with no mark of this runner's costs a call every 8 to 16 days.
 const DROP_REFUSAL_MS = [60_000, 2 * 60_000, 5 * 60_000];
+const DROP_MARKS_MS = 10 * 60_000;
 // A thread being cleared (`closed`): not asked about again for this long.
 const CLOSED_MS = 10 * 60_000;
 
@@ -209,6 +213,13 @@ export class ArchiveUploader {
   };
   private marks?: Map<string, TextMark>;
   private marksAt = 0;
+  // All of them read (not cut off at MARK_PAGES): a thread with none is one Convex has none for.
+  private marksComplete = false;
+  // A read of the marks due sooner than hourly (a drop refused for a thread that had one).
+  private marksSoon = 0;
+  // Threads asked about while new text waits that had no mark: by the
+  // `sent` they had then, so they aren't asked again until it changes.
+  private noMark = new Map<string, number>();
   private usageAt = 0;
   // Read again at the end of a pause.
   private marksDue = false;
@@ -222,7 +233,8 @@ export class ArchiveUploader {
   private closedUntil = new Map<string, number>();
   // Private threads whose drop Convex refused though it has their mark:
   // tried again then, backing off as a thread's drop refusal does.
-  private dropLater = new Map<string, { until: number; tries: number }>();
+  // `at`: when it was last refused (a marks read since that shows its mark wakes it).
+  private dropLater = new Map<string, { until: number; tries: number; at: number }>();
   private skips = new Map<string, string>();
   private busy = false;
   private again = false;
@@ -351,7 +363,7 @@ export class ArchiveUploader {
     // a pause, and while the backfill is stopped every PAUSE_MS, so a limit
     // raised (or room made, or the upload allowed) is seen without a restart.
     const stale = this.now() - this.marksAt;
-    if (!this.marks || stale > MARKS_MS) await this.loadMarks(b);
+    if (!this.marks || stale > MARKS_MS || (this.marksSoon && this.now() >= this.marksSoon)) await this.loadMarks(b);
     else if ((this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || (this.backfillStopped() && this.now() - this.usageAt > PAUSE_MS)) await this.loadUsage(b);
     const marks = this.marks!;
     const now = this.now();
@@ -461,15 +473,20 @@ export class ArchiveUploader {
     let drops = DROPS_A_LOOK;
     for (const id of due) {
       const later = this.dropLater.get(id);
-      if ((later?.until ?? 0) > now || (mine && !mine.has(id))) continue;
+      // Waiting, unless marks read since its refusal show Convex holds it as this runner's.
+      const woken = later !== undefined && marks.has(id) && this.marksAt > later.at;
+      if (((later?.until ?? 0) > now && !woken) || (mine && !mine.has(id))) continue;
       if (drops-- <= 0) break;
       const r = await this.drop(b, id, 0);
       // Refused with a mark of this runner's: tried again later, less and
-      // less often. Refused with none (never this runner's, as Convex sees
-      // it): nothing of its to drop.
+      // less often, and at the next marks read that still shows it (the
+      // cached one is no longer vouched for). Refused with none (never
+      // this runner's, as Convex sees it): nothing of its to drop.
       if (r === 'refused' && marks.has(id)) {
         const tries = (later?.tries ?? 0) + 1;
-        this.dropLater.set(id, { until: Math.round(now + dropWait(tries) * (0.5 + spread(id, tries) / 2)), tries });
+        this.dropLater.set(id, { until: Math.round(now + dropWait(tries) * (0.5 + spread(id, tries) / 2)), tries, at: now });
+        marks.delete(id);
+        if (tries === 1) this.readMarksSoon(now);
         continue;
       }
       this.dropLater.delete(id);
@@ -492,10 +509,10 @@ export class ArchiveUploader {
   private async settle(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, now: number): Promise<boolean> {
     // Its drop refused (not this runner's thread as Convex sees it, so
     // nothing of this runner's is there to drop): tried again as a refusal
-    // is. In its first few tries, a mark of this runner's for it read from
-    // Convex since (marks are read by runner; a refusal takes the cached
-    // one out) says Convex holds it as this runner's now: tried at once.
-    if (t.refusal?.drop && refused(t, now) && !(marks.has(t.id) && this.marksAt > t.refusal.at && t.refusal.tries <= DROP_REFUSAL_MS.length)) return false;
+    // is. A mark of this runner's for it read from Convex since (marks are
+    // read by runner; a refusal takes the cached one out) says Convex holds
+    // it as this runner's now: tried then, whatever the tries.
+    if (t.refusal?.drop && refused(t, now) && !(marks.has(t.id) && this.marksAt > t.refusal.at)) return false;
     let from = t.redo ?? Infinity;
     let again: number | undefined;
     if (t.whole) {
@@ -513,11 +530,10 @@ export class ArchiveUploader {
       // Convex's marks when it's made again), Convex has no mark of this
       // runner's for it, and it didn't come from another runner (all of
       // its file read, and no move-in note): nothing to drop, no call.
-      const never = t.whole && t.movedIn < 0 && t.sent < 0 && !marks.has(t.id);
+      // (Only when every mark was read: one cut off at MARK_PAGES says nothing.)
+      const never = this.marksComplete && t.whole && t.movedIn < 0 && t.sent < 0 && !marks.has(t.id);
       if (!never && !(await this.dropFrom(b, t.id, from, marks))) {
-        // Whatever mark was cached for it is no longer vouched for.
-        marks.delete(t.id);
-        await this.refuse(t, now, true);
+        await this.dropRefused(t, marks, now);
         return false;
       }
       if (t.refusal?.drop) {
@@ -539,6 +555,18 @@ export class ArchiveUploader {
     if (r.throughSeq < 0 && r.high === undefined) marks.delete(id);
     else marks.set(id, { threadId: id, throughSeq: r.throughSeq, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}), ...(high !== undefined ? { high } : {}) });
     return true;
+  }
+
+  // A thread's drop refused: whatever mark was cached for it is no longer
+  // vouched for, and if it had one, the marks are read again soon, once.
+  private async dropRefused(t: UploadState, marks: Map<string, TextMark>, now: number): Promise<void> {
+    const had = marks.delete(t.id);
+    await this.refuse(t, now, true);
+    if (had && t.refusal?.tries === 1) this.readMarksSoon(now);
+  }
+
+  private readMarksSoon(now: number): void {
+    if (!this.marksSoon) this.marksSoon = now + DROP_MARKS_MS;
   }
 
   // Convex won't take the thread (or, `drop`, drop its text): remembered,
@@ -573,7 +601,9 @@ export class ArchiveUploader {
     // after a stale answer, or one moved back here) is asked about first,
     // new text or not: its re-send waits for no reload of the marks. One
     // never sent has nothing to send again, so isn't asked while it waits.
-    const askFirst = () => !marks.has(t.id) && t.sent >= 0 && (this.asked.get(t.id) ?? 0) <= now;
+    // Only one with text of this runner's own (past what a move brought) to
+    // send again, and not again while it says no mark and nothing changed.
+    const askFirst = () => !marks.has(t.id) && t.sent >= Math.max(0, t.movedIn) && this.noMark.get(t.id) !== t.sent && (this.asked.get(t.id) ?? 0) <= now;
     const last = () => (fresh() || askFirst() ? t.settled : Math.min(t.settled, high()));
     while (from <= last()) {
       if (share[key] <= 0) return;
@@ -592,6 +622,7 @@ export class ArchiveUploader {
         share.asks--;
         share[key]--;
         if (!(await this.ask(b, t, marks, now))) return;
+        if (!marks.has(t.id)) this.noMark.set(t.id, t.sent);
         if (share[key] <= 0) return;
       }
       from = this.firstToSend(t, marks);
@@ -628,6 +659,7 @@ export class ArchiveUploader {
         // whatever comes of this look.
         marks.delete(t.id);
         this.asked.delete(t.id);
+        this.noMark.delete(t.id);
         await this.deps.source.sent([[t.id, answer.throughSeq]], true);
       } else {
         const h = answer.high ?? marks.get(t.id)?.high;
@@ -669,7 +701,7 @@ export class ArchiveUploader {
     // Uploaded under older rules: dropped (from this runner's own start) before more goes.
     const own = Math.max(0, t.movedIn);
     if ((a.rules ?? 0) < SCRUB_RULES_VERSION && a.throughSeq >= own && !(await this.dropFrom(b, t.id, own, marks))) {
-      await this.refuse(t, now, true);
+      await this.dropRefused(t, marks, now);
       return false;
     }
     return true;
@@ -714,7 +746,14 @@ export class ArchiveUploader {
         files.push({ storageId, sha256: this.deps.sha256(f) });
         bytes += f.length;
       }
-      answer = await b.addText({ threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, rules: c.rules, format: ARCHIVE_FORMAT, events: c.events, files, ...(gap ? { gap: true } : {}) });
+      try {
+        answer = await b.addText({ threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, rules: c.rules, format: ARCHIVE_FORMAT, events: c.events, files, ...(gap ? { gap: true } : {}) });
+      } catch (e) {
+        // Its uploads gone before they were named (a re-send's file goes an
+        // hour after it came; a sleep outlasts that): that thread's, not the pass's.
+        if (kindOf(e) === 'forbidden') throw new ThreadFault(`its uploads were gone before they were recorded: ${(e as Error)?.message ?? e}`);
+        throw e;
+      }
     } catch (e) {
       // What went up of a stretch that didn't: deleted now (only an upload
       // no stretch names is, so an answer lost after it was recorded loses nothing).
@@ -731,13 +770,19 @@ export class ArchiveUploader {
   private async loadMarks(b: ArchiveTextBackend): Promise<void> {
     const marks = new Map<string, TextMark>();
     let cursor: string | undefined;
+    let complete = false;
     for (let page = 0; page < MARK_PAGES; page++) {
       const r = await b.marks(cursor);
       for (const m of r.marks) marks.set(m.threadId, m);
       if (r.usage) this.stat.usage = r.usage;
-      if (!r.next) break;
+      if (!r.next) {
+        complete = true;
+        break;
+      }
       cursor = r.next;
     }
+    this.marksComplete = complete;
+    this.marksSoon = 0;
     this.usageAt = this.now();
     // The index looks for a value learned later in what Convex holds.
     if (marks.size) await this.deps.source.sent([...marks.values()].map((m) => [m.threadId, m.throughSeq]));

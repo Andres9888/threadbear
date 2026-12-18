@@ -874,7 +874,7 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       if (cmd === 'archive' && args[0] === 'limits') {
         const v = args[1];
         const text = v === undefined ? undefined : /^default$/i.test(v) ? null : parseSize(v);
-        if (text === undefined && v !== undefined) throw new Error('usage: tb archive limits [<size>|default], a size such as 650M or 10G');
+        if (text === undefined && v !== undefined) throw new Error('usage: tb archive limits [<size>|default], a size such as 450M or 10G');
         const r = await client.call<{ limits: ArchiveLimits }>('archive.limits', text === undefined ? {} : { text });
         console.log(formatArchiveLimits(r.limits));
         return 0;
