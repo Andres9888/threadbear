@@ -209,7 +209,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 147: phone:createTask takes details and threadId (Save as task on the phone and web).
 // API 148: the heartbeat's `taskBadge` (task-badge.ts), the Tasks count for the phone and web.
 export const BACKEND_API_VERSION = 148;
-export const TASK_BADGE_API_VERSION = 148;
+const TASK_BADGE_API_VERSION = 148;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
 export const ARTIFACT_LIST_API_VERSION = 137;
