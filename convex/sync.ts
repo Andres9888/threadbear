@@ -5629,7 +5629,10 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   for await (const r of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
     read(r, 1);
     await ctx.db.delete('archiveMarks', r._id);
-    await dropNum(ctx, r.threadId);
+    // The number is the thread's: kept for one now another runner's (a move
+    // stuck before its text reached the mark), gone with one that isn't.
+    const t = await threadRow(ctx, r.threadId);
+    if (!t || t.runnerId === runnerId) await dropNum(ctx, r.threadId);
     if (spent()) return false;
   }
   for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {

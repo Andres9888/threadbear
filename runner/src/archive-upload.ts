@@ -382,6 +382,10 @@ export class ArchiveUploader {
     const holdUntil = holdMs !== undefined ? now + holdMs : undefined;
     // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
     const inIndex = new Set(threads.map((t) => t.id));
+    // A drop refusal over without its drop going through (cleared, the
+    // thread gone, a question's refusal in its place): its sooner read is
+    // given back, so a later refusal starts fresh.
+    for (const id of this.dropRead) if (!this.dropLater.has(id) && !threads.some((t) => t.id === id && t.refusal?.drop)) this.dropRead.delete(id);
     for (const id of this.live.keys()) {
       if (inIndex.has(id)) continue;
       this.live.delete(id);
@@ -476,17 +480,20 @@ export class ArchiveUploader {
     const due = new Set(uncleared);
     for (const id of excluded) if (marks.has(id)) due.add(id);
     let drops = DROPS_A_LOOK;
+    // A refusal no longer due (cleared, or its mark gone from what Convex
+    // reads) is over: a later one starts fresh.
+    for (const id of this.dropLater.keys()) if (!due.has(id)) this.dropLater.delete(id);
     for (const id of due) {
       const later = this.dropLater.get(id);
       // Waiting, unless marks read since its refusal show Convex holds it as this runner's.
       const woken = later !== undefined && marks.has(id) && this.marksAt > later.at;
       if (mine && !mine.has(id)) continue;
-      // "Nothing of this runner's there" is only ever what Convex said:
-      // every mark read (a cut-off read vouches for nothing) and none of
-      // this runner's for it, read since its refusal, or when first refused.
-      // Never from the cache alone: a refusal leaves the cached mark be.
-      const none = this.marksComplete && !marks.has(id);
-      if (later && none && this.marksAt > later.at) {
+      // "Nothing of this runner's there" is only ever what Convex said, after
+      // a refusal: every mark read since (a cut-off read vouches for
+      // nothing) and none of this runner's for it. Never from the cache
+      // alone, which may be an hour old (a thread moved here since, a mark
+      // dropped on `stale`): a refusal never clears, even the first.
+      if (later && this.marksComplete && !marks.has(id) && this.marksAt > later.at) {
         await this.clearedPrivate(id, marks);
         continue;
       }
@@ -494,9 +501,8 @@ export class ArchiveUploader {
       if (drops-- <= 0) break;
       const r = await this.drop(b, id, 0);
       // Refused: tried again later, less and less often, and at the next
-      // marks read that shows its mark. Never cleared on a refusal, but the
-      // first with no mark in a complete read (never this runner's, as Convex sees it).
-      if (r === 'refused' && !(later === undefined && none)) {
+      // marks read that shows its mark; cleared above once one shows none.
+      if (r === 'refused') {
         const tries = (later?.tries ?? 0) + 1;
         this.dropLater.set(id, { until: Math.round(now + dropWait(tries) * (0.5 + spread(id, tries) / 2)), tries, at: now });
         if (marks.has(id)) this.readMarksSoon(id, now);
@@ -508,6 +514,7 @@ export class ArchiveUploader {
 
   private async clearedPrivate(id: string, marks: Map<string, TextMark>): Promise<void> {
     this.dropLater.delete(id);
+    this.dropRead.delete(id);
     marks.delete(id);
     await this.deps.source.cleared(id);
   }
@@ -700,8 +707,9 @@ export class ArchiveUploader {
     const a = await b.thread(t.id);
     if ('refused' in a) {
       // Remembered, not left for an hour: its drops never wait on this.
-      // A drop's refusal stays one, its count going on, whatever is asked after.
-      await this.refuse(t, now, t.refusal?.drop === true);
+      // On the question's own schedule, whatever came before: asked only
+      // once no drop is due (settle), so a drop refused before is over.
+      await this.refuse(t, now);
       return false;
     }
     if ('closed' in a) {

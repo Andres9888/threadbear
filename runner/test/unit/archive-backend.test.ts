@@ -452,6 +452,13 @@ test("a runner purged takes its archive with it: files of threads already gone, 
   await upload(b, CLOUD_KEY, CLOUD, 'c1', 1000);
   await add(b, CLOUD_KEY, CLOUD, C, 0, 2, [{ storageId: 'c1', sha256: SHA('c') }]);
   await upload(b, CLOUD_KEY, CLOUD, 'c2', 1000);
+  // Another of its threads now the mini's, a move stuck before its text reached the mark: the number is the thread's, and stays.
+  const D = '55555555-eeee-4000-8000-000000000001';
+  await upsert(b, CLOUD_KEY, D, CLOUD);
+  await upload(b, CLOUD_KEY, CLOUD, 'd1', 1000);
+  await add(b, CLOUD_KEY, CLOUD, D, 0, 1, [{ storageId: 'd1', sha256: SHA('d') }]);
+  await b.ctx.db.patch(b.rows('threads').find((t) => t.threadId === D)!._id, { runnerId: MINI });
+  const dNum = b.rows('archiveNums').find((r) => r.threadId === D)!.num;
   // Its thread row gone some other way: the text is left over.
   await b.ctx.db.delete(b.rows('threads').find((t) => t.threadId === C)!._id);
   // Not another runner's id to take up meanwhile.
@@ -460,7 +467,7 @@ test("a runner purged takes its archive with it: files of threads already gone, 
   await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: CLOUD });
   for (let i = 0; i < 20; i++) if ((await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: CLOUD })).done) break;
   for (const t of ['archiveText', 'archiveMarks', 'archiveUploads', 'archiveUsage']) assert.equal(b.rows(t).filter((r) => r.runnerId === CLOUD).length, 0, t);
-  assert.equal(b.rows('archiveNums').length, 0, 'its threads\' numbers too');
+  assert.deepEqual(b.rows('archiveNums').map((r) => [r.threadId, r.num]), [[D, dNum]], "its own threads' numbers go, the moved one's stays");
   assert.deepEqual([b.hasFile('c1'), b.hasFile('c2')], [false, false]);
 });
 
@@ -770,6 +777,17 @@ test('kind: text counts as text, index as index, stage 2 uploads with none as te
   await b.ctx.db.insert('archiveUploads', { ticketHash: 'h3', runnerId: LAPTOP, issuedAt: Date.now(), storageId: b.file('i2', 5000), bytes: 5000, kind: 'index' });
   const ai = await add(b, OWNER, LAPTOP, T, 0, 2, [{ storageId: "i2", sha256: SHA("e") }]).catch((e) => e.data?.kind);
   assert.equal(ai, 'forbidden', JSON.stringify(ai));
+  // Refused before any exit that deletes what it names: a stretch out of
+  // bounds, or a repeat of one already recorded, leaves the index upload be.
+  assert.equal(await outcome(add(b, OWNER, LAPTOP, T, 2, 1, [{ storageId: 'i2', sha256: SHA('e') }])), 'forbidden');
+  assert.equal(await upload(b, OWNER, LAPTOP, 't2', 4000), true);
+  assert.ok('ok' in (await add(b, OWNER, LAPTOP, T, 0, 2, [{ storageId: 't2', sha256: SHA('d') }])));
+  assert.equal(await outcome(add(b, OWNER, LAPTOP, T, 0, 2, [{ storageId: 'i2', sha256: SHA('d') }])), 'forbidden');
+  assert.ok(b.hasFile('i2'), 'the index upload is still there');
+  // The owner's limits say the text alone, as usage's textTotal does.
+  const textRow = usage(b, LAPTOP) as { _id: string };
+  await b.ctx.db.patch(textRow._id, { indexBytes: 50_000, indexFiles: 1 });
+  assert.equal((await call(b.ctx, archive.textLimits, { key: OWNER })).textTotal, (usage(b, LAPTOP) as { bytes: number }).bytes);
 });
 
 // A seeded random number generator (mulberry32): the same run each time.
@@ -784,13 +802,14 @@ function rng(seed: number): () => number {
   };
 }
 
-test('the counters are what is stored, per runner and per kind, after any mix of uploads, discards, prunes, drops, moves, clears and purges (seeded)', async () => {
+test('the counters are what is stored, per runner and per kind, after any mix of uploads, size corrections, discards, prunes, drops, moves (with room and without), numbers, clears and purges (seeded)', async () => {
   for (const seed of [1, 2, 3]) {
     const r = rng(seed);
     const pick = <X,>(xs: readonly X[]): X => xs[Math.floor(r() * xs.length)]!;
     const b = await setup();
     await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
-    const keyOf: Record<string, string> = { [LAPTOP]: OWNER, [MINI]: MINI_KEY };
+    // The cloud runner's key isn't allowed to upload: a move to it has no room, its files go.
+    const keyOf: Record<string, string> = { [LAPTOP]: OWNER, [MINI]: MINI_KEY, [CLOUD]: CLOUD_KEY };
     // Live threads and whose they are; each clear retires an id for good.
     const owner = new Map<string, string>();
     let nextThread = 0;
@@ -801,7 +820,7 @@ test('the counters are what is stored, per runner and per kind, after any mix of
       owner.set(id, runnerId);
     };
     for (let i = 0; i < 3; i++) await newThread();
-    const seen = { add: 0, drop: 0, moved: 0, pruned: 0, indexGone: 0 };
+    const seen = { add: 0, drop: 0, moved: 0, noRoom: 0, pruned: 0, indexGone: 0, corrected: 0, nums: 0, cleared: 0 };
     let n = 0;
     const file = () => `f${seed}-${++n}`;
     const realNow = Date.now;
@@ -829,29 +848,46 @@ test('the counters are what is stored, per runner and per kind, after any mix of
       }
       const nums = b.rows('archiveNums').map((x) => x.num);
       assert.equal(new Set(nums).size, nums.length, `${step}: one number one thread`);
+      // A number only for a thread still here: a clear takes it.
+      for (const x of b.rows('archiveNums')) assert.ok(owner.has(x.threadId), `${step}: a cleared thread's number is gone`);
     };
     try {
-      for (let step = 0; step < 120; step++) {
-        const op = pick(['upload', 'upload', 'add', 'add', 'add', 'index', 'discard', 'drop', 'drop', 'move', 'clear', 'prune', 'thread'] as const);
+      for (let step = 0; step < 200; step++) {
+        const op = pick(['upload', 'upload', 'mismatch', 'add', 'add', 'add', 'index', 'discard', 'drop', 'drop', 'drop', 'move', 'move', 'nums', 'clear', 'prune', 'thread'] as const);
         const live = [...owner.keys()];
         const threadId = live.length ? pick(live) : undefined;
         const runnerId = threadId ? owner.get(threadId)! : pick([LAPTOP, MINI]);
         const key = keyOf[runnerId]!;
+        // The cloud runner uploads nothing (not allowed): its threads only drop, move, clear and number.
+        const uploader = runnerId === CLOUD ? pick([LAPTOP, MINI]) : runnerId;
         const indexRows = () => b.rows('archiveUploads').filter((u) => u.kind === 'index').length;
         const indexBefore = indexRows();
         if (op === 'thread') await newThread();
-        else if (op === 'upload') await upload(b, key, runnerId, file(), 1 + Math.floor(r() * 20_000));
-        else if (op === 'index') {
-          const id = b.file(file(), 1 + Math.floor(r() * 20_000));
+        else if (op === 'upload') await upload(b, keyOf[uploader]!, uploader, file(), 1 + Math.floor(r() * 20_000));
+        else if (op === 'mismatch') {
+          // The route counted what it was told; the file is another size: addText puts it right.
+          const url = await call(b.ctx, archive.textUploadUrl, { key: keyOf[uploader]!, runnerId: uploader });
+          const ticket = new URL(url).searchParams.get('ticket');
+          await claimAndFinish(b.ctx, archive.claimTextUpload, archive.finishTextUpload, { ticket, storageId: b.file(file(), 5000 + Math.floor(r() * 20_000)), bytes: 1 + Math.floor(r() * 3000) });
+        } else if (op === 'index') {
           const size = 1 + Math.floor(r() * 20_000);
-          await b.ctx.db.insert('archiveUploads', { ticketHash: `h${id}`, runnerId, issuedAt: Date.now(), storageId: id, bytes: size, kind: 'index' });
-          await call(b.ctx, { handler: (ctx: unknown) => countArchive(ctx, runnerId, 'index', Math.max(MIN, size), 1) }, {});
-        } else if (op === 'add' && threadId) {
+          const id = b.file(file(), size);
+          await b.ctx.db.insert('archiveUploads', { ticketHash: `h${id}`, runnerId: uploader, issuedAt: Date.now(), storageId: id, bytes: size, kind: 'index' });
+          await call(b.ctx, { handler: (ctx: unknown) => countArchive(ctx, uploader, 'index', Math.max(MIN, size), 1) }, {});
+        } else if (op === 'nums' && threadId) {
+          const ids = [threadId, ...live.slice(0, 3)];
+          const out = (await call(b.ctx, archive.nums, { key, runnerId, threadIds: ids })) as { threadId: string; num: number }[];
+          // Only threads with a mark of the caller's.
+          for (const x of out) assert.equal(mark(b, x.threadId)?.runnerId, runnerId);
+          if (out.length) seen.nums++;
+        } else if (op === 'add' && threadId && runnerId !== CLOUD) {
           const mine = b.rows('archiveUploads').filter((u) => u.runnerId === runnerId && u.storageId && !u.attachedAt && (u.kind ?? 'text') === 'text');
           const files = mine.slice(0, 1 + Math.floor(r() * 2));
           const from = (mark(b, threadId)?.throughSeq ?? -1) + 1;
+          const wrong = files.some((u) => b.rows('_storage').find((f) => f._id === u.storageId)?.size !== u.bytes);
           const out = await add(b, key, runnerId, threadId, from, from + Math.floor(r() * 5), files.map((u) => ({ storageId: u.storageId, sha256: SHA('a') })));
           if ('ok' in out && files.length) seen.add++;
+          if ('ok' in out && wrong) seen.corrected++;
         } else if (op === 'discard') {
           const mine = b.rows('archiveUploads').filter((u) => u.runnerId === runnerId && u.storageId && !u.attachedAt);
           if (mine.length) await call(b.ctx, archive.discardText, { key, runnerId, storageIds: [pick(mine).storageId] });
@@ -860,12 +896,15 @@ test('the counters are what is stored, per runner and per kind, after any mix of
           await call(b.ctx, archive.dropText, { key, runnerId, threadId, fromSeq: Math.floor(r() * 8), keep: r() < 0.5 });
           if (b.rows('archiveText').length < had) seen.drop++;
         } else if (op === 'move' && threadId) {
-          const to = runnerId === LAPTOP ? MINI : LAPTOP;
+          const to = pick([LAPTOP, MINI, CLOUD].filter((x) => x !== runnerId));
           for (const row of b.rows('runners')) await b.ctx.db.patch('runners', row._id, { lastSeenAt: Date.now() });
+          const had = b.rows('archiveText').filter((t) => t.threadId === threadId).length;
           await move(b, threadId, to, key, keyOf[to]!);
           owner.set(threadId, to);
           if (b.rows('archiveText').some((t) => t.threadId === threadId && t.runnerId === to)) seen.moved++;
+          if (had && to === CLOUD) seen.noRoom++;
         } else if (op === 'clear' && threadId) {
+          if (b.rows('archiveNums').some((x) => x.threadId === threadId)) seen.cleared++;
           await call(b.ctx, sync.removeThreads, { key, threadIds: [threadId], runnerId });
           owner.delete(threadId);
         } else if (op === 'prune') {
@@ -879,9 +918,19 @@ test('the counters are what is stored, per runner and per kind, after any mix of
       }
       // Every kind of step happened, so the run checked something.
       for (const [what, count] of Object.entries(seen)) assert.ok(count > 0, `seed ${seed}: no ${what}`);
-      // And the mini purged at the end: nothing of it counted or stored.
+      // And the mini purged at the end: nothing of it counted or stored, its threads' numbers gone, the rest's kept.
+      const minis = new Set(b.rows('archiveMarks').filter((m) => m.runnerId === MINI).map((m) => m.threadId));
+      const kept = b.rows('archiveNums').filter((x) => !minis.has(x.threadId)).length;
+      const files = b.rows('archiveText').filter((t) => t.runnerId === MINI).map((t) => t.storageId);
       await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
-      for (let i = 0; i < 20; i++) if ((await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done) break;
+      let done = false;
+      for (let i = 0; i < 50 && !done; i++) done = (await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done;
+      assert.equal(done, true);
+      for (const t of ['archiveText', 'archiveMarks', 'archiveUploads', 'archiveUsage']) assert.equal(b.rows(t).filter((x) => x.runnerId === MINI).length, 0, `seed ${seed}: purged ${t}`);
+      assert.equal(files.some((f) => b.hasFile(f)), false, 'its files too');
+      assert.equal(b.rows('archiveNums').filter((x) => minis.has(x.threadId)).length, 0);
+      assert.equal(b.rows('archiveNums').length, kept);
+      for (const id of minis) owner.delete(id);
       check('purge');
     } finally {
       Date.now = realNow;

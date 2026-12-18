@@ -948,16 +948,21 @@ runner, the phone and the website never do, and see no change.
   refusal show the runner's mark for the thread (Convex holds its text as
   the runner's), it's tried then, whatever the tries, at most once a read.
   Marks are read hourly, and once more ten minutes after a refusal of a
-  thread with a mark (once a thread until a drop of it goes through,
-  whichever drop it was), so a move that completes is picked up within
-  minutes, and a drop Convex would take waits an hour at most while Convex
-  shows the mark. A refusal leaves the cached mark as it was (only a read
-  replaces it), and a question refused after keeps the drop's count. A
-  private thread's refused drop is tried the same way, and the runner stops
-  trying (clears it for good) only when Convex says there's nothing of the
-  runner's to drop: it took the drop, or every mark was read (not cut off at
-  400 pages) with none of the runner's for the thread, since the refusal or
-  at its first. One Convex never takes and holds no mark of the runner's
+  thread with a mark (once a thread for each refusal: given back when its
+  drop goes through or the refusal ends some other way, its mark gone from
+  what Convex reads or the thread cleared), so a move that completes is
+  picked up within minutes, and a drop Convex would take waits an hour at
+  most while Convex shows the mark. A refusal leaves the cached mark as it
+  was (only a read replaces it); a question refused once no drop is due
+  waits on the question's own schedule, and a drop refused later starts
+  afresh. A private thread's refused drop is tried the same way, and the
+  runner stops trying (clears it for good) only when Convex says there's
+  nothing of the runner's to drop: it took the drop, or a read of every
+  mark (not cut off at 400 pages) taken after a refusal shows none of the
+  runner's for the thread; never on a refusal itself, so one with nothing
+  there costs about four calls (at once, then at one, two and five
+  minutes) before the hourly read clears it. One Convex never takes and
+  holds no mark of the runner's
   for costs a call every 8 to 16 days. A redo of a thread none of whose
   text was ever in Convex (the index never built a stretch of it, Convex
   has no mark of the runner's for it, and it didn't come from another

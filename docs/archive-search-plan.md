@@ -932,6 +932,13 @@ stops offering Agent Archive's thread search.
      and `uploadedBy` on text files, `rev` on marks, and uploads of a kind
      (`text` or `index`) counted apart. Nothing new is called by a runner,
      so no version bump.
+   - Open for piece B: index bytes count against the text limit and a
+     runner key's 300 MiB allowance (as designed), so once indexes exist
+     text is refused before `L`. And with the default now 450 MiB, the
+     free-plan sum (450 MiB of text, 1.1 `L` with the index, the re-send
+     margin, pictures and a move) doesn't hold while a replaced index set
+     and its replacement both exist: piece B decides the ceiling or the
+     order of deletes before it uploads an index.
    - The rest of piece A (the dirty periods, the segment format and
      builder), then segments in Convex (API 153), then
      search on the Mac (API 154).

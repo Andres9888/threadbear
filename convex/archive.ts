@@ -226,6 +226,9 @@ export const addText = mutation({
     for (const f of a.files) {
       const u = await ctx.db.query('archiveUploads').withIndex('by_storageId', (q) => q.eq('storageId', f.storageId)).first();
       if (!u || u.runnerId !== a.runnerId || u.attachedAt || uploads.some((x) => x._id === u._id)) throw forbidden('name a file it didn\'t upload to the archive');
+      // Only text uploads are a stretch's files (an index ticket's part never
+      // is): refused before any exit below deletes it.
+      if ((u.kind ?? 'text') !== 'text') throw forbidden("name an index upload as a stretch's text");
       uploads.push(u);
     }
     const discard = async () => {
@@ -297,8 +300,6 @@ export const addText = mutation({
       for (const [i, u] of uploads.entries()) await discardTextUpload(ctx, { ...u, bytes: sizes[i] });
       return { over: true as const };
     }
-    // Only text uploads are a stretch's files (an index ticket's part never is).
-    if (uploads.some((u) => (u.kind ?? 'text') !== 'text')) throw forbidden("name an index upload as a stretch's text");
     const now = Date.now();
     // The deployment's next revision, on its rows and its mark (inv 1, 3):
     // the index learns from it what changed since it last looked. Every
@@ -496,7 +497,7 @@ const limitsOut = v.object({ text: v.number(), isDefault: v.boolean(), textTotal
 
 async function limitsOf(ctx: QueryCtx | MutationCtx) {
   const row = await ctx.db.query('archiveSettings').first();
-  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: (await archiveTotal(ctx)).bytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
+  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: (await archiveTotal(ctx)).textBytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
 }
 
 /** The archive's limits (API 152), and how much text it holds: the owner's to see (`tb archive limits`). */

@@ -1126,7 +1126,7 @@ test("the index built again, or a moved-in thread's file read again, never drops
   assert.equal(stateOf(rebuilt, A)!.redo, undefined);
 });
 
-test('a private thread is dropped from Convex once, only if it may have text there: a runner key refused, an owner key cleared, not asked again', async () => {
+test('a private thread is dropped from Convex only if it may have text there: a runner key refused a few times, then cleared by a marks read showing none, not asked again', async () => {
   const { index, threadsDir } = setup();
   new Thread(threadsDir, A).add(user('indexed, then private'));
   index.catchUp(A);
@@ -1138,11 +1138,19 @@ test('a private thread is dropped from Convex once, only if it may have text the
   be.notMine = new Set([A, B]);
   const clock = { t: T0 };
   const mine = () => new Set([A, B]);
-  await uploader({ index, backend: () => be.api, clock, mine }).run();
+  const u = uploader({ index, backend: () => be.api, clock, mine });
+  await u.run();
   assert.deepEqual(be.calls.filter((c) => c.startsWith('dropText')), ['dropText 0']);
+  // A refusal never clears: tried at its minutes until a marks read after it shows no mark of this runner's.
+  for (let i = 0; i < 2 * 70; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(dropCalls(be), 4, 'refused at once, at a minute, two and five, then cleared by the hourly read');
+  assert.equal(index.unclearedIds().includes(A), false);
   clock.t += 3 * 3600_000;
   await uploader({ index, backend: () => be.api, clock, mine }).run();
-  assert.equal(be.calls.filter((c) => c.startsWith('dropText')).length, 1, 'not every hour, nor every start');
+  assert.equal(dropCalls(be), 4, 'not every hour, nor every start');
   // On the owner's key: dropped once, then cleared for good.
   const o = setup();
   new Thread(o.threadsDir, A).add(user('mine'));
@@ -2300,6 +2308,48 @@ test("a private thread's drop refused again and again is never taken as nothing 
   assert.equal(index.unclearedIds().includes(A), false, 'cleared once dropped');
 });
 
+test("a private thread's drop refusal that ends without its drop (its mark gone from Convex's read) is forgotten: a later one starts at its minutes again", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api, clock, mine: () => new Set([A]) });
+  await u.run();
+  const mark = be.stored.get(A)!;
+  const look = async (minutes: number) => {
+    for (let i = 0; i < minutes * 2; i++) {
+      clock.t += 30_000;
+      await u.run();
+    }
+  };
+  // Private: dropped and cleared for good.
+  index.exclude(A);
+  await look(1);
+  assert.equal(be.stored.has(A), false);
+  assert.equal(index.unclearedIds().includes(A), false);
+  // A mark of this runner's for it again in Convex (a move back stuck), refused: through its minutes' tries.
+  // Until its first refusal, at the next marks read; then the twelve minutes after.
+  const refusedNow = async () => {
+    const was = dropCalls(be);
+    for (let i = 0; i < 2 * 70 && dropCalls(be) === was; i++) await look(0.5);
+    return dropCalls(be);
+  };
+  be.stored.set(A, mark);
+  be.notMine.add(A);
+  const first = await refusedNow();
+  await look(12);
+  assert.ok(dropCalls(be) - first >= 3, `${dropCalls(be) - first}`);
+  // Its mark gone from what Convex reads: not due, the refusal over.
+  be.stored.delete(A);
+  await look(61);
+  // Then back again, still refused: a fresh refusal, its minutes again, not a day's wait.
+  be.stored.set(A, mark);
+  const was = await refusedNow();
+  await look(12);
+  assert.ok(dropCalls(be) - was >= 3, `${dropCalls(be) - was} calls in the minutes after it showed again`);
+});
+
 test('a marks read cut off vouches for nothing for a private thread: a refused drop with no mark read is tried again, not cleared', async () => {
   const clock = { t: T0 };
   const { index, threadsDir } = setup();
@@ -2311,7 +2361,8 @@ test('a marks read cut off vouches for nothing for a private thread: a refused d
   be.notMine.add(A);
   // A runner with more marks than it reads: A's isn't among those read.
   const api = be.api;
-  const cut = () => ({ ...api, marks: async () => ({ ...(await api.marks()), marks: [], next: 'more' }) });
+  let full = false;
+  const cut = () => (full ? api : { ...api, marks: async () => ({ ...(await api.marks()), marks: [], next: 'more' }) });
   const u = uploader({ index, backend: cut, clock, mine: () => new Set([A]) });
   await u.run();
   assert.equal(dropCalls(be), 1);
@@ -2319,14 +2370,16 @@ test('a marks read cut off vouches for nothing for a private thread: a refused d
   clock.t += 2 * 3600_000;
   await u.run();
   assert.equal(dropCalls(be), 2, 'tried again');
-  // Every mark read, none of this runner's for it (Convex says so): cleared with no call.
+  // A complete read after the refusal, none of this runner's for it (Convex says so): cleared with no call.
   be.stored.delete(A);
+  full = true;
   clock.t += 2 * 3600_000;
-  await uploader({ index, backend: () => be.api, clock, mine: () => new Set([A]) }).run();
+  await u.run();
+  assert.equal(dropCalls(be), 2, 'no call');
   assert.equal(index.unclearedIds().includes(A), false);
 });
 
-test("an older-rules drop Convex refuses keeps its count whatever's asked after, and reads the marks early once, not every ten minutes", async () => {
+test("an older-rules drop Convex refuses keeps its count and reads the marks early once, not every ten minutes; a question refused after waits as a question", async () => {
   const clock = { t: T0 };
   const { index, threadsDir } = setup();
   new Thread(threadsDir, A).add(user('one'), user('two'), user('three'));
@@ -2349,8 +2402,8 @@ test("an older-rules drop Convex refuses keeps its count whatever's asked after,
   const r = stateOf(index, A)!.refusal!;
   assert.equal(r.drop, true, 'still a drop refusal');
   assert.ok(r.tries >= 4, `tries ${r.tries}`);
-  // Its mark gone from what Convex reads (moved on), so the thread is asked
-  // about, and refused: still the drop's refusal, its count going on.
+  // Its mark gone from what Convex reads (moved on), so no drop is due: the
+  // thread is asked about, and refused, on the question's own schedule.
   const mark = be.stored.get(A)!;
   be.stored.delete(A);
   const asked = be.asked.length;
@@ -2359,16 +2412,29 @@ test("an older-rules drop Convex refuses keeps its count whatever's asked after,
     await u.run();
   }
   assert.ok(be.asked.length > asked, 'asked');
-  assert.deepEqual([stateOf(index, A)!.refusal!.drop, stateOf(index, A)!.refusal!.tries], [true, r.tries + 1]);
-  // Back with its older-rules mark: the count goes on, no early read again.
+  const q = stateOf(index, A)!.refusal!;
+  assert.deepEqual([q.drop, q.tries], [undefined, 1]);
+  assert.ok(q.until - q.at <= 5 * 60_000, 'a question waits as a question does');
+  // Back with its older-rules mark: a fresh refusal, with its own early read (the old one was given back), and no more.
   be.stored.set(A, mark);
+  for (let i = 0; i < 2 * 120 && !stateOf(index, A)!.refusal?.drop; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(stateOf(index, A)!.refusal!.tries, 1);
+  const fresh = be.marksCalls;
+  for (let i = 0; i < 24; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(be.marksCalls, fresh + 1, 'its early read');
   const again = be.marksCalls;
   for (let i = 0; i < 2 * 120; i++) {
     clock.t += 30_000;
     await u.run();
   }
-  assert.ok(stateOf(index, A)!.refusal!.tries > r.tries + 1);
-  assert.ok(be.marksCalls <= again + 3, `${be.marksCalls - again} reads in two hours`);
+  assert.equal(stateOf(index, A)!.refusal!.drop, true);
+  assert.ok(be.marksCalls <= again + 1 + 2, `${be.marksCalls - again} reads in two hours`);
 });
 
 test("a 152 runner against a backend with stage 3's groundwork: the new answer fields change nothing, and it never asks for numbers", async () => {
