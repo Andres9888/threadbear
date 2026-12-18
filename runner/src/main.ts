@@ -141,6 +141,7 @@ import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } fro
 import { ceilingMode, higherMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type EffortLevel, type PermissionMode } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
+import { ownFolder } from './secrets.ts';
 
 // Tells launch.mjs this runner calls its listening() hook (release.ts), so
 // it may stop one that hasn't started listening in time.
@@ -328,8 +329,10 @@ async function main(): Promise<void> {
   // makes for a thread (a picture, a page's asset, git's config) is refused
   // when it opened one, as for the keys. Not in protectedRunnerPaths, whose
   // `secrets` auto mode's rules say never to read (auto-mode-rules.ts).
+  // Only while it's the runner's own folder: a link planted there would be
+  // followed by the guard's walk (Opus's and Gemini's reviews, 18 Dec 2026).
   const runnerPaths = protectedRunnerPaths(cfg.home);
-  guardRunnerPaths({ get secrets() { return [...runnerPaths.secrets, paths.answers(cfg.home)]; }, home: runnerPaths.home });
+  guardRunnerPaths({ get secrets() { return [...runnerPaths.secrets, ...(ownFolder(paths.answers(cfg.home), false) ? [paths.answers(cfg.home)] : [])]; }, home: runnerPaths.home });
   // git's private copies of a repo's config go in there too (safe-git.ts).
   useGitSnapshotHome(cfg.home, isRunnerSecret);
 
@@ -545,7 +548,7 @@ async function main(): Promise<void> {
       return connectorAnswer(answer);
     },
     startSetup: (p) => runner.create({ text: p.text, title: p.title, worktree: false, startedBy: { kind: 'runner', label: 'Connectors', why: p.title } }).thread,
-    askedDir: () => runner.secrets.dir,
+    askedDirs: () => runner.secrets.dirs(),
     answerOwner: (name) => runner.secrets.ownerOf(name),
     answerUsed: (name) => runner.secrets.forget(name),
   });
@@ -1092,6 +1095,17 @@ async function main(): Promise<void> {
   // Sentry's events lose them too (sentry.ts scrubForSentry).
   useSentryMask((text) => scrubber.known.mask(text));
   runner.secrets.onWritten = (value) => scrubber.known.add(value);
+  // ask_secret's folder beside the data folder, made now, owner-only. On
+  // Windows mode bits do nothing: it's made private as the secrets folder is
+  // (win-acl.ts), or answers stay in secrets/asked (Gemini's review, 18 Dec
+  // 2026).
+  if (runner.secrets.prepare() && process.platform === 'win32') {
+    const problem = await makePrivate(paths.answers(cfg.home));
+    if (problem) {
+      runner.secrets.keepInSecrets();
+      log.warn("ask_secret's answers folder couldn't be made private, so answers stay in the secrets folder", { problem });
+    }
+  }
   if (box) {
     scrubber.known.add(box.secrets.boxKey);
     scrubber.known.add(box.secrets.threadKey);

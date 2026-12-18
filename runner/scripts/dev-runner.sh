@@ -200,7 +200,7 @@ CHILD=""
 forget_home() {
   if [ "$MADE_HOME" = 1 ] && [ "$KEEP" = 0 ]; then
     # ask_secret's answers are beside the data dir (config.ts paths.answers).
-    ANSWERS_DIR="$(dirname "$DATA_HOME")/.$(basename "$DATA_HOME" | sed 's/^\.*//')-asked"
+    ANSWERS_DIR="$(dirname "$DATA_HOME")/.asked-$(basename "$DATA_HOME" | sed 's/^\.*//')"
     rm -rf "$DATA_HOME" "$ANSWERS_DIR"
     echo "Deleted its data dir, $DATA_HOME."
   else

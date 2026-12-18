@@ -328,7 +328,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   with the standing instructions experiment on, `instructions.md`, which every
   agent is given, and `instructions.sig`, which says Settings saved it). The
   answers you type into an agent's secret card are beside the data folder,
-  not in it, in `.Threadbear-asked`, one owner-only file each with a small
+  not in it, in `.asked-Threadbear`, one owner-only file each with a small
   script beside it that prints it for `sudo -A`, removed after 24 hours. In
   `secrets/`, `secret-box.key` is the key your phone seals those answers to;
   `made-deploy-keys` lists, by name, the deploy keys this Mac made (setup's

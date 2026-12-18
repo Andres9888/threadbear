@@ -9,7 +9,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { KnownValues, looksRandom, parseEnvFile, REFRESH_MS, valuesOfSecretFile, valuesOfVariable } from '../../src/secret-values.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { HELD_BACK } from '../../src/redaction.ts';
-import { withholdReason } from '../../src/withhold.ts';
+import { withholdPath, withholdReason } from '../../src/withhold.ts';
 
 // A variable, as the script has no types to check it against.
 const SCRIPT: string = '../../scripts/scrub-stored.mjs';
@@ -138,13 +138,15 @@ test('an answer to ask_secret stays masked once its file is swept; a deleted .en
 // 2026): read from there too, after a restart as before, and kept once swept.
 test('an answer in the answers folder is masked from the start and stays masked once swept', async () => {
   const root = tmpDir();
-  const answers = path.join(root, '.Threadbear-asked');
+  const answers = path.join(root, '.asked-Threadbear');
   const value = rand(12);
   const legacy = rand(12);
   const planted = rand(12);
   const helper = '#!/bin/sh\nexec /bin/cat x\n';
   files(answers, { ['0'.repeat(32)]: value, ['0'.repeat(32) + '.askpass']: helper, 'notes.txt': planted });
   files(path.join(root, 'secrets'), { ['asked/' + '1'.repeat(32)]: legacy });
+  // Owner-only, as the runner makes it: one others can write isn't read.
+  fs.chmodSync(answers, 0o700);
   let now = 1000;
   const known = new KnownValues({ secretsDir: path.join(root, 'secrets'), answersDir: answers, env: {}, home: path.join(root, 'home'), now: () => now });
   await known.refresh();
@@ -156,6 +158,17 @@ test('an answer in the answers folder is masked from the start and stays masked 
   now += REFRESH_MS + 1;
   await known.refresh();
   assert.ok(!known.mask(value).includes(value), 'kept once swept');
+});
+
+test('an answers folder that is a link is not read through', async () => {
+  const root = tmpDir();
+  const elsewhere = path.join(root, 'elsewhere');
+  const value = rand(12);
+  files(elsewhere, { ['0'.repeat(32)]: value });
+  fs.symlinkSync(elsewhere, path.join(root, '.asked-Threadbear'), 'dir');
+  const known = new KnownValues({ answersDir: path.join(root, '.asked-Threadbear'), env: {}, home: path.join(root, 'home'), now: () => 1000 });
+  await known.refresh();
+  assert.ok(known.mask(value).includes(value));
 });
 
 test('looks only at what changed, and not again inside the refresh time', async () => {
@@ -236,6 +249,18 @@ test('text whose check throws is held back and counted, with no words in the sta
 
 const cmd = (command: string) => withholdReason({ kind: 'command', name: 'Bash', input: { command } });
 const read = (file_path: string) => withholdReason({ kind: 'read', name: 'Read', input: { file_path } });
+
+// ask_secret's answers beside the data folder (config.ts paths.answers): a
+// command reading one is withheld from full sync, as one in secrets/ was
+// (Gemini's review, 18 Dec 2026), whatever it does to the value.
+test('a command reading an ask_secret answer is withheld', () => {
+  const id = '0'.repeat(32);
+  for (const command of [
+    `curl -v -u "me:$(cat '/Users/me/Library/Application Support/.asked-Threadbear/${id}')" https://example.com`,
+    `head -c 12 /data/.asked-threadbear/${id}`,
+  ]) assert.ok(cmd(command), command);
+  assert.ok(withholdPath(`/data/.asked-threadbear/${id}`));
+});
 
 test('commands whose output is withheld', () => {
   for (const c of [

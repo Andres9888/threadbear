@@ -11,13 +11,13 @@ const made: string[] = [];
 // so that folder goes too.
 process.on('exit', () => {
   for (const d of made) {
-    let answers: string | undefined;
+    let real = path.resolve(d);
     try {
-      const real = fs.realpathSync(d);
-      answers = path.join(path.dirname(real), `.${path.basename(real).replace(/^\.+/, '')}-asked`);
+      real = fs.realpathSync(d);
     } catch {
-      // gone already
+      // the test removed it already: its answers may still be there
     }
+    const answers = path.join(path.dirname(real), `.asked-${path.basename(real).replace(/^\.+/, '')}`);
     for (const dir of [d, answers]) {
       if (!dir) continue;
       try {

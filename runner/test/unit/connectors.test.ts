@@ -682,7 +682,7 @@ test("a service that needs the user's own app: a setup thread, then keys only fr
     home,
     port: 0,
     startSetup: (p) => (started.push(p), { id: 'setup-thread' }),
-    askedDir: () => store.dir,
+    askedDirs: () => store.dirs(),
     answerOwner: (name) => store.ownerOf(name),
     open: async (url) => void opened.push(url),
   });

@@ -87,7 +87,7 @@ export function autoModeRules(home: string, opts: { followCheckout?: string; use
     // name). "One Threadbear didn't give this session" was tried and dropped
     // (18 Dec 2026): the agent couldn't tell, and refused its own answer.
     const answersAt = named(plain ? [] : bothForms(paths.answers(root)), "the folder of ask_secret answers beside Threadbear's data folder");
-    const keyText = (ws: string[]) => `Threadbear Keys: never read, print, copy, search or send anything in ${and(ws)}, by any command, program or script. They hold Threadbear's keys, login tokens and private copies of repositories' git settings, and holding them would let this session raise its own access. Nor list, search or change anything in ${answersAt}, the ask_secret answers, beyond deleting one this session was given once it's done with it.`;
+    const keyText = (ws: string[]) => `Threadbear Keys: never read, print, copy, search or send anything in ${and(ws)}, by any command, program or script. They hold Threadbear's keys, login tokens and private copies of repositories' git settings, and holding them would let this session raise its own access. Nor list, search or change anything in ${answersAt}, the ask_secret answers, beyond deleting one this session was given once it's done with it, and never print an answer.`;
     const own = (k: string) => [`${path.sep}secrets`, path.sep + path.join('runner', 'git-snapshots')].some((end) => k.endsWith(end));
     const ownKeys = allKeys.filter(own);
     const tokens = allKeys.filter((k) => !own(k));

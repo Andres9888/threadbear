@@ -30,7 +30,7 @@ export class SecretStore {
   private owners = new Map<string, string>();
 
   private readonly secretsDir: string;
-  private readonly answersDir: string;
+  private answersDir: string;
   private readonly now: () => number;
   // Told each answer as it's written, in memory only: the runner masks it from
   // what goes to Convex from this moment (src/secret-values.ts).
@@ -52,17 +52,41 @@ export class SecretStore {
     return path.join(this.secretsDir, ASKED_DIR);
   }
 
-  // Where answers go now: `answersDir` if it is, or can be made, this
+  // Where answers go: `answersDir` if it is, or can be made (`make`), this
   // runner's own folder; else secrets/asked, where a thread below Full
   // access can't use them but nothing else can reach them either.
+  private pick(make: boolean): string {
+    return this.answersDir !== this.legacyDir && ownFolder(this.answersDir, make) ? this.answersDir : this.legacyDir;
+  }
+
   get dir(): string {
-    return this.answersDir !== this.legacyDir && ownFolder(this.answersDir, true) ? this.answersDir : this.legacyDir;
+    return this.pick(false);
+  }
+
+  // Makes the answers folder (owner-only) ahead of the first answer, at
+  // start, so it's there for the runner's copy guard and Windows' private
+  // list (main.ts). Whether it's in use.
+  prepare(): boolean {
+    return this.pick(true) === this.answersDir;
+  }
+
+  // Answers stay in secrets/asked from now on: the folder beside couldn't be
+  // made private (Windows, main.ts).
+  keepInSecrets(): void {
+    this.answersDir = this.legacyDir;
+  }
+
+  // Both folders an answer of this runner's can be in, for reading one
+  // back (connectors' saveClient): the one it was written to may not be
+  // the one answers would go to now.
+  dirs(): string[] {
+    return [...new Set([this.pick(false), this.legacyDir])];
   }
 
   // Writes an answer to a new owner-only file and its askpass helper.
   // `wx` never follows or replaces an existing path.
   write(value: string, owner?: string): SecretFiles {
-    const dir = this.dir;
+    const dir = this.pick(true);
     if (dir === this.legacyDir) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.chmodSync(dir, 0o700);
@@ -227,8 +251,10 @@ export function ownFolder(dir: string, make: boolean): boolean {
     return false;
   }
   if (!st || !st.isDirectory() || st.isSymbolicLink()) return false;
+  // Windows has no owner here: main.ts makes it private (win-acl.ts).
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
-  if (make && process.platform !== 'win32' && (st.mode & 0o777) !== 0o700) {
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+    if (!make) return false;
     try {
       fs.chmodSync(dir, 0o700);
     } catch {

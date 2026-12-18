@@ -1019,8 +1019,8 @@ own secret questions were declined (Codex approvals). Now:
   `reason` (what it's for and where to find it), `placeholder?` and
   `timeoutMinutes?` (default 10, at most 60). It puts a card up and
   waits. The agent never gets the value: it gets a file path, an owner-only
-  file in the folder beside the data folder, `<home>/../.<name>-asked/`
-  (`.Threadbear-asked` beside `Threadbear`; 0600 in a 0700 folder), plus an
+  file in the folder beside the data folder, `<home>/../.asked-<name>/`
+  (`.asked-Threadbear` beside `Threadbear`; 0600 in a 0700 folder), plus an
   askpass helper beside it (`<file>.askpass`, 0700, a two-line script that
   prints the file), so `SUDO_ASKPASS=<helper> sudo -A ...`, `SSH_ASKPASS`
   and `GIT_ASKPASS` work without the value ever being in a command line.

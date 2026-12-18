@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
-import { SecretStore, SECRET_TTL_MS, openSealed, seal } from '../../src/secrets.ts';
+import { ownFolder, SecretStore, SECRET_TTL_MS, openSealed, seal } from '../../src/secrets.ts';
 import { paths } from '../../src/config.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { WROTE_INSTEAD } from '../../src/runner.ts';
@@ -79,7 +79,7 @@ test("answers go in secrets/asked when the folder beside is a link or can't be m
   const past = new Date(Date.now() - SECRET_TTL_MS - 60_000);
   fs.utimesSync(old, past, past);
   const mode = fs.statSync(elsewhere).mode;
-  const beside = path.join(root, '.Threadbear-asked');
+  const beside = path.join(root, '.asked-Threadbear');
   fs.symlinkSync(elsewhere, beside, 'dir');
   const store = new SecretStore(secrets, Date.now, beside);
   assert.equal(store.dir, path.join(secrets, 'asked'));
@@ -89,20 +89,35 @@ test("answers go in secrets/asked when the folder beside is a link or can't be m
   assert.equal(fs.statSync(elsewhere).mode, mode, 'not chmodded');
   store.sweep();
   assert.ok(fs.existsSync(old), 'nothing swept through the link');
-  const nowhere = new SecretStore(secrets, Date.now, path.join(root, 'missing', 'parent', '.x-asked'));
+  const nowhere = new SecretStore(secrets, Date.now, path.join(root, 'missing', 'parent', '.asked-x'));
   assert.equal(path.dirname(nowhere.write('x').file), path.join(secrets, 'asked'), "a folder that can't be made");
+});
+
+test('a folder of answers is used only while it is owner-only and not a link', () => {
+  const root = tmpDir();
+  const dir = path.join(root, '.asked-x');
+  assert.ok(ownFolder(dir, true));
+  if (!IS_WINDOWS) {
+    fs.chmodSync(dir, 0o770);
+    assert.ok(!ownFolder(dir, false), 'group can write it: not read or swept');
+    assert.ok(ownFolder(dir, true), 'made owner-only again before a write');
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  }
+  const link = path.join(root, '.asked-y');
+  fs.symlinkSync(dir, link, 'dir');
+  assert.ok(!ownFolder(link, true) && !ownFolder(link, false));
 });
 
 test('the answers folder is beside the real data folder, named without its leading dots', () => {
   const root = fs.realpathSync(tmpDir());
-  assert.equal(paths.answers(path.join(root, 'Threadbear')), path.join(root, '.Threadbear-asked'));
-  assert.equal(paths.answers(path.join(root, 'Threadbear') + path.sep), path.join(root, '.Threadbear-asked'));
-  assert.equal(paths.answers(path.join(root, '.threadbear')), path.join(root, '.threadbear-asked'));
+  assert.equal(paths.answers(path.join(root, 'Threadbear')), path.join(root, '.asked-Threadbear'));
+  assert.equal(paths.answers(path.join(root, 'Threadbear') + path.sep), path.join(root, '.asked-Threadbear'));
+  assert.equal(paths.answers(path.join(root, '.threadbear')), path.join(root, '.asked-threadbear'));
   const real = path.join(root, 'volume', 'Threadbear');
   fs.mkdirSync(real, { recursive: true });
   fs.symlinkSync(real, path.join(root, 'linked'), 'dir');
-  assert.equal(paths.answers(path.join(root, 'linked')), path.join(root, 'volume', '.Threadbear-asked'));
-  assert.equal(path.basename(paths.answers(path.parse(root).root)), '.threadbear-asked', 'a data folder at the root');
+  assert.equal(paths.answers(path.join(root, 'linked')), path.join(root, 'volume', '.asked-Threadbear'));
+  assert.equal(path.basename(paths.answers(path.parse(root).root)), '.asked-threadbear', 'a data folder at the root');
 });
 
 test('the sweep removes files older than a day and nothing else, in secrets/asked too, where answers went before', () => {

@@ -832,18 +832,7 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     // pattern doesn't know does. Each is checked without NFC as well, as NFC
     // can join an accent onto the s of secrets that the shell then cuts off
     // (`${p%<accent>}`, the third pass).
-    // And `a/b/../c` as `a/c`: the answers folder beside the data folder is
-    // one every thread knows of, and `<it>/../Threadbear/secr*` reached the
-    // keys without naming the data folder (Gemini's review, 18 Dec 2026).
-    const up = (c: string) => {
-      let prev;
-      do {
-        prev = c;
-        c = c.replace(/\/(?!\.\.?\/)[^/\s'"`]+\/\.\.(?=\/)/, '');
-      } while (c !== prev);
-      return c;
-    };
-    const tidy = (c: string) => up(c.replace(/\/(?:\.\/)+/g, '/').replace(/\/{2,}/g, '/'));
+    const tidy = (c: string) => c.replace(/\/(?:\.\/)+/g, '/').replace(/\/{2,}/g, '/');
     const spellings = readings
       .flatMap((c) => [c, c.replace(/\$\{(\w+)(?!\w)[^}\n]{0,300}\}/g, '${$1}')])
       .flatMap((c) => [tidy(c).toLowerCase(), fold(tidy(c))])
@@ -927,7 +916,8 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     if ([real, written, offDataVolume(canonicalPath(written))].some((file) => fold(plain(path.basename(file))).includes(TOKEN_FILE))) return REASON;
     if (tokens.some((file) => inside(real, file) || inside(written, file))) return REASON;
     if (inside(real, target) || inside(written, secrets) || inside(real, copiesTarget) || inside(written, copies)) return REASON;
-    if (inside(real, answersReal) || inside(written, answers)) return ANSWERS_REASON;
+    // Where a link not yet leading anywhere would write too (canonicalPath).
+    if (inside(real, answersReal) || inside(written, answers) || inside(offDataVolume(canonicalPath(written)), answersReal)) return ANSWERS_REASON;
     // On Windows, a share (\\host\share\...) can be any folder of this PC's
     // by a name of its own (C:\Users\me shared as Profile), and a mapped
     // drive resolves to one: no spelling of the data folder says which. So
@@ -956,9 +946,13 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     if (same(dir, resolved(home))) return REASON;
     if (inside(target, dir) && (tool === 'Grep' || /\bsecrets\b|runner-token/i.test(pattern))) return GREP_REASON;
     if (tool === 'Grep' && (inside(copiesTarget, dir) || inside(dir, copiesTarget))) return GREP_REASON;
-    // The answers folder: from it or under it, or from above it when the
-    // search goes down (a flat Glob there lists only the folder's name).
-    if (inside(dir, answersReal) || (recursive && inside(answersReal, dir))) return ANSWERS_REASON;
+    // The answers folder: from it or under it; a Grep from above it; a Glob
+    // from above whose pattern names it, as for secrets/ (an answer's name is
+    // what keeps it another thread's: each is random). A Glob that only
+    // passes through lists names its pattern matches, never 32 hex digits
+    // with no extension unless it's `*`-alone at that depth, which is the
+    // same-user boundary's (SECURITY.md).
+    if (inside(dir, answersReal) || (tool === 'Grep' && inside(answersReal, dir)) || /asked/i.test(pattern) || /asked/i.test(String(input.glob ?? ''))) return ANSWERS_REASON;
   }
   return undefined;
 }

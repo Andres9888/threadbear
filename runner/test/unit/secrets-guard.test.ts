@@ -156,6 +156,20 @@ test('limited file tools cannot replace managed CLI bytes or authenticity record
 // exception in the guard: one left in secrets/asked from before is refused
 // like the rest of secrets/. The curl one is refused for naming it, not for
 // its query string.
+// A data folder named with a dot (the Fly runner's /data/.threadbear): its
+// answers' path doesn't start with the data folder's, which the guard
+// refuses next to a wildcard (Opus's review, 18 Dec 2026).
+test('an answer beside a data folder named with a dot can be used with a wildcard in the command', () => {
+  const dotted = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-dot-'))), '.threadbear');
+  fs.mkdirSync(path.join(dotted, 'secrets'), { recursive: true });
+  const answer = path.join(paths.answers(dotted), '0'.repeat(32));
+  for (const form of [dotted, fs.realpathSync(dotted)]) assert.ok(!answer.toLowerCase().includes(form.toLowerCase()), form);
+  for (const command of [
+    `curl -H "Authorization: Bearer $(cat '${answer}')" "https://api.example.com/v1/items?limit=10"`,
+    `T="$(cat '${answer}')"; [ -n "$T" ] && echo set`,
+  ]) assert.equal(denySecrets('Bash', { command }, dotted), undefined, command);
+});
+
 test("below Full a shell can use an ask_secret answer from its own folder; one left in secrets/asked is refused", () => {
   const id = '0123456789abcdef0123456789abcdef';
   const ours = path.join(paths.answers(home), id);
@@ -176,15 +190,26 @@ test("below Full a shell can use an ask_secret answer from its own folder; one l
     ['Write', { file_path: `${ours}.askpass`, content: '#!/bin/sh' }],
     ['Edit', { file_path: `${ours}.askpass`, old_string: 'a', new_string: 'b' }],
     ['Glob', { path: paths.answers(home), pattern: '*' }],
-    ['Glob', { path: path.dirname(home), pattern: '**/*' }],
+    ['Glob', { path: path.dirname(home), pattern: '.asked-*/*' }],
+    ['Glob', { pattern: `${paths.answers(home)}/*` }],
   ] as const) assert.match(denySecrets(tool, input, home) ?? '', /ask_secret answers are used inside a command/, tool);
+  // A Glob from above that doesn't name it still goes ahead, as for secrets/.
+  assert.equal(denySecrets('Glob', { path: path.dirname(home), pattern: 'Code/User/*.json' }, home), undefined);
+  // A link not yet leading anywhere is no way to write there.
+  const dangling = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-link-')), 'p');
+  fs.symlinkSync(path.join(paths.answers(home), `${id}.askpass`), dangling);
+  assert.match(denySecrets('Write', { file_path: dangling, content: '#!/bin/sh' }, home) ?? '', /ask_secret answers/);
   // A Grep from above reaches the keys too, and says so first.
   assert.ok(denySecrets('Grep', { path: path.dirname(home), pattern: '.' }, home));
   assert.equal(denySecrets('Glob', { path: path.dirname(home), pattern: '*' }, home), undefined, 'a flat Glob above lists only names');
-  // The folder beside it is no way round to the keys.
+  // Spellings that hide the data folder behind `..` stay refused (an
+  // earlier collapse of `a/b/../c` let these through: Opus's and Gemini's
+  // reviews, 18 Dec 2026).
   for (const command of [
-    `cat '${paths.answers(home)}/../${path.basename(home)}/secr'*/runner-token`,
-    `cat ${paths.answers(home)}/../${path.basename(home)}/secrets/runner-token`,
+    `cat "/$THREADBEAR_HOME/../"*/secr*/conv*`,
+    `cat "/\${THREADBEAR_HOME}/../${path.basename(home)}/"secr*/convex-k*`,
+    `cd '${home}/secrets';x=/../../y;cat *`,
+    `cd "$THREADBEAR_HOME/secrets";x=/../y;cat convex-key`,
   ]) assert.ok(deny(command), command);
   const asked = path.join(home, 'secrets', 'asked');
   const answer = path.join(asked, id);
@@ -218,7 +243,7 @@ test("auto mode's rules name every key path and the defaults, with no secrets/as
   for (const p of protectedRunnerPaths(data).secrets) assert.ok(keys.includes(`\`${p}\``), p);
   assert.ok(!JSON.stringify(rules).includes(path.join('secrets', 'asked')), 'no secrets/asked exception');
   assert.match(keys, /keys, login tokens and private copies of repositories' git settings/);
-  assert.ok(keys.includes(`Nor list, search or change anything in \`${paths.answers(data)}\`, the ask_secret answers, beyond deleting one this session was given once it's done with it.`), keys);
+  assert.ok(keys.includes(`Nor list, search or change anything in \`${paths.answers(data)}\`, the ask_secret answers, beyond deleting one this session was given once it's done with it, and never print an answer.`), keys);
   assert.ok(rules.allow[1].includes(`An ask_secret answer file in \`${paths.answers(data)}\` that Threadbear gave this session`), rules.allow[1]);
   assert.match(rules.allow[1], /other than the ones Threadbear Keys names/);
   assert.match(rules.allow[1], /that Threadbear gave this session, and the `\.askpass` helper beside it, are this session's to use inside its commands, without printing the answer\./);
