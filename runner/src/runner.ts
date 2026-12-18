@@ -1289,7 +1289,7 @@ export class Runner {
       undefined,
       deps.convexKeyOptions,
     );
-    this.secrets = new SecretStore(paths.secrets(deps.config.home), () => this.clock.now());
+    this.secrets = new SecretStore(paths.secrets(deps.config.home), () => this.clock.now(), paths.answers(deps.config.home));
     this.models = deps.models;
     this.crossThreadOn = deps.crossThreadOn;
     this.projects = deps.projects;

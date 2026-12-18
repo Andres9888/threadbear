@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { denySecrets, inProtectedOutside, mailScriptProtection, protectedOutside, protectedRunnerPaths } from '../../src/secrets-guard.ts';
 import { autoModeRules } from '../../src/auto-mode-rules.ts';
-import { disownRunnerJson, ownRunnerJson, readRunnerJson } from '../../src/config.ts';
+import { disownRunnerJson, ownRunnerJson, paths, readRunnerJson } from '../../src/config.ts';
 import { threadEnv } from '../../src/restart.ts';
 
 // A mail command's program named without a folder is looked up on PATH
@@ -151,13 +151,26 @@ test('limited file tools cannot replace managed CLI bytes or authenticity record
 });
 
 
-// An ask_secret answer is in the secrets folder, so below Full access a
-// command naming it is refused like the rest of it, as before Threadbear
-// stopped sending Claude a sandbox (17 Dec 2026). The curl one is refused
-// for naming it, not for its query string.
-test("below Full a shell naming an ask_secret answer is refused like the rest of secrets/", () => {
-  const asked = path.join(home, 'secrets', 'asked');
+// ask_secret's answers are in a folder of their own, outside secrets/ (18
+// Dec 2026), so below Full access a command using one goes ahead, with no
+// exception in the guard: one left in secrets/asked from before is refused
+// like the rest of secrets/. The curl one is refused for naming it, not for
+// its query string.
+test("below Full a shell can use an ask_secret answer from its own folder; one left in secrets/asked is refused", () => {
   const id = '0123456789abcdef0123456789abcdef';
+  const ours = path.join(paths.answers(home), id);
+  for (const command of [
+    `cat ${ours}`,
+    `TOKEN="$(cat '${ours}')" wrangler whoami`,
+    `SUDO_ASKPASS='${ours}.askpass' sudo -A true`,
+    // With a wildcard too: the answers aren't in the data folder.
+    `curl -H "Authorization: Bearer $(cat '${ours}')" "https://api.example.com/v1/items?limit=10"`,
+    `T="$(cat '${ours}')"; [ -n "$T" ] && echo set`,
+  ]) assert.equal(deny(command), undefined, command);
+  // The folder beside it is still the data folder.
+  assert.ok(deny(`cat '${ours}' ${home}/secr*/runner-token`));
+  assert.equal(denySecrets('Read', { file_path: ours }, home), undefined);
+  const asked = path.join(home, 'secrets', 'asked');
   const answer = path.join(asked, id);
   for (const command of [
     `cat ${answer}`,
@@ -187,10 +200,11 @@ test("auto mode's rules name every key path and the defaults, with no secrets/as
   for (const list of Object.values(rules)) assert.equal(list[0], '$defaults');
   const [keys, files] = rules.hard_deny.slice(1);
   for (const p of protectedRunnerPaths(data).secrets) assert.ok(keys.includes(`\`${p}\``), p);
-  assert.ok(!JSON.stringify(rules).includes('asked'), 'no secrets/asked exception');
-  assert.match(keys, /ask_secret answers/);
-  assert.match(keys, /keys, login tokens, ask_secret answers and private copies of repositories' git settings/);
+  assert.ok(!JSON.stringify(rules).includes(path.join('secrets', 'asked')), 'no secrets/asked exception');
+  assert.match(keys, /keys, login tokens and private copies of repositories' git settings/);
+  assert.ok(keys.includes(`Nor list or change anything in \`${paths.answers(data)}\`, the ask_secret answers.`), keys);
   assert.match(rules.allow[1], /other than the ones Threadbear Keys names/);
+  assert.match(rules.allow[1], /An ask_secret answer file Threadbear gave this session, and the `\.askpass` helper beside it, are this session's to use inside its commands, without printing the answer\./);
   assert.match(keys, /raise its own access/);
   for (const p of [data, path.dirname(script), follow]) assert.ok(files.includes(`\`${p}\``), p);
   assert.match(files, /any `\.threadbear` folder/);

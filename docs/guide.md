@@ -801,9 +801,9 @@ Full access. In Auto, Claude's safety check is told that Threadbear's keys and
 the files it runs or trusts by itself (its settings, releases, records and
 `.threadbear` patch folders) are off limits, so it blocks the agent's own
 attempts to read or change them, while running `tb` and reading Threadbear's
-logs and threads stay allowed. An `ask_secret` answer is kept with
-Threadbear's keys, so below Full access the agent's commands are refused it,
-as they were before; on Full access they read it.
+logs and threads stay allowed. A secret you type into an agent's card is
+saved in a folder of its own beside Threadbear's data folder, so the agent's
+commands can use it in every mode.
 Claude's check sees each action that your saved rules don't already allow,
 so a command an Always allow rule covers runs without it.
 Threadbear itself also refuses a command or file tool that names its secrets,

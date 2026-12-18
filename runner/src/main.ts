@@ -1074,7 +1074,7 @@ async function main(): Promise<void> {
     sharedPools.loadCache();
     runner.sharedPools = sharedPools;
   }
-  const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), log });
+  const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), answersDir: paths.answers(cfg.home), log });
   // A login's year-long token, whole and without its fixed prefix.
   onYearToken((t) => {
     scrubber.known.add(t);

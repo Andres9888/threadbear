@@ -48,11 +48,14 @@ test('the store makes one key pair, keeps it, and opens what is sealed to it', (
   assert.equal(b.open(seal(pub, VALUE, 'ap1'), 'ap1'), VALUE);
 });
 
-test('an answer goes to an owner-only file, with an askpass helper that prints it', () => {
-  const dir = tmpDir();
-  const store = new SecretStore(dir);
+test('an answer goes to an owner-only file in its own folder, outside secrets/, with an askpass helper that prints it', () => {
+  const root = tmpDir();
+  const dir = path.join(root, 'secrets');
+  const store = new SecretStore(dir, Date.now, path.join(root, 'asked'));
   const { file, askpass } = store.write(VALUE);
   assert.equal(path.dirname(file), store.dir);
+  assert.equal(store.dir, path.join(root, 'asked'));
+  assert.ok(path.relative(dir, file).startsWith('..'), 'not inside secrets/');
   if (!IS_WINDOWS) assert.equal(fs.statSync(store.dir).mode & 0o777, 0o700);
   if (!IS_WINDOWS) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(file, 'utf8'), VALUE);
@@ -62,18 +65,22 @@ test('an answer goes to an owner-only file, with an askpass helper that prints i
   assert.notEqual(second.file, file, 'each answer gets a file of its own');
 });
 
-test('the sweep removes files older than a day and nothing else', () => {
-  const dir = tmpDir();
+test('the sweep removes files older than a day and nothing else, in secrets/asked too, where answers went before', () => {
+  const root = tmpDir();
+  const dir = path.join(root, 'secrets');
   let now = Date.now();
-  const store = new SecretStore(dir, () => now);
+  const store = new SecretStore(dir, () => now, path.join(root, 'asked'));
+  const legacy = path.join(dir, 'asked', 'f'.repeat(32));
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.writeFileSync(legacy, 'from before');
   const old = store.write('old');
   const stranger = path.join(store.dir, 'notes.txt');
   fs.writeFileSync(stranger, 'not ours');
   const past = new Date(now - SECRET_TTL_MS - 60_000);
-  for (const p of [old.file, old.askpass, stranger]) fs.utimesSync(p, past, past);
+  for (const p of [old.file, old.askpass, stranger, legacy]) fs.utimesSync(p, past, past);
   const fresh = store.write('fresh');
-  assert.equal(store.sweep(), 2);
-  assert.ok(!fs.existsSync(old.file) && !fs.existsSync(old.askpass));
+  assert.equal(store.sweep(), 3);
+  assert.ok(!fs.existsSync(old.file) && !fs.existsSync(old.askpass) && !fs.existsSync(legacy));
   assert.ok(fs.existsSync(fresh.file) && fs.existsSync(stranger));
   now += SECRET_TTL_MS + 60_000;
   assert.equal(store.sweep(), 2);

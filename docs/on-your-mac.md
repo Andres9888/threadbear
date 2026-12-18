@@ -326,10 +326,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   a day, each deleted after 30 days, left out of Time Machine and never
   sent anywhere; `desktop/gpui/src/activity.rs` writes them), and
   with the standing instructions experiment on, `instructions.md`, which every
-  agent is given, and `instructions.sig`, which says Settings saved it). In `secrets/`, `asked/` holds the answers you
-  type into an agent's secret card, one owner-only file each with a small
-  script beside it that prints it for `sudo -A`, removed after 24 hours,
-  and `secret-box.key` is the key your phone seals those answers to;
+  agent is given, and `instructions.sig`, which says Settings saved it). The
+  answers you type into an agent's secret card are beside the data folder,
+  not in it, in `.Threadbear-asked`, one owner-only file each with a small
+  script beside it that prints it for `sudo -A`, removed after 24 hours. In
+  `secrets/`, `secret-box.key` is the key your phone seals those answers to;
   `made-deploy-keys` lists, by name, the deploy keys this Mac made (setup's
   and the Convex panel's), so `tb runner rotate-owner` can tell them from
   others;

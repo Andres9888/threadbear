@@ -586,9 +586,10 @@ settings applies as they set it, unsandboxed retries included, and the runner
 never refuses a shell call for the sandbox's sake. Every Claude session is
 started with `autoMode` rules as flag settings (`settings`, the SDK's
 `--settings`), which Claude joins to the user's own `autoMode` lists (each
-keeps `"$defaults"`): Threadbear's keys (all of `secrets/`, `ask_secret`
-answers included) and the files it runs or trusts are off limits to the
-agent, while `tb` and its logs and threads stay allowed
+keeps `"$defaults"`): Threadbear's keys (all of `secrets/`) and the files it
+runs or trusts are off limits to the agent, as is listing or changing the
+folder of `ask_secret` answers beside the data folder, while `tb`, its logs
+and threads, and an `ask_secret` answer used inside a command stay allowed
 (`runner/src/auto-mode-rules.ts`). Each path is named as written and as
 the disk has it where those differ. One with a backtick, a control
 character, a line break or a Unicode format character (a bidi override, a
@@ -606,8 +607,7 @@ once it settles; a send the CLI hasn't answered in 30 seconds stops
 holding up the next. A failure is logged and tried again with a later
 call, and never refuses one. Below Full access the command-text guard and
 file-tool refusals (`denySecrets`) still refuse naming the runner's
-secrets, `ask_secret` answers included (so a thread's own commands can't
-use one until it's on Full access, as before), and an edit to its data
+secrets, and an edit to its data
 folder, where a link straight in that folder leads, or the email watcher's
 scripts (docs/protocol/outside.md, "A linked runner.json, and what the
 watcher runs"). A mode switch is the SDK's `setPermissionMode` alone.

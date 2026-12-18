@@ -746,6 +746,13 @@ export function runnerUrl(cfg: Config, env: NodeJS.ProcessEnv = process.env): st
 
 export const paths = {
   secrets: (home: string) => path.join(home, 'secrets'),
+  // ask_secret's answers: a folder beside the data folder, not in it, so a
+  // thread below Full access can use the one it was given. Inside, its path
+  // would name the data folder, which the secrets guard refuses alongside
+  // any wildcard (a `?` in a URL, a `[` test) for what it could reach; a
+  // lexical exception for the answers was broken twice in review (17 Dec
+  // 2026). `.Threadbear-asked`: no spelling of the data folder is part of it.
+  answers: (home: string) => path.join(path.dirname(path.resolve(home)), `.${path.basename(path.resolve(home))}-asked`),
   token: (home: string) => path.join(home, 'secrets', 'runner-token'),
   threads: (home: string) => path.join(home, 'threads'),
   thread: (home: string, id: string) => path.join(home, 'threads', id),

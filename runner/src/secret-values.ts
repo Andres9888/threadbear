@@ -183,6 +183,8 @@ type Source = { stamp: string; values: string[]; owner: string };
 
 export class KnownValues {
   private secretsDir?: string;
+  // ask_secret's answers (config.ts paths.answers), kept like secrets/asked's.
+  private answersDir?: string;
   private env: NodeJS.ProcessEnv;
   private home: string;
   private now: () => number;
@@ -207,8 +209,9 @@ export class KnownValues {
   private lookInFolders: boolean;
   private folderMs: number;
 
-  constructor(opts: { secretsDir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: () => number; onError?: (what: string) => void; folders?: boolean; folderMs?: number } = {}) {
+  constructor(opts: { secretsDir?: string; answersDir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: () => number; onError?: (what: string) => void; folders?: boolean; folderMs?: number } = {}) {
     this.secretsDir = opts.secretsDir;
+    this.answersDir = opts.answersDir;
     // Tests that check what's read, not how fast, give it longer: a busy
     // check host took over 5 s on 600 small files (7 Nov).
     this.folderMs = opts.folderMs ?? FOLDER_MS;
@@ -291,7 +294,7 @@ export class KnownValues {
 
   // At most every REFRESH_MS, or sooner for a new folder (noteFolder).
   refreshIfDue(): void {
-    if ((this.secretsDir || this.folders.size) && this.now() - this.lastRefresh >= REFRESH_MS) void this.refresh();
+    if ((this.secretsDir || this.answersDir || this.folders.size) && this.now() - this.lastRefresh >= REFRESH_MS) void this.refresh();
   }
 
   refresh(): Promise<void> {
@@ -313,6 +316,11 @@ export class KnownValues {
       this.owner = this.secretsDir;
       lookedIn.add(this.owner);
       await this.lookInSecrets(this.secretsDir, 0);
+    }
+    if (this.answersDir) {
+      this.owner = this.answersDir;
+      lookedIn.add(this.owner);
+      await this.lookInSecrets(this.answersDir, 3, true);
     }
     const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || (started - at >= REFRESH_MS && !this.onceOnly.has(d))).map(([d]) => d);
     for (const dir of due) {
@@ -341,7 +349,7 @@ export class KnownValues {
     }
   }
 
-  private async lookInSecrets(dir: string, depth: number): Promise<void> {
+  private async lookInSecrets(dir: string, depth: number, answers = false): Promise<void> {
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -354,7 +362,7 @@ export class KnownValues {
         if (depth < 3) await this.lookInSecrets(file, depth + 1);
       } else if (e.isFile() && !e.name.endsWith('.host') && !e.name.endsWith('.askpass') && !e.name.endsWith('.pub')) {
         // Answers to ask_secret outlive their file.
-        const sticky = path.basename(dir) === 'asked';
+        const sticky = answers || path.basename(dir) === 'asked';
         await this.readSource(file, (text) => valuesOfSecretFile(file, text), sticky);
       }
     }

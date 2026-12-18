@@ -1,5 +1,5 @@
 // Secrets an agent asks Mike for (docs/protocol/threads.md, "Secrets"): where an
-// answer is written, the askpass helper beside it, the 24-hour sweep, and
+// answer is written (its own folder, outside secrets/: config.ts paths.answers), the askpass helper beside it, the 24-hour sweep, and
 // the key pair the phone seals its answers to. The value lives only in the
 // file: nothing here logs it, and errors never include it.
 import crypto from 'node:crypto';
@@ -30,18 +30,25 @@ export class SecretStore {
   private owners = new Map<string, string>();
 
   private readonly secretsDir: string;
+  private readonly answersDir: string;
   private readonly now: () => number;
   // Told each answer as it's written, in memory only: the runner masks it from
   // what goes to Convex from this moment (src/secret-values.ts).
   onWritten?: (value: string) => void;
 
-  constructor(secretsDir: string, now: () => number = Date.now) {
+  // Answers go in `answersDir`, the runner's paths.answers. Before 18 Dec
+  // 2026 they went in secrets/asked, where a thread below Full access was
+  // refused them with the rest of that folder; that one is still swept
+  // until its last answers go. Left out (tests that only need the key),
+  // answers stay in secrets/asked.
+  constructor(secretsDir: string, now: () => number = Date.now, answersDir: string = path.join(secretsDir, ASKED_DIR)) {
     this.secretsDir = secretsDir;
+    this.answersDir = answersDir;
     this.now = now;
   }
 
   get dir(): string {
-    return path.join(this.secretsDir, ASKED_DIR);
+    return this.answersDir;
   }
 
   // Writes an answer to a new owner-only file and its askpass helper.
@@ -77,18 +84,25 @@ export class SecretStore {
     this.owners.delete(name);
   }
 
-  // Removes files older than a day. Returns how many went.
+  // Removes files older than a day, here and in the old folder. Returns how
+  // many went.
   sweep(): number {
+    let removed = 0;
+    for (const dir of new Set([this.dir, path.join(this.secretsDir, ASKED_DIR)])) removed += this.sweepDir(dir);
+    return removed;
+  }
+
+  private sweepDir(dir: string): number {
     let names: string[];
     try {
-      names = fs.readdirSync(this.dir);
+      names = fs.readdirSync(dir);
     } catch {
       return 0;
     }
     let removed = 0;
     for (const name of names) {
       if (!FILE_NAME.test(name)) continue;
-      const p = path.join(this.dir, name);
+      const p = path.join(dir, name);
       try {
         if (this.now() - fs.statSync(p).mtimeMs <= SECRET_TTL_MS) continue;
         fs.rmSync(p, { force: true });

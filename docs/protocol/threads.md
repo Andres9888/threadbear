@@ -1019,17 +1019,21 @@ own secret questions were declined (Codex approvals). Now:
   `reason` (what it's for and where to find it), `placeholder?` and
   `timeoutMinutes?` (default 10, at most 60). It puts a card up and
   waits. The agent never gets the value: it gets a file path, an owner-only
-  file under `<home>/secrets/asked/` (0600 in a 0700 folder), plus an
+  file in the folder beside the data folder, `<home>/../.<name>-asked/`
+  (`.Threadbear-asked` beside `Threadbear`; 0600 in a 0700 folder), plus an
   askpass helper beside it (`<file>.askpass`, 0700, a two-line script that
   prints the file), so `SUDO_ASKPASS=<helper> sudo -A ...`, `SSH_ASKPASS`
   and `GIT_ASKPASS` work without the value ever being in a command line.
   Otherwise the agent reads the file inside its command
   (`TOKEN="$(cat <file>)" wrangler whoami`). The tool's text tells it
-  never to print it. The file is in `secrets/`, so in a Claude thread
-  below Full access the runner refuses a command or file tool naming it,
-  as it does the rest of that folder, and in Auto Claude's classifier is
-  told not to read it: there the agent's commands can't use the answer,
-  as before 17 Dec 2026. On Full access they read it. Declined, timed out, or the turn stopped: it says so,
+  never to print it. The folder is outside the data folder so a thread
+  below Full access can use its answer too (18 Dec 2026): in `secrets/`,
+  where answers went before, the secrets guard refused them, and anything
+  inside the data folder is refused next to a wildcard (a `?` in a URL).
+  In Auto, Claude's classifier is told an answer is the session's to use
+  inside a command, without printing it, and the folder isn't to be listed
+  or changed. Answers still in `secrets/asked/` from before are swept
+  there as before. Declined, timed out, or the turn stopped: it says so,
   and the agent can ask again.
 - **What the card promises.** The value is kept out of the chat, not out
   of the agent's reach: its commands can read the file, and a command

@@ -134,6 +134,23 @@ test('an answer to ask_secret stays masked once its file is swept; a deleted .en
   assert.ok(known.mask(envValue).includes(envValue), 'a deleted file takes its values');
 });
 
+// ask_secret's answers moved out of secrets/ to a folder of their own (18 Dec
+// 2026): read from there too, after a restart as before, and kept once swept.
+test('an answer in the answers folder is masked from the start and stays masked once swept', async () => {
+  const root = tmpDir();
+  const answers = path.join(root, 'asked');
+  const value = rand(12);
+  files(answers, { ['0'.repeat(32)]: value, ['0'.repeat(32) + '.askpass']: '#!/bin/sh\nexec /bin/cat x\n' });
+  let now = 1000;
+  const known = new KnownValues({ secretsDir: path.join(root, 'secrets'), answersDir: answers, env: {}, home: path.join(root, 'home'), now: () => now });
+  await known.refresh();
+  assert.ok(!known.mask(`it was ${value}`).includes(value));
+  fs.rmSync(path.join(answers, '0'.repeat(32)));
+  now += REFRESH_MS + 1;
+  await known.refresh();
+  assert.ok(!known.mask(value).includes(value), 'kept once swept');
+});
+
 test('looks only at what changed, and not again inside the refresh time', async () => {
   const root = tmpDir();
   const home = path.join(root, 'home');
