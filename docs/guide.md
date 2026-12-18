@@ -211,14 +211,16 @@ message a thread starts with stays open, since it says what the thread is
 for.
 
 What Threadbear did to a thread between replies (put it to sleep, woke it,
-archived it, moved it to another login or folder) shows on the desktop as a
-small pill on a line across the thread: an icon in that kind's colour, a
+archived it, moved it to another login or folder) shows as a small pill on a line across the thread: an icon in that kind's colour, a
 few words and the time, in amber when something went wrong. Click it and
 the line opens into a box with the whole sentence, what it names (when,
 who asked, which login) and buttons for what you can do about it now, such
 as Wake now while the thread is still asleep or Should've shown me while
 Quiet inbox still has it archived. The iPhone and Android apps and the
-website still show these as one line of small grey words.
+website draw the same pills and boxes, without the buttons for now. They
+show only the notes that sync (a login or folder move, a saved message,
+putting a thread to sleep, waking or archiving it), and a thread on an
+older runner shows its notes as plain pills with the sentence.
 
 To find something said earlier, press ⌘F (Ctrl-F on Windows and Linux): a
 find bar comes up over the thread and counts the
