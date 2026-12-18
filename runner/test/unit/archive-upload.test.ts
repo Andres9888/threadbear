@@ -46,6 +46,14 @@ class Thread {
     return this.seq;
   }
 }
+// A thread's file written anew the way the runner does it (runner/moves.ts):
+// a file of its own, renamed over the old, so a new inode on every system.
+// (Deleted and then made again, Linux hands the old inode straight back, and
+// the same bytes are then the same file: nothing to read again.)
+function replaceFile(file: string, bytes: Buffer): void {
+  fs.writeFileSync(`${file}.tmp`, bytes);
+  fs.renameSync(`${file}.tmp`, file);
+}
 const user = (text: string): Ev => ({ type: 'user.message', text, images: [] });
 const agent = (text: string): Ev => ({ type: 'assistant.text', itemId: `a${Math.random()}`, text });
 const call = (itemId: string, name: string, input: Record<string, unknown>): Ev => ({ type: 'tool.call', itemId, name, kind: 'command', title: name, input });
@@ -1044,10 +1052,8 @@ test("the index built again, or a moved-in thread's file read again, never drops
   await uploader({ index: rebuilt, backend: () => be.api }).run();
   assert.ok(!be.calls.some((c) => c.startsWith('dropText')), be.calls.join());
   assert.deepEqual(be.rows.map((r) => r.fromSeq), [0, 3]);
-  // Its file rewritten (a new inode): this runner's own text goes again, from the note.
-  const text = fs.readFileSync(t.file);
-  fs.rmSync(t.file);
-  fs.writeFileSync(t.file, text);
+  // Its file written anew (a new inode): this runner's own text goes again, from the note.
+  replaceFile(t.file, fs.readFileSync(t.file));
   rebuilt.catchUp(A);
   assert.equal(stateOf(rebuilt, A)!.again, 1);
   await uploader({ index: rebuilt, backend: () => be.api }).run();
@@ -1337,9 +1343,7 @@ test("a thread's file read again from the start: its rows are new, so what was l
   learn(index, known, [LATE]);
   scanAll(index, known);
   assert.equal(index.scanNext(), undefined);
-  const text = fs.readFileSync(t.file);
-  fs.rmSync(t.file);
-  fs.writeFileSync(t.file, text);
+  replaceFile(t.file, fs.readFileSync(t.file));
   index.catchUp(A);
   assert.equal(stateOf(index, A)!.again, 1);
   assert.ok(index.scanNext(), 'due a look');
