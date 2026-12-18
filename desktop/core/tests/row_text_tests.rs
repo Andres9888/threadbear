@@ -1913,7 +1913,10 @@ fn folded_gists_match_the_shared_cases() {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = file["cases"].as_array().unwrap();
     assert!(cases.len() >= 5);
-    for case in cases.iter().filter(|c| c["differs"].get("desktop").is_none()) {
+    for case in cases
+        .iter()
+        .filter(|c| c["differs"].get("desktop").is_none())
+    {
         let input = &case["input"];
         let message = UserMessage {
             origin: input["origin"].as_str().map(str::to_owned),
@@ -1928,4 +1931,3 @@ fn folded_gists_match_the_shared_cases() {
         );
     }
 }
-
