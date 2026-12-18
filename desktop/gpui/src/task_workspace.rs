@@ -14,6 +14,7 @@ use serde_json::{json, Map};
 use std::collections::BTreeSet;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
+use threadbear_core::task_badge::Rules as BadgeRules;
 use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
 
 /// A switch in the Tasks page's filter menu.
@@ -43,6 +44,8 @@ pub(crate) enum Filter {
     #[default]
     All,
     NeedsYou,
+    /// What the Tasks button's badge counts (`task_badge::Rules`).
+    Pressing,
     Next,
     Backlog,
     Unfiled,
@@ -51,16 +54,29 @@ pub(crate) enum Filter {
 }
 
 impl Workspace {
-    pub(crate) fn matches(&self, task: &ProjectTask, status: Status) -> bool {
-        self.filter.matches(task, status)
+    pub(crate) fn matches(
+        &self,
+        task: &ProjectTask,
+        status: Status,
+        pressing: &BadgeRules,
+    ) -> bool {
+        self.filter.matches(task, status, pressing)
     }
 }
 
 impl Filter {
-    pub(crate) fn matches(&self, task: &ProjectTask, status: Status) -> bool {
+    pub(crate) fn matches(
+        &self,
+        task: &ProjectTask,
+        status: Status,
+        pressing: &BadgeRules,
+    ) -> bool {
         match self {
             Self::All => true,
             Self::NeedsYou => status == Status::NeedsYou,
+            Self::Pressing => {
+                pressing.matches(task, status, threadbear_core::task_capture::today())
+            }
             Self::Next => task.workspace_group(status) == "Up next",
             Self::Backlog => task.workspace_group(status) == "Backlog",
             Self::Unfiled => task.memberships().is_empty(),
@@ -73,6 +89,7 @@ impl Filter {
         match self {
             Self::All => "All tasks",
             Self::NeedsYou => "Needs you",
+            Self::Pressing => "Pressing",
             Self::Next => "Up next",
             Self::Backlog => "Backlog",
             Self::Unfiled => "No project",
@@ -329,6 +346,7 @@ impl Threadbear {
     pub(crate) fn render_task_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let projects = self.task_project_rows();
         let project_heading = self.task_project_heading(projects.len(), cx);
+        let pressing = self.task_badge_rules();
         let tasks = self
             .tasks
             .by_project
@@ -387,7 +405,7 @@ impl Threadbear {
         let row = |filter: Filter, icon: &'static str| {
             let count = tasks
                 .iter()
-                .filter(|(task, status)| filter.matches(task, *status))
+                .filter(|(task, status)| filter.matches(task, *status, &pressing))
                 .filter(|(task, _)| closed || !task.state.closed())
                 .count();
             counted_row(filter, icon, count)
@@ -405,6 +423,7 @@ impl Threadbear {
         rows = rows
             .child(row(Filter::All, "checklist"))
             .child(row(Filter::NeedsYou, "questionmark.circle"))
+            .child(row(Filter::Pressing, "flame"))
             .child(row(Filter::Next, "arrow.right.circle"))
             .child(row(Filter::Backlog, "tray"))
             .child(row(Filter::Unfiled, "square"))
@@ -1099,6 +1118,7 @@ impl Threadbear {
             })
             .clone();
         let ready = self.render_ready_tasks(cx);
+        let pressing = self.task_badge_rules();
         let counts = {
             let here: Vec<_> = self
                 .tasks
@@ -1106,7 +1126,7 @@ impl Threadbear {
                 .values()
                 .flatten()
                 .map(|t| (t, self.task_status(t)))
-                .filter(|(t, s)| self.tasks.page.matches(t, *s))
+                .filter(|(t, s)| self.tasks.page.matches(t, *s, &pressing))
                 .collect();
             task_view::counts(&here, crate::now_ms())
         };
@@ -1129,7 +1149,7 @@ impl Threadbear {
         let matching: Vec<_> = all
             .iter()
             .copied()
-            .filter(|(t, s)| self.tasks.page.matches(t, *s) && !self.is_ready_task(t))
+            .filter(|(t, s)| self.tasks.page.matches(t, *s, &pressing) && !self.is_ready_task(t))
             .collect();
         let hidden = if show.closed {
             0
@@ -1443,7 +1463,7 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tags, Filter, ProjectFilter, ProjectStats};
+    use super::{parse_tags, BadgeRules, Filter, ProjectFilter, ProjectStats};
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
@@ -1455,13 +1475,25 @@ mod tests {
             "title":"Test","state":"todo","tags":["Design"],"list":"Up next"
         }]));
         let task = &tasks[0];
-        assert!(Filter::Next.matches(task, Status::Todo));
-        assert!(!Filter::Next.matches(task, Status::Doing));
-        assert!(Filter::NeedsYou.matches(task, Status::NeedsYou));
-        assert!(Filter::Project("also".to_owned()).matches(task, Status::Todo));
-        assert!(!Filter::Project("old".to_owned()).matches(task, Status::Todo));
-        assert!(Filter::Tag("Design".to_owned()).matches(task, Status::Todo));
-        assert!(!Filter::Unfiled.matches(task, Status::Todo));
+        assert!(Filter::Next.matches(task, Status::Todo, &BadgeRules::default()));
+        assert!(!Filter::Next.matches(task, Status::Doing, &BadgeRules::default()));
+        assert!(Filter::NeedsYou.matches(task, Status::NeedsYou, &BadgeRules::default()));
+        assert!(Filter::Project("also".to_owned()).matches(
+            task,
+            Status::Todo,
+            &BadgeRules::default()
+        ));
+        assert!(!Filter::Project("old".to_owned()).matches(
+            task,
+            Status::Todo,
+            &BadgeRules::default()
+        ));
+        assert!(Filter::Tag("Design".to_owned()).matches(
+            task,
+            Status::Todo,
+            &BadgeRules::default()
+        ));
+        assert!(!Filter::Unfiled.matches(task, Status::Todo, &BadgeRules::default()));
     }
 
     #[test]

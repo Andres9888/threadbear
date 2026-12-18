@@ -65,6 +65,9 @@ pub struct Saved {
     pub task_show_closed: Option<bool>,
     pub task_subtask_rows: Option<bool>,
     pub task_hide_agent_added: Option<bool>,
+    /// `taskBadge`: what the Tasks button's badge counts, rule to tone
+    /// (`task_badge::Rules`). None is overdue, due today and urgent.
+    pub task_badge: Option<threadbear_core::task_badge::Rules>,
     /// `inboxGroup`: `InboxGroup`'s name. None groups nothing.
     pub inbox_group: Option<String>,
     /// `expandedInboxGroups`: the Inbox's groups opened up, by group

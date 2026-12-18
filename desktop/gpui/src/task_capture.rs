@@ -857,8 +857,12 @@ impl TaskCapture {
                                 app.replace_task_if_newer(task.clone());
                                 if !this.modal {
                                     app.tasks.page.collapsed.remove("status:Backlog");
-                                    if !app.tasks.page.filter.matches(&task, app.task_status(&task))
-                                    {
+                                    let pressing = app.task_badge_rules();
+                                    if !app.tasks.page.filter.matches(
+                                        &task,
+                                        app.task_status(&task),
+                                        &pressing,
+                                    ) {
                                         app.tasks.page.filter = Filter::All;
                                     }
                                     app.open_workspace_task(&task.id, window, cx);

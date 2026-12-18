@@ -1650,6 +1650,15 @@ due date sit to the right of the title or below it in a narrow pane.
 Hover over the tags or project to see the full list. Open a task to read
 its description.
 
+On desktop, the number on the **Tasks** button counts open tasks that are
+overdue, due today or urgent. It's red when any are overdue, amber
+otherwise, and its tooltip gives the split. Right-click the button to choose what
+counts: overdue, due today, urgent, needs you or all open. Click a rule's
+coloured dot to make it grey, amber or red. **Show the tasks the badge counts**
+opens them in Tasks, also under **Pressing** on the left. The blue dot
+still means a task is ready for you; beside a number it moves to the
+button's lower corner as a star. The choice is kept on that computer.
+
 On desktop, the icons beside the add box
 change the list, and the app remembers what you pick: sort by newest or
 oldest added, recently changed, priority or due date; group by status,

@@ -39,6 +39,19 @@ Feature: Tasks across projects
     And the thread has 1 task control named "Show the task list"
 
   @projects.tasks @task-workspace
+  Scenario: The Tasks button counts what's pressing, and its right-click chooses what counts
+    Then the activity bar's "Tasks" button counts 2
+    And the activity bar's "Tasks" button's count is red
+    When I right-click "Tasks" in the activity bar
+    And I press the control "Stop counting overdue tasks"
+    Then the activity bar's "Tasks" button counts 1
+    And the activity bar's "Tasks" button's count is amber
+    When I press the control "Show the tasks the badge counts"
+    Then the sidebar shows the "tasks" view
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    And the thread has 0 task controls named "Open task Relay keys"
+
+  @projects.tasks @task-workspace
   Scenario: Sort, group and widen the list of tasks from the icons beside the add box
     When I click "Tasks" in the activity bar
     And I press the control "Sort tasks"

@@ -138,6 +138,8 @@ pub(crate) struct TasksState {
     pub(crate) on: bool,
     pub(crate) workspace: bool,
     pub(crate) page: crate::task_workspace::Workspace,
+    /// The Tasks button's right-click popover (`task_badge.rs`).
+    pub(crate) badge_popover: Option<FocusHandle>,
     // Secondary project views never duplicate the authoritative storage groups.
     pub(crate) memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
     pub(crate) by_project: HashMap<String, Vec<ProjectTask>>,
