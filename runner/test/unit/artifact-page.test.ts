@@ -195,7 +195,7 @@ async function artifactInBrowser(href: string, data?: ArtifactDataConfig, html =
     parts: [...page.matchAll(/parts.push\("([^"]+)"\)/g)].map((m) => m[1]),
     TextDecoder, atob, Uint8Array, URL, URLSearchParams,
   });
-  const frame = fakeWindow({ parent, location: inner.location, history: inner.history, URL: class extends URL {}, Element: class {}, HTMLFormElement: class {}, HTMLAnchorElement: class {}, HTMLAreaElement: class {}, EventTarget: fakeEventTarget, Blob, TextEncoder, TextDecoder, window: {} });
+  const frame = fakeWindow({ parent, location: inner.location, history: inner.history, URL: class extends URL {}, Element: class {}, HTMLFormElement: class {}, HTMLAnchorElement: class {}, HTMLAreaElement: class {}, EventTarget: fakeEventTarget, Event: class {}, Blob, TextEncoder, TextDecoder, window: {} });
   runInNewContext(finish, viewer);
   // The frame parses its srcdoc: the bridge's script runs before anything authored.
   assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><meta http-equiv="Content-Security-Policy" content="connect-src 'none'"><script>/);

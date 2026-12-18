@@ -292,7 +292,7 @@ test('a page\'s scripts get only so many data requests through the viewer, in re
 // frame as loading it there (frame-src 'none' blocks it), so the frame hands the
 // file to the viewer, which saves it. Ari's report, 18 Dec 2026: a page's .har
 // button did nothing in Safari and worked in Chrome.
-const DOWNLOADS = `<body><div id=root><button id=attached>a</button><button id=detached>b</button><button id=data>c</button><button id=cancelled>d</button><a id=plain download="plain.txt">e</a><button id=filesaver>f</button><button id=connected>g</button><a id=lazy>h</a><a id=react download="react.txt">i</a><a id=stopped download="stopped.txt">j</a><button id=percent>k</button><button id=downloadjs>l</button><div id=row><a id=inrow download="inrow.txt">m</a></div><a id=empty href="" download="empty.txt">n</a><button id=reuse>o</button><button id=nested>p</button></div><script>
+const DOWNLOADS = `<body><div id=root><button id=attached>a</button><button id=detached>b</button><button id=data>c</button><button id=cancelled>d</button><a id=plain download="plain.txt">e</a><button id=filesaver>f</button><button id=connected>g</button><a id=lazy>h</a><a id=react download="react.txt">i</a><a id=stopped download="stopped.txt">j</a><button id=percent>k</button><button id=downloadjs>l</button><div id=row><a id=inrow download="inrow.txt">m</a></div><a id=empty href="" download="empty.txt">n</a><button id=reuse>o</button><button id=nested>p</button><div id=menu><a id=swallowed download="swallowed.txt">q</a></div><button id=immediate>r</button></div><script>
   const blob=(s,type='text/plain')=>URL.createObjectURL(new Blob([s],{type}));
   plain.href=blob('plain body');
   attached.onclick=()=>{const a=document.createElement('a');a.href=blob('{"log":1}','application/json');a.download='dashboard.har';document.body.append(a);a.click();a.remove()};
@@ -307,6 +307,9 @@ const DOWNLOADS = `<body><div id=root><button id=attached>a</button><button id=d
   inrow.href=blob('in a row');row.addEventListener('click',e=>e.stopPropagation());
   // One detached link reused for several files, each click uncancellable.
   reuse.onclick=()=>{const a=document.createElement('a');for(const n of ['1','2']){a.href=blob('reused '+n);a.download='reuse'+n+'.txt';a.dispatchEvent(new MouseEvent('click'))}};
+  // Stopped on the way down, as a menu swallowing outside clicks does, and stopped outright.
+  swallowed.href=blob('swallowed');menu.addEventListener('click',e=>e.stopPropagation(),true);
+  immediate.onclick=()=>{const a=document.createElement('a');a.href=blob('immediate');a.download='immediate.txt';a.addEventListener('click',e=>e.stopImmediatePropagation());document.body.append(a);a.click()};
   // A click inside the handling of another one.
   nested.onclick=()=>{const a=document.createElement('a');a.href=blob('outer');a.download='outer.txt';document.body.append(a);const b=document.createElement('button');document.body.append(b);addEventListener('click',function f(e){if(e.target===a){removeEventListener('click',f);b.click()}});a.click()};
   // Set up as it's clicked, and by a handler on the root, as React does.
@@ -345,7 +348,7 @@ test('a page\'s download buttons save their files in real browsers', { skip: pw 
         await tab.goto(`http://127.0.0.1:${port}/a/${SLUG}`);
         await tab.waitForTimeout(500);
         const frame = tab.frameLocator('iframe');
-        for (const id of ['attached', 'detached', 'data', 'percent', 'cancelled', 'plain', 'filesaver', 'connected', 'lazy', 'react', 'stopped', 'downloadjs', 'inrow', 'empty', 'reuse', 'nested']) {
+        for (const id of ['attached', 'detached', 'data', 'percent', 'cancelled', 'plain', 'filesaver', 'connected', 'lazy', 'react', 'stopped', 'downloadjs', 'inrow', 'empty', 'reuse', 'nested', 'swallowed', 'immediate']) {
           await frame.locator(`#${id}`).click();
           // As a person would: a burst of saves in a few milliseconds can drop one in Chrome.
           await tab.waitForTimeout(200);
@@ -360,6 +363,7 @@ test('a page\'s download buttons save their files in real browsers', { skip: pw 
           ['downloadjs.txt', 'download.js body'],
           ['empty.txt', 'empty body'],
           ['filesaver.txt', 'saved like FileSaver.js'],
+          ['immediate.txt', 'immediate'],
           ['inrow.txt', 'in a row'],
           ['lazy.txt', 'lazy body'],
           ['outer.txt', 'outer'],
@@ -368,6 +372,7 @@ test('a page\'s download buttons save their files in real browsers', { skip: pw 
           ['react.txt', 'react body'],
           ['reuse1.txt', 'reused 1'],
           ['reuse2.txt', 'reused 2'],
+          ['swallowed.txt', 'swallowed'],
           ['table.csv', 'a,b\n1,2'],
         ], `${engine}: saved files`);
         assert.ok(logs.includes('href back true'), `${engine}: the link got its href back`);

@@ -267,14 +267,16 @@ const FRAME_OFFLINE = `<meta http-equiv="Content-Security-Policy" content="conne
 // which saves it, and stops the frame's own attempt (Chrome would save twice).
 // It decides as late as it can, so the page's own handlers (React's, delegated
 // on the root, included) can set the link up or cancel it first: as a click
-// starts, a listener goes on the end of each node it will pass, and it decides
-// at the last one the click reaches (the window, or wherever the page stopped
-// it). A click the window never sees (on a detached link, or one kept inside a
-// shadow root) is decided on the link, around the click() or dispatchEvent that
-// sent it. A click that can't be cancelled (FileSaver.js sends one) has its
+// starts, a listener goes on the end of each node it will pass, both phases,
+// and it decides at the last one the click reaches (the window, or wherever the
+// page stopped it); a stopImmediatePropagation, or a stop in another window
+// capture listener, decides there and then (after that handler, for a real
+// click). A click the window never sees (on a detached link, or one kept inside
+// a shadow root) is decided on the link, around the click() or dispatchEvent
+// that sent it. A click that can't be cancelled (FileSaver.js sends one) has its
 // href taken off until the click is over. Listeners go on through EventTarget's
 // own methods, taken now, so a page wrapping addEventListener doesn't see them.
-const DOWNLOAD_BRIDGE = `{const apply=Reflect.apply,blobs=new Map(),make=URL.createObjectURL,drop=URL.revokeObjectURL,on=EventTarget.prototype.addEventListener,off=EventTarget.prototype.removeEventListener,send=EventTarget.prototype.dispatchEvent,seen=new WeakSet(),done=new WeakSet(),restore=[];
+const DOWNLOAD_BRIDGE = `{const apply=Reflect.apply,blobs=new Map(),make=URL.createObjectURL,drop=URL.revokeObjectURL,on=EventTarget.prototype.addEventListener,off=EventTarget.prototype.removeEventListener,send=EventTarget.prototype.dispatchEvent,seen=new WeakSet(),done=new WeakSet(),restore=[],tracked=new WeakMap();
 URL.createObjectURL=function(o){const u=apply(make,URL,[o]);if(o instanceof Blob)blobs.set(u,o);return u};
 URL.revokeObjectURL=function(u){blobs.delete(String(u));return apply(drop,URL,[u])};
 const enc=new TextEncoder(),dec=new TextDecoder();
@@ -283,15 +285,17 @@ const fromData=h=>{const c=h.indexOf(',');if(c<0)return null;let head=h.slice(5,
 const isLink=n=>n instanceof HTMLAnchorElement||n instanceof HTMLAreaElement;
 const flush=()=>{for(const f of restore.splice(0))f()};
 const decide=(e,a)=>{if(!a||done.has(e)||e.defaultPrevented||!(e instanceof MouseEvent)||!a.hasAttribute('download'))return;const h=a.href.split('#')[0];const blob=h.startsWith('blob:')?blobs.get(h):/^data:/i.test(h)?fromData(h):null;if(!blob)return;done.add(e);
-if(e.cancelable)e.preventDefault();else{const href=a.getAttribute('href');a.removeAttribute('href');restore.push(()=>{if(!a.hasAttribute('href'))a.setAttribute('href',href)});queueMicrotask(flush)}
+if(e.cancelable)e.preventDefault();else{flush();const href=a.getAttribute('href');a.removeAttribute('href');restore.push(()=>{if(!a.hasAttribute('href'))a.setAttribute('href',href)});queueMicrotask(flush)}
 parent.postMessage({type:'threadbear.artifact.download',blob,name:a.download},'*')};
-apply(on,globalThis,['click',e=>{seen.add(e);const path=e.composedPath();const a=e.bubbles?path.find(isLink):isLink(path[0])?path[0]:null;if(!a)return;
+apply(on,globalThis,['click',e=>{const path=e.composedPath();const a=e.bubbles?path.find(isLink):isLink(path[0])?path[0]:null;if(!a)return;seen.add(e);
 const nodes=e.bubbles?path:[path[0]];const end=nodes[nodes.length-1];
-const fins=[];const clear=()=>{for(const [n,f] of fins.splice(0))apply(off,n,['click',f])};
-for(const n of nodes){const f=ev=>{if(ev!==e)return;if(e.cancelBubble||n===end){clear();decide(e,a)}};fins.push([n,f]);apply(on,n,['click',f])}
+const fins=[];const clear=()=>{tracked.delete(e);for(const [n,f,c] of fins.splice(0))apply(off,n,['click',f,c])};const now=()=>{clear();decide(e,a)};tracked.set(e,now);
+for(const n of nodes){const f=ev=>{if(ev===e&&(e.cancelBubble||n===end))now()};fins.push([n,f,false]);apply(on,n,['click',f]);if(n!==globalThis){const c=ev=>{if(ev===e&&e.cancelBubble)now()};fins.push([n,c,true]);apply(on,n,['click',c,true])}}
 setTimeout(clear)},true]);
-const here=e=>{if(!seen.has(e))decide(e,e.currentTarget)};
-const around=(a,go)=>{apply(on,a,['click',here]);try{return go()}finally{apply(off,a,['click',here]);flush()}};
+const E=Event.prototype,stop=E.stopPropagation,stopAll=E.stopImmediatePropagation,soon=(e,go)=>{if(e.isTrusted)queueMicrotask(go);else go()};
+E.stopImmediatePropagation=function(){const go=tracked.get(this);const r=apply(stopAll,this,[]);if(go)soon(this,go);return r};
+E.stopPropagation=function(){const go=tracked.get(this);const r=apply(stop,this,[]);if(go&&this.currentTarget===globalThis&&this.eventPhase===1)soon(this,go);return r};
+const around=(a,go)=>{const here=e=>{if(!seen.has(e))decide(e,e.currentTarget)};apply(on,a,['click',here]);try{return go()}finally{apply(off,a,['click',here]);flush()}};
 for(const P of [HTMLAnchorElement.prototype,HTMLAreaElement.prototype]){const click=P.click;
 P.click=function(){return around(this,()=>apply(click,this,[]))};
 P.dispatchEvent=function(e){return e?.type==='click'?around(this,()=>apply(send,this,[e])):apply(send,this,[e])}}}`;
@@ -457,18 +461,19 @@ export function artifactPage(
       document.getElementById('destination').textContent=url.href;
       link.href=url.href;box.hidden=false;
     });
-    // DOWNLOAD_BRIDGE: a file the page asked to save, saved from here. Only
-    // a few plain types keep their type (it gives a nameless download its
-    // extension); anything else goes as octet-stream, so a browser that
-    // ignored download= couldn't open the page's markup here, outside the
-    // frame guard.
+    // DOWNLOAD_BRIDGE: a file the page asked to save, saved from here. A
+    // nameless one of a few plain types keeps its type, which gives it its
+    // extension; anything else goes as octet-stream, so Safari adds no
+    // extension of its own to a name, and a browser that ignored download=
+    // couldn't open the page's markup here, outside the frame guard.
     const kept=new Set(['image/png','image/jpeg','image/gif','image/webp','image/avif','audio/mpeg','audio/wav','audio/ogg','video/mp4','video/webm','text/csv','text/plain','application/json','application/zip','application/gzip']);
     addEventListener('message',e=>{
       if(e.source!==frame.contentWindow||e.data?.type!=='threadbear.artifact.download'||!(e.data.blob instanceof Blob))return;
+      const name=typeof e.data.name==='string'?e.data.name.slice(0,255):'';
       const base=e.data.blob.type.split(';')[0].trim().toLowerCase();
-      const type=kept.has(base)?base:'application/octet-stream';
+      const type=!name&&kept.has(base)?base:'application/octet-stream';
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([e.data.blob],{type}));
-      a.download=typeof e.data.name==='string'?e.data.name.slice(0,255):'';a.click();
+      a.download=name;a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     });
     const hasSecret=h=>{try{const p=new URLSearchParams(h.replace(/^#/,''));for(const k of p.keys()){const l=k.toLowerCase();if(l==='code'||l==='token')return true;}}catch{}return /(?:^|[#&])(?:code|token)=/i.test(h)};
