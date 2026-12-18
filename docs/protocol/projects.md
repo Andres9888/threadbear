@@ -396,8 +396,8 @@ doesn't repeat a review within 7 days unless the task changes.
 from `title`, `list`, `priority`, `projects`, `tags`, `due` and `kind`;
 `autoTitle: true` is the older way to say `title` alone. `title` in it
 says `title` is a rough one and `details` is everything typed. After
-answering, the runner asks the small model once (`task-autofill.ts`,
-feature `task-titles`) for those fields from the details (or the title,
+answering, the runner asks Opus once (`task-autofill.ts`, feature
+`task-titles`, `strong`) for those fields from the details (or the title,
 for a short line), with today's date, the live projects and the tags in
 use, and sets the ones the words give a reason for with `by:
 "librarian"`: a list only Up next or Ideas, a due date not in the past,

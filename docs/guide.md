@@ -1691,8 +1691,8 @@ Return saves it and closes straight away (Shift-Return adds a line).
 Anything longer than a short line keeps all your words as the task's
 description and starts with a rough title from its first words. Under the
 box, chips set the list, priority, projects, tags, due date and kind. Each
-starts on automatic, in blue with "auto": a few seconds after you save, a
-small model fills in the ones your words give a reason for ("urgent", "by
+starts on automatic, in blue with "auto": a few seconds after you save,
+Opus fills in the ones your words give a reason for ("urgent", "by
 Friday", a project's name, "it's a bug") and a short title for long text,
 and leaves the rest empty. It never changes one you've set, or one you
 change before it's done. Filled-in fields say "auto" on the task until you

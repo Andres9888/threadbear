@@ -2,7 +2,7 @@
 // docs/protocol/projects.md, "Tasks"). The box saves at once with whatever
 // Mike picked and everything he typed; the fields he left on automatic
 // (a better title for long text, the list, priority, projects, tags, due
-// date and kind) are filled here by the small model, in the background,
+// date and kind) are filled here by Opus, in the background,
 // taking as long as it takes. It only sets what the words give a reason
 // for, and a field changed meanwhile, by Mike or an agent, stays.
 import type { Logger } from './log.ts';
@@ -107,7 +107,10 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
   const today = localDay(d.now());
   const projects = fields.includes('projects') ? d.projects() : [];
   const current = task.projectIds?.length ? `\nCurrent projects: ${task.projectIds.join(', ')}` : '';
-  const res = await d.generate({ feature: 'task-titles', cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60)), prompt: `Text: ${text.slice(0, 4000)}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
+  // Opus, not Haiku (18 Dec 2026): as quick here, since starting the CLI
+  // is most of the wait, and it puts a task in the project it's about
+  // where Haiku kept whatever project the box guessed.
+  const res = await d.generate({ feature: 'task-titles', strong: true, cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60)), prompt: `Text: ${text.slice(0, 4000)}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
   if (!res.ok) {
     d.log.info('task fields kept', { taskId: task.id, reason: res.reason });
     return undefined;

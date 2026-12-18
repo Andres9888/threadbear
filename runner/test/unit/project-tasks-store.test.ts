@@ -693,7 +693,8 @@ test('a task saved with autoFields gets the ones its words give a reason for, an
   const systems: string[] = [];
   const prompts: string[] = [];
   const deps = {
-    generate: async (p: { prompt: string; system?: string }) => {
+    generate: async (p: { prompt: string; system?: string; strong?: boolean }) => {
+      assert.equal(p.strong, true, 'Opus fills tasks in');
       prompts.push(p.prompt);
       systems.push(p.system ?? '');
       return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'haiku' };
