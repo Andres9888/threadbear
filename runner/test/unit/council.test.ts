@@ -513,8 +513,10 @@ test('council: in a repo each seat gets its own copy with the work in progress, 
   assert.equal(new Set(dirs).size, 2, 'a copy each');
   for (const d of dirs) {
     assert.ok(fs.realpathSync(d).startsWith(root + path.sep), d);
-    assert.equal(fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), 'edited, not committed\n');
-    assert.equal(fs.readFileSync(path.join(d, 'new.txt'), 'utf8'), 'untracked\n');
+    // Line endings aside: git on Windows checks the copy out with CRLF.
+    const text = (f: string) => fs.readFileSync(path.join(d, f), 'utf8').replace(/\r\n/g, '\n');
+    assert.equal(text('a.txt'), 'edited, not committed\n');
+    assert.equal(text('new.txt'), 'untracked\n');
   }
   assert.ok(c.seats.every((s) => s.copyId));
   assert.match(h.events(c.seats[0].threadId).find((e) => e.type === 'user.message').text, /throwaway copy/);
