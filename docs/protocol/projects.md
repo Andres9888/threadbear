@@ -481,7 +481,9 @@ answers `{ number, title, text }` (`text` is "Added #N: title", for the
 shortcut to show) or `{ error }` with 401 for a bad key, 400 for a bad
 title or details (text only, checked as `phone:createTask` checks them),
 413 past 8 KB, 429 past the limits, and a bare 500 for anything else. Other
-fields are ignored. The task is unfiled, in Backlog, as Mike's (`by:
+fields are ignored. A title past 80 characters (a dictated one) becomes
+its first words and an ellipsis, with the whole of it at the top of the
+details, as the New task box does. The task is unfiled, in Backlog, as Mike's (`by:
 "you"`), and the runner takes it as it takes a phone's. The key counts
 against limits of its own the size of a sign-in's (keyed by the start of
 its hash, so a new key starts afresh), and the deployment's

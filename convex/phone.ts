@@ -996,15 +996,25 @@ export const createTask = mutation({
 // once its key has been checked: always unfiled, in Backlog, as Mike's. Its
 // adds count against the key's own limits (`keyId`, from its hash, so a new
 // key starts afresh), the same size as a sign-in's, and the deployment's,
-// beside the phones'.
+// beside the phones'. A dictated title too long for one keeps all its words
+// in the details, as the New task box does, under the start of them.
 export const captureTask = internalMutation({
   args: { runnerId: v.string(), keyId: v.string(), title: v.string(), details: v.optional(v.string()) },
   returns: projectTask,
   handler: async (ctx, { runnerId, keyId, title, details }) => {
     const limits = [...TASK_ADD_LIMITS.signIn.map((l) => ({ key: `taskCapture:${l.windowMs}:${keyId}`, max: l.max, windowMs: l.windowMs })), ...limitKeys('task', null, TASK_ADD_LIMITS)];
-    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], title, details });
+    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], ...fitTitle(title, details) });
   },
 });
+
+export function fitTitle(title: string, details: string | undefined): { title: string; details?: string } {
+  const words = title.replace(/\s+/g, ' ').trim();
+  if (words.length <= TASK_TITLE_MAX) return { title, ...(details !== undefined ? { details } : {}) };
+  const cut = words.slice(0, TASK_TITLE_MAX - 1);
+  const space = cut.lastIndexOf(' ');
+  const short = (space > TASK_TITLE_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,.;:!?-]+$/, '') + '…';
+  return { title: short, details: details?.trim() ? `${title.trim()}\n\n${details.trim()}` : title.trim() };
+}
 
 type NewTask = {
   runnerId: string;

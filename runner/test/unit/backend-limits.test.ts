@@ -2315,7 +2315,7 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
     [captureRequest({ name: 'x' }), 400],
     [captureRequest('not json'), 400],
     [captureRequest({ title: 'x', details: 'y'.repeat(9000) }), 413],
-    [captureRequest({ title: 'x'.repeat(1000) }), 400],
+    [captureRequest({ title: 'x'.repeat(2500) }), 400],
     [captureRequest({ title: '   ' }), 400],
     [captureRequest({ title: 7 }), 400],
     [captureRequest({ title: 'x', details: ['a', 'b'] }), 400],
@@ -2327,6 +2327,19 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
     assert.equal(r.headers.get('cache-control'), 'no-store');
   }
   assert.equal(snapshot(s), before);
+  // A dictated title too long for one: the start of it, all of it in the details.
+  const said = 'I need to remember to book the van for the market stall on Saturday so we can carry the tables, and check the weekend rate';
+  const long = await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: said }), env);
+  assert.equal(long.status, 200);
+  const longTitle = ((await long.json()) as { title: string }).title;
+  assert.ok(longTitle.length <= 80, longTitle);
+  assert.equal(longTitle, 'I need to remember to book the van for the market stall on Saturday so we can…');
+  const longRow = (s.rows('projectTasks') as Record<string, unknown>[]).find((t) => t.title === longTitle)!;
+  assert.equal(longRow.details, said);
+  const both = phone.fitTitle as (t: string, d?: string) => { title: string; details?: string };
+  assert.deepEqual(both('x'.repeat(100), ' notes '), { title: 'x'.repeat(79) + '…', details: 'x'.repeat(100) + '\n\nnotes' });
+  assert.deepEqual(both('Short one', 'notes'), { title: 'Short one', details: 'notes' });
+  assert.deepEqual(both('Short one', undefined), { title: 'Short one' });
   // Only the title and details are taken: the rest of the body is ignored.
   const extra = await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'Mine', details: null, runnerId: 'other', projectId: 'p1', projectIds: ['p1'], tags: ['x'], parentId: 'nope', type: 'question' }), env);
   assert.equal(extra.status, 200);
