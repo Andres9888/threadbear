@@ -1167,6 +1167,16 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   tool withheld, a rewind) goes on up to 64 MiB past the limit, and
   anything taken out never waits. A runner key uploads nothing until the owner allows
   it. With the experiment off, nothing is uploaded.
+  For the next stage (search from other computers) the index also keeps,
+  in the same file, what Convex says it holds of each thread, each
+  thread's number in Convex, and which periods (before 2024, then each
+  month, this month's weeks, and today) have changed since Convex last
+  had them. `tb archive build [--period <date>] [--keep <folder>]` runs a
+  trial build of those periods' search segments (backend API 153) into
+  `archive-search/build/`, prints each one's sizes and timings, never its
+  text, and deletes the files, or moves them to `--keep`. Nothing builds
+  one on its own and nothing of it is uploaded yet; against an older
+  backend `tb status` says none is built.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's
