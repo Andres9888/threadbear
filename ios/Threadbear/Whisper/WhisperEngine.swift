@@ -29,6 +29,8 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     private var gpuOnly = false
     /// On the queue: the Neural Engine is being readied.
     private var readying = false
+    /// On the queue: readying the encoder failed this run, so the GPU it is.
+    private var encoderFailed = false
     private let readyQueue = DispatchQueue(label: "threadbear.whisper.encoder", qos: .utility)
 
     private init() {
@@ -107,29 +109,44 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     }
 
     /// On the queue. Loads the Core ML encoder on its own, which readies it on
-    /// the Neural Engine for this build, then swaps the GPU-only context for
-    /// the full one (about 1 s now). The same compute units as whisper.cpp's
-    /// own load (`.all`), so it finds what this one readied.
+    /// the Neural Engine for this build, with the same compute units as
+    /// whisper.cpp's own load (`.all`), so that finds what this readied. Then
+    /// the GPU-only context goes, and the next load (about 1 s now, when the mic
+    /// next starts or a dictation needs it) is the full one. Not loaded here,
+    /// as this can land with the app gone to the background, where a failed
+    /// load would look like a bad encoder and have it deleted.
     private func readyEncoder() {
-        guard !readying else { return }
+        guard !readying, !encoderFailed else { return }
         readying = true
+        // Taken before, so an encoder replaced meanwhile isn't marked ready.
+        let stamp = Self.encoderStamp
         readyQueue.async {
             let started = Date()
-            let config = MLModelConfiguration()
-            config.computeUnits = .all
-            let ok = (try? MLModel(contentsOf: WhisperModel.encoderURL, configuration: config)) != nil
+            let failure: String? = autoreleasepool {
+                let config = MLModelConfiguration()
+                config.computeUnits = .all
+                do {
+                    _ = try MLModel(contentsOf: WhisperModel.encoderURL, configuration: config)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             self.queue.async {
                 self.readying = false
-                self.log.info("Whisper encoder readied: \(ok) in \(ms) ms")
-                self.appendTiming("readied encoder ok=\(ok) in \(ms)ms")
-                guard ok else { return }
-                Self.markEncoderReady()
-                guard self.gpuOnly, let context = self.context else { return }
+                self.log.info("Whisper encoder readied: \(failure == nil) in \(ms) ms \(failure ?? "", privacy: .public)")
+                self.appendTiming("readied encoder ok=\(failure == nil) in \(ms)ms\(failure.map { " error=\($0)" } ?? "")")
+                // The GPU carries on for the rest of this run. Not dropped as a
+                // bad encoder: the app going to the background mid-load could
+                // fail it too, and that would delete a good 1.2 GB download.
+                guard failure == nil else { self.encoderFailed = true; return }
+                // Not marked (it couldn't be written, or the encoder changed):
+                // keep the GPU one rather than load and ready all over again.
+                guard Self.markEncoderReady(stamp), self.gpuOnly, let context = self.context else { return }
                 whisper_free(context)
                 self.context = nil
                 self.gpuOnly = false
-                _ = self.loaded()
             }
         }
     }
@@ -158,7 +175,9 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         let fm = FileManager.default
         let executable = Bundle.main.executableURL.flatMap { try? fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
         let encoder = (try? fm.attributesOfItem(atPath: WhisperModel.encoderURL.path)[.modificationDate]) as? Date
-        return [Bundle.main.bundlePath, "\(executable?.timeIntervalSince1970 ?? 0)", "\(encoder?.timeIntervalSince1970 ?? 0)"].joined(separator: "\n")
+        // An iOS update clears what the Neural Engine readied too.
+        return [Bundle.main.bundlePath, "\(executable?.timeIntervalSince1970 ?? 0)", "\(encoder?.timeIntervalSince1970 ?? 0)",
+                ProcessInfo.processInfo.operatingSystemVersionString].joined(separator: "\n")
     }
 
     private static var readyMarker: URL { WhisperModel.folder.appendingPathComponent("encoder-ready") }
@@ -167,8 +186,15 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         (try? String(contentsOf: readyMarker, encoding: .utf8)) == encoderStamp
     }
 
-    private static func markEncoderReady() {
-        try? encoderStamp.write(to: readyMarker, atomically: true, encoding: .utf8)
+    /// Whether `stamp` is still this encoder's, and is now written down.
+    private static func markEncoderReady(_ stamp: String) -> Bool {
+        guard stamp == encoderStamp, FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path) else { return false }
+        do {
+            try stamp.write(to: readyMarker, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func run(_ samples: [Float], prompt: String?) throws -> String {
