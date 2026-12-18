@@ -3533,8 +3533,10 @@ fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
 
 const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
 const CELL_MIN_PX: f32 = 48.0;
-/// The width a table cell's picture asks for when it names none.
-const TABLE_PICTURE_PX: f32 = 400.0;
+/// The width a table cell's picture asks for when it names none: wide
+/// enough to read a screenshot, and small enough that the column's floor
+/// (half of it, at least 160) lets two fit a narrow pane without scrolling.
+const TABLE_PICTURE_PX: f32 = 320.0;
 const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
 
 /// The max-content width of every table column: the widest cell line,
