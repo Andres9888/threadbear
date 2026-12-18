@@ -204,7 +204,7 @@ import { placeBucket, placeOf, type PlaceEvent } from './place.ts';
 import { reachedApi } from './net-wait.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
 import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
-import { VAULT_VIEW_ACTIVE_MS, type RuleProposalNote, type VaultBrief } from './memory-vault.ts';
+import { mainCheckoutPath, VAULT_VIEW_ACTIVE_MS, type RuleProposalNote, type VaultBrief } from './memory-vault.ts';
 import { unliteral, partialNote, pickButton, ruleAsks, ruleAskSettled, ruleBinding, ruleBindingHolds, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, unclearNote, type AskViews, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
 
 export type Notification =
@@ -5868,6 +5868,8 @@ export class Runner {
     } else if (pool) rec.poolId = pool.id;
     const cwdChanged = newCwd !== undefined && newCwd !== rec.cwd;
     const fromCwd = rec.cwd;
+    // The repo it was a worktree of, even once the worktree's gone.
+    const fromMain = rec.worktree?.mainCheckout;
     const accountChanged = toAccountId !== undefined && toAccountId !== rec.accountId;
     const providerChanged = accountChanged && newAccount!.provider !== rec.provider;
     const adapter = this.adapters[rec.provider];
@@ -5913,7 +5915,9 @@ export class Runner {
       release = true;
     }
     if (cwdChanged) {
-      if (isFolderPrivate(fromCwd, (c) => Boolean(this.models?.isPrivateFolder?.(c)))) rec.wasPrivate = true;
+      // From a private folder, or a worktree of one: private for good.
+      const isPrivate = (c: string) => Boolean(this.models?.isPrivateFolder?.(c));
+      if (isFolderPrivate(fromCwd, isPrivate) || isFolderPrivate(fromMain, isPrivate) || isFolderPrivate(mainCheckoutPath(fromCwd), isPrivate)) rec.wasPrivate = true;
       this.tellActivity({ kind: 'moved', threadId: rec.id, from: fromCwd, to: rec.cwd });
       // A notice of a move still waiting for the agent (a gone folder's, a
       // worktree's) says where it was moved to, which is no longer where it

@@ -29,7 +29,7 @@ import { win32Helper } from './win32-helper.ts';
 import { RELEASE, markConfigStop, markGoodLater, onStopRequest, onSupervisorGone, ownCheckout, readRelease, readState, requestHandover, supervised, takeRollbackNotice, tellLaunchListening } from './release.ts';
 import { PatchTrust } from './patch-trust.ts';
 import type { RunnerUpdates } from './runner.ts';
-import { dropScheduled, outsideElsewhere, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
+import { dropScheduled, outsideElsewhere, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, runnerAlive, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
 import { RunnerUpdater, releaseTreeAt, releaseTreeAtAsync } from './update.ts';
 import { forgetProven, noteProven, readProven } from './proven-runners.ts';
 import { RELEASE_NOTES_SYSTEM, SETTLE_MS, Upstream } from './upstream.ts';
@@ -49,7 +49,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, privateThread, type IndexedThread } from './archive-search.ts';
+import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, keptThreadIds, privateThread, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
@@ -1735,7 +1735,7 @@ async function main(): Promise<void> {
   // Each folder's answer kept a minute (and while the private list is the same).
   const privateChecks = new Map<string, { at: number; key: string; private: boolean }>();
   const searchable = (rec: ThreadRecord): boolean => {
-    const key = `${JSON.stringify(models.privateFolders())}\u0000${rec.cwd}\u0000${rec.handoff?.fromCwd ?? ''}\u0000${rec.moved?.fromCwd ?? ''}`;
+    const key = `${JSON.stringify(models.privateFolders())}\u0000${rec.cwd}\u0000${rec.handoff?.fromCwd ?? ''}\u0000${rec.moved?.fromCwd ?? ''}\u0000${rec.worktree?.mainCheckout ?? ''}`;
     if (rec.wasPrivate || rec.sample) return false;
     const was = privateChecks.get(rec.id);
     if (was && was.key === key && Date.now() - was.at < 60_000) return !was.private;
@@ -1746,11 +1746,12 @@ async function main(): Promise<void> {
   };
   const asIndexed = (rec: ThreadRecord): IndexedThread => ({ id: rec.id, title: rec.title, cwd: rec.cwd, lastActivityAt: rec.lastActivityAt, projects: (rec.projects ?? []).map((p) => p.id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}), ...(rec.withheldSeqs ? { withheldSeqs: rec.withheldSeqs } : {}) });
   const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined => (st && !st.rt.deleted && !movesRef?.gone(st.rec.id) && searchable(st.rec) ? asIndexed(st.rec) : undefined);
-  // Threads a draining runner still keeps: this runner indexes them, as that one no longer writes.
-  const keptIds = (): string[] => peers.summaries(['inbox', 'snoozed', 'archived']).map((t) => t.id).filter((id) => !runner.threads.has(id));
+  // Threads a draining runner still keeps (or had when it went, until
+  // they're taken in here): this runner indexes them, as that one no longer writes.
+  const keptIds = (): string[] => keptThreadIds(peers, (id) => runner.threads.has(id));
+  const keptRecord = (id: string): ThreadRecord | undefined => (runner.threads.has(id) || !(peers.find(id) || peers.isArriving(id)) ? undefined : store.load(id));
   const keptThread = (id: string): IndexedThread | undefined => {
-    if (runner.threads.has(id) || !peers.find(id)) return undefined;
-    const rec = store.load(id);
+    const rec = keptRecord(id);
     return rec && searchable(rec) ? asIndexed(rec) : undefined;
   };
   archiveSearch =
@@ -1765,6 +1766,17 @@ async function main(): Promise<void> {
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
           thread: (id) => indexedThread(runner.threads.get(id)) ?? keptThread(id),
           kept: keptIds,
+          isPrivate: (id) => {
+            const rec = runner.threads.get(id)?.rec ?? store.load(id);
+            return !rec || !searchable(rec);
+          },
+          privateIds: () => [...[...runner.threads.values()].map((st) => st.rec), ...keptIds().flatMap((id) => keptRecord(id) ?? [])].filter((rec) => !searchable(rec)).map((rec) => rec.id),
+          // A draining runner has let go of most of its threads, so from disk.
+          starter: (id) => {
+            const rec = runner.threads.get(id)?.rec ?? store.load(id);
+            return rec ? { startedBy: rec.startedBy, outsideAt: rec.outsideAt } : undefined;
+          },
+          alive: (pid) => runnerAlive(pid),
           projectIds: (q) => {
             const p = projects.find(q);
             return p ? [p.id] : [];

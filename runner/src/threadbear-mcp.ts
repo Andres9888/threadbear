@@ -2468,7 +2468,17 @@ export function buildThreadbearTools(
     const a = opts.archive?.();
     if (!a) throw new Error(ARCHIVE_OFF);
     const me = await control.get(selfId);
-    if (me.outside || (await threadTaint(me.startedBy, async (id) => control.get(id), me))) {
+    // A draining runner has let go of most threads, so who started one may only be on disk.
+    const starter = async (id: string): Promise<unknown> => {
+      try {
+        return await control.get(id);
+      } catch (e) {
+        const s = a.starter?.(id);
+        if (s) return s;
+        throw e;
+      }
+    };
+    if (me.outside || (await threadTaint(me.startedBy, starter, me))) {
       throw new Error("This thread was started from outside (an email, say) or at another runner's request, so it can't search or read other threads' tool calls. read_thread without fromSeq still shows their messages.");
     }
     return a;

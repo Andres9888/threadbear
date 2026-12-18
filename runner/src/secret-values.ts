@@ -300,6 +300,14 @@ export class KnownValues {
     return true;
   }
 
+  // Whether mask() is right for this folder now: looked through, and it
+  // answered. One never looked through (home, an external drive) only
+  // ever has the shape rules, as everywhere else.
+  folderRead(dir: string): boolean {
+    if (!this.lookInFolders || !this.folders.has(dir)) return true;
+    return this.folders.get(dir) !== -Infinity && !this.unreadFolders.has(dir);
+  }
+
   // Folders that didn't answer in time on the last look: stuck disks, say. Only
   // the shape rules cover what's in those, and `tb status` says so.
   get unread(): number {
@@ -495,6 +503,11 @@ export class KnownValues {
       const end = m.index + m[0].length;
       if (m.index < lo && end > lo) head = Math.max(head, Math.min(end, hi) - lo);
       if (m.index < hi && end > hi) tail = Math.min(tail, Math.max(m.index, lo) - lo);
+    }
+    // The last piece: a value cut off at the very end that started in the one before.
+    if (!after && before) {
+      const cut = this.cutOff(before + text);
+      if (cut && cut[0] < lo) head = Math.max(head, Math.min(cut[1], hi) - lo);
     }
     if (head >= tail) return head || tail < text.length ? '[REDACTED]' : this.mask(text);
     return `${head ? '[REDACTED]' : ''}${this.mask(text.slice(head, tail))}${tail < text.length ? '[REDACTED]' : ''}`;

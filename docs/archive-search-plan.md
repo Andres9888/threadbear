@@ -431,7 +431,11 @@ stops offering Agent Archive's thread search.
      blob goes in whole however big, as pieces of one event of about 1 MB,
      each cut where scrubbing either side apart gives what scrubbing them
      together does (the cross-lab review found cutting raw text first let
-     a secret after `Bearer` or inside a key block through).
+     a secret after `Bearer` or inside a key block through). Where no
+     such cut is found within four pieces' worth, the rest of the blob
+     is left out with a note in its place saying so, rather than read
+     into memory whole; a blob never makes more pieces than an event can
+     hold.
    - The index is 1.8 GB for 4,610 threads, about nine tenths of the
      event text: 0.79 GB of words (38%, not the plan's 28.8%, as it keeps
      each event's time, kind and tool too) and 0.90 GB of scrubbed text.
@@ -444,20 +448,35 @@ stops offering Agent Archive's thread search.
      of 0.36 seconds, 0.84 at the 95th percentile and 1.5 at worst (exact
      mode 0.06, 0.22 and 0.78), at background priority on the M5. Every
      search also stops after four seconds with what it has, and says so;
-     none did on the replay. Past the 20,000 best by BM25, events take
+     none did on the replay. node:sqlite has no progress handler, so the
+     deadline is a function in the query (`tb_live()`) that turns every
+     row after it away: an exact search for one very common word stops
+     there rather than sorting every match. Ranked paging goes 500
+     threads deep and then says to narrow the search. Past the 20,000 best by BM25, events take
      their place as read rather than strictly by the lean. Searches run
      in a worker of their own, beside the one that writes.
    - A tool goes in only once it has finished (or its turn ended), so a
      later diff of a secret file can still hold it back; a thread's
      withhold state is read again from its start after a restart, in
-     slices. Threads in a private folder, a worktree of one, or one that
-     came from one aren't indexed. A thread started from outside or at
+     slices. Threads in a private folder, a worktree of one (by the
+     thread's own worktree record, so a removed worktree counts), or one
+     that came from one aren't indexed, and a thread that was ever
+     private stays out for good: the index keeps a list of them that
+     outlives a rebuild, and one whose folder is made private leaves
+     within a minute (hidden from answers at once). Nothing new is
+     indexed from a folder until its `.env` values have been read, by
+     read_thread's catch-up and the look over every thread as by live
+     events. A thread started from outside or at
      another runner's request gets neither tool (read_thread without
      fromSeq already let any thread read any thread's recent messages,
      and still does). Both tools check the experiment at each call.
-   - One runner writes the index at a time (`archive-search/writer.lock`);
-     in a handover the draining runner stops writing, keeps answering its
-     agents' searches, and the new runner indexes the threads it keeps. A
+   - One runner writes the index at a time (`archive-search/writer.lock`,
+     written aside and linked into place, and taken over only when its
+     pid isn't a runner any more, as handover.ts checks); in a handover
+     the draining runner stops writing, keeps answering its agents'
+     searches over every thread it had (it lets go of most of them, so
+     it keeps what they were), and the new runner indexes the threads it
+     keeps, and those on their way over. A
      worker that fails is started again with backoff, a thread whose
      indexing fails is tried again and counted, and `tb status` says when
      the index is down.

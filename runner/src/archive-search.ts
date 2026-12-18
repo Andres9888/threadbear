@@ -27,16 +27,19 @@ import type { Cut, RangeAnswer, SearchAnswer, SearchOptions } from './archive-in
 import type { PersistedEvent } from './protocol.ts';
 import { spawnGateInstalled } from './spawn-gate.ts';
 import { isFolderPrivate } from './cross-thread.ts';
-import { withholdReason } from './withhold.ts';
+import { withholdPath, withholdReason } from './withhold.ts';
+import type { StartedByLink } from './memory-vault.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
 export type ArchiveRequest = { id: number } & (
   | { kind: 'init'; dbFile: string; threadsDir: string }
   | { kind: 'values'; values: string[] }
-  | { kind: 'threads'; threads: { id: string; cuts: Cut[] }[] }
+  | { kind: 'threads'; threads: { id: string; cuts: Cut[] }[]; hold?: string[] }
   | { kind: 'update'; threads: { id: string; cuts: Cut[] }[] }
   | { kind: 'drop'; threadId: string }
+  | { kind: 'exclude'; threadId: string }
+  | { kind: 'excluded' }
   | { kind: 'catchUp'; threadId: string; cuts: Cut[]; maxMs: number }
   | { kind: 'search'; options: SearchOptions }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
@@ -60,6 +63,9 @@ export type IndexedThread = { id: string; title: string; cwd: string; lastActivi
 export type ArchiveToolControl = {
   search(selfId: string, args: SearchArgs): Promise<string>;
   range(threadId: string, args: { fromSeq: number; toSeq?: number; charOffset?: number }): Promise<string>;
+  // Who started a thread, for threadTaint, when the runner no longer has it
+  // (a draining runner lets go of the threads it doesn't keep).
+  starter?(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
 };
 export type SearchArgs = { query: string; mode?: 'ranked' | 'exact'; folder?: string; project?: string; since?: string; until?: string; limit?: number; cursor?: string };
 
@@ -102,6 +108,7 @@ class Side {
   failures = 0;
   retryAt = 0;
   error?: string;
+  private stopped = new WeakSet<Worker>();
   private calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private nextId = 1;
   private role: 'index' | 'query';
@@ -116,12 +123,16 @@ class Side {
     this.onLost = onLost;
   }
 
-  /** Starts it: loaded, `first` posted (its secret values), then `init` answered. Throws when it didn't. */
+  /** Starts it: loaded, `first` posted (its secret values), then `init` answered. Throws when it didn't, or was stopped meanwhile. */
   async start(first: Ask[], init: Ask): Promise<void> {
     const worker = new Worker(this.script, { env: SHARE_ENV, execArgv: [], workerData: { role: this.role } });
     worker.unref();
     this.worker = worker;
     this.ready = false;
+    // stop() (switched off, a handover, closing) may come at any await below.
+    const still = () => {
+      if (this.worker !== worker) throw new Error('stopped while starting');
+    };
     try {
       await new Promise<void>((resolve, reject) => {
         const loading = setTimeout(() => reject(new Error("the worker didn't load")), 30_000);
@@ -152,13 +163,17 @@ class Side {
           this.lost(worker, 'it exited');
         });
       });
+      still();
       for (const a of first) this.post(a);
       await this.send(init, 60_000);
+      still();
       this.ready = true;
       this.failures = 0;
       this.error = undefined;
     } catch (e) {
-      this.failed((e as Error).message);
+      // Stopped on purpose isn't a failure, and leaves the next start alone.
+      if (!this.stopped.has(worker)) this.failed((e as Error).message);
+      if (this.worker === worker) this.worker = undefined;
       await worker.terminate().catch(() => undefined);
       throw e;
     }
@@ -217,8 +232,9 @@ class Side {
 
   async stop(why: string): Promise<void> {
     const w = this.worker;
-    if (!w) return;
     this.ready = false;
+    if (!w) return;
+    this.stopped.add(w);
     this.worker = undefined;
     for (const c of this.calls.values()) {
       clearTimeout(c.timer);
@@ -243,9 +259,20 @@ export class ArchiveSearch implements ArchiveToolControl {
     thread: (id: string) => IndexedThread | undefined;
     // Threads a draining runner keeps: indexed here, as it no longer writes.
     kept?: () => string[];
+    // This runner's threads (and kept ones) that are private now: in a private
+    // folder, a worktree of one, or one once. They leave the index for good.
+    privateIds?: () => string[];
+    // Whether one is private now, from its record (one a draining runner let go of included).
+    isPrivate?: (id: string) => boolean;
+    // Who started a thread, when the runner may have let go of it (a draining one).
+    starter?: (id: string) => { startedBy?: StartedByLink; outsideAt?: unknown } | undefined;
+    // Whether the runner that holds the writer's lock is still running (handover.ts's runnerAlive: not a pid reused since).
+    alive?: (pid: number) => boolean;
     projectIds?: (q: string) => string[];
     script?: URL;
     now?: () => number;
+    // Tests' shorter waits.
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number };
   };
   private index: Side;
   private query: Side;
@@ -265,6 +292,14 @@ export class ArchiveSearch implements ArchiveToolControl {
   private stats?: ArchiveStats;
   private waiting = false;
   private closed = false;
+  // Threads that were ever private (the index's own list, kept across rebuilds).
+  private excluded = new Set<string>();
+  // Threads whose folder's secrets couldn't be read yet: tried again each tick.
+  private held = new Set<string>();
+  private reconciling = false;
+  // A draining runner lets go of the threads it doesn't keep, but its agents
+  // still search them: what they were when it stopped writing.
+  private snapshot?: Map<string, IndexedThread>;
 
   constructor(deps: ArchiveSearch['deps']) {
     this.deps = deps;
@@ -280,6 +315,14 @@ export class ArchiveSearch implements ArchiveToolControl {
     };
     this.index = new Side('index', script, (m) => this.fromIndex(m), lost('index'));
     this.query = new Side('query', script, () => undefined, lost('query'));
+  }
+
+  private get searchMs(): number {
+    return this.deps.limits?.searchMs ?? SEARCH_MS;
+  }
+
+  private get stuckMs(): number {
+    return this.deps.limits?.stuckMs ?? STUCK_MS;
   }
 
   get dbFile(): string {
@@ -300,10 +343,15 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (this.closed) return;
       if (this.on()) {
         void this.ensure();
-        // A draining runner's threads: no live events from it here.
-        if (this.index.ready) for (const id of this.deps.kept?.() ?? []) this.mark(id);
+        if (this.writing && this.index.ready) {
+          this.sweepPrivate();
+          // A draining runner's threads: no live events from it here.
+          for (const id of this.deps.kept?.() ?? []) this.mark(id);
+          for (const id of this.held) this.mark(id);
+          this.held.clear();
+        }
       } else void this.stopAll('switched off');
-      this.tickTimer = setTimeout(tick, TICK_MS);
+      this.tickTimer = setTimeout(tick, this.deps.limits?.tickMs ?? TICK_MS);
       this.tickTimer.unref();
     };
     tick();
@@ -318,6 +366,8 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   /** A handover: this runner stops writing the index (the new one takes it over), and its agents can still search. */
   async stopWriting(): Promise<void> {
+    if (!this.writing) return;
+    this.snapshot = new Map(this.all().map((t) => [t.id, t]));
     this.writing = false;
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
@@ -337,6 +387,36 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.stats = undefined;
     this.valuesKey = '';
     this.unlock();
+  }
+
+  // A thread as the tools see it: the runner's, or what a draining runner had; never one that was private.
+  private meta(id: string): IndexedThread | undefined {
+    if (this.excluded.has(id)) return undefined;
+    const t = this.deps.thread(id);
+    if (t || !this.snapshot?.has(id)) return t;
+    // Let go of: still searchable, unless its folder's been made private since.
+    return this.deps.isPrivate?.(id) === false ? this.snapshot.get(id) : undefined;
+  }
+
+  private all(): IndexedThread[] {
+    const list = this.deps.threads().filter((t) => !this.excluded.has(t.id));
+    if (!this.snapshot) return list;
+    const seen = new Set(list.map((t) => t.id));
+    return [...list, ...[...this.snapshot.values()].filter((t) => !seen.has(t.id) && !this.excluded.has(t.id))];
+  }
+
+  // Threads private now leave the index for good (its excluded list), even
+  // if they're never private again.
+  private sweepPrivate(): void {
+    if (!this.writing || !this.index.ready) return;
+    for (const id of this.deps.privateIds?.() ?? []) {
+      if (this.excluded.has(id)) continue;
+      this.excluded.add(id);
+      this.cutKeys.delete(id);
+      this.dirty.delete(id);
+      this.held.delete(id);
+      this.index.post({ kind: 'exclude', threadId: id });
+    }
   }
 
   status(): ArchiveStatus | undefined {
@@ -368,8 +448,10 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.lookForSecrets(p.threadId, p.event);
       this.mark(p.threadId);
     } else if (n.method === 'thread.updated' && p?.thread?.id) {
-      const t = this.deps.thread(p.thread.id);
-      if (t && JSON.stringify(cutsOf(t)) !== this.cutKeys.get(t.id)) this.mark(t.id);
+      const id = p.thread.id;
+      const t = this.deps.thread(id);
+      // Gone private (or moved away): flush() takes it out.
+      if (t ? JSON.stringify(cutsOf(t)) !== this.cutKeys.get(id) : this.cutKeys.has(id)) this.mark(id);
     }
   }
 
@@ -377,18 +459,24 @@ export class ArchiveSearch implements ArchiveToolControl {
   // folder is looked at again once the call's done (as sync.ts does).
   private lookForSecrets(threadId: string, e: PersistedEvent): void {
     const known = this.deps.known;
-    if (e.type === 'tool.call' && withholdReason(e)) {
-      const file = typeof e.input?.file_path === 'string' ? e.input.file_path : undefined;
-      const dir = file && path.isAbsolute(file) ? path.dirname(file) : this.deps.thread(threadId)?.cwd;
-      known.lookSoon(dir);
-      if (dir) this.secretCalls.set(`${threadId} ${e.itemId}`, dir);
+    if (e.type === 'edit.diff' && withholdPath(e.path)) {
+      known.lookSoon(path.isAbsolute(e.path) ? path.dirname(e.path) : this.deps.thread(threadId)?.cwd);
+    } else if (e.type === 'tool.call' && withholdReason(e)) {
+      // Every file it names that holds secrets, by whatever key the tool calls it, or its folder.
+      const input = e.input ?? {};
+      const named = ['file_path', 'path', 'file', 'target_file', 'filename', 'notebook_path'].map((k) => input[k]).filter((v): v is string => typeof v === 'string');
+      const words = typeof input.command === 'string' ? input.command.split(/[\s;&|<>()=`'"]+/) : [];
+      const dirs = [...new Set([...named, ...words].filter((f) => path.isAbsolute(f) && (named.includes(f) || withholdPath(f))).map((f) => path.dirname(f)))];
+      if (!dirs.length) dirs.push(this.deps.thread(threadId)?.cwd ?? '');
+      for (const dir of dirs) known.lookSoon(dir || undefined);
+      if (dirs[0]) this.secretCalls.set(`${threadId} ${e.itemId}`, dirs.join('\u0000'));
       if (this.secretCalls.size > 500) this.secretCalls.delete(this.secretCalls.keys().next().value!);
     } else if (e.type === 'tool.result' && this.secretCalls.size) {
       const key = `${threadId} ${e.itemId}`;
       const dir = this.secretCalls.get(key);
       if (dir) {
         this.secretCalls.delete(key);
-        known.lookSoon(dir);
+        for (const d of dir.split('\u0000')) known.lookSoon(d);
       }
     }
   }
@@ -404,23 +492,28 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   private async flush(): Promise<void> {
-    if (!this.index.ready || !this.dirty.size) return;
+    if (!this.writing || !this.index.ready || !this.dirty.size) return;
     const ids = [...this.dirty];
     this.dirty.clear();
-    const threads = ids.flatMap((id) => {
-      const t = this.deps.thread(id);
-      // Not this runner's (moved away, or private now): the next look over every thread drops it.
-      return t ? [t] : [];
-    });
+    const gone = ids.filter((id) => !this.meta(id));
+    if (gone.length) {
+      // Private now: out for good. Otherwise moved away or deleted: dropped.
+      this.sweepPrivate();
+      for (const id of gone) {
+        this.cutKeys.delete(id);
+        if (!this.excluded.has(id)) this.index.post({ kind: 'drop', threadId: id });
+      }
+    }
+    const threads = ids.flatMap((id) => this.meta(id) ?? []);
     // Each one's folder's .env values, looked at again from time to time,
     // before any of its new text is scrubbed.
-    for (const t of threads) this.deps.known.noteFolder(t.cwd);
-    if (!(await this.deps.known.settled(30_000))) {
-      for (const id of ids) this.mark(id);
+    if (!(await this.secretsRead(threads, 30_000))) {
+      for (const t of threads) this.mark(t.id);
       return;
     }
+    if (!this.writing || !this.index.ready) return;
     this.sendValues();
-    const list = threads.map((t) => {
+    const list = threads.filter((t) => this.readable(t)).map((t) => {
       const cuts = cutsOf(t);
       this.cutKeys.set(t.id, JSON.stringify(cuts));
       return { id: t.id, cuts };
@@ -440,22 +533,51 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.query.post({ kind: 'values', values });
   }
 
-  private reconcile(): void {
-    if (!this.index.ready) return;
-    this.lastReconcile = Date.now();
-    const list = this.deps.threads().sort((a, b) => (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0));
-    this.sendValues();
-    const threads = list.map((t) => {
-      const cuts = cutsOf(t);
-      this.cutKeys.set(t.id, JSON.stringify(cuts));
-      return { id: t.id, cuts };
-    });
-    this.index.post({ kind: 'threads', threads });
+  // Each folder's secrets read before any of its text is scrubbed: false
+  // when the look ran out of time.
+  private async secretsRead(threads: IndexedThread[], ms: number): Promise<boolean> {
+    for (const t of threads) this.deps.known.noteFolder(t.cwd);
+    return this.deps.known.settled(ms);
+  }
+
+  // A thread whose folder didn't answer (a stuck disk, say) isn't indexed
+  // until it does: its text may hold what only its .env knows is secret.
+  private readable(t: IndexedThread): boolean {
+    if (this.deps.known.folderRead(t.cwd)) return true;
+    this.held.add(t.id);
+    return false;
+  }
+
+  private async reconcile(): Promise<void> {
+    if (!this.index.ready || this.reconciling) return;
+    this.reconciling = true;
+    try {
+      this.sweepPrivate();
+      const list = this.all().sort((a, b) => (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0));
+      // Tried again at the next tick.
+      if (!(await this.secretsRead(list, 30_000))) return;
+      if (!this.writing || !this.index.ready) return;
+      this.lastReconcile = Date.now();
+      this.sendValues();
+      const hold = list.filter((t) => !this.readable(t)).map((t) => t.id);
+      const threads = list.map((t) => {
+        const cuts = cutsOf(t);
+        this.cutKeys.set(t.id, JSON.stringify(cuts));
+        return { id: t.id, cuts };
+      });
+      // Held ones stay as they are, not caught up.
+      this.index.post({ kind: 'threads', threads, ...(hold.length ? { hold } : {}) });
+    } finally {
+      this.reconciling = false;
+    }
   }
 
   private retrySoon(): void {
     if (this.retryTimer || this.closed) return;
-    const at = Math.max(Date.now() + 100, Math.min(...[this.index, this.query].filter((s) => !s.ready).map((s) => s.retryAt)));
+    // A draining runner has no writer to start again.
+    const sides = (this.writing ? [this.index, this.query] : [this.query]).filter((s) => !s.ready);
+    if (!sides.length) return;
+    const at = Math.max(Date.now() + 100, Math.min(...sides.map((s) => s.retryAt)));
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       void this.ensure();
@@ -466,7 +588,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   // Starts whatever isn't running and may be, and goes over every thread when it's due.
   private ensure(): Promise<void> {
     if (this.closed || !this.deps.on()) return Promise.resolve();
-    if (this.index.ready && Date.now() - this.lastReconcile >= RECONCILE_MS) this.reconcile();
+    if (this.writing && this.index.ready && Date.now() - this.lastReconcile >= RECONCILE_MS) void this.reconcile();
     const want = (this.writing && !this.index.ready) || !this.query.ready;
     if (!want) return Promise.resolve();
     this.starting ??= this.begin()
@@ -491,43 +613,68 @@ export class ArchiveSearch implements ArchiveToolControl {
         return;
       }
       this.waiting = false;
-      // Each thread's folder's .env values, before any of its text is scrubbed.
-      for (const t of this.deps.threads()) this.deps.known.noteFolder(t.cwd, true);
-      if (!(await this.deps.known.settled())) throw new Error('still reading what to take out of text');
-      if (this.closed || !this.on() || !this.writing) return;
-      fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
-      this.valuesKey = '';
-      await this.index.start([values()], init);
+      try {
+        // Each thread's folder's .env values, before any of its text is scrubbed.
+        for (const t of this.deps.threads()) this.deps.known.noteFolder(t.cwd, true);
+        if (!(await this.deps.known.settled())) throw new Error('still reading what to take out of text');
+        if (this.closed || !this.on() || !this.writing) return;
+        fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
+        this.valuesKey = '';
+        await this.index.start([values()], init);
+        this.excluded = new Set([...this.excluded, ...(await this.index.call<string[]>({ kind: 'excluded' }, 30_000))]);
+      } finally {
+        // Not started (or stopped meanwhile): the lock waits for the next try, not held through the backoff.
+        if (!this.index.ready) this.unlock();
+      }
       this.deps.log.info('thread index started');
-      this.reconcile();
+      await this.reconcile();
     }
     if (!this.query.ready && Date.now() >= this.query.retryAt && (this.index.ready || !this.writing)) {
       if (this.closed || !this.on()) return;
       await this.query.start([values()], init);
       this.valuesKey = '';
       this.sendValues();
+      if (!this.writing) this.excluded = new Set([...this.excluded, ...(await this.query.call<string[]>({ kind: 'excluded' }, 30_000))]);
     }
   }
 
-  // The writer's lock: a file holding its pid, taken over from a process that's gone.
+  // The writer's lock: a file holding its pid, taken over from a runner
+  // that's gone (a pid reused since by something else doesn't count). It
+  // appears whole (written aside, then linked into place), so another
+  // runner never reads it half-written.
   private lock(): boolean {
     if (this.locked) return true;
     fs.mkdirSync(path.dirname(this.lockFile), { recursive: true });
-    for (let tries = 0; tries < 2; tries++) {
+    const alive = this.deps.alive ?? signalable;
+    const holder = (): number | undefined => {
       try {
-        fs.writeFileSync(this.lockFile, String(process.pid), { flag: 'wx' });
+        return Number.parseInt(fs.readFileSync(this.lockFile, 'utf8'), 10);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw e;
+      }
+    };
+    const aside = `${this.lockFile}.${process.pid}.tmp`;
+    for (let tries = 0; tries < 3; tries++) {
+      fs.writeFileSync(aside, String(process.pid));
+      try {
+        fs.linkSync(aside, this.lockFile);
         this.locked = true;
         return true;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      } finally {
+        fs.rmSync(aside, { force: true });
       }
-      const pid = Number.parseInt(fs.readFileSync(this.lockFile, 'utf8'), 10);
+      const pid = holder();
+      if (pid === undefined) continue;
       if (pid === process.pid) {
         this.locked = true;
         return true;
       }
       if (pid > 0 && alive(pid)) return false;
-      fs.rmSync(this.lockFile, { force: true });
+      // Gone (or not a pid at all): taken away, unless another runner took it over meanwhile.
+      if (holder() === pid || Number.isNaN(pid)) fs.rmSync(this.lockFile, { force: true });
     }
     return false;
   }
@@ -576,8 +723,8 @@ export class ArchiveSearch implements ArchiveToolControl {
       const folder = args.folder ? path.resolve(args.folder.replace(/^~(?=$|\/)/, os.homedir())) : undefined;
       const under = folder === undefined ? '' : folder.endsWith(path.sep) ? folder : folder + path.sep;
       const projects = args.project ? new Set(this.deps.projectIds?.(args.project) ?? [args.project]) : undefined;
-      only = this.deps
-        .threads()
+      only = this
+        .all()
         .filter((t) => (!folder || t.cwd === folder || t.cwd.startsWith(under)) && (!projects || (t.projects ?? []).some((p) => projects.has(p))))
         .map((t) => t.id);
     }
@@ -597,46 +744,66 @@ export class ArchiveSearch implements ArchiveToolControl {
           ...(only ? { only } : {}),
           exclude: [selfId],
           now: this.deps.now?.() ?? Date.now(),
-          deadline: Date.now() + SEARCH_MS,
+          deadline: Date.now() + this.searchMs,
         },
       },
-      SEARCH_MS + STUCK_MS,
+      this.searchMs + this.stuckMs,
     );
-    return formatSearch(answer, { query, mode, ...this.coverage(), thread: (id) => this.deps.thread(id), scrub: this.deps.scrub });
+    return formatSearch(answer, { query, mode, ...this.coverage(), thread: (id) => this.meta(id), scrub: this.deps.scrub });
+  }
+
+  starter(threadId: string): { startedBy?: StartedByLink; outsideAt?: unknown } | undefined {
+    return this.deps.starter?.(threadId);
   }
 
   async range(threadId: string, args: { fromSeq: number; toSeq?: number; charOffset?: number }): Promise<string> {
-    const t = this.deps.thread(threadId);
+    const t = this.meta(threadId);
     if (!t) throw new Error("That thread isn't one this computer's index has (another runner's, or in a private folder), so its tool calls can't be read from here. Leave fromSeq out to read its messages.");
     const fromSeq = Math.max(1, Math.floor(args.fromSeq));
     const toSeq = Math.max(fromSeq, Math.floor(args.toSeq ?? fromSeq + 10_000));
     await this.ready();
-    // Whatever's new in it first, so a hit just found can be opened.
-    let indexing = true;
-    if (this.writing && this.index.ready) {
-      const r = await this.index
-        .call<{ done: boolean }>({ kind: 'catchUp', threadId: t.id, cuts: cutsOf(t), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + STUCK_MS)
-        .catch(() => ({ done: false }));
-      indexing = !r.done;
+    // Whatever's new in it first, so a hit just found can be opened: once its
+    // folder's secrets are read, as flush() waits (until then, only what's
+    // indexed already). A draining runner doesn't write the index.
+    let indexing = false;
+    if (this.writing) {
+      indexing = true;
+      if (this.index.ready && (await this.secretsRead([t], RANGE_CATCH_UP_MS)) && this.deps.known.folderRead(t.cwd) && this.index.ready) {
+        this.sendValues();
+        const r = await this.index
+          .call<{ done: boolean }>({ kind: 'catchUp', threadId: t.id, cuts: cutsOf(t), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + this.stuckMs)
+          .catch(() => ({ done: false }));
+        indexing = !r.done;
+      }
     }
     this.sendValues();
-    const answer = await this.query.call<RangeAnswer>({ kind: 'range', threadId: t.id, fromSeq, toSeq, maxChars: RANGE_CHARS, charOffset: Math.max(0, Math.floor(args.charOffset ?? 0)) }, SEARCH_MS + STUCK_MS);
+    const answer = await this.query.call<RangeAnswer>({ kind: 'range', threadId: t.id, fromSeq, toSeq, maxChars: RANGE_CHARS, charOffset: Math.max(0, Math.floor(args.charOffset ?? 0)) }, this.searchMs + this.stuckMs);
     return formatRange(t, fromSeq, toSeq, answer, this.deps.scrub, indexing);
   }
 }
 
 /**
+ * Threads draining runners still keep, or had when they went until they're
+ * taken in here (Peers.arriving): the new runner indexes them, as those no
+ * longer write, and a look over every thread mustn't drop them meanwhile.
+ */
+export function keptThreadIds(peers: { summaries(include: ('inbox' | 'snoozed' | 'archived')[]): { id: string }[]; arrivingIds(): string[] }, own: (id: string) => boolean): string[] {
+  return [...new Set([...peers.summaries(['inbox', 'snoozed', 'archived']).map((t) => t.id), ...peers.arrivingIds()])].filter((id) => !own(id));
+}
+
+/**
  * Whether nothing of a thread may be indexed: it's in a folder marked
- * private, or a worktree of one, or came from one (moved or handed off), or
- * was private once (as cross-thread.ts and thread-ask.ts pass such threads by).
+ * private, or a worktree of one (its record says whose, even once the
+ * worktree's removed), or came from one (moved or handed off), or was
+ * private once (as cross-thread.ts and thread-ask.ts pass such threads by).
  */
 export function privateThread(
-  rec: { cwd: string; wasPrivate?: unknown; sample?: unknown; handoff?: { fromCwd?: string }; moved?: { fromCwd?: string } },
+  rec: { cwd: string; wasPrivate?: unknown; sample?: unknown; handoff?: { fromCwd?: string }; moved?: { fromCwd?: string }; worktree?: { mainCheckout?: string } },
   isPrivateFolder: (cwd: string) => boolean,
   mainCheckout: (dir: string) => string,
 ): boolean {
   if (rec.wasPrivate || rec.sample) return true;
-  return [rec.cwd, rec.handoff?.fromCwd, rec.moved?.fromCwd].some((dir) => {
+  return [rec.cwd, rec.handoff?.fromCwd, rec.moved?.fromCwd, rec.worktree?.mainCheckout].some((dir) => {
     if (!dir) return false;
     if (isFolderPrivate(dir, isPrivateFolder)) return true;
     let main = dir;
@@ -649,7 +816,8 @@ export function privateThread(
   });
 }
 
-function alive(pid: number): boolean {
+// Without the runner's own check (tests): any process with that pid.
+function signalable(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -759,12 +927,15 @@ export function formatSearch(
   const tail = [
     ...(dropped ? ['(More than fits here.)'] : []),
     ...(next ? [`More: search_threads again with cursor "${next}".`] : []),
+    ...(a.pagedOut && !dropped ? ["That's as deep as paging goes (the first 500 threads): narrow the query (more words, folder, project, since) to see the rest."] : []),
     'Open a hit with read_thread (threadId, fromSeq).',
     `${missing.join(' ')} Only this computer's threads are searched, not other runners', private folders' or this thread. ${QUOTED}`,
   ].join('\n');
   const headLine = shown
     ? `${o.mode === 'exact' ? 'Events holding every word, newest first' : 'Threads that best match, best first'}, for "${short(o.query, 200)}":`
-    : `Nothing matches "${short(o.query, 200)}"${o.mode === 'exact' ? ' with every word' : ''}${next ? ' on this page' : ''}.`;
+    : a.pagedOut && !a.threads.length
+      ? `Nothing more for "${short(o.query, 200)}" this deep.`
+      : `Nothing matches "${short(o.query, 200)}"${o.mode === 'exact' ? ' with every word' : ''}${next ? ' on this page' : ''}.`;
   return capped(shown ? `${headLine}\n\n${blocks.join('\n\n')}` : headLine, tail);
 }
 
@@ -776,7 +947,8 @@ export function formatRange(t: Pick<IndexedThread, 'id' | 'title'>, fromSeq: num
   let nextOffset = a.nextOffset;
   for (const e of a.events) {
     const block = `#${e.seq} ${kindLabel(e.kind, e.tool)} (${when(e.ts)})${e.from ? ` from character ${e.from}` : ''}:${e.text ? `\n${scrub(e.text)}` : ''}`;
-    if (size + block.length + 1 > MAX_ANSWER) {
+    // One event at least, so a page always moves on (capped() keeps it in bounds).
+    if (size + block.length + 1 > MAX_ANSWER && out.length > 2) {
       // Shown from here next time, from where this one started.
       next = e.seq;
       nextOffset = e.from;

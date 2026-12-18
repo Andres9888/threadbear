@@ -97,10 +97,12 @@ function answer(req: ArchiveRequest): unknown {
     case 'threads': {
       // Every thread that's this runner's now, newest first: anything else
       // leaves the index, and each one behind is caught up.
+      // Held ones (their folder's secrets not read yet) stay, but wait.
       const keep = new Set(req.threads.map((t) => t.id));
+      const hold = new Set(req.hold ?? []);
       for (const id of index.ids()) if (!keep.has(id)) index.drop(id);
       for (const id of failed.keys()) if (!keep.has(id)) failed.delete(id);
-      backfill = req.threads.filter((t) => !failed.has(t.id) && index!.needs(t.id, t.cuts));
+      backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts));
       statusDue = true;
       return undefined;
     }
@@ -114,12 +116,16 @@ function answer(req: ArchiveRequest): unknown {
       statusDue = true;
       return undefined;
     case 'drop':
+    case 'exclude':
       live.delete(req.threadId);
       failed.delete(req.threadId);
       backfill = backfill.filter((b) => b.id !== req.threadId);
-      index.drop(req.threadId);
+      if (req.kind === 'exclude') index.exclude(req.threadId);
+      else index.drop(req.threadId);
       statusDue = true;
       return undefined;
+    case 'excluded':
+      return index.excludedIds();
     case 'search':
       return index.search(req.options);
     case 'range':
