@@ -2,42 +2,67 @@
 // threads, one document per event (archive-docs.ts), in its own database
 // file in the data folder (the archiveSearch experiment;
 // docs/archive-search-plan.md, stage 1). Synchronous, as node:sqlite is:
-// the runner only ever uses it from a worker thread (archive-worker.ts),
-// and catching a thread up works in slices of bounded time.
+// the runner only ever uses it from worker threads (archive-worker.ts), one
+// that writes and one that answers, and catching a thread up works in
+// slices of bounded time.
 //
-// The table is contentless (no copy of the text, which is on disk in the
-// thread's events.ndjson), with each event's time, kind, tool and byte
-// offset kept beside it, so a snippet is one read of that line. Its rowid
-// is the thread's number here times 2^32 plus the event's seq, so a thread,
-// or any range of one, is a rowid range.
+// Each event's text is scrubbed whole before anything is cut from it (as
+// full sync's prepareBody), and the scrubbed text is what's kept: the
+// full-text table holds only its words, and `texts` a compressed copy that
+// snippets and read_thread's ranges are cut from. Nothing is ever read again
+// from the thread's own files to answer. A cut tool result's whole text
+// (its blob) goes in as several pieces of one event, each scrubbed whole
+// with its edges checked, so a blob of any size is read in bounded memory.
+//
+// A row's id is the thread's number here times 2^32, plus the event's seq
+// times 256, plus the piece: a thread, or any range of one, is a range of ids.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import zlib from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { openSqlite } from './sqlite.ts';
 import type { PersistedEvent } from './protocol.ts';
-import { DocBuilder, eventText, exactMatch, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
-import { SCRUB_RULES_VERSION } from './redaction.ts';
+import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
+import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 
 // Bumped when what a document holds changes: the index is built again.
-const FORMAT = 1;
+const FORMAT = 2;
 const THREAD = 2 ** 32;
-// The most of one document's text that's indexed (a pasted log, a whole blob).
-const MAX_DOC_CHARS = 8 * 1024 * 1024;
+// Pieces an event can have, and so the most seqs a thread can have here.
+const PIECES = 256;
+const MAX_SEQ = THREAD / PIECES - 1;
+// A piece of a blob: about this many characters, or more for a very big
+// one, so it never needs more than about 200 pieces.
+const PIECE = 1024 * 1024;
+// What's scrubbed either side of a cut between pieces to see it's clean.
+const SEAM = 64 * 1024;
 const READ_CHUNK = 1024 * 1024;
+// A line of events.ndjson longer than this is passed over, not read.
+const MAX_LINE = 64 * 1024 * 1024;
 // Threads whose withhold state is kept between slices.
 const STATES = 64;
+// Bytes at the start and before the place it got to that say a thread's
+// events file is still the one it read.
+const MARK_BYTES = 4096;
 // Ranked search: documents looked at first, and the most it widens to.
 // Each look scores every matching event again, and asking for more costs
 // little more than asking for fewer (only the times of those used are read).
 const FIRST_ROWS = 20_000;
 const MAX_ROWS = 2_000_000;
 const EXACT_READS = 20_000;
-// How much of an event a snippet is looked for in (and scrubbed again).
-const SNIPPET_SPAN = 4000;
+// A word in more than this share of events is left out of a ranked search
+// that has rarer ones: it decides little and costs the most.
+const COMMON = 0.1;
+// The deepest a ranked search pages.
+const MAX_SKIP = 500;
+// What either side of a piece is masked with it, for a value across the cut.
+const AROUND = 4096;
 
 export type Cut = { from: number; to: number };
-export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string };
-export type ThreadHits = { threadId: string; hits: Hit[] };
+export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
+export type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
 export type SearchOptions = {
   query: string;
   mode?: 'ranked' | 'exact';
@@ -52,53 +77,82 @@ export type SearchOptions = {
   only?: string[];
   exclude?: string[];
   now?: number;
+  // When it stops looking and answers with what it has (ms since 1970).
+  deadline?: number;
 };
-export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[] };
-export type RangeAnswer = { events: { seq: number; ts: number; kind: string; tool?: string; text: string; cut?: number }[]; next?: number; nextOffset?: number };
+// `next`: where the page after this starts. Each thread (ranked) or hit
+// (exact) has its own `cursor` too, for an answer that shows only some.
+export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[]; leftOut?: string[]; cut?: boolean };
+export type RangeEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number };
+export type RangeAnswer = { events: RangeEvent[]; next?: number; nextOffset?: number };
 export type CatchUp = { done: boolean; events: number };
+// Masks the values known now in a piece of scrubbed text, with what's either side of it.
+export type Mask = (text: string, before: string, after: string) => string;
 
-type ThreadRow = { n: number; id: string; seq: number; offset: number; cuts: string };
-type DocRow = { rowid: number; ts: number; kind: string; tool: string | null; off: number };
+type ThreadRow = { n: number; id: string; seq: number; offset: number; cuts: string; ino: string | null; mark: string | null; size: number; mtime: number };
+type DocRow = { rowid: number; ts: number; kind: string; tool: string | null };
+type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[] };
 
 export class ArchiveIndex {
   readonly db: DatabaseSync;
   private threadsDir: string;
   private scrub: (text: string) => string;
-  private states = new Map<string, DocBuilder>();
+  private mask: Mask;
+  private states = new Map<string, State>();
+  private reads = new Map<string, StatementSync>();
   private writes = new Map<string, StatementSync>();
-  private insert: StatementSync;
-  private delRange: StatementSync;
+  private totalDocs?: { n: number; at: number };
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; readOnly?: boolean }) {
     this.threadsDir = o.threadsDir;
     this.scrub = o.scrub;
+    this.mask = o.mask ?? ((t) => t);
+    const want = `${FORMAT}/${SCRUB_RULES_VERSION}`;
+    if (o.readOnly) {
+      this.db = openSqlite(o.dbFile, { readOnly: true });
+      this.db.exec('PRAGMA busy_timeout=5000;');
+      const have = (this.db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value?: string } | undefined)?.value;
+      if (have !== want) throw new Error('the index is not built yet');
+      return;
+    }
     fs.mkdirSync(path.dirname(o.dbFile), { recursive: true });
     this.db = openSqlite(o.dbFile);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    const want = `${FORMAT}/${SCRUB_RULES_VERSION}`;
     const have = (this.db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value?: string } | undefined)?.value;
     if (have !== want) {
       // Another format, or text scrubbed under other rules: built again.
-      this.db.exec('DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS threads;');
+      this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS threads;');
     }
-    this.db.exec(`CREATE TABLE IF NOT EXISTS threads(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, cuts TEXT NOT NULL DEFAULT '', first_ts INTEGER, last_ts INTEGER)`);
-    this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, off UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS threads(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, cuts TEXT NOT NULL DEFAULT '', first_ts INTEGER, last_ts INTEGER, ino TEXT, mark TEXT, size INTEGER NOT NULL DEFAULT -1, mtime REAL NOT NULL DEFAULT -1)`,
+    );
+    this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
+    this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
+    this.db.exec('CREATE TABLE IF NOT EXISTS texts(id INTEGER PRIMARY KEY, z BLOB NOT NULL)');
     this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", want);
-    this.insert = this.db.prepare('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool, off) VALUES (?, ?, ?, ?, ?, ?)');
-    this.delRange = this.db.prepare('DELETE FROM docs WHERE rowid BETWEEN ? AND ?');
-    // FTS5's own rows can have ids past 2^53, which run() would report as a number.
-    this.insert.setReadBigInts(true);
-    this.delRange.setReadBigInts(true);
   }
 
   close(): void {
     this.db.close();
   }
 
+  setScrub(scrub: (text: string) => string): void {
+    this.scrub = scrub;
+  }
+
+  private read(sql: string): StatementSync {
+    let st = this.reads.get(sql);
+    if (!st) {
+      st = this.db.prepare(sql);
+      this.reads.set(sql, st);
+    }
+    return st;
+  }
+
   // A change. FTS5's own rows can have ids past 2^53, and a statement's
   // last insert id would be read as a number, which throws.
-  private write(sql: string, ...params: (string | number | null)[]): void {
+  private write(sql: string, ...params: (string | number | null | Uint8Array)[]): void {
     let st = this.writes.get(sql);
     if (!st) {
       st = this.db.prepare(sql);
@@ -108,12 +162,8 @@ export class ArchiveIndex {
     st.run(...params);
   }
 
-  setScrub(scrub: (text: string) => string): void {
-    this.scrub = scrub;
-  }
-
   private row(id: string): ThreadRow | undefined {
-    return this.db.prepare('SELECT n, id, seq, offset, cuts FROM threads WHERE id = ?').get(id) as ThreadRow | undefined;
+    return this.read('SELECT n, id, seq, offset, cuts, ino, mark, size, mtime FROM threads WHERE id = ?').get(id) as ThreadRow | undefined;
   }
 
   private file(id: string): string {
@@ -122,24 +172,20 @@ export class ArchiveIndex {
 
   /** Every thread with anything indexed. */
   ids(): string[] {
-    return (this.db.prepare('SELECT id FROM threads').all() as { id: string }[]).map((r) => r.id);
+    return (this.read('SELECT id FROM threads').all() as { id: string }[]).map((r) => r.id);
   }
 
-  /** Whether the thread has events not indexed yet. */
-  behind(id: string): boolean {
-    let size: number;
+  /** Whether catchUp has anything to do for it: new events, other cuts, or a file that changed. */
+  needs(id: string, cuts: Cut[] = []): boolean {
+    let st: fs.Stats;
     try {
-      size = fs.statSync(this.file(id)).size;
+      st = fs.statSync(this.file(id));
     } catch {
       return false;
     }
-    return size !== (this.row(id)?.offset ?? 0);
-  }
-
-  /** Whether catchUp has anything to do for it: new events, or other cuts. */
-  needs(id: string, cuts: Cut[] = []): boolean {
     const r = this.row(id);
-    return this.behind(id) || (r !== undefined && r.cuts !== JSON.stringify(cuts));
+    if (!r) return st.size > 0;
+    return st.size !== r.size || String(st.ino) !== r.ino || st.mtimeMs !== r.mtime || r.cuts !== JSON.stringify(cuts);
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
@@ -149,13 +195,22 @@ export class ArchiveIndex {
     if (!r) return;
     this.db.exec('BEGIN');
     try {
-      this.delRange.run(r.n * THREAD, r.n * THREAD + THREAD - 1);
+      this.write('DELETE FROM docs WHERE rowid BETWEEN ? AND ?', r.n * THREAD, r.n * THREAD + THREAD - 1);
+      this.write('DELETE FROM texts WHERE id BETWEEN ? AND ?', r.n * THREAD, r.n * THREAD + THREAD - 1);
       this.write('DELETE FROM threads WHERE n = ?', r.n);
       this.db.exec('COMMIT');
     } catch (e) {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+
+  private dropSeqs(base: number, from: number, to: number): void {
+    const lo = base + Math.max(0, from) * PIECES;
+    const hi = base + Math.min(MAX_SEQ, to) * PIECES + PIECES - 1;
+    if (hi < lo) return;
+    this.write('DELETE FROM docs WHERE rowid BETWEEN ? AND ?', lo, hi);
+    this.write('DELETE FROM texts WHERE id BETWEEN ? AND ?', lo, hi);
   }
 
   /**
@@ -165,19 +220,21 @@ export class ArchiveIndex {
    */
   catchUp(id: string, cuts: Cut[] = [], maxMs = 100): CatchUp {
     const started = Date.now();
-    const file = this.file(id);
+    const over = () => Date.now() - started >= maxMs;
     let fd: number;
     try {
-      fd = fs.openSync(file, 'r');
+      fd = fs.openSync(this.file(id), 'r');
     } catch {
       return { done: true, events: 0 };
     }
     let events = 0;
     try {
-      const size = fs.fstatSync(fd).size;
+      const st = fs.fstatSync(fd);
+      const size = st.size;
       let r = this.row(id);
-      if (r && size < r.offset) {
-        // Not the file it was (a thread that moved away and came back): again from the start.
+      // Not the file it read (rewritten, cut short, replaced, or a thread
+      // that moved away and came back): again from the start.
+      if (r && r.offset > 0 && (size < r.offset || String(st.ino) !== r.ino || markOf(fd, r.offset) !== r.mark)) {
         this.drop(id);
         r = undefined;
       }
@@ -185,50 +242,71 @@ export class ArchiveIndex {
         this.write('INSERT INTO threads(id) VALUES (?)', id);
         r = this.row(id)!;
       }
+      let s = this.states.get(id);
+      if (!s || s.n !== r.n || s.pos > r.offset) s = { n: r.n, builder: new DocBuilder(), pos: 0, rewound: [] };
+      this.states.delete(id);
+      this.states.set(id, s);
+      if (this.states.size > STATES) this.states.delete(this.states.keys().next().value!);
+      const state = s;
+      // What's already in decides what follows (a tool still open, a
+      // background job's output): its state is read again from the
+      // thread's start, nothing indexed, a slice at a time like the rest.
+      if (state.pos < r.offset) {
+        const got = readLines(fd, state.pos, r.offset, (e) => {
+          if (e.type === 'thread.rewound') state.rewound.push({ from: e.fromSeq, to: e.toSeq });
+          else state.builder.see(e);
+        }, over);
+        state.pos = got.stopped ? got.at : r.offset;
+        state.builder.retract.length = 0;
+        if (state.pos < r.offset) return { done: false, events: 0 };
+      }
+
       const base = r.n * THREAD;
       const cutKey = JSON.stringify(cuts);
-      const cutOut = (seq: number) => cuts.some((c) => seq >= c.from && seq <= c.to);
-      let builder = this.states.get(id);
-      if (!builder || r.offset === 0) {
-        builder = new DocBuilder();
-        // What's already in decides what follows (a background job's output,
-        // a diff under an earlier call): read again, nothing indexed.
-        if (r.offset > 0) readLines(fd, 0, r.offset, (e) => void builder!.see(e));
-        builder.retract.length = 0;
-      }
-      this.states.delete(id);
-      this.states.set(id, builder);
-      if (this.states.size > STATES) this.states.delete(this.states.keys().next().value!);
-
-      let offset = r.offset;
+      const cutOut = (seq: number) => seq > MAX_SEQ || cuts.some((c) => seq >= c.from && seq <= c.to) || state.rewound.some((c) => seq >= c.from && seq <= c.to);
       let seq = r.seq;
       let first: number | undefined;
       let last: number | undefined;
+      let done = false;
       this.db.exec('BEGIN');
       try {
-        if (cutKey !== r.cuts) {
-          for (const c of cuts) this.delRange.run(base + Math.max(0, c.from), base + Math.min(THREAD - 1, c.to));
-        }
-        offset = readLines(fd, r.offset, size, (e, at) => {
-          if (typeof e.seq !== 'number') return;
+        if (cutKey !== r.cuts) for (const c of cuts) this.dropSeqs(base, c.from, c.to);
+        const got = readLines(fd, r.offset, size, (e) => {
+          if (typeof e.seq !== 'number' || e.seq < 0) return;
           seq = Math.max(seq, e.seq);
           events++;
           if (e.type === 'thread.rewound') {
-            this.delRange.run(base + Math.max(0, e.fromSeq), base + Math.min(THREAD - 1, e.toSeq));
+            state.rewound.push({ from: e.fromSeq, to: e.toSeq });
+            this.dropSeqs(base, e.fromSeq, e.toSeq);
             return;
           }
-          const doc = builder!.see(e);
-          for (const x of builder!.retract.splice(0)) {
-            this.insert.run(base + x.seq, '', x.ts, `withheld:${x.reason}`, x.tool, null);
+          for (const doc of state.builder.see(e)) {
+            if (cutOut(doc.seq)) continue;
+            this.put(id, base, doc);
+            if (doc.ts) {
+              first ??= doc.ts;
+              last = doc.ts;
+            }
           }
-          if (!doc || cutOut(doc.seq)) return;
-          this.put(id, base, doc, at);
-          if (doc.ts) {
-            first ??= doc.ts;
-            last = doc.ts;
+          for (const x of state.builder.retract.splice(0)) {
+            if (!cutOut(x.seq)) this.put(id, base, { seq: x.seq, ts: x.ts, kind: 'withheld', tool: x.tool, text: '', reason: x.reason });
           }
-        }, () => Date.now() - started >= maxMs);
-        this.write('UPDATE threads SET seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts) WHERE n = ?', seq, offset, cutKey, first ?? null, last ?? null, r.n);
+        }, over);
+        state.pos = got.at;
+        done = !got.stopped;
+        this.write(
+          'UPDATE threads SET seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          seq,
+          got.at,
+          cutKey,
+          first ?? null,
+          last ?? null,
+          String(st.ino),
+          markOf(fd, got.at),
+          done ? size : -1,
+          done ? st.mtimeMs : -1,
+          r.n,
+        );
         this.db.exec('COMMIT');
       } catch (e) {
         this.db.exec('ROLLBACK');
@@ -236,57 +314,141 @@ export class ArchiveIndex {
         this.states.delete(id);
         throw e;
       }
-      return { done: offset >= size, events };
+      return { done, events };
     } finally {
       fs.closeSync(fd);
     }
   }
 
-  private put(id: string, base: number, doc: RawDoc, off: number): void {
+  private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined): void {
+    this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, body, ts, kind, tool ?? null);
+    if (body) this.write('INSERT OR REPLACE INTO texts(id, z) VALUES (?, ?)', rowid, zlib.deflateRawSync(body, { level: 6 }));
+  }
+
+  private put(id: string, base: number, doc: RawDoc): void {
+    const at = base + doc.seq * PIECES;
+    this.dropSeqs(base, doc.seq, doc.seq);
     if (doc.kind === 'withheld') {
-      this.insert.run(base + doc.seq, '', doc.ts, `withheld:${doc.reason ?? ''}`, doc.tool ?? null, off);
+      this.insert(at, '', doc.ts, `withheld:${doc.reason ?? ''}`, doc.tool);
       return;
     }
-    const raw = doc.blob ? (this.blobText(id, doc.blob) ?? doc.text) : doc.text;
-    let body: string;
     try {
-      body = this.scrub(raw.length > MAX_DOC_CHARS ? raw.slice(0, MAX_DOC_CHARS) : raw);
+      // Scrubbed whole, and only then kept or cut: a call's input field by
+      // field first, as full sync does, which knows what a field's name says.
+      const pieces: Iterable<string> = doc.blob
+        ? (this.blobPieces(id, doc.blob) ?? [this.scrub(doc.text)])
+        : doc.input
+          ? [this.scrub(`${doc.text}\n${inputText(scrubEveryString(doc.input, this.scrub))}`)]
+          : [this.scrub(doc.text)];
+      let i = 0;
+      for (const p of pieces) {
+        if (i >= PIECES) throw new Error('too many pieces');
+        this.insert(at + i++, p, doc.ts, doc.kind, doc.tool);
+      }
     } catch {
       // The check itself failed: nothing of it goes in.
-      this.insert.run(base + doc.seq, '', doc.ts, 'withheld:the secret check failed', doc.tool ?? null, off);
-      return;
+      this.dropSeqs(base, doc.seq, doc.seq);
+      this.insert(at, '', doc.ts, 'withheld:the secret check failed', doc.tool);
     }
-    this.insert.run(base + doc.seq, body, doc.ts, doc.kind, doc.tool ?? null, off);
   }
 
   // A cut tool result's whole text, from this thread's own blobs/ only: a
   // thread moved here names the other runner's path, and an event's path is
-  // never followed anywhere else.
-  private blobText(id: string, blob: string): string | undefined {
+  // never followed anywhere else. Read a piece at a time, each cut where
+  // scrubbing either side apart gives what scrubbing them together does,
+  // so no secret is split between two pieces. Undefined when there's no
+  // such file to read.
+  private blobPieces(id: string, blob: string): Iterable<string> | undefined {
     const file = path.join(this.threadsDir, id, 'blobs', path.basename(blob));
-    let fd: number | undefined;
+    let fd: number;
+    let size: number;
     try {
       fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-      const st = fs.fstatSync(fd);
-      if (!st.isFile()) return undefined;
-      const buf = Buffer.alloc(Math.min(st.size, MAX_DOC_CHARS));
-      const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      return buf.subarray(0, n).toString('utf8');
     } catch {
       return undefined;
-    } finally {
-      if (fd !== undefined) fs.closeSync(fd);
     }
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error('not a file');
+      size = st.size;
+    } catch {
+      fs.closeSync(fd);
+      return undefined;
+    }
+    const scrub = this.scrub;
+    return (function* () {
+      try {
+        const decoder = new StringDecoder('utf8');
+        const buf = Buffer.allocUnsafe(READ_CHUNK);
+        const target = Math.max(PIECE, Math.ceil(size / 200));
+        let pos = 0;
+        let ended = false;
+        let pending = '';
+        let want = target;
+        for (;;) {
+          while (!ended && pending.length < want + SEAM) {
+            const n = pos < size ? fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos) : 0;
+            if (n <= 0) {
+              pending += decoder.end();
+              ended = true;
+            } else {
+              pos += n;
+              pending += decoder.write(buf.subarray(0, n));
+            }
+          }
+          if (ended && pending.length <= want + SEAM) {
+            if (pending) yield scrub(pending);
+            return;
+          }
+          const c = cleanCut(pending, want, scrub);
+          // Nowhere clean to cut: a bigger piece.
+          if (c < 0) {
+            want += target;
+            continue;
+          }
+          yield scrub(pending.slice(0, c));
+          pending = pending.slice(c);
+          want = target;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    })();
   }
 
-  private n(id: string): number | undefined {
-    return this.row(id)?.n;
+  // ---- answers
+
+  // A piece's scrubbed text as kept, with the values known now masked over
+  // the whole of it (and a value across its edges, from the pieces either side).
+  private textAt(rowid: number): string {
+    const z = this.read('SELECT z FROM texts WHERE id = ?').get(rowid) as { z: Uint8Array } | undefined;
+    if (!z) return '';
+    const text = zlib.inflateRawSync(z.z).toString('utf8');
+    const piece = rowid % PIECES;
+    const before = piece > 0 ? this.rawText(rowid - 1).slice(-AROUND) : '';
+    const after = piece < PIECES - 1 ? this.rawText(rowid + 1).slice(0, AROUND) : '';
+    return this.mask(text, before, after);
+  }
+
+  private rawText(rowid: number): string {
+    const z = this.read('SELECT z FROM texts WHERE id = ?').get(rowid) as { z: Uint8Array } | undefined;
+    return z ? zlib.inflateRawSync(z.z).toString('utf8') : '';
+  }
+
+  private threadNumbers(): { n: Map<string, number>; id: Map<number, string> } {
+    const n = new Map<string, number>();
+    const id = new Map<number, string>();
+    for (const r of this.read('SELECT n, id FROM threads').all() as { n: number; id: string }[]) {
+      n.set(r.id, r.n);
+      id.set(r.n, r.id);
+    }
+    return { n, id };
   }
 
   // since and until are a read of a row's stored columns for every match,
   // but reading only the best and filtering after needed up to five times
   // as many reads again when most were outside the dates.
-  private filters(o: SearchOptions, params: (number | string)[]): string {
+  private filters(o: SearchOptions, params: (number | string)[], numbers: Map<string, number>): string {
     let sql = '';
     if (o.since !== undefined) {
       sql += ' AND ts >= ?';
@@ -296,20 +458,23 @@ export class ArchiveIndex {
       sql += ' AND ts < ?';
       params.push(o.until);
     }
-    const nums = (ids: string[]) => ids.map((id) => this.n(id)).filter((n): n is number => n !== undefined);
+    const nums = (ids: string[]) => ids.map((id) => numbers.get(id)).filter((n): n is number => n !== undefined);
     if (o.only) sql += ` AND (rowid >> 32) IN (${[-1, ...nums(o.only)].join(',')})`;
     const ex = o.exclude ? nums(o.exclude) : [];
     if (ex.length) sql += ` AND (rowid >> 32) NOT IN (${ex.join(',')})`;
     return sql;
   }
 
-  private idOf(): (n: number) => string | undefined {
-    const ids = new Map<number, string>();
-    const get = this.db.prepare('SELECT id FROM threads WHERE n = ?');
-    return (n) => {
-      if (!ids.has(n)) ids.set(n, (get.get(n) as { id?: string } | undefined)?.id ?? '');
-      return ids.get(n) || undefined;
-    };
+  // Events in the index, for what share a word is in: counted at most
+  // every ten minutes, as counting takes a moment.
+  private total(): number {
+    const now = Date.now();
+    if (!this.totalDocs || now - this.totalDocs.at > 600_000) this.totalDocs = { n: (this.read('SELECT count(*) AS c FROM docs').get() as { c: number }).c, at: now };
+    return this.totalDocs.n;
+  }
+
+  private docsWith(word: string): number {
+    return (this.read('SELECT doc FROM docs_v WHERE term = ?').get(fold(word)) as { doc?: number } | undefined)?.doc ?? 0;
   }
 
   search(o: SearchOptions): SearchAnswer {
@@ -317,13 +482,26 @@ export class ArchiveIndex {
   }
 
   private ranked(o: SearchOptions): SearchAnswer {
-    const q = rankedMatch(o.query);
+    let q = rankedMatch(o.query);
     if (!q) return { threads: [], words: [] };
+    const late = () => o.deadline !== undefined && Date.now() > o.deadline;
+    // Common words go when there are rarer ones to rank by.
+    let leftOut: string[] = [];
+    if (q.words.length > 1) {
+      const total = this.total();
+      const counts = q.words.map((w) => this.docsWith(w));
+      const common = q.words.filter((_, i) => counts[i] > COMMON * total);
+      if (common.length && q.words.some((_, i) => counts[i] > 0 && counts[i] <= COMMON * total)) {
+        leftOut = common;
+        q = rankedMatch(o.query, common)!;
+      }
+    }
     const limit = o.limit ?? 10;
-    const skip = Math.max(0, Number.parseInt(o.cursor ?? '0', 10) || 0);
+    const skip = Math.min(MAX_SKIP, Math.max(0, Number.parseInt(o.cursor ?? '0', 10) || 0));
     const per = o.hitsPerThread ?? 3;
     const now = o.now ?? Date.now();
-    const idOf = this.idOf();
+    const numbers = this.threadNumbers();
+    let cut = false;
     // Events by BM25 first (FTS5 reads no stored column for that), then each
     // one's time, kind and tool by its rowid, in that order, only as far as
     // needed. The lean to recent events is at most RECENCY_BOOST, so once
@@ -331,12 +509,12 @@ export class ArchiveIndex {
     // whole lean: everything read that scores better than that is in its
     // final place. When scores are close that can mean reading very many,
     // so past EXACT_READS the rest go in as read. More are asked for only
-    // when those aren't enough threads.
-    const cols = this.db.prepare('SELECT ts, kind, tool, off FROM docs WHERE rowid = ?');
+    // when those aren't enough threads, and not once it's late.
+    const cols = this.read('SELECT ts, kind, tool FROM docs WHERE rowid = ?');
     const boost = 1 + RECENCY_BOOST;
     for (let rows = FIRST_ROWS; ; rows *= 10) {
       const params: (number | string)[] = [q.match];
-      const where = this.filters(o, params);
+      const where = this.filters(o, params, numbers.n);
       params.push(rows);
       const found = this.db.prepare(`SELECT rowid, bm25(docs) AS b FROM docs WHERE docs MATCH ?${where} ORDER BY b LIMIT ?`).all(...params) as { rowid: number; b: number }[];
       const all = found.length < rows || rows >= MAX_ROWS;
@@ -350,12 +528,17 @@ export class ArchiveIndex {
           byThread.set(n, list);
           order.push(n);
         }
-        if (list.length < per) list.push(d);
+        const seq = Math.floor((d.rowid % THREAD) / PIECES);
+        if (list.length < per && !list.some((x) => Math.floor((x.rowid % THREAD) / PIECES) === seq)) list.push(d);
       };
       const enough = () => order.length >= skip + limit + 1;
       // Read but not yet placed, best (lowest) score first.
       const held = new MinHeap<DocRow>();
       for (let i = 0; i < found.length && !enough(); i++) {
+        if ((i & 255) === 255 && late()) {
+          cut = true;
+          break;
+        }
         const f = found[i];
         const c = cols.get(f.rowid) as Omit<DocRow, 'rowid'> | undefined;
         if (c) held.push(f.b * recencyFactor(now - c.ts), { rowid: f.rowid, ...c });
@@ -363,13 +546,22 @@ export class ArchiveIndex {
         while (held.size && held.min() < bar && !enough()) place(held.pop()!);
       }
       while (held.size && !enough()) place(held.pop()!);
-      if (!enough() && !all) continue;
+      if (!enough() && !all && !cut && !late()) continue;
+      if (!enough() && !all) cut = true;
       const page = order.slice(skip, skip + limit);
-      const threads = page.flatMap((n) => {
-        const id = idOf(n);
-        return id ? [{ threadId: id, hits: byThread.get(n)!.map((d) => this.hit(id, d, q.words)) }] : [];
+      const threads: ThreadHits[] = [];
+      page.forEach((n, i) => {
+        const id = numbers.id.get(n);
+        if (!id) return;
+        threads.push({ threadId: id, cursor: String(skip + i + 1), hits: byThread.get(n)!.map((d) => this.hit(d, q.words)) });
       });
-      return { threads, words: q.words, ...(order.length > skip + limit ? { next: String(skip + limit) } : {}) };
+      return {
+        threads,
+        words: q.words,
+        ...(order.length > skip + limit ? { next: String(skip + limit) } : {}),
+        ...(leftOut.length ? { leftOut } : {}),
+        ...(cut ? { cut } : {}),
+      };
     }
   }
 
@@ -377,89 +569,119 @@ export class ArchiveIndex {
     const q = exactMatch(o.query);
     if (!q) return { threads: [], words: [] };
     const limit = o.limit ?? 20;
+    const numbers = this.threadNumbers();
     const params: (number | string)[] = [q.match];
-    let where = this.filters(o, params);
+    let where = this.filters(o, params, numbers.n);
     const at = /^(-?\d+)\.(\d+)$/.exec(o.cursor ?? '');
     if (at) {
       where += ' AND (ts < ? OR (ts = ? AND rowid < ?))';
       params.push(Number(at[1]), Number(at[1]), Number(at[2]));
     }
-    params.push(limit + 1);
-    const found = this.db.prepare(`SELECT rowid, ts, kind, tool, off FROM docs WHERE docs MATCH ?${where} ORDER BY ts DESC, rowid DESC LIMIT ?`).all(...params) as DocRow[];
-    const idOf = this.idOf();
     const threads: ThreadHits[] = [];
-    for (const d of found.slice(0, limit)) {
-      const id = idOf(Math.floor(d.rowid / THREAD));
+    let shown = 0;
+    let last: DocRow | undefined;
+    let more = false;
+    let cut = false;
+    // The pieces of one event come together: one hit, the first piece's place.
+    let lastSeqKey = '';
+    for (const d of this.db.prepare(`SELECT rowid, ts, kind, tool FROM docs WHERE docs MATCH ?${where} ORDER BY ts DESC, rowid DESC`).iterate(...params) as Iterable<DocRow>) {
+      const n = Math.floor(d.rowid / THREAD);
+      const seq = Math.floor((d.rowid % THREAD) / PIECES);
+      const key = `${n}.${seq}`;
+      if (key === lastSeqKey) {
+        last = d;
+        continue;
+      }
+      if (shown >= limit) {
+        more = true;
+        break;
+      }
+      if (shown && o.deadline !== undefined && Date.now() > o.deadline) {
+        cut = more = true;
+        break;
+      }
+      lastSeqKey = key;
+      last = d;
+      const id = numbers.id.get(n);
       if (!id) continue;
-      const hit = this.hit(id, d, q.words);
+      shown++;
+      const hit = { ...this.hit(d, q.words), cursor: `${d.ts}.${d.rowid - (d.rowid % PIECES)}` };
       const lastThread = threads.at(-1);
       if (lastThread?.threadId === id) lastThread.hits.push(hit);
       else threads.push({ threadId: id, hits: [hit] });
     }
-    const last = found[limit - 1];
-    return { threads, words: q.words, ...(found.length > limit && last ? { next: `${last.ts}.${last.rowid}` } : {}) };
+    // Past every piece of the last event shown.
+    const next = more && last ? `${last.ts}.${last.rowid - (last.rowid % PIECES)}` : undefined;
+    return { threads, words: q.words, ...(next ? { next } : {}), ...(cut ? { cut } : {}) };
   }
 
-  private hit(id: string, d: DocRow, want: string[]): Hit {
-    const raw = this.rawAt(id, d);
-    let text: string | undefined;
-    if (raw !== undefined) {
-      // Only the part around the words is scrubbed again: an 8 MB result
-      // took seconds whole.
-      const [from, to] = around(raw, want, SNIPPET_SPAN);
-      text = this.scrubbed(raw.slice(from, to));
-    }
-    return { seq: d.rowid % THREAD, ts: d.ts, kind: d.kind, ...(d.tool ? { tool: d.tool } : {}), snippet: text === undefined ? '' : snippet(text, want) };
-  }
-
-  // An indexed event's text again, as it was before scrubbing.
-  private rawAt(id: string, d: DocRow): string | undefined {
-    if (d.kind.startsWith('withheld')) return undefined;
-    const e = readLineAt(this.file(id), d.off);
-    if (!e) return undefined;
-    const raw = e.type === 'tool.result' && e.truncated && e.blobPath ? (this.blobText(id, e.blobPath) ?? e.text ?? '') : eventText(e);
-    return raw.length > MAX_DOC_CHARS ? raw.slice(0, MAX_DOC_CHARS) : raw;
-  }
-
-  private scrubbed(text: string): string | undefined {
-    try {
-      return this.scrub(text);
-    } catch {
-      return undefined;
-    }
+  private hit(d: DocRow, want: string[]): Hit {
+    const kind = d.kind;
+    const text = kind.startsWith('withheld') ? '' : this.textAt(d.rowid);
+    return { seq: Math.floor((d.rowid % THREAD) / PIECES), ts: d.ts, kind, ...(d.tool ? { tool: d.tool } : {}), snippet: text ? snippet(text, want) : '' };
   }
 
   /**
    * Events fromSeq..toSeq as indexed (scrubbed, withheld tools named but
-   * empty), at most about `maxChars` of text; `charOffset` skips that many
-   * characters of the first event (as it is before scrubbing).
+   * empty), at most `maxChars` of text; `charOffset` skips that many
+   * characters of the first event.
    */
   range(id: string, fromSeq: number, toSeq: number, maxChars: number, charOffset = 0): RangeAnswer {
     const r = this.row(id);
     if (!r) return { events: [] };
     const base = r.n * THREAD;
-    const rows = this.db.prepare('SELECT rowid, ts, kind, tool, off FROM docs WHERE rowid BETWEEN ? AND ? ORDER BY rowid').all(base + Math.max(0, fromSeq), base + Math.min(THREAD - 1, toSeq)) as DocRow[];
-    const out: RangeAnswer['events'] = [];
+    const lo = base + Math.max(0, fromSeq) * PIECES;
+    const hi = base + Math.min(MAX_SEQ, toSeq) * PIECES + PIECES - 1;
+    const rows = this.read('SELECT rowid, ts, kind, tool FROM docs WHERE rowid BETWEEN ? AND ? ORDER BY rowid').all(lo, hi) as DocRow[];
+    const out: RangeEvent[] = [];
     let used = 0;
-    for (const d of rows) {
-      const seq = d.rowid - base;
+    for (let i = 0; i < rows.length; ) {
+      const d = rows[i];
+      const seq = Math.floor((d.rowid - base) / PIECES);
+      let j = i;
+      while (j < rows.length && Math.floor((rows[j].rowid - base) / PIECES) === seq) j++;
+      const pieces = rows.slice(i, j);
+      i = j;
       const left = maxChars - used;
       if (left <= 0) return { events: out, next: seq };
-      const raw = this.rawAt(id, d) ?? '';
-      const skip = out.length === 0 ? Math.min(charOffset, raw.length) : 0;
-      // Cut where a word ends, so no secret is scrubbed in halves.
-      const [from, to] = wordEdges(raw, skip, Math.min(raw.length, skip + left));
-      const piece = this.scrubbed(raw.slice(from, to)) ?? '[held back: the secret check failed]';
-      out.push({ seq, ts: d.ts, kind: d.kind, ...(d.tool ? { tool: d.tool } : {}), text: piece, ...(from ? { cut: from } : {}) });
-      used += piece.length + 80;
-      if (to < raw.length) return { events: out, next: seq, nextOffset: to };
+      const head = { seq, ts: d.ts, kind: d.kind, ...(d.tool ? { tool: d.tool } : {}) };
+      if (d.kind.startsWith('withheld')) {
+        out.push({ ...head, text: '' });
+        used += 80;
+        continue;
+      }
+      const skip = out.length === 0 ? charOffset : 0;
+      let pos = 0;
+      let text = '';
+      let rest = false;
+      for (let k = 0; k < pieces.length; k++) {
+        const t = this.textAt(pieces[k].rowid);
+        if (pos + t.length <= skip) {
+          pos += t.length;
+          continue;
+        }
+        const from = Math.max(0, skip - pos);
+        const room = left - text.length;
+        let end = Math.min(t.length, from + room);
+        // Never half a surrogate pair.
+        if (end < t.length && /[\uD800-\uDBFF]/.test(t[end - 1] ?? '')) end--;
+        text += t.slice(from, end);
+        pos += t.length;
+        if (end < t.length || (text.length >= left && k + 1 < pieces.length)) {
+          rest = true;
+          break;
+        }
+      }
+      out.push({ ...head, text, ...(skip ? { from: skip } : {}) });
+      used += text.length + 80;
+      if (rest) return { events: out, next: seq, nextOffset: skip + text.length };
     }
     return { events: out };
   }
 
-  /** For tb status and the replay: threads and documents in, and the file's size. */
+  /** For tb status and the replay: threads in, and the file's size. */
   stats(): { threads: number; bytes: number } {
-    const threads = (this.db.prepare('SELECT count(*) AS c FROM threads').get() as { c: number }).c;
+    const threads = (this.read('SELECT count(*) AS c FROM threads').get() as { c: number }).c;
     const page = this.db.prepare('PRAGMA page_count').get() as { page_count: number };
     const size = this.db.prepare('PRAGMA page_size').get() as { page_size: number };
     return { threads, bytes: page.page_count * size.page_size };
@@ -467,9 +689,45 @@ export class ArchiveIndex {
 
   /** A thread's first and last indexed event times (the replay's since and until). */
   span(id: string): { first?: number; last?: number } {
-    const r = this.db.prepare('SELECT first_ts, last_ts FROM threads WHERE id = ?').get(id) as { first_ts: number | null; last_ts: number | null } | undefined;
+    const r = this.read('SELECT first_ts, last_ts FROM threads WHERE id = ?').get(id) as { first_ts: number | null; last_ts: number | null } | undefined;
     return { ...(r?.first_ts != null ? { first: r.first_ts } : {}), ...(r?.last_ts != null ? { last: r.last_ts } : {}) };
   }
+}
+
+// What says an events file is still the one read up to `at`: its start and
+// the bytes just before `at`.
+function markOf(fd: number, at: number): string {
+  const h = crypto.createHash('sha256');
+  const take = (from: number, n: number) => {
+    const buf = Buffer.alloc(n);
+    const got = fs.readSync(fd, buf, 0, n, from);
+    h.update(buf.subarray(0, got));
+  };
+  take(0, Math.min(MARK_BYTES, at));
+  take(Math.max(0, at - MARK_BYTES), Math.min(MARK_BYTES, at));
+  return h.update(String(at)).digest('hex').slice(0, 32);
+}
+
+// Where to cut `text` near `want` (after a line, or else a space) so that
+// scrubbing either side apart gives what scrubbing them together does: no
+// value or key block runs across it. -1 when nowhere near is clean.
+export function cleanCut(text: string, want: number, scrub: (text: string) => string): number {
+  const clean = (c: number) => {
+    const l = text.slice(Math.max(0, c - SEAM), c);
+    const r = text.slice(c, c + SEAM);
+    return scrub(l) + scrub(r) === scrub(l + r);
+  };
+  const floor = Math.floor(want / 2);
+  for (const sep of ['\n', ' ']) {
+    let at = Math.min(want, text.length - 1);
+    for (let tries = 0; tries < 16; tries++) {
+      const i = text.lastIndexOf(sep, at);
+      if (i < floor) break;
+      if (clean(i + 1)) return i + 1;
+      at = i - SEAM / 16;
+    }
+  }
+  return -1;
 }
 
 // Lowest score first.
@@ -512,59 +770,34 @@ class MinHeap<T> {
   }
 }
 
-// Where around `want` a snippet comes from: the first place any of them is,
-// with room either side, on word edges.
-function around(text: string, want: string[], span: number): [number, number] {
-  if (text.length <= span) return [0, text.length];
-  const lower = text.toLowerCase();
-  let at = -1;
-  for (const w of want) {
-    const i = lower.indexOf(w);
-    if (i >= 0 && (at < 0 || i < at)) at = i;
-  }
-  const start = Math.max(0, (at < 0 ? 0 : at) - span / 2);
-  return wordEdges(text, start, Math.min(text.length, start + span));
-}
-
-// [from, to) moved out to the nearest whitespace (up to 16 KB each way), so
-// scrubbing a piece never sees half a value: a run longer than that is cut.
-export function wordEdges(text: string, from: number, to: number): [number, number] {
-  const reach = 16 * 1024;
-  let a = from;
-  if (a > 0) {
-    const lo = Math.max(0, a - reach);
-    const back = text.slice(lo, a).search(/\s\S*$/);
-    a = back >= 0 ? lo + back + 1 : lo;
-  }
-  let b = to;
-  if (b < text.length) {
-    const fwd = text.slice(b, b + reach).search(/\s/);
-    b = fwd >= 0 ? b + fwd : Math.min(text.length, b + reach);
-  }
-  return [a, b];
-}
-
 /**
  * Reads whole lines of events.ndjson from `from` up to `to`, handing each
  * event and its line's offset to `each`, until `stop` says so (checked
- * between lines). Returns where it got to: never into a line not yet whole.
+ * between lines). Where it got to, never into a line not yet whole, and
+ * whether it stopped with whole lines still to read. A line longer than
+ * MAX_LINE is passed over.
  */
-export function readLines(fd: number, from: number, to: number, each: (e: PersistedEvent, at: number) => void, stop: () => boolean = () => false): number {
+export function readLines(fd: number, from: number, to: number, each: (e: PersistedEvent, at: number) => void, stop: () => boolean = () => false): { at: number; stopped: boolean } {
   let at = from;
   let buf = Buffer.allocUnsafe(READ_CHUNK);
   while (at < to) {
-    const want = Math.min(buf.length, to - at);
-    const n = fs.readSync(fd, buf, 0, want, at);
+    const n = fs.readSync(fd, buf, 0, Math.min(buf.length, to - at), at);
     if (n <= 0) break;
     let start = 0;
-    let nl = buf.indexOf(0x0a, 0);
-    if (nl < 0 || nl >= n) {
-      // A line longer than the buffer: a bigger one, unless it's the end and not whole yet.
+    let nl = buf.subarray(0, n).indexOf(0x0a);
+    if (nl < 0) {
+      // The rest isn't a whole line yet.
       if (at + n >= to) break;
-      buf = Buffer.allocUnsafe(buf.length * 2);
+      if (buf.length >= MAX_LINE) {
+        const end = nextLineEnd(fd, at + n, to);
+        if (end < 0) break;
+        at = end + 1;
+        continue;
+      }
+      buf = Buffer.allocUnsafe(Math.min(buf.length * 2, MAX_LINE));
       continue;
     }
-    while (nl >= 0 && nl < n) {
+    while (nl >= 0) {
       const line = buf.toString('utf8', start, nl);
       const lineAt = at + start;
       start = nl + 1;
@@ -577,31 +810,23 @@ export function readLines(fd: number, from: number, to: number, each: (e: Persis
         }
         if (e) each(e, lineAt);
       }
-      if (stop()) return at + start;
-      nl = buf.indexOf(0x0a, start);
+      if (at + start < to && stop()) return { at: at + start, stopped: true };
+      const next = buf.subarray(start, n).indexOf(0x0a);
+      nl = next < 0 ? -1 : start + next;
     }
     at += start;
   }
-  return at;
+  return { at, stopped: false };
 }
 
-// The one event on the line at `off`.
-function readLineAt(file: string, off: number): PersistedEvent | undefined {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(file, 'r');
-    let size = 64 * 1024;
-    for (;;) {
-      const buf = Buffer.allocUnsafe(size);
-      const n = fs.readSync(fd, buf, 0, size, off);
-      const nl = buf.subarray(0, n).indexOf(0x0a);
-      if (nl >= 0) return JSON.parse(buf.toString('utf8', 0, nl)) as PersistedEvent;
-      if (n < size) return undefined;
-      size *= 4;
-    }
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
+function nextLineEnd(fd: number, from: number, to: number): number {
+  const buf = Buffer.allocUnsafe(READ_CHUNK);
+  for (let at = from; at < to; ) {
+    const n = fs.readSync(fd, buf, 0, Math.min(buf.length, to - at), at);
+    if (n <= 0) return -1;
+    const i = buf.subarray(0, n).indexOf(0x0a);
+    if (i >= 0) return at + i;
+    at += n;
   }
+  return -1;
 }

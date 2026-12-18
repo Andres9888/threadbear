@@ -54,7 +54,7 @@ import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
 import { above, ceilingMode, LEAST, leavesPlan, LOWERED_SINCE, PLAN_EXIT_REFUSED, raises, type Authority } from './access.ts';
 import { listMemberships } from './task-activity.ts';
-import { QUOTED, type ArchiveToolControl } from './archive-search.ts';
+import { ARCHIVE_OFF, QUOTED, type ArchiveToolControl } from './archive-search.ts';
 import { quotesUser, TASK_GUIDANCE, TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
@@ -2459,8 +2459,20 @@ export function buildThreadbearTools(
         ),
       ]
     : [];
-  // Every word of this computer's threads (archive-search.ts).
+  // Every word of this computer's threads (archive-search.ts): offered
+  // while the experiment is on as the session starts, and checked again at
+  // each call (switched off since, or this thread is one outside text or
+  // another runner started, which reads no other thread's tool output).
   const archive = opts.archive?.();
+  const archiveNow = async (): Promise<ArchiveToolControl> => {
+    const a = opts.archive?.();
+    if (!a) throw new Error(ARCHIVE_OFF);
+    const me = await control.get(selfId);
+    if (me.outside || (await threadTaint(me.startedBy, async (id) => control.get(id), me))) {
+      throw new Error("This thread was started from outside (an email, say) or at another runner's request, so it can't search or read other threads' tool calls. read_thread without fromSeq still shows their messages.");
+    }
+    return a;
+  };
   const archiveTools = archive
     ? [
         tool(
@@ -2476,7 +2488,7 @@ export function buildThreadbearTools(
             limit: z.number().int().min(1).max(50).optional().describe('Threads (ranked, default 10) or events (exact, default 20).'),
             cursor: z.string().optional().describe('From the last answer, for the next page.'),
           },
-          handle(async (args) => archive.search(selfId, args)),
+          handle(async (args) => (await archiveNow()).search(selfId, args)),
           { annotations: { readOnlyHint: true } },
         ),
       ]
@@ -2601,7 +2613,7 @@ export function buildThreadbearTools(
         const far = hit.other;
         if (archive && more.fromSeq !== undefined) {
           if (far) throw new Error(`"${far.t.title}" runs on ${far.runner}: reading its tool calls works on this computer's threads only for now. Leave fromSeq out to read its messages.`);
-          return archive.range(id, { fromSeq: more.fromSeq, ...(more.toSeq !== undefined ? { toSeq: more.toSeq } : {}), ...(more.charOffset !== undefined ? { charOffset: more.charOffset } : {}) });
+          return (await archiveNow()).range(id, { fromSeq: more.fromSeq, ...(more.toSeq !== undefined ? { toSeq: more.toSeq } : {}), ...(more.charOffset !== undefined ? { charOffset: more.charOffset } : {}) });
         }
         const remote = opts.remote?.();
         // Another runner's thread pages through the backend, in relay seqs

@@ -586,7 +586,7 @@ export function sendsOut(toolName: string): boolean {
 // it picked, so while it's held back they ask the user first too (Codex's
 // fourth and fifth reviews, 3 Dec 2026: closing each channel one by one
 // kept finding another).
-const OUTSIDE_FREE_TB = new Set(['end_turn', 'list_threads', 'read_thread', 'search_threads', 'list_accounts', 'list_schedules', 'list_projects', 'read_project', 'list_tasks', 'unpin', 'ask_secret', 'add_button', 'remember', 'propose_rule'].map((n) => `mcp__threadbear__${n}`));
+const OUTSIDE_FREE_TB = new Set(['end_turn', 'list_threads', 'read_thread', 'list_accounts', 'list_schedules', 'list_projects', 'read_project', 'list_tasks', 'unpin', 'ask_secret', 'add_button', 'remember', 'propose_rule'].map((n) => `mcp__threadbear__${n}`));
 export const OUTSIDE_TB_REASON = 'This thread read something from outside (an email), so anything it says to other threads, or changes for them, needs your OK until you write here.';
 // What asks the user while a thread is held back by outside content.
 function outsideAsks(toolName: string): boolean {

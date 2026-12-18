@@ -49,12 +49,12 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, type IndexedThread } from './archive-search.ts';
+import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, privateThread, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
-import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
+import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
@@ -1729,11 +1729,30 @@ async function main(): Promise<void> {
   });
   // Every word of this runner's own threads, searchable by its agents
   // (archive-search.ts, docs/archive-search-plan.md stage 1). Never in a
-  // box, and not on a dev runner's copy of the real data.
-  const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined =>
-    st && !st.rt.deleted && !movesRef?.gone(st.rec.id)
-      ? { id: st.rec.id, title: st.rec.title, cwd: st.rec.cwd, lastActivityAt: st.rec.lastActivityAt, projects: (st.rec.projects ?? []).map((p) => p.id), ...(st.rec.rewinds ? { rewinds: st.rec.rewinds } : {}), ...(st.rec.withheldSeqs ? { withheldSeqs: st.rec.withheldSeqs } : {}) }
-      : undefined;
+  // box, and not on a dev runner's copy of the real data. A thread in a
+  // private folder (or a worktree of one, or one that came from one) isn't
+  // in it, as nothing from there may go to a model.
+  // Each folder's answer kept a minute (and while the private list is the same).
+  const privateChecks = new Map<string, { at: number; key: string; private: boolean }>();
+  const searchable = (rec: ThreadRecord): boolean => {
+    const key = `${JSON.stringify(models.privateFolders())}\u0000${rec.cwd}\u0000${rec.handoff?.fromCwd ?? ''}\u0000${rec.moved?.fromCwd ?? ''}`;
+    if (rec.wasPrivate || rec.sample) return false;
+    const was = privateChecks.get(rec.id);
+    if (was && was.key === key && Date.now() - was.at < 60_000) return !was.private;
+    const isPrivate = privateThread(rec, (c) => models.isPrivateFolder(c), mainCheckoutPath);
+    if (privateChecks.size > 20_000) privateChecks.clear();
+    privateChecks.set(rec.id, { at: Date.now(), key, private: isPrivate });
+    return !isPrivate;
+  };
+  const asIndexed = (rec: ThreadRecord): IndexedThread => ({ id: rec.id, title: rec.title, cwd: rec.cwd, lastActivityAt: rec.lastActivityAt, projects: (rec.projects ?? []).map((p) => p.id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}), ...(rec.withheldSeqs ? { withheldSeqs: rec.withheldSeqs } : {}) });
+  const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined => (st && !st.rt.deleted && !movesRef?.gone(st.rec.id) && searchable(st.rec) ? asIndexed(st.rec) : undefined);
+  // Threads a draining runner still keeps: this runner indexes them, as that one no longer writes.
+  const keptIds = (): string[] => peers.summaries(['inbox', 'snoozed', 'archived']).map((t) => t.id).filter((id) => !runner.threads.has(id));
+  const keptThread = (id: string): IndexedThread | undefined => {
+    if (runner.threads.has(id) || !peers.find(id)) return undefined;
+    const rec = store.load(id);
+    return rec && searchable(rec) ? asIndexed(rec) : undefined;
+  };
   archiveSearch =
     box || copyOfReal
       ? undefined
@@ -1742,9 +1761,10 @@ async function main(): Promise<void> {
           log,
           on: () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT),
           known: scrubber.known,
-          scrub: (text) => scrubber.text(text),
-          threads: () => [...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []),
-          thread: (id) => indexedThread(runner.threads.get(id)),
+          scrub: scrubber.safeText,
+          threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
+          thread: (id) => indexedThread(runner.threads.get(id)) ?? keptThread(id),
+          kept: keptIds,
           projectIds: (q) => {
             const p = projects.find(q);
             return p ? [p.id] : [];
@@ -3017,7 +3037,7 @@ async function main(): Promise<void> {
     spareWeek.stop();
     mailWatch.stop();
     agentArchive.shutdown();
-    archiveSearch?.close();
+    await archiveSearch?.close();
     // A CLI started ahead for the Open Anything box (thread-ask.ts).
     models.stopWarm();
     recipes.stop();
@@ -3098,8 +3118,9 @@ async function main(): Promise<void> {
       spareWeek.stop();
       // And keeps Agent Archive's list and builds its sync (THREADBEAR-2J).
       agentArchive.stop();
-      // And keeps the thread index (its database is one writer's).
-      archiveSearch?.close();
+      // And writes the thread index (one writer at a time); this one's
+      // agents can still search it.
+      await archiveSearch?.stopWriting();
       // The app asks the new release from here on (thread-ask.ts).
       models.stopWarm();
       librarian.stop();

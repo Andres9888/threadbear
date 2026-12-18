@@ -481,6 +481,25 @@ export class KnownValues {
     return this.pattern;
   }
 
+  // A piece of a longer text, as mask() would do it in place: also a value
+  // that runs on into `before` or `after` (the text either side of the
+  // piece), which on its own it would only show half of.
+  maskBetween(text: string, before: string, after: string): string {
+    const re = this.compiled();
+    if (!re || (!before && !after)) return this.mask(text);
+    const lo = before.length;
+    const hi = lo + text.length;
+    let head = 0;
+    let tail = text.length;
+    for (const m of (before + text + after).matchAll(re)) {
+      const end = m.index + m[0].length;
+      if (m.index < lo && end > lo) head = Math.max(head, Math.min(end, hi) - lo);
+      if (m.index < hi && end > hi) tail = Math.min(tail, Math.max(m.index, lo) - lo);
+    }
+    if (head >= tail) return head || tail < text.length ? '[REDACTED]' : this.mask(text);
+    return `${head ? '[REDACTED]' : ''}${this.mask(text.slice(head, tail))}${tail < text.length ? '[REDACTED]' : ''}`;
+  }
+
   mask(text: string): string {
     const re = this.compiled();
     if (!re) return text;

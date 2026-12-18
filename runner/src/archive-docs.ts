@@ -13,32 +13,52 @@ import { outputOfJob, withholdPath, withholdReason } from './withhold.ts';
 
 export type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
 
-// A document about to go in: `text` is as the event has it (not yet
-// scrubbed), or `blob` names the file holding a cut tool result whole.
-export type RawDoc = { seq: number; ts: number; kind: DocKind; tool?: string; text: string; blob?: string; reason?: string };
+// A document about to go in, not yet scrubbed: `text` as the event has it,
+// a call's `input` (scrubbed field by field, as full sync does), or `blob`
+// naming the file that holds a cut tool result whole.
+export type RawDoc = { seq: number; ts: number; kind: DocKind; tool?: string; text: string; input?: Record<string, unknown>; blob?: string; reason?: string };
 
 // Tools a thread can have open before the oldest is forgotten (as full sync).
 const OPEN_PER_THREAD = 200;
 const SAFE_JOBS = 500;
 
 // A search's own answer: snippets of other threads, which would make every
-// thread that searched for a word look like one about it. A read_thread's
+// thread that searched for a word look like one about it. Threadbear's own
+// tool only (Gmail's search_threads is a mail search). A read_thread's
 // answer stays: on Mike's replay a thread that had read another was what an
 // agent went on to open in 3 of 79 searches.
-const COPY_TOOLS = /(?:^|__)search_threads$/;
+const COPY_TOOLS = /^(?:mcp__threadbear__)?search_threads$/;
 
-type Open = { seq: number; name: string; withheld?: string; background: boolean; docs: number[] };
+type Open = {
+  seq: number;
+  ts: number;
+  name: string;
+  title?: string;
+  input: Record<string, unknown>;
+  withheld?: string;
+  background: boolean;
+  // Diffs under it not given out yet.
+  diffs: RawDoc[];
+  // Given out at a turn's end with no answer yet: what went in.
+  sent?: number[];
+};
 
-/** One thread's withhold state, fed its events in order. */
+/**
+ * One thread's withhold state, fed its events in order from the first. As
+ * full sync's BodyCollector, a tool's call and diffs are given out only once
+ * it has finished (its result, or its turn's end), so a later diff of a
+ * secret file can still hold the whole tool back.
+ */
 export class DocBuilder {
   private open = new Map<string, Open>();
   private safeJobs = new Set<string>();
-  // Seqs indexed earlier that a later event showed must not be (a diff of a
-  // secret file under a call already in): the caller takes them out.
+  // Seqs given out earlier that a later event showed must not be (a diff of
+  // a secret file under a tool given out at its turn's end): the caller
+  // takes them out.
   readonly retract: { seq: number; reason: string; ts: number; tool: string }[] = [];
 
-  /** The document this event makes, if any. */
-  see(e: PersistedEvent): RawDoc | undefined {
+  /** The documents this event makes or finishes. */
+  see(e: PersistedEvent): RawDoc[] {
     const ts = Date.parse(e.ts) || 0;
     switch (e.type) {
       case 'user.message':
@@ -55,7 +75,7 @@ export class DocBuilder {
         return text(e.seq, ts, 'error', e.message);
       case 'action.run': {
         const why = withholdReason({ input: { command: e.command } });
-        if (why) return { seq: e.seq, ts, kind: 'withheld', tool: 'action', text: '', reason: why };
+        if (why) return [{ seq: e.seq, ts, kind: 'withheld', tool: 'action', text: '', reason: why }];
         return text(e.seq, ts, 'action', eventText(e));
       }
       case 'tool.call': {
@@ -63,30 +83,38 @@ export class DocBuilder {
         // Stopping a job prints nothing of what it printed.
         const job = /stop|kill/i.test(e.name) ? undefined : outputOfJob(input);
         const withheld = withholdReason(e) ?? (job !== undefined && !this.safeJobs.has(job) ? 'output of an earlier command' : undefined);
-        const o: Open = { seq: e.seq, name: e.name, background: input.run_in_background === true, docs: [], ...(withheld ? { withheld } : {}) };
+        const o: Open = { seq: e.seq, ts, name: e.name, input, background: input.run_in_background === true, diffs: [], ...(e.title ? { title: e.title } : {}), ...(withheld ? { withheld } : {}) };
         this.open.set(e.itemId, o);
         if (this.open.size > OPEN_PER_THREAD) this.open.delete(this.open.keys().next().value!);
-        if (withheld) return { seq: e.seq, ts, kind: 'withheld', tool: e.name, text: '', reason: withheld };
-        o.docs.push(e.seq);
-        return { seq: e.seq, ts, kind: 'call', tool: e.name, text: eventText(e) };
+        // Withheld: an empty row now, so read_thread can say why.
+        return withheld ? [withheldDoc(e.seq, ts, e.name, withheld)] : [];
       }
       case 'edit.diff': {
         const o = this.open.get(e.itemId);
         // From before anything here followed the thread: nothing says it's safe.
-        if (!o) return undefined;
+        if (!o) return [];
         const why = withholdPath(e.path);
         if (why && !o.withheld) {
           o.withheld = why;
-          for (const seq of o.docs) this.retract.push({ seq, reason: why, ts, tool: o.name });
-          o.docs = [];
+          o.diffs = [];
+          const out = [withheldDoc(o.seq, o.ts, o.name, why)];
+          for (const seq of o.sent ?? []) if (seq !== o.seq) this.retract.push({ seq, reason: why, ts, tool: o.name });
+          o.sent = undefined;
+          out.push(withheldDoc(e.seq, ts, o.name, why));
+          return out;
         }
-        if (o.withheld) return { seq: e.seq, ts, kind: 'withheld', tool: o.name, text: '', reason: o.withheld };
-        o.docs.push(e.seq);
-        return { seq: e.seq, ts, kind: 'diff', tool: o.name, text: eventText(e) };
+        if (o.withheld) return [withheldDoc(e.seq, ts, o.name, o.withheld)];
+        const doc: RawDoc = { seq: e.seq, ts, kind: 'diff', tool: o.name, text: eventText(e) };
+        if (o.sent) {
+          o.sent.push(e.seq);
+          return [doc];
+        }
+        o.diffs.push(doc);
+        return [];
       }
       case 'tool.result': {
         const o = this.open.get(e.itemId);
-        if (!o) return undefined;
+        if (!o) return [];
         this.open.delete(e.itemId);
         // A job started here that could be indexed: what's read of it later can too.
         if (!o.withheld && o.background) {
@@ -96,18 +124,39 @@ export class DocBuilder {
             this.safeJobs.add(id);
           }
         }
-        if (o.withheld) return { seq: e.seq, ts, kind: 'withheld', tool: o.name, text: '', reason: o.withheld };
-        if (COPY_TOOLS.test(o.name)) return undefined;
+        if (o.withheld) return [withheldDoc(e.seq, ts, o.name, o.withheld)];
+        const out = o.sent ? [] : this.finish(o);
+        if (COPY_TOOLS.test(o.name)) return out;
         const blob = e.truncated && e.blobPath ? e.blobPath : undefined;
-        return { seq: e.seq, ts, kind: 'result', tool: o.name, text: e.text ?? '', ...(blob ? { blob } : {}) };
+        out.push({ seq: e.seq, ts, kind: 'result', tool: o.name, text: e.text ?? '', ...(blob ? { blob } : {}) });
+        return out;
+      }
+      case 'turn.completed': {
+        // Tools with no answer yet (stopped, or still going in the
+        // background): what's known of them, and they stay open in case an
+        // answer comes after all.
+        const out: RawDoc[] = [];
+        for (const o of this.open.values()) if (!o.withheld && !o.sent) out.push(...this.finish(o));
+        return out;
       }
       default:
-        return undefined;
+        return [];
     }
+  }
+
+  private finish(o: Open): RawDoc[] {
+    const out: RawDoc[] = [{ seq: o.seq, ts: o.ts, kind: 'call', tool: o.name, text: [o.name, o.title].filter(Boolean).join('\n'), input: o.input }, ...o.diffs];
+    o.sent = out.map((d) => d.seq);
+    o.diffs = [];
+    return out;
   }
 }
 
-/** An event's words as the index has them (before scrubbing): the same for indexing and for a snippet or a read later. */
+function withheldDoc(seq: number, ts: number, tool: string, reason: string): RawDoc {
+  return { seq, ts, kind: 'withheld', tool, text: '', reason };
+}
+
+/** An event's words as the index has them, before scrubbing (a call's input is apart: inputText). */
 export function eventText(e: PersistedEvent): string {
   switch (e.type) {
     case 'user.message':
@@ -130,18 +179,20 @@ export function eventText(e: PersistedEvent): string {
   }
 }
 
-function text(seq: number, ts: number, kind: DocKind, t: string | undefined): RawDoc | undefined {
-  return t ? { seq, ts, kind, text: t } : undefined;
+function text(seq: number, ts: number, kind: DocKind, t: string | undefined): RawDoc[] {
+  return t ? [{ seq, ts, kind, text: t }] : [];
 }
 
 // A tool's input as words: each string or number with its key, so a path
 // or a command reads as it was typed (JSON would glue `\n` onto the next word).
+// Given it already scrubbed (scrubEveryString), which knows what a field's
+// name says about its value.
 export function inputText(v: unknown, key = '', out: string[] = [], depth = 0): string {
   if (depth > 8) return out.join('\n');
   if (typeof v === 'string') out.push(key ? `${key}: ${v}` : v);
   else if (typeof v === 'number' || typeof v === 'boolean') out.push(key ? `${key}: ${v}` : String(v));
   else if (Array.isArray(v)) for (const x of v) inputText(x, key, out, depth + 1);
-  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) inputText(x, k, out, depth + 1);
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) inputText(x, key ? `${key}.${k}` : k, out, depth + 1);
   return depth === 0 ? out.join('\n') : '';
 }
 
@@ -156,9 +207,17 @@ const WORD = /[\p{L}\p{N}\p{M}\p{Co}]+/gu;
 const MAX_WORDS = 32;
 
 export function words(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.toLowerCase().matchAll(WORD)) if (!out.includes(m[0])) out.push(m[0]);
-  return out;
+  return [...new Set(tokens(text))];
+}
+
+// Every word in order, repeats kept: a phrase's.
+function tokens(text: string): string[] {
+  return [...text.toLowerCase().matchAll(WORD)].map((m) => m[0]);
+}
+
+// As unicode61 compares them: without accents (café is cafe).
+export function fold(word: string): string {
+  return /^[\x00-\x7f]*$/.test(word) ? word.toLowerCase() : word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 function quoted(s: string): string {
@@ -166,19 +225,19 @@ function quoted(s: string): string {
 }
 
 /** Ranked mode: any of the words (one letter only when there's nothing longer), BM25 over them. */
-export function rankedMatch(query: string): { match: string; words: string[] } | undefined {
+export function rankedMatch(query: string, leaveOut: string[] = []): { match: string; words: string[] } | undefined {
   const all = words(query);
   const long = all.filter((w) => w.length >= 2);
-  const use = (long.length ? long : all).slice(0, MAX_WORDS);
+  const use = (long.length ? long : all).slice(0, MAX_WORDS).filter((w) => !leaveOut.includes(w));
   return use.length ? { match: use.map(quoted).join(' OR '), words: use } : undefined;
 }
 
-/** Exact mode: every word and every "quoted phrase", in any order (a phrase's words together). */
+/** Exact mode: every word and every "quoted phrase" (its words in order, repeats kept), in any order. */
 export function exactMatch(query: string): { match: string; words: string[] } | undefined {
   const parts: string[] = [];
   const all: string[] = [];
   const rest = query.replace(/"([^"]*)"/g, (_, phrase: string) => {
-    const w = words(phrase);
+    const w = tokens(phrase);
     if (w.length) {
       parts.push(quoted(w.join(' ')));
       all.push(...w);
@@ -190,7 +249,9 @@ export function exactMatch(query: string): { match: string; words: string[] } | 
     parts.push(quoted(w));
     all.push(w);
   }
-  return parts.length ? { match: parts.slice(0, MAX_WORDS).join(' AND '), words: [...new Set(all)] } : undefined;
+  // Every one has to be there, so none can quietly go.
+  if (parts.length > MAX_WORDS) throw new Error(`exact mode takes at most ${MAX_WORDS} words and phrases; this has ${parts.length}.`);
+  return parts.length ? { match: parts.join(' AND '), words: [...new Set(all)] } : undefined;
 }
 
 // The plan's lean to recent events: up to 30% more for one written today,
@@ -206,28 +267,37 @@ export function snippet(text: string, want: string[], width = 220): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   if (flat.length <= width) return flat;
   const hits: { at: number; w: number }[] = [];
-  const lower = flat.toLowerCase();
-  for (const m of lower.matchAll(WORD)) {
-    const w = want.indexOf(m[0]);
-    if (w >= 0) hits.push({ at: m.index, w });
-    if (hits.length > 5000) break;
+  const folded = want.map(fold);
+  // A common word's first few hundred only, so a rare one further on is still seen.
+  const per = new Array<number>(want.length).fill(0);
+  for (const m of flat.matchAll(WORD)) {
+    const w = folded.indexOf(fold(m[0]));
+    if (w >= 0 && per[w]++ < 300) hits.push({ at: m.index, w });
   }
   let start = 0;
   if (hits.length) {
-    // The window holding the most different words; the first such.
+    // The window holding the most different words, a rare one counting a
+    // little more than a common one; the first such.
+    const weight = per.map((n) => 1 + 1 / Math.max(1, n));
     let best = -1;
     let j = 0;
+    let score = 0;
     const seen = new Map<number, number>();
     for (let i = 0; i < hits.length; i++) {
-      seen.set(hits[i].w, (seen.get(hits[i].w) ?? 0) + 1);
+      const n = seen.get(hits[i].w) ?? 0;
+      if (!n) score += weight[hits[i].w];
+      seen.set(hits[i].w, n + 1);
       while (hits[i].at - hits[j].at > width - 40) {
-        const n = seen.get(hits[j].w)! - 1;
-        if (n) seen.set(hits[j].w, n);
-        else seen.delete(hits[j].w);
+        const left = seen.get(hits[j].w)! - 1;
+        if (left) seen.set(hits[j].w, left);
+        else {
+          seen.delete(hits[j].w);
+          score -= weight[hits[j].w];
+        }
         j++;
       }
-      if (seen.size > best) {
-        best = seen.size;
+      if (score > best + 1e-9) {
+        best = score;
         start = Math.max(0, hits[j].at - 40);
       }
     }
