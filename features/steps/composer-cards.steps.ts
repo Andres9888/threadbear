@@ -421,3 +421,35 @@ When('the next turn asks about the beta group again before a new question', asyn
     threadId: selection?.id, text: 'The agreement is sorted.', hz: 60, completed: { needs: 'you', asks },
   } });
 });
+
+// As the runner sends a rule card (rule-cards.ts): the whole change as one
+// sentence in `action`, for an app that can't draw the parts, and the parts.
+When('the next turn asks to replace one of my rules', async function (this: ThreadbearWorld) {
+  const { selection } = await this.app.dump();
+  const out = '- For a Slack link, run slack-read.';
+  const add = '- For a Slack link, try the connector first, then slack-read.';
+  const asks = [
+    {
+      action: `Replace this rule in your global rules: "${out}" with: "${add}"`,
+      options: ['Replace', 'Skip'],
+      rule: { title: 'Replace this rule in your global rules?', remove: [out], add: [add] },
+    },
+  ];
+  await this.app.do({ cmd: 'mock', method: 'stream', params: {
+    threadId: selection?.id, text: 'That rule is out of date.', hz: 60, completed: { needs: 'you', asks },
+  } });
+});
+
+const ruleLine = (kind: 'rule' | 'out' | 'in', words: string) => (d: Dump) => decisions(d).some((l) => l.trim() === `${kind}: ${words}`);
+
+Then('the rule card asks {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`the rule card asking "${title}"`, ruleLine('rule', title));
+});
+
+Then('the rule card takes out {string}', async function (this: ThreadbearWorld, line: string) {
+  await this.until(`the rule card taking out "${line}"`, ruleLine('out', line));
+});
+
+Then('the rule card puts in {string}', async function (this: ThreadbearWorld, line: string) {
+  await this.until(`the rule card putting in "${line}"`, ruleLine('in', line));
+});

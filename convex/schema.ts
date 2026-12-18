@@ -212,6 +212,11 @@ export const threadFields = {
         // one per option: the Mac's relay card draws the answers as rows with
         // these under them, as it does for its own runner's threads. Since API 64.
         optionNotes: v.optional(v.array(v.string())),
+        // A rule card's change in parts (the runner's rule-cards.ts), which an
+        // app draws in a block of its own in place of the ask's words: the
+        // question, the rule line taken out and the lines put in, each plain
+        // text. The words in `action` say all of it too. Since API 150.
+        rule: v.optional(v.object({ title: v.string(), remove: v.optional(v.array(v.string())), add: v.optional(v.array(v.string())) })),
         suggested: v.optional(v.number()),
         links: v.optional(v.array(v.object({ title: v.string(), url: v.string() }))),
         ticked: v.optional(v.boolean()),

@@ -63,6 +63,7 @@ export type Play = {
   watchEmail(): void;
   /** The agent proposes a standing rule (propose_rule), which the runner
    * puts on the card the turn ends with as an Add or Skip ask (rule-cards.ts). */
+  // A rule proposed for the global rules; with `replaces`, in place of those lines.
   proposeRule(line: string, replaces?: string[]): void;
   /** The agent calls end_turn with these args, and the turn ends. */
   endTurn(input: Record<string, unknown>, answerAll?: true): void;
@@ -248,8 +249,8 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         rules.set(id, { line, ...(replaces ? { replaces } : {}) });
         h.runner.ruleProposals ??= {
           change: (pid) => {
-            const r = rules.get(pid);
-            return r ? { id: pid, targetPath: 'global/RULES.md', lines: [r.line], waiting: [r.line], ...(r.replaces ? { replaces: r.replaces, retiring: r.replaces } : {}) } : undefined;
+            const rule = rules.get(pid);
+            return rule ? { id: pid, targetPath: 'global/RULES.md', lines: [rule.line], ...(rule.replaces ? { replaces: rule.replaces } : {}), waiting: [rule.line], pending: true } : undefined;
           },
           settle: () => ({ ok: true }),
           read: () => undefined,

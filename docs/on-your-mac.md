@@ -598,8 +598,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   (never another runner, a box or a dev runner). Until a `global/RULES.md`
   is approved it only reads `~/.claude/CLAUDE.md` and offers it as a
   proposal for one (once per text). From then on `~/.claude/CLAUDE.md` is
-  written from it, with a first line saying so (and that agents add a rule
-  with the propose_rule tool), atomically to the file's
+  written from it, with a first line saying so (and that agents add, change or
+  remove a rule with the propose_rule tool), atomically to the file's
   real path so links to it stay links, and each vault
   `global/rules/<name>.md` to `~/.claude/rule-topics/<name>.md` (removed
   only when a topic is emptied by an approval). `~/.claude/rules`, which
@@ -616,7 +616,7 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   runner starts, before each new session, after a rule proposal is approved
   or dismissed and once a minute, it reads those files back: an edit there
   is saved as a proposal in `memory-vault-proposals/` (an agent's
-  `propose_rule` saves its one line there as a signed `.append`; one over the size a
+  `propose_rule` saves its one change there, a line to add, or lines to replace or take out, as a signed `.append`; one over the size a
   proposal holds is moved whole into `vault-rules-kept/` in the data folder)
   and the file is written again. A file that has been made a link
   elsewhere is replaced by the file (where it led is left alone), and one it

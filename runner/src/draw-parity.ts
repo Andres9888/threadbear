@@ -40,6 +40,7 @@ export const FAMILIES: Record<string, string> = {
 };
 
 const NOT_YET = { no: 'Not drawn yet.' };
+const RULE_AS_WORDS = { no: "Not drawn yet: the ask's own words say the same change, whole, as one sentence." };
 const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake.' };
 
 export const DRAWN: Record<string, DrawRow> = {
@@ -86,6 +87,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'ask.taskId': { what: 'The task an ask was for, in a transcript from before project coordinators were removed', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },
   'ask.options': { what: 'Answers to pick from', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'choices' } },
   'ask.optionNotes': { what: 'What each answer does', ios: 'yes', android: 'yes', web: 'yes' },
+  'ask.rule': { what: "A rule card's change in a block of its own (the old rule struck through, the new one under it)", ios: RULE_AS_WORDS, android: RULE_AS_WORDS, web: RULE_AS_WORDS },
   'ask.suggested': { what: 'The suggested answer', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'suggestedIndex' } },
   'ask.where': { what: 'Where to do it', ios: { no: 'The runner leaves where out of what the backend sends, as the ask\'s paragraph already says it.' }, android: { no: 'The runner leaves where out of what the backend sends, as the ask\'s paragraph already says it.' }, web: { no: 'The runner leaves where out of what the backend sends, as the ask\'s paragraph already says it.' } },
   'ask.reply': { what: 'The reply it wants back', ios: 'yes', android: 'yes', web: 'yes' },

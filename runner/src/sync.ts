@@ -41,7 +41,7 @@ import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
-import type { AskViews } from './rule-cards.ts';
+import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
@@ -210,7 +210,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 147: phone:createTask takes details and threadId (Save as task on the phone and web).
 // API 148: the heartbeat's `taskBadge` (task-badge.ts), the Tasks count for the phone and web.
 // API 149: a note row carries `noteCard`, what its pill shows (note-card.ts).
-export const BACKEND_API_VERSION = 149;
+// API 150: an open card's asks carry `rule`, a rule card's change in parts.
+export const BACKEND_API_VERSION = 150;
 const TASK_BADGE_API_VERSION = 148;
 // From this one a note row (role "note") carries `noteCard`, so the phones
 // and the website draw its pill as the Mac does; before it the validator
@@ -374,6 +375,11 @@ const ASKS_API_VERSION = 14;
 // does), so the relay's card on a Mac draws them; an older backend's
 // validator doesn't know the field, so it gets the asks without.
 export const OPTION_NOTES_API_VERSION = 61;
+// From this one an ask keeps its `rule` (a rule card's change in parts,
+// rule-cards.ts), so another Mac draws the change in a block; an older
+// backend's validator doesn't know the field, so it gets the asks without,
+// and their words say the same.
+export const ASK_RULE_API_VERSION = 150;
 // From this backend version a project's picture goes up to file storage
 // (sync:iconUploadUrl, sync:setProjectIcon); an older backend gets the
 // project without it and the phone shows its symbol or first letter.
@@ -775,7 +781,7 @@ export type ThreadDoc = {
 // An open ask as the phone sees it (convex/schema.ts): no `where`, which the
 // paragraph already says, and only links the phone can open (web pages,
 // thread: and review:), as a file on the Mac can't be opened from there.
-export type PhoneAsk = { action: string; why?: string; reply?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: { title: string; url: string }[]; ticked?: boolean };
+export type PhoneAsk = { action: string; why?: string; reply?: string; options?: string[]; optionNotes?: string[]; rule?: { title: string; remove?: string[]; add?: string[] }; suggested?: number; links?: { title: string; url: string }[]; ticked?: boolean };
 
 // A text message, or one line for a tool call (role "tool", since backend
 // API 2): what the phone and the website show of a thread.
@@ -1401,7 +1407,9 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   // "off" goes up too, so Mike's own page for the link can offer Share again.
   if (t.share) doc.share = { access: t.share.access, slug: t.share.slug };
   if (t.asks?.length && t.asksSeq !== undefined) {
-    doc.asks = t.asks.map(toPhoneAsk);
+    // A rule card's words scrubbed as the rule they hold (ruleAskSent), here
+    // while the ask still says it's one: an older backend's row loses `rule`.
+    doc.asks = t.asks.map((a) => toPhoneAsk(scrub ? ruleAskSent(a, scrub) : a));
     doc.asksSeq = t.asksSeq;
   }
   if (next?.length) {
@@ -1524,7 +1532,7 @@ export const THREAD_DOC_SHAPE = {
   },
   earliestSeq: 1,
   share: { access: 1, slug: 1 },
-  asks: [{ action: 1, why: 1, reply: 1, options: 1, optionNotes: 1, suggested: 1, links: [{ title: 1, url: 1 }], ticked: 1 }],
+  asks: [{ action: 1, why: 1, reply: 1, options: 1, optionNotes: 1, rule: { title: 1, remove: 1, add: 1 }, suggested: 1, links: [{ title: 1, url: 1 }], ticked: 1 }],
   asksSeq: 1,
   next: 1,
   nextPick: 1,
@@ -1605,7 +1613,10 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
     delete out.nextPick;
     delete out.nextSuggested;
   } else if (v < OPTION_NOTES_API_VERSION) {
-    const { optionNotes: _notes, ...ask } = THREAD_DOC_SHAPE.asks[0];
+    const { optionNotes: _notes, rule: _rule, ...ask } = THREAD_DOC_SHAPE.asks[0];
+    out.asks = [ask];
+  } else if (v < ASK_RULE_API_VERSION) {
+    const { rule: _rule, ...ask } = THREAD_DOC_SHAPE.asks[0];
     out.asks = [ask];
   }
   const pa: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE.pendingApproval };
@@ -1650,6 +1661,9 @@ export function toPhoneAsk(a: OpenAsk): PhoneAsk {
     if (a.optionNotes?.length === a.options.length && a.optionNotes.some(Boolean)) out.optionNotes = a.optionNotes;
     if (a.suggested !== undefined) out.suggested = a.suggested;
   }
+  // A rule card's change in parts, as the runner made it (rule-cards.ts).
+  const rule = a.rule === undefined ? undefined : askRuleOf(a.rule);
+  if (rule) out.rule = rule;
   // Web pages, thread:<id> (another thread, which the phone and the web open
   // in place) and review:<id> (this thread's show_options review, which the
   // phone opens in its Reviews sheet); a file only opens on the Mac.
@@ -1657,6 +1671,28 @@ export function toPhoneAsk(a: OpenAsk): PhoneAsk {
   if (links?.length) out.links = links.map((l) => ({ title: l.title, url: l.url }));
   if (a.ticked) out.ticked = true;
   return out;
+}
+
+/**
+ * A rule card's ask as the backend gets it. Its words hold the rule with
+ * Markdown's characters escaped (rule-cards.ts literal), which can split a
+ * value the scrubbing would know (`ghp\_...`), so they're scrubbed as the
+ * plain text they stand for and escaped again when that changes them.
+ */
+export function ruleAskSent<A extends { action: string; rule?: unknown }>(a: A, scrub: (text: string) => string): A {
+  if (!a.rule) return a;
+  const action = throughEscapes(a.action, scrub);
+  return action === a.action ? a : { ...a, action };
+}
+
+// Words that may hold Markdown's characters escaped, scrubbed as what they
+// read as: as they are when that hides nothing, else the scrubbed reading,
+// escaped again.
+function throughEscapes(text: string, scrub: (text: string) => string): string {
+  const plain = unliteral(text);
+  if (plain === text) return text;
+  const safe = scrub(plain);
+  return safe === plain ? text : literal(safe);
 }
 
 // A phone send's `answers`, kept only when well formed.
@@ -1680,7 +1716,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1736,6 +1772,9 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   if (v < OPTION_NOTES_API_VERSION && out.asks?.some((a) => a.optionNotes)) {
     out.asks = out.asks.map(({ optionNotes: _notes, ...a }) => a);
   }
+  if (v < ASK_RULE_API_VERSION && out.asks?.some((a) => a.rule)) {
+    out.asks = out.asks.map(({ rule: _rule, ...a }) => a);
+  }
   if (v < ASKS_API_VERSION) {
     delete out.asks;
     delete out.asksSeq;
@@ -1788,7 +1827,12 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     return text.trim() ? { threadId, seq: e.seq, role: 'assistant', text, plan: true, ...turn, at: e.ts } : undefined;
   }
   if (e.type !== 'user.message' && e.type !== 'assistant.text') return undefined;
-  const clean = scrub(e.text);
+  // The asks a message answered lead its text in their own words, a rule
+  // card's with Markdown's characters escaped (rule-cards.ts literal),
+  // which would hide a value from the scrubbing: each goes as what it reads
+  // as (throughEscapes), in the text and in `answers`.
+  const answered = e.type === 'user.message' ? (e.answers ?? []).map((a) => ({ ...a, sent: throughEscapes(a.action, scrub) })) : [];
+  const clean = scrub(answered.reduce((text, a) => (a.sent === a.action ? text : text.split(a.action).join(a.sent)), e.text));
   const cut = clean.length > MESSAGE_CHARS ? clean.slice(0, MESSAGE_CHARS) + '\n\n[cut: the rest is on the Mac]' : clean;
   // Mike's own pictures stay on the Mac, so the phone and website get a line saying
   // there were some; a photo sent with no words would be an empty bubble.
@@ -1806,7 +1850,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
   // The asks it answered, scrubbed as its words are, so the phone draws
   // them as the Mac does (it finds them at the start of the text).
   if (e.type === 'user.message' && e.answers?.length) {
-    const answers = answersInText(text, e.answers.map((a) => ({ action: scrub(a.action), answer: scrub(a.answer) })));
+    const answers = answersInText(text, answered.map((a) => ({ action: scrub(a.sent), answer: scrub(a.answer) })));
     if (answers) doc.answers = answers;
   }
   // Why the runner sent its own message (a few words, "Codex answered"),
@@ -6596,23 +6640,28 @@ export class ConvexSync {
   // second review).
   private realAskAnswers(threadId: string, answers: AskAnswer[]): { answers: AskAnswer[]; views: AskViews } {
     const views: AskViews = {};
-    let asks: { action: string }[] | undefined;
+    let asks: OpenAsk[] | undefined;
     try {
       asks = this.deps.runner.get(threadId).asks;
     } catch {
       return { answers, views };
     }
     if (!asks?.length) return { answers, views };
+    const safe = this.scrubber.safeText;
+    // An ask's words as they went up, and whether those or any part of the
+    // rule it shows lost something on the way: then it wasn't seen whole.
+    const sent = (k: OpenAsk) => safe(ruleAskSent(k, safe).action);
+    const hidden = (k: OpenAsk) => sent(k) !== k.action || [k.rule?.title, ...(k.rule?.remove ?? []), ...(k.rule?.add ?? [])].some((x) => typeof x === 'string' && safe(x) !== x);
     const out = answers.map((a) => {
       const direct = asks.find((k) => k.action === a.action);
-      const seen = direct ? [direct] : asks.filter((k) => this.scrubber.safeText(k.action) === a.action);
+      const seen = direct ? [direct] : asks.filter((k) => sent(k) === a.action);
       if (seen.length > 1) {
         (views.unclear ??= []).push(...seen.map((k) => k.action));
         return a;
       }
       const ask = seen[0];
       if (!ask) return a;
-      if (this.scrubber.safeText(ask.action) !== ask.action) (views.partial ??= []).push(ask.action);
+      if (hidden(ask)) (views.partial ??= []).push(ask.action);
       return { ...a, action: ask.action };
     });
     return { answers: out, views };

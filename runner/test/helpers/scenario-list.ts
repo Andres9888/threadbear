@@ -189,11 +189,11 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'a revised rule, its Add or Skip ask naming the line it replaces',
-    shows: ['Add this rule to your global rules, in place of "- Lint before landing.": "- Lint and test before landing."', 'Add', 'Skip'],
+    name: 'a rule the agent proposed in place of an old one, as a Replace or Skip ask with the change in parts',
+    shows: ['I proposed the new Slack rule.', 'Replace this rule in your global rules: "- Run slack-read for Slack." with: "- For Slack, use the connector first."', 'Replace', 'Skip'],
     play: (p) => {
-      p.proposeRule('- Lint and test before landing.', ['- Lint before landing.']);
-      p.say('I proposed the revised rule.');
+      p.proposeRule('- For Slack, use the connector first.', ['- Run slack-read for Slack.']);
+      p.say('I proposed the new Slack rule.');
       p.endTurn({ needs: 'nothing' });
     },
   },

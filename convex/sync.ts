@@ -922,6 +922,11 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   if (docBytes(out) > CAP.threadDoc && Array.isArray(out.asks) && out.asks.some((a: any) => a?.optionNotes)) {
     out.asks = out.asks.map(({ optionNotes: _notes, ...a }: any) => a);
   }
+  // A rule card's parts go next: its words say the same, as one sentence.
+  const withRule: Record<string, unknown>[] = Array.isArray(out.asks) ? out.asks : [];
+  if (docBytes(out) > CAP.threadDoc && withRule.some((a) => a?.rule)) {
+    out.asks = withRule.map(({ rule: _rule, ...a }) => a);
+  }
   // Keep nextPick/nextSuggested coherent with next (runner-key hygiene).
   if (!Array.isArray(out.next) || out.next.length < 2 || out.nextPick !== 'one') {
     delete out.nextPick;

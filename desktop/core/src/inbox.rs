@@ -370,6 +370,19 @@ pub struct OpenAsk {
     pub reply: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::optional_list")]
     pub links: Option<Vec<Value>>,
+    /// A rule card's change in parts; a one-line preview says its short
+    /// question in place of `action`, which holds the whole rule with
+    /// Markdown's characters escaped.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub rule: Option<OpenAskRule>,
+}
+
+/// The part of an ask's `rule` a preview needs.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OpenAskRule {
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub title: String,
 }
 
 /// Puts back the row a failed optimistic change replaced (`before`), but
@@ -424,6 +437,15 @@ pub fn keep_local_marks(new: &mut ThreadSummary, old: Option<&ThreadSummary>) {
 }
 
 impl OpenAsk {
+    /// Its words for a one-line preview: a rule card's short question.
+    pub fn preview_words(&self) -> &str {
+        self.rule
+            .as_ref()
+            .map(|rule| rule.title.as_str())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(&self.action)
+    }
+
     /// Where it's to be done, in plain words (`plainWhere`).
     pub fn where_text(&self) -> Option<String> {
         self.place
@@ -1094,7 +1116,7 @@ pub fn notification_words(t: &ThreadSummary) -> (String, String) {
         .asks
         .as_ref()
         .and_then(|asks| asks.iter().find(|a| a.ticked != Some(true)))
-        .map(|a| crate::sidebar::preview_plain(&a.action))
+        .map(|a| crate::sidebar::preview_plain(a.preview_words()))
     {
         action
     } else if t.preview.is_empty() {

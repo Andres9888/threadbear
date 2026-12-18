@@ -205,7 +205,7 @@ import { reachedApi } from './net-wait.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
 import { archivedNote, hibernatedNote, scheduledNote, unarchivedNote, unscheduledNote, wokenNote } from './place-notes.ts';
 import { VAULT_VIEW_ACTIVE_MS, type RuleProposalNote, type VaultBrief } from './memory-vault.ts';
-import { partialNote, ruleAsks, ruleAskSettled, ruleBinding, ruleBindingHolds, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, unclearNote, type AskViews, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
+import { unliteral, partialNote, pickButton, ruleAsks, ruleAskSettled, ruleBinding, ruleBindingHolds, ruleCarded, ruleNewsLine, rulePick, sameAsk, settleRuleAsk, unclearNote, type AskViews, type RuleAsk, type RuleProposalHost } from './rule-cards.ts';
 
 export type Notification =
   | { method: 'thread.updated'; params: { thread: ThreadSummary } }
@@ -3138,7 +3138,8 @@ export class Runner {
     if (opts.scheduleId) msg.scheduleId = opts.scheduleId;
     if (opts.preserveSchedule !== undefined) msg.preserveSchedule = opts.preserveSchedule;
     if (opts.scheduledSince !== undefined) msg.scheduledSince = opts.scheduledSince;
-    if (opts.answers?.length) msg.answers = opts.answers;
+    // Without the parts an app says it drew (`rule`): those were for the check above.
+    if (opts.answers?.length) msg.answers = opts.answers.map((a) => ({ action: a.action, answer: a.answer }));
     if (opts.editOf) msg.editOf = opts.editOf;
     // Every message this release queues says its ceiling ('full' for none),
     // so one with none at all is from an older release (legacyCeiling).
@@ -6379,7 +6380,25 @@ export class Runner {
     const theirs = said?.needs === 'you' ? (said.asks ?? []) : [];
     const all = ruleAsks(turn.ruleProposals, this.ruleProposals, 0);
     const own = theirs.filter((a) => !all.held.some((h) => sameAsk(h, a.action)));
-    const { asks, held, left } = ruleAsks(turn.ruleProposals, this.ruleProposals, own.length, MAX_ASKS - own.length);
+    const { asks, held, left, over } = ruleAsks(turn.ruleProposals, this.ruleProposals, own.length, MAX_ASKS - own.length);
+    // One made already, or whose line changed while the turn ran so it
+    // can't be made as proposed: it goes, and its agent hears, rather than
+    // waiting unseen in Librarian. Then any other thread's card for it.
+    if (over.length) {
+      this.settlingRules = true;
+      try {
+        for (const x of over) this.ruleProposals.settle(x.id, false);
+      } finally {
+        this.settlingRules = false;
+      }
+      st.rec.ruleNews = [...(st.rec.ruleNews ?? []), ...over.map((x) => x.note)];
+      // Never this turn's end for another thread's card.
+      try {
+        this.syncRuleAsks();
+      } catch (e) {
+        this.log.warn("another thread's rule card couldn't be settled", { error: String((e as Error)?.message ?? e) });
+      }
+    }
     // Only ones propose_rule said would have a card: the rest it said wait in Librarian.
     const unsaid = left.filter((id) => turn.ruleProposals!.some((n) => n.id === id && n.told)).length;
     if (unsaid) st.rec.ruleNews = [...(st.rec.ruleNews ?? []), `Your card had no room for ${unsaid === 1 ? 'the rule' : `${unsaid} rules`} you proposed, so ${unsaid === 1 ? 'it waits' : 'they wait'} in Librarian > Memory for the user to approve there: tell them.`];
@@ -6412,19 +6431,19 @@ export class Runner {
       for (const a of answers) {
         // The first of its words still open on the card as the runner put it up.
         const held = open.items.find((h) => !taken.has(h.index) && open_(h) && sameAsk(h, a.action));
-        const pick = held ? rulePick(a.answer) : undefined;
+        const pick = held ? rulePick(a.answer, held) : undefined;
         if (!held || !pick) continue;
         taken.add(held.index);
         if (!ruleBindingHolds(host, rec.id, open.seq, held)) {
           this.log.warn("a rule card's binding doesn't hold; nothing was changed", { threadId: rec.id, proposal: held.id });
-          notes.push(`The user picked ${pick === 'add' ? 'Add' : 'Skip'} on a rule card, but the card's record was changed on disk, so nothing was changed and it waits in Librarian > Memory. Tell the user.`);
+          notes.push(`The user picked ${pickButton(pick, held)} on a rule card, but the card's record was changed on disk, so nothing was changed and it waits in Librarian > Memory. Tell the user.`);
           continue;
         }
-        if (pick === 'add' && views.partial?.some((v) => sameAsk(held, v))) {
+        if (pick === 'apply' && views.partial?.some((v) => sameAsk(held, v))) {
           notes.push(partialNote(held));
           continue;
         }
-        const out = settleRuleAsk(held, pick, host, card.asks![held.index]!.action);
+        const out = settleRuleAsk(held, pick, host, card.asks![held.index]!, { action: a.action, options: a.options, rule: a.rule, extras: a.extras });
         if (out.refused) this.log.warn("a rule card's proposal isn't what it showed; nothing was changed", { threadId: rec.id, proposal: held.id });
         notes.push(out.note);
         if (out.resolved) resolved.push(held.index);
@@ -6446,17 +6465,31 @@ export class Runner {
   syncRuleAsks(): void {
     const host = this.ruleProposals;
     if (!host || host.on?.() === false || this.settlingRules) return;
+    const dismiss = new Set<string>();
+    const done: { st: ThreadState; settled: { index: number; note: string }[] }[] = [];
+    // Every thread's card read first, so two with a card for one proposal hear the same.
     for (const st of this.threads.values()) {
       const { rec, rt } = st;
       const open = rec.ruleAsks;
       const card = rec.needs;
       if (!open || rt.deleted || !card?.asks || open.seq !== card.seq || card.seq !== rec.lastTurnCompletedSeq) continue;
       const settled = open.items.flatMap((h) => {
-        const note = card.resolved?.includes(h.index) || !ruleBindingHolds(host, rec.id, open.seq, h) ? undefined : ruleAskSettled(h, host);
-        return note ? [{ index: h.index, note }] : [];
+        const came = card.resolved?.includes(h.index) || !ruleBindingHolds(host, rec.id, open.seq, h) ? undefined : ruleAskSettled(h, host);
+        if (came?.dismiss) dismiss.add(h.id);
+        return came ? [{ index: h.index, note: came.note }] : [];
       });
-      if (!settled.length) continue;
-      rec.ruleNews = [...(rec.ruleNews ?? []), ...settled.map((x) => x.note)];
+      if (settled.length) done.push({ st, settled });
+    }
+    // One that can't be made as its card showed it any more goes from
+    // Librarian too (its dismissal publishes, which mustn't come back here).
+    this.settlingRules = true;
+    try {
+      for (const id of dismiss) host.settle(id, false);
+    } finally {
+      this.settlingRules = false;
+    }
+    for (const { st, settled } of done) {
+      st.rec.ruleNews = [...(st.rec.ruleNews ?? []), ...settled.map((x) => x.note)];
       this.resolveAsks(st, settled.map((x) => x.index));
     }
   }
@@ -7098,7 +7131,11 @@ export class Runner {
     st.rec.lastSeq = event.seq;
     st.rec.updatedAt = event.ts;
     if (body.type === 'user.message') {
-      const asked = askedLine(body, st.rec.reviews);
+      // A rule card's words as the plain text they stand for (they hold
+      // Markdown's characters escaped, which the sidebar would show and a
+      // cut or the scrubbing on the way to the backend would read wrong).
+      const ruleWords = (body.answers ?? []).filter((a) => st.rec.ruleAsks?.items.some((h) => sameAsk(h, a.action)));
+      const asked = askedLine(ruleWords.length ? { ...body, text: ruleWords.reduce((text, a) => text.split(a.action).join(unliteral(a.action)), body.text) } : body, st.rec.reviews);
       if (asked) st.rec.asked = asked;
     }
     // Same-link matching (cross-thread.ts): a message typed or sent by a

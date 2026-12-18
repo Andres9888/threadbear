@@ -194,7 +194,8 @@ function threadbearTitle(tool: string, input: Record<string, unknown>): string {
     case 'remember':
       return `Remember: ${firstLine(str(input.hook) || str(input.topic), 80)}`;
     case 'propose_rule':
-      return `Propose a ${[input.replaces].flat().some(Boolean) ? 'revised ' : ''}rule${str(input.topic).trim() ? ` for topic ${firstLine(str(input.topic), 40)}` : ''}: ${firstLine(str(input.rule), 80)}`;
+      // With `replaces`: a rule in place of those lines, or the lines taken out.
+      return `Propose ${![input.replaces].flat().some(Boolean) ? 'a rule' : str(input.rule).trim() ? 'a revised rule' : 'removing a rule'}${str(input.topic).trim() ? ` for topic ${firstLine(str(input.topic), 40)}` : ''}: ${firstLine(str(input.rule).trim() || str([input.replaces].flat()[0]), 80)}`;
     default:
       return `threadbear: ${tool}`;
   }

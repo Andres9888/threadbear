@@ -686,4 +686,10 @@
 //    return it. A kind the backend doesn't know is kept as "other", and the
 //    card only on a note. A runner sends it only to a backend of 149 or
 //    later; an app given a note without one draws a plain pill.
-export const API_VERSION = 149;
+// 150: an open card's asks can carry `rule` ({ title, remove?, add? }), a
+//    rule card's change in parts (a rule added, or one line of the rules
+//    replaced or taken out), so a Mac reading another runner's thread draws
+//    it in a block as it does for its own runner's. The ask's `action` still
+//    says all of it, for an app that draws the words alone. An older runner
+//    sends none, and an older backend gets the asks without.
+export const API_VERSION = 150;
