@@ -31,7 +31,7 @@ import { withholdPath, withholdReason } from './withhold.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
-import type { UploadState } from './archive-index.ts';
+import type { Refusal, UploadState } from './archive-index.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -48,6 +48,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
   | { kind: 'uploadState' }
+  | { kind: 'refusal'; threadId: string; refusal?: Refusal }
   | { kind: 'clearRedo'; threadId: string; redo?: number; again?: number }
   | { kind: 'cleared'; threadId: string }
   | { kind: 'sent'; marks: [string, number][]; doubt?: boolean }
@@ -350,7 +351,8 @@ export class ArchiveSearch implements ArchiveToolControl {
         ...(deps.now ? { now: deps.now } : {}),
         ...(text.limits ? { limits: text.limits } : {}),
         source: {
-          state: () => this.index.call<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdUntil?: number }>({ kind: 'uploadState' }, 30_000),
+          state: () => this.index.call<{ threads: UploadState[]; excluded: string[]; uncleared: string[]; holdMs?: number }>({ kind: 'uploadState' }, 30_000),
+          refusal: (threadId, refusal) => this.index.call<void>({ kind: 'refusal', threadId, ...(refusal ? { refusal } : {}) }, 30_000),
           // The values known this moment go first (the worker reads its
           // messages in order), so the stretch is masked with every one.
           chunk: (a) => {

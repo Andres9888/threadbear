@@ -43,6 +43,9 @@ let scan: { cursor: ScanCursor; found: (text: string, before: string, after: str
 // changed, or at most this often (a thread whose index caught up to its mark).
 let scanMaybe = true;
 let scanAskedAt = 0;
+// A look whose thread is part read waits this long before it's tried again.
+let scanWaitUntil = 0;
+const SCAN_WAIT_MS = 1000;
 const SCAN_ASK_MS = 5000;
 // Of the slices while live threads are being indexed, the look gets at least one in this many.
 const SCAN_SHARE = 4;
@@ -84,7 +87,7 @@ function scanFor(cov: number): (text: string, before: string, after: string) => 
 }
 
 function scanDue(): boolean {
-  if (scan) return true;
+  if (scan) return Date.now() >= scanWaitUntil;
   if (!index || (!scanMaybe && Date.now() - scanAskedAt < SCAN_ASK_MS)) return false;
   scanMaybe = false;
   scanAskedAt = Date.now();
@@ -220,7 +223,10 @@ function answer(req: ArchiveRequest): unknown {
     case 'status':
       return stats();
     case 'uploadState':
-      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdUntil: index.holdUntil() };
+      return { threads: index.uploadState(), excluded: index.excludedIds(), uncleared: index.unclearedIds(), holdMs: index.holdLeft() };
+    case 'refusal':
+      index.noteRefusal(req.threadId, req.refusal);
+      return undefined;
     case 'clearRedo':
       index.clearRedo(req.threadId, req.redo, req.again);
       return undefined;
@@ -322,7 +328,7 @@ async function pump(): Promise<void> {
     }
     // Values the archive's text in Convex may not have been masked with,
     // before the backfill: until it's looked, Convex may hold one.
-    if (scan) {
+    if (scan && scanning) {
       liveTurns = 0;
       const s = scan;
       try {
@@ -331,7 +337,10 @@ async function pump(): Promise<void> {
           scan = undefined;
           scanMaybe = true;
           statusDue = true;
-        } else s.cursor = next;
+        } else {
+          s.cursor = next;
+          if (next.waiting) scanWaitUntil = Date.now() + SCAN_WAIT_MS;
+        }
       } catch (e) {
         scan = undefined;
         post({ log: `looking for newly learned values failed: ${e instanceof Error ? e.message : String(e)}` });

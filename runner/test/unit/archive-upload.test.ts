@@ -312,8 +312,10 @@ class FakeBackend {
   }
   // Every thread closed (being cleared): asked about, and never uploaded.
   closedAll = false;
+  asked: string[] = [];
   async thread(threadId: string): Promise<TextThreadAnswer> {
     this.calls.push('thread');
+    this.asked.push(threadId);
     if (this.closedAll) return { closed: true };
     if (this.notMine.has(threadId)) return { refused: "not this runner's thread" };
     const m = this.stored.get(threadId);
@@ -342,9 +344,10 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
     // A test's own list of private threads, or the index's (all of them may have text in Convex).
     state: async () => {
       const ex = excluded ? excluded() : index.excludedIds();
-      const holdUntil = index.holdUntil();
-      return { threads: index.uploadState(), excluded: ex, uncleared: excluded ? ex : index.unclearedIds(), ...(holdUntil !== undefined ? { holdUntil } : {}) };
+      const holdMs = index.holdLeft();
+      return { threads: index.uploadState(), excluded: ex, uncleared: excluded ? ex : index.unclearedIds(), ...(holdMs !== undefined ? { holdMs } : {}) };
     },
+    refusal: async (id, r) => index.noteRefusal(id, r),
     chunk: async (a) => {
       const c = index.chunk(a.threadId, a.from, a.to, { maxChars: a.maxChars, maxBlock: a.maxBlock, maxBytes: a.maxFile, maxEvent: a.maxEvent });
       if (!c) return undefined;
@@ -1231,6 +1234,7 @@ test("an index made again under an uploader whose marks are cached: a stretch pa
     clearRedo: (id, redo, again) => source(current).clearRedo(id, redo, again),
     cleared: (id) => source(current).cleared(id),
     sent: (marks, doubt) => source(current).sent(marks, doubt),
+    refusal: (id, r) => source(current).refusal(id, r),
   };
   const u = uploader({ index, backend: () => be.api, source: src });
   await u.run();
@@ -1276,7 +1280,7 @@ test('a value missing at a start is waited for a few minutes: nothing built with
   // Started again, a folder's values not read yet.
   known.adopt([SECRET]);
   const again = openIndex(dbFile, threadsDir, known, o);
-  assert.equal(again.holdUntil(), clock.t + 3 * 60_000);
+  assert.equal(again.holdLeft(), 3 * 60_000);
   assert.equal(again.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 }), undefined, 'waits for it');
   // A value learned meanwhile (a key rotated): looked for at once in a thread already looked at for the missing one.
   learn(again, known, [SECRET, NEXT]);
@@ -1287,13 +1291,13 @@ test('a value missing at a start is waited for a few minutes: nothing built with
   clock.t += 60_000;
   learn(again, known, [SECRET, LATE, NEXT]);
   assert.equal(again.epochOf(LATE), 1, 'back with its epoch');
-  assert.equal(again.holdUntil(), undefined);
+  assert.equal(again.holdLeft(), undefined);
   assert.equal(again.scanNext(), undefined, 'nothing to look at again');
   assert.ok(again.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 }));
   // After the first minutes, a value gone holds nothing back: forgotten at the next stretch, and back it's new.
   clock.t += 3 * 60_000;
   learn(again, known, [SECRET, NEXT]);
-  assert.equal(again.holdUntil(), undefined);
+  assert.equal(again.holdLeft(), undefined);
   assert.ok(again.chunk(A, 0, 2, { maxChars: 1 << 30, maxBlock: 9 << 20 }));
   learn(again, known, [SECRET, LATE, NEXT]);
   assert.ok(again.epochOf(LATE)! > epoch);
@@ -1498,4 +1502,147 @@ test("a thread whose settled stays below what Convex may hold is still looked at
   scanAll(index, known);
   assert.equal(stateOf(index, A)!.redo, s.settled + 1);
   assert.equal(index.scanNext(), undefined);
+  // Seen to (its drop goes): a value learned later doesn't redo it again.
+  index.clearRedo(A, s.settled + 1);
+  learn(index, known, [LATE, NEXT]);
+  scanAll(index, known);
+  assert.equal(stateOf(index, A)!.redo, undefined);
+});
+
+// ---- review round 5
+
+const many = (threadsDir: string, n: number, tag: string) =>
+  Array.from({ length: n }, (_, i) => {
+    const id = `55555555-${tag}-4000-8000-${String(i).padStart(12, '0')}`;
+    new Thread(threadsDir, id).add(user(`thread ${i}`));
+    return id;
+  });
+
+test("threads Convex won't take: a few asked a look, whatever the answer throws; the refusal is remembered across restarts and asked again only after a day or more, spread out, or once a thread moves on", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const ids = many(threadsDir, 30, 'eeee');
+  for (const id of ids) index.catchUp(id);
+  const be = new FakeBackend();
+  be.notMine = new Set(ids);
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.ok(be.asked.length > 0 && be.asked.length <= 8, `${be.asked.length} asked in one look`);
+  for (let i = 0; i < 20 && new Set(be.asked).size < 30; i++) {
+    clock.t += 30_000;
+    const before = be.asked.length;
+    await u.run();
+    assert.ok(be.asked.length - before <= 8);
+  }
+  assert.equal(new Set(be.asked).size, 30);
+  // Hours on, and after a restart: none asked again.
+  clock.t += 3 * 3600_000;
+  const before = be.asked.length;
+  await uploader({ index, backend: () => be.api, clock }).run();
+  assert.equal(be.asked.length, before);
+  // Spread over the next day, never all at once.
+  const untils = (index.db.prepare('SELECT until - at AS wait FROM refusals').all() as { wait: number }[]).map((r) => r.wait);
+  assert.equal(untils.length, 30);
+  assert.ok(untils.every((w) => w >= 12 * 3600_000 && w < 24 * 3600_000));
+  assert.ok(Math.max(...untils) - Math.min(...untils) > 4 * 3600_000);
+  // One with new events: asked again (sync may have given Convex its row).
+  const moving = new Thread(threadsDir, ids[0]!);
+  moving.seq = 1;
+  moving.add(user('more'));
+  index.catchUp(ids[0]!);
+  const u2 = uploader({ index, backend: () => be.api, clock });
+  await u2.run();
+  assert.deepEqual(be.asked.slice(before), [ids[0]]);
+  // Refused again, now twice in a row: a longer wait.
+  assert.ok(stateOf(index, ids[0]!)!.refusal!.tries === 2);
+  // Accepted at last: forgotten.
+  be.notMine.delete(ids[1]!);
+  clock.t += 25 * 3600_000;
+  await u2.run();
+  assert.equal(stateOf(index, ids[1]!)?.refusal, undefined);
+});
+
+test('a fault after an upload uses up the share like any stretch', async () => {
+  const { index, threadsDir } = setup();
+  const others = many(threadsDir, 6, 'ffff');
+  for (const id of others) index.catchUp(id);
+  // The newest, first in line: three stretches, the second fails to build.
+  const x = new Thread(threadsDir, A);
+  x.add(user('one'), user('two'), user('three'), user('four'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  for (const id of [A, ...others]) be.stored.set(id, { threadId: id, throughSeq: 0, rules: SCRUB_RULES_VERSION });
+  be.stored.set(A, { threadId: A, throughSeq: 0, rules: SCRUB_RULES_VERSION });
+  const src = source(index);
+  let built = 0;
+  const u = uploader({ index, backend: () => be.api, limits: { chunkChars: 1 }, source: { ...src, chunk: async (a) => (a.threadId === A && ++built === 2 ? { fault: 'inflate: bad code' } : src.chunk(a)) } });
+  await u.run();
+  const added = be.calls.filter((c) => c.startsWith('addText')).length;
+  assert.equal(added, 4, `${added} stretches in a look of four`);
+});
+
+test("after a stale answer the index hears at once, even when that was the look's last stretch", async () => {
+  const { index, threadsDir } = setup([SECRET]);
+  const t = new Thread(threadsDir, A);
+  t.add(user('one'), user('two'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  // Three newer threads, all up already.
+  const newer = ['66666666-aaaa-4000-8000-000000000001', '66666666-aaaa-4000-8000-000000000002', '66666666-aaaa-4000-8000-000000000003'].map((id) => new Thread(threadsDir, id));
+  for (const n of newer) {
+    for (let i = 0; i < 8; i++) n.add(user(`n ${i}`));
+    index.catchUp(n.id);
+    be.stored.set(n.id, { threadId: n.id, throughSeq: 8, rules: SCRUB_RULES_VERSION });
+  }
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  // Each has one more stretch to send, before A's in line.
+  for (const n of newer) {
+    n.add(user('one more'));
+    index.catchUp(n.id);
+  }
+  be.rows.push({ threadId: A, fromSeq: 3, toSeq: 4, part: 0, storageId: 'elsewhere', sha256: 'x' });
+  be.stored.set(A, { threadId: A, throughSeq: 4, rules: SCRUB_RULES_VERSION });
+  t.add(user('three'), user('four'), user('five'));
+  index.catchUp(A);
+  // Its marks as cached a moment ago: A's still says 2. A's stale stretch is the look's fourth, its last.
+  await u.run();
+  assert.ok(be.calls.includes('addText 3'));
+  assert.equal((index.db.prepare('SELECT cov FROM threads WHERE id = ?').get(A) as { cov: number }).cov, 0);
+});
+
+test('a thread being cleared is left a few minutes, so the rest of the backfill goes on', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const ids = many(threadsDir, 12, 'abab');
+  for (const id of ids) index.catchUp(id);
+  const be = new FakeBackend();
+  be.closedAll = true;
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  const first = new Set(be.asked);
+  clock.t += 30_000;
+  await u.run();
+  const second = be.asked.slice(first.size);
+  assert.ok(second.length > 0 && second.every((id) => !first.has(id)), 'others asked, not the same ones');
+});
+
+test('a look on a thread being written to waits where it is and goes on, never starting over', () => {
+  const { index, threadsDir, known } = setup([LATE]);
+  const t = new Thread(threadsDir, A);
+  for (let i = 0; i < 5; i++) t.add(user(`plain ${i}`));
+  index.catchUp(A);
+  index.noteSent(A, 5);
+  let c = index.scanNext()!;
+  const found = (x: string, b: string, af: string) => known.maskBetween(x, b, af) !== x;
+  c = index.scanStep(found, c, 0);
+  const at = c.next;
+  // New events, read a slice at a time: part read.
+  for (let i = 0; i < 5; i++) t.add(user(`more ${i}`));
+  assert.equal(index.catchUp(A, [], 0).done, false);
+  c = index.scanStep(found, c, 60_000);
+  assert.deepEqual([c.waiting, c.done, c.next], [true, undefined, at]);
+  while (!index.catchUp(A, [], 0).done);
+  while (!c.done) c = index.scanStep(found, c, 60_000);
+  assert.equal(index.scanNext(), undefined, 'finished, and recorded');
 });

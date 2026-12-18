@@ -807,6 +807,38 @@ stops offering Agent Archive's thread search.
        whole file read; it marks such a thread to redo from just past its
        settled seq (dropping nothing of the other runner's, which went no
        further than its own settled) and looks at the rest.
+   - Round 5 (19 Dec): Opus LAND, Neon one blocker, fixed with the rest:
+     - A look's share was copied for each thread and given back only if
+       its send ended normally, so a thread Convex refused (or any fault
+       after a question or an upload) used none of it, and one look asked
+       about every refused thread. One share now serves the whole look,
+       used up however each thread's send ends.
+     - A refusal is remembered in the index (`refusals`), across
+       restarts. The thread is asked about again after a day, doubling
+       each time to at most 16, each wait a fixed-per-thread half to whole
+       of that so they don't come due together; or, once it has new
+       events, an hour after it was last asked (sync may have given
+       Convex its row since). Accepted, it's forgotten. A runner with
+       2,000 threads Convex refuses and nothing else to do asks about them
+       all once (8 a look, about two hours), then about 2,000 the next
+       day or two, falling to about 170 a day once the waits reach 8 to
+       16 days (within a month), plus 24 reads of the marks: under 200
+       Convex calls a day.
+     - A stale answer tells the index at once that none of the thread's
+       text in Convex is vouched for (`cov` 0), even when that was the
+       look's last stretch.
+     - A thread being cleared (`closed`) is left ten minutes, so the rest
+       of the backfill goes on behind it.
+     - The hold at a start runs on a clock that never goes back.
+     - A thread whose settled seq is below how far Convex may hold it has
+       `sent` brought down to it with the redo, so a later value doesn't
+       drop the same nothing again.
+     - A look on a thread being written to waits where it is (a second
+       at a time) while the thread is part read, and goes on from there,
+       never starting over: it finishes after its own work plus the time
+       the thread spends part read, which lasts as long as reading its
+       newest events (longer only while that thread's indexing is failing
+       and waits out its backoff, at most an hour).
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

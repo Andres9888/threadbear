@@ -868,7 +868,9 @@ runner, the phone and the website never do, and see no change.
   runner's thread (or there's none), `{ closed }` for a closed id of the
   caller's, checked in that order. The runner asks it before uploading
   anything of a thread it has no mark for, and again when `addText` says
-  `stale`.
+  `stale`; at most 8 threads a look. A `refused` thread is remembered and
+  asked again after a day or more (doubling, to 16 days, spread), or an
+  hour after once it has new events; a `closed` one after ten minutes.
   A mark's `holes` are every seq up to it the archive doesn't hold; one
   with `mixed` (two joined past 100) may hold some stored text after all,
   so a reader looks for files there before calling it missing.
