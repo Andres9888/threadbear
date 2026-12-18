@@ -679,4 +679,11 @@
 //    its runners row: open tasks overdue, due today or urgent, for the Tasks
 //    button on the iPhone and the website. An older backend refuses the
 //    field, so the runner sends it only from 148.
-export const API_VERSION = 148;
+// 149: a note row (role "note") can carry `noteCard` ({ kind, warning?,
+//    headline, detail?, facts? }), what its pill shows on the phones and
+//    the website, worked out by the runner from the sentence as the Mac
+//    does (runner/src/note-card.ts). phone:messages and the relay's pages
+//    return it. A kind the backend doesn't know is kept as "other", and the
+//    card only on a note. A runner sends it only to a backend of 149 or
+//    later; an app given a note without one draws a plain pill.
+export const API_VERSION = 149;

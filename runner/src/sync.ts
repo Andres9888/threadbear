@@ -66,6 +66,7 @@ import { withNetworkCause } from './network-cause.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
+import { noteCard, type NoteCard } from './note-card.ts';
 // How soon what the backend left out of a closed thread id goes again.
 const CLOSED_RETRY_MS = 30_000;
 // A `call` for files.list answers with at most this many entries (the backend keeps it a day).
@@ -208,8 +209,13 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 146: sync:deleteProjectTasks, a task deleted for good (tasks.delete).
 // API 147: phone:createTask takes details and threadId (Save as task on the phone and web).
 // API 148: the heartbeat's `taskBadge` (task-badge.ts), the Tasks count for the phone and web.
-export const BACKEND_API_VERSION = 148;
+// API 149: a note row carries `noteCard`, what its pill shows (note-card.ts).
+export const BACKEND_API_VERSION = 149;
 const TASK_BADGE_API_VERSION = 148;
+// From this one a note row (role "note") carries `noteCard`, so the phones
+// and the website draw its pill as the Mac does; before it the validator
+// refuses the field, and they draw a plain pill from the words.
+export const NOTE_CARD_API_VERSION = 149;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
 export const ARTIFACT_LIST_API_VERSION = 137;
@@ -774,7 +780,7 @@ export type PhoneAsk = { action: string; why?: string; reply?: string; options?:
 // A text message, or one line for a tool call (role "tool", since backend
 // API 2): what the phone and the website show of a thread.
 type WokeByDoc = { kind: string; description: string };
-export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; at: string; pagedAt?: number };
+export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; noteCard?: NoteCard; at: string; pagedAt?: number };
 // A reply button as a message row carries it (API 59): enough to draw it
 // and say where it goes, never its brief or message, which stay on the Mac.
 // target: the new thread's folder name, or the title of the thread it messages.
@@ -1757,7 +1763,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
   // error, even if the provider uses the same words.
   if (e.type === 'error' && e.loginNotice) {
     const text = scrub(e.loginNotice).trim().slice(0, NOTE_CHARS);
-    return text ? { threadId, seq: e.seq, role: 'note', text, ...turn, at: e.ts } : undefined;
+    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...turn, at: e.ts } : undefined;
   }
   // A login's note (the thread moved to another login, or waits for room),
   // or an early Stop saving a message: without it a thread on the Pixel that changed login
@@ -1772,7 +1778,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // And that an ask was ticked off the card as handled in another thread
     // (elsewhere, cross-thread.ts): the card changes there too, so why does.
     const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
-    return text ? { threadId, seq: e.seq, role: 'note', text, ...turn, at: e.ts } : undefined;
+    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
     // The plan in full (up to PLAN_CHARS), scrubbed as a reply is, so the
@@ -2321,9 +2327,12 @@ export class ConvexSync {
       const clean = this.scrubber.doc(args);
       // The last scrub can know a secret toMessageDoc's didn't (a .env read
       // since): a message's answers go only as that text still says them
-      // (Codex's review, 18 Nov).
+      // (Codex's review, 18 Nov), and a note's card is read again from its
+      // text as it is now, as a piece of a secret cut off in a fact or a
+      // clipped detail is one the scrub can miss.
       if (fn === 'sync:appendMessages' && Array.isArray(clean.messages)) {
         clean.messages = (clean.messages as MessageDoc[]).map((m) => {
+          if (m.noteCard) m = { ...m, noteCard: noteCard(m.text) };
           if (!m.answers) return m;
           const { answers, ...rest } = m;
           const kept = answersInText(m.text, answers);
@@ -5433,6 +5442,8 @@ export class ConvexSync {
     if (v === undefined || v < MESSAGE_ANSWERS_API_VERSION) messages = messages.map((m) => (m.answers ? (({ answers, ...rest }) => rest)(m) : m));
     // Before API 98 the validator has no `wakeReason`; the note just has no header.
     if (v === undefined || v < MESSAGE_WAKE_REASON_API_VERSION) messages = messages.map((m) => (m.wakeReason ? (({ wakeReason, ...rest }) => rest)(m) : m));
+    // Before API 148 the validator has no `noteCard`; the apps draw a plain pill.
+    if (v === undefined || v < NOTE_CARD_API_VERSION) messages = messages.map((m) => (m.noteCard ? (({ noteCard, ...rest }) => rest)(m) : m));
     // The buttons' state as it is now, not when the row was made: a press
     // while the row waited would otherwise go up stale.
     if (v !== undefined && v >= BUTTONS_API_VERSION) messages = messages.map((m) => this.withButtons(m));

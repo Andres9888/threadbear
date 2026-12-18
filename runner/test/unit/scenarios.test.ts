@@ -15,6 +15,7 @@ import { taskRouter } from '../../src/handover.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { LabReviewLedger } from '../../src/protocol.ts';
+import { noteCard } from '../../src/note-card.ts';
 import assert from 'node:assert/strict';
 import { playInto, threeWays, type View } from '../helpers/routes.ts';
 import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
@@ -79,6 +80,28 @@ test('a missing login reaches the phone and the remote failed turn, other errors
   const other = await threeWays((p) => p.fail('Login unavailable on private-host. Private CLI output.'));
   assert.deepEqual(other.views.phone.notes, []);
   assert.doesNotMatch(JSON.stringify(other.relayEvents), /private-host/);
+});
+
+// A note's pill (API 148): the phones and the website get the card the Mac
+// reads from the same words (note-card.ts, desktop note_view), and another
+// Mac's relay rows carry it too.
+test("the phone and the website get each note with the card the Mac draws it as", async () => {
+  const { views, refused, backend: b, threadId } = await threeWays((p) => {
+    p.say('Done.');
+    p.endTurn({ needs: 'nothing' });
+    p.loginMoved();
+    p.quietlyArchived('Only a status update.');
+  });
+  assert.deepEqual(refused, []);
+  assert.equal(views.here.notes.length, 2);
+  const page = (await backendCall(b.ctx, load('phone').messages!, { token: 'phone-token', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
+  const notes = page.messages.filter((m) => m.role === 'note');
+  assert.deepEqual(notes.map((m) => m.text), views.here.notes);
+  assert.deepEqual(notes.map((m) => m.noteCard), views.here.notes.map(noteCard));
+  assert.deepEqual(notes.map((m) => (m.noteCard as { kind: string }).kind), ['login', 'archive']);
+  assert.equal(page.messages.some((m) => m.role !== 'note' && m.noteCard), false, 'only a note has a card');
+  const relayed = (await backendCall(b.ctx, load('relay').remoteMessages!, { key: 'owner-key', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
+  assert.deepEqual(relayed.messages.filter((m) => m.role === 'note').map((m) => m.noteCard), views.here.notes.map(noteCard));
 });
 
 test('each known difference is still a difference, and says why', async () => {

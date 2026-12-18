@@ -5,12 +5,12 @@ import { boundedReviewResult } from './reviewResult';
 // runner key (lib.ts). Rows are current state, so writing the same thing
 // twice is harmless, and a runner that was offline writes each changed
 // row once when it's back.
-import { ConvexError, v, type GenericValidator } from 'convex/values';
+import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
@@ -1021,10 +1021,37 @@ function fitWakeReason(out: Record<string, unknown>): void {
   out.wakeReason = cutBytes(line.length < reason.length ? `${line}…` : line, 200);
 }
 
+// A note's card (API 149) only on a note row, its kind one the apps draw
+// (one this backend doesn't know is "other"), its words cut to what a pill
+// and its box show: from any key, as the phones and the website draw it.
+const NOTE_KINDS: ReadonlySet<string> = new Set(NOTE_CARD_KINDS);
+const NOTE_FACTS = 8;
+function fitNoteCard(out: Record<string, unknown>): void {
+  if (out.noteCard === undefined) return;
+  const c = out.noteCard as { kind?: unknown; warning?: unknown; headline?: unknown; detail?: unknown; facts?: unknown } | null;
+  const headline = typeof c?.headline === 'string' ? c.headline.trim() : '';
+  if (out.role !== 'note' || !c || !headline) {
+    delete out.noteCard;
+    return;
+  }
+  const facts = (Array.isArray(c.facts) ? c.facts : [])
+    .slice(0, NOTE_FACTS)
+    .map((f: { label?: unknown; value?: unknown } | null) => ({ label: cutBytes(String(f?.label ?? ''), 60), value: cutBytes(String(f?.value ?? ''), 500) }))
+    .filter((f) => f.label && f.value);
+  out.noteCard = {
+    kind: (typeof c.kind === 'string' && NOTE_KINDS.has(c.kind) ? c.kind : 'other') as NoteCardKind,
+    ...(c.warning === true ? { warning: true } : {}),
+    headline: cutBytes(headline, 200),
+    ...(typeof c.detail === 'string' && c.detail.trim() ? { detail: cutBytes(c.detail, 300) } : {}),
+    ...(facts.length ? { facts } : {}),
+  };
+}
+
 function ownerMessage<T extends Record<string, unknown>>(m: T): T {
-  if (m.wakeReason === undefined) return m;
+  if (m.wakeReason === undefined && m.noteCard === undefined) return m;
   const out: Record<string, unknown> = { ...m };
   fitWakeReason(out);
+  fitNoteCard(out);
   return out as T;
 }
 
@@ -1041,11 +1068,14 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   if (Array.isArray(out.wokeBy)) out.wokeBy = out.wokeBy.slice(0, 5).map((w: any) => ({ kind: cutBytes(String(w?.kind ?? ''), 40), description: cutBytes(String(w?.description ?? ''), 200) }));
   if (Array.isArray(out.buttons)) out.buttons = out.buttons.slice(0, MESSAGE_BUTTONS).map((b: any) => fitButton(b));
   fitWakeReason(out);
+  fitNoteCard(out);
   // Only a user's message answers asks; a card has at most a handful.
   const cap = plan ? CAP.planDoc : CAP.messageDoc;
   // They repeat the start of the text, so they're what goes when the row
-  // wouldn't fit with them: the message is kept, drawn as plain text.
+  // wouldn't fit with them: the message is kept, drawn as plain text. So
+  // does a note's card: its pill is then a plain one.
   if (out.answers && docBytes(out) > cap) delete out.answers;
+  if (out.noteCard && docBytes(out) > cap) delete out.noteCard;
   return docBytes(out) <= cap ? (out as T) : undefined;
 }
 
@@ -2346,9 +2376,14 @@ const messageDoc = v.object({
   pictures: v.optional(v.number()), // API 87: how many pictures a user's message came with
   answers: v.optional(v.array(v.object({ action: v.string(), answer: v.string() }))), // API 89: the asks a user's message answered
   wakeReason: v.optional(v.string()), // API 98: why the runner sent its own message
+  noteCard: v.optional(noteCardSent), // API 149: what a note's pill shows (fitNoteCard)
   at: v.string(),
   pagedAt: v.optional(v.number()), // an old phone asked for it (loadEarlier): phone:thread shows it for a day
 });
+
+// A message as it's stored: a note's card fitted (fitNoteCard), its kind one
+// the schema takes.
+type FittedMessage = Omit<Infer<typeof messageDoc>, 'noteCard'> & { noteCard?: Doc<'messages'>['noteCard'] };
 
 // Adds messages (text, and one line per tool call), keyed by seq so writing
 // one twice is harmless. Every message is kept (until API 2 only the newest
@@ -2389,7 +2424,8 @@ export const appendMessages = mutation({
       if (!isSeq(given.seq)) continue;
       // Cut to fit whole rather than refused (CAP): the runner cuts text at 8,000 characters itself.
       // The main Mac's too keeps a turn only of a turn id's shape (isTurnId).
-      const m = caller.owner ? ownerMessage(given.turn === undefined || isTurnId(given.turn) ? given : withoutTurn(given)) : fitMessage(given);
+      // Its card's kind is one the apps know after either (fitNoteCard).
+      const m = (caller.owner ? ownerMessage(given.turn === undefined || isTurnId(given.turn) ? given : withoutTurn(given)) : fitMessage(given)) as FittedMessage | undefined;
       if (!m) continue;
       let existing = await ctx.db
         .query('messages')

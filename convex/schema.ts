@@ -43,6 +43,27 @@ export const messageButton = v.object({
   failed: v.optional(v.string()),
 });
 
+// What a note row's pill shows on the phones and the website (API 149): its
+// kind (icon and colour), amber or not, the bold headline, the quieter words
+// after it and the facts its box lists, label over value. The runner works
+// it out from the note's sentence as the Mac does (runner/src/note-card.ts;
+// docs/protocol/moves.md, "Messages"); a row without one is a plain pill.
+export const NOTE_CARD_KINDS = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
+export type NoteCardKind = (typeof NOTE_CARD_KINDS)[number];
+const noteCardFields = {
+  warning: v.optional(v.boolean()),
+  headline: v.string(),
+  detail: v.optional(v.string()),
+  facts: v.optional(v.array(v.object({ label: v.string(), value: v.string() }))),
+};
+export const noteCard = v.object({
+  kind: v.union(v.literal('hibernate'), v.literal('wake'), v.literal('archive'), v.literal('inbox'), v.literal('schedule'), v.literal('login'), v.literal('folder'), v.literal('outside'), v.literal('saved'), v.literal('other')),
+  ...noteCardFields,
+});
+// As a runner sends it: a kind this backend doesn't know is kept as "other"
+// (sync.ts fitNoteCard) rather than refusing the batch.
+export const noteCardSent = v.object({ kind: v.string(), ...noteCardFields });
+
 export const usagePool = v.object({ id: v.string(), title: v.string(), accountIds: v.array(v.string()), backup: v.optional(v.record(v.string(), v.boolean())), folderKept: v.optional(v.boolean()) });
 // API 107: the runner's default pool, login, model per provider and effort per
 // provider, for the phone's model picker and new-thread defaults.
@@ -1014,6 +1035,9 @@ export const appSchema = defineSchema({
     // Why the runner sent its own message (origin "runner"), a few words
     // (since API 98): the header of its quiet note, as the Mac draws it.
     wakeReason: v.optional(v.string()),
+    // What a note's pill shows on the phones and the website (since API
+    // 149), only on a note row (sync.ts fitNoteCard).
+    noteCard: v.optional(noteCard),
     at: v.string(),
     pagedAt: v.optional(v.number()),
     // The runner key's runner that wrote it, so past its message budget its

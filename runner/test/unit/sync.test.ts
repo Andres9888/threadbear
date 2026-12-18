@@ -17,7 +17,8 @@ import { scrubText } from '../../src/redaction.ts';
 import { Scrubber } from '../../src/scrub.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods } from '../../src/memory-vault.ts';
 import { ruleProposalHost } from '../../src/rule-cards.ts';
-import { SCRUB_API_VERSION, isConvexCloud, MESSAGE_PICTURES_API_VERSION, MESSAGE_WAKE_REASON_API_VERSION, LOGIN_STATE_API_VERSION, sendFrom } from '../../src/sync.ts';
+import { SCRUB_API_VERSION, isConvexCloud, MESSAGE_PICTURES_API_VERSION, MESSAGE_WAKE_REASON_API_VERSION, LOGIN_STATE_API_VERSION, NOTE_CARD_API_VERSION, sendFrom } from '../../src/sync.ts';
+import { noteCard } from '../../src/note-card.ts';
 import { makePng } from '../helpers/png.ts';
 import { ConvexUseTally } from '../../src/convex-use.ts';
 
@@ -2066,7 +2067,7 @@ test('a message row says which turn it is from, once the backend takes it', asyn
 test("a gone folder's move goes up as a note row, and no other folder note does", () => {
   const at = '2026-11-29T09:00:00.000Z';
   const text = "Moved to the default folder, /home/work: this thread's folder /gone wasn't there.";
-  assert.deepEqual(toMessageDoc('t', { type: 'system.note', seq: 4, ts: at, threadId: 't', text, folder: true } as never), { threadId: 't', seq: 4, role: 'note', text, at });
+  assert.deepEqual(toMessageDoc('t', { type: 'system.note', seq: 4, ts: at, threadId: 't', text, folder: true } as never), { threadId: 't', seq: 4, role: 'note', text, noteCard: { kind: 'folder', warning: true, headline: 'Moved folder', detail: "this thread's folder /gone wasn't there", facts: [{ label: 'Now in', value: '/home/work' }] }, at });
   assert.equal(toMessageDoc('t', { type: 'system.note', seq: 5, ts: at, threadId: 't', text: 'Moved to /x. The session carries on there.' } as never), undefined);
 });
 
@@ -4978,6 +4979,26 @@ test("a runner's message row goes with its wakeReason only from API 98", async (
     const note = rows().find((m) => m.threadId === t.id && m.origin === 'runner')!;
     assert.ok(note, `backend ${backend}: the runner's message went`);
     assert.equal(note.wakeReason, says ? 'Codex answered' : undefined, `backend ${backend}`);
+    await f.sync.stop();
+  }
+});
+
+test("a note row goes with its card only from API 149, read from the words as they went", async () => {
+  for (const [backend, says] of [[NOTE_CARD_API_VERSION, true], [NOTE_CARD_API_VERSION - 1, false]] as const) {
+    const f = setupFull({ apiVersion: backend });
+    const rows = () => f.calls.filter((c) => c.fn === 'sync:appendMessages').flatMap((c) => c.args.messages as MessageDoc[]);
+    f.sync.start();
+    await f.sync.flushNow();
+    const t = f.h.runner.create({ text: 'go', cwd: f.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+    f.h.adapter.last.init();
+    f.h.adapter.last.result();
+    f.h.runner.moveLogin(f.h.runner.threads.get(t.id)!, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit, back at 11:30 am');
+    f.h.clock.advance(SYNC_COALESCE_MS);
+    await tick();
+    const note = rows().find((m) => m.threadId === t.id && m.role === 'note')!;
+    assert.ok(note, `backend ${backend}: the note went`);
+    assert.deepEqual(note.noteCard, says ? noteCard(note.text) : undefined, `backend ${backend}`);
+    if (says) assert.equal(note.noteCard!.kind, 'login');
     await f.sync.stop();
   }
 });
