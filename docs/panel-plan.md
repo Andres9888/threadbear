@@ -335,16 +335,34 @@ cleanup refuses a tree with edits, and sibling worktrees can list each
 other (`docs/thread-worktrees.md`, `runner/src/worktrees.ts`).
 
 A seat's copy is a throwaway clone with its own git folder, made from
-the asking folder as it stands: `git stash create` for the uncommitted
-tracked work, `git clone --shared --no-checkout`, a detached checkout of
-that commit, then the untracked files that aren't ignored. On this
-repo it takes 1 to 3 seconds and 134 MB, with `node_modules` left out
-(the skill's `panel-snapshot.sh` does it today). Installing
-dependencies happens only if a seat builds. The clone's `origin` is
-removed so a seat can't push to the real folder, but a shared clone
-still records where it came from, and a seat on Full access is kept
-out of the asking folder by its instructions, not by a lock.
+the asking folder as it stands (`runner/src/folder-copy.ts`, built and
+tested, not yet called by anything): `git clone --shared --no-checkout`,
+then every file git doesn't ignore, tracked or not, goes into one commit
+on top of `HEAD`, and the copy checks that commit out. The commit is
+made from a throwaway index and its objects are written into the copy,
+so the asking folder, its index and its git folder don't change by a
+byte. Not `git stash create` as the skill's `panel-snapshot.sh` does it:
+the runner's git for folders it hasn't vetted (`safe-git.ts`) has no
+stash, and stash rewrites the index. On this repo a copy takes about 5
+seconds at background priority and 134 MB, with `node_modules` left
+out. Installing dependencies happens only if a seat builds. The clone's
+`origin` is removed so a seat can't push to the real folder, but a
+shared clone still records where it came from, and a seat on Full
+access is kept out of the asking folder by its instructions, not by a
+lock.
 
+- They live in the runner's data folder, `folder-copies/<id>`, each
+  with a record beside it (`<id>.json`: who asked, the folder it came
+  from, `HEAD` then, and the commit it started on, which is what a
+  seat's changes are diffed against). A folder with no record is one a
+  crash left, for a starting runner to sweep up.
+- A folder with over 1 GB of untracked files that aren't ignored gets
+  no copy (a repo with no `.gitignore` for its packages or data would
+  be written out whole, once a seat): the panel is read-only there, as
+  for a folder that isn't a repo.
+- What a copy doesn't have: ignored files (`.env`, build output), the
+  insides of submodules, and the repo's other branches as names (their
+  commits are there, `origin/main` isn't).
 - Deleted when the asking thread is archived, without the checks a
   thread's worktree gets. Keep on the card turns one into a branch
   (`panel/<id>/<seat>`) for the asking thread. Bringing a kept branch
