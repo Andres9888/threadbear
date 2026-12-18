@@ -8,7 +8,6 @@ use crate::highlights::tipped;
 use crate::icons;
 use crate::style::{self, px};
 use crate::task_workspace::Filter;
-use crate::tips::Tip as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -189,33 +188,36 @@ impl Threadbear {
         let tone = rules.tone(rule);
         let secondary = style::secondary_text(cx);
         let swatch_color = tone_color(tone, cx);
-        let swatch = div()
-            .id(SharedString::from(format!("task-badge-tone-{rule:?}")))
-            .size(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|s| s.bg(style::hover_fill(cx)))
-            .tip(format!(
-                "{} in the badge. Click for {}",
-                tone.label(),
+        let swatch = tipped(
+            div()
+                .id(SharedString::from(format!("task-badge-tone-{rule:?}")))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover_fill(cx))),
+            format!(
+                "{} in {}. Click for {}",
+                rule.label(),
+                tone.label().to_lowercase(),
                 tone.next().label().to_lowercase()
-            ))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                let mut rules = this.task_badge_rules();
-                rules.cycle_tone(rule);
-                this.set_task_badge_rules(rules, cx);
-            }))
-            .child(
-                div()
-                    .size(px(10.))
-                    .rounded_full()
-                    .bg(swatch_color)
-                    .when(!on, |s| s.opacity(0.35)),
-            );
+            ),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            let mut rules = this.task_badge_rules();
+            rules.cycle_tone(rule);
+            this.set_task_badge_rules(rules, cx);
+        }))
+        .child(
+            div()
+                .size(px(10.))
+                .rounded_full()
+                .bg(swatch_color)
+                .when(!on, |s| s.opacity(0.35)),
+        );
         let tick = div().w(px(14.)).flex_none().when(on, |s| {
             s.child(
                 icons::symbol("checkmark")
