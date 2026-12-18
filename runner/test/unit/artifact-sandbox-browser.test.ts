@@ -292,14 +292,20 @@ test('a page\'s scripts get only so many data requests through the viewer, in re
 // frame as loading it there (frame-src 'none' blocks it), so the frame hands the
 // file to the viewer, which saves it. Ari's report, 18 Dec 2026: a page's .har
 // button did nothing in Safari and worked in Chrome.
-const DOWNLOADS = `<body><button id=attached>a</button><button id=detached>b</button><button id=data>c</button><button id=cancelled>d</button><a id=plain download="plain.txt">e</a><button id=filesaver>f</button><script>
+const DOWNLOADS = `<body><div id=root><button id=attached>a</button><button id=detached>b</button><button id=data>c</button><button id=cancelled>d</button><a id=plain download="plain.txt">e</a><button id=filesaver>f</button><button id=connected>g</button><a id=lazy>h</a><a id=react download="react.txt">i</a><a id=stopped download="stopped.txt">j</a><button id=percent>k</button></div><script>
   const blob=(s,type='text/plain')=>URL.createObjectURL(new Blob([s],{type}));
   plain.href=blob('plain body');
   attached.onclick=()=>{const a=document.createElement('a');a.href=blob('{"log":1}','application/json');a.download='dashboard.har';document.body.append(a);a.click();a.remove()};
   detached.onclick=()=>{const a=document.createElement('a');const u=blob('detached body');a.href=u;a.download='detached.txt';a.click();URL.revokeObjectURL(u)};
   data.onclick=()=>{const a=document.createElement('a');a.href='data:text/csv;base64,'+btoa('a,b\\n1,2');a.download='table.csv';document.body.append(a);a.click()};
-  filesaver.onclick=()=>{const a=document.createElement('a');a.href=blob('saved like FileSaver.js');a.download='filesaver.txt';a.dispatchEvent(new MouseEvent('click'))};
+  percent.onclick=()=>{const a=document.createElement('a');a.href='data:text/plain,100%25 and 100% %FF#frag';a.download='percent.txt';document.body.append(a);a.click()};
   cancelled.onclick=()=>{const a=document.createElement('a');a.href=blob('no');a.download='cancelled.txt';a.onclick=e=>e.preventDefault();document.body.append(a);a.click()};
+  filesaver.onclick=()=>{const a=document.createElement('a');a.href=blob('saved like FileSaver.js');a.download='filesaver.txt';a.dispatchEvent(new MouseEvent('click'))};
+  connected.onclick=()=>{const a=document.createElement('a');a.href=blob('not cancelable');a.download='connected.txt';document.body.append(a);a.dispatchEvent(new MouseEvent('click'));setTimeout(()=>console.log('href back '+a.href.startsWith('blob:')))};
+  // Set up as it's clicked, and by a handler on the root, as React does.
+  lazy.onclick=()=>{lazy.download='lazy.txt';lazy.href=blob('lazy body')};
+  root.addEventListener('click',e=>{if(e.target===react)react.href=blob('react body')});
+  root.addEventListener('click',e=>{if(e.target===stopped)e.preventDefault()});
 </script>`;
 
 test('a page\'s download buttons save their files in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
@@ -325,20 +331,28 @@ test('a page\'s download buttons save their files in real browsers', { skip: pw 
         const context = await browser.newContext({ acceptDownloads: true });
         const tab = await context.newPage();
         const saved: Promise<[string, string]>[] = [];
-        tab.on('download', (d) => saved.push(d.path().then(async (p) => [d.suggestedFilename(), p ? await readFile(p, 'utf8') : ''])));
+        const logs: string[] = [];
+        tab.on('console', (m) => logs.push(m.text()));
+        tab.on('download', (d) => saved.push(d.path().then(async (p) => [d.suggestedFilename(), p ? await readFile(p, 'latin1') : ''])));
         await tab.goto(`http://127.0.0.1:${port}/a/${SLUG}`);
         await tab.waitForTimeout(500);
         const frame = tab.frameLocator('iframe');
-        for (const id of ['attached', 'detached', 'data', 'cancelled', 'plain', 'filesaver']) await frame.locator(`#${id}`).click();
+        for (const id of ['attached', 'detached', 'data', 'percent', 'cancelled', 'plain', 'filesaver', 'connected', 'lazy', 'react', 'stopped']) await frame.locator(`#${id}`).click();
         await tab.waitForTimeout(1500);
-        const files = Object.fromEntries(await Promise.all(saved));
-        assert.deepEqual(files, {
-          'dashboard.har': '{"log":1}',
-          'detached.txt': 'detached body',
-          'table.csv': 'a,b\n1,2',
-          'plain.txt': 'plain body',
-          'filesaver.txt': 'saved like FileSaver.js',
-        }, `${engine}: saved files`);
+        // Each once: a list, not a map, so a file saved twice shows.
+        const files = (await Promise.all(saved)).sort(([a], [b]) => a.localeCompare(b));
+        assert.deepEqual(files, [
+          ['connected.txt', 'not cancelable'],
+          ['dashboard.har', '{"log":1}'],
+          ['detached.txt', 'detached body'],
+          ['filesaver.txt', 'saved like FileSaver.js'],
+          ['lazy.txt', 'lazy body'],
+          ['percent.txt', '100% and 100% \xff'],
+          ['plain.txt', 'plain body'],
+          ['react.txt', 'react body'],
+          ['table.csv', 'a,b\n1,2'],
+        ], `${engine}: saved files`);
+        assert.ok(logs.includes('href back true'), `${engine}: the link got its href back`);
         await context.close();
       } finally {
         await browser.close();

@@ -264,19 +264,31 @@ const FRAME_OFFLINE = `<meta http-equiv="Content-Security-Policy" content="conne
 // document without the guard. So the frame keeps each Blob a script makes a URL
 // for, and when a link with a download attribute to one of them (or to a data:
 // URL) is followed and nothing cancelled it, it hands the file to the viewer,
-// which saves it. The check runs as a listener on the link itself, added as the
-// click starts (and before a click on a detached link, which no window listener
-// sees), so the page's own handlers on the link run first.
-const DOWNLOAD_BRIDGE = `{const apply=Reflect.apply,blobs=new Map(),make=URL.createObjectURL,drop=URL.revokeObjectURL;
+// which saves it, and stops the frame's own attempt (Chrome would save twice).
+// It decides as late as it can, so the page's own handlers (React's, delegated
+// on the root, included) can set the link up or cancel it first: a click that
+// bubbles is decided by a window listener moved to the end as each click
+// starts; one that can't reach it (on a detached link, or not bubbling) by a
+// listener on the link itself, around the click() or dispatchEvent that sends
+// it. A click that can't be cancelled (FileSaver.js sends one) has its href
+// taken off until the click is over.
+const DOWNLOAD_BRIDGE = `{const apply=Reflect.apply,blobs=new Map(),make=URL.createObjectURL,drop=URL.revokeObjectURL,done=new WeakSet();
 URL.createObjectURL=function(o){const u=apply(make,URL,[o]);if(o instanceof Blob)blobs.set(u,o);return u};
 URL.revokeObjectURL=function(u){blobs.delete(String(u));return apply(drop,URL,[u])};
-const fromData=h=>{const c=h.indexOf(',');if(c<0)return null;let head=h.slice(5,c);const b64=/;base64$/i.test(head);if(b64)head=head.slice(0,-7);try{const body=decodeURIComponent(h.slice(c+1));return new Blob([b64?Uint8Array.from(atob(body),ch=>ch.charCodeAt(0)):body],{type:head.split(';')[0]||'text/plain'})}catch{return null}};
-const save=function(e){this.removeEventListener('click',save);if(e.defaultPrevented||!this.hasAttribute('download'))return;const h=this.href;const blob=h.startsWith('blob:')?blobs.get(h):/^data:/i.test(h)?fromData(h):null;if(!blob)return;e.preventDefault();parent.postMessage({type:'threadbear.artifact.download',blob,name:this.download},'*')};
-const watch=a=>{if(a instanceof HTMLAnchorElement&&a.hasAttribute('download'))a.addEventListener('click',save)};
-addEventListener('click',e=>watch(e.composedPath().find(n=>n instanceof HTMLAnchorElement)),true);
-const A=HTMLAnchorElement.prototype,click=A.click,send=EventTarget.prototype.dispatchEvent;
-A.click=function(){watch(this);return apply(click,this,[])};
-A.dispatchEvent=function(e){if(e?.type==='click')watch(this);return apply(send,this,[e])};}`;
+const enc=new TextEncoder(),dec=new TextDecoder();
+const unescape=t=>{const out=[];for(let i=0;i<t.length;){const c=t.charCodeAt(i);if(c===37&&/^[0-9a-f]{2}$/i.test(t.slice(i+1,i+3))){out.push(parseInt(t.slice(i+1,i+3),16));i+=3}else if(c<128){out.push(c);i++}else{const ch=String.fromCodePoint(t.codePointAt(i));for(const b of enc.encode(ch))out.push(b);i+=ch.length}}return Uint8Array.from(out)};
+const fromData=h=>{const c=h.indexOf(',');if(c<0)return null;let head=h.slice(5,c).trim();const b64=/;\\s*base64$/i.test(head);if(b64)head=head.replace(/;\\s*base64$/i,'');let body=unescape(h.slice(c+1));try{if(b64)body=Uint8Array.from(atob(dec.decode(body).replace(/[\\t\\n\\f\\r ]/g,'')),ch=>ch.charCodeAt(0))}catch{return null}return new Blob([body],{type:head.split(';')[0].trim()||'text/plain'})};
+const linkOf=e=>e.composedPath().find(n=>n instanceof HTMLAnchorElement||n instanceof HTMLAreaElement);
+const decide=(e,a)=>{if(!a||done.has(e)||e.defaultPrevented||!a.hasAttribute('download'))return;const h=a.href.split('#')[0];const blob=h.startsWith('blob:')?blobs.get(h):/^data:/i.test(h)?fromData(h):null;if(!blob)return;done.add(e);
+if(e.cancelable)e.preventDefault();else{const href=a.getAttribute('href');a.removeAttribute('href');queueMicrotask(()=>{if(!a.hasAttribute('href'))a.setAttribute('href',href)})}
+parent.postMessage({type:'threadbear.artifact.download',blob,name:a.download},'*')};
+const last=e=>decide(e,linkOf(e));
+addEventListener('click',e=>{if(e.bubbles){removeEventListener('click',last);addEventListener('click',last)}},true);
+const here=e=>decide(e,e.currentTarget);
+const around=(a,bubbles,go)=>{if(a.isConnected&&bubbles)return go();a.addEventListener('click',here);try{return go()}finally{a.removeEventListener('click',here)}};
+for(const P of [HTMLAnchorElement.prototype,HTMLAreaElement.prototype]){const click=P.click,send=EventTarget.prototype.dispatchEvent;
+P.click=function(){return around(this,true,()=>apply(click,this,[]))};
+P.dispatchEvent=function(e){return e?.type==='click'?around(this,e.bubbles,()=>apply(send,this,[e])):apply(send,this,[e])}}}`;
 
 function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
   // #links: the bridge's <base href="about:srcdoc"> makes every #link (a,
@@ -439,12 +451,16 @@ export function artifactPage(
       document.getElementById('destination').textContent=url.href;
       link.href=url.href;box.hidden=false;
     });
-    // DOWNLOAD_BRIDGE: a file the page asked to save, saved from here. Always
-    // as octet-stream, so a browser that ignored download= couldn't open the
-    // page's HTML here, outside the frame guard.
+    // DOWNLOAD_BRIDGE: a file the page asked to save, saved from here. Only
+    // types no browser shows as a page keep their type (it gives a nameless
+    // download its extension); anything else goes as octet-stream, so a browser
+    // that ignored download= couldn't open the page's HTML here, outside the
+    // frame guard.
+    const kept=/^(?:image\\/(?:png|jpeg|gif|webp|avif)|audio\\/[\\w.+-]+|video\\/[\\w.+-]+|text\\/(?:csv|plain)|application\\/(?:json|zip|gzip|x-tar))$/;
     addEventListener('message',e=>{
       if(e.source!==frame.contentWindow||e.data?.type!=='threadbear.artifact.download'||!(e.data.blob instanceof Blob))return;
-      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([e.data.blob],{type:'application/octet-stream'}));
+      const type=kept.test(e.data.blob.type)?e.data.blob.type:'application/octet-stream';
+      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([e.data.blob],{type}));
       a.download=typeof e.data.name==='string'?e.data.name.slice(0,255):'';a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     });
