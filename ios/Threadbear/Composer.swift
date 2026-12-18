@@ -74,16 +74,17 @@ struct Composer: View {
             DictationNotes(dictation: dictation)
                 .frame(maxWidth: .infinity, alignment: .leading)
             // What's typed (or Apple's dictation typing as it goes) stays in
-            // sight above the bar.
+            // sight above the drawer.
             if hearing, !text.isEmpty { field.disabled(sending) }
-            HStack(alignment: .bottom, spacing: 8) {
-                // While it's hearing, the whole box is the waveform and its
-                // stop, as squeezed beside the text it was too cramped to read
-                // (Mike, 7 Nov).
-                Group {
-                    if hearing {
-                        ComposerListeningBar(dictation: dictation)
-                    } else {
+            // While it's hearing, the whole bottom is the dictation drawer,
+            // Send and all: squeezed beside the text the bar was too cramped to
+            // read (Mike, 7 Nov), and its stop too small (18 Dec).
+            if hearing {
+                DictationDrawer(dictation: dictation)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Group {
                         if model.canSendPhotos {
                             PhotoMenu(words: words) {
                                 Image(systemName: "plus.circle")
@@ -96,49 +97,50 @@ struct Composer: View {
                             .accessibilityLabel(model.canSendVideos ? "Add a photo or video" : "Add a photo")
                         }
                         field
-                        // Grey like Add a photo, as only Send has the accent; red while listening.
+                        // Grey like Add a photo, as only Send has the accent.
                         DictateButton(text: $text, dictation: dictation, idleTint: .secondary) {
                             Image(systemName: "mic")
                                 .font(.system(size: 22))
                                 .frame(width: 30, height: 30)
                         }
                         .frame(minHeight: 30)
-                        .accessibilityLabel(dictation.isListening ? "Stop dictating" : "Dictate")
+                        .accessibilityLabel("Dictate")
                     }
-                }
-                // Nothing more in while it goes: the box empties when it lands,
-                // taking anything added meanwhile with it (Mike, 7 Nov).
-                .disabled(sending)
-                if let onStop, running, words.message.isEmpty, photos.isEmpty, adding == 0, !sending, !hearing {
-                    Button(action: onStop) {
-                        if stopping {
-                            ProgressView().frame(width: 30, height: 30)
-                        } else {
-                            Image(systemName: "stop.circle.fill")
-                                .font(.system(size: 30))
+                    // Nothing more in while it goes: the box empties when it lands,
+                    // taking anything added meanwhile with it (Mike, 7 Nov).
+                    .disabled(sending)
+                    if let onStop, running, words.message.isEmpty, photos.isEmpty, adding == 0, !sending, !hearing {
+                        Button(action: onStop) {
+                            if stopping {
+                                ProgressView().frame(width: 30, height: 30)
+                            } else {
+                                Image(systemName: "stop.circle.fill")
+                                    .font(.system(size: 30))
+                            }
                         }
-                    }
-                    // Once is enough: it's on its way until the turn stops.
-                    .disabled(stopping)
-                    .accessibilityLabel(stopping ? "Stopping" : "Stop")
-                } else {
-                    Button(action: send) {
-                        // Spinning until the backend has it: a photo can take a while
-                        // to go up on mobile data, and words alone wait on the server.
-                        if sending {
-                            ProgressView().frame(width: 30, height: 30)
-                        } else {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 30))
+                        // Once is enough: it's on its way until the turn stops.
+                        .disabled(stopping)
+                        .accessibilityLabel(stopping ? "Stopping" : "Stop")
+                    } else {
+                        Button(action: send) {
+                            // Spinning until the backend has it: a photo can take a while
+                            // to go up on mobile data, and words alone wait on the server.
+                            if sending {
+                                ProgressView().frame(width: 30, height: 30)
+                            } else {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 30))
+                            }
                         }
+                        // Not with a photo still on its way, which would be left behind.
+                        // Nor with Whisper still to type out what was said.
+                        .disabled((words.message.isEmpty && photos.isEmpty) || sending || adding > 0 || dictation.holdsWords)
+                        .accessibilityLabel("Send")
                     }
-                    // Not with a photo still on its way, which would be left behind.
-                    // Nor with Whisper still to type out what was said.
-                    .disabled((words.message.isEmpty && photos.isEmpty) || sending || adding > 0 || dictation.holdsWords)
-                    .accessibilityLabel("Send")
                 }
             }
         }
+        .animation(.snappy(duration: 0.25), value: hearing)
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
@@ -197,6 +199,45 @@ struct Composer: View {
                 photos = []
             }
             sending = false
+        }
+    }
+}
+
+/// A thread's patch link buttons: each opens its page in the browser here,
+/// with nothing sent to the Mac. A row that scrolls sideways when there are
+/// more than fit.
+struct LinkChips: View {
+    var links: [PhoneLink]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                LinkChipButtons(links: links)
+            }
+        }
+        .scrollClipDisabled()
+    }
+}
+
+struct LinkChipButtons: View {
+    var links: [PhoneLink]
+
+    var body: some View {
+        ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+            if let page = link.page {
+                Link(destination: page) {
+                    Label(link.title, systemImage: UIImage(systemName: link.icon ?? "") == nil ? "arrow.up.right.square" : link.icon!)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .tint(.primary)
+                .accessibilityHint("Opens \(page.host() ?? "the page") in the browser")
+            }
         }
     }
 }
