@@ -1193,12 +1193,13 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   known (never the value) and, for each thread, how far it has been looked
   at, in the index file. A live thread's text waits up to five minutes so
   a few short turns go as one file. The deployment's archive text has a
-  limit, 650 MiB unless you set another with `tb archive limits` (for
-  example `tb archive limits 10G`; backend API 152): past 65% of it older
-  threads stop going up while live ones go on, and at the limit new text
-  waits, which `tb status` says with the numbers. Text sent again (a
-  secret found in it, a tool withheld, a rewind) and anything taken out
-  never wait for it. A runner key uploads nothing until the owner allows
+  limit, 450 MiB unless you set another with `tb archive limits` (for
+  example `tb archive limits 10G`; backend API 152), which leaves room for
+  pictures on Convex's free plan: past 65% of it older threads stop going
+  up while live ones go on, and at the limit new text waits, which `tb
+  status` says with the numbers. Text sent again (a secret found in it, a
+  tool withheld, a rewind) goes on up to 64 MiB past the limit, and
+  anything taken out never waits. A runner key uploads nothing until the owner allows
   it. With the experiment off, nothing is uploaded.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)

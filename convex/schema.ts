@@ -927,10 +927,13 @@ export const appSchema = defineSchema({
     storageId: v.optional(v.id('_storage')),
     bytes: v.optional(v.number()),
     attachedAt: v.optional(v.number()),
-    // A ticket for text Convex held before (API 152): the thread's mark said
-    // so as it was asked for (its stretch at or below the mark's `high`), so
-    // it may go past the limit, up to the re-send ceiling (archiveFiles.ts).
-    resend: v.optional(v.boolean()),
+    // A ticket for text Convex held before (API 152), for the thread and the
+    // stretch's end it names: the thread's mark said so as it was asked for
+    // (past its throughSeq, at or below its `high`), and says so again as
+    // the file arrives, so it may go past the limit, up to the re-send
+    // ceiling (archiveFiles.ts). Its file not named within TEXT_TICKET_MS
+    // is deleted then (archive.ts expireResend), not a day later.
+    resend: v.optional(v.object({ threadId: v.string(), toSeq: v.number() })),
   })
     .index('by_hash', ['ticketHash'])
     .index('by_runner_issued', ['runnerId', 'issuedAt'])
@@ -971,11 +974,15 @@ export const appSchema = defineSchema({
     // note, a file a move had no room for. Never a silent hole. `mixed`:
     // past MAX_HOLES two were joined, so some of it may be stored after all.
     holes: v.optional(v.array(v.object({ from: v.number(), to: v.number(), mixed: v.optional(v.boolean()) }))),
-    // The most throughSeq has ever been (API 152; none: throughSeq). A
-    // stretch up to it is text Convex held before, sent again (a redo), so
-    // the limit never holds it back. A runner's drop keeps the mark (`keep`),
-    // at -1 when nothing's left, so this stays; a thread cleared, a runner
-    // purged, a thread made private or an older runner's drop deletes it.
+    // The end of the furthest stretch of this runner's text Convex has
+    // stored files of (API 152; none: none known, as stage 2's marks). A
+    // stretch past throughSeq and up to it is text Convex held before, sent
+    // again (a redo), which the limit holds back less (archiveFiles.ts
+    // archiveRoom). Only stored files raise it (an empty stretch doesn't),
+    // and a move clears it: the runner it goes to never sends the other's
+    // text again. A runner's drop keeps the mark (`keep`), at -1 when
+    // nothing's left, so this stays; a thread cleared, a runner purged, a
+    // thread made private or an older runner's drop deletes it.
     high: v.optional(v.number()),
     updatedAt: v.number(),
   })

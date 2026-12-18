@@ -641,7 +641,8 @@ experiment. The runner uploads each thread's scrubbed text as files in
 - `archiveMarks`: each thread's "uploaded up to" sequence number, rules
   version and `holes` (stretches nobody will upload again; `mixed` on one
   joined past 100, which may hold some stored text), and from API 152
-  `high`, the most it has reached. `addText` accepts
+  `high`, how far the runner's stored text of it has reached (only a
+  stretch with files raises it; a move clears it). `addText` accepts
   only a range starting just after it, or further with `gap`;
   `archive:textThread` gives one thread's mark, or why it won't take any,
   before a runner uploads anything of a thread with no mark. A drop with
@@ -652,10 +653,14 @@ experiment. The runner uploads each thread's scrubbed text as files in
   allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
   key loses that. None of it counts against the picture allowance.
 - `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
-  (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 650 MiB
-  when there's no row. New text stops at `L`; a re-send (a stretch up to
-  its mark's `high`, by the mark) may go 64 MiB and 2,000 files past it;
-  drops are never checked. The runner stops its backfill itself at 65%.
+  (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 450 MiB
+  when there's no row: with the 64 MiB re-send margin, two runners'
+  150 MiB of pictures and a move's 120 MiB, 979,369,984 bytes, under the
+  free plan's 1 GB. New text stops at `L`; a re-send (a stretch past its
+  mark's `throughSeq` and up to its `high`, by the mark) may go 64 MiB and
+  2,000 files past it, one margin for the deployment, and its file is
+  deleted an hour after it came if nothing names it; drops are never
+  checked. The runner stops its backfill itself at 65%.
 
 Files are never served by URL. Box keys get none of these calls.
 

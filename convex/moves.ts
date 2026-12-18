@@ -726,9 +726,11 @@ export const rehomeRows = machines.internalMutation({
     const budget = { evicted: evictFrom, owners: new Map<string, string | null>() };
     let moved = 0;
     let full = false;
-    // How far its text was uploaded goes to T with the first page of it.
+    // How far its text was uploaded goes to T with the first page of it;
+    // not S's `high` (archive.ts): T never sends S's text again, so none of
+    // it is a re-send of T's, and its files T had no room for are holes.
     if (name === 'archiveText' && cursor === null) {
-      for (const mk of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) if (mk.runnerId === from) await ctx.db.patch('archiveMarks', mk._id, { runnerId: to });
+      for (const mk of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) if (mk.runnerId === from) await ctx.db.patch('archiveMarks', mk._id, { runnerId: to, high: undefined });
     }
     for (const row of page.page as Record<string, any>[]) {
       if (name === 'archiveText') {

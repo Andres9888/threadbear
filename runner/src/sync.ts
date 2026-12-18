@@ -219,9 +219,10 @@ export const BACKEND_API_VERSION = 152;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
-// API 152: the archive's limits (archive:setLimits, textLimits), and a
-// re-send's ticket (textUploadUrl `resend`) and a drop that keeps the
-// thread's mark (dropText `keep`). Sent only to a backend of 152 or later, which an
+// API 152: the archive's limits (archive:setLimits, textLimits), its usage
+// alone (textUsage), and a re-send's ticket and a file's size
+// (textUploadUrl `resend`, `bytes`) and a drop that keeps the thread's
+// mark (dropText `keep`). Sent only to a backend of 152 or later, which an
 // older one would refuse as arguments it doesn't know.
 const ARCHIVE_LIMITS_API_VERSION = 152;
 const TASK_BADGE_API_VERSION = 148;
@@ -3410,12 +3411,14 @@ export class ConvexSync {
     if (this.backendApiVersion < ARCHIVE_TEXT_API_VERSION) return 'tooOld';
     const runnerId = this.runnerId;
     const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
+    const v152 = this.backendApiVersion >= ARCHIVE_LIMITS_API_VERSION;
     return {
-      uploadUrl: async (resend) => (await post('mutation', 'archive:textUploadUrl', resend && this.backendApiVersion! >= ARCHIVE_LIMITS_API_VERSION ? { resend } : {})) as string,
+      uploadUrl: async (resend, bytes) => (await post('mutation', 'archive:textUploadUrl', v152 ? { ...(resend ? { resend } : {}), ...(bytes !== undefined ? { bytes } : {}) } : {})) as string,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
       addText: async (a) => (await post('mutation', 'archive:addText', a)) as AddTextAnswer,
-      dropText: async (threadId, fromSeq, keep) => (await post('mutation', 'archive:dropText', { threadId, fromSeq, ...(keep && this.backendApiVersion! >= ARCHIVE_LIMITS_API_VERSION ? { keep } : {}) })) as DropAnswer,
+      dropText: async (threadId, fromSeq, keep) => (await post('mutation', 'archive:dropText', { threadId, fromSeq, ...(keep && v152 ? { keep } : {}) })) as DropAnswer,
       marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
+      ...(v152 ? { usage: async () => (await post('query', 'archive:textUsage', {})) as Awaited<ReturnType<NonNullable<ArchiveTextBackend['usage']>>> } : {}),
       thread: async (threadId) => (await post('query', 'archive:textThread', { threadId })) as TextThreadAnswer,
       discard: async (storageIds) => {
         await post('mutation', 'archive:discardText', { storageIds });

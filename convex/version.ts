@@ -702,12 +702,17 @@
 //    change, and a thread cleared or moved reads the empty tables once.
 // 152: the archive's limits and re-sends (archive.ts; docs/protocol/keys.md,
 //    "Archive text"): the owner sets the text limit (archive:setLimits,
-//    textLimits; table archiveSettings, by default 650 MiB, the old 700 MiB
-//    cap's place). A mark keeps `high`, the most it reached, and a drop with
-//    `keep` leaves the mark at -1 rather than deleting it (a thread made
-//    private, or an older runner, drops without); a stretch up to `high` is a re-send,
-//    which the limit never holds back (textUploadUrl `resend`, decided by
-//    the mark). usage gains textTotal and limit; marks, textThread, addText
+//    textLimits; table archiveSettings, by default 450 MiB, the old 700 MiB
+//    cap's place: a deployment holding more stops taking new text until
+//    the owner raises it). A mark keeps `high`, how far its stored text
+//    reached, and a drop with `keep` leaves the mark at -1 rather than
+//    deleting it (a thread made private, or an older runner, drops
+//    without); a stretch past throughSeq and up to `high` is a re-send,
+//    which may go 64 MiB past the limit (textUploadUrl `resend`, decided by
+//    the mark; its unnamed file goes in an hour, expireResend), and a
+//    ticket may say its file's size (`bytes`). archive:textUsage reads the
+//    usage alone. usage gains textTotal and limit, and `cap` is the
+//    default to a runner not allowed to upload; marks, textThread, addText
 //    and dropText answers gain `high`. An older runner sends none of the new
 //    arguments and reads `cap` as before; a runner against a 151 backend
 //    sends none of them either (sync.ts ARCHIVE_LIMITS_API_VERSION).

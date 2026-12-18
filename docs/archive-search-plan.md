@@ -201,10 +201,11 @@ Text is scrubbed before it is split into words, since the words in an
 index can be read. A word's count in one event is capped, so repeating a
 word can't push an event to the top.
 
-**Rows.** Small ones only: the list of live segments, each thread's
-"uploaded up to" mark (with the most it ever reached) and a small number
-for it, the upload counter, the search grants, the limits, and the byte
-counters. No rows for deletions (below).
+**Rows.** Small ones only. Built so far (stage 2 and A1): each thread's
+"uploaded up to" mark (with `high`, how far its stored text reached),
+the limits, and the byte counters. Still design, for the rest of stage
+3: the list of live segments, a small number for each thread, the upload
+counter, and the search grants. No rows for deletions (below).
 
 **The file lifecycle.** The segment table joins `storageInUse`, the
 tables cleared with a thread, and what a move carries, as the older
@@ -289,14 +290,27 @@ only stores and searches.
 - **Convex tidies only for a runner that has gone**, as before.
 
 **Limits (stage 3, API 152).** The owner sets how much text the archive
-may hold, `L`, 650 MiB unless set (`tb archive limits 10G`). Threads from
-before stop going up at 65% of it, so there's room for what's new; live
-threads go on to `L`; at `L` new text waits. Text sent again (a secret
-found in it, a tool withheld, a rewind, newer rules) is never held back
-(Convex knows it's a re-send from the thread's mark, which remembers the
-most it ever held, and lets it go up to 64 MiB past `L`), and a drop is
-never checked against anything. Lowering `L` deletes nothing. Making room
-by deleting old text (eviction) is stage 6.
+may hold, `L`, 450 MiB unless set (`tb archive limits 10G`). The default
+fits Convex's free plan, 1,000,000,000 bytes of files for everything:
+450 MiB of text, the 64 MiB re-send margin, 150 MiB of pictures for each
+of two runners and a move's 120 MiB come to 934 MiB (979,369,984 bytes).
+Threads from before stop going up at 65% of it, so there's room for
+what's new; live threads go on to `L`; at `L` new text waits. Text sent
+again (a secret found in it, a tool withheld, a rewind, newer rules)
+isn't held back by the 65% stop or by `L`: Convex knows it's a re-send
+from the thread's mark, which remembers how far its stored text reached,
+and lets it go up to 64 MiB past `L`, one margin for the whole
+deployment. Past that it waits too (say `L` was lowered far under what's
+stored), and `tb status` says so. A drop is never checked against
+anything. Lowering `L` deletes nothing. Making room by deleting old text
+(eviction) is stage 6.
+
+Deploying 152: the default goes from stage 2's fixed 700 MiB cap to
+450 MiB, so a deployment already holding more than 450 MiB of archive
+text stops taking new text (older runners included, which read the new
+cap) until the owner raises the limit (`tb archive limits 700M` keeps
+the old one). Nothing is deleted. A runner of 152 against a 151 backend
+behaves as before: no 65% stop, and no re-sends past the cap.
 
 **A secret found later.** The word is blocked from queries and snippets
 straight away. Then the runner uploads the affected text again and
@@ -897,13 +911,16 @@ stops offering Agent Archive's thread search.
    After tests 2, 3 and 4. Built in pieces:
    - A1 (19 Dec, API 152): stage 2's last carry-overs, and the limits.
      The owner's text limit (`archiveSettings`, `archive:setLimits`,
-     `tb archive limits`) replaces the fixed 700 MiB cap; the backfill
-     stops at 65% of it, new text pauses at it (the runner's pause is now
-     new text only), and re-sends and drops never wait. A mark keeps
-     `high`, the most it reached, and a runner's drop keeps the mark at
-     -1 rather than deleting it, so a re-send is known by Convex's own
-     mark; a private thread's drop, and an older runner's, still delete
-     it. `tb status` says which of these the upload is in.
+     `tb archive limits`, 450 MiB by default) replaces the fixed 700 MiB
+     cap; the backfill stops at 65% of it, new text pauses at it (the
+     runner's pause is now new text only), re-sends go on up to 64 MiB
+     past it, and drops never wait. A mark keeps `high`, how far its
+     stored text reached, and a runner's drop keeps the mark at -1 rather
+     than deleting it, so a re-send is known by Convex's own mark; a
+     private thread's drop, and an older runner's, still delete it. A
+     drop Convex refuses backs off to days, and a redo of a thread none
+     of whose text was ever in Convex calls nothing. `tb status` says
+     which of these the upload is in.
    - The rest of piece A (thread numbers, `rev`, the dirty periods, the
      segment format and builder), then segments in Convex (API 153), then
      search on the Mac (API 154).

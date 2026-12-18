@@ -506,12 +506,18 @@ test("the archive's text (archive-upload.ts): a 151 backend is sent none of 152'
     await sync.flushNow();
     const t = sync.archiveText();
     assert.ok(t && t !== 'tooOld', `api ${api}`);
-    await t.uploadUrl({ threadId: T, toSeq: 3 });
+    await t.uploadUrl({ threadId: T, toSeq: 3 }, 1234);
     await t.dropText(T, 0, true);
     await t.dropText(T, 0);
     const [url] = calls.filter((c) => c.fn === 'archive:textUploadUrl');
     const [kept, forgot] = calls.filter((c) => c.fn === 'archive:dropText');
-    assert.deepEqual(['resend' in url!.args, 'keep' in kept!.args, 'keep' in forgot!.args], [now, now, false], `api ${api}`);
+    assert.deepEqual(['resend' in url!.args, 'bytes' in url!.args, 'keep' in kept!.args, 'keep' in forgot!.args], [now, now, now, false], `api ${api}`);
+    // The usage alone only from 152 (older: the uploader reads the marks).
+    assert.equal(t.usage !== undefined, now, `api ${api}`);
+    if (t.usage) {
+      await t.usage();
+      assert.ok(calls.some((c) => c.fn === 'archive:textUsage'));
+    }
     if (now) {
       await sync.archiveLimits(10 * 1024 ** 3);
       assert.deepEqual(calls.find((c) => c.fn === 'archive:setLimits')!.args.text, 10 * 1024 ** 3);

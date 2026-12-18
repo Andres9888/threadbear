@@ -204,6 +204,7 @@ export const ACCESS: Record<string, Access> = {
   addText: 'own',
   dropText: 'own',
   textMarks: 'own',
+  textUsage: 'own',
   textThread: 'own',
   discardText: 'own',
   allowTextUploads: 'owner',

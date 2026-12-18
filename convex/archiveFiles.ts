@@ -13,19 +13,25 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 
 const MIB = 1024 * 1024;
 // What the archive's text may take in the whole deployment, `L`, unless the
-// owner sets another (archive:setLimits, `tb archive limits`): under Free's
-// 1 GB of file storage for everything, with room for the pictures. Past it
-// new text waits (the runner pauses it) until stage 6 makes room; text
-// Convex held before, sent again, and drops never do.
-export const DEFAULT_TEXT_LIMIT = 650 * MIB;
+// owner sets another (archive:setLimits, `tb archive limits`). Past it new
+// text waits (the runner pauses it) until stage 6 makes room; text Convex
+// held before, sent again, goes on up to RESEND_BYTES past it, and drops
+// never wait. Under Free's 1 GB (1,000,000,000 bytes) of file storage for
+// everything: L + RESEND_BYTES + pictures for the owner's runner and one
+// more (sync.ts STORED_BYTES_PER_RUNNER, 150 MiB each) + a move's room
+// (sync.ts MOVE_ROOM_BYTES, 120 MiB) = 450 + 64 + 300 + 120 = 934 MiB,
+// 979,369,984 bytes, leaving about 20 MB for the rest.
+export const DEFAULT_TEXT_LIMIT = 450 * MIB;
 // What the owner may set it to: not so little that a few threads fill it,
 // and not past what a deployment sensibly holds (Convex bills by the GB).
 export const MIN_TEXT_LIMIT = 64 * MIB;
 export const MAX_TEXT_LIMIT = 1024 * 1024 * MIB;
-// How far past the limit (and the files cap) text sent again may go, so a
-// redo (a secret learned, a tool withheld, a rewind, newer rules) is never
-// held back by it: it replaces what it dropped, so this is only the
-// overlap of a drop and its re-send, and repeated re-sends can't climb past it.
+// How far past the limit (and the files cap, and a runner key's
+// allowance) text sent again may go, so a redo (a secret learned, a tool
+// withheld, a rewind, newer rules) isn't held back by the limit: it
+// replaces what it dropped, so this is only the overlap of a drop and its
+// re-send, and repeated re-sends can't climb past it. One margin for the
+// whole deployment, not each runner's: past it re-sends wait too.
 export const RESEND_BYTES = 64 * MIB;
 export const RESEND_FILES = 2_000;
 // What a runner key may store, once the owner allows it at all.
@@ -99,8 +105,13 @@ export async function archiveRoom(ctx: QueryCtx | MutationCtx, runnerId: string,
   return row?.allowed === true && row.bytes + bytes <= RUNNER_ARCHIVE_BYTES + extra && row.files + files <= RUNNER_ARCHIVE_FILES + extraFiles;
 }
 
-/** The most a mark's thread has had uploaded (stage 2's marks have no `high`: their throughSeq). */
-export const highOf = (mark: Pick<Doc<'archiveMarks'>, 'throughSeq' | 'high'>) => Math.max(mark.high ?? -1, mark.throughSeq);
+/**
+ * Whether a stretch of the mark's thread ending at `toSeq`, from `runnerId`,
+ * is text Convex held before, sent again: the mark is that runner's, the
+ * stretch is past what it holds now and within what it held (`high`, only
+ * ever raised by files stored). Never the caller's word.
+ */
+export const isResendOf = (mark: Pick<Doc<'archiveMarks'>, 'runnerId' | 'throughSeq' | 'high'>, runnerId: string, toSeq: number) => mark.runnerId === runnerId && toSeq > mark.throughSeq && toSeq <= (mark.high ?? -1);
 
 // An upload's ticket row once its file is gone: kept (for the hourly count) until pruneTextUploads.
 async function forgetFile(ctx: MutationCtx, u: Doc<'archiveUploads'>): Promise<void> {

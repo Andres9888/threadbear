@@ -136,7 +136,8 @@ type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; move
 // `whole`: the index has read all of its file (so its move-in note is known).
 // `refusal`: Convex said it won't take it (noteRefusal). `seq`: its newest event here.
 export type Refusal = { seq: number; tries: number; at: number; until: number; drop?: boolean };
-export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; lastTs: number; whole: boolean; seq: number; refusal?: Refusal };
+// `sent`: how far this index ever built a stretch of it for Convex, or learned Convex holds (-1: never).
+export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; lastTs: number; whole: boolean; seq: number; sent: number; refusal?: Refusal };
 // Where a scan is (scanStep): the thread, the next row, the `cov` it started
 // from and the epoch it looks up to, the piece before (for a value across
 // two), and whether it's done with this thread.
@@ -573,7 +574,7 @@ export class ArchiveIndex {
       if (state.pos < r.offset) {
         const got = readLines(fd, state.pos, r.offset, (e) => {
           if (e.type === 'thread.rewound') {
-            if (typeof e.fromSeq === 'number') state.rewound.push({ from: Math.max(0, e.fromSeq), to: e.toSeq });
+            if (isNum(e.fromSeq)) state.rewound.push({ from: seqFrom(e.fromSeq), to: e.toSeq });
           } else {
             if (movedInNote(e)) state.movedIn = e.seq;
             state.builder.see(e);
@@ -599,7 +600,7 @@ export class ArchiveIndex {
           const was = r.cuts ? (JSON.parse(r.cuts) as Cut[]) : [];
           const changed = [...cuts.filter((c) => !was.some((w) => w.from === c.from && w.to === c.to)), ...was.filter((w) => !cuts.some((c) => w.from === c.from && w.to === c.to))];
           // From 0 at the least: a seq below it is nothing Convex holds, and dropText refuses one.
-          for (const c of changed) this.redoFrom = Math.min(this.redoFrom, Math.max(0, c.from));
+          for (const c of changed) this.redoFrom = Math.min(this.redoFrom, seqFrom(c.from));
           for (const c of cuts) this.dropSeqs(base, c.from, c.to);
         }
         const got = readLines(fd, r.offset, size, (e) => {
@@ -607,8 +608,8 @@ export class ArchiveIndex {
           seq = Math.max(seq, e.seq);
           events++;
           if (e.type === 'thread.rewound') {
-            if (typeof e.fromSeq !== 'number') return;
-            const from = Math.max(0, e.fromSeq);
+            if (!isNum(e.fromSeq)) return;
+            const from = seqFrom(e.fromSeq);
             state.rewound.push({ from, to: e.toSeq });
             this.dropSeqs(base, from, e.toSeq);
             this.redoFrom = Math.min(this.redoFrom, from);
@@ -1092,7 +1093,7 @@ export class ArchiveIndex {
 
   /** Every thread in the index, newest first, as the upload needs it. */
   uploadState(): UploadState[] {
-    const rows = this.read('SELECT t.id, t.settled, t.redo, t.again, t.moved_in, t.size, t.seq, coalesce(t.last_ts, 0) AS last, f.seq AS fseq, f.tries, f.at, f.until, f.fordrop FROM threads t LEFT JOIN refusals f ON f.id = t.id ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; again: number; moved_in: number; size: number; seq: number; last: number; fseq: number | null; tries: number | null; at: number | null; until: number | null; fordrop: number | null }[];
+    const rows = this.read('SELECT t.id, t.settled, t.redo, t.again, t.moved_in, t.size, t.seq, t.sent, coalesce(t.last_ts, 0) AS last, f.seq AS fseq, f.tries, f.at, f.until, f.fordrop FROM threads t LEFT JOIN refusals f ON f.id = t.id ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; again: number; moved_in: number; size: number; seq: number; sent: number; last: number; fseq: number | null; tries: number | null; at: number | null; until: number | null; fordrop: number | null }[];
     return rows.map((r) => ({
       id: r.id,
       settled: r.settled,
@@ -1100,6 +1101,7 @@ export class ArchiveIndex {
       lastTs: r.last,
       whole: r.size >= 0,
       seq: r.seq,
+      sent: r.sent,
       ...(r.redo !== null ? { redo: r.redo } : {}),
       ...(r.again ? { again: r.again } : {}),
       ...(r.fseq !== null ? { refusal: { seq: r.fseq, tries: r.tries!, at: r.at!, until: r.until!, ...(r.fordrop ? { drop: true } : {}) } } : {}),
@@ -1345,6 +1347,15 @@ export function maskedEpoch(text: string, masked: string, epochs: Map<string, nu
 
 // The note a runner writes on a thread another runner moved to it
 // (runner/moves.ts, MOVED_IN): what's before it is the other runner's.
+function isNum(x: unknown): x is number {
+  return typeof x === 'number' && Number.isFinite(x);
+}
+
+// Where a rewind or cut starts, as a seq dropText takes: whole, and from 0 at the least.
+function seqFrom(x: number): number {
+  return Math.max(0, Math.floor(x));
+}
+
 function movedInNote(e: PersistedEvent): boolean {
   return e.type === 'system.note' && typeof e.text === 'string' && e.text.startsWith('Moved from ');
 }

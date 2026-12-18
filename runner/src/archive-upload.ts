@@ -91,16 +91,18 @@ const REFUSAL_FIRST_MS = [5 * 60_000, 30 * 60_000];
 const REFUSAL_MS = 24 * 3600_000;
 const REFUSAL_MAX_MS = 16 * REFUSAL_MS;
 const REFUSAL_MOVED_MS = 3600_000;
-// A drop Convex refused (the thread not this runner's as Convex sees it)
-// waits less: a minute, two, then five for good, spread the same way, and
-// not at all once this runner's mark for it shows. A drop Convex would
-// take never waits more than a few minutes.
+// A drop Convex refused (the thread not this runner's as Convex sees it,
+// say mid-move) waits less at first: a minute, two, then five, spread the
+// same way, and not at all once this runner's mark for it shows in marks
+// read from Convex since; so a move that completes is picked up within
+// minutes. Refused past those, it's one Convex won't take: then a day,
+// doubling up to 16 days as a question's refusal, whatever the marks say.
 const DROP_REFUSAL_MS = [60_000, 2 * 60_000, 5 * 60_000];
 // A thread being cleared (`closed`): not asked about again for this long.
 const CLOSED_MS = 10 * 60_000;
 
 // `high` (API 152): the most the thread has had in Convex; a stretch up to
-// it is text Convex held before (a re-send), which the limit never holds back.
+// it is text Convex held before (a re-send), which may go 64 MiB past the limit.
 export type TextMark = { threadId: string; throughSeq: number; rules?: number; high?: number };
 // The archive's bytes in Convex: this runner's, and (once it may upload)
 // the deployment's against its limit (`cap`; 152 says `textTotal` and `limit` too).
@@ -121,13 +123,17 @@ export type DropAnswer = { throughSeq: number; more: boolean; high?: number } | 
 export type TextThreadAnswer = { throughSeq: number; rules?: number; high?: number } | { refused: string } | { closed: true };
 /** convex/archive.ts, as ConvexSync gives it (sync.ts archiveText). */
 export type ArchiveTextBackend = {
-  // `resend`: a file of a stretch up to the thread's `high` (the backend checks its own mark; 152).
-  uploadUrl(resend?: { threadId: string; toSeq: number }): Promise<string>;
+  // `resend`: a file of a stretch up to the thread's `high` (the backend
+  // checks its own mark; 152). `bytes`: its size, so one with no room is
+  // refused before its body goes (152).
+  uploadUrl(resend?: { threadId: string; toSeq: number }, bytes?: number): Promise<string>;
   upload(url: string, bytes: Uint8Array): Promise<string>;
   addText(a: AddText): Promise<AddTextAnswer>;
   // `keep`: the mark stays at -1 (152), as text goes up again; a private thread's drop doesn't.
   dropText(threadId: string, fromSeq: number, keep?: boolean): Promise<DropAnswer>;
   marks(cursor?: string): Promise<{ marks: TextMark[]; next?: string; usage?: ArchiveUsage }>;
+  // The usage alone, without the marks (152; undefined before).
+  usage?(): Promise<ArchiveUsage>;
   thread(threadId: string): Promise<TextThreadAnswer>;
   // Uploads of its own no stretch names (one of a stretch's files failed): deleted now, not in a day.
   discard(storageIds: string[]): Promise<void>;
@@ -153,6 +159,8 @@ export type UploadStatus = {
   // `over`: new text paused at the limit; `stopped`: the backfill stopped at
   // BACKFILL_SHARE of it (live threads go on); in both, re-sends and drops go on.
   state: 'up' | 'starting' | 'over' | 'stopped' | 'error' | 'tooOld' | 'off' | 'notAllowed' | 'held';
+  // With `over`: re-sends wait too (past even their margin, or too many uploads this hour).
+  all?: true;
   sent: number;
   bytes: number;
   // Threads with text not uploaded yet, at the last look.
@@ -170,12 +178,13 @@ type Live = { since: number; turnEnded: boolean };
 
 // What stops the sending: not allowed yet (a clean pause, not a failure).
 class NotAllowed extends Error {}
-// The limit reached: `resend` when it was text Convex held before (past even its ceiling).
+// The limit reached. `all`: every send waits, not only new text (a re-send
+// past even its margin, or too many uploads this hour).
 class AtLimit extends Error {
-  resend: boolean;
-  constructor(message: string, resend: boolean) {
+  all: boolean;
+  constructor(message: string, all: boolean) {
     super(message);
-    this.resend = resend;
+    this.all = all;
   }
 }
 // A thread's own problem: it's left an hour, the rest go on.
@@ -200,6 +209,7 @@ export class ArchiveUploader {
   };
   private marks?: Map<string, TextMark>;
   private marksAt = 0;
+  private usageAt = 0;
   // Read again at the end of a pause.
   private marksDue = false;
   private live = new Map<string, Live>();
@@ -210,14 +220,15 @@ export class ArchiveUploader {
   private asked = new Map<string, number>();
   // Threads being cleared (`closed`), not asked about again until then.
   private closedUntil = new Map<string, number>();
-  // Private threads whose drop Convex refused though it has their mark: tried again then.
-  private dropLater = new Map<string, number>();
+  // Private threads whose drop Convex refused though it has their mark:
+  // tried again then, backing off as a thread's drop refusal does.
+  private dropLater = new Map<string, { until: number; tries: number }>();
   private skips = new Map<string, string>();
   private busy = false;
   private again = false;
   private timer?: NodeJS.Timeout;
   private nudgeTimer?: NodeJS.Timeout;
-  // Until when nothing is sent (not allowed, or a re-send past its ceiling),
+  // Until when nothing is sent (not allowed, a re-send past its margin, or too many uploads this hour),
   // no new text (the limit), and nothing at all (a failure).
   private pausedUntil = 0;
   private overUntil = 0;
@@ -336,10 +347,12 @@ export class ArchiveUploader {
       return;
     }
     if (this.now() < this.failUntil) return;
-    // Read again hourly; after a pause; and while the backfill is stopped,
-    // every PAUSE_MS, so a limit raised (or room made) is seen without a restart.
+    // Marks read again hourly. The usage alone (all of it, before 152) after
+    // a pause, and while the backfill is stopped every PAUSE_MS, so a limit
+    // raised (or room made, or the upload allowed) is seen without a restart.
     const stale = this.now() - this.marksAt;
-    if (!this.marks || stale > MARKS_MS || (this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || (this.backfillStopped() && stale > PAUSE_MS)) await this.loadMarks(b);
+    if (!this.marks || stale > MARKS_MS) await this.loadMarks(b);
+    else if ((this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || (this.backfillStopped() && this.now() - this.usageAt > PAUSE_MS)) await this.loadUsage(b);
     const marks = this.marks!;
     const now = this.now();
     for (const [id, until] of this.refused) {
@@ -348,7 +361,6 @@ export class ArchiveUploader {
       this.skips.delete(id);
     }
     for (const [id, until] of this.closedUntil) if (until <= now) this.closedUntil.delete(id);
-    for (const [id, until] of this.dropLater) if (until <= now) this.dropLater.delete(id);
     const { threads, excluded, uncleared, holdMs } = await this.deps.source.state();
     const holdUntil = holdMs !== undefined ? now + holdMs : undefined;
     // Threads no longer in the index (deleted, private, moved away) aren't being worked on here.
@@ -400,12 +412,12 @@ export class ArchiveUploader {
       } catch (e) {
         // Not allowed: no more sent for now, and the drops go on. At the
         // limit: no new text for now, while other threads' re-sends go on;
-        // a re-send past even its ceiling stops the sending.
+        // a re-send past even its margin (or too many uploads) stops the sending.
         if (e instanceof NotAllowed) return this.pause('notAllowed', behind());
         if (isLater(e)) {
-          const resend = e instanceof AtLimit && e.resend;
-          this.pause('over', behind(), (e as Error)?.message, resend);
-          if (resend) return;
+          const all = e instanceof AtLimit && e.all;
+          this.pause('over', behind(), (e as Error)?.message, all);
+          if (all) return;
           continue;
         }
         if (!(e instanceof ThreadFault) && !isThreadFault(e)) throw e;
@@ -415,10 +427,11 @@ export class ArchiveUploader {
     const over = this.overUntil > now;
     const state = over ? 'over' : this.backfillStopped() ? 'stopped' : 'up';
     this.stat = { ...this.stat, state, behind: behind(), error: over ? this.stat.error : undefined, retryAt: over ? new Date(this.overUntil).toISOString() : undefined, skipped: this.skips.size, skipReason: [...this.skips.values()].at(-1) };
+    delete this.stat.all;
     if (!this.skips.size) delete this.stat.skipReason;
   }
 
-  // Not allowed, or a re-send past its ceiling (`all`): nothing sent for a
+  // Not allowed, or a re-send past its margin (`all`): nothing sent for a
   // while. At the limit: no new text for a while.
   private pause(state: 'notAllowed' | 'over', behind: number, error?: string, all = state === 'notAllowed'): void {
     const until = this.now() + PAUSE_MS;
@@ -426,15 +439,16 @@ export class ArchiveUploader {
     else this.overUntil = until;
     // Read again once the pause is over: the marks' usage says whether it may go on.
     this.marksDue = true;
-    this.stat = { ...this.stat, state, behind, error, retryAt: new Date(until).toISOString() };
+    this.stat = { ...this.stat, state, behind, error, retryAt: new Date(until).toISOString(), ...(all && state === 'over' ? { all: true as const } : {}) };
+    if (!all || state !== 'over') delete this.stat.all;
   }
 
   // Whether the backfill is stopped: the archive's text at BACKFILL_SHARE of
-  // its limit or more, by the last usage heard (none heard: not stopped).
+  // its limit or more, by the last usage heard (none heard, or a backend
+  // older than 152, which has no such stop: not stopped).
   private backfillStopped(): boolean {
     const u = this.stat.usage;
-    const total = u?.textTotal ?? u?.total;
-    return total !== undefined && total >= BACKFILL_SHARE * (u!.limit ?? u!.cap);
+    return u?.textTotal !== undefined && u.limit !== undefined && u.textTotal >= BACKFILL_SHARE * u.limit;
   }
 
   // Private now: nothing of it stays in Convex. Only one that may still
@@ -446,15 +460,19 @@ export class ArchiveUploader {
     for (const id of excluded) if (marks.has(id)) due.add(id);
     let drops = DROPS_A_LOOK;
     for (const id of due) {
-      if ((this.dropLater.get(id) ?? 0) > now || (mine && !mine.has(id))) continue;
+      const later = this.dropLater.get(id);
+      if ((later?.until ?? 0) > now || (mine && !mine.has(id))) continue;
       if (drops-- <= 0) break;
       const r = await this.drop(b, id, 0);
-      // Refused with a mark of this runner's: tried again later. Refused
-      // with none (never this runner's, as Convex sees it): nothing of its to drop.
+      // Refused with a mark of this runner's: tried again later, less and
+      // less often. Refused with none (never this runner's, as Convex sees
+      // it): nothing of its to drop.
       if (r === 'refused' && marks.has(id)) {
-        this.dropLater.set(id, now + DROP_REFUSAL_MS.at(-1)!);
+        const tries = (later?.tries ?? 0) + 1;
+        this.dropLater.set(id, { until: Math.round(now + dropWait(tries) * (0.5 + spread(id, tries) / 2)), tries });
         continue;
       }
+      this.dropLater.delete(id);
       marks.delete(id);
       await this.deps.source.cleared(id);
     }
@@ -473,10 +491,11 @@ export class ArchiveUploader {
   // or sent (decision 2 of the stage 2 review, round 3).
   private async settle(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, now: number): Promise<boolean> {
     // Its drop refused (not this runner's thread as Convex sees it, so
-    // nothing of this runner's is there to drop): tried again as a refusal is.
-    // A mark of this runner's for it (marks are read by runner) says Convex
-    // holds it as this runner's now: tried at once.
-    if (t.refusal?.drop && refused(t, now) && !marks.has(t.id)) return false;
+    // nothing of this runner's is there to drop): tried again as a refusal
+    // is. In its first few tries, a mark of this runner's for it read from
+    // Convex since (marks are read by runner; a refusal takes the cached
+    // one out) says Convex holds it as this runner's now: tried at once.
+    if (t.refusal?.drop && refused(t, now) && !(marks.has(t.id) && this.marksAt > t.refusal.at && t.refusal.tries <= DROP_REFUSAL_MS.length)) return false;
     let from = t.redo ?? Infinity;
     let again: number | undefined;
     if (t.whole) {
@@ -488,8 +507,16 @@ export class ArchiveUploader {
     }
     if (from !== Infinity) {
       // Asked of the backend whatever the cached mark says, and to the end:
-      // nothing the index no longer holds as it was may stay.
-      if (!(await this.dropFrom(b, t.id, from, marks))) {
+      // nothing the index no longer holds as it was may stay. Unless none
+      // of it has ever been in Convex, as known for sure: the index never
+      // built a stretch of it (`sent`, kept across its rebuilds, and given
+      // Convex's marks when it's made again), Convex has no mark of this
+      // runner's for it, and it didn't come from another runner (all of
+      // its file read, and no move-in note): nothing to drop, no call.
+      const never = t.whole && t.movedIn < 0 && t.sent < 0 && !marks.has(t.id);
+      if (!never && !(await this.dropFrom(b, t.id, from, marks))) {
+        // Whatever mark was cached for it is no longer vouched for.
+        marks.delete(t.id);
         await this.refuse(t, now, true);
         return false;
       }
@@ -519,7 +546,7 @@ export class ArchiveUploader {
   private async refuse(t: UploadState, now: number, drop = false): Promise<void> {
     // Each kind counts its own: a drop refused after questions refused starts at its first wait.
     const tries = drop ? (t.refusal?.drop ? t.refusal.tries + 1 : 1) : !t.refusal?.drop ? (t.refusal?.tries ?? 0) + 1 : 1;
-    const base = drop ? DROP_REFUSAL_MS[Math.min(tries, DROP_REFUSAL_MS.length) - 1]! : (REFUSAL_FIRST_MS[tries - 1] ?? Math.min(REFUSAL_MAX_MS, REFUSAL_MS * 2 ** (tries - 1 - REFUSAL_FIRST_MS.length)));
+    const base = drop ? dropWait(tries) : (REFUSAL_FIRST_MS[tries - 1] ?? Math.min(REFUSAL_MAX_MS, REFUSAL_MS * 2 ** (tries - 1 - REFUSAL_FIRST_MS.length)));
     const wait = base * (0.5 + spread(t.id, tries) / 2);
     t.refusal = { seq: t.seq, tries, at: now, until: Math.round(now + wait), ...(drop ? { drop } : {}) };
     await this.deps.source.refusal(t.id, t.refusal);
@@ -538,10 +565,16 @@ export class ArchiveUploader {
     const key = l ? 'live' : 'backfill';
     // New text may go: not paused at the limit, and a live thread or the
     // backfill not stopped. Otherwise only text Convex held before (up to
-    // its mark's `high`) goes again: a redo is never held back.
-    const fresh = now >= this.overUntil && (l !== undefined || !this.backfillStopped());
+    // its mark's `high`) goes again: a redo isn't held back by the limit.
+    // Asked again each stretch: the backfill stops as soon as an answer's usage says so.
+    const fresh = () => now >= this.overUntil && (l !== undefined || !this.backfillStopped());
     const high = () => marks.get(t.id)?.high ?? -1;
-    const last = () => (fresh ? t.settled : Math.min(t.settled, high()));
+    // A thread with no mark cached that Convex may hold text of (`sent`:
+    // after a stale answer, or one moved back here) is asked about first,
+    // new text or not: its re-send waits for no reload of the marks. One
+    // never sent has nothing to send again, so isn't asked while it waits.
+    const askFirst = () => !marks.has(t.id) && t.sent >= 0 && (this.asked.get(t.id) ?? 0) <= now;
+    const last = () => (fresh() || askFirst() ? t.settled : Math.min(t.settled, high()));
     while (from <= last()) {
       if (share[key] <= 0) return;
       if (this.isPrivate(t.id)) return;
@@ -585,7 +618,7 @@ export class ArchiveUploader {
         return;
       }
       if ('notAllowed' in answer) throw new NotAllowed('not allowed');
-      if ('over' in answer) throw Object.assign(new AtLimit(resend ? "past the archive's re-send ceiling" : "at the archive's text limit or this runner's allowance", resend), { data: { kind: 'retryLater' } });
+      if ('over' in answer) throw Object.assign(new AtLimit(resend ? "past the archive's re-send margin" : "at the archive's text limit or this runner's allowance", resend), { data: { kind: 'retryLater' } });
       if ('refused' in answer) throw new ThreadFault(`the archive refused it: ${answer.refused}`);
       if ('stale' in answer) {
         // Convex's mark isn't what was cached (an answer lost, another
@@ -658,16 +691,27 @@ export class ArchiveUploader {
     let answer: AddTextAnswer;
     try {
       // A fresh URL for each file, each time: a ticket is good for an hour, and a sleep outlasts it.
+      // At the limit (the ticket's, or the route's as the file arrives,
+      // counted at its size): a re-send's past its margin pauses every send,
+      // as too many uploads this hour does; new text's only new text.
+      const atLimit = (e: unknown) => Object.assign(new AtLimit((e as Error)?.message ?? 'at the limit', resend || kindOf(e) === 'rateLimited'), { data: { kind: 'retryLater' } });
       for (const f of c.files) {
         let url: string;
         try {
-          url = await b.uploadUrl(resend ? { threadId, toSeq: c.toSeq } : undefined);
+          url = await b.uploadUrl(resend ? { threadId, toSeq: c.toSeq } : undefined, f.length);
         } catch (e) {
           if (kindOf(e) === 'forbidden') throw new NotAllowed('not allowed');
-          if (isLater(e)) throw Object.assign(new AtLimit((e as Error)?.message ?? 'at the limit', resend), { data: { kind: 'retryLater' } });
+          if (isLater(e)) throw atLimit(e);
           throw e;
         }
-        files.push({ storageId: await b.upload(url, f), sha256: this.deps.sha256(f) });
+        let storageId: string;
+        try {
+          storageId = await b.upload(url, f);
+        } catch (e) {
+          if (isLater(e)) throw atLimit(e);
+          throw e;
+        }
+        files.push({ storageId, sha256: this.deps.sha256(f) });
         bytes += f.length;
       }
       answer = await b.addText({ threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, rules: c.rules, format: ARCHIVE_FORMAT, events: c.events, files, ...(gap ? { gap: true } : {}) });
@@ -694,12 +738,22 @@ export class ArchiveUploader {
       if (!r.next) break;
       cursor = r.next;
     }
+    this.usageAt = this.now();
     // The index looks for a value learned later in what Convex holds.
     if (marks.size) await this.deps.source.sent([...marks.values()].map((m) => [m.threadId, m.throughSeq]));
     this.marks = marks;
     this.marksAt = this.now();
     this.marksDue = false;
     this.asked.clear();
+  }
+
+  // The usage alone, where the backend has it (152): what a pause's end or
+  // the backfill's stop waits on, without reading every mark again.
+  private async loadUsage(b: ArchiveTextBackend): Promise<void> {
+    if (!b.usage) return this.loadMarks(b);
+    this.stat.usage = await b.usage();
+    this.usageAt = this.now();
+    this.marksDue = false;
   }
 
   private failed(e: unknown): void {
@@ -721,6 +775,11 @@ function refused(t: UploadState, now: number): boolean {
   const r = t.refusal;
   if (!r || r.until <= now) return false;
   return t.seq <= r.seq || now < r.at + REFUSAL_MOVED_MS;
+}
+
+// A drop refusal's wait at its `tries`th (DROP_REFUSAL_MS, then a day doubling to 16).
+function dropWait(tries: number): number {
+  return DROP_REFUSAL_MS[tries - 1] ?? Math.min(REFUSAL_MAX_MS, REFUSAL_MS * 2 ** (tries - 1 - DROP_REFUSAL_MS.length));
 }
 
 // A number in [0, 1) from a thread and a try, the same each time: spreads retries.
@@ -750,7 +809,7 @@ function isThreadFault(e: unknown): boolean {
 
 /** tb status's line. */
 export function formatArchiveUpload(s: UploadStatus): string {
-  const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+  const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MiB`;
   const total = s.usage?.textTotal ?? s.usage?.total;
   const limit = s.usage ? (s.usage.limit ?? s.usage.cap) : undefined;
   const usage = total !== undefined && limit !== undefined ? `; ${mb(total)} of the archive's ${mb(limit)} text limit in use` : '';
@@ -768,6 +827,7 @@ export function formatArchiveUpload(s: UploadStatus): string {
     case 'notAllowed':
       return "  archive upload: waiting, the main Mac hasn't allowed this runner to upload archive text (archive:allowTextUploads)";
     case 'over':
+      if (s.all) return `  archive upload: paused until ${s.retryAt ?? 'later'} (${s.error ?? "at the archive's limit"}), re-sends too, drops go on (tb archive limits raises the limit); ${sent}${usage}`;
       return `  archive upload: new text paused at the archive's limit (or this runner's allowance) until ${s.retryAt ?? 'later'}, re-sends and drops go on (tb archive limits raises it); ${sent}${usage}`;
     case 'stopped':
       return `  archive upload: backfill stopped at ${Math.round(BACKFILL_SHARE * 100)}% of the archive's limit, live threads and re-sends go on (tb archive limits raises it); ${sent}${usage}`;

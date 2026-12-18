@@ -85,9 +85,10 @@ test('the main Mac uploads through the archive route too: recorded, counted at i
   // A stretch with nothing in it moves the mark alone; the next must start past it.
   assert.equal((await add(b, OWNER, LAPTOP, T, 10, 12, [])).throughSeq, 12);
   assert.equal(b.rows('archiveText').length, 1);
-  // Its marks, a page at a time, with the deployment's count.
+  // Its marks, a page at a time, with the deployment's count. `high` is
+  // where stored files reach: the empty stretch didn't raise it.
   const m = await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP });
-  assert.deepEqual(m.marks, [{ threadId: T, throughSeq: 12, rules: 1, high: 12 }]);
+  assert.deepEqual(m.marks, [{ threadId: T, throughSeq: 12, rules: 1, high: 9 }]);
   assert.equal(m.usage.total, MIN + 50_000);
   // An empty upload is no file at all.
   assert.equal(await upload(b, OWNER, LAPTOP, 'empty', 0), false);
@@ -302,8 +303,9 @@ test("a moved thread's files go with it, charged to the new runner, the mark too
   assert.equal(b.hasFile('y1'), true);
   assert.deepEqual([usage(b, MINI).bytes, usage(b, LAPTOP).bytes], [0, MIN]);
   assert.deepEqual([mark(b, M)!.runnerId, mark(b, M)!.throughSeq], [LAPTOP, 7]);
-  // The new runner goes on past the mark, and finds it in its marks.
-  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: M, throughSeq: 7, rules: 1, high: 7 }]);
+  // The new runner goes on past the mark, and finds it in its marks; not
+  // the other's `high`: none of the other's text is a re-send of its own.
+  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: M, throughSeq: 7, rules: 1 }]);
   // On to a runner key the owner hasn't allowed: no room, so the file goes,
   // and the mark stays (nothing re-uploads it) saying that stretch is a hole.
   await move(b, M, CLOUD, OWNER, CLOUD_KEY);
@@ -531,7 +533,9 @@ test("only the owner key sees and sets the archive's text limit, within bounds, 
   assert.equal(b.rows('archiveSettings').length, 0);
   const l = await call(b.ctx, archive.textLimits, { key: OWNER });
   assert.deepEqual([l.text, l.isDefault, l.textTotal], [ARCHIVE_CAP_BYTES, true, 0]);
-  assert.equal(ARCHIVE_CAP_BYTES, 650 * MiB);
+  // Under Free's 1 GB with the re-send margin, two runners' pictures and a move's room.
+  assert.equal(ARCHIVE_CAP_BYTES, 450 * MiB);
+  assert.ok(ARCHIVE_CAP_BYTES + RESEND_BYTES + 2 * 150 * MiB + 120 * MiB < 1e9);
   const set = await setLimit(b, OWNER, 10 * 1024 * MiB);
   assert.deepEqual([set.text, set.isDefault], [10 * 1024 * MiB, false]);
   for (const bad of [MIN_TEXT_LIMIT - 1, MAX_TEXT_LIMIT + 1, 100.5, -1, 0]) assert.equal(await outcome(setLimit(b, OWNER, bad)), 'badArgs', String(bad));
@@ -543,6 +547,10 @@ test("only the owner key sees and sets the archive's text limit, within bounds, 
   await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
   const hidden = await call(b.ctx, archive.textMarks, { key: MINI_KEY, runnerId: MINI });
   assert.deepEqual([hidden.usage.total, hidden.usage.textTotal, hidden.usage.limit], [undefined, undefined, undefined]);
+  // Nor the owner's setting under its old name: the default there.
+  assert.equal(hidden.usage.cap, ARCHIVE_CAP_BYTES);
+  // The usage alone says the same as the marks' (152).
+  assert.deepEqual(await call(b.ctx, archive.textUsage, { key: MINI_KEY, runnerId: MINI }), hidden.usage);
   assert.equal((await setLimit(b, OWNER, null)).isDefault, true);
   assert.equal(b.rows('archiveSettings').length, 0);
 });
@@ -562,12 +570,14 @@ test('at the limit new text is refused while a drop and its re-send up to the ma
   assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 5 }), { throughSeq: 4, more: false, high: 9 });
   // ...and its re-send up to `high` goes, by Convex's own mark.
   assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'again', 1000, T, 9), true);
+  assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'sneak', 1000, T, 9), true);
   const ok = await add(b, OWNER, LAPTOP, T, 5, 9, [{ storageId: 'again', sha256: SHA('1') }]);
   assert.deepEqual([ok.ok, ok.throughSeq, ok.high], [true, 9, 9]);
+  // Held again, it's no re-send: only a stretch past what Convex holds and up to `high` is.
+  assert.equal(await outcome(uploadAgain(b, OWNER, LAPTOP, 'held', 1000, T, 9)), 'retryLater');
   // Past `high` is new text, whatever the caller says: its ticket is an ordinary one...
   assert.equal(await outcome(uploadAgain(b, OWNER, LAPTOP, 'past', 1000, T, 12)), 'retryLater');
   // ...and a re-send's upload named in a stretch past `high` is refused as over, and deleted.
-  assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'sneak', 1000, T, 9), true);
   assert.deepEqual(await add(b, OWNER, LAPTOP, T, 10, 12, [{ storageId: 'sneak', sha256: SHA('2') }]), { over: true });
   assert.equal(b.hasFile('sneak'), false);
   // Another runner's thread's mark doesn't make this runner's upload a re-send.
@@ -575,10 +585,45 @@ test('at the limit new text is refused while a drop and its re-send up to the ma
   await b.ctx.db.insert('archiveMarks', { threadId: M, runnerId: MINI, throughSeq: 50, high: 50, updatedAt: 1 });
   assert.equal(await outcome(uploadAgain(b, OWNER, LAPTOP, 'theirs', 1000, M, 10)), 'retryLater');
   // Repeated re-sends never climb past the limit and RESEND_BYTES: 8 MiB files, as many as fit.
+  await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 5, keep: true });
   let n = 0;
   for (; n < 20; n++) if ((await outcome(uploadAgain(b, OWNER, LAPTOP, `r${n}`, 8 * MiB, T, 9).then((r) => (r === true ? undefined : Promise.reject(Object.assign(new Error('later'), { data: { kind: 'refused' } })))))) !== 'ok') break;
   const total = b.rows('archiveUsage').reduce((x, u) => x + u.bytes, 0);
-  assert.ok(n < 20 && total <= MIN_TEXT_LIMIT + RESEND_BYTES, `${n} re-sends, ${total} bytes`);
+  assert.ok(n > 0 && n < 20 && total <= MIN_TEXT_LIMIT + RESEND_BYTES, `${n} re-sends, ${total} bytes`);
+  // A file that won't fit, its size said with the ticket (152), is refused before its body goes; a small one still fits.
+  const ticket = (bytes: number) => call(b.ctx, archive.textUploadUrl, { key: OWNER, runnerId: LAPTOP, resend: { threadId: T, toSeq: 9 }, bytes });
+  assert.equal(await outcome(ticket(8 * MiB)), 'retryLater');
+  assert.equal(await outcome(ticket(1000)), 'ok');
+  assert.equal(await outcome(ticket(11 * MiB)), 'badArgs', 'no file is that big');
+  // Never named, they aren't parked past the limit for a day: each goes an hour after it came.
+  const expiring = (b.scheduled as { fn: string; args: Record<string, unknown> }[]).filter((j) => j.fn.includes('expireResend'));
+  assert.ok(expiring.length >= n, `${expiring.length} expiries for ${n} re-sends`);
+  for (const j of expiring) await call(b.ctx, archive.expireResend, j.args);
+  assert.equal(b.rows('archiveUsage').reduce((x, u) => x + u.bytes, 0), total - n * 8 * MiB);
+  assert.equal(b.hasFile('r0'), false);
+  // One named in time stays: its expiry finds it attached.
+  assert.equal(b.hasFile('t0'), true);
+});
+
+test('the re-send margin is minted by nothing but stored text: no empty stretch, another runner, or a move gives it', async () => {
+  const b = await setup();
+  await upsert(b, OWNER, T, LAPTOP);
+  // An empty stretch reaching far: the mark moves, `high` doesn't, and a drop to 0 keeps no mark.
+  assert.equal((await call(b.ctx, archive.addText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, toSeq: 2 ** 40, rules: 1, format: ARCHIVE_FORMAT, events: 1, files: [] })).ok, true);
+  assert.equal(mark(b, T)!.high, undefined);
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false });
+  assert.equal(mark(b, T), undefined);
+  // So at the limit nothing of it is a re-send.
+  await setLimit(b, OWNER, MIN_TEXT_LIMIT);
+  await b.ctx.db.insert('archiveUsage', { runnerId: CLOUD, bytes: MIN_TEXT_LIMIT, files: 1 });
+  assert.equal(await outcome(uploadAgain(b, OWNER, LAPTOP, 'forged', 1000, T, 10)), 'retryLater');
+  // addText checks the mark's runner as the ticket does: a mark of another
+  // runner's (mid-move) makes no upload of this one's a re-send.
+  await setLimit(b, OWNER, null);
+  assert.equal(await upload(b, OWNER, LAPTOP, 'early', 1000), true);
+  await setLimit(b, OWNER, MIN_TEXT_LIMIT);
+  await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: MINI, throughSeq: -1, high: 50, updatedAt: 1 });
+  assert.deepEqual(await add(b, OWNER, LAPTOP, T, 0, 9, [{ storageId: 'early', sha256: SHA('e') }]), { over: true });
 });
 
 test('a limit lowered under what is stored deletes nothing and holds back no drop; raised, new text goes at once', async () => {
