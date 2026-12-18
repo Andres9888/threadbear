@@ -156,6 +156,16 @@ type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; move
 // `refusal`: Convex said it won't take it (noteRefusal). `seq`: its newest event here.
 export type Refusal = { seq: number; tries: number; at: number; until: number; drop?: boolean };
 // `sent`: how far this index ever built a stretch of it for Convex, or learned Convex holds (-1: never).
+/**
+ * Whether the index holds a thread's whole file (its `size`, -1 while a read
+ * is partway): only then is its move-in note known, and nothing in the part
+ * not yet read (a rewind, a cut, a withhold) can still take back its rows.
+ * The upload (through uploadState().whole) sends a thread's text, and a build
+ * indexes it, only then.
+ */
+function wholeFile(size: number): boolean {
+  return size >= 0;
+}
 export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; lastTs: number; whole: boolean; seq: number; sent: number; refusal?: Refusal };
 // Where a scan is (scanStep): the thread, the next row, the `cov` it started
 // from and the epoch it looks up to, the piece before (for a value across
@@ -381,7 +391,8 @@ export class ArchiveIndex {
   private touched = new Set<number>();
   // Raised by everything that takes text away from what a build may hold:
   // a row deleted (dropRows: a withhold, a rewind, a cut, a file read
-  // again, a thread dropped or made private) and Convex holding less
+  // again, a thread dropped or made private), a row put again (insert), a
+  // newer move-in note (catchUp), and Convex holding less
   // (confirm: a mark lowered, its holes changed, a thread gone). A build
   // run across one is thrown away (buildMark). In memory only: a build
   // never outlives the worker it runs in.
@@ -707,6 +718,9 @@ export class ArchiveIndex {
         // Moved here: the other runner may have uploaded everything before
         // its note, which is looked at for this runner's values (`cov` 0).
         const theirs = state.movedIn - 1;
+        // A newer move-in note (moved away and back): less of it is this
+        // runner's own, so a build under way may hold what it no longer may.
+        if (state.movedIn > r.moved_in) this.removals++;
         this.write(
           'UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?), settled = ?, moved_in = ?, redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
           theirs,
@@ -1182,7 +1196,7 @@ export class ArchiveIndex {
       settled: r.settled,
       movedIn: r.moved_in,
       lastTs: r.last,
-      whole: r.size >= 0,
+      whole: wholeFile(r.size),
       seq: r.seq,
       sent: r.sent,
       ...(r.redo !== null ? { redo: r.redo } : {}),
@@ -1364,10 +1378,14 @@ export class ArchiveIndex {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
         for (const n of ns) {
-          const t = this.read('SELECT t.id, t.sent, t.moved_in, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; through: number | null; holes: string | null; num: number | null } | undefined;
+          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; through: number | null; holes: string | null; num: number | null } | undefined;
           // Nothing Convex holds of it (or more than this index ever built): nothing to index.
           const through = Math.min(t?.through ?? -1, t?.sent ?? -1);
           if (!t || through < 0) continue;
+          // Part read: its move-in note may be further on, and so may a
+          // rewind, cut or withhold of rows already in. Left out, as the
+          // upload leaves it.
+          if (!wholeFile(t.size)) continue;
           threads.push({ n, id: t.id, from: firstOwnSeq(t.moved_in), through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });

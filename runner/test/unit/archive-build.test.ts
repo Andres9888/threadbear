@@ -514,6 +514,44 @@ test("a moved-in thread: nothing before its move-in note is in a segment, read b
   assert.equal(firstOwnSeq(o.index.uploadState().find((x) => x.id === A)!.movedIn), 3);
 });
 
+// A thread whose file is only part read, a line a call.
+function partRead(o: ReturnType<typeof open>, id: string, lines: number): void {
+  for (let i = 0; i < lines; i++) o.index.catchUp(id, [], 0);
+  assert.equal(o.index.uploadState().find((x) => x.id === id)!.whole, false);
+}
+
+test('a thread only part read when the build starts is in no segment: its move-in note, a rewind or a withhold may be in the part not read', async () => {
+  for (const what of ['moved in', 'rewound', 'withheld'] as const) {
+    const o = open();
+    new Thread(o.threadsDir, B).add(OCT, user('other words'));
+    o.catchUp(B);
+    const t = new Thread(o.threadsDir, A);
+    if (what === 'moved in') t.add(OCT, user('theirs before'), user('theirs again'), { type: 'system.note', text: 'Moved from the laptop' }, user('mine after'));
+    else if (what === 'rewound') t.add(OCT, user('theirs before'), user('theirs again'), { type: 'thread.rewound', fromSeq: 1, toSeq: 2 }, user('mine after'));
+    else t.add(OCT, call('p1', 'apply_patch', { patch: 'add theirs' }), turnEnd, diff('p1', '/repo/.env', 'SECRET=theirs'), result('p1', 'patched'));
+    partRead(o, A, 2);
+    held(o.index, [{ id: A, through: t.seq, rev: 1 }, { id: B, through: 1, rev: 1 }]);
+    const { r, keep } = build(o.index, o.dbFile);
+    const seg = await reader(keep, OCT);
+    assert.deepEqual(await hits(seg, 'theirs'), [], `${what}: its words`);
+    assert.deepEqual(await hits(seg, 'other'), ['2:1'], `${what}: the whole one`);
+    assert.equal(periodsOf(r)[0]!.threads, 1, `${what}: threads`);
+  }
+});
+
+test('a newer move-in note on a whole thread (moved away and back) between two slices stops the build', () => {
+  const o = busy();
+  const { r } = build(o.index, o.dbFile, {
+    sliceMs: 0,
+    between: (i) => {
+      if (i !== 3) return;
+      o.t.add(OCT, { type: 'system.note', text: 'Moved from the laptop' });
+      o.catchUp(A);
+    },
+  });
+  assert.ok('aborted' in r, JSON.stringify(r));
+});
+
 test("only an answer about this runner's own mark changes what the index holds Convex has: a stale or mid-move one without rev leaves the mark and its holes", () => {
   const o = open();
   new Thread(o.threadsDir, A).add(OCT, ...Array.from({ length: 10 }, (_, i) => user(`w ${i}`)));
@@ -576,11 +614,52 @@ test('kept segments are 0600 in a 0700 folder; a move that fails leaves none of 
   while (!b.step(1000));
   // A file of that name in the way: nothing moved.
   const dest = path.join(tmpDir(), 'k');
-  fs.mkdirSync(dest);
+  fs.mkdirSync(dest, { mode: 0o700 });
   fs.writeFileSync(path.join(dest, `${OCT}.0`), 'mine');
   const f = b.finish(dest);
   assert.ok('failed' in f && /none were kept/.test(f.failed), JSON.stringify(f));
   assert.deepEqual(fs.readdirSync(dest), [`${OCT}.0`]);
   assert.equal(fs.readFileSync(path.join(dest, `${OCT}.0`), 'utf8'), 'mine');
+  assert.ok(!fs.existsSync(buildDir(o.dbFile)));
+});
+
+test('--keep: a folder others can open is refused; across volumes each file is made 0600 from the start and the build folder emptied', (t) => {
+  const o = busy();
+  const loose = path.join(tmpDir(), 'loose');
+  fs.mkdirSync(loose, { mode: 0o755 });
+  fs.chmodSync(loose, 0o755);
+  const run = () => {
+    const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));
+    assert.ok(!('wait' in snap));
+    for (const p of snap.periods) for (const x of p.threads) x.num = 1;
+    const b = new SegmentBuild(o.index, snap, { dir: buildDir(o.dbFile), runnerId: 'r' });
+    while (!b.step(1000));
+    return b;
+  };
+  const f = run().finish(loose);
+  assert.ok('failed' in f && /opened by others/.test(f.failed), JSON.stringify(f));
+  assert.deepEqual(fs.readdirSync(loose), []);
+  // Another volume: rename can't, so each file is written anew. Every file
+  // seen as it's first there is 0600, even from a looser one in the build folder.
+  const b = run();
+  for (const x of fs.readdirSync(buildDir(o.dbFile))) fs.chmodSync(path.join(buildDir(o.dbFile), x), 0o644);
+  const keep = path.join(tmpDir(), 'far');
+  const seen: number[] = [];
+  const realOpen = fs.openSync;
+  t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+  });
+  // Each file made in the folder, as it's first there (and after, before anything could change it).
+  t.mock.method(fs, 'openSync', (p: string, flags: string, mode?: number) => {
+    const fd = realOpen(p, flags, mode);
+    if (String(p).startsWith(keep)) seen.push(fs.fstatSync(fd).mode & 0o777);
+    return fd;
+  });
+  const k = b.finish(keep);
+  t.mock.restoreAll();
+  assert.ok('kept' in k, JSON.stringify(k));
+  assert.ok(seen.length > 0 && seen.every((m) => m === 0o600), JSON.stringify(seen));
+  for (const x of fs.readdirSync(keep)) assert.equal(fs.statSync(path.join(keep, x)).mode & 0o777, 0o600);
+  assert.ok(fs.readdirSync(keep).length > 0);
   assert.ok(!fs.existsSync(buildDir(o.dbFile)));
 });

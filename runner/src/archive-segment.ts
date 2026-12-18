@@ -86,14 +86,9 @@ function runOf(c: number): number {
   return lo;
 }
 
-// The first 128 code points' kind and fold, looked up without a search.
+// The first 128 code points' kind, looked up without a search.
 const ASCII_KIND = new Int8Array(128);
-const ASCII_TO = new Array<string>(128);
-for (let c = 0; c < 128; c++) {
-  const r = runOf(c);
-  ASCII_KIND[c] = FTS5_RUNS[r * 3 + 1]!;
-  ASCII_TO[c] = String.fromCharCode(c + FTS5_RUNS[r * 3 + 2]!);
-}
+for (let c = 0; c < 128; c++) ASCII_KIND[c] = FTS5_RUNS[runOf(c) * 3 + 1]!;
 
 // ASCII word characters fold as toLowerCase folds them (A-Z only), the table says (a test holds it).
 function asciiWord(text: string, from: number, to: number): string {

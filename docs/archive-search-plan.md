@@ -970,15 +970,19 @@ stops offering Agent Archive's thread search.
      - The build (`archive-build.ts`) keeps one rule, written at its top:
        a segment holds only text this runner scrubbed and uploaded itself
        (from the first seq it may send, past a move-in note, as the
-       upload goes by), that Convex still holds as far as it knows when
+       upload goes by, and only of a thread whose whole file the index
+       has read, as the upload waits for), that Convex still holds as far as it knows when
        the build ends (up to the mark, in no hole, mixed ones included),
        checked against every value known and the private set as the main
        thread knows them when the build ends. One check holds it:
        `buildMark()`, the values' epochs, the private set and a count of
-       every removal (a row deleted or put again, Convex holding less),
+       every removal (a row deleted or put again, a newer move-in note,
+       Convex holding less),
        taken at the snapshot and compared at every slice and at the end,
-       after the main thread has sent its values and swept for private
-       threads. Anything changed aborts the build, which is run again (3
+       after the main thread has waited out a look at the folders that's
+       due, then swept for private threads and sent its values, in that
+       order, so a build is as fresh as the uploader is when it builds a
+       file. Anything changed aborts the build, which is run again (3
        tries). Steps 1, 2, 4 and 5, in the index worker a 50 ms slice at
        a time, one build at a time from its snapshot to its end, into
        `archive-search/build/` (0700, files 0600), which goes when the
@@ -1002,9 +1006,17 @@ stops offering Agent Archive's thread search.
        characters of its words, a few thousand terms or a megabyte of
        the segment written out), so it can run over: on a copy of the
        real index the longest was 84 ms against 50.
-   - Open for piece B (from A3's review): a first build of every period
-     at half the worker's time can pass the 30-minute `BUILD_MS`, and
-     piece B schedules builds, so it splits them or waits longer; a
+   - Open for piece B (from A3's review): a build "ends" as the main
+     thread's last look at the values and private threads starts, so
+     piece B checks the worker's mark (`buildMark`) once more just before
+     it uploads a segment, and throws it away if it changed; a first build
+     of every period at half the worker's time can pass the 30-minute
+     `BUILD_MS`, and piece B schedules builds, so it splits them or waits
+     longer; a build of a month as big as the real November peaks at about
+     518 MiB of the worker's memory (most of it inflating text and V8's
+     headroom; the writer's own is under 100 MiB), over the 300 MB aimed
+     at, fine for a trial build by hand but to bring down before builds
+     run on their own; a
      planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is
      also to build; the uploader now waits on the index taking each of

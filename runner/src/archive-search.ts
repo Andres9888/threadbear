@@ -451,11 +451,19 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
   }
 
-  // Every thread looked at for being private now, not at the last minute's
-  // sweep (exclude goes to the worker); then, once every folder's secrets
-  // have been read, the values known this moment to the worker. Its
-  // messages are read in order, so what comes next sees both.
+  // The values and the private set as fresh as the uploader's when it
+  // builds a file, no staler: a look at the folders that's due (the same
+  // REFRESH_MS) is started and waited for; only then is every thread looked
+  // at for being private now, not at the last minute's sweep (exclude goes
+  // to the worker), and the values known this moment sent straight after,
+  // with nothing between the two that waits on more than a tick. The worker
+  // reads its messages in order, so the next one (buildStart, or buildEnd
+  // and its last check of buildMark) sees both. The build "ends" at the
+  // start of this last call; piece B's upload relies on it, and checks the
+  // worker's mark once more just before it uploads.
   private async freshForBuild(): Promise<void> {
+    this.deps.known.refreshIfDue();
+    if (!(await this.deps.known.settled(30_000))) throw new Error('the secret values are still being read; try again');
     if (this.deps.isPrivate) {
       const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
       for (let i = 0; i < ids.length; i += SWEEP_CHUNK) {
@@ -463,7 +471,6 @@ export class ArchiveSearch implements ArchiveToolControl {
         for (const id of ids.slice(i, i + SWEEP_CHUNK)) if (this.deps.isPrivate(id) === true) this.exclude(id);
       }
     }
-    if (!(await this.deps.known.settled(30_000))) throw new Error('the secret values are still being read; try again');
     this.sendValues();
   }
 

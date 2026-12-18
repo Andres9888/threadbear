@@ -358,7 +358,8 @@ class FakeBackend {
     }
     const high = this.v152 && top2 >= 0 ? { high: top2 } : {};
     this.stored.set(threadId, { ...m, throughSeq: through, ...high });
-    return { throughSeq: through, more, ...high };
+    // The mark's own, as markOut gives them (stage 3).
+    return { throughSeq: through, more, ...high, ...(m.rev !== undefined ? { rev: m.rev, holes: m.holes ?? [] } : {}) };
   }
   // Threads dropped with `keep`.
   kept: string[] = [];
@@ -874,6 +875,75 @@ test("tb archive build masks with the values the main thread knows and leaves ou
     await s.close();
   }
 });
+
+// The end of a build: the look at the folders that's due is waited for, and
+// only then the private sweep and the values sent, in that order.
+for (const what of ['a thread made private while the values settle', 'a look at the folders due at the end, finding a new value'] as const) {
+  test(`tb archive build's end: ${what} is seen, and the build is thrown away and run again`, async () => {
+    const home = tmpDir();
+    const threadsDir = path.join(home, 'threads');
+    const V3 = 'Vq3kP7wM2xR9tL4nB8zJ';
+    new Thread(threadsDir, A).add(user(`alpha ${V3}`), turnEnd);
+    new Thread(threadsDir, B).add(user('bravo words'), turnEnd);
+    const known = new KnownValues({ env: {}, folders: false });
+    const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+    const be = new FakeBackend();
+    // Set once the snapshot is taken (the numbers are asked for right after it).
+    let armed = false;
+    let ends = 0;
+    const privateNow = new Set<string>();
+    const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ((armed = true), ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 }))) };
+    let looking: Promise<void> | undefined;
+    const realSettled = known.settled.bind(known);
+    known.settled = async (ms) => {
+      if (armed && what === 'a thread made private while the values settle') {
+        armed = false;
+        ends++;
+        privateNow.add(B);
+      }
+      await looking;
+      return realSettled(ms);
+    };
+    known.refreshIfDue = () => {
+      if (!armed || what !== 'a look at the folders due at the end, finding a new value') return;
+      armed = false;
+      ends++;
+      looking = new Promise<void>((r) => setTimeout(r, 50)).then(() => known.adopt([V3]));
+    };
+    const s = new ArchiveSearch({
+      home,
+      log: nullLogger,
+      on: () => true,
+      known,
+      scrub: (t) => t,
+      threads: () => [...recs.values()],
+      thread: (id) => recs.get(id),
+      isPrivate: (id) => privateNow.has(id),
+      ids: () => [...recs.keys()],
+      text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+      limits: { tickMs: 3_600_000 },
+    });
+    try {
+      s.start();
+      await until(async () => {
+        await s.uploadNow();
+        return (be.stored.get(A)?.throughSeq ?? -1) >= 2 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
+      }, 'uploaded');
+      const keep = path.join(tmpDir(), 'kept');
+      const r = await s.build({ keep });
+      assert.equal(ends, 1);
+      assert.ok('periods' in r, JSON.stringify(r));
+      const p = r.periods.find((x) => !x.empty)!;
+      const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
+      const hi = async (w: string) => [...((await seg.lookup(w))?.hi ?? [])];
+      if (what === 'a thread made private while the values settle') assert.deepEqual(await hi('bravo'), [], 'private by the end');
+      else assert.deepEqual(await hi(V3.toLowerCase()), [], 'learned by the end');
+      assert.deepEqual(await hi('alpha'), [1]);
+    } finally {
+      await s.close();
+    }
+  });
+}
 
 // ---- the stage 2 review's findings (docs/archive-search-plan.md, stage 2)
 
@@ -1856,6 +1926,43 @@ test("after a stale answer the index hears at once, even when that was the look'
   await u.run();
   assert.ok(be.calls.includes('addText 3'));
   assert.equal((index.db.prepare('SELECT cov FROM threads WHERE id = ?').get(A) as { cov: number }).cov, 0);
+});
+
+test('a drop of many pages that fails part way: what the pages already dropped lowers what the index holds Convex has', async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  for (let i = 0; i < 260; i++) t.add(user(`event ${i}`));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  for (let seq = 0; seq <= 260; seq++) {
+    be.rows.push({ threadId: A, fromSeq: seq, toSeq: seq, part: 0, storageId: `pre${seq}`, sha256: 'x' });
+    be.files.set(`pre${seq}`, packFiles({ rules: SCRUB_RULES_VERSION, threadId: A, fromSeq: seq, toSeq: seq }, [], 1 << 20)[0]!);
+  }
+  be.stored.set(A, { threadId: A, throughSeq: 260, rules: SCRUB_RULES_VERSION, rev: 1 });
+  index.confirm([{ id: A, through: 260, rev: 1 }]);
+  t.add({ type: 'thread.rewound', fromSeq: 5, toSeq: 6 });
+  index.catchUp(A);
+  let calls = 0;
+  const api = { ...be.api, dropText: (id: string, f: number, k?: boolean) => (++calls === 2 ? Promise.reject(new Error('offline')) : be.dropText(id, f, k)) };
+  await uploader({ index, backend: () => api }).run();
+  assert.equal(calls, 2);
+  const lowered = be.stored.get(A)!.throughSeq;
+  assert.ok(lowered < 260, String(lowered));
+  assert.equal(index.confirmedOf(A)!.through, lowered, "the first page's answer");
+});
+
+test("a thread being cleared (`closed`): Convex holds nothing of it any more, as after a drop to -1", async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.stored.set(A, { threadId: A, throughSeq: 0, rules: SCRUB_RULES_VERSION, rev: 1 });
+  index.noteSent(A, 0);
+  index.confirm([{ id: A, through: 0, rev: 1 }]);
+  be.closedAdd = true;
+  await uploader({ index, backend: () => be.api }).run();
+  assert.ok(be.calls.includes('addText 1'), be.calls.join());
+  assert.equal(index.confirmedOf(A)!.through, -1);
 });
 
 test('a thread being cleared is left a few minutes, so the rest of the backfill goes on', async () => {

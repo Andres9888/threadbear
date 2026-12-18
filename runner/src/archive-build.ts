@@ -274,28 +274,38 @@ function inHole(holes: Hole[], seq: number): boolean {
   return holes.some((h) => h.from <= seq && seq <= h.to);
 }
 
-// Each file of `from` into `to` (made 0700 if new), renamed, or copied and
-// removed across volumes, each 0600. True, or what went wrong, with every
-// file already moved taken out again so no part of a set is left.
+// Each file of `from` into `to` (made 0700 if new; one already there that
+// others can open is refused), renamed, or across volumes written to a new
+// file made 0600 from the start and the old one removed. True, or what went
+// wrong, with every file already moved taken out again so no part of a set
+// is left.
 function moveAll(from: string, to: string): true | string {
   const moved: string[] = [];
   try {
     fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+    const st = fs.statSync(to);
+    if (!st.isDirectory()) throw new Error(`${to} isn't a folder`);
+    if (st.mode & 0o077) throw new Error(`${to} can be opened by others (mode ${(st.mode & 0o777).toString(8)}); make it 0700 first`);
     for (const f of fs.readdirSync(from)) {
+      const src = path.join(from, f);
       const dest = path.join(to, f);
       if (fs.existsSync(dest)) throw new Error(`${f} is there already`);
       try {
-        fs.renameSync(path.join(from, f), dest);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-        fs.copyFileSync(path.join(from, f), dest, fs.constants.COPYFILE_EXCL);
+        fs.renameSync(src, dest);
         moved.push(dest);
         fs.chmodSync(dest, 0o600);
-        fs.rmSync(path.join(from, f));
-        continue;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+        const fd = fs.openSync(dest, 'wx', 0o600);
+        moved.push(dest);
+        try {
+          const bytes = fs.readFileSync(src);
+          for (let at = 0; at < bytes.length; ) at += fs.writeSync(fd, bytes, at);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.rmSync(src);
       }
-      moved.push(dest);
-      fs.chmodSync(dest, 0o600);
     }
     return true;
   } catch (e) {

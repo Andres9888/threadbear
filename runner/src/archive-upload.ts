@@ -647,7 +647,7 @@ export class ArchiveUploader {
     // never sent has nothing to send again, so isn't asked while it waits.
     // Only one with text of this runner's own (past what a move brought) to
     // send again, and not again while it says no mark and nothing changed.
-    const askFirst = () => !marks.has(t.id) && t.sent >= Math.max(0, t.movedIn) && this.noMark.get(t.id) !== t.sent && (this.asked.get(t.id) ?? 0) <= now;
+    const askFirst = () => !marks.has(t.id) && t.sent >= firstOwnSeq(t.movedIn) && this.noMark.get(t.id) !== t.sent && (this.asked.get(t.id) ?? 0) <= now;
     const last = () => (fresh() || askFirst() ? t.settled : Math.min(t.settled, high()));
     while (from <= last()) {
       if (share[key] <= 0) return;
@@ -690,6 +690,8 @@ export class ArchiveUploader {
       const answer = await this.upload(b, t.id, c, gap, resend);
       if ('closed' in answer) {
         this.closedUntil.set(t.id, now + CLOSED_MS);
+        // Being cleared: Convex holds nothing of it any more, as after a drop to -1.
+        await this.confirm(t.id, { throughSeq: -1 });
         return;
       }
       if ('notAllowed' in answer) throw new NotAllowed('not allowed');
@@ -733,6 +735,7 @@ export class ArchiveUploader {
     }
     if ('closed' in a) {
       this.closedUntil.set(t.id, now + CLOSED_MS);
+      await this.confirm(t.id, { throughSeq: -1 });
       return false;
     }
     this.closedUntil.delete(t.id);
@@ -762,6 +765,9 @@ export class ArchiveUploader {
     for (let i = 0; i < DROP_CALLS; i++) {
       const r = await b.dropText(id, from, keep || undefined);
       if ('refused' in r) return 'refused';
+      // Each page has lowered Convex's mark already: the index hears of it
+      // now, so a later page failing doesn't leave it thinking Convex holds more.
+      if (r.more) await this.confirm(id, r);
       if (!r.more) {
         this.dropRead.delete(id);
         return r;
