@@ -258,6 +258,26 @@ for(const k of ['write','writeln']){const f=Document.prototype[k];lock(Document.
 
 const FRAME_OFFLINE = `<meta http-equiv="Content-Security-Policy" content="connect-src 'none'">`;
 
+// A page's download buttons. Safari and Firefox count saving a blob: or data:
+// link from the frame as loading it there, which the viewer's frame-src 'none'
+// blocks (Chrome doesn't), and that rule is what keeps the page from loading a
+// document without the guard. So the frame keeps each Blob a script makes a URL
+// for, and when a link with a download attribute to one of them (or to a data:
+// URL) is followed and nothing cancelled it, it hands the file to the viewer,
+// which saves it. The check runs as a listener on the link itself, added as the
+// click starts (and before a click on a detached link, which no window listener
+// sees), so the page's own handlers on the link run first.
+const DOWNLOAD_BRIDGE = `{const apply=Reflect.apply,blobs=new Map(),make=URL.createObjectURL,drop=URL.revokeObjectURL;
+URL.createObjectURL=function(o){const u=apply(make,URL,[o]);if(o instanceof Blob)blobs.set(u,o);return u};
+URL.revokeObjectURL=function(u){blobs.delete(String(u));return apply(drop,URL,[u])};
+const fromData=h=>{const c=h.indexOf(',');if(c<0)return null;let head=h.slice(5,c);const b64=/;base64$/i.test(head);if(b64)head=head.slice(0,-7);try{const body=decodeURIComponent(h.slice(c+1));return new Blob([b64?Uint8Array.from(atob(body),ch=>ch.charCodeAt(0)):body],{type:head.split(';')[0]||'text/plain'})}catch{return null}};
+const save=function(e){this.removeEventListener('click',save);if(e.defaultPrevented||!this.hasAttribute('download'))return;const h=this.href;const blob=h.startsWith('blob:')?blobs.get(h):/^data:/i.test(h)?fromData(h):null;if(!blob)return;e.preventDefault();parent.postMessage({type:'threadbear.artifact.download',blob,name:this.download},'*')};
+const watch=a=>{if(a instanceof HTMLAnchorElement&&a.hasAttribute('download'))a.addEventListener('click',save)};
+addEventListener('click',e=>watch(e.composedPath().find(n=>n instanceof HTMLAnchorElement)),true);
+const A=HTMLAnchorElement.prototype,click=A.click,send=EventTarget.prototype.dispatchEvent;
+A.click=function(){watch(this);return apply(click,this,[])};
+A.dispatchEvent=function(e){if(e?.type==='click')watch(this);return apply(send,this,[e])};}`;
+
 function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
   // #links: the bridge's <base href="about:srcdoc"> makes every #link (a,
   // area, SVG, shadow DOM, el.click()) a native jump within the frame's own
@@ -283,14 +303,14 @@ function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
   // Other links resolve against the viewer's URL, as they would without the base.
   const linkBridge = fragmentBridge + "addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const raw=(a.getAttribute('href')??'').trim();if(raw.startsWith('#'))return;let u;try{u=new URL(raw," + VIEWER_URL + ")}catch{return}if(!['http:','https:'].includes(u.protocol))return;e.preventDefault();parent.postMessage({type:'threadbear.artifact.open',url:u.href},'*')},true);{const ga=Element.prototype.getAttribute;const last=e=>{if(!(e.target instanceof HTMLFormElement))return;const m=((e.submitter?ga.call(e.submitter,'formmethod'):null)??ga.call(e.target,'method')??'').toLowerCase();if(m!=='dialog')e.preventDefault()};addEventListener('submit',()=>{removeEventListener('submit',last);addEventListener('submit',last)},true);}";
   if (!dataConfig) {
-    return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}</script>`;
+    return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}${DOWNLOAD_BRIDGE}</script>`;
   }
   const meta = JSON.stringify({
     mode: dataConfig.mode,
     tables: dataConfig.tables,
   }).replace(/</g, '\\u003c');
   const dataBridge = `(()=>{parent.postMessage({type:'threadbear.artifact.data.reset'},'*');const pending=new Map();let seq=0;const doc=Math.random().toString(36).slice(2,12);const meta=${meta};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='threadbear.artifact.data.result')return;const entry=pending.get(e.data.reqId);if(!entry)return;pending.delete(e.data.reqId);if(e.data.ok)entry.resolve(e.data.result);else{const err=new Error(e.data.error||'Request failed');err.status=e.data.status;entry.reject(err);}});const call=(req)=>new Promise((resolve,reject)=>{const reqId='tb_'+doc+'_'+String(++seq);pending.set(reqId,{resolve,reject});parent.postMessage({type:'threadbear.artifact.data',reqId,req},'*');});const api=Object.freeze({mode:meta.mode,tables:Object.freeze(meta.tables),list:(table,opts)=>call({op:'list',table,...(opts&&typeof opts==='object'?{limit:opts.limit,order:opts.order,...(typeof opts.cursor==='string'?{cursor:opts.cursor}:{})}:{})}),add:(table,data,opts)=>call({op:'add',table,data,...(opts&&typeof opts==='object'&&opts.id!==undefined?{id:opts.id}:{})}),update:(table,id,patch)=>call({op:'update',table,id,patch}),remove:(table,id)=>call({op:'remove',table,id})});Object.defineProperty(window,'threadbear',{value:Object.freeze({data:api}),configurable:false,writable:false});})();`;
-  return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}${dataBridge}</script>`;
+  return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}${DOWNLOAD_BRIDGE}${dataBridge}</script>`;
 }
 
 export function artifactPage(
@@ -418,6 +438,15 @@ export function artifactPage(
       if(!['https:','http:'].includes(url.protocol)||url.username||url.password)return;
       document.getElementById('destination').textContent=url.href;
       link.href=url.href;box.hidden=false;
+    });
+    // DOWNLOAD_BRIDGE: a file the page asked to save, saved from here. Always
+    // as octet-stream, so a browser that ignored download= couldn't open the
+    // page's HTML here, outside the frame guard.
+    addEventListener('message',e=>{
+      if(e.source!==frame.contentWindow||e.data?.type!=='threadbear.artifact.download'||!(e.data.blob instanceof Blob))return;
+      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([e.data.blob],{type:'application/octet-stream'}));
+      a.download=typeof e.data.name==='string'?e.data.name.slice(0,255):'';a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     });
     const hasSecret=h=>{try{const p=new URLSearchParams(h.replace(/^#/,''));for(const k of p.keys()){const l=k.toLowerCase();if(l==='code'||l==='token')return true;}}catch{}return /(?:^|[#&])(?:code|token)=/i.test(h)};
     const fragment=()=>{const at=location.href.indexOf('#');if(at===-1)return '';const h=location.href.slice(at);return hasSecret(h)?'':h};

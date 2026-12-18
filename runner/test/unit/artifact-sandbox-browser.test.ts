@@ -287,3 +287,64 @@ test('a page\'s scripts get only so many data requests through the viewer, in re
     server.close();
   }
 });
+
+// A page's own download buttons: Safari and Firefox count a download from the
+// frame as loading it there (frame-src 'none' blocks it), so the frame hands the
+// file to the viewer, which saves it. Ari's report, 18 Dec 2026: a page's .har
+// button did nothing in Safari and worked in Chrome.
+const DOWNLOADS = `<body><button id=attached>a</button><button id=detached>b</button><button id=data>c</button><button id=cancelled>d</button><a id=plain download="plain.txt">e</a><button id=filesaver>f</button><script>
+  const blob=(s,type='text/plain')=>URL.createObjectURL(new Blob([s],{type}));
+  plain.href=blob('plain body');
+  attached.onclick=()=>{const a=document.createElement('a');a.href=blob('{"log":1}','application/json');a.download='dashboard.har';document.body.append(a);a.click();a.remove()};
+  detached.onclick=()=>{const a=document.createElement('a');const u=blob('detached body');a.href=u;a.download='detached.txt';a.click();URL.revokeObjectURL(u)};
+  data.onclick=()=>{const a=document.createElement('a');a.href='data:text/csv;base64,'+btoa('a,b\\n1,2');a.download='table.csv';document.body.append(a);a.click()};
+  filesaver.onclick=()=>{const a=document.createElement('a');a.href=blob('saved like FileSaver.js');a.download='filesaver.txt';a.dispatchEvent(new MouseEvent('click'))};
+  cancelled.onclick=()=>{const a=document.createElement('a');a.href=blob('no');a.download='cancelled.txt';a.onclick=e=>e.preventDefault();document.body.append(a);a.click()};
+</script>`;
+
+test('a page\'s download buttons save their files in real browsers', { skip: pw ? false : 'playwright-core not found (THREADBEAR_PLAYWRIGHT_CORE)', timeout: 300_000 }, async () => {
+  const server = http.createServer((req, res) => {
+    if (!req.url?.startsWith('/a/')) { res.end(); return; }
+    const page = artifactPage(`<!doctype html>${DOWNLOADS}`, undefined, 'T');
+    res.writeHead(page.status, Object.fromEntries(page.headers));
+    void page.arrayBuffer().then((body) => res.end(Buffer.from(body)));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = String((server.address() as AddressInfo).port);
+  type Download = { suggestedFilename(): string; path(): Promise<string | null> };
+  type Tab = Page & {
+    on(event: 'download', fn: (d: Download) => void): void;
+    frameLocator(s: string): { locator(s: string): { click(): Promise<void> } };
+  };
+  type Ctx = { newPage(): Promise<Tab>; close(): Promise<void> };
+  const { readFile } = await import('node:fs/promises');
+  try {
+    for (const engine of ['chromium', 'webkit', 'firefox']) {
+      const browser = await pw![engine]!.launch({ headless: true }) as unknown as { newContext(o: object): Promise<Ctx>; close(): Promise<void> };
+      try {
+        const context = await browser.newContext({ acceptDownloads: true });
+        const tab = await context.newPage();
+        const saved: Promise<[string, string]>[] = [];
+        tab.on('download', (d) => saved.push(d.path().then(async (p) => [d.suggestedFilename(), p ? await readFile(p, 'utf8') : ''])));
+        await tab.goto(`http://127.0.0.1:${port}/a/${SLUG}`);
+        await tab.waitForTimeout(500);
+        const frame = tab.frameLocator('iframe');
+        for (const id of ['attached', 'detached', 'data', 'cancelled', 'plain', 'filesaver']) await frame.locator(`#${id}`).click();
+        await tab.waitForTimeout(1500);
+        const files = Object.fromEntries(await Promise.all(saved));
+        assert.deepEqual(files, {
+          'dashboard.har': '{"log":1}',
+          'detached.txt': 'detached body',
+          'table.csv': 'a,b\n1,2',
+          'plain.txt': 'plain body',
+          'filesaver.txt': 'saved like FileSaver.js',
+        }, `${engine}: saved files`);
+        await context.close();
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    server.close();
+  }
+});

@@ -188,7 +188,7 @@ async function artifactInBrowser(href: string, data?: ArtifactDataConfig, html =
     parts: [...page.matchAll(/parts.push\("([^"]+)"\)/g)].map((m) => m[1]),
     TextDecoder, atob, Uint8Array, URL, URLSearchParams,
   });
-  const frame = fakeWindow({ parent, location: inner.location, history: inner.history, URL, Element: class {}, HTMLFormElement: class {}, window: {} });
+  const frame = fakeWindow({ parent, location: inner.location, history: inner.history, URL: class extends URL {}, Element: class {}, HTMLFormElement: class {}, HTMLAnchorElement: class {}, EventTarget: class {}, Blob, window: {} });
   runInNewContext(finish, viewer);
   // The frame parses its srcdoc: the bridge's script runs before anything authored.
   assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><meta http-equiv="Content-Security-Policy" content="connect-src 'none'"><script>/);
@@ -286,7 +286,7 @@ test('outside links still reach the Open link bar under the about:srcdoc base', 
       let prevented = false;
       // Under the base a.href can't resolve a relative link, so the bridge must not use it.
       const anchor = { href: raw.startsWith('#') ? 'about:srcdoc' + raw : raw, getAttribute: () => raw };
-      at.frame.dispatch('click', { target: { closest: () => anchor }, preventDefault() { prevented = true; } });
+      at.frame.dispatch('click', { target: { closest: () => anchor }, composedPath: () => [anchor], preventDefault() { prevented = true; } });
       at.flush();
       const shown = at.element('destination').textContent;
       at.element('link').hidden = true;
