@@ -152,6 +152,26 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Show Photo sync in Tasks"
 
   @projects.tasks @task-workspace
+  Scenario: Drag the Tags heading above Projects in the Tasks sidebar, and it stays there
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Pick a tag colour" where the cursor is
+    And I press the control "Add tags"
+    And I type "Design" where the cursor is
+    And I press Return
+    And I press the control "Add tags"
+    And I press Return
+    Then the task "Pick a tag colour" is todo with 0 linked threads
+    And the Tasks sidebar's "Projects" heading comes before "Tags"
+    When I start dragging the "Tags" heading to "Projects"
+    And I drop the dragged section heading
+    Then the Tasks sidebar's "Tags" heading comes before "Projects"
+    And the thread has 1 task control named "Show Design in Tasks"
+    When the app is quit and opened again
+    And I click "Tasks" in the activity bar
+    Then the Tasks sidebar's "Tags" heading comes before "Projects"
+
+  @projects.tasks @task-workspace
   Scenario: Save a suggested follow-up without sending or starting it
     When I open the thread "Tidy the imports in the uploader"
     And I press the control "Save as task: Turn on the lint rule that sorts imports"

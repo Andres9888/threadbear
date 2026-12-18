@@ -1683,7 +1683,9 @@ weeks sinks into one dim line at the bottom of its parent, **N quiet for
 over two weeks**. Click it to see them. Nothing asks you about those. The last icon swaps the list for a board of status
 columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
-tasks. On desktop, right-click a task to open it, draft a thread for it,
+tasks. Click the **Projects** or **Tags** heading to fold it, or drag one
+above the other to swap them, as with the Threads sidebar's sections; the
+order is remembered. On desktop, right-click a task to open it, draft a thread for it,
 mark it done, change its status, priority, list, projects, owner or type,
 copy its title or number, or delete it. Delete asks first, then removes the
 task for good with its subtasks, comments and history, on every device; it

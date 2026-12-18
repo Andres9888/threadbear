@@ -98,6 +98,15 @@ Then('the project {string} appears before {string} in the Tasks sidebar', async 
   });
 });
 
+// A section heading's fold button is "Hide X" open and "Show X" folded.
+Then('the Tasks sidebar\'s {string} heading comes before {string}', async function (this: ThreadbearWorld, first: string, second: string) {
+  await this.until(`${first} heading before ${second} in Tasks`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    const index = (name: string) => labels.findIndex(item => item.label === `Hide ${name}` || item.label === `Show ${name}`);
+    return index(first) >= 0 && index(second) >= 0 && index(first) < index(second);
+  });
+});
+
 // An agent's subtask nobody has touched for two weeks sinks into its
 // parent's quiet line on the Tasks page.
 Given('nobody has touched the task {string} for {int} days', async function (this: ThreadbearWorld, title: string, daysAgo: number) {

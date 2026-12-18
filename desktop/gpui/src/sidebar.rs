@@ -7,6 +7,7 @@
 // slow thing with no optimistic state, deleting a chat, shows a spinner in its
 // place and stops taking clicks until it lands.
 use crate::app::Threadbear;
+use crate::section_drag::{DragSurface, HeadingDrag};
 use crate::shell::SidebarMode;
 use crate::spinner::Spinner;
 use crate::{call, icons, now_ms, style};
@@ -2311,9 +2312,13 @@ impl Threadbear {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let searching = !query.is_empty();
         let mut sections = self.shown_sections(cx, now);
-        let drag_active = self.sidebar.section_drag.is_active();
-        let dragged_key = self.sidebar.section_drag.dragged_key();
-        if let Some(preview) = self.sidebar.section_drag.preview_order() {
+        let drag_active = self.sidebar.section_drag.active_on(DragSurface::Threads);
+        let dragged_key = self.sidebar.section_drag.dragged_key(DragSurface::Threads);
+        if let Some(preview) = self
+            .sidebar
+            .section_drag
+            .preview_order(DragSurface::Threads)
+        {
             let ordered = threadbear_core::section_drag::reorder_sections(
                 std::mem::take(Rc::make_mut(&mut sections)),
                 &preview,
@@ -3071,7 +3076,13 @@ impl Threadbear {
                 .child(self.render_sort_button(p, cx))
                 .into_any_element()
         });
-        let drag = draggable.then_some((key, title, symbol, count));
+        let drag = draggable.then_some(HeadingDrag {
+            surface: DragSurface::Threads,
+            key,
+            title,
+            symbol,
+            count,
+        });
         self.section_heading_inner(
             key,
             title,
@@ -3147,9 +3158,9 @@ impl Threadbear {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "matches section_heading plus optional drag info for the Threads sidebar"
+        reason = "matches section_heading plus optional drag info for a sidebar whose sections reorder"
     )]
-    fn section_heading_inner(
+    pub(crate) fn section_heading_inner(
         &mut self,
         key: &str,
         title: &str,
@@ -3158,7 +3169,7 @@ impl Threadbear {
         folded: bool,
         foldable: bool,
         trailing: Option<AnyElement>,
-        drag: Option<(&'static str, &'static str, &'static str, usize)>,
+        drag: Option<HeadingDrag>,
         p: &Palette,
         on_toggle: impl Fn(&mut Threadbear, &mut Context<Threadbear>) + 'static,
         cx: &mut Context<Self>,
@@ -3258,10 +3269,10 @@ impl Threadbear {
                         )),
                 )
             });
-        let drag_marker = drag.map(|(drag_key, _, _, _)| {
+        let drag_marker = drag.map(|d| {
             self.sidebar
                 .section_drag
-                .heading_marker(drag_key)
+                .heading_marker(d.key)
                 .into_any_element()
         });
         h_flex()
@@ -3297,24 +3308,14 @@ impl Threadbear {
                     SharedString::from(format!("fold-{key}")),
                     tip
                 )
-                .when_some(
-                    drag,
-                    |btn, (drag_key, drag_title, drag_symbol, drag_count)| {
-                        btn.cursor_grab().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                this.section_heading_pressed(
-                                    drag_key,
-                                    drag_title,
-                                    drag_symbol,
-                                    drag_count,
-                                    e.position,
-                                    cx,
-                                );
-                            }),
-                        )
-                    },
-                )
+                .when_some(drag, |btn, drag| {
+                    btn.cursor_grab().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.section_heading_pressed(drag, e.position, cx);
+                        }),
+                    )
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if this.sidebar.section_drag.take_suppressed_click() {
                         return;
@@ -4419,8 +4420,12 @@ impl Threadbear {
         let selected_sub = self.subagent.as_ref();
         let wakes = threadbear_core::inbox::wakes(&self.scheduled.list);
         let mut shown = self.shown_sections(cx, now);
-        let drag_active = self.sidebar.section_drag.is_active();
-        if let Some(preview) = self.sidebar.section_drag.preview_order() {
+        let drag_active = self.sidebar.section_drag.active_on(DragSurface::Threads);
+        if let Some(preview) = self
+            .sidebar
+            .section_drag
+            .preview_order(DragSurface::Threads)
+        {
             let ordered = threadbear_core::section_drag::reorder_sections(
                 std::mem::take(Rc::make_mut(&mut shown)),
                 &preview,
@@ -4585,7 +4590,7 @@ impl Threadbear {
             .iter()
             .map(|g| json!({ "title": g.title, "count": g.len, "folded": !self.sidebar.open_groups.contains(&self.group_fold_key(g)) }))
             .collect();
-        json!({ "mode": "inbox", "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key(), "stickySection": sticky_section, "scrollTop": scroll_top })
+        json!({ "mode": "inbox", "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key(DragSurface::Threads), "stickySection": sticky_section, "scrollTop": scroll_top })
     }
 
     /// `row` as `dump` shows the open thread (`selection`).

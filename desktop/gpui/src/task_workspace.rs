@@ -4,6 +4,7 @@ mod list;
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
 use crate::project_tasks::{status_icon, TaskMenuAction};
+use crate::section_drag::{DragSurface, HeadingDrag};
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -104,6 +105,7 @@ impl Filter {
 pub(crate) struct Workspace {
     pub(crate) filter: Filter,
     projects_folded: bool,
+    tags_folded: bool,
     /// Status columns in place of the list.
     board: bool,
     quick: Option<Entity<crate::task_capture::TaskCapture>>,
@@ -272,9 +274,83 @@ impl Threadbear {
         rows
     }
 
-    fn task_project_heading(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The Projects heading, with its filter and sort buttons (hidden while
+    /// a heading is being dragged).
+    fn task_project_heading(
+        &mut self,
+        count: usize,
+        drag: Option<HeadingDrag>,
+        dragging: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = crate::sidebar::palette(cx);
-        let actions = h_flex()
+        let actions = (!dragging).then(|| self.task_project_actions(&p, cx));
+        self.section_heading_inner(
+            "task-projects",
+            "Projects",
+            "folder",
+            count,
+            self.tasks.page.projects_folded || dragging,
+            true,
+            actions,
+            drag,
+            &p,
+            |this, cx| {
+                this.tasks.page.projects_folded = !this.tasks.page.projects_folded;
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
+    fn task_tag_heading(
+        &mut self,
+        count: usize,
+        drag: Option<HeadingDrag>,
+        dragging: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = crate::sidebar::palette(cx);
+        self.section_heading_inner(
+            "task-tags",
+            "Tags",
+            "tag",
+            count,
+            self.tasks.page.tags_folded || dragging,
+            true,
+            None,
+            drag,
+            &p,
+            |this, cx| {
+                this.tasks.page.tags_folded = !this.tasks.page.tags_folded;
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
+    /// The Tasks sidebar's sections below its fixed views, in Mike's order:
+    /// Projects always, Tags once a task has one.
+    pub(crate) fn task_sections_shown(&self) -> Vec<&'static str> {
+        let any_tags = self
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .any(|t| !t.tags.is_empty());
+        self.settings
+            .task_section_order()
+            .into_iter()
+            .filter(|key| *key != "tags" || any_tags)
+            .collect()
+    }
+
+    fn task_project_actions(
+        &mut self,
+        p: &crate::sidebar::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
             .flex_none()
             .items_start()
             .gap(px(6.))
@@ -285,7 +361,7 @@ impl Threadbear {
                 self.settings.saved.task_project_filter.unwrap_or_default() != ProjectFilter::All,
                 Default::default(),
                 Self::task_project_filter_menu,
-                &p,
+                p,
                 cx,
             ))
             .child(self.render_inbox_menu_button(
@@ -296,24 +372,10 @@ impl Threadbear {
                     != ProjectSort::ProjectOrder,
                 Default::default(),
                 Self::task_project_sort_menu,
-                &p,
+                p,
                 cx,
-            ));
-        self.section_heading(
-            "task-projects",
-            "Projects",
-            "folder",
-            count,
-            self.tasks.page.projects_folded,
-            true,
-            Some(actions.into_any_element()),
-            &p,
-            |this, cx| {
-                this.tasks.page.projects_folded = !this.tasks.page.projects_folded;
-                cx.notify();
-            },
-            cx,
-        )
+            ))
+            .into_any_element()
     }
 }
 
@@ -345,7 +407,47 @@ impl Threadbear {
 
     pub(crate) fn render_task_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let projects = self.task_project_rows();
-        let project_heading = self.task_project_heading(projects.len(), cx);
+        let tags = self
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .flat_map(|t| t.tags.iter().cloned())
+            .collect::<BTreeSet<_>>();
+        // Projects and Tags, in the order their headings were dragged into
+        // (section_drag.rs). While one is dragged they all fold, and its
+        // place is the dashed slot.
+        let drag = &self.sidebar.section_drag;
+        let dragging = drag.active_on(DragSurface::Tasks);
+        let dragged = drag.dragged_key(DragSurface::Tasks);
+        let order = drag
+            .preview_order(DragSurface::Tasks)
+            .unwrap_or_else(|| self.settings.task_section_order());
+        let shown = self.task_sections_shown();
+        let draggable = shown.len() > 1;
+        let p = crate::sidebar::palette(cx);
+        let mut headings = Vec::new();
+        for key in order.into_iter().filter(|k| shown.contains(k)) {
+            let (title, symbol, count) = match key {
+                "projects" => ("Projects", "folder", projects.len()),
+                _ => ("Tags", "tag", tags.len()),
+            };
+            let heading_drag = draggable.then_some(HeadingDrag {
+                surface: DragSurface::Tasks,
+                key,
+                title,
+                symbol,
+                count,
+            });
+            let heading = if dragged == Some(key) {
+                self.render_section_drag_slot(&p)
+            } else if key == "projects" {
+                self.task_project_heading(count, heading_drag, dragging, cx)
+            } else {
+                self.task_tag_heading(count, heading_drag, dragging, cx)
+            };
+            headings.push((key, heading));
+        }
         let pressing = self.task_badge_rules();
         let tasks = self
             .tasks
@@ -354,10 +456,6 @@ impl Threadbear {
             .flatten()
             .map(|t| (t, self.task_status(t)))
             .collect::<Vec<_>>();
-        let tags = tasks
-            .iter()
-            .flat_map(|(t, _)| t.tags.iter())
-            .collect::<BTreeSet<_>>();
         let mut rows = v_flex().w_full().p(px(10.)).gap(px(3.));
         let counted_row = |filter: Filter, icon: &'static str, count: usize| {
             let label = filter.label(self);
@@ -410,35 +508,39 @@ impl Threadbear {
                 .count();
             counted_row(filter, icon, count)
         };
-        let heading = |title: &'static str| {
-            div()
-                .pt(px(14.))
-                .px(px(8.))
-                .pb(px(4.))
-                .text_size(px(style::size::LABEL))
-                .text_color(style::secondary_text(cx))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
-        };
         rows = rows
             .child(row(Filter::All, "checklist"))
             .child(row(Filter::NeedsYou, "questionmark.circle"))
             .child(row(Filter::Pressing, "flame"))
             .child(row(Filter::Next, "arrow.right.circle"))
             .child(row(Filter::Backlog, "tray"))
-            .child(row(Filter::Unfiled, "square"))
-            .child(project_heading);
-        if !self.tasks.page.projects_folded {
-            for (id, total) in projects {
-                rows = rows.child(counted_row(Filter::Project(id), "folder", total));
+            .child(row(Filter::Unfiled, "square"));
+        let mut sections = v_flex()
+            .relative()
+            .w_full()
+            .child(self.sidebar.section_drag.viewport_marker());
+        for (key, heading) in headings {
+            let mut section = v_flex().w_full().gap(px(3.)).child(heading);
+            if dragging {
+                // Folded into the compact stack the drag moves through.
+            } else if key == "projects" {
+                if !self.tasks.page.projects_folded {
+                    for (id, total) in &projects {
+                        section = section.child(counted_row(
+                            Filter::Project(id.clone()),
+                            "folder",
+                            *total,
+                        ));
+                    }
+                }
+            } else if !self.tasks.page.tags_folded {
+                for tag in &tags {
+                    section = section.child(row(Filter::Tag(tag.clone()), "tag"));
+                }
             }
+            sections = sections.child(section);
         }
-        if !tags.is_empty() {
-            rows = rows.child(heading("Tags"));
-            for tag in tags {
-                rows = rows.child(row(Filter::Tag(tag.clone()), "tag"));
-            }
-        }
+        rows = rows.child(sections);
         v_flex()
             .size_full()
             .child(
