@@ -369,16 +369,15 @@ Then('no follow-up on the card is ticked', async function (this: ThreadbearWorld
 });
 
 // Both apps' dump gives the done card's row as RowDebug has it: "open,
-// nothing needed, loose ends: <each>; <next>", which is what the card draws
-// under "Still open".
+// nothing needed, Still open: <each>; <next>", under the label the card draws.
 const doneRow = (d: Dump) => d.transcript.rows.find((r) => r.kind === 'asks' && r.text.includes('nothing needed'))?.text ?? '';
 
 Then('the done card lists {string} as still open', async function (this: ThreadbearWorld, text: string) {
-  await this.until(`"${text}" still open on the done card`, (d) => doneRow(d).includes(`loose ends: ${text}`));
+  await this.until(`"${text}" still open on the done card`, (d) => /Still open: .*/.exec(doneRow(d))?.[0].includes(text) ?? false);
 });
 
 Then('the done card lists nothing as still open', async function (this: ThreadbearWorld) {
-  await this.until('nothing still open on the done card', (d) => doneRow(d).includes('loose ends: none'));
+  await this.until('nothing still open on the done card', (d) => doneRow(d).includes('Still open: none'));
 });
 
 // What the runner got with the archive: the verdict, or "" for none.
