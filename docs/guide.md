@@ -120,6 +120,13 @@ ones opened. It also matches a few search words the librarian gives each
 thread, so "dentist" finds a thread called "Wisdom tooth meeting location".
 The x clears it.
 
+With the [Thread search](#experiments) experiment on, agents can search
+every word of this computer's threads, tool output included, with
+`search_threads`, and open what they find with `read_thread`. Ask one
+"find the thread where we fixed the land queue" and it looks there. Text is
+scrubbed of secrets first, and only this computer's threads are searched
+for now.
+
 ### What a row tells you
 
 Each row has the thread's title, with its project under it (or its folder,

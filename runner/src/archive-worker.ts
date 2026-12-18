@@ -14,6 +14,7 @@ import { redactSecrets } from './redaction.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
 
 const SLICE_MS = 50;
+const RANGE_CATCH_UP_MS = 5000;
 
 let index: ArchiveIndex | undefined;
 let known: KnownValues | undefined;
@@ -73,9 +74,12 @@ function answer(req: ArchiveRequest): unknown {
     case 'search':
       return { ...index!.search(req.options), pending: pending() };
     case 'range': {
-      // Whatever's new in it first, so a hit just found can be opened.
-      for (let i = 0; i < 200 && !index!.catchUp(req.threadId, req.cuts, 1000).done; i++);
-      live.delete(req.threadId);
+      // Whatever's new in it first, so a hit just found can be opened; a
+      // thread not reached yet gets a few seconds, and what's in by then.
+      const end = Date.now() + RANGE_CATCH_UP_MS;
+      let done = false;
+      while (!done && Date.now() < end) done = index!.catchUp(req.threadId, req.cuts, SLICE_MS * 4).done;
+      if (done) live.delete(req.threadId);
       return index!.range(req.threadId, req.fromSeq, req.toSeq, req.maxChars, req.charOffset);
     }
     case 'status':

@@ -15,7 +15,7 @@ import path from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { openSqlite } from './sqlite.ts';
 import type { PersistedEvent } from './protocol.ts';
-import { DocBuilder, eventText, exactMatch, rankedMatch, RECENCY_BOOST, RECENCY_HALF_LIFE_MS, snippet, type RawDoc } from './archive-docs.ts';
+import { DocBuilder, eventText, exactMatch, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 
 // Bumped when what a document holds changes: the index is built again.
@@ -267,13 +267,16 @@ export class ArchiveIndex {
     return this.row(id)?.n;
   }
 
-  private filters(o: SearchOptions, params: (number | string)[]): string {
+  // `times`: since and until in the query too (exact mode); ranked mode
+  // checks them on the rows it reads, as each is a read of that row's
+  // stored columns and the ranking never needs them for the rest.
+  private filters(o: SearchOptions, params: (number | string)[], times: boolean): string {
     let sql = '';
-    if (o.since !== undefined) {
+    if (times && o.since !== undefined) {
       sql += ' AND ts >= ?';
       params.push(o.since);
     }
-    if (o.until !== undefined) {
+    if (times && o.until !== undefined) {
       sql += ' AND ts < ?';
       params.push(o.until);
     }
@@ -305,17 +308,25 @@ export class ArchiveIndex {
     const per = o.hitsPerThread ?? 3;
     const now = o.now ?? Date.now();
     const idOf = this.idOf();
+    // Events by BM25 first (FTS5 reads no stored column for that), then each
+    // one's time, kind and tool by its rowid, in that order, only as far as
+    // needed. The lean to recent events is at most RECENCY_BOOST, so once
+    // the events read reach BM25 b, nothing further can lean past b with the
+    // whole lean: everything read that scores better than that is in its
+    // final place. More are read only when that isn't enough threads.
+    const cols = this.db.prepare('SELECT ts, kind, tool, off FROM docs WHERE rowid = ?');
+    const boost = 1 + RECENCY_BOOST;
     for (let rows = FIRST_ROWS; ; rows *= 5) {
-      const params: (number | string)[] = [now, RECENCY_HALF_LIFE_MS, q.match];
-      const where = this.filters(o, params);
+      const params: (number | string)[] = [q.match];
+      const where = this.filters(o, params, false);
       params.push(rows);
-      // bm25() is lower for a better match, so the lean multiplies it.
-      const found = this.db
-        .prepare(`SELECT rowid, ts, kind, tool, off, bm25(docs) * (1 + ${RECENCY_BOOST} * pow(0.5, max(0, ? - ts) * 1.0 / ?)) AS s FROM docs WHERE docs MATCH ?${where} ORDER BY s LIMIT ?`)
-        .all(...params) as (DocRow & { s: number })[];
+      const found = this.db.prepare(`SELECT rowid, bm25(docs) AS b FROM docs WHERE docs MATCH ?${where} ORDER BY b LIMIT ?`).all(...params) as { rowid: number; b: number }[];
+      const all = found.length < rows || rows >= MAX_ROWS;
       const order: number[] = [];
       const byThread = new Map<number, DocRow[]>();
-      for (const d of found) {
+      // Read but not yet placed, best (lowest) score first.
+      const held: { d: DocRow; s: number }[] = [];
+      const place = (d: DocRow) => {
         const n = Math.floor(d.rowid / THREAD);
         let list = byThread.get(n);
         if (!list) {
@@ -324,8 +335,23 @@ export class ArchiveIndex {
           order.push(n);
         }
         if (list.length < per) list.push(d);
+      };
+      const enough = () => order.length >= skip + limit + 1;
+      for (let i = 0; i < found.length && !enough(); i++) {
+        const f = found[i];
+        const c = cols.get(f.rowid) as Omit<DocRow, 'rowid'> | undefined;
+        if (c && (o.since === undefined || c.ts >= o.since) && (o.until === undefined || c.ts < o.until)) {
+          const d = { rowid: f.rowid, ...c };
+          const sc = f.b * recencyFactor(now - c.ts);
+          let at = held.length;
+          while (at > 0 && held[at - 1].s > sc) at--;
+          held.splice(at, 0, { d, s: sc });
+        }
+        const bar = i + 1 < found.length ? found[i + 1].b * boost : all ? Infinity : found[i].b * boost;
+        while (held.length && held[0].s < bar && !enough()) place(held.shift()!.d);
       }
-      if (order.length < skip + limit + 1 && found.length === rows && rows < MAX_ROWS) continue;
+      if (all) while (held.length && !enough()) place(held.shift()!.d);
+      if (!enough() && !all) continue;
       const page = order.slice(skip, skip + limit);
       const threads = page.flatMap((n) => {
         const id = idOf(n);
@@ -340,7 +366,7 @@ export class ArchiveIndex {
     if (!q) return { threads: [], words: [] };
     const limit = o.limit ?? 20;
     const params: (number | string)[] = [q.match];
-    let where = this.filters(o, params);
+    let where = this.filters(o, params, true);
     const at = /^(-?\d+)\.(\d+)$/.exec(o.cursor ?? '');
     if (at) {
       where += ' AND (ts < ? OR (ts = ? AND rowid < ?))';

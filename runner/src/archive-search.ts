@@ -336,6 +336,12 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 }
 
+/** tb status's line. */
+export function formatArchiveSearch(s: ArchiveStats): string {
+  const mb = Math.round(s.bytes / 1e6);
+  return `Thread search: ${s.threads} threads indexed (${mb} MB)${s.pending ? `, ${s.pending} to catch up` : ', up to date'}.`;
+}
+
 function when(ts: number): string {
   return ts ? new Date(ts).toISOString().slice(0, 16).replace('T', ' ') + 'Z' : '?';
 }
