@@ -86,9 +86,6 @@ Then('the project {string} appears before {string} in the Tasks sidebar', async 
   });
 });
 
-// A done card whose follow-ups are the ones given: a "Track: " one is a
-// task the agent offers to keep (docs/protocol/task-workspace.md, "Offers on
-// the done card").
 // An agent's subtask nobody has touched for two weeks sinks into its
 // parent's quiet line on the Tasks page.
 Given('nobody has touched the task {string} for {int} days', async function (this: ThreadbearWorld, title: string, daysAgo: number) {

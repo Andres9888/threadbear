@@ -203,7 +203,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 144: the main Mac says which runners get its memory
 // (memory-sync.ts MEMORY_ACCESS_API_VERSION, memory-access.ts).
 // API 145: thread rows carry `doneTasks`, the done card's Tasks strip, and
-// phone:update takes trackOffer and taskClosing (DONE_TASKS_API_VERSION).
+// phone:update takes taskClosing (DONE_TASKS_API_VERSION; its trackOffer is
+// refused since offers were retired, 18 Dec 2026).
 // API 146: sync:deleteProjectTasks, a task deleted for good (tasks.delete).
 export const BACKEND_API_VERSION = 146;
 export const TASK_WORKSPACE_API_VERSION = 141;
@@ -1012,11 +1013,10 @@ export type SyncDeps = {
   // a tick on it from the phone or the website does there: the same as the
   // Mac's (docs/protocol/task-workspace.md, "On the phone and the website").
   doneTasks?: {
-    shown(threadId: string, next: readonly string[], pickOne: boolean): DoneTasks | undefined;
+    shown(threadId: string): DoneTasks | undefined;
     threads(): Set<string>;
     // Tasks switched on: a change sends every open done card again.
     on?(): boolean;
-    track(threadId: string, row: string): void;
     setClosing(threadId: string, taskId: string, on: boolean): void;
   };
   // This Mac's own screen (screen.ts), for the heartbeat; undefined where
@@ -1410,7 +1410,7 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
     doc.looseEnds = t.looseEnds.ends.map((e) => ({ kind: e.kind, text: e.text, ...(e.threadId ? { threadId: e.threadId } : {}), ...(e.at ? { at: e.at } : {}) }));
   }
   // The done card's Tasks strip, on the same card as the loose ends.
-  if (doneTasks && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) doc.doneTasks = { closes: doneTasks.closes.map((c) => ({ ...c })), offers: doneTasks.offers.map((o) => ({ ...o })) };
+  if (doneTasks && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) doc.doneTasks = { closes: doneTasks.closes.map((c) => ({ ...c })) };
   // Another lab's review of the last turn, for another Mac (the relay draws
   // it on that turn's end, as this runner's own Mac does), scrubbed as a
   // reply is: a finding can quote the code it's about.
@@ -1519,7 +1519,7 @@ export const THREAD_DOC_SHAPE = {
   nextPick: 1,
   nextSuggested: 1,
   looseEnds: [{ kind: 1, text: 1, threadId: 1, at: 1 }],
-  doneTasks: { closes: [{ taskId: 1, number: 1, title: 1, on: 1 }], offers: [{ text: 1, number: 1 }] },
+  doneTasks: { closes: [{ taskId: 1, number: 1, title: 1, on: 1 }] },
   review: {
     reviewer: 1,
     independent: 1,
@@ -4173,7 +4173,7 @@ export class ConvexSync {
         end?.turn,
         t.needs === 'nothing' ? end?.nextPick : undefined,
         t.needs === 'nothing' ? end?.nextSuggested : undefined,
-        t.needs === 'nothing' && !t.archivedAt ? this.deps.doneTasks?.shown(t.id, end?.next ?? [], end?.nextPick === 'one') : undefined,
+        t.needs === 'nothing' && !t.archivedAt ? this.deps.doneTasks?.shown(t.id) : undefined,
       );
     let doc = build(archivedCached ? undefined : this.earliestSeq(t));
     if (doc.doneTasks) this.withDoneTasks.add(t.id);
@@ -6542,22 +6542,6 @@ export class ConvexSync {
     return out;
   }
 
-  // The done card's "Track: " row the phone or the website ticked, as it went
-  // up (scrubbed): the card standing now must still offer it.
-  private trackOffer(threadId: string, seen: string): void {
-    const tasks = this.deps.doneTasks;
-    if (!tasks) throw new Error('Tasks is off on this Mac.');
-    const t = this.getThread(threadId);
-    const end = t.needs === 'nothing' && !t.archivedAt ? this.lastEnd(t) : undefined;
-    const shown = end ? tasks.shown(threadId, end.next ?? [], end.nextPick === 'one') : undefined;
-    // By the words the app was shown, never the raw row: a row whose words
-    // a secret's scrubbing turned into another's must not be picked for it.
-    const offered = [...new Set((shown?.offers ?? []).map((o) => o.text))];
-    const rows = offered.filter((row) => this.scrubber.safeText(row) === seen);
-    if (rows.length !== 1) throw new Error(rows.length ? 'That task offer reads the same as another here: add it on the Mac.' : "That task offer isn't on this thread's card any more.");
-    tasks.track(threadId, rows[0]!);
-  }
-
   // The phone, the website and another Mac saw the open card's asks as they
   // went up, scrubbed (toThreadDoc through scrubber.doc), so an answer may
   // name its ask in scrubbed words. Each goes back to the ask's real words,
@@ -6684,10 +6668,9 @@ export class ConvexSync {
           await host.update({ threadId: id, archived: true, ...verdict, ...(a.by === 'agent' ? { archivedBy: 'agent' as const } : {}) });
         }
         else if (typeof a.trackOffer === 'string') {
-          // A "Track: " row ticked on the phone or the website (API 145): only
-          // one the card standing now offers, by its words as they went up.
-          this.trackOffer(id, a.trackOffer);
-          return { threadId: id };
+          // A "Track: " row ticked on an older phone or website build: task
+          // offers are gone (18 Dec 2026), a follow-up is saved as a task on the Mac.
+          throw new Error('Adding a task from the Done card is on the Mac now: Save as task on the follow-up.');
         } else if (a.taskClosing && typeof a.taskClosing === 'object') {
           const c = a.taskClosing as { taskId?: unknown; on?: unknown };
           if (typeof c.taskId !== 'string' || typeof c.on !== 'boolean') throw new Error('taskClosing is { taskId, on }.');

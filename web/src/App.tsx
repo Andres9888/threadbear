@@ -605,10 +605,9 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   const ends = finished ? [...(t.looseEnds ?? []).filter((e) => e.kind !== 'scheduled'), ...(t.looseEnds ?? []).filter((e) => e.kind === 'scheduled')] : [];
   const pickOne = t.nextPick === 'one' && next.length > 1;
   const tickOnItsWay = taskCmd.state.kind === 'idle' || taskCmd.state.kind === 'failed' ? undefined : taskCmd.state.payload;
-  const tasks = doneTaskRows(next, finished ? t.doneTasks : undefined, pickOne, tickOnItsWay);
-  const tick = (key: string, on: boolean, change: { trackOffer: string } | { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
-  // Only rows still drawn as follow-ups: one ticked before the Tasks strip came is an offer now.
-  const follow = ticked.seq === lastSeq ? [...ticked.set].sort().filter((i) => tasks.followUps.includes(i)).map((i) => next[i]).filter((x): x is string => !!x) : [];
+  const closes = doneTaskRows(finished ? t.doneTasks : undefined, tickOnItsWay);
+  const tick = (key: string, on: boolean, change: { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
+  const follow = ticked.seq === lastSeq ? [...ticked.set].sort().map((i) => next[i]).filter((x): x is string => !!x) : [];
 
   const submit = async () => {
     const answers = asks.flatMap((a, i) => (by[i] !== undefined && choices(a)[by[i]!] !== undefined ? [{ index: i, action: a.action, answer: choices(a)[by[i]!]! }] : []));
@@ -697,7 +696,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
         </Fragment>
       )))}
     </section>
-  ) : next.length || ends.length || tasks.closes.length ? (
+  ) : next.length || ends.length || closes.length ? (
     <section className="card">
       <h2>
         Done
@@ -729,18 +728,15 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
         </div>
       ) : null}
       <DoneTasksStrip
-        closes={tasks.closes}
-        offers={tasks.offers}
+        closes={closes}
         busy={taskCmd.busy || holding}
         onClose={(c) => tick(c.key, !c.on, { taskClosing: { taskId: c.taskId, on: !c.on } })}
-        onOffer={(o) => tick(o.key, true, { trackOffer: o.row })}
       />
-      {tasks.followUps.length ? (() => {
+      {next.length ? (() => {
         return (
           <div className="choices">
             <div className="loose-label">{pickOne ? 'Or pick one' : 'Or carry on'}</div>
             {next.map((n, i) => {
-              if (!tasks.followUps.includes(i)) return null;
               const on = ticked.seq === lastSeq && ticked.set.has(i);
               const suggested = pickOne && t.nextSuggested === i;
               return (

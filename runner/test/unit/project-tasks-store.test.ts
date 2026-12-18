@@ -787,10 +787,9 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   assert.deepEqual((sent.at(-1)!.params as { tasks: { id: string; closing?: unknown }[] }).tasks.find((t) => t.id === own.id)?.closing, { threadId: 'th1', on: true });
   assert.equal((store.get(mine.id) as { closing?: unknown }).closing, undefined, 'never on the stored task, so never sent to Convex');
   assert.match(store.threadBrief('th1')!, /closes when the user archives its thread/);
-  // It keeps the thread in their inbox, before any offer.
-  assert.equal(store.waitingWhy('th1', ['Track: Something else']), 'A task of his closes when he archives this.');
-  assert.equal(store.waitingWhy('th2', ['Track: Something else']), 'A task is offered for him to add.');
-  assert.equal(store.waitingWhy('th2', ['Rename the helper file']), undefined);
+  // It keeps the thread in their inbox; a follow-up alone doesn't.
+  assert.equal(store.waitingWhy('th1'), 'A task of his closes when he archives this.');
+  assert.equal(store.waitingWhy('th2'), undefined);
   // Unticked on the done card it stays open, and holds nothing up.
   assert.deepEqual((rpc['tasks.update']({ taskId: asked.id, closing: false }) as { task: { closing?: unknown } }).task.closing, { threadId: 'th1', on: false });
   assert.throws(() => rpc['tasks.update']({ taskId: sub.id, closing: true }), /isn't waiting to close/);
@@ -805,7 +804,7 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   assert.deepEqual(again.closeWith('th1').map((t) => [t.title, t.state]), [['Release notes page', 'done']]);
   assert.equal(again.get(asked.id)!.state, 'todo');
   assert.equal((again.forDisplay(again.get(asked.id)!) as { closing?: unknown }).closing, undefined);
-  assert.equal(again.waitingWhy('th1', []), undefined);
+  assert.equal(again.waitingWhy('th1'), undefined);
   // The user closing it themselves settles it too, and with Tasks off done is done.
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });
@@ -815,71 +814,34 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   assert.equal(plain.update(t.id, { state: 'done', addThread: 'th1' }).state, 'done');
 });
 
-// docs/protocol/task-workspace.md, "Offers on the done card".
-test('a task saved from a done card offer remembers its row here, so the card says Added and the thread can be put away', () => {
-  const { store, home, sent } = make({ workspace: true });
-  const rpc = taskMethods(store);
-  const row = 'Track: Write the popup pages for the next release';
-  const next = [row, 'track:   ', 'Rename the helper file', 'TRACK: Check the bank'];
-  assert.deepEqual(store.openOffers('th1', next), [row, 'TRACK: Check the bank']);
-  const { task } = rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask };
-  assert.deepEqual([task.list, task.threadIds, task.by], ['Backlog', [], 'you']);
-  assert.deepEqual(store.openOffers('th1', next), ['TRACK: Check the bank']);
-  assert.equal(store.offerSaved('th1', row), true);
-  assert.equal(store.offerSaved('th2', row), false);
-  assert.deepEqual(store.openOffers('th2', next), [row, 'TRACK: Check the bank'], 'another thread offering the same words is its own offer');
-  // Shown on the task like a ready hint, in lists and in what's published.
-  assert.deepEqual((store.forDisplay(store.get(task.id)!) as { offer?: unknown }).offer, { threadId: 'th1', text: row });
-  // The reply carries it too: the app keeps the last copy it was sent, and
-  // the reply lands after tasks.updated.
-  assert.deepEqual((task as { offer?: unknown }).offer, { threadId: 'th1', text: row });
-  assert.deepEqual((rpc['tasks.update']({ taskId: task.id, title: 'Write the popup pages' }) as { task: { offer?: unknown } }).task.offer, { threadId: 'th1', text: row });
-  assert.deepEqual((sent.at(-1)!.params as { tasks: { offer?: unknown }[] }).tasks.find((t) => t.offer)?.offer, { threadId: 'th1', text: row });
-  // A second tick (another window, a card drawn before the list came) is the same task.
-  assert.equal((rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask }).task.id, task.id);
-  assert.equal((store.get(task.id) as { offer?: unknown }).offer, undefined, 'never on the stored task, so never sent to Convex');
-  // It survives a restart, and a dropped task still answered its offer.
-  store.update(task.id, { state: 'dropped' });
-  const again = make({ workspace: true, home }).store;
-  assert.deepEqual(again.openOffers('th1', next), ['TRACK: Check the bank']);
-  assert.throws(() => rpc['tasks.create']({ title: 'X', offer: { threadId: 'th1', text: 'Rename the helper file' } }), /offer is/);
-  // With Tasks off a "Track: " row is only a follow-up.
-  assert.deepEqual(make({ workspace: false }).store.openOffers('th1', next), []);
-});
-
 // docs/protocol/task-workspace.md, "On the phone and the website".
 test("a done card's Tasks strip as the phone and website see it, and their ticks, do what the Mac's do", () => {
-  const { store } = make({ workspace: true });
-  const long = 'Track: ' + 'Write the popup pages for the next release and check every one on a narrow phone screen';
-  const next = ['Track: Turn on import sorting in CI', 'Rename the helper file', long];
-  // Nothing yet to close, two offers, neither added.
-  assert.deepEqual(store.doneTasks('th1', next), { closes: [], offers: [{ text: next[0] }, { text: long }] });
-  assert.equal(store.doneTasks('th1', next, true), undefined, 'a pick-one card offers no tasks');
-  assert.equal(store.doneTasks('th1', ['Rename the helper file']), undefined);
-  // A tick from the phone saves it as the Mac's does: Backlog, the thread's
-  // projects, the title cut to 80 with the whole text kept.
-  const added = store.trackOffer('th1', long, ['p1']);
-  assert.deepEqual([added.list, added.projectIds, added.by, added.threadIds], ['Backlog', ['p1'], 'you', []]);
-  assert.equal(added.title.length <= 80 && long.slice(7).startsWith(added.title), true);
-  assert.equal(added.details, long.slice(7));
-  assert.equal(store.trackOffer('th1', long, ['p1']).id, added.id, 'a second tick is the same task');
-  assert.equal(store.trackOffer('th1', next[0]!, []).projectId, 'unfiled');
-  assert.throws(() => store.trackOffer('th1', 'Rename the helper file', []), /offer is/);
+  const { store, home } = make({ workspace: true });
+  const rpc = taskMethods(store);
+  // Nothing to close: no strip, and a "Track: " row (offers were retired,
+  // 18 Dec 2026) is only a follow-up.
+  assert.equal(store.doneTasks('th1'), undefined);
   // A finished task of the user's waits to close, and shows ticked.
   const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
   store.update(mine.id, { state: 'done', by: 'agent', addThread: 'th1' });
-  const shown = store.doneTasks('th1', next)!;
-  assert.deepEqual(shown.closes, [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }]);
-  assert.deepEqual(shown.offers.map((o) => o.number), [store.offerTask({ threadId: 'th1', text: next[0]! })!.number, added.number]);
-  assert.ok(store.doneTaskThreads().has('th1'));
+  assert.deepEqual(store.doneTasks('th1'), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }] });
+  assert.deepEqual([...store.doneTaskThreads()], ['th1']);
   // An untick names the thread whose card it was on.
   assert.throws(() => store.setClosing(mine.id, false, 'th2'), /isn't waiting to close/);
   store.setClosing(mine.id, false, 'th1');
-  assert.equal(store.doneTasks('th1', [])!.closes[0]!.on, false);
+  assert.equal(store.doneTasks('th1')!.closes[0]!.on, false);
   // Closed some other way, it goes from the strip.
   store.update(mine.id, { state: 'done' });
-  assert.equal(store.doneTasks('th1', []), undefined);
-  assert.equal(make({ workspace: false }).store.doneTasks('th1', next), undefined);
+  assert.equal(store.doneTasks('th1'), undefined);
+  assert.equal(make({ workspace: false }).store.doneTasks('th1'), undefined);
+  // An older app's tasks.create with an offer makes an ordinary task, and
+  // an old tasks.json's offers are read past.
+  const { task } = rpc['tasks.create']({ title: 'Turn on import sorting in CI', projectIds: ['p1'], offer: { threadId: 'th1', text: 'Track: Turn on import sorting in CI' } }) as { task: ProjectTask };
+  assert.deepEqual([task.list, (task as { offer?: unknown }).offer], ['Backlog', undefined]);
+  const file = path.join(home, 'tasks.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), offers: [[task.id, { threadId: 'th1', text: 'Track: Turn on import sorting in CI' }]] }));
+  const again = make({ workspace: true, home }).store;
+  assert.equal((again.forDisplay(again.get(task.id)!) as { offer?: unknown }).offer, undefined);
 });
 
 test('the Tasks brief separates ongoing work from optional suggestions, including when a task is linked', () => {
@@ -891,7 +853,8 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
     assert.match(brief, /finished work/);
     assert.match(brief, /top-level task only when the user asks/);
     assert.match(brief, /schedule/);
-    assert.match(brief, /end_turn\.next as "Track: …"/);
+    assert.match(brief, /otherwise offer it in end_turn\.next\./);
+    assert.doesNotMatch(brief, /Track:/);
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');
   }

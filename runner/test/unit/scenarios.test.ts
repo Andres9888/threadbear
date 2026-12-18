@@ -411,9 +411,9 @@ test('a task hint in chat is local, expires and cannot overwrite edits or dismis
 // docs/protocol/task-workspace.md, "On the phone and the website": the done
 // card's Tasks strip reaches the phone and the website on the thread's row,
 // and their ticks come back as commands that do what the Mac's do. Before,
-// a "Track: " row was only a follow-up there, and archiving on the phone
-// closed tasks the card never mentioned.
-test('the phone and website see the Tasks strip, and their ticks add, untick and close as on the Mac', async () => {
+// archiving on the phone closed tasks the card never mentioned. A "Track: "
+// row is a follow-up everywhere since offers were retired (18 Dec 2026).
+test('the phone and website see the Tasks strip, and their ticks untick and close as on the Mac', async () => {
   process.env.RUNNER_KEY = 'owner-key';
   delete process.env.RUNNER_KEY_NEXT;
   const b = memoryBackend();
@@ -441,10 +441,9 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
     subscriber: { subscribe: (fn: string, _a: unknown, update: (v: unknown) => void) => ((fn === 'sync:pendingCommands' ? (deliver = update) : undefined), () => undefined), close: () => undefined },
     commands: { update: (p: never) => h.runner.update(p) },
     doneTasks: {
-      shown: (id: string, next: readonly string[], pickOne: boolean) => store.doneTasks(id, next, pickOne),
+      shown: (id: string) => store.doneTasks(id),
       threads: () => store.doneTaskThreads(),
       on: () => tasksOn,
-      track: (id: string, text: string) => store.trackOffer(id, text, ['p1']),
       setClosing: (id: string, taskId: string, on: boolean) => store.setClosing(taskId, on, id),
     },
   }));
@@ -461,16 +460,14 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
     for (let i = 0; i < 20 && ((await backendCall(b.ctx, mods.sync.pendingCommands!, { key: 'owner-key', runnerId: 'mini0000001' })) as unknown[]).length; i++) await new Promise((r) => setTimeout(r, 10));
     await sync.flushNow();
   };
-  assert.deepEqual(await strip(), { closes: [], offers: [{ text: row }] });
+  assert.equal(await strip(), undefined, 'a "Track: " row is only a follow-up');
   // The agent finishes the user's task here: it waits on the archive, ticked.
   store.update(mine.id, { state: 'done', by: 'agent', addThread: id });
   await sync.flushNow();
-  assert.deepEqual(await strip(), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }], offers: [{ text: row }] });
-  // Ticked on the phone: added to Backlog, and the row says which number.
+  assert.deepEqual(await strip(), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }] });
+  // An older phone's tick on a "Track: " row is refused, adding nothing.
   await tick({ trackOffer: row });
-  const added = store.offerTask({ threadId: id, text: row })!;
-  assert.equal(added.list, 'Backlog');
-  assert.deepEqual(((await strip()) as { offers: unknown[] }).offers, [{ text: row, number: added.number }]);
+  assert.deepEqual(store.list({ all: true }).map((t) => t.title), ['Release notes page']);
   // Unticked, then ticked again, on the phone.
   await tick({ taskClosing: { taskId: mine.id, on: false } });
   assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, false);

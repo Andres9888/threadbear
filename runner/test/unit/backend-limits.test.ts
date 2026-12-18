@@ -2439,8 +2439,16 @@ test('247 follow-up: a device\'s viewing note holds a thread id, nothing bigger'
 test("a runner key's row too big with its Tasks strip drops the strip before the follow-ups", async () => {
   const s = await setup();
   const closes = Array.from({ length: 40 }, (_, i) => ({ taskId: `t_${i}`, number: i + 1, title: 'x'.repeat(250), on: true }));
-  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ ...thread('B', MINI), next: ['Rename the helper file'], doneTasks: { closes, offers: [] } }] });
+  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ ...thread('B', MINI), next: ['Rename the helper file'], doneTasks: { closes } }] });
   const row = s.rows('threads').find((r) => r.threadId === 'B') as { next?: string[]; doneTasks?: unknown };
   assert.deepEqual(row.next, ['Rename the helper file']);
   assert.equal(row.doneTasks, undefined);
+});
+
+test("an older runner's task offers are left off its Tasks strip, which keeps its closes", async () => {
+  const s = await setup();
+  const closes = [{ taskId: 't_1', number: 1, title: 'Relay keys', on: true }];
+  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ ...thread('B', MINI), next: ['Track: Tidy the rail'], doneTasks: { closes, offers: [{ text: 'Track: Tidy the rail' }] } }] });
+  const row = s.rows('threads').find((r) => r.threadId === 'B') as { doneTasks?: unknown };
+  assert.deepEqual(row.doneTasks, { closes });
 });

@@ -14,15 +14,6 @@ pub struct ReadyTask {
     pub expires_at: i64,
 }
 
-/// The done card's follow-up row a task was saved from (`offer`, local to
-/// its runner: docs/protocol/task-workspace.md, "Offers on the done card").
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskOffer {
-    pub thread_id: String,
-    pub text: String,
-}
-
 /// One of the user's tasks an agent has finished: it closes when they
 /// archive that thread, unless they untick it on the done card first (`on`).
 /// Local to its runner (docs/protocol/task-workspace.md, "Closing with the
@@ -34,21 +25,11 @@ pub struct TaskClosing {
     pub on: bool,
 }
 
-/// A follow-up that offers a task to keep: it starts "Track: ". The rest
-/// is the task, or `None` for any other row.
-pub fn track_offer(row: &str) -> Option<&str> {
-    let head = row.get(..6)?;
-    let rest = row[6..].trim();
-    (head.eq_ignore_ascii_case("track:") && !rest.is_empty()).then_some(rest)
-}
-
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub ready: Option<ReadyTask>,
-    #[serde(default, deserialize_with = "crate::wire::field")]
-    pub offer: Option<TaskOffer>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub closing: Option<TaskClosing>,
     pub id: String,

@@ -1443,7 +1443,6 @@ final class AppModel {
         case .snooze, .snoozeUntilRestart: return hibernate(threadId, change)
         case let .rename(title): return rename(threadId, to: title)
         case let .settings(settings): return updateSettings(threadId: threadId, change: settings)
-        case let .trackOffer(row): return tickDoneTask(threadId, DoneTaskTick(.offer(row), on: true))
         case let .taskClosing(taskId, on): return tickDoneTask(threadId, DoneTaskTick(.close(taskId: taskId), on: on))
         }
         // Brought back: an archive of it from here that's done but not yet let go mustn't hide it.

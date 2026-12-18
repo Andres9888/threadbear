@@ -677,8 +677,6 @@ a.task-body:hover { text-decoration: none; }
 .choice.task-row .task-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .choice.task-row .task-state { flex: none; color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; }
 .choice.task-row:disabled { cursor: default; }
-/* Added is done, not unavailable: it reads as the Mac's does. */
-.choice.task-row.added:disabled { opacity: 1; }
 .ask-links { display: flex; gap: 8px; flex-wrap: wrap; }
 .approval-input { margin: 0; background: var(--code); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; max-height: 200px; overflow: auto; }
 .composer { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 10px 16px; }

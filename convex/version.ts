@@ -664,7 +664,9 @@
 //    the Tasks experiment on, and phone:update takes `{ trackOffer: text }`
 //    and `{ taskClosing: { taskId, on } }` for its ticks
 //    (docs/protocol/task-workspace.md, "On the phone and the website"). An
-//    older runner sends no strip, so no app offers the ticks to it.
+//    older runner sends no strip, so no app offers the ticks to it. Offers
+//    were retired on 18 Dec 2026: the strip carries closes only and a
+//    runner refuses trackOffer; the field and the change stay for old apps.
 // 146: sync:deleteProjectTasks removes tasks the user deleted for good, with
 //    their activity, and keeps the runner's task counts right. A runner from
 //    before never calls it; one from after won't call it on an older backend.

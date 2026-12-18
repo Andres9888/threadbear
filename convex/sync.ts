@@ -883,11 +883,12 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   for (const f of ['title', 'preview', 'cwd', 'working', 'asked']) if (typeof out[f] === 'string') out[f] = cutBytes(out[f], f === 'title' ? 300 : CAP.threadText);
   if (typeof out.recap === 'string') out.recap = cutBytes(out.recap, CAP.recap);
   if (Array.isArray(out.looseEnds)) out.looseEnds = out.looseEnds.slice(0, 10).map((e: any) => ({ ...e, text: cutBytes(String(e.text ?? ''), 300) }));
-  // Offers' words are `next` rows, matched by the apps as they are: never cut.
+  // An older runner's offers (retired 18 Dec 2026) are left off: every
+  // follow-up is a follow-up now.
   if (out.doneTasks) {
-    const strip = out.doneTasks as { closes?: { title?: unknown }[]; offers?: unknown[] };
+    const strip = out.doneTasks as { closes?: { title?: unknown }[] };
     // Every close, as archiving closes every ticked one: the row's size cap drops the strip whole instead.
-    out.doneTasks = { closes: (strip.closes ?? []).map((c) => ({ ...c, title: cutBytes(String(c.title ?? ''), 300) })), offers: (strip.offers ?? []).slice(0, 20) };
+    out.doneTasks = { closes: (strip.closes ?? []).map((c) => ({ ...c, title: cutBytes(String(c.title ?? ''), 300) })) };
   }
   if (out.review && Array.isArray(out.review.findings)) {
     const cut = (s: unknown, n: number) => (typeof s === 'string' ? cutBytes(s, n) : undefined);
@@ -931,16 +932,15 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   ) {
     delete out.nextSuggested;
   }
-  // Another lab's review goes first, then the Tasks strip (its offers stay
-  // follow-ups), then the done card's loose ends: the Mac has them all, and
-  // the card still says Done without them.
+  // Another lab's review goes first, then the Tasks strip, then the done
+  // card's loose ends: the Mac has them all, and the card still says Done
+  // without them.
   for (const f of ['review', 'doneTasks', 'looseEnds', 'asks', 'next', 'links', 'projects']) {
     if (docBytes(out) <= CAP.threadDoc) break;
     delete out[f];
     if (f === 'next') {
       delete out.nextPick;
       delete out.nextSuggested;
-      // Its offers are rows of `next`, and its closes say nothing without them.
       delete out.doneTasks;
     }
   }

@@ -1400,6 +1400,7 @@ export const update = mutation({
       v.object({ title: v.string() }),
       v.object({ star: v.boolean() }),
       // API 145: the done card's Tasks strip (docs/protocol/task-workspace.md).
+      // trackOffer is from older apps only: runners since 18 Dec 2026 refuse it.
       v.object({ trackOffer: v.string() }),
       v.object({ taskClosing: v.object({ taskId: v.string(), on: v.boolean() }) }),
       // API 107: model, effort, pool or login from the phone's composer picker.

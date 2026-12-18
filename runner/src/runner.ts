@@ -962,8 +962,8 @@ export type RunnerDeps = {
   // starts with, and the summary's `projects`. Started by start().
   projects?: Projects;
   taskNews?: (threadId: string) => string | undefined;
-  /** Why a finished thread waits for Mike over a task: one offered in its follow-ups, or one that closes when he archives it (project-tasks-store.ts, waitingWhy). */
-  taskWaitWhy?: (threadId: string, next: readonly string[]) => string | undefined;
+  /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
+  taskWaitWhy?: (threadId: string) => string | undefined;
   /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
   closeTasksWith?: (threadId: string) => string[];
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
@@ -1121,8 +1121,8 @@ export class Runner {
   crossThreadOn?: () => boolean;
   projects?: Projects;
   taskNews?: (threadId: string) => string | undefined;
-  /** Why a finished thread waits for Mike over a task: one offered in its follow-ups, or one that closes when he archives it (project-tasks-store.ts, waitingWhy). */
-  taskWaitWhy?: (threadId: string, next: readonly string[]) => string | undefined;
+  /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
+  taskWaitWhy?: (threadId: string) => string | undefined;
   /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
   closeTasksWith?: (threadId: string) => string[];
   standingInstructions?: () => string;
@@ -5081,10 +5081,9 @@ export class Runner {
       const stillRunningWork = rt.tasks.some((t) => rt.awaitedShells?.includes(t.id)) || Boolean(rec.subagents?.some((a) => a.status === 'running'));
       const goingOn = !!limitHit || netHeld || movedOff || nudgedSilentWake || (outcome === 'completed' && (said?.needs === 'nothing' || (!said && stillRunningWork)));
       const keepForVisual = outcome === 'completed' && Boolean(turnVisualOrPinWhy(this, st, ev.seq, turn.lastText ?? ''));
-      // A task it offers him, or one of his it finished, is a decision, so
-      // that run stays out too.
-      const keepForOffer = outcome === 'completed' && Boolean(this.taskWaitWhy?.(rec.id, said?.next ?? []));
-      if (!goingOn || keepForVisual || keepForOffer || rec.archivedAt) this.park(st, { kind: 'scheduleRunEnded' });
+      // A task of his it finished is a decision, so that run stays out too.
+      const keepForTask = outcome === 'completed' && Boolean(this.taskWaitWhy?.(rec.id));
+      if (!goingOn || keepForVisual || keepForTask || rec.archivedAt) this.park(st, { kind: 'scheduleRunEnded' });
       else if (!nextQueued && !nudgedSilentWake && finished && !review && !this.hasPendingReview(rec) && !rec.labReviewOwed && !this.stopping) {
         this.park(st, { kind: 'scheduleRunEnded' });
         this.emit(st, { type: 'system.note', text: 'Back in the archive: the scheduled run ended with nothing for you.' });
@@ -5223,7 +5222,7 @@ export class Runner {
     if (rec.unarchivedBySchedule) {
       const by = rec.unarchivedBySchedule.by;
       this.park(st, { kind: 'scheduleRunEnded' });
-      if (!turnVisualOrPinWhy(this, st, p.seq, p.lastText ?? '') && !this.taskWaitWhy?.(rec.id, p.next)) {
+      if (!turnVisualOrPinWhy(this, st, p.seq, p.lastText ?? '') && !this.taskWaitWhy?.(rec.id)) {
         this.emit(st, { type: 'system.note', text: 'Back in the archive: the scheduled run ended with nothing for you.' });
         this.update({ threadId: rec.id, archived: true, archivedBy: by ?? 'threadbear', noted: true });
       }

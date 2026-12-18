@@ -213,12 +213,12 @@ export const threadFields = {
   // The done card's Tasks strip (docs/protocol/task-workspace.md, "On the
   // phone and the website"), since API 145, only with the Tasks experiment
   // on: the user's tasks an agent finished here, which close when they
-  // archive it unless unticked (`on`), and each "Track: " row of `next`,
-  // with the number it was added as once it has been.
+  // archive it unless unticked (`on`). `offers` (its "Track: " rows) was
+  // retired on 18 Dec 2026 and is no longer written; kept for old rows.
   doneTasks: v.optional(
     v.object({
       closes: v.array(v.object({ taskId: v.string(), number: v.number(), title: v.string(), on: v.boolean() })),
-      offers: v.array(v.object({ text: v.string(), number: v.optional(v.number()) })),
+      offers: v.optional(v.array(v.object({ text: v.string(), number: v.optional(v.number()) }))),
     }),
   ),
   // The turn (its id's first 8 characters, as message rows have it) that

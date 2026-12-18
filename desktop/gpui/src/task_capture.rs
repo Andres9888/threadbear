@@ -1299,20 +1299,6 @@ impl Render for TaskCapture {
     }
 }
 
-// Task titles have an 80 UTF-16 unit limit on the runner. The complete
-// suggestion goes into details when it is longer than the editable title.
-fn suggestion_title(text: &str) -> String {
-    let mut units = 0;
-    text.chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= 80
-        })
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-}
-
 impl Threadbear {
     pub(crate) fn capture_follow_up(
         &mut self,
@@ -1332,15 +1318,6 @@ impl Threadbear {
             .collect();
         let projects = suggested_projects(&projects, None, |id| self.live_project(id), 12);
         self.show_task_capture(text, projects, None, window, cx);
-    }
-
-    /// The task a done card's "Track: " row offers, if the user has added it.
-    pub(crate) fn saved_task_offer(&self, thread_id: &str, row: &str) -> Option<&ProjectTask> {
-        self.tasks.by_project.values().flatten().find(|t| {
-            t.offer
-                .as_ref()
-                .is_some_and(|o| o.thread_id == thread_id && o.text == row)
-        })
     }
 
     /// The open tasks waiting to close with this thread, lowest number
@@ -1405,66 +1382,6 @@ impl Threadbear {
                         }
                         this.show_error(error.message, cx);
                     }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Ticking a done card's "Track: " row: the task goes to Backlog at
-    /// once, in the thread's projects, with no form and no message sent.
-    /// The source thread stays unlinked, as with Save as task. The tick
-    /// shows straight away and comes off again if the runner refuses.
-    pub(crate) fn save_task_offer(&mut self, thread_id: &str, row: &str, cx: &mut Context<Self>) {
-        let key = (thread_id.to_owned(), row.to_owned());
-        let Some(text) = threadbear_core::project_tasks::track_offer(row) else {
-            return;
-        };
-        if !self.task_workspace_on()
-            || self.tasks.offers_saving.contains(&key)
-            || self.saved_task_offer(thread_id, row).is_some()
-        {
-            return;
-        }
-        let Some(thread) = self.threads.get(thread_id).filter(|t| !t.is_remote()) else {
-            return;
-        };
-        let projects: Vec<String> = thread
-            .projects
-            .iter()
-            .flatten()
-            .map(|p| p.id.clone())
-            .collect();
-        let projects = suggested_projects(&projects, None, |id| self.live_project(id), 12);
-        let title = suggestion_title(text);
-        let mut params = json!({
-            "title": title,
-            "list": "Backlog",
-            "projectIds": projects,
-            "offer": {"threadId": thread_id, "text": row},
-        });
-        if title != text {
-            params["details"] = json!(text);
-        }
-        let going = crate::call_action(self.client.clone(), "tasks.create", params);
-        self.tasks.offers_saving.insert(key.clone());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = going.await;
-            this.update(cx, |this, cx| {
-                this.tasks.offers_saving.remove(&key);
-                match result {
-                    Ok(value) => {
-                        if let Ok(task) =
-                            serde_json::from_value::<ProjectTask>(value["task"].clone())
-                        {
-                            this.replace_task_if_newer(task);
-                        }
-                        this.flash_done("Added to Backlog", cx);
-                    }
-                    Err(error) => this.show_error(error.message, cx),
                 }
                 cx.notify();
             })
@@ -1557,17 +1474,5 @@ impl Threadbear {
             body.update(cx, |s, cx| s.focus(window, cx));
             crate::web_panels::keyboard_to_app(window);
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::suggestion_title;
-
-    #[test]
-    fn a_long_follow_up_respects_the_runner_title_limit() {
-        let prefix = "a".repeat(79);
-        assert_eq!(suggestion_title(&format!("{prefix}🌱 next")), prefix);
-        assert_eq!(suggestion_title("Research 🌱"), "Research 🌱");
     }
 }

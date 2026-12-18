@@ -674,14 +674,9 @@ async function main(): Promise<void> {
   // The done card's Tasks strip for the phone and the website (sync.ts
   // doneTasks; docs/protocol/task-workspace.md, "On the phone and the website").
   const doneTaskCard = {
-    shown: (threadId: string, next: readonly string[], pickOne: boolean) => taskStore.doneTasks(threadId, next, pickOne),
+    shown: (threadId: string) => taskStore.doneTasks(threadId),
     threads: () => taskStore.doneTaskThreads(),
     on: () => taskStore.workspace(),
-    track: (threadId: string, row: string) => {
-      // Its projects that aren't archived, as the Mac's tick takes them.
-      const live = (runner.peek(threadId).projects ?? []).map((p) => p.id).filter((id) => { const p = projects.find(id); return p && !p.archived; }).slice(0, 12);
-      taskStore.trackOffer(threadId, row, live);
-    },
     setClosing: (threadId: string, taskId: string, on: boolean) => {
       if (!taskStore.workspace()) throw new Error('Tasks is off on this Mac.');
       taskStore.setClosing(taskId, on, threadId);
@@ -782,7 +777,7 @@ async function main(): Promise<void> {
     }),
     projects,
     taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
-    taskWaitWhy: (threadId, next) => taskStore.waitingWhy(threadId, next),
+    taskWaitWhy: (threadId) => taskStore.waitingWhy(threadId),
     closeTasksWith: (threadId) => {
       try {
         return taskStore.closeWith(threadId).map((t) => `#${t.number} ${t.title}`);

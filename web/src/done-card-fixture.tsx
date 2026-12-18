@@ -8,20 +8,19 @@ import { doneTaskRows, type DoneTasks, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
 import './styles.css';
 
-const next = ['Track: Turn on import sorting in CI', 'Rename the helper file', 'Track: Write the popup pages for the next release and check every one on a narrow phone screen'];
+const next = ['Turn on import sorting in CI', 'Rename the helper file', 'Write the popup pages for the next release and check every one on a narrow phone screen'];
 const strip: DoneTasks = {
   closes: [
     { taskId: 't5', number: 5, title: 'Relay keys', on: true },
     { taskId: 't9', number: 9, title: 'Make uploads resume after a crash, from the last good chunk, on every platform', on: false },
   ],
-  offers: [{ text: next[0]!, number: 12 }, { text: next[2]! }],
 };
 
 if (new URLSearchParams(location.search).get('dark') === '1') document.documentElement.dataset.theme = 'dark';
 
 function Card() {
   const [pending, setPending] = useState<TaskTick>();
-  const rows = doneTaskRows(next, strip, false, pending);
+  const closes = doneTaskRows(strip, pending);
   return (
     <section className="card" style={{ margin: 16 }}>
       <h2>
@@ -30,13 +29,13 @@ function Card() {
           Archive
         </button>
       </h2>
-      <DoneTasksStrip closes={rows.closes} offers={rows.offers} busy={false} onClose={(c) => setPending({ key: c.key, on: !c.on })} onOffer={(o) => setPending({ key: o.key, on: true })} />
+      <DoneTasksStrip closes={closes} busy={false} onClose={(c) => setPending({ key: c.key, on: !c.on })} />
       <div className="choices">
         <div className="loose-label">Or carry on</div>
-        {rows.followUps.map((i) => (
-          <button key={i} className="choice">
+        {next.map((row) => (
+          <button key={row} className="choice">
             <span className="radio check" />
-            <span>{next[i]}</span>
+            <span>{row}</span>
           </button>
         ))}
       </div>

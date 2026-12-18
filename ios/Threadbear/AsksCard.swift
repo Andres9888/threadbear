@@ -225,9 +225,9 @@ struct DoneCard: View {
             }
             if !looseEnds.isEmpty { looseEndsList }
             if let tasks, !tasks.isEmpty { tasksList(tasks) }
-            if !followUps.isEmpty {
+            if !next.isEmpty {
                 Text(pickOne ? "Or pick one" : "Or carry on").font(.footnote).foregroundStyle(.secondary)
-                ForEach(followUps, id: \.self) { index in
+                ForEach(next.indices, id: \.self) { index in
                     let step = next[index]
                     let ticked = picked.contains(index)
                     let suggested = pickOne && nextSuggested == index
@@ -262,8 +262,7 @@ struct DoneCard: View {
                     .disabled(busy)
                     .accessibilityAddTraits(ticked ? .isSelected : [])
                 }
-                // Only a follow-up still shown: one ticked before it became a task offer sends nothing.
-                if followUps.contains(where: picked.contains) {
+                if next.indices.contains(where: picked.contains) {
                     Button {
                         sendTaps += 1
                         send()
@@ -281,10 +280,7 @@ struct DoneCard: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sendTaps)
     }
 
-    /// The rows of `next` that are follow-ups: all but the Tasks strip's offers.
-    private var followUps: [Int] { tasks?.followUps ?? Array(next.indices) }
-
-    /// As the Mac's: the tasks that close with the thread, then each offer.
+    /// As the Mac's: the tasks that close with the thread.
     /// The words wrap; what it'll do stays at the right.
     private func tasksList(_ tasks: DoneTaskRows) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -294,40 +290,24 @@ struct DoneCard: View {
                     tickTaps += 1
                     tick(DoneTaskTick(.close(taskId: c.taskId), on: !c.on))
                 } label: {
-                    taskRow(ticked: c.on, words: c.words, state: c.state, adding: false)
+                    taskRow(ticked: c.on, words: c.words, state: c.state)
                 }
                 .buttonStyle(.plain)
                 .disabled(tasksBusy)
                 .accessibilityHint(c.tip)
                 .accessibilityAddTraits(c.on ? .isSelected : [])
             }
-            ForEach(tasks.offers) { o in
-                Button {
-                    tickTaps += 1
-                    tick(DoneTaskTick(.offer(o.row), on: true))
-                } label: {
-                    taskRow(ticked: o.ticked, words: o.words, state: o.state, adding: o.adding)
-                }
-                .buttonStyle(.plain)
-                .disabled(o.ticked || tasksBusy)
-                .accessibilityHint(o.tip)
-                .accessibilityAddTraits(o.ticked ? .isSelected : [])
-            }
         }
     }
 
-    private func taskRow(ticked: Bool, words: String, state: String?, adding: Bool) -> some View {
+    private func taskRow(ticked: Bool, words: String, state: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(ticked ? Color.accentColor : .secondary)
                 .contentTransition(.symbolEffect(.replace))
             Text(words).multilineTextAlignment(.leading)
             Spacer(minLength: 8)
-            if adding {
-                ProgressView().controlSize(.mini)
-            } else if let state {
-                Text(state).font(.caption).foregroundStyle(.secondary).fixedSize()
-            }
+            Text(state).font(.caption).foregroundStyle(.secondary).fixedSize()
         }
         .contentShape(Rectangle())
     }
