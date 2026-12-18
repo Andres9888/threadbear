@@ -438,13 +438,15 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `projectIcons` | its own | `runnerId` |
 | `setProjectIcon` | its own | `runnerId`, and the file no other runner's row uses |
 | `iconUploadUrl` | any runner | a one-use URL, tied to the key that asked, that records the upload as its runner's; 300 an hour, 10 MB a file, 200 MB an hour |
-| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size (at least 4 KB) against the archive's own allowance and cap |
+| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size (at least 4 KB) against the archive's own allowance and limit; `resend` (152) for text the thread's mark says Convex held before |
 | `addText` | its own | `runnerId`; one stretch of the thread's text: the thread its runner's, the files its own unnamed archive uploads, starting past the thread's mark (API 151) |
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
 | `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
+| `textLimits` | owner only | the archive's text limit and how much text it holds (API 152) |
+| `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
 | `setAccounts` | its own | `runnerId`; each reading read no later than now, resets no further off than their window allows |
 | `upsertAccounts` | its own | as `setAccounts` |
 | `sharedUsage` | its own | only the main key's readings, and only of the logins the owner has listed for its runner (`setRunnerLogins`), with no runner id; never what its own accounts rows name. Nobody, the owner included, gets a runner key's readings |
@@ -823,9 +825,13 @@ runner, the phone and the website never do, and see no change.
   body, stores the file, records it (`archiveUploads`) and counts its real
   size, at least 4 KB, in `archiveUsage` (the archive's own allowance:
   never `runnerStorage`, the pictures'). An empty body is refused. 429 at
-  the deployment's cap (700 MB or 50,000 files to start) or a runner key's
-  allowance (300 MB, 20,000 files); a runner then waits and says so in `tb
-  status`. An upload no row names a day later is deleted and given back
+  the deployment's text limit (below) or 50,000 files, or a runner key's
+  allowance (300 MB, 20,000 files, whatever the limit); a runner then
+  pauses new text and says so in `tb status`. From API 152 a ticket asked
+  with `resend: { threadId, toSeq }` is a re-send when the thread's mark is
+  the runner's and `toSeq` is at or below the mark's `high`, decided by the
+  mark, never the caller's word: it may go 64 MiB and 2,000 files past the
+  limit (and the allowance), so a redo is never held back. An upload no row names a day later is deleted and given back
   (`sync:pruneFiles`), whichever key made it. A ticket's row stays its day
   whatever happens to its file, so deleting one never gives back a place in
   the 600 an hour. `archive:discardText({ key, runnerId, storageIds })`
@@ -852,19 +858,46 @@ runner, the phone and the website never do, and see no change.
   allowance, looked at again then, is passed. Every answer deletes the
   files it doesn't keep. No files: the mark moves alone (a stretch whose
   events make no text). `usage.total`, the deployment's, is only shown to a
-  runner that may upload.
-- **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq })`
-  deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
+  runner that may upload, and so are `textTotal` and `limit` (152; `cap`
+  is the limit too, for older runners). A stretch whose `toSeq` is at or
+  below the mark's `high` is a re-send and is checked against the re-send
+  ceiling; anything past `high` is new text, checked against the limit,
+  whatever its tickets were. The mark's `high` (152) is the most it has
+  reached, and comes back with `ok`.
+- **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq,
+  keep? })` deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
   tool withheld after it went up, older scrub rules, a secret value learned
   since, or from 0 a thread made private), 200 files a call, a stretch's
   parts together: `{ throughSeq, more }`, and the runner calls again while
   `more`. By who has the thread now (`ownThread`), not whose the files
   are, so mid-move the new runner's drop takes out what the old one's
-  upload left; `{ refused }` for a thread that isn't the caller's.
+  upload left; `{ refused }` for a thread that isn't the caller's. Never
+  checked against any limit. With `keep` (152; the runner sends it for a
+  drop it will upload again) a mark taken down to nothing stays, at
+  `throughSeq: -1` with its `high` (and the answer says `high`), so what
+  goes again is a re-send; without it (a thread made private, or a runner
+  older than 152) the mark is deleted as in 151. A kept -1 mark reads as
+  nothing held everywhere: `addText` expects seq 0 next, `textThread` and
+  `textMarks` say -1 (with `high`), a hole past it is nothing to record, a
+  move carries it, and a thread cleared or a runner purged deletes it; it
+  still counts as leftover archive text for a thread id's claim.
+- **Limits.** The deployment's archive text may take `L`, by default
+  650 MiB (`archiveSettings`; set by the owner key with
+  `archive:setLimits({ key, text })`, bytes from 64 MiB to 1 TiB, or null
+  for the default; `archive:textLimits({ key })` reads it with what's
+  stored, `{ text, isDefault, textTotal, min, max }`; `tb archive limits`
+  on the main Mac). The runner stops its backfill (threads from before)
+  at 65% of `L`, sending only re-sends for them; live threads go on up to
+  `L`; at `L` new text is refused (`over`, a 429) and the runner pauses new
+  text only. Re-sends go up to `L` + 64 MiB, drops never wait. Lowering
+  `L` under what's stored deletes nothing and holds back no drop; raising
+  it lets new text go at the runner's next read of its marks (within 15
+  minutes). A backend older than 152 has the fixed 700 MB cap and none of
+  this; the runner calls neither function there.
 - **Marks.** `archive:textMarks({ key, runnerId, cursor? })`: the runner's
   marks a page at a time, with its usage and the deployment's total and cap.
   `archive:textThread({ key, runnerId, threadId })`: one thread's `{
-  throughSeq, rules? }` (-1 for none), `{ refused }` if it isn't the
+  throughSeq, rules?, high? }` (-1 for none), `{ refused }` if it isn't the
   runner's thread (or there's none), `{ closed }` for a closed id of the
   caller's, checked in that order. The runner asks it before uploading
   anything of a thread it has no mark for, and again when `addText` says
@@ -873,8 +906,9 @@ runner, the phone and the website never do, and see no change.
   remembered and asked again after 5 minutes, then 30, then a day or more
   (doubling, to 16 days, spread), or an hour after once it has new events;
   a `closed` one (asked, or told by `addText`) after ten minutes. A
-  `dropText` refused waits the same way; a refusal never holds back a drop
-  Convex would take.
+  `dropText` refused waits a minute, then two, then five for good (or not
+  at all once the runner's mark for the thread shows); a refusal never
+  holds back a drop Convex would take for more than a few minutes.
   A mark's `holes` are every seq up to it the archive doesn't hold; one
   with `mixed` (two joined past 100) may hold some stored text after all,
   so a reader looks for files there before calling it missing.

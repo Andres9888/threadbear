@@ -1192,10 +1192,14 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   threads sent again masked, keeping a keyed hash of each value it has
   known (never the value) and, for each thread, how far it has been looked
   at, in the index file. A live thread's text waits up to five minutes so
-  a few short turns go as one file. It stops when the
-  deployment holds 700 MiB of archive text, which `tb status` shows, and
-  a runner key uploads nothing until the owner allows it. With the
-  experiment off, nothing is uploaded.
+  a few short turns go as one file. The deployment's archive text has a
+  limit, 650 MiB unless you set another with `tb archive limits` (for
+  example `tb archive limits 10G`; backend API 152): past 65% of it older
+  threads stop going up while live ones go on, and at the limit new text
+  waits, which `tb status` says with the numbers. Text sent again (a
+  secret found in it, a tool withheld, a rewind) and anything taken out
+  never wait for it. A runner key uploads nothing until the owner allows
+  it. With the experiment off, nothing is uploaded.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's

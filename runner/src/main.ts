@@ -2249,6 +2249,18 @@ async function main(): Promise<void> {
   };
   // Every runner's machine figures, for the Mac app's Settings > Runners.
   methods['runners.stats'] = async () => ({ stats: await sync.runnerStats() });
+  // tb archive limits (docs/protocol/connection.md, "archive.limits"): the
+  // archive's text limit in Convex, read or set by the owner key (API 152).
+  // `text`: bytes, or null for the default; left out, it's only read.
+  methods['archive.limits'] = async (p) => {
+    const text = (p as { text?: unknown } | undefined)?.text;
+    if (text !== undefined && text !== null && (typeof text !== 'number' || !Number.isSafeInteger(text) || text <= 0)) throw new RpcError(ErrorCode.badParams, 'text must be a whole number of bytes, or null for the default');
+    try {
+      return { limits: await sync.archiveLimits(text as number | null | undefined) };
+    } catch (e) {
+      throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
+    }
+  };
   // Mike's runner order (docs/protocol/runners.md, "Other runners' threads"): every
   // runner's id, this one's too. The answer comes back as remoteThreads.updated.
   methods['runners.setOrder'] = async (p) => {

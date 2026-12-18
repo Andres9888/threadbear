@@ -207,6 +207,9 @@ export const ACCESS: Record<string, Access> = {
   textThread: 'own',
   discardText: 'own',
   allowTextUploads: 'owner',
+  // The archive's limits (API 152): the owner's alone to see and set.
+  textLimits: 'owner',
+  setLimits: 'owner',
   messageHeads: 'own',
   setProjects: 'own',
   upsertProjects: 'own',

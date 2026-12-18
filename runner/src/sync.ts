@@ -41,6 +41,7 @@ import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { AddTextAnswer, DropAnswer, ArchiveTextBackend, TextThreadAnswer } from './archive-upload.ts';
+import type { ArchiveLimits } from './archive-limits.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
@@ -217,6 +218,11 @@ export const BACKEND_API_VERSION = 151;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
+// API 152: the archive's limits (archive:setLimits, textLimits), and a
+// re-send's ticket (textUploadUrl `resend`) and a drop that keeps the
+// thread's mark (dropText `keep`). Sent only to a backend of 152 or later, which an
+// older one would refuse as arguments it doesn't know.
+const ARCHIVE_LIMITS_API_VERSION = 152;
 const TASK_BADGE_API_VERSION = 148;
 // From this one a note row (role "note") carries `noteCard`, so the phones
 // and the website draw its pill as the Mac does; before it the validator
@@ -3404,16 +3410,31 @@ export class ConvexSync {
     const runnerId = this.runnerId;
     const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
     return {
-      uploadUrl: async () => (await post('mutation', 'archive:textUploadUrl', {})) as string,
+      uploadUrl: async (resend) => (await post('mutation', 'archive:textUploadUrl', resend && this.backendApiVersion! >= ARCHIVE_LIMITS_API_VERSION ? { resend } : {})) as string,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
       addText: async (a) => (await post('mutation', 'archive:addText', a)) as AddTextAnswer,
-      dropText: async (threadId, fromSeq) => (await post('mutation', 'archive:dropText', { threadId, fromSeq })) as DropAnswer,
+      dropText: async (threadId, fromSeq, keep) => (await post('mutation', 'archive:dropText', { threadId, fromSeq, ...(keep && this.backendApiVersion! >= ARCHIVE_LIMITS_API_VERSION ? { keep } : {}) })) as DropAnswer,
       marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
       thread: async (threadId) => (await post('query', 'archive:textThread', { threadId })) as TextThreadAnswer,
       discard: async (storageIds) => {
         await post('mutation', 'archive:discardText', { storageIds });
       },
     };
+  }
+
+  /**
+   * The archive's limits (API 152; `tb archive limits`): read, or with
+   * `text` set (bytes, or null for the default). Only the owner key may;
+   * a backend older than 152 has none to read or set.
+   */
+  async archiveLimits(text?: number | null): Promise<ArchiveLimits> {
+    const key = this.deps.key;
+    if (this.off || !key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to set limits on');
+    if (!this.ownerKey()) throw new Error("only the main Mac (the owner key) can see or set the archive's limits");
+    if (this.backendApiVersion === undefined) throw new Error('not connected to the Convex backend yet; try again in a moment');
+    if (this.backendApiVersion < ARCHIVE_LIMITS_API_VERSION) throw new Error(`the Convex backend (API ${this.backendApiVersion}) has no archive limits yet; it gets them with the next backend deploy`);
+    if (text === undefined) return (await this.post('query', 'archive:textLimits', { key })) as ArchiveLimits;
+    return (await this.post('mutation', 'archive:setLimits', { key, text })) as ArchiveLimits;
   }
 
   // A runner key (tbr_) or a box key (tbb_) isn't the owner's: such a runner

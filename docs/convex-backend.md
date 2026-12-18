@@ -640,15 +640,22 @@ experiment. The runner uploads each thread's scrubbed text as files in
   carried by a move (`rehomeText`), purged with its runner.
 - `archiveMarks`: each thread's "uploaded up to" sequence number, rules
   version and `holes` (stretches nobody will upload again; `mixed` on one
-  joined past 100, which may hold some stored text). `addText` accepts
+  joined past 100, which may hold some stored text), and from API 152
+  `high`, the most it has reached. `addText` accepts
   only a range starting just after it, or further with `gap`;
   `archive:textThread` gives one thread's mark, or why it won't take any,
-  before a runner uploads anything of a thread with no mark.
+  before a runner uploads anything of a thread with no mark. A drop with
+  `keep` (152) leaves the mark at -1 with its `high` instead of deleting it.
 - `archiveUsage`: bytes (each file at least 4 KiB) and files per runner;
-  the deployment total is their sum, capped at 700 MiB and 50,000 files.
-  A runner key uploads only once `archive:allowTextUploads` (owner only)
+  the deployment total is their sum, held to the text limit and 50,000
+  files. A runner key uploads only once `archive:allowTextUploads` (owner only)
   allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
   key loses that. None of it counts against the picture allowance.
+- `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
+  (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 650 MiB
+  when there's no row. New text stops at `L`; a re-send (a stretch up to
+  its mark's `high`, by the mark) may go 64 MiB and 2,000 files past it;
+  drops are never checked. The runner stops its backfill itself at 65%.
 
 Files are never served by URL. Box keys get none of these calls.
 

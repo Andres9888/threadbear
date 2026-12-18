@@ -1,4 +1,4 @@
-// The archive's text (API 151; docs/archive-search-plan.md stage 2, and
+// The archive's text (API 151, its limits and re-sends 152; docs/archive-search-plan.md stages 2 and 3, and
 // docs/protocol/keys.md, "Archive text"): each runner uploads its threads' scrubbed
 // events as files (runner/src/archive-format.ts), with a row a file here and
 // a mark of how far each thread is uploaded. Only runners with the
@@ -22,7 +22,7 @@ import { actAs, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha25
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
 import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { ARCHIVE_CAP_BYTES, archiveRoom, archiveTotal, archiveUsageRow, countArchive, discardTextUpload, dropTextFile, holesThrough, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, withHole } from './archiveFiles';
+import { archiveRoom, archiveTotal, archiveUsageRow, countArchive, DEFAULT_TEXT_LIMIT, discardTextUpload, dropTextFile, highOf, holesThrough, MAX_TEXT_LIMIT, MIN_TEXT_LIMIT, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, textLimit, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT, MAX_PARTS } from '../runner/src/archive-format';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
@@ -38,7 +38,10 @@ const DROP_ROWS = 200;
 
 const later = (message: string) => new ConvexError({ kind: 'retryLater', message });
 
-const usageOut = v.object({ bytes: v.number(), files: v.number(), total: v.optional(v.number()), cap: v.number(), allowance: v.number() });
+// `cap` is the limit `L` (API 151's name for it, which older runners read);
+// `textTotal` and `limit` (152) say the same for the 65% stop, only to one
+// that may upload, as `total` is.
+const usageOut = v.object({ bytes: v.number(), files: v.number(), total: v.optional(v.number()), textTotal: v.optional(v.number()), limit: v.optional(v.number()), cap: v.number(), allowance: v.number() });
 
 // Whether the runner pays from an allowance of its own (a runner key's, or
 // a runner the owner key acts for that has one), and whether it may.
@@ -50,19 +53,34 @@ async function chargedFor(ctx: QueryCtx | MutationCtx, caller: Caller, runnerId:
 async function usageOf(ctx: QueryCtx | MutationCtx, runnerId: string, charged: boolean) {
   const row = await archiveUsageRow(ctx, runnerId);
   const allowed = !charged || row?.allowed === true;
-  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...(allowed ? { total: (await archiveTotal(ctx)).bytes } : {}), cap: ARCHIVE_CAP_BYTES, allowance: !charged ? ARCHIVE_CAP_BYTES : allowed ? RUNNER_ARCHIVE_BYTES : 0 };
+  const limit = await textLimit(ctx);
+  // All of the archive's files are text until stage 3's index files come.
+  const total = allowed ? (await archiveTotal(ctx)).bytes : undefined;
+  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...(total !== undefined ? { total, textTotal: total, limit } : {}), cap: limit, allowance: !charged ? limit : allowed ? RUNNER_ARCHIVE_BYTES : 0 };
 }
 
-// A one-use URL on the archive's own route for one file.
+// Whether a stretch of the thread up to `toSeq` is text Convex held before:
+// by the thread's mark, this runner's, never the caller's word.
+async function isResend(ctx: QueryCtx | MutationCtx, runnerId: string, threadId: string, toSeq: number): Promise<boolean> {
+  if (!isThreadId(threadId) || !isSeq(toSeq)) return false;
+  const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+  return Boolean(mark && mark.runnerId === runnerId && toSeq <= highOf(mark));
+}
+
+// A one-use URL on the archive's own route for one file. `resend` (152): a
+// file of a stretch the thread's mark says Convex held before, which the
+// limit never holds back (up to the re-send ceiling, archiveFiles.ts); not
+// so by the mark, it's an ordinary ticket.
 export const textUploadUrl = mutation({
-  args: { key: v.string(), runnerId: v.string() },
+  args: { key: v.string(), runnerId: v.string(), resend: v.optional(v.object({ threadId: v.string(), toSeq: v.number() })) },
   returns: v.string(),
-  handler: async (ctx, { key, runnerId }) => {
+  handler: async (ctx, { key, runnerId, resend }) => {
     const caller = await runnerAuth(ctx, key, 'textUploadUrl');
     await actAs(ctx, caller, runnerId);
     const charged = await chargedFor(ctx, caller, runnerId);
     if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive text until the main Mac allows it for this runner');
-    if (!(await archiveRoom(ctx, runnerId, textCharge(0), charged))) throw later("The archive is at its cap (or this runner's allowance); nothing more uploads for now.");
+    const again = resend !== undefined && (await isResend(ctx, runnerId, resend.threadId, resend.toSeq));
+    if (!(await archiveRoom(ctx, runnerId, textCharge(0), charged, 1, again))) throw later("The archive's text is at its limit (or this runner's allowance); no new text uploads for now.");
     const now = Date.now();
     const recent = await ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId).gte('issuedAt', now - TEXT_TICKET_MS)).take(TEXT_UPLOADS_PER_HOUR);
     if (recent.length >= TEXT_UPLOADS_PER_HOUR) throw new ConvexError({ kind: 'rateLimited', message: `This runner has had ${TEXT_UPLOADS_PER_HOUR} archive upload URLs in the last hour; try again later.` });
@@ -71,7 +89,7 @@ export const textUploadUrl = mutation({
     const bytes = new Uint8Array(24);
     crypto.getRandomValues(bytes);
     const ticket = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    await ctx.db.insert('archiveUploads', { ticketHash: await sha256(ticket), runnerId, ...(!caller.owner && caller.keyId ? { keyId: caller.keyId as Doc<'archiveUploads'>['keyId'] } : {}), issuedAt: now });
+    await ctx.db.insert('archiveUploads', { ticketHash: await sha256(ticket), runnerId, ...(!caller.owner && caller.keyId ? { keyId: caller.keyId as Doc<'archiveUploads'>['keyId'] } : {}), issuedAt: now, ...(again ? { resend: true } : {}) });
     return `${site.replace(/\/+$/, '')}/archive/upload?ticket=${ticket}`;
   },
 });
@@ -105,7 +123,7 @@ export const claimTextUpload = internalMutation({
     if (!row || row.usedAt || row.issuedAt <= now - TEXT_TICKET_MS) return false;
     const claim = newClaim();
     await ctx.db.patch('archiveUploads', row._id, { usedAt: now, claim });
-    if (!(await archiveRoom(ctx, row.runnerId, textCharge(0), await ticketCharged(ctx, row)))) {
+    if (!(await archiveRoom(ctx, row.runnerId, textCharge(0), await ticketCharged(ctx, row), 1, row.resend === true))) {
       await ctx.db.patch('archiveUploads', row._id, { claim: undefined });
       return 'later';
     }
@@ -126,7 +144,7 @@ export const finishTextUpload = internalMutation({
     if (!row || !claim || row.claim !== claim || !row.usedAt || row.usedAt <= Date.now() - UPLOAD_CLAIM_MS) return false;
     await ctx.db.patch('archiveUploads', row._id, { claim: undefined });
     if (!storageId || !(bytes > 0) || bytes > MAX_RUNNER_UPLOAD_BYTES) return false;
-    if (!(await archiveRoom(ctx, row.runnerId, textCharge(bytes), await ticketCharged(ctx, row)))) return 'later';
+    if (!(await archiveRoom(ctx, row.runnerId, textCharge(bytes), await ticketCharged(ctx, row), 1, row.resend === true))) return 'later';
     await ctx.db.patch('archiveUploads', row._id, { storageId, bytes });
     await countArchive(ctx, row.runnerId, textCharge(bytes), 1);
     return true;
@@ -135,7 +153,7 @@ export const finishTextUpload = internalMutation({
 
 const fileArg = v.object({ storageId: v.id('_storage'), sha256: v.string() });
 const addAnswer = v.union(
-  v.object({ ok: v.literal(true), throughSeq: v.number(), usage: usageOut }),
+  v.object({ ok: v.literal(true), throughSeq: v.number(), high: v.optional(v.number()), usage: usageOut }),
   v.object({ closed: v.literal(true) }),
   v.object({ stale: v.literal(true), throughSeq: v.number() }),
   v.object({ refused: v.string() }),
@@ -212,7 +230,7 @@ export const addText = mutation({
         ? had.length === a.files.length && had.every((r, i) => r.toSeq === a.toSeq && r.sha256 === a.files[i]!.sha256)
         : mark.throughSeq >= a.toSeq && (!before || before.toSeq < a.fromSeq);
       await discard();
-      if (same) return { ok: true as const, throughSeq: mark.throughSeq, usage: await usageOf(ctx, a.runnerId, charged) };
+      if (same) return { ok: true as const, throughSeq: mark.throughSeq, high: highOf(mark), usage: await usageOf(ctx, a.runnerId, charged) };
       return { stale: true as const, throughSeq: mark.throughSeq };
     }
     // Past the mark only by saying so; never over a file still there (a drop not finished).
@@ -228,8 +246,12 @@ export const addText = mutation({
       const diff = textCharge(size) - textCharge(u.bytes ?? 0);
       if (diff) await countArchive(ctx, a.runnerId, diff, 0);
     }
-    // The cap and the allowance again, now: an upload made long ago counts as it is.
-    if (uploads.length && !(await archiveRoom(ctx, a.runnerId, 0, charged, 0))) {
+    // The limit and the allowance again, now: an upload made long ago counts
+    // as it is. Text Convex held before (by its mark, up to `high`) may go
+    // to the re-send ceiling; anything past `high` is new text, whatever
+    // its tickets said.
+    const resend = mark !== null && a.toSeq <= highOf(mark);
+    if (uploads.length && !(await archiveRoom(ctx, a.runnerId, 0, charged, 0, resend))) {
       for (const [i, u] of uploads.entries()) await discardTextUpload(ctx, { ...u, bytes: sizes[i] });
       return { over: true as const };
     }
@@ -239,9 +261,10 @@ export const addText = mutation({
       await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, bytes: sizes[part]! });
     }
     const holes = a.fromSeq > expected ? withHole(mark?.holes, expected, a.fromSeq - 1) : mark?.holes;
-    if (mark) await ctx.db.patch('archiveMarks', mark._id, { runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, holes, updatedAt: now });
-    else await ctx.db.insert('archiveMarks', { threadId: a.threadId, runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), updatedAt: now });
-    return { ok: true as const, throughSeq: a.toSeq, usage: await usageOf(ctx, a.runnerId, charged) };
+    const high = Math.max(mark ? highOf(mark) : -1, a.toSeq);
+    if (mark) await ctx.db.patch('archiveMarks', mark._id, { runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, holes, high, updatedAt: now });
+    else await ctx.db.insert('archiveMarks', { threadId: a.threadId, runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), high, updatedAt: now });
+    return { ok: true as const, throughSeq: a.toSeq, high, usage: await usageOf(ctx, a.runnerId, charged) };
   },
 });
 
@@ -251,12 +274,16 @@ export const addText = mutation({
  * again: a rewind, a tool withheld after it went up, older scrub rules, a
  * secret learned since, or (from 0) a thread made private. Answers the
  * mark after it, and `more` while there's more to take out, in another
- * call. `refused`: the thread isn't the caller's.
+ * call. `refused`: the thread isn't the caller's. Never checked against
+ * any limit. With `keep` (152; a runner that will upload it again) the
+ * mark stays when nothing's left, at -1 with its `high`, so what goes up
+ * again is a re-send; without (a thread made private, or a runner older
+ * than 152, which deletes its own copy) it's deleted, as in 151.
  */
 export const dropText = mutation({
-  args: { key: v.string(), runnerId: v.string(), threadId: v.string(), fromSeq: v.number() },
-  returns: v.union(v.object({ throughSeq: v.number(), more: v.boolean() }), v.object({ refused: v.string() })),
-  handler: async (ctx, { key, runnerId, threadId, fromSeq }) => {
+  args: { key: v.string(), runnerId: v.string(), threadId: v.string(), fromSeq: v.number(), keep: v.optional(v.boolean()) },
+  returns: v.union(v.object({ throughSeq: v.number(), more: v.boolean(), high: v.optional(v.number()) }), v.object({ refused: v.string() })),
+  handler: async (ctx, { key, runnerId, threadId, fromSeq, keep }) => {
     const caller = await runnerAuth(ctx, key, 'dropText');
     await actAs(ctx, caller, runnerId);
     if (!isSeq(fromSeq) || !isThreadId(threadId)) throw new ConvexError({ kind: 'badArgs', message: 'a thread id and a seq' });
@@ -283,10 +310,14 @@ export const dropText = mutation({
     if (!mark) return { throughSeq: -1, more };
     // Rows past it went first: what's left before `low` stays uploaded,
     // and once they've all gone, nothing from fromSeq on is.
-    const through = Math.min(mark.throughSeq, low - 1, more ? Infinity : fromSeq - 1);
-    if (through < 0) await ctx.db.delete('archiveMarks', mark._id);
-    else await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), updatedAt: Date.now() });
-    return { throughSeq: through, more };
+    const through = Math.max(-1, Math.min(mark.throughSeq, low - 1, more ? Infinity : fromSeq - 1));
+    if (through < 0 && !keep) {
+      await ctx.db.delete('archiveMarks', mark._id);
+      return { throughSeq: -1, more };
+    }
+    const high = highOf(mark);
+    await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), high, updatedAt: Date.now() });
+    return { throughSeq: through, more, high };
   },
 });
 
@@ -298,7 +329,7 @@ export const dropText = mutation({
  */
 export const textThread = query({
   args: { key: v.string(), runnerId: v.string(), threadId: v.string() },
-  returns: v.union(v.object({ throughSeq: v.number(), rules: v.optional(v.number()) }), v.object({ refused: v.string() }), v.object({ closed: v.literal(true) })),
+  returns: v.union(v.object({ throughSeq: v.number(), rules: v.optional(v.number()), high: v.optional(v.number()) }), v.object({ refused: v.string() }), v.object({ closed: v.literal(true) })),
   handler: async (ctx, { key, runnerId, threadId }) => {
     const caller = await runnerAuth(ctx, key, 'textThread');
     await actAs(ctx, caller, runnerId);
@@ -308,7 +339,7 @@ export const textThread = query({
     if (!row || (await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
     if (await closedId(ctx, threadId)) return { closed: true as const };
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
-    return { throughSeq: mark?.throughSeq ?? -1, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}) };
+    return { throughSeq: mark?.throughSeq ?? -1, ...(mark?.rules !== undefined ? { rules: mark.rules } : {}), ...(mark ? { high: highOf(mark) } : {}) };
   },
 });
 
@@ -335,7 +366,7 @@ export const discardText = mutation({
 /** This runner's marks, a page at a time, and its archive usage. */
 export const textMarks = query({
   args: { key: v.string(), runnerId: v.string(), cursor: v.optional(v.string()) },
-  returns: v.object({ marks: v.array(v.object({ threadId: v.string(), throughSeq: v.number(), rules: v.optional(v.number()) })), next: v.optional(v.string()), usage: usageOut }),
+  returns: v.object({ marks: v.array(v.object({ threadId: v.string(), throughSeq: v.number(), rules: v.optional(v.number()), high: v.optional(v.number()) })), next: v.optional(v.string()), usage: usageOut }),
   handler: async (ctx, { key, runnerId, cursor }) => {
     const caller = await runnerAuth(ctx, key, 'textMarks');
     await actAs(ctx, caller, runnerId);
@@ -344,7 +375,7 @@ export const textMarks = query({
       .withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))
       .paginate({ numItems: MARKS_PAGE, cursor: cursor ?? null });
     return {
-      marks: page.page.map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}) })),
+      marks: page.page.map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), high: highOf(m) })),
       ...(page.isDone ? {} : { next: page.continueCursor }),
       usage: await usageOf(ctx, runnerId, await chargedFor(ctx, caller, runnerId)),
     };
@@ -362,5 +393,45 @@ export const allowTextUploads = mutation({
     if (row) await ctx.db.patch('archiveUsage', row._id, { allowed });
     else await ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, allowed });
     return null;
+  },
+});
+
+const limitsOut = v.object({ text: v.number(), isDefault: v.boolean(), textTotal: v.number(), min: v.number(), max: v.number() });
+
+async function limitsOf(ctx: QueryCtx | MutationCtx) {
+  const row = await ctx.db.query('archiveSettings').first();
+  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: (await archiveTotal(ctx)).bytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
+}
+
+/** The archive's limits (API 152), and how much text it holds: the owner's to see (`tb archive limits`). */
+export const textLimits = query({
+  args: { key: v.string() },
+  returns: limitsOut,
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'textLimits');
+    return limitsOf(ctx);
+  },
+});
+
+/**
+ * The owner sets the limit `L` on the archive's text, in bytes (API 152;
+ * `tb archive limits 10G`), or with null puts back the default. Within
+ * MIN_TEXT_LIMIT..MAX_TEXT_LIMIT. Lowering it under what's stored deletes
+ * nothing and holds back no drop: new text waits until there's room.
+ */
+export const setLimits = mutation({
+  args: { key: v.string(), text: v.union(v.number(), v.null()) },
+  returns: limitsOut,
+  handler: async (ctx, { key, text }) => {
+    await runnerAuth(ctx, key, 'setLimits');
+    const row = await ctx.db.query('archiveSettings').first();
+    if (text === null) {
+      if (row) await ctx.db.delete('archiveSettings', row._id);
+      return limitsOf(ctx);
+    }
+    if (!Number.isSafeInteger(text) || text < MIN_TEXT_LIMIT || text > MAX_TEXT_LIMIT) throw new ConvexError({ kind: 'badArgs', message: `the archive's text limit is a whole number of bytes from ${MIN_TEXT_LIMIT} to ${MAX_TEXT_LIMIT}` });
+    if (row) await ctx.db.patch('archiveSettings', row._id, { textLimit: text, updatedAt: Date.now() });
+    else await ctx.db.insert('archiveSettings', { textLimit: text, updatedAt: Date.now() });
+    return limitsOf(ctx);
   },
 });

@@ -172,14 +172,14 @@ place in the file lifecycle), with three changes:
 - Pictures and clips are not part of this plan. They stay as the older
   plan has them, parked.
 
-**Index segments.** A segment covers a stretch of one runner's events
-and never changes once written. It holds:
+**Index segments.** A segment covers one period of one runner's events
+(below) and is rebuilt whole when anything in it changes. It holds:
 
 - a header at the front (a request for "the last N bytes" of a file
   fails on Convex, checked 18 Dec, so nothing may depend on a footer);
-- the words, sorted, in compressed blocks of a few KB, so looking up six
-  words reads about six blocks and not the whole list (885,000 distinct
-  words in 52 days, 12 MB);
+- the words in a hashed dictionary of 2 KiB slots, so looking up a word
+  is one 4 KiB read whatever the segment's size (885,000 distinct words
+  in 52 days, 12 MB), words cut at 64 characters;
 - for each word, the events that hold it and how many times;
 - for each event, its thread, sequence number, time and length.
 
@@ -201,10 +201,10 @@ Text is scrubbed before it is split into words, since the words in an
 index can be read. A word's count in one event is capped, so repeating a
 word can't push an event to the top.
 
-**Rows.** Small ones only: the list of live segments and its generation
-number (a counter that goes up each time the list changes, so two
-writers can't both replace it), each thread's "uploaded up to" sequence
-number, deletions, the search grants, and the byte counters.
+**Rows.** Small ones only: the list of live segments, each thread's
+"uploaded up to" mark (with the most it ever reached) and a small number
+for it, the upload counter, the search grants, the limits, and the byte
+counters. No rows for deletions (below).
 
 **The file lifecycle.** The segment table joins `storageInUse`, the
 tables cleared with a thread, and what a move carries, as the older
@@ -251,47 +251,52 @@ aren't comparable, so they are never mixed by score.
 
 ## Building and tidying the index
 
+(As designed for stage 3, 19 Dec 2026. An earlier draft had ten-minute
+segments merged into hours, days, weeks and months, with rows saying
+"thread T gone from seq S" until every segment was rebuilt. That's
+replaced by what follows: no merges, and no deletion rows.)
+
 Reading a file inside a Convex function is billed as bandwidth and as a
 function call (Convex's limits page), so anything that reads the index
-back costs money. That decides who does what.
+back costs money. That decides who does what: the runner builds, Convex
+only stores and searches.
 
-- **The runner publishes** a small segment about every ten minutes while
-  it has new events, covering all its threads at once, from text it has
-  already scrubbed. Not one a text upload: a heavy user makes 500 of
-  those a day.
-- **The runner tidies its own:** the ten-minute segments of an hour
-  become one, hours become a day, days a week and weeks a month. It
-  builds each from its own event files, which costs no bandwidth and
-  means a merged segment always reflects today's deletions and scrub
-  rules. A runner uploads only while it's awake, so one that sleeps
-  leaves at most an hour's small segments behind, and they are searched
-  as they are.
-- **That leaves about 25 to 30 live segments a runner after a year** (12
-  months, up to 4 weeks, 6 days, 23 hours and 6 ten-minute ones), and a
-  search reads each one for each word. The measurements above were two
-  segments. Fetches and bytes for each search at 30 segments are
-  therefore not known, and test 4 measures them. The lever, if it's too
-  many, is a small word filter in each segment's row so a search skips
-  the segments that hold none of its words.
-- **Convex tidies only for a runner that has gone** (its key retired),
-  in a Node action, since that needs more than 64 MiB, and pays the
-  read-back once.
-- A changed list of segments is swapped in only if its generation number
-  is still the one the writer read. Replaced files are deleted after a
-  wait, as a search in flight may be reading them, and a file uploaded
-  for a swap that never happened is cleared by `pruneFiles`.
+- **Periods, not merges.** The runner splits time into fixed periods by
+  when events happened: everything before 2024 in one, each closed month,
+  the week blocks of this month, and today. Each period of each runner is
+  one segment, always rebuilt whole from the index's own rows (text it
+  has already scrubbed, masked again with the values known as it's
+  built). About 16 live segments a runner after a year. At midnight the
+  old "today" and the open week are replaced together, in one step, so a
+  search never sees a gap.
+- **What's dirty is rebuilt.** Anything that changes what Convex holds for
+  a stretch (an upload, a drop, a re-send, a hole, rows read again) marks
+  the periods holding those events dirty, in the same transaction as the
+  change. A dirty period is rebuilt: today hourly, a closed one within the
+  hour after a drop or after an hour quiet when it only grew. A build
+  that fails, or one interrupted by a value learned meanwhile, uploads
+  nothing and leaves its periods dirty.
+- **Deletes need no rows.** Every text file carries the number of the
+  upload that wrote it (`rev`, one counter for the deployment), and every
+  segment the `rev` it was built at. A search shows a hit only if Convex
+  holds that text now, in a file no newer than the segment: text dropped
+  or sent again since is hidden at once, and found again once its period
+  is rebuilt. A thread cleared, or moved, is hidden by the same rule.
+- **Swaps.** A changed set of segments replaces exactly the live ones it
+  overlaps, or is refused (an older build after a newer one, or a set
+  that isn't what's live). Replaced files are deleted after a short wait,
+  as a search in flight may be reading them.
+- **Convex tidies only for a runner that has gone**, as before.
 
-**Deleted and rewound.** A row says "thread T, from sequence S, gone".
-Searches filter on it at once. The next rebuild of each segment that
-held those events leaves them out, and a closed month is rebuilt when it
-holds deletions, so the row can go once every segment has been.
-
-**A moved thread.** Its id stays, so events are keyed by thread and
-sequence number. The new runner publishes the thread from its first
-event, and a row marks the old runner's entries for it as gone. Convex
-checks ownership when a segment is uploaded: a rebuild that still names
-a thread the runner no longer owns is refused, and the runner tries
-again once it has the row.
+**Limits (stage 3, API 152).** The owner sets how much text the archive
+may hold, `L`, 650 MiB unless set (`tb archive limits 10G`). Threads from
+before stop going up at 65% of it, so there's room for what's new; live
+threads go on to `L`; at `L` new text waits. Text sent again (a secret
+found in it, a tool withheld, a rewind, newer rules) is never held back
+(Convex knows it's a re-send from the thread's mark, which remembers the
+most it ever held, and lets it go up to 64 MiB past `L`), and a drop is
+never checked against anything. Lowering `L` deletes nothing. Making room
+by deleting old text (eviction) is stage 6.
 
 **A secret found later.** The word is blocked from queries and snippets
 straight away. Then the runner uploads the affected text again and
@@ -887,8 +892,21 @@ stops offering Agent Archive's thread search.
        moved away).
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
-   the exact-match path, deletions and rewinds, the secret purge, the
-   tidying, and the upload of older threads. After tests 2, 3 and 4.
+   the exact-match path, deletions and rewinds, the secret purge, and the
+   upload of older threads, as "Building and tidying the index" has it.
+   After tests 2, 3 and 4. Built in pieces:
+   - A1 (19 Dec, API 152): stage 2's last carry-overs, and the limits.
+     The owner's text limit (`archiveSettings`, `archive:setLimits`,
+     `tb archive limits`) replaces the fixed 700 MiB cap; the backfill
+     stops at 65% of it, new text pauses at it (the runner's pause is now
+     new text only), and re-sends and drops never wait. A mark keeps
+     `high`, the most it reached, and a runner's drop keeps the mark at
+     -1 rather than deleting it, so a re-send is known by Convex's own
+     mark; a private thread's drop, and an older runner's, still delete
+     it. `tb status` says which of these the upload is in.
+   - The rest of piece A (thread numbers, `rev`, the dirty periods, the
+     segment format and builder), then segments in Convex (API 153), then
+     search on the Mac (API 154).
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a
    granted runner may read a whole thread from another runner is decided

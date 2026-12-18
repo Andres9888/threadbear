@@ -700,4 +700,15 @@
 //    Only a runner with the archiveSearch experiment on calls them (runner
 //    ARCHIVE_TEXT_API_VERSION); an older runner, phone or website sees no
 //    change, and a thread cleared or moved reads the empty tables once.
-export const API_VERSION = 151;
+// 152: the archive's limits and re-sends (archive.ts; docs/protocol/keys.md,
+//    "Archive text"): the owner sets the text limit (archive:setLimits,
+//    textLimits; table archiveSettings, by default 650 MiB, the old 700 MiB
+//    cap's place). A mark keeps `high`, the most it reached, and a drop with
+//    `keep` leaves the mark at -1 rather than deleting it (a thread made
+//    private, or an older runner, drops without); a stretch up to `high` is a re-send,
+//    which the limit never holds back (textUploadUrl `resend`, decided by
+//    the mark). usage gains textTotal and limit; marks, textThread, addText
+//    and dropText answers gain `high`. An older runner sends none of the new
+//    arguments and reads `cap` as before; a runner against a 151 backend
+//    sends none of them either (sync.ts ARCHIVE_LIMITS_API_VERSION).
+export const API_VERSION = 152;

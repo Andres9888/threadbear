@@ -927,6 +927,10 @@ export const appSchema = defineSchema({
     storageId: v.optional(v.id('_storage')),
     bytes: v.optional(v.number()),
     attachedAt: v.optional(v.number()),
+    // A ticket for text Convex held before (API 152): the thread's mark said
+    // so as it was asked for (its stretch at or below the mark's `high`), so
+    // it may go past the limit, up to the re-send ceiling (archiveFiles.ts).
+    resend: v.optional(v.boolean()),
   })
     .index('by_hash', ['ticketHash'])
     .index('by_runner_issued', ['runnerId', 'issuedAt'])
@@ -967,10 +971,22 @@ export const appSchema = defineSchema({
     // note, a file a move had no room for. Never a silent hole. `mixed`:
     // past MAX_HOLES two were joined, so some of it may be stored after all.
     holes: v.optional(v.array(v.object({ from: v.number(), to: v.number(), mixed: v.optional(v.boolean()) }))),
+    // The most throughSeq has ever been (API 152; none: throughSeq). A
+    // stretch up to it is text Convex held before, sent again (a redo), so
+    // the limit never holds it back. A runner's drop keeps the mark (`keep`),
+    // at -1 when nothing's left, so this stays; a thread cleared, a runner
+    // purged, a thread made private or an older runner's drop deletes it.
+    high: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])
     .index('by_runner_thread', ['runnerId', 'threadId']),
+  // The owner's limits for the archive (archive:setLimits, API 152): one row,
+  // or none for the defaults (archiveFiles.ts DEFAULT_TEXT_LIMIT).
+  archiveSettings: defineTable({
+    textLimit: v.number(),
+    updatedAt: v.number(),
+  }),
   // Each runner's archive bytes and files in storage (a row a runner, so
   // runners don't write one row at once), and whether the owner lets a
   // runner key upload at all. The deployment's total is their sum.

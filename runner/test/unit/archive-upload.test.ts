@@ -11,6 +11,7 @@ import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, maskedEpoch, type ScanCursor } from '../../src/archive-index.ts';
 import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
+import { formatArchiveLimits, parseSize } from '../../src/archive-limits.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
@@ -242,6 +243,8 @@ const DROP_ROWS = 200;
 
 type Row = { threadId: string; fromSeq: number; toSeq: number; part: number; storageId: string; sha256: string };
 type Mark = TextMark & { holes?: { from: number; to: number }[] };
+// What a 151 backend answers: no `high`, a drop to nothing deletes the mark, no re-send tickets.
+const highOf = (m: Mark) => Math.max(m.high ?? -1, m.throughSeq);
 
 class FakeBackend {
   files = new Map<string, Uint8Array>();
@@ -257,11 +260,23 @@ class FakeBackend {
   refuseUpload?: (bytes: Uint8Array) => boolean;
   // Uploads no stretch named, deleted by discard.
   discarded: string[] = [];
+  // API 152 (high, keep, resend, the limit); false: as 151 answers.
+  v152 = true;
+  // The deployment's text and its limit, as usage says them; `full`: new text refused (at the limit).
+  total = 0;
+  limit = 700;
+  full = false;
+  // Tickets asked as re-sends, and those Convex took as such (by its own mark).
+  resends: string[] = [];
   private n = 0;
-  async uploadUrl(): Promise<string> {
-    this.calls.push('uploadUrl');
+  async uploadUrl(resend?: { threadId: string; toSeq: number }): Promise<string> {
+    this.calls.push(resend ? 'uploadUrl resend' : 'uploadUrl');
     if (!this.allowed) throw Object.assign(new Error('not allowed'), { data: { kind: 'forbidden' } });
     if (this.fail === 'later') throw Object.assign(new Error('at the cap'), { data: { kind: 'retryLater' } });
+    const m = resend && this.v152 ? this.stored.get(resend.threadId) : undefined;
+    const again = Boolean(m && resend!.toSeq <= highOf(m));
+    if (again) this.resends.push(`${resend!.threadId} ${resend!.toSeq}`);
+    if (this.full && !again) throw Object.assign(new Error('at the limit'), { data: { kind: 'retryLater' } });
     const url = `https://site.example/archive/upload?ticket=${++this.n}`;
     this.urls.push(url);
     return url;
@@ -284,13 +299,19 @@ class FakeBackend {
     const expected = (m?.throughSeq ?? -1) + 1;
     const overlaps = this.rows.some((r) => r.threadId === a.threadId && r.toSeq >= a.fromSeq);
     if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1 });
+    if (this.full && a.files.length && !(m && this.v152 && a.toSeq <= highOf(m))) return (discard(), { over: true });
     for (const [part, f] of a.files.entries()) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, storageId: f.storageId, sha256: f.sha256 });
     const holes = a.fromSeq > expected ? [...(m?.holes ?? []), { from: expected, to: a.fromSeq - 1 }] : m?.holes;
-    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}) });
-    return { ok: true, throughSeq: a.toSeq, usage: { bytes: 0, files: this.rows.length, total: 0, cap: 700, allowance: 700 } };
+    const high = Math.max(m ? highOf(m) : -1, a.toSeq);
+    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), ...(this.v152 ? { high } : {}) });
+    return { ok: true, throughSeq: a.toSeq, ...(this.v152 ? { high } : {}), usage: this.usage() };
   }
-  async dropText(threadId: string, fromSeq: number): Promise<DropAnswer> {
+  usage() {
+    return { bytes: 0, files: this.rows.length, total: this.total, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
+  }
+  async dropText(threadId: string, fromSeq: number, keep?: boolean): Promise<DropAnswer> {
     this.calls.push(`dropText ${fromSeq}`);
+    if (keep) this.kept.push(threadId);
     if (this.notMine.has(threadId)) return { refused: "not this runner's thread" };
     const mine = this.rows.filter((r) => r.threadId === threadId && r.toSeq >= fromSeq).sort((x, y) => y.fromSeq - x.fromSeq || y.part - x.part);
     let low = Infinity;
@@ -310,15 +331,21 @@ class FakeBackend {
     this.rows = this.rows.filter((r) => !gone.has(r));
     const m = this.stored.get(threadId);
     if (!m) return { throughSeq: -1, more };
-    const through = Math.min(m.throughSeq, low - 1, more ? Infinity : fromSeq - 1);
-    if (through < 0) this.stored.delete(threadId);
-    else this.stored.set(threadId, { ...m, throughSeq: through });
-    return { throughSeq: through, more };
+    const through = Math.max(-1, Math.min(m.throughSeq, low - 1, more ? Infinity : fromSeq - 1));
+    if (through < 0 && !(keep && this.v152)) {
+      this.stored.delete(threadId);
+      return { throughSeq: -1, more };
+    }
+    const high = this.v152 ? { high: highOf(m) } : {};
+    this.stored.set(threadId, { ...m, throughSeq: through, ...high });
+    return { throughSeq: through, more, ...high };
   }
+  // Threads dropped with `keep`.
+  kept: string[] = [];
   marksCalls = 0;
   async marksPage(): Promise<{ marks: TextMark[]; usage: { bytes: number; files: number; cap: number; allowance: number } }> {
     this.marksCalls++;
-    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}) })), usage: { bytes: 0, files: 0, cap: 700, allowance: this.allowed ? 700 : 0 } };
+    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(this.v152 ? { high: highOf(m) } : {}) })), usage: { ...this.usage(), files: 0, allowance: this.allowed ? this.limit : 0 } };
   }
   // Every thread closed (being cleared): asked about, and never uploaded.
   closedAll = false;
@@ -331,7 +358,7 @@ class FakeBackend {
     if (this.closedAll) return { closed: true };
     if (this.notMine.has(threadId)) return { refused: "not this runner's thread" };
     const m = this.stored.get(threadId);
-    return { throughSeq: m?.throughSeq ?? -1, ...(m?.rules !== undefined ? { rules: m.rules } : {}) };
+    return { throughSeq: m?.throughSeq ?? -1, ...(m?.rules !== undefined ? { rules: m.rules } : {}), ...(m && this.v152 ? { high: highOf(m) } : {}) };
   }
   async discard(ids: string[]): Promise<void> {
     this.calls.push('discard');
@@ -342,7 +369,7 @@ class FakeBackend {
     }
   }
   get api(): ArchiveTextBackend {
-    return { uploadUrl: () => this.uploadUrl(), upload: (u, b) => this.upload(u, b), addText: (a) => this.addText(a), dropText: (t, f) => this.dropText(t, f), marks: () => this.marksPage(), thread: (t) => this.thread(t), discard: (ids) => this.discard(ids) };
+    return { uploadUrl: (r) => this.uploadUrl(r), upload: (u, b) => this.upload(u, b), addText: (a) => this.addText(a), dropText: (t, f, k) => this.dropText(t, f, k), marks: () => this.marksPage(), thread: (t) => this.thread(t), discard: (ids) => this.discard(ids) };
   }
   // The text Convex holds of a thread, by seq.
   texts(threadId: string): Map<number, string> {
@@ -439,7 +466,7 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   be.fail = 'later';
   await u.run();
   assert.equal(u.status().state, 'over');
-  assert.match(formatArchiveUpload(u.status()), /paused, over the archive's allowance or cap/);
+  assert.match(formatArchiveUpload(u.status()), /new text paused at the archive's limit/);
   be.fail = undefined;
   clock.t += 60_000;
   await u.run();
@@ -1925,4 +1952,133 @@ test('a rewind with a seq below 0 redoes from 0, and the next look drops from th
   await uploader({ index, backend: () => be.api }).run();
   assert.ok(be.calls.includes('dropText 0'), be.calls.join());
   assert.equal(stateOf(index, A)!.redo, undefined);
+});
+
+// ---- stage 3: the limit (API 152)
+
+test('past 65% of the limit the backfill stops while a live thread goes on, says so, and goes on once the limit is raised', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, B).add(user('from before'), user('old'));
+  new Thread(threadsDir, A).add(user('being worked on'), turnEnd);
+  index.catchUp(A);
+  index.catchUp(B);
+  const be = new FakeBackend();
+  be.total = 500;
+  be.limit = 700;
+  const u = uploader({ index, backend: () => be.api, clock });
+  u.noteEvent(A, 'turn.completed');
+  clock.t += 6 * 60_000;
+  await u.run();
+  assert.ok(be.stored.has(A), 'the live thread went');
+  assert.ok(!be.stored.has(B) && !be.asked.includes(B), 'the backfill stopped, not even asked about');
+  assert.equal(u.status().state, 'stopped');
+  assert.match(formatArchiveUpload(u.status()), /backfill stopped at 65%/);
+  // The owner raises the limit: seen at the next read of the marks, within PAUSE_MS.
+  be.limit = 7000;
+  clock.t += 60_000;
+  await u.run();
+  assert.ok(!be.stored.has(B));
+  clock.t += 15 * 60_000;
+  await u.run();
+  assert.ok(be.stored.has(B), 'the backfill goes on');
+  assert.equal(u.status().state, 'up');
+});
+
+test('at the limit new text pauses while a redo drops and goes again up to its high; past high waits with the rest', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  for (let i = 0; i < 6; i++) a.add(user(`event ${i}`));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(be.stored.get(A)!.high, 6);
+  // More after it, a redo from 2 (a secret found), another thread new, and the deployment full.
+  a.add(user('more'), user('and more'));
+  index.catchUp(A);
+  index.db.prepare('UPDATE threads SET redo = 2 WHERE id = ?').run(A);
+  new Thread(threadsDir, B).add(user('new thread'));
+  index.catchUp(B);
+  be.full = true;
+  for (let i = 0; i < 3; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.ok(be.calls.includes('dropText 2'), 'the drop never waits');
+  assert.deepEqual(be.resends, [`${A} 6`], 'the re-send went, as one, up to high');
+  assert.equal(be.stored.get(A)!.throughSeq, 6, 'nothing past high');
+  assert.ok(!be.stored.has(B));
+  assert.equal(u.status().state, 'over');
+  assert.match(formatArchiveUpload(u.status()), /new text paused at the archive's limit/);
+  // Room again: the rest goes once the pause is over.
+  be.full = false;
+  clock.t += 16 * 60_000;
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 8);
+  assert.ok(be.stored.has(B));
+});
+
+test('a drop to the start keeps the mark at -1 (152): not asked about again, and a private thread\'s drop still clears it for good', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  for (let i = 0; i < 4; i++) a.add(user(`event ${i}`));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(be.asked.length, 1);
+  index.db.prepare('UPDATE threads SET redo = 0 WHERE id = ?').run(A);
+  be.full = true;
+  clock.t += 30_000;
+  await u.run();
+  assert.deepEqual(be.kept, [A]);
+  assert.equal(be.asked.length, 1, 'its kept mark is Convex\'s word: not asked again');
+  assert.deepEqual(be.resends, [`${A} 4`], 'and what goes again is a re-send, at the limit too');
+  // Private now: dropped without keep, and Convex forgets it; marks read again don't bring it back.
+  index.exclude(A);
+  clock.t += 30_000;
+  await u.run();
+  assert.equal(be.stored.has(A), false);
+  const drops = be.calls.filter((c) => c.startsWith('dropText')).length;
+  clock.t += 2 * 3600_000;
+  await u.run();
+  assert.equal(be.calls.filter((c) => c.startsWith('dropText')).length, drops);
+});
+
+test('against a 151 backend: no high, a drop to the start forgets the mark and it goes again as new text; at its cap everything waits but the drops', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  for (let i = 0; i < 4; i++) a.add(user(`event ${i}`));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.v152 = false;
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(be.stored.get(A)!.high, undefined);
+  index.db.prepare('UPDATE threads SET redo = 0 WHERE id = ?').run(A);
+  clock.t += 30_000;
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 4, 'gone, and sent again as new text');
+  assert.equal(be.stored.get(A)!.high, undefined);
+  index.db.prepare('UPDATE threads SET redo = 0 WHERE id = ?').run(A);
+  be.full = true;
+  clock.t += 30_000;
+  await u.run();
+  assert.ok(!be.stored.has(A), 'dropped');
+  assert.deepEqual(be.resends, []);
+  assert.equal(u.status().state, 'over');
+});
+
+test('tb archive limits reads a size as the owner writes it, and says the limit, the use and the 65% line', () => {
+  const G = 1024 ** 3;
+  assert.deepEqual(['10G', '650M', '650MiB', '1.5g', '2048', ' 1 T '].map(parseSize), [10 * G, 650 * 1024 ** 2, 650 * 1024 ** 2, 1.5 * G, 2048, 1024 * G]);
+  for (const bad of ['', 'ten', '10X', '-1G', '1e9']) assert.equal(parseSize(bad), undefined, bad);
+  const text = formatArchiveLimits({ text: 650 * 1024 ** 2, isDefault: true, textTotal: 455 * 1024 ** 2, min: 64 * 1024 ** 2, max: 1024 * G });
+  assert.match(text, /650 MiB \(the default\)/);
+  assert.match(text, /455 MiB \(70%\)/);
+  assert.match(text, /backfill stops at 65% \(422\.5 MiB\)/);
 });

@@ -29,6 +29,7 @@ import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-det
 import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
+import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
 import { untrustedGit } from './safe-git.ts';
@@ -133,6 +134,7 @@ const HELP = `tb: talk to the Threadbear runner
   tb answer <threadId> <approvalId> "answer"
   tb snooze <threadId> <ISO time or 30m, 2h, 1d, or restart>
   tb archive <threadId>      tb unarchive <threadId> [--wrong-hide]
+  tb archive limits [<size>|default]  the archive's text limit in Convex (the main Mac's to set, e.g. 10G)
   tb move <threadId> <folder>
   tb move <threadId> --to <runner> [--cwd DIR] [--account ID] [--preview]
                                   moves the thread whole to another of your machines
@@ -868,6 +870,15 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
     }
     case 'archive':
     case 'unarchive': {
+      // tb archive limits [size|default]: the archive's text limit in Convex (the owner's; API 152).
+      if (cmd === 'archive' && args[0] === 'limits') {
+        const v = args[1];
+        const text = v === undefined ? undefined : /^default$/i.test(v) ? null : parseSize(v);
+        if (text === undefined && v !== undefined) throw new Error('usage: tb archive limits [<size>|default], a size such as 650M or 10G');
+        const r = await client.call<{ limits: ArchiveLimits }>('archive.limits', text === undefined ? {} : { text });
+        console.log(formatArchiveLimits(r.limits));
+        return 0;
+      }
       const id = await resolveId(client, args[0]);
       if (cmd === 'archive') notSelf(id, STOPS_SELF);
       // Run from a thread (its agent), it's the agent archiving or bringing

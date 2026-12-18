@@ -11,11 +11,23 @@
 import type { Doc } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 
-// What the archive may store in the whole deployment, to start: the older
-// plan's figure for Free, whose file storage is 1 GB for everything
-// (docs/convex-archive-plan.md, "What happens when it's full"). Past it
-// nothing more uploads until stage 6 makes room.
-export const ARCHIVE_CAP_BYTES = 700 * 1024 * 1024;
+const MIB = 1024 * 1024;
+// What the archive's text may take in the whole deployment, `L`, unless the
+// owner sets another (archive:setLimits, `tb archive limits`): under Free's
+// 1 GB of file storage for everything, with room for the pictures. Past it
+// new text waits (the runner pauses it) until stage 6 makes room; text
+// Convex held before, sent again, and drops never do.
+export const DEFAULT_TEXT_LIMIT = 650 * MIB;
+// What the owner may set it to: not so little that a few threads fill it,
+// and not past what a deployment sensibly holds (Convex bills by the GB).
+export const MIN_TEXT_LIMIT = 64 * MIB;
+export const MAX_TEXT_LIMIT = 1024 * 1024 * MIB;
+// How far past the limit (and the files cap) text sent again may go, so a
+// redo (a secret learned, a tool withheld, a rewind, newer rules) is never
+// held back by it: it replaces what it dropped, so this is only the
+// overlap of a drop and its re-send, and repeated re-sends can't climb past it.
+export const RESEND_BYTES = 64 * MIB;
+export const RESEND_FILES = 2_000;
 // What a runner key may store, once the owner allows it at all.
 export const RUNNER_ARCHIVE_BYTES = 300 * 1024 * 1024;
 // The least a file counts as: about what its row and its stored file's own
@@ -27,6 +39,8 @@ export const MIN_TEXT_CHARGE = 4 * 1024;
 // least charge the byte caps would allow 179,200 and 76,800 files, so for
 // small files these bind first; at the usual size the bytes do.
 export const ARCHIVE_CAP_FILES = 50_000;
+// (The per-runner-key allowance below stays as it is whatever the limit: a
+// second runner's share is the owner's to grant, not a fraction of `L`.)
 export const RUNNER_ARCHIVE_FILES = 20_000;
 // A ticket's life, and an upload never attached in this long is deleted.
 // Ticket rows stay that long too, used or not, so deleting a file never
@@ -61,19 +75,32 @@ export async function archiveTotal(ctx: QueryCtx | MutationCtx): Promise<{ bytes
   return { bytes, files };
 }
 
+/** The archive's text limit `L` now: the owner's, or the default. */
+export async function textLimit(ctx: QueryCtx | MutationCtx): Promise<number> {
+  return (await ctx.db.query('archiveSettings').first())?.textLimit ?? DEFAULT_TEXT_LIMIT;
+}
+
 /**
- * Whether `runnerId` may store `bytes` more in `files` more files (`over`:
- * whether what it has now is within them, after the fact): within the
- * deployment's cap, and for a runner on a key of its own (`charged`),
+ * Whether `runnerId` may store `bytes` more in `files` more files (with 0
+ * and 0: whether what it has now is within them, after the fact): within
+ * the deployment's limit, and for a runner on a key of its own (`charged`),
  * within its allowance, which is nothing until the owner allows it.
+ * `resend`: text Convex held before, sent again (its mark's `high` said
+ * so, never the caller's word), which may go RESEND_BYTES and
+ * RESEND_FILES past both.
  */
-export async function archiveRoom(ctx: QueryCtx | MutationCtx, runnerId: string, bytes: number, charged: boolean, files = 1): Promise<boolean> {
+export async function archiveRoom(ctx: QueryCtx | MutationCtx, runnerId: string, bytes: number, charged: boolean, files = 1, resend = false): Promise<boolean> {
   const total = await archiveTotal(ctx);
-  if (total.bytes + bytes > ARCHIVE_CAP_BYTES || total.files + files > ARCHIVE_CAP_FILES) return false;
+  const extra = resend ? RESEND_BYTES : 0;
+  const extraFiles = resend ? RESEND_FILES : 0;
+  if (total.bytes + bytes > (await textLimit(ctx)) + extra || total.files + files > ARCHIVE_CAP_FILES + extraFiles) return false;
   if (!charged) return true;
   const row = await archiveUsageRow(ctx, runnerId);
-  return row?.allowed === true && row.bytes + bytes <= RUNNER_ARCHIVE_BYTES && row.files + files <= RUNNER_ARCHIVE_FILES;
+  return row?.allowed === true && row.bytes + bytes <= RUNNER_ARCHIVE_BYTES + extra && row.files + files <= RUNNER_ARCHIVE_FILES + extraFiles;
 }
+
+/** The most a mark's thread has had uploaded (stage 2's marks have no `high`: their throughSeq). */
+export const highOf = (mark: Pick<Doc<'archiveMarks'>, 'throughSeq' | 'high'>) => Math.max(mark.high ?? -1, mark.throughSeq);
 
 // An upload's ticket row once its file is gone: kept (for the hourly count) until pruneTextUploads.
 async function forgetFile(ctx: MutationCtx, u: Doc<'archiveUploads'>): Promise<void> {
