@@ -187,11 +187,13 @@ impl ThreadPane {
             });
         }
         if let Some(folder) = view.folder.as_deref().filter(|_| !self.summary.is_remote()) {
-            let path = local_path(folder);
+            let path = local_path(folder).to_string_lossy().into_owned();
             buttons.push(NoteButton {
                 label: "Show in Finder",
                 tip: "Open this folder in Finder",
-                press: Rc::new(move |_, cx: &mut App| cx.reveal_path(&path)),
+                press: Rc::new(move |_, cx: &mut App| {
+                    crate::open_gate::reveal(&path, crate::open_gate::Origin::ThisMac, cx)
+                }),
             });
         }
         buttons
