@@ -42,11 +42,11 @@ pub fn picture_url(url: &str) -> Option<String> {
         return None;
     }
     let host = authority.to_ascii_lowercase();
-    // No `..`, nor an encoded `.`, `/` or `\`, to step out of the paths below.
+    // No `..`, nor an encoded `.`, `/` or `\`, to step out of the paths
+    // below. In the path only: a signed address's query has `%2F`s.
+    let path = path.split('?').next().unwrap_or(path);
     let lower = path.to_ascii_lowercase();
-    if path
-        .split(['/', '?'])
-        .any(|part| part == "." || part == "..")
+    if path.split('/').any(|part| part == "." || part == "..")
         || ["%2e", "%2f", "%5c", "\\"]
             .iter()
             .any(|bad| lower.contains(bad))
@@ -59,7 +59,6 @@ pub fn picture_url(url: &str) -> Option<String> {
     if host != "github.com" {
         return None;
     }
-    let path = path.split('?').next().unwrap_or(path);
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         // A picture dropped into a comment.
@@ -118,6 +117,7 @@ mod tests {
             "https://github.com/o/r/assets/123/2f0c-11",
             "https://user-images.githubusercontent.com/1/2.png",
             "https://camo.githubusercontent.com/abc/def",
+            "https://objects.githubusercontent.com/a/2?X-Amz-Credential=x%2F2026%2Fs3&t=image%2Fpng",
         ] {
             assert_eq!(picture_url(url).as_deref(), Some(url), "{url}");
         }

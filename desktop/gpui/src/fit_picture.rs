@@ -724,13 +724,21 @@ fn fetch_picture(url: &str) -> Result<Vec<u8>, Refused> {
                 e => unreadable(&e),
             })?;
         if response.status().is_redirection() {
-            let next = response
+            // A refusal here won't change, so it's never tried again (TooBig).
+            let location = response
                 .headers()
                 .get("location")
                 .and_then(|v| v.to_str().ok())
-                .and_then(threadbear_core::pr_pictures::picture_url)
-                .ok_or_else(|| Refused::Unreadable("Sent somewhere else.".into()))?;
-            at = next;
+                .ok_or(Refused::TooBig)?;
+            // One on the same host may be a path alone (a renamed repo).
+            let location = match location.strip_prefix('/') {
+                Some(rest) if !rest.starts_with('/') => {
+                    let host = at["https://".len()..].split('/').next().unwrap_or("");
+                    format!("https://{host}/{rest}")
+                }
+                _ => location.to_owned(),
+            };
+            at = threadbear_core::pr_pictures::picture_url(&location).ok_or(Refused::TooBig)?;
             continue;
         }
         // A raster picture by its type before any of it is read: a video
@@ -755,40 +763,24 @@ fn fetch_picture(url: &str) -> Result<Vec<u8>, Refused> {
                 e => unreadable(&e),
             });
     }
-    Err(Refused::Unreadable("Too many redirects.".into()))
+    Err(Refused::TooBig)
 }
 
-/// Web pictures being fetched at once, so a PR with hundreds of them asks
-/// GitHub for a few at a time and leaves the read room to this Mac's.
-static WEB_FETCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-const WEB_FETCHES_AT_ONCE: usize = 4;
+/// Web pictures fetched at once: each waits its turn on one of these, in
+/// order, so a PR with hundreds of them asks GitHub for a few at a time
+/// and leaves the read room to this Mac's pictures.
+static WEB_TURNS: [futures::lock::Mutex<()>; 4] = [
+    futures::lock::Mutex::new(()),
+    futures::lock::Mutex::new(()),
+    futures::lock::Mutex::new(()),
+    futures::lock::Mutex::new(()),
+];
 
-/// One of the `WEB_FETCHES_AT_ONCE` turns, given back when dropped.
-struct WebTurn;
-
-impl WebTurn {
-    async fn take(cx: &mut AsyncApp) -> WebTurn {
-        use std::sync::atomic::Ordering;
-        loop {
-            let now = WEB_FETCHES.load(Ordering::Acquire);
-            if now < WEB_FETCHES_AT_ONCE
-                && WEB_FETCHES
-                    .compare_exchange(now, now + 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                return WebTurn;
-            }
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
-        }
-    }
-}
-
-impl Drop for WebTurn {
-    fn drop(&mut self) {
-        WEB_FETCHES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
+fn web_turn(key: &str) -> &'static futures::lock::Mutex<()> {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    &WEB_TURNS[(hasher.finish() % WEB_TURNS.len() as u64) as usize]
 }
 
 /// A raster picture's bytes, drawn through the books.
@@ -985,7 +977,7 @@ fn budgeted(
             Origin::Web { url } => {
                 // Room for the most it may be before it's asked for, then
                 // down to what came: a slow server holds no more than that.
-                let turn = WebTurn::take(cx).await;
+                let turn = web_turn(&key).lock().await;
                 let mut room = reader(Reads::Here, WEB_MAX_BYTES, cx).await;
                 let (tx, rx) = futures::channel::oneshot::channel();
                 // Its own thread: ureq blocks, for up to its 30 s timeout.
@@ -1004,7 +996,13 @@ fn budgeted(
                 match fetched {
                     Ok(bytes) => {
                         room.read(bytes.len() as u64);
-                        decode_kept(key.clone(), Arc::new(bytes), false, None, room, cx).await
+                        // Bytes that won't decode won't next time either:
+                        // not fetched again (TooBig is never retried).
+                        match decode_kept(key.clone(), Arc::new(bytes), false, None, room, cx).await
+                        {
+                            Err(Refused::Unreadable(_)) => Err(Refused::TooBig),
+                            done => done,
+                        }
                     }
                     Err(refused) => Err(refused),
                 }
