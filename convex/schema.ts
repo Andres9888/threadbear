@@ -904,6 +904,75 @@ export const appSchema = defineSchema({
     .index('by_runner_at', ['runnerId', 'at'])
     .index('by_unattached', ['attachedAt', 'at']),
 
+  // The archive's text (convex/archive.ts, API 151; docs/archive-search-plan.md
+  // stage 2): files of each thread's scrubbed events, uploaded by the runner
+  // that ran them through /archive/upload, whatever its key, owner's too.
+  // Apart from the pictures' records and allowance (storageOwners,
+  // runnerStorage) on purpose: archive bytes are never charged to, or given
+  // back to, the picture allowance.
+  //
+  // One upload: its one-use ticket, then the file it stored, counted at its
+  // real size from the moment it's stored. Attached once a row names it; one
+  // never attached in a day is deleted and given back (archive.ts pruneTextUploads).
+  archiveUploads: defineTable({
+    ticketHash: v.string(),
+    runnerId: v.string(),
+    // The runnerKeys row that asked (a ticket dies with its key); none for the owner key.
+    keyId: v.optional(v.id('runnerKeys')),
+    issuedAt: v.number(),
+    usedAt: v.optional(v.number()),
+    claim: v.optional(v.string()),
+    storageId: v.optional(v.id('_storage')),
+    bytes: v.optional(v.number()),
+    attachedAt: v.optional(v.number()),
+  })
+    .index('by_hash', ['ticketHash'])
+    .index('by_runner_issued', ['runnerId', 'issuedAt'])
+    .index('by_storageId', ['storageId'])
+    .index('by_issued', ['issuedAt']),
+  // A file of one thread's events fromSeq..toSeq (one stretch, `part` of
+  // `parts` when too big for one file), in archive-format.ts's layout.
+  archiveText: defineTable({
+    threadId: v.string(),
+    runnerId: v.string(),
+    fromSeq: v.number(),
+    toSeq: v.number(),
+    part: v.number(),
+    parts: v.number(),
+    storageId: v.id('_storage'),
+    // As stored, read from the file, never the runner's word.
+    bytes: v.number(),
+    events: v.number(),
+    sha256: v.string(),
+    // redaction.ts SCRUB_RULES_VERSION its text was scrubbed under, and archive-format.ts's version.
+    rules: v.number(),
+    format: v.number(),
+    at: v.number(),
+  })
+    .index('by_thread_seq', ['threadId', 'fromSeq', 'part'])
+    .index('by_storageId', ['storageId']),
+  // How far each thread's text is uploaded: every seq up to throughSeq is in
+  // a file or had nothing to keep. Moves with the thread.
+  archiveMarks: defineTable({
+    threadId: v.string(),
+    runnerId: v.string(),
+    throughSeq: v.number(),
+    // The rules its last upload was scrubbed under: older, the runner uploads it again.
+    rules: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index('by_threadId', ['threadId'])
+    .index('by_runner_thread', ['runnerId', 'threadId']),
+  // Each runner's archive bytes and files in storage (a row a runner, so
+  // runners don't write one row at once), and whether the owner lets a
+  // runner key upload at all. The deployment's total is their sum.
+  archiveUsage: defineTable({
+    runnerId: v.string(),
+    bytes: v.number(),
+    files: v.number(),
+    allowed: v.optional(v.boolean()),
+  }).index('by_runnerId', ['runnerId']),
+
   // A phone's photo uploads (phone:imageUploadUrl, convex/http.ts
   // /phone/upload): the one-use ticket, and once it's used the file it
   // stored, so the photo is that phone token's. A command takes only its own

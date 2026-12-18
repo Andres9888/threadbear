@@ -29,6 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import { dropTextFile, pruneTextUploads } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -331,7 +332,7 @@ async function threadRow(ctx: QueryCtx | MutationCtx, threadId: string) {
 // ids, and a runner that deleted the thread meanwhile doesn't retry for ever.
 // The owner key gets "none" too for a thread whose runner has a live key of
 // its own (ownerFenced), as actAs refuses it that runner.
-async function ownThread(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: string): Promise<'yes' | 'none'> {
+export async function ownThread(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: string): Promise<'yes' | 'none'> {
   const row = await threadRow(ctx, threadId);
   if (caller.owner) return (await ownerKeptOut(ctx, caller, threadId, row)) ? 'none' : 'yes';
   if (!row || !mayTouch(caller, row.runnerId, threadId)) return 'none';
@@ -446,7 +447,8 @@ export const PICTURE_TABLES = ['shareImages', 'replyImages', 'projectIcons', 'he
 // A commandFiles row lasts only while its command waits or is taken (it goes
 // in endCommandFiles), so one is enough, and no command is read.
 export async function storageInUse(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>): Promise<boolean> {
-  for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts'] as const) {
+  // The archive's text files (archive.ts): never deleted from under their row.
+  for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts', 'archiveText'] as const) {
     if (await ctx.db.query(table).withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()) return true;
   }
   // A box's save of its thread (boxes.ts boxSaved).
@@ -582,7 +584,7 @@ async function clearThread(ctx: MutationCtx, threadId: string, runnerId: string 
 
 // Nothing may be written under the id: its rows are still going, or it's
 // on its way to the owner (done, waiting for the takeover itself).
-async function closedId(ctx: QueryCtx | MutationCtx, threadId: string): Promise<boolean> {
+export async function closedId(ctx: QueryCtx | MutationCtx, threadId: string): Promise<boolean> {
   return (await clearingOf(ctx, threadId)) !== null;
 }
 
@@ -625,7 +627,7 @@ export function storedBytes(row: Record<string, unknown>): number {
 // (counting every row read, and a file's check for each picture). Nothing
 // new goes in under the id meanwhile (threadClears), so every row read is
 // deleted and each run starts again from the top. True: there's more.
-const CLEAR_TABLES = ['messages', 'shareImages', 'replyImages', 'heldPictures', 'eventBodies'] as const;
+const CLEAR_TABLES = ['messages', 'shareImages', 'replyImages', 'heldPictures', 'eventBodies', 'archiveText'] as const;
 async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Promise<boolean> {
   const messages = new Map<string, number>();
   const bodies = new Map<string, number>();
@@ -652,11 +654,16 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
         more = true;
         break rows;
       }
-      await ctx.db.delete(row._id);
+      // An archive text row goes with its file (dropTextFile).
+      if (table !== 'archiveText') await ctx.db.delete(row._id);
       if (table === 'messages') {
         if (row.runnerId) messages.set(row.runnerId, (messages.get(row.runnerId) ?? 0) + storedBytes(row));
       } else if (table === 'eventBodies') {
         if (row.runnerId) bodies.set(row.runnerId, (bodies.get(row.runnerId) ?? 0) + docBytes(strippedBody(row as Doc<'eventBodies'>)));
+      } else if (table === 'archiveText') {
+        // Its file and its bytes in the archive's allowance, never the pictures'.
+        budget.bytes += await checkCost(ctx, budget);
+        await dropTextFile(ctx, row as Doc<'archiveText'>);
       } else {
         budget.bytes += await checkCost(ctx, budget);
         await deleteIfUnused(ctx, row.storageId);
@@ -665,6 +672,8 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
   }
   for (const [runnerId, bytes] of messages) await countMessageBytes(ctx, runnerId, -bytes);
   for (const [runnerId, bytes] of bodies) await countBodyBytes(ctx, runnerId, -bytes);
+  // With every file of it gone, how far it was uploaded goes too.
+  if (!more) for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) await ctx.db.delete('archiveMarks', m._id);
   return more;
 }
 
@@ -4820,6 +4829,13 @@ export const pruneFiles = machines.internalMutation({
       charge(o, 1);
       if (await storageInUse(ctx, o.storageId)) await ctx.db.patch(o._id, { attachedAt: now });
       else await deleteIfUnused(ctx, o.storageId);
+    }
+    // The archive's uploads a day old, whichever key made them: one no row
+    // names is deleted and its bytes given back (archiveFiles.ts).
+    if (!full()) {
+      const n = await pruneTextUploads(ctx, Math.max(1, FILE_PRUNE_ROWS - rows));
+      rows += n;
+      bytes += n * FILE_CHECK_BYTES;
     }
     // The phone's: a photo picked and never sent, or a ticket never used. One
     // still in a waiting command stays (deleteIfUnused) until that's over.

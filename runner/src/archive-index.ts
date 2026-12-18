@@ -28,6 +28,7 @@ import { openSqlite } from './sqlite.ts';
 import type { PersistedEvent } from './protocol.ts';
 import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
+import type { ArchiveBlock } from './archive-format.ts';
 
 // Bumped when what a document holds changes: the index is built again.
 const FORMAT = 4;
@@ -97,9 +98,22 @@ export type CatchUp = { done: boolean; events: number };
 // Masks the values known now in a piece of scrubbed text, with what's either side of it.
 export type Mask = (text: string, before: string, after: string) => string;
 
-type ThreadRow = { n: number; id: string; seq: number; offset: number; cuts: string; ino: string | null; mark: string | null; size: number; mtime: number };
+type ThreadRow = { n: number; id: string; seq: number; offset: number; cuts: string; ino: string | null; mark: string | null; size: number; mtime: number; moved_in: number };
 type DocRow = { rowid: number; ts: number; kind: string; tool: string | null };
-type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[] };
+type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; movedIn: number };
+
+// What the archive's upload to Convex (archive-upload.ts) needs of a thread.
+// `settled`: the last seq whose documents are as they'll stay (nothing
+// before it still waits on a tool), or -1. `redo`: the lowest seq whose
+// documents changed after they were in (a tool withheld at last, a rewind,
+// other cuts, the file rewritten), until the upload has seen it. `movedIn`:
+// the seq of the last "Moved from" note, so the events before it are
+// another runner's and never uploaded from here, or -1.
+export type UploadState = { id: string; settled: number; redo?: number; movedIn: number; lastTs: number };
+// One stretch of a thread's documents, as the archive's files hold them.
+export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean };
+// The note that stands for a piece too big for one archive file.
+const TOO_BIG = (kb: number) => `[This part of the output, about ${kb} KB compressed, is too big for one archive file and is only in this computer's thread index.]`;
 
 export class ArchiveIndex {
   readonly db: DatabaseSync;
@@ -140,6 +154,12 @@ export class ArchiveIndex {
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS threads(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, cuts TEXT NOT NULL DEFAULT '', first_ts INTEGER, last_ts INTEGER, ino TEXT, mark TEXT, size INTEGER NOT NULL DEFAULT -1, mtime REAL NOT NULL DEFAULT -1)`,
     );
+    // For the archive's upload (stage 2): added to an index built before
+    // it, whose threads are then each read again once to fill them in.
+    const cols = (this.db.prepare('PRAGMA table_info(threads)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('settled')) {
+      this.db.exec('ALTER TABLE threads ADD COLUMN settled INTEGER NOT NULL DEFAULT -1; ALTER TABLE threads ADD COLUMN redo INTEGER; ALTER TABLE threads ADD COLUMN moved_in INTEGER NOT NULL DEFAULT -1; UPDATE threads SET size = -1;');
+    }
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
     this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB)');
@@ -161,6 +181,8 @@ export class ArchiveIndex {
     });
   }
 
+  // The lowest seq a catch-up changed after it was in (UploadState.redo).
+  private redoFrom = Infinity;
   // Rows in the index, kept as they change (for what share a word is in).
   private counted = 0;
   private count(n: number): void {
@@ -201,7 +223,7 @@ export class ArchiveIndex {
   }
 
   private row(id: string): ThreadRow | undefined {
-    return this.read('SELECT n, id, seq, offset, cuts, ino, mark, size, mtime FROM threads WHERE id = ?').get(id) as ThreadRow | undefined;
+    return this.read('SELECT n, id, seq, offset, cuts, ino, mark, size, mtime, moved_in FROM threads WHERE id = ?').get(id) as ThreadRow | undefined;
   }
 
   private file(id: string): string {
@@ -295,16 +317,19 @@ export class ArchiveIndex {
       let r = this.row(id);
       // Not the file it read (rewritten, cut short, replaced, or a thread
       // that moved away and came back): again from the start.
+      let again = false;
       if (r && r.offset > 0 && (size < r.offset || String(st.ino) !== r.ino || markOf(fd, r.offset) !== r.mark)) {
         this.drop(id);
         r = undefined;
+        again = true;
       }
       if (!r) {
-        this.write('INSERT INTO threads(id) VALUES (?)', id);
+        // Read again from the start: what the archive uploaded of it is redone.
+        this.write('INSERT INTO threads(id, redo) VALUES (?, ?)', id, again ? 0 : null);
         r = this.row(id)!;
       }
       let s = this.states.get(id);
-      if (!s || s.n !== r.n || s.pos > r.offset) s = { n: r.n, builder: new DocBuilder(), pos: 0, rewound: [] };
+      if (!s || s.n !== r.n || s.pos > r.offset) s = { n: r.n, builder: new DocBuilder(), pos: 0, rewound: [], movedIn: -1 };
       this.states.delete(id);
       this.states.set(id, s);
       if (this.states.size > STATES) this.states.delete(this.states.keys().next().value!);
@@ -315,7 +340,10 @@ export class ArchiveIndex {
       if (state.pos < r.offset) {
         const got = readLines(fd, state.pos, r.offset, (e) => {
           if (e.type === 'thread.rewound') state.rewound.push({ from: e.fromSeq, to: e.toSeq });
-          else state.builder.see(e);
+          else {
+            if (movedInNote(e)) state.movedIn = e.seq;
+            state.builder.see(e);
+          }
         }, over);
         state.pos = got.stopped ? got.at : r.offset;
         state.builder.retract.length = 0;
@@ -329,9 +357,16 @@ export class ArchiveIndex {
       let first: number | undefined;
       let last: number | undefined;
       let done = false;
+      this.redoFrom = Infinity;
       this.db.exec('BEGIN');
       try {
-        if (cutKey !== r.cuts) for (const c of cuts) this.dropSeqs(base, c.from, c.to);
+        if (cutKey !== r.cuts) {
+          // Other cuts than it had: whatever they reach is redone.
+          const was = r.cuts ? (JSON.parse(r.cuts) as Cut[]) : [];
+          const changed = [...cuts.filter((c) => !was.some((w) => w.from === c.from && w.to === c.to)), ...was.filter((w) => !cuts.some((c) => w.from === c.from && w.to === c.to))];
+          for (const c of changed) this.redoFrom = Math.min(this.redoFrom, c.from);
+          for (const c of cuts) this.dropSeqs(base, c.from, c.to);
+        }
         const got = readLines(fd, r.offset, size, (e) => {
           if (typeof e.seq !== 'number' || e.seq < 0) return;
           seq = Math.max(seq, e.seq);
@@ -339,8 +374,10 @@ export class ArchiveIndex {
           if (e.type === 'thread.rewound') {
             state.rewound.push({ from: e.fromSeq, to: e.toSeq });
             this.dropSeqs(base, e.fromSeq, e.toSeq);
+            this.redoFrom = Math.min(this.redoFrom, e.fromSeq);
             return;
           }
+          if (movedInNote(e)) state.movedIn = e.seq;
           for (const doc of state.builder.see(e)) {
             if (cutOut(doc.seq)) continue;
             this.put(id, base, doc);
@@ -355,8 +392,15 @@ export class ArchiveIndex {
         }, over);
         state.pos = got.at;
         done = !got.stopped;
+        // As far as nothing can change any more: up to the oldest tool still open.
+        const settled = Math.min(seq, state.builder.oldestOpen() - 1);
         this.write(
-          'UPDATE threads SET seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          'UPDATE threads SET settled = ?, moved_in = ?, redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          settled,
+          state.movedIn,
+          Number.isFinite(this.redoFrom) ? this.redoFrom : null,
+          Number.isFinite(this.redoFrom) ? this.redoFrom : 0,
+          Number.isFinite(this.redoFrom) ? this.redoFrom : 0,
           seq,
           got.at,
           cutKey,
@@ -393,7 +437,10 @@ export class ArchiveIndex {
   private put(id: string, base: number, doc: RawDoc): void {
     const at = base + doc.seq * PIECES;
     // In already (a tool given out at its turn's end, now withheld): out first, every piece.
-    if (this.read('SELECT 1 AS x FROM rows WHERE id BETWEEN ? AND ? LIMIT 1').get(at, at + PIECES - 1)) this.dropSeqs(base, doc.seq, doc.seq);
+    if (this.read('SELECT 1 AS x FROM rows WHERE id BETWEEN ? AND ? LIMIT 1').get(at, at + PIECES - 1)) {
+      this.dropSeqs(base, doc.seq, doc.seq);
+      this.redoFrom = Math.min(this.redoFrom, doc.seq);
+    }
     if (doc.kind === 'withheld') {
       this.insert(at, '', doc.ts, `withheld:${doc.reason ?? ''}`, doc.tool);
       return;
@@ -795,11 +842,64 @@ export class ArchiveIndex {
     return { threads, bytes: page.page_count * size.page_size };
   }
 
+  // ---- the archive's upload to Convex (archive-upload.ts)
+
+  /** Every thread in the index, newest first, as the upload needs it. */
+  uploadState(): UploadState[] {
+    const rows = this.read('SELECT id, settled, redo, moved_in, coalesce(last_ts, 0) AS last FROM threads ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; moved_in: number; last: number }[];
+    return rows.map((r) => ({ id: r.id, settled: r.settled, movedIn: r.moved_in, lastTs: r.last, ...(r.redo !== null ? { redo: r.redo } : {}) }));
+  }
+
+  /** The upload has dealt with the thread's documents changing from `redo` on: forgotten, unless they changed again from further back. */
+  clearRedo(id: string, redo: number): void {
+    this.write('UPDATE threads SET redo = NULL WHERE id = ? AND redo >= ?', id, redo);
+  }
+
+  /**
+   * The documents of seqs `from` to `to` as kept (scrubbed, compressed),
+   * every piece of an event together, up to about `maxChars` of text (at
+   * least one event): `toSeq` is the last seq it covers, `to` when it got
+   * there. A piece whose compressed text is bigger than `maxBlock` goes as a
+   * note saying so. Undefined when the thread isn't here.
+   */
+  chunk(id: string, from: number, to: number, maxChars: number, maxBlock: number): ChunkBlocks | undefined {
+    const r = this.row(id);
+    if (!r) return undefined;
+    const base = r.n * THREAD;
+    const lo = base + Math.max(0, from) * PIECES;
+    const hi = base + Math.min(MAX_SEQ, to) * PIECES + PIECES - 1;
+    const blocks: ArchiveBlock[] = [];
+    let chars = 0;
+    let lastSeq = -1;
+    for (const row of this.read('SELECT id, ts, kind, tool, len, z FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(lo, hi) as Iterable<{ id: number; ts: number; kind: string; tool: string | null; len: number; z: Uint8Array | null }>) {
+      const seq = Math.floor((row.id - base) / PIECES);
+      // A whole event at a time: past the size only between two.
+      if (seq !== lastSeq && chars >= maxChars && blocks.length) return { fromSeq: from, toSeq: lastSeq, blocks, chars, full: true };
+      lastSeq = seq;
+      let z = row.z && row.z.length ? row.z : null;
+      let len = row.len;
+      if (z && z.length > maxBlock) {
+        const note = TOO_BIG(Math.round(z.length / 1024));
+        z = zlib.deflateRawSync(note);
+        len = note.length;
+      }
+      blocks.push({ seq, piece: row.id % PIECES, ts: row.ts, kind: row.kind, ...(row.tool !== null ? { tool: row.tool } : {}), z, len });
+      chars += len;
+    }
+    return { fromSeq: from, toSeq: to, blocks, chars, full: false };
+  }
+
   /** A thread's first and last indexed event times (the replay's since and until). */
   span(id: string): { first?: number; last?: number } {
     const r = this.read('SELECT first_ts, last_ts FROM threads WHERE id = ?').get(id) as { first_ts: number | null; last_ts: number | null } | undefined;
     return { ...(r?.first_ts != null ? { first: r.first_ts } : {}), ...(r?.last_ts != null ? { last: r.last_ts } : {}) };
   }
+}
+
+// The note a runner writes on a thread another runner moved to it
+// (runner/moves.ts, MOVED_IN): what's before it is the other runner's.
+function movedInNote(e: PersistedEvent): boolean {
+  return e.type === 'system.note' && typeof e.text === 'string' && e.text.startsWith('Moved from ');
 }
 
 // What says an events file is still the one read up to `at`: its start and

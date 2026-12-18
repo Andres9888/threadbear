@@ -692,4 +692,11 @@
 //    it in a block as it does for its own runner's. The ask's `action` still
 //    says all of it, for an app that draws the words alone. An older runner
 //    sends none, and an older backend gets the asks without.
-export const API_VERSION = 150;
+// 151: the archive's text files (archive.ts; docs/protocol/archive.md):
+//    archive:textUploadUrl, the /archive/upload route, archive:addText,
+//    dropText, textMarks and the owner's allowTextUploads, with tables of
+//    their own (archiveUploads, archiveText, archiveMarks, archiveUsage).
+//    Only a runner with the archiveSearch experiment on calls them (runner
+//    ARCHIVE_TEXT_API_VERSION); an older runner, phone or website sees no
+//    change, and a thread cleared or moved reads the empty tables once.
+export const API_VERSION = 151;

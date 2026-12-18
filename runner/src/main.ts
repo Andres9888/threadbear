@@ -1782,6 +1782,8 @@ async function main(): Promise<void> {
             const p = projects.find(q);
             return p ? [p.id] : [];
           },
+          // Its text to the user's own Convex too (archive-upload.ts, stage 2).
+          text: { backend: () => sync.archiveText(), sha256: (bytes) => crypto.createHash('sha256').update(bytes).digest('hex') },
         });
   if (archiveSearch) runner.onNotification((n) => archiveSearch?.notify(n));
   // Asking the Open Anything box for a thread by what it's about (thread-ask.ts).

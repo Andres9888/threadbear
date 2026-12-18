@@ -15,7 +15,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { ArchiveIndex, type Cut } from './archive-index.ts';
 import { KnownValues } from './secret-values.ts';
-import { redactSecrets } from './redaction.ts';
+import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
+import { packFiles } from './archive-format.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
 
 const SLICE_MS = 50;
@@ -132,6 +133,19 @@ function answer(req: ArchiveRequest): unknown {
       return index.range(req.threadId, req.fromSeq, req.toSeq, req.maxChars, req.charOffset);
     case 'status':
       return stats();
+    case 'uploadState':
+      return { threads: index.uploadState(), excluded: index.excludedIds() };
+    case 'clearRedo':
+      index.clearRedo(req.threadId, req.redo);
+      return undefined;
+    case 'chunk': {
+      // The archive's files for one stretch of the thread (archive-format.ts).
+      const c = index.chunk(req.threadId, req.from, req.to, req.maxChars, req.maxBlock);
+      if (!c) return undefined;
+      // Nothing in it (events that make no document): no file, only the mark moves.
+      const files = !c.blocks.length ? [] : packFiles({ rules: SCRUB_RULES_VERSION, threadId: req.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq }, c.blocks, req.maxFile);
+      return { fromSeq: c.fromSeq, toSeq: c.toSeq, files, events: new Set(c.blocks.map((b) => b.seq)).size, chars: c.chars, full: c.full, rules: SCRUB_RULES_VERSION };
+    }
     case 'catchUp':
       // Answered by the pump, when it's done or out of time.
       urgent.push({ id: req.id, threadId: req.threadId, cuts: req.cuts, until: Date.now() + req.maxMs });

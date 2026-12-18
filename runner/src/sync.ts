@@ -40,6 +40,7 @@ import { extForMediaType, MAX_PHONE_VIDEO_BYTES, readVideoInfo, sniffImage, type
 import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
+import type { AddTextAnswer, ArchiveTextBackend } from './archive-upload.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
@@ -211,7 +212,11 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 148: the heartbeat's `taskBadge` (task-badge.ts), the Tasks count for the phone and web.
 // API 149: a note row carries `noteCard`, what its pill shows (note-card.ts).
 // API 150: an open card's asks carry `rule`, a rule card's change in parts.
-export const BACKEND_API_VERSION = 150;
+// API 151: the archive's text files (convex/archive.ts, ARCHIVE_TEXT_API_VERSION).
+export const BACKEND_API_VERSION = 151;
+// From this one the backend takes the archive's text files (archive:textUploadUrl,
+// the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
+const ARCHIVE_TEXT_API_VERSION = 151;
 const TASK_BADGE_API_VERSION = 148;
 // From this one a note row (role "note") carries `noteCard`, so the phones
 // and the website draw its pill as the Mac does; before it the validator
@@ -3385,6 +3390,26 @@ export class ConvexSync {
   // A second runner, on a runner key of its own (tbr_): not the main Mac.
   secondRunner(): boolean {
     return Boolean(this.deps.key?.startsWith('tbr_'));
+  }
+
+  /**
+   * The archive's text in Convex (convex/archive.ts; archive-upload.ts), when
+   * sync is running and the backend takes it: 'tooOld' when it's heard and
+   * doesn't. Never a box's (a box's key may not call it either).
+   */
+  archiveText(): ArchiveTextBackend | 'tooOld' | undefined {
+    const key = this.deps.key;
+    if (this.off || !this.running || !key || this.deps.box || this.backendApiVersion === undefined) return undefined;
+    if (this.backendApiVersion < ARCHIVE_TEXT_API_VERSION) return 'tooOld';
+    const runnerId = this.runnerId;
+    const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
+    return {
+      uploadUrl: async () => (await post('mutation', 'archive:textUploadUrl', {})) as string,
+      upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
+      addText: async (a) => (await post('mutation', 'archive:addText', a)) as AddTextAnswer,
+      dropText: async (threadId, fromSeq) => (await post('mutation', 'archive:dropText', { threadId, fromSeq })) as { throughSeq: number },
+      marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
+    };
   }
 
   // A runner key (tbr_) or a box key (tbb_) isn't the owner's: such a runner

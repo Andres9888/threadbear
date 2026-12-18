@@ -30,6 +30,8 @@ import { isFolderPrivate } from './cross-thread.ts';
 import { withholdPath, withholdReason } from './withhold.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
+import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
+import type { UploadState } from './archive-index.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -45,10 +47,13 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'search'; options: SearchOptions }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
   | { kind: 'status' }
+  | { kind: 'uploadState' }
+  | { kind: 'clearRedo'; threadId: string; redo: number }
+  | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
 // tb status's: whether it's up, and how far it's got.
-export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string } & Partial<ArchiveStats>;
+export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus } & Partial<ArchiveStats>;
 export type ArchiveReply =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: string }
@@ -282,7 +287,11 @@ export class ArchiveSearch implements ArchiveToolControl {
     now?: () => number;
     // Tests' shorter waits.
     limits?: { searchMs?: number; stuckMs?: number; tickMs?: number };
+    // The archive's text to Convex (archive-upload.ts, stage 2): the backend
+    // as sync has it, and a file's sha256. None: nothing uploads.
+    text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
   };
+  private uploader?: ArchiveUploader;
   private index: Side;
   private query: Side;
   private writing = true;
@@ -328,6 +337,28 @@ export class ArchiveSearch implements ArchiveToolControl {
     };
     this.index = new Side('index', script, (m) => this.fromIndex(m), lost('index'));
     this.query = new Side('query', script, () => undefined, lost('query'));
+    const text = deps.text;
+    if (text) {
+      // Only the index's writer uploads, from what it holds, while it's on.
+      this.uploader = new ArchiveUploader({
+        on: () => this.on() && this.writing && this.index.ready,
+        backend: text.backend,
+        sha256: text.sha256,
+        log: deps.log,
+        ...(deps.now ? { now: deps.now } : {}),
+        ...(text.limits ? { limits: text.limits } : {}),
+        source: {
+          state: () => this.index.call<{ threads: UploadState[]; excluded: string[] }>({ kind: 'uploadState' }, 30_000),
+          chunk: (a) => this.index.call<BuiltChunk | undefined>({ kind: 'chunk', ...a }, 60_000),
+          clearRedo: (threadId, redo) => this.index.call<void>({ kind: 'clearRedo', threadId, redo }, 30_000),
+        },
+      });
+    }
+  }
+
+  /** The archive upload's next look, now (tests). */
+  uploadNow(): Promise<void> {
+    return this.uploader?.run() ?? Promise.resolve();
   }
 
   private get searchMs(): number {
@@ -369,6 +400,7 @@ export class ArchiveSearch implements ArchiveToolControl {
       this.tickTimer.unref();
     };
     tick();
+    this.uploader?.start();
     const values = () => {
       if (this.closed) return;
       if (this.index.ready || this.query.ready) this.sendValues();
@@ -393,6 +425,7 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.uploader?.close();
     for (const t of [this.tickTimer, this.valuesTimer, this.flushTimer, this.retryTimer]) if (t) clearTimeout(t);
     await this.settlePosts();
     await this.stopAll('closed');
@@ -459,7 +492,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.on()) return undefined;
     if (this.writing && this.waiting) return { on: true, state: 'waiting' };
     const side = this.writing ? this.index : this.query;
-    if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}) };
+    const upload = this.writing && this.uploader ? { upload: this.uploader.status() } : {};
+    if (side.ready && (!this.writing || this.stats)) return { on: true, state: 'up', ...(this.stats ?? {}), ...upload };
     if (side.error) return { on: true, state: 'down', error: side.error };
     return { on: true, state: 'starting' };
   }
@@ -485,6 +519,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
     if (n.method === 'thread.event' && p?.threadId && typeof p.event?.seq === 'number' && !p.event.type?.endsWith('.delta')) {
       this.lookForSecrets(p.threadId, p.event);
+      this.uploader?.noteEvent(p.threadId, p.event.type);
       this.mark(p.threadId);
     } else if (n.method === 'thread.updated' && p?.thread?.id) {
       const id = p.thread.id;
@@ -963,7 +998,8 @@ export function formatArchiveSearch(s: ArchiveStatus): string {
   if (s.state === 'starting' || s.threads === undefined) return 'Thread search: starting.';
   const mb = Math.round((s.bytes ?? 0) / 1e6);
   const behind = [s.pending ? `${s.pending} to catch up` : '', s.failed ? `${s.failed} failed (tried again later)` : ''].filter(Boolean).join(', ');
-  return `Thread search: ${s.threads} threads indexed (${mb} MB)${behind ? `, ${behind}` : ', up to date'}.`;
+  const line = `Thread search: ${s.threads} threads indexed (${mb} MB)${behind ? `, ${behind}` : ', up to date'}.`;
+  return s.upload ? `${line}\n${formatArchiveUpload(s.upload)}` : line;
 }
 
 function when(ts: number): string {

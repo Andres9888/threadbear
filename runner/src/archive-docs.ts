@@ -144,6 +144,18 @@ export class DocBuilder {
     }
   }
 
+  /**
+   * The lowest seq something here may still give out a document for: a tool
+   * not finished and not given out yet (its call and diffs wait for it).
+   * Infinity when none is. Everything before it is as it will stay, but for
+   * a tool given out at its turn's end that a later diff withholds (retract).
+   */
+  oldestOpen(): number {
+    let low = Infinity;
+    for (const o of this.open.values()) if (!o.withheld && !o.sent && o.seq < low) low = o.seq;
+    return low;
+  }
+
   private finish(o: Open): RawDoc[] {
     const out: RawDoc[] = [{ seq: o.seq, ts: o.ts, kind: 'call', tool: o.name, text: [o.name, o.title].filter(Boolean).join('\n'), input: o.input }, ...o.diffs];
     o.sent = out.map((d) => d.seq);

@@ -50,7 +50,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [projects.md](protocol/projects.md) | Projects, Tasks, Adding tasks from a shortcut, Schedules, Recipes, Habits |
 | [runners.md](protocol/runners.md) | Other runners' threads, Personal cloud runner, Other runners' threads through the backend, Asking another runner, Sharing |
 | [moves.md](protocol/moves.md) | Moving a thread to another runner, Sync, Devices |
-| [keys.md](protocol/keys.md) | Runner keys, Virtual runners |
+| [keys.md](protocol/keys.md) | Runner keys, Virtual runners, Archive text |
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
