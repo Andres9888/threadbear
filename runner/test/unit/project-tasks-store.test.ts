@@ -10,7 +10,7 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
-import { fillTask } from '../../src/task-autofill.ts';
+import { fillTask, tagExamples } from '../../src/task-autofill.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -757,6 +757,43 @@ test('a task saved with autoFields gets the ones its words give a reason for, an
   assert.equal(await fillTask(deps, third.task, ['title', 'priority']), undefined);
   assert.equal(store.get(third.task.id)!.title, 'Rough');
   assert.equal(store.get(third.task.id)!.priority, undefined);
+});
+
+test("the small model learns a tag from the tasks that have it, never from a private folder's", async () => {
+  const { store } = make({ workspace: true });
+  const rpc = taskMethods(store, { autoFill: () => {} });
+  const add = (title: string, tags: string[], projectId?: string) => (rpc['tasks.create']({ title, tags, ...(projectId ? { projectId } : {}) }) as { task: ProjectTask }).task;
+  add('Sort out the backpack', ['weekend']);
+  add('Put up the pegboard wall', ['weekend']);
+  const secret = add('Secret plan', ['weekend'], 'p2');
+  add('Fix the uploader', ['uploads']);
+  const examples = tagExamples(store.list(), (t) => t.projectId === secret.projectId);
+  assert.deepEqual(examples.weekend?.sort(), ['Put up the pegboard wall', 'Sort out the backpack']);
+  assert.deepEqual(examples.uploads, ['Fix the uploader']);
+
+  const { task } = rpc['tasks.create']({ title: 'Rough', details: 'clean out the garage', autoFields: ['tags'] }) as { task: ProjectTask };
+  const systems: string[] = [];
+  const deps = {
+    generate: async (p: { prompt: string; system?: string }) => (systems.push(p.system ?? ''), { ok: true as const, value: '{"tags":["weekend"]}', model: 'haiku' }),
+    find: (id: string) => store.get(id),
+    update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    markAutoFilled: (id: string, f: Parameters<typeof store.markAutoFilled>[1]) => store.markAutoFilled(id, f),
+    log: nullLogger,
+    now: () => Date.parse('2026-12-18T12:00:00'),
+    projects: () => [],
+    tags: () => ['weekend', 'uploads', 'video'],
+    tagExamples: () => examples,
+  };
+  assert.deepEqual(await fillTask(deps, task, ['tags']), ['tags']);
+  assert.match(systems[0], /- weekend: "(Sort out the backpack|Put up the pegboard wall)"; "/);
+  assert.match(systems[0], /- video$/m, 'a tag with no tasks to show is still offered');
+  assert.doesNotMatch(systems[0], /Secret plan/);
+  assert.deepEqual(store.get(task.id)!.tags, ['weekend']);
+
+  // Without examples, the tags as a plain list, as before.
+  const { task: plain } = rpc['tasks.create']({ title: 'Rough', details: 'clean out the garage', autoFields: ['tags'] }) as { task: ProjectTask };
+  await fillTask({ ...deps, tagExamples: undefined }, plain, ['tags']);
+  assert.match(systems[1], /Existing tags: weekend, uploads, video/);
 });
 
 test('activity uploads with the change once, even across an offline restart', async () => {

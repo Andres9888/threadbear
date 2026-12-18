@@ -260,11 +260,17 @@ looks again a few seconds after a project is made or its folders change,
 and every hour at all of them, copying again when the file has changed or
 a better one has turned up. A project with no picture gets an SF Symbol:
 one small-model call (feature `projects`, in the budget, not while paused,
-never for a private folder) choosing from a fixed list. One Mike or an
-agent chose (`projects.setIcon`, `update_project`'s `icon`) is never
-swapped for another by the librarian, but a chosen picture is copied
-again on the hourly look when its file changes (still theirs), and keeps
-its last copy if the file goes.
+never for a private folder) choosing from a fixed list. One Mike chose
+(`projects.setIcon`) is never swapped for another by the librarian, but
+a chosen picture is copied again on the hourly look when its file
+changes (still his), and keeps its last copy if the file goes. One an
+agent chose (`update_project`'s `icon`) is the same until the repo gets
+a new icon of its own: the first look after the choice notes the best
+picture the folders have then (`repoBest`, kept in the runner), and a
+different one later, or that one changed, sends the project back to
+automatic and the librarian puts it in. So a picture made for a project
+with none gives way to the app icon it gets later, while a choice made
+over a picture the repo already had stays (Mike, 18 Dec 2026).
 
 **No fix threads.** From 30 Oct to 2 Nov 2026 a look could start a thread
 to fix a problem Mike mentioned with his tools. It was removed before going
@@ -399,7 +405,10 @@ says `title` is a rough one and `details` is everything typed. After
 answering, the runner asks Opus once (`task-autofill.ts`, feature
 `task-titles`, `strong`) for those fields from the details (or the title,
 for a short line), with today's date, the live projects and the tags in
-use, and sets the ones the words give a reason for with `by:
+use, each with up to three titles of the tasks that have it most
+recently (none from a private folder's project), so a tag that says when
+or where rather than what ("weekend") goes on tasks like those it's on.
+It sets the ones the words give a reason for with `by:
 "librarian"`: a list only Up next or Ideas, a due date not in the past,
 projects it knows, at most three short tags. A field changed meanwhile
 stays. No pool, no room, an unreadable answer or a private folder leaves

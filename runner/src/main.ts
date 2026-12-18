@@ -59,7 +59,7 @@ import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
-import { fillTask } from './task-autofill.ts';
+import { fillTask, tagExamples } from './task-autofill.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
@@ -1937,6 +1937,10 @@ async function main(): Promise<void> {
           now: () => realClock.now(),
           projects: () => projects.list().map((p) => ({ id: p.id, title: p.title })),
           tags: () => [...new Set(taskStore.list().flatMap((t) => t.tags ?? []))],
+          tagExamples: () => tagExamples(taskStore.list(), (t) => {
+            const cwd = projects.find(t.projectId)?.folders[0];
+            return cwd !== undefined && models.isPrivateFolder(cwd);
+          }),
           cwd: (t) => projects.find(t.projectId)?.folders[0],
         }, task, fields)
           .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) }));

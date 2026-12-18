@@ -28,7 +28,15 @@ const RULES: Record<Exclude<AutoField, 'title'>, string[]> = {
   list: [`list: "Up next" only when they say it's the next thing to do, "Ideas" when it's an idea or something to think about rather than to do, else null.`],
   priority: [`priority: one of ${TASK_PRIORITIES.join(', ')}, only when the words say how urgent or important it is ("urgent", "asap", "today", "when I get a chance"), else null.`],
   projects: ['projects: ids from the projects list below that the text is clearly about, by name or by subject, else []. Keep the current one unless the text clearly points elsewhere.'],
-  tags: [`tags: up to ${TAGS_MAX} short lowercase topic words for what it's about, reusing existing tags when one fits, else [].`],
+  // Haiku, told only "reuse a tag when one fits" (and "never guess"),
+  // left "weekend" off a garage chore beside weekend errands; told this,
+  // it put the person's own when-tags on 5 of 6 (18 Dec 2026, before this
+  // moved to Opus).
+  tags: [
+    `tags: up to ${TAGS_MAX} short lowercase words, existing tags first.`,
+    '  An existing tag below is shown with tasks that have it. Include it when this task is the same kind of task as those (the same part of the person\'s life, place, people or time of the week), even when the topic is different. Judging by those tasks is not guessing.',
+    '  Then, if there is room, topic words for what it is about, reusing existing tags when one fits. Else [].',
+  ],
   // A hedged time still counts: "probably next week" left it empty once,
   // while the same words without the hedge filled it.
   due: ['due: a date as YYYY-MM-DD when the words name a day, deadline or time to do it, even a hedged one ("today", "by Friday", "next week", "probably next week", "sometime in January"), worked out from today\'s date below, else null.'],
@@ -45,6 +53,10 @@ export type TaskFillDeps = {
   // The live projects the model may put it in, and the tags already used.
   projects(): { id: string; title: string }[];
   tags(): string[];
+  // A few titles of tasks with each tag, so the model learns what the
+  // person's own tags mean ("weekend" is for chores at home) rather than
+  // reading the word alone.
+  tagExamples?(): Record<string, string[]>;
   // The folder the task's project works in, for the private-folder check.
   cwd?(task: ProjectTask): string | undefined;
 };
@@ -55,7 +67,21 @@ function localDay(ms: number): { iso: string; weekday: string } {
   return { iso, weekday: d.toLocaleDateString('en-GB', { weekday: 'long' }) };
 }
 
-function system(fields: AutoField[], today: { iso: string; weekday: string }, projects: { id: string; title: string }[], tags: string[]): string {
+// One line per tag, with up to TAG_EXAMPLES titles of tasks that have it.
+const TAG_EXAMPLES = 3;
+function tagLines(tags: string[], examples: Record<string, string[]>): string[] {
+  if (!tags.length) return [];
+  if (!tags.some((t) => examples[t]?.length)) return ['Existing tags: ' + tags.join(', ')];
+  return [
+    'Existing tags, with tasks that have them:',
+    ...tags.map((t) => {
+      const seen = (examples[t] ?? []).slice(0, TAG_EXAMPLES).map((title) => JSON.stringify(title.slice(0, 80)));
+      return seen.length ? `- ${t}: ${seen.join('; ')}` : `- ${t}`;
+    }),
+  ];
+}
+
+function system(fields: AutoField[], today: { iso: string; weekday: string }, projects: { id: string; title: string }[], tags: string[], examples: Record<string, string[]> = {}): string {
   const rules = fields.flatMap((f) => (f === 'title' ? TITLE_RULES : RULES[f]));
   return [
     'You fill in a task in a to-do list from what the person typed. The text was often dictated, so it can ramble or mishear words.',
@@ -65,7 +91,7 @@ function system(fields: AutoField[], today: { iso: string; weekday: string }, pr
     '',
     `Today is ${today.weekday} ${today.iso}.`,
     ...(fields.includes('projects') ? ['Projects (id: name):', ...projects.map((p) => `${p.id}: ${p.title}`)] : []),
-    ...(fields.includes('tags') && tags.length ? ['Existing tags: ' + tags.join(', ')] : []),
+    ...(fields.includes('tags') ? tagLines(tags, examples) : []),
   ].join('\n');
 }
 
@@ -110,7 +136,7 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
   // Opus, not Haiku (18 Dec 2026): as quick here, since starting the CLI
   // is most of the wait, and it puts a task in the project it's about
   // where Haiku kept whatever project the box guessed.
-  const res = await d.generate({ feature: 'task-titles', strong: true, cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60)), prompt: `Text: ${text.slice(0, 4000)}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
+  const res = await d.generate({ feature: 'task-titles', strong: true, cwd: d.cwd?.(task), system: system(fields, today, projects, d.tags().slice(0, 60), fields.includes('tags') ? d.tagExamples?.() : undefined), prompt: `Text: ${text.slice(0, 4000)}${fields.includes('projects') ? current : ''}`, maxTokens: 400 });
   if (!res.ok) {
     d.log.info('task fields kept', { taskId: task.id, reason: res.reason });
     return undefined;
@@ -180,4 +206,20 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
   d.update(task.id, { ...edit, rev: now.rev, by: 'librarian' });
   if (filled.length) d.markAutoFilled(task.id, filled);
   return edit.title !== undefined ? ['title', ...filled] : filled;
+}
+
+// The titles of the most recently changed tasks with each tag (finished
+// ones too, so a tag whose tasks are all done still has examples), for
+// the model's tag lines. A task in a private folder's project lends none.
+export function tagExamples(tasks: readonly ProjectTask[], isPrivate: (t: ProjectTask) => boolean, per = TAG_EXAMPLES): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const tagged = tasks.filter((t) => t.tags?.length);
+  for (const t of tagged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
+    if (isPrivate(t)) continue;
+    for (const tag of t.tags ?? []) {
+      const list = (out[tag] ??= []);
+      if (list.length < per) list.push(t.title);
+    }
+  }
+  return out;
 }

@@ -503,8 +503,9 @@ export type ProjectIcon = {
   image?: ImageRef; // a copy in the runner's data dir, at most 256 px
   symbol?: string; // an SF Symbol name, when there's no picture
   from?: string; // the file the picture was copied from
-  // librarian: found by itself and kept up to date; mike or agent: chosen,
-  // and left alone until set back to automatic.
+  // librarian: found by itself and kept up to date; mike: chosen, and left
+  // alone until set back to automatic; agent: the same until the repo gets
+  // a new icon of its own (docs/protocol/projects.md, "Icons").
   by: ProjectMaker;
   updatedAt: string;
 };
