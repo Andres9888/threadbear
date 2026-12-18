@@ -12,6 +12,8 @@ import {
   artifactTicketCookie,
   clearArtifactTicketCookie,
   injectBridge,
+  findDownloadName,
+  canQueueDownload,
   type ArtifactDataConfig,
   privateArtifactGate,
   readArtifactTicket,
@@ -31,6 +33,29 @@ test('the public route takes exactly one artifact slug', () => {
   }
 });
 
+test('the download tray accepts bounded data and media exports under plain file names', () => {
+  assert.equal(findDownloadName('dashboard.example.com.har', 'application/json', 1024), 'dashboard.example.com.har');
+  assert.equal(findDownloadName('dashboard.har', 'application/json', 1024), 'dashboard.har');
+  assert.equal(findDownloadName('Résultats 1.csv', 'text/csv;charset=utf-8', 5), 'Résultats 1.csv');
+  assert.equal(findDownloadName('', 'image/png', 3), 'download.png');
+  assert.equal(findDownloadName('report.csv', '', 0), 'report.csv');
+  for (const name of ['../log.txt', 'C:\\log.txt', 'log.txt.exe', 'log.exe.txt', '.hidden.txt', 'log\u202etxt.txt', 'log.txt ', 'NUL.txt', 'x'.repeat(200) + '.txt']) {
+    assert.equal(findDownloadName(name, 'text/plain', 1), null, name);
+  }
+  assert.equal(findDownloadName('v1.2.csv', 'text/csv', 22), 'v1.2.csv');
+  assert.equal(findDownloadName('log.txt', 'text/plain', NaN), null);
+  assert.equal(findDownloadName('huge.txt', 'text/plain', 32 * 1024 * 1024 + 1), null);
+  assert.equal(findDownloadName('report.csv', 'text/html', 1), null);
+  assert.equal(findDownloadName('report.csv', 'image/png', 1), null);
+});
+
+test('the tray limits file count and total bytes independently', () => {
+  const full = 64 * 1024 * 1024;
+  assert.equal(canQueueDownload(7, full - 1, 1), true);
+  assert.equal(canQueueDownload(8, 0, 0), false);
+  assert.equal(canQueueDownload(2, full, 1), false);
+});
+
 test('artifacts allow up to 10 MiB and run authored scripts inside an opaque offline sandbox', async () => {
   assert.equal(MAX_ARTIFACT_BYTES, 10 * 1024 * 1024);
   const html = '<!doctype html><title>Interactive</title><script>window.ok = true;</script><p>Hi</p>';
@@ -38,7 +63,7 @@ test('artifacts allow up to 10 MiB and run authored scripts inside an opaque off
   assert.equal(response.status, 200);
   const page = await response.text();
   assert.ok(!page.includes(html));
-  assert.match(page, /sandbox="allow-scripts allow-forms allow-downloads"/);
+  assert.match(page, /sandbox="allow-scripts allow-forms"/);
   const encoded = [...page.matchAll(/parts.push\("([A-Za-z0-9+/=]+)"\)/g)].map((m) => Buffer.from(m[1], 'base64'));
   assert.equal(Buffer.concat(encoded).toString('utf8'), html);
   assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -48,6 +73,7 @@ test('artifacts allow up to 10 MiB and run authored scripts inside an opaque off
   assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
   const policy = response.headers.get('content-security-policy') ?? '';
   assert.equal(policy, ARTIFACT_CSP);
+  assert.match(policy, /^sandbox [^;]*\ballow-downloads\b/); // the outer viewer's Save button
   assert.match(policy, /(?:^|; )frame-src 'none'(?:;|$)/);
   assert.doesNotMatch(policy, /allow-same-origin/);
   assert.match(policy, /(?:^|; )default-src 'none'(?:;|$)/);

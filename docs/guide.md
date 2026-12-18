@@ -725,6 +725,11 @@ online data. **Copy link** copies the address. For pages linked to a file,
 the visibility menu lets you share the page, make it private or remove the
 web copy. If both copies are gone, you can remove the row from the list.
 
+When a Live page on the web offers a file, its name and size appear at the
+bottom of the window. Choose **Save** or **Dismiss** for each file. Only
+save files you recognise. The tray holds up to eight files (32 MiB each,
+64 MiB together). Reloading the page clears it.
+
 A project's Live pages panel opens local files beside the thread. A page
 with only a web copy opens in the main area. Open Anything (⌘K) finds a
 page by title too.
