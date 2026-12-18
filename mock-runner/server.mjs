@@ -2095,6 +2095,16 @@ async function dispatch(client, method, p) {
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
+    case 'mock.taskAutoFilling': {
+      // The model is still filling these fields in (`autoFilling`), as the
+      // real runner says from the save until it answers; [] says it has.
+      const task = tasksOf().find((x) => x.title === p.title);
+      if (!task) throw rpcError(-32602, `No task ${p.title}.`);
+      if (Array.isArray(p.fields) && p.fields.length) task.autoFilling = [...p.fields];
+      else delete task.autoFilling;
+      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+      return { task };
+    }
     case 'mock.taskClosing': {
       // An agent in `threadId` finished this task of the user's: it waits,
       // ticked, to close when they archive that thread.

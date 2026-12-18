@@ -681,6 +681,41 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.throws(() => taskMethods(make().store)['tasks.create']({ title: 'Off' }), /projectId/);
 });
 
+test('a task shows the fields the model is still filling, from its first update until the model answers', async () => {
+  const { store, sent } = make({ workspace: true });
+  let answer!: () => void;
+  const rpc = taskMethods(store, { autoFill: () => new Promise<void>((r) => { answer = r; }) });
+  type Shown = ProjectTask & { autoFilling?: string[] };
+  const shownIn = (id: string) => sent
+    .filter((n) => n.method === 'tasks.updated')
+    .map((n) => (n.params as { tasks: Shown[] }).tasks.find((t) => t.id === id)?.autoFilling);
+  const { task } = rpc['tasks.create']({ title: 'Rough', details: 'call the bank by friday', autoFields: ['title', 'due', 'priority'] }) as { task: Shown };
+  assert.deepEqual(task.autoFilling, ['title', 'due', 'priority'], 'the reply says it is filling');
+  assert.deepEqual(shownIn(task.id)[0], ['title', 'due', 'priority'], 'so does the very first update');
+
+  // Mike sets one himself meanwhile: that one stops waiting.
+  rpc['tasks.update']({ taskId: task.id, priority: 'low' });
+  assert.deepEqual((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, ['title', 'due']);
+
+  answer();
+  await settle();
+  assert.equal((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, undefined);
+  assert.equal(shownIn(task.id).at(-1), undefined, 'an update says it is done');
+
+  // A short line asks for no title, and a failing model still lets go.
+  const failing = taskMethods(store, { autoFill: () => Promise.reject(new Error('boom')) });
+  const short = failing['tasks.create']({ title: 'Call the bank', autoFields: ['title', 'due'] }) as { task: Shown };
+  assert.deepEqual(short.task.autoFilling, ['due']);
+  await settle();
+  assert.equal((store.forDisplay(store.get(short.task.id)!) as Shown).autoFilling, undefined);
+
+  // Nothing automatic, or no model: nothing shows as filling.
+  const none = rpc['tasks.create']({ title: 'Typed', details: 'Typed details' }) as { task: Shown };
+  assert.equal(none.task.autoFilling, undefined);
+  const noModel = taskMethods(store)['tasks.create']({ title: 'Rough', details: 'by friday', autoFields: ['due'] }) as { task: Shown };
+  assert.equal(noModel.task.autoFilling, undefined);
+});
+
 test('a task saved with autoFields gets the ones its words give a reason for, and keeps everything else', async () => {
   const { store, home } = make({ workspace: true });
   const said = 'need to fix uploads stalling on flaky wifi in the p1 app, pretty urgent, ideally by tuesday';

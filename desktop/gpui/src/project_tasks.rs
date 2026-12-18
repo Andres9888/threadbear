@@ -2395,7 +2395,7 @@ impl Threadbear {
                 .id(SharedString::from(format!("task-tick-{}", task.id)))
                 .flex_none()
                 .cursor_pointer()
-                .child(status_icon(status, cx)),
+                .child(status_or_filling(task, status, cx)),
             if pending {
                 "Adding it"
             } else if closed {
@@ -2473,6 +2473,7 @@ impl Threadbear {
                     .truncate()
                     .text_size(px(style::size::LABEL))
                     .when(closed, |s| s.text_color(faint).line_through())
+                    .when(task.filling("title"), |s| s.text_color(faint).italic())
                     .child(task.title.clone()),
             )
             .child(
@@ -2746,6 +2747,46 @@ pub(crate) fn status_color(status: Status, cx: &App) -> Hsla {
         Status::Waiting | Status::Todo | Status::Dropped => style::faint_text(cx),
         Status::Done => style::added_text(cx),
     }
+}
+
+/// A grey bar pulsing where a value will go while the runner's model fills
+/// it in (`ProjectTask::auto_filling`), as the sidebar's loading rows do.
+/// `look` is `filling_look(cx)`, taken before any closure that draws one.
+pub(crate) fn filling_bar(
+    id: impl Into<ElementId>,
+    width: f32,
+    (color, still): (Hsla, bool),
+) -> AnyElement {
+    let bar = div()
+        .flex_none()
+        .w(px(width))
+        .h(px(14.))
+        .rounded(px(5.))
+        .bg(color);
+    if still {
+        return bar.into_any_element();
+    }
+    bar.with_animation(
+        id,
+        Animation::new(Duration::from_millis(1400))
+            .repeat()
+            .with_easing(bounce(ease_in_out)),
+        |el, delta| el.opacity(1. - delta * 0.6),
+    )
+    .into_any_element()
+}
+
+/// The bar's colour, and whether it holds still (Reduce motion).
+pub(crate) fn filling_look(cx: &App) -> (Hsla, bool) {
+    (style::primary_opacity(cx, 0.09), cx.reduce_motion())
+}
+
+/// The status mark, or a small turning arc while the model fills it in.
+pub(crate) fn status_or_filling(task: &ProjectTask, status: Status, cx: &App) -> AnyElement {
+    if task.auto_filling.is_empty() || task.state.closed() {
+        return status_icon(status, cx);
+    }
+    crate::spinner::TurningArc::new(12., style::secondary_text(cx)).into_any_element()
 }
 
 /// A task's status as a small mark: an empty ring to do, a half-filled one in

@@ -122,6 +122,9 @@ export type NewTask = WorkspaceFields & {
   threadId?: string;
   by: TaskBy;
   agent?: TaskAgent;
+  // The fields the model is about to fill (tasks.create's autoFields), shown
+  // as still on their way from the first tasks.updated on.
+  autoFilling?: AutoField[];
 };
 
 // null clears a field; undefined leaves it.
@@ -180,6 +183,9 @@ export class ProjectTaskStore {
   private ready = new Map<string, ReadyEntry>();
   private closing = new Map<string, TaskClosing>();
   private autoFilled = new Map<string, AutoField[]>();
+  // The fields the model is filling in right now (task-autofill.ts): the
+  // app greys them out until they land. Not saved: a restart drops the fill.
+  private autoFilling = new Map<string, AutoField[]>();
   private file: string;
   private items = new Map<string, ProjectTask>();
   // Changed here and not yet in Convex: the rev Convex had when the change
@@ -288,13 +294,21 @@ export class ProjectTaskStore {
     return !entry || entry.snapshot !== getTaskSnapshot(task) || hasExpired(entry, this.deps.clock.now());
   }
 
-  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; closing?: TaskClosing; autoFilled?: AutoField[] } {
+  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; closing?: TaskClosing; autoFilled?: AutoField[]; autoFilling?: AutoField[] } {
     const closing = isClosed(task) ? undefined : this.closing.get(task.id);
     const autoFilled = this.autoFilled.get(task.id);
-    const shown = closing || autoFilled ? { ...task, ...(closing ? { closing } : {}), ...(autoFilled ? { autoFilled } : {}) } : task;
+    const autoFilling = this.autoFilling.get(task.id);
+    const shown = closing || autoFilled || autoFilling ? { ...task, ...(closing ? { closing } : {}), ...(autoFilled ? { autoFilled } : {}), ...(autoFilling ? { autoFilling } : {}) } : task;
     const entry = this.ready.get(task.id);
     if (entry?.state !== 'ready' || !this.readyOn() || !isConditionalTask(task) || this.canSuggest(task)) return shown;
     return { ...shown, ready: entry.hint };
+  }
+
+  // The model has answered, or given up: whatever it didn't fill stays as
+  // saved, and the app stops greying it out.
+  endAutoFilling(id: string): void {
+    if (!this.autoFilling.delete(id) || !this.items.has(id)) return;
+    this.publish([this.items.get(id)!.projectId]);
   }
 
   // Fields the small model filled on a task (task-autofill.ts), added to
@@ -526,6 +540,7 @@ export class ProjectTaskStore {
     this.check(task);
     this.checkRoom([task]);
     this.items.set(task.id, task);
+    if (p.autoFilling?.length) this.autoFilling.set(task.id, [...p.autoFilling]);
     if (this.workspace()) for (const item of createActivity(task, undefined, { by:p.by, addThread:p.threadId, agent:p.agent })) this.queueActivity(item);
     this.pending.set(task.id, undefined);
     this.changed([task.projectId]);
@@ -593,6 +608,18 @@ export class ProjectTaskStore {
         else this.autoFilled.delete(id);
       }
     }
+    // One changed while the model is still thinking is theirs: it stops
+    // waiting at once (fillTask leaves it as they set it).
+    const filling = this.autoFilling.get(id);
+    if (filling && e.by !== 'librarian') {
+      const edited = editedFields(e);
+      const left = filling.filter((f) => !edited.includes(f));
+      if (left.length !== filling.length) {
+        noted = true;
+        if (left.length) this.autoFilling.set(id, left);
+        else this.autoFilling.delete(id);
+      }
+    }
     if (withThread) this.closing.set(id, { threadId: withThread, on: true });
     else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
     if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
@@ -644,6 +671,7 @@ export class ProjectTaskStore {
       this.ready.delete(t.id);
       this.closing.delete(t.id);
       this.autoFilled.delete(t.id);
+      this.autoFilling.delete(t.id);
     }
     this.save();
     this.publish([...new Set(gone.map((t) => t.projectId))]);
@@ -1124,10 +1152,13 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
+// Longer than a model call can take (models/index.ts waits 60 s for one).
+const AUTO_FILL_GIVE_UP_MS = 90_000;
+
 // autoFill: fills in a task's fields left on automatic (`autoFields`, or
 // the older `autoTitle` for its title alone) in the background
 // (task-autofill.ts); the reply doesn't wait for it.
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: (task: ProjectTask, fields: AutoField[]) => void } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: (task: ProjectTask, fields: AutoField[]) => unknown } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
@@ -1146,10 +1177,22 @@ export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: (task: P
       const e = taskEdit(p);
       const auto = autoFields(p.autoFields) ?? [];
       if (p.autoTitle === true && !auto.includes('title')) auto.push('title');
-      const task = store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), by: 'you' });
+      // What the model will be asked for: a title only for long text, as
+      // fillTask decides.
+      const hasDetails = typeof e.details === 'string' && Boolean(e.details.trim());
+      const filling = opts.autoFill && (hasDetails || auto.some((f) => f !== 'title')) ? auto.filter((f) => f !== 'title' || hasDetails) : [];
+      const task = store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), by: 'you', autoFilling: filling });
       // A guessed project shows as automatic from the start.
       if (auto.includes('projects') && task.projectIds?.length) store.markAutoFilled(task.id, ['projects']);
-      if (auto.length && (task.details || auto.some((f) => f !== 'title'))) opts.autoFill?.(task, auto);
+      if (filling.length) {
+        // Ended a turn later, so this reply (which shows it filling) is out
+        // before the tasks.updated that says it's done; a model that never
+        // answers still lets go after AUTO_FILL_GIVE_UP_MS.
+        const end = () => setTimeout(() => store.endAutoFilling(task.id), 0);
+        const giveUp = setTimeout(end, AUTO_FILL_GIVE_UP_MS);
+        giveUp.unref?.();
+        void Promise.resolve(opts.autoFill?.(task, auto)).catch(() => undefined).finally(() => { clearTimeout(giveUp); end(); });
+      }
       // With its local hints, as tasks.updated sends it: the app keeps
       // whichever copy came last.
       return { task: store.forDisplay(task) };

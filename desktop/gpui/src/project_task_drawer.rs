@@ -666,6 +666,7 @@ impl Threadbear {
                     .line_height(px(21.))
                     .font_semibold()
                     .when(task.state.closed(), |s| s.text_color(faint).line_through())
+                    .when(task.filling("title"), |s| s.text_color(faint).italic())
                     .child(task.title.clone()),
                 "Click to rename this task",
             )
@@ -714,7 +715,27 @@ impl Threadbear {
         };
         // A value the runner's small model filled in from what was typed
         // (task-autofill.ts): a quiet blue "auto" after it until it's changed.
+        let filling_look = crate::project_tasks::filling_look(cx);
         let mark = |field: &str, value: AnyElement| -> AnyElement {
+            // Still on its way from the model: a pulsing grey bar where it
+            // will go (before "auto", which a guessed project already has).
+            if task.filling(field) {
+                return crate::highlights::tipped(
+                    div()
+                        .id(SharedString::from(format!("task-filling-{field}")))
+                        .child(crate::project_tasks::filling_bar(
+                            SharedString::from(format!("task-filling-bar-{field}")),
+                            match field {
+                                "projects" | "tags" => 120.,
+                                "due" => 90.,
+                                _ => 70.,
+                            },
+                            filling_look,
+                        )),
+                    "Filling in from what you wrote",
+                )
+                .into_any_element();
+            }
             if !task.auto_filled.iter().any(|f| f == field) {
                 return value;
             }

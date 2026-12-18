@@ -414,6 +414,14 @@ projects it knows, at most three short tags. A field changed meanwhile
 stays. No pool, no room, an unreadable answer or a private folder leaves
 the task as saved. An older runner ignores `autoFields`.
 
+Until the model answers (or gives up after 90 s), each task the runner
+sends also carries `autoFilling`, the fields it's still filling in
+(`title` only for long text), from the create reply and the first
+`tasks.updated` on; a field someone changes meanwhile drops out of it. Kept
+in memory on this runner only. The Mac app draws those fields as pulsing
+grey bars, the row with a turning arc for its status and a grey italic
+title while a better one is coming.
+
 Each task the runner sends carries `autoFilled`, the fields the model
 filled (and `projects` at once when one was sent to be checked), kept in
 `tasks.json` on this runner only. A field leaves it when anyone else

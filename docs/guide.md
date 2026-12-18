@@ -1702,7 +1702,9 @@ Opus fills in the ones your words give a reason for ("urgent", "by
 Friday", a project's name, "it's a bug") and a short title for long text,
 and leaves the rest empty. For tags it looks at a few tasks you've
 already given each tag, so a tag like "weekend" goes on new tasks like
-the ones you put it on. It never changes one you've set, or one you
+the ones you put it on. Until it answers, the task's row shows a small
+spinner and a grey title, and each field it's still filling is a pulsing
+grey bar. It never changes one you've set, or one you
 change before it's done. Filled-in fields say "auto" on the task until you
 change them. To set one yourself, click it, or press Shift-Command with B
 (list), P (priority), O (project), L (tags), D (due) or K (kind), then type

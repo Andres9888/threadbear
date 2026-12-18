@@ -1927,7 +1927,7 @@ async function main(): Promise<void> {
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
     ...taskMethods(taskStore, {
-      autoFill: (task, fields) => {
+      autoFill: (task, fields) =>
         fillTask({
           generate: (p) => models.generate(p),
           find: (id) => taskStore.find(id),
@@ -1943,8 +1943,7 @@ async function main(): Promise<void> {
           }),
           cwd: (t) => projects.find(t.projectId)?.folders[0],
         }, task, fields)
-          .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) }));
-      },
+          .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })),
     }),
     ...livePageMethods(livePages, livePagesOn),
     ...drainProjectMethods(projects),

@@ -3,7 +3,7 @@ mod list;
 
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
-use crate::project_tasks::{status_icon, TaskMenuAction};
+use crate::project_tasks::{status_or_filling, TaskMenuAction};
 use crate::section_drag::{DragSurface, HeadingDrag};
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
@@ -790,6 +790,10 @@ impl Threadbear {
             .when(task.state.closed() && fold.depth > 0, |el| {
                 el.line_through()
             })
+            // A better title is on its way from the model.
+            .when(task.filling("title"), |el| {
+                el.text_color(style::faint_text(cx)).italic()
+            })
             .child(task.title.clone());
         let content = if board {
             let mut secondary = vec![self.task_projects_label(task)];
@@ -916,8 +920,12 @@ impl Threadbear {
                 div()
                     .id("status")
                     .flex_none()
-                    .child(status_icon(status, cx)),
-                task.workspace_group(status).to_owned(),
+                    .child(status_or_filling(task, status, cx)),
+                if task.auto_filling.is_empty() {
+                    task.workspace_group(status).to_owned()
+                } else {
+                    "Filling in from what you wrote".to_owned()
+                },
                 Role::Image,
             ))
             .child(content);
