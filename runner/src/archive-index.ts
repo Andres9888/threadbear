@@ -111,9 +111,10 @@ type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; move
 // another runner's and never uploaded from here, or -1.
 export type UploadState = { id: string; settled: number; redo?: number; movedIn: number; lastTs: number };
 // One stretch of a thread's documents, as the archive's files hold them.
-export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean };
-// The note that stands for a piece too big for one archive file.
+export type ChunkBlocks = { fromSeq: number; toSeq: number; blocks: ArchiveBlock[]; chars: number; full: boolean; cut?: number[] };
+// The note that stands for a piece too big for one archive file, and for the rest of an event too big for one stretch.
 const TOO_BIG = (kb: number) => `[This part of the output, about ${kb} KB compressed, is too big for one archive file and is only in this computer's thread index.]`;
+const CUT_SHORT = (kb: number) => `[The rest of this output, after the first ${kb} KB compressed, is more than the archive takes of one event and is only in this computer's thread index.]`;
 
 export class ArchiveIndex {
   readonly db: DatabaseSync;
@@ -148,6 +149,13 @@ export class ArchiveIndex {
     if (have !== want) {
       // Another format, or text scrubbed under other rules: built again.
       // `excluded` stays: a thread that was ever private never goes in.
+      // A thread whose text the archive may hold in Convex is uploaded
+      // again whole (`kept`): the rows built again are masked with today's
+      // values, so they can't show what a value learned since its upload
+      // should take out of Convex (scanSent).
+      this.db.exec('CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY, redo INTEGER NOT NULL)');
+      const old = this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'threads'").get() ? (this.db.prepare('PRAGMA table_info(threads)').all() as { name: string }[]).map((c) => c.name) : [];
+      if (old.includes('sent')) this.db.exec('INSERT OR REPLACE INTO kept(id, redo) SELECT id, 0 FROM threads WHERE sent >= 0 OR redo IS NOT NULL');
       this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS rows; DROP TABLE IF EXISTS threads;');
       this.db.exec("DELETE FROM meta WHERE key = 'rows'");
     }
@@ -160,6 +168,10 @@ export class ArchiveIndex {
     if (!cols.includes('settled')) {
       this.db.exec('ALTER TABLE threads ADD COLUMN settled INTEGER NOT NULL DEFAULT -1; ALTER TABLE threads ADD COLUMN redo INTEGER; ALTER TABLE threads ADD COLUMN moved_in INTEGER NOT NULL DEFAULT -1; UPDATE threads SET size = -1;');
     }
+    // How far the archive may have uploaded it (noteSent): what a value
+    // learned later is looked for in (scanSent).
+    if (!cols.includes('sent')) this.db.exec('ALTER TABLE threads ADD COLUMN sent INTEGER NOT NULL DEFAULT -1');
+    this.db.exec('CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY, redo INTEGER NOT NULL)');
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
     this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB)');
@@ -325,7 +337,10 @@ export class ArchiveIndex {
       }
       if (!r) {
         // Read again from the start: what the archive uploaded of it is redone.
-        this.write('INSERT INTO threads(id, redo) VALUES (?, ?)', id, again ? 0 : null);
+        // Or uploaded before the index was built again (`kept`).
+        const kept = this.read('SELECT redo FROM kept WHERE id = ?').get(id) as { redo: number } | undefined;
+        this.write('INSERT INTO threads(id, redo) VALUES (?, ?)', id, again ? 0 : (kept?.redo ?? null));
+        if (kept) this.write('DELETE FROM kept WHERE id = ?', id);
         r = this.row(id)!;
       }
       let s = this.states.get(id);
@@ -856,37 +871,118 @@ export class ArchiveIndex {
   }
 
   /**
-   * The documents of seqs `from` to `to` as kept (scrubbed, compressed),
-   * every piece of an event together, up to about `maxChars` of text (at
-   * least one event): `toSeq` is the last seq it covers, `to` when it got
-   * there. A piece whose compressed text is bigger than `maxBlock` goes as a
-   * note saying so. Undefined when the thread isn't here.
+   * The archive may hold the thread's text up to `through` in Convex: what
+   * a value learned later is looked for in (scanSent). Never lowered.
    */
-  chunk(id: string, from: number, to: number, maxChars: number, maxBlock: number): ChunkBlocks | undefined {
+  noteSent(id: string, through: number): void {
+    this.write('UPDATE threads SET sent = max(sent, ?) WHERE id = ?', through, id);
+  }
+
+  /**
+   * Values learned after text went up (decision 1 of the stage 2 review):
+   * every piece of every thread the archive may hold, up to how far it may,
+   * looked at with `found` (true when masking would change it, given the
+   * text either side), from `cursor` on, for at most `maxMs`. A thread
+   * where one is found is marked to redo from that seq, so the upload drops
+   * its text in Convex from there and sends it again masked. Answers where
+   * to go on from, or undefined once it's been through them all.
+   */
+  scanSent(found: (text: string, before: string, after: string) => boolean, cursor: { n: number; id: number } | undefined, maxMs: number): { n: number; id: number } | undefined {
+    const started = Date.now();
+    const threads = this.read('SELECT n, sent FROM threads WHERE sent >= 0 AND n >= ? ORDER BY n').all(cursor?.n ?? 0) as { n: number; sent: number }[];
+    // At least one piece a call, however short the time: it always gets on.
+    let looked = 0;
+    for (const t of threads) {
+      const base = t.n * THREAD;
+      const lo = cursor && cursor.n === t.n ? cursor.id : base;
+      const hi = base + Math.min(MAX_SEQ, t.sent) * PIECES + PIECES - 1;
+      let prev: { seq: number; text: string } | undefined;
+      for (const row of this.read('SELECT id, z FROM rows WHERE id BETWEEN ? AND ? AND z IS NOT NULL ORDER BY id').iterate(lo, hi) as Iterable<{ id: number; z: Uint8Array }>) {
+        if (looked++ && Date.now() - started >= maxMs) return { n: t.n, id: row.id };
+        const seq = Math.floor((row.id - base) / PIECES);
+        const text = zlib.inflateRawSync(row.z).toString('utf8');
+        const before = prev && prev.seq === seq ? prev.text.slice(-AROUND) : '';
+        const after = row.id % PIECES < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
+        if (found(text, before, after)) {
+          this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?) WHERE n = ?', seq, seq, t.n);
+          break;
+        }
+        prev = { seq, text };
+      }
+      cursor = undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * The documents of seqs `from` to `to` (scrubbed, compressed), every
+   * piece of an event together, up to about `maxChars` of text or `maxBytes`
+   * compressed (at least one event): `toSeq` is the last seq it covers, `to`
+   * when it got there. Each piece is masked again with the values known now
+   * (as the index's own answers are), so nothing a value learned since its
+   * indexing would take out goes up. A piece whose compressed text is
+   * bigger than `maxBlock` goes as a note saying so, and an event's pieces
+   * past `maxEvent` compressed bytes as one note, its seq in `cut`; so a
+   * stretch is at most about maxBytes + maxEvent. Records how far it went
+   * (noteSent) before it answers. Undefined when the thread isn't here.
+   */
+  chunk(id: string, from: number, to: number, o: { maxChars: number; maxBlock: number; maxBytes?: number; maxEvent?: number }): ChunkBlocks | undefined {
     const r = this.row(id);
     if (!r) return undefined;
+    const maxBytes = o.maxBytes ?? Infinity;
+    const maxEvent = o.maxEvent ?? Infinity;
     const base = r.n * THREAD;
     const lo = base + Math.max(0, from) * PIECES;
     const hi = base + Math.min(MAX_SEQ, to) * PIECES + PIECES - 1;
     const blocks: ArchiveBlock[] = [];
+    const cut: number[] = [];
     let chars = 0;
+    let bytes = 0;
     let lastSeq = -1;
+    let eventBytes = 0;
+    let prev = '';
+    const done = (c: ChunkBlocks): ChunkBlocks => {
+      this.noteSent(id, c.toSeq);
+      return c;
+    };
     for (const row of this.read('SELECT id, ts, kind, tool, len, z FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').iterate(lo, hi) as Iterable<{ id: number; ts: number; kind: string; tool: string | null; len: number; z: Uint8Array | null }>) {
       const seq = Math.floor((row.id - base) / PIECES);
-      // A whole event at a time: past the size only between two.
-      if (seq !== lastSeq && chars >= maxChars && blocks.length) return { fromSeq: from, toSeq: lastSeq, blocks, chars, full: true };
-      lastSeq = seq;
-      let z = row.z && row.z.length ? row.z : null;
-      let len = row.len;
-      if (z && z.length > maxBlock) {
+      if (seq !== lastSeq) {
+        // A whole event at a time: past the size only between two.
+        if ((chars >= o.maxChars || bytes >= maxBytes) && blocks.length) return done({ fromSeq: from, toSeq: lastSeq, blocks, chars, full: true, ...(cut.length ? { cut } : {}) });
+        lastSeq = seq;
+        eventBytes = 0;
+        prev = '';
+      } else if (cut.at(-1) === seq) continue;
+      const head = { seq, piece: row.id % PIECES, ts: row.ts, kind: row.kind, ...(row.tool !== null ? { tool: row.tool } : {}) };
+      if (!row.z?.length) {
+        blocks.push({ ...head, z: null, len: row.len });
+        continue;
+      }
+      const raw = zlib.inflateRawSync(row.z).toString('utf8');
+      const after = head.piece < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
+      const text = this.mask(raw, prev.slice(-AROUND), after);
+      prev = raw;
+      let z: Uint8Array = text === raw ? row.z : zlib.deflateRawSync(text, { level: 6 });
+      let len = text.length;
+      if (z.length > o.maxBlock) {
         const note = TOO_BIG(Math.round(z.length / 1024));
         z = zlib.deflateRawSync(note);
         len = note.length;
       }
-      blocks.push({ seq, piece: row.id % PIECES, ts: row.ts, kind: row.kind, ...(row.tool !== null ? { tool: row.tool } : {}), z, len });
+      if (eventBytes + z.length > maxEvent) {
+        // The rest of a very big event: one note, and the header says so.
+        const note = CUT_SHORT(Math.round(eventBytes / 1024));
+        z = zlib.deflateRawSync(note);
+        len = note.length;
+        cut.push(seq);
+      }
+      blocks.push({ ...head, z, len });
+      eventBytes += z.length;
+      bytes += z.length;
       chars += len;
     }
-    return { fromSeq: from, toSeq: to, blocks, chars, full: false };
+    return done({ fromSeq: from, toSeq: to, blocks, chars, full: false, ...(cut.length ? { cut } : {}) });
   }
 
   /** A thread's first and last indexed event times (the replay's since and until). */

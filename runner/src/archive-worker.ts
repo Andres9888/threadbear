@@ -12,6 +12,7 @@
 // then lets messages in. The catch-up sleeps as long as it worked after each
 // slice, so it takes at most half a core and leaves the machine to what
 // Mike's doing.
+import crypto from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
 import { ArchiveIndex, type Cut } from './archive-index.ts';
 import { KnownValues } from './secret-values.ts';
@@ -33,6 +34,36 @@ const failed = new Map<string, { cuts: Cut[]; tries: number; due: number; error:
 const urgent: { id: number; threadId: string; cuts: Cut[]; until: number }[] = [];
 let wake: (() => void) | undefined;
 let statusDue = false;
+// Values learned since text went up: each batch looked for in what the
+// archive may hold (ArchiveIndex.scanSent), in turn. `hashes` is what's
+// remembered once it's done (meta 'scanned': sha256s, never the values).
+const scans: { matcher: KnownValues; hashes: string[]; cursor?: { n: number; id: number } }[] = [];
+const hashOf = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
+
+function scanned(): Set<string> {
+  const row = index!.db.prepare("SELECT value FROM meta WHERE key = 'scanned'").get() as { value?: string } | undefined;
+  return new Set(row?.value ? (JSON.parse(row.value) as string[]) : []);
+}
+function saveScanned(set: Set<string>): void {
+  index!.db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES('scanned', ?)").run(JSON.stringify([...set]));
+}
+
+// The values now: those not looked for yet are queued. One no longer known
+// is forgotten, so if it's learned again it's looked for again.
+function noteValues(values: string[]): void {
+  if (role !== 'index' || !index) return;
+  const now = new Map(values.map((v) => [hashOf(v), v]));
+  const done = scanned();
+  for (const h of done) if (!now.has(h)) done.delete(h);
+  saveScanned(done);
+  const queued = new Set(scans.flatMap((x) => x.hashes));
+  const fresh = [...now].filter(([h]) => !done.has(h) && !queued.has(h));
+  if (!fresh.length) return;
+  const matcher = new KnownValues({ env: {}, folders: false });
+  matcher.adopt(fresh.map(([, v]) => v));
+  scans.push({ matcher, hashes: fresh.map(([h]) => h) });
+  statusDue = true;
+}
 
 function post(m: ArchiveReply): void {
   parentPort!.postMessage(m);
@@ -81,6 +112,8 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   index?.close();
   index = undefined;
   index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, readOnly: role === 'query' });
+  scans.length = 0;
+  if (known) noteValues(known.values());
 }
 
 function answer(req: ArchiveRequest): unknown {
@@ -91,6 +124,7 @@ function answer(req: ArchiveRequest): unknown {
   if (req.kind === 'values') {
     known ??= new KnownValues({ env: {}, folders: false });
     known.adopt(req.values);
+    noteValues(req.values);
     return undefined;
   }
   if (!index) throw new Error('the index is not open');
@@ -138,12 +172,17 @@ function answer(req: ArchiveRequest): unknown {
     case 'clearRedo':
       index.clearRedo(req.threadId, req.redo);
       return undefined;
+    case 'sent':
+      for (const [id, through] of req.marks) index.noteSent(id, through);
+      return undefined;
     case 'chunk': {
-      // The archive's files for one stretch of the thread (archive-format.ts).
-      const c = index.chunk(req.threadId, req.from, req.to, req.maxChars, req.maxBlock);
+      // The archive's files for one stretch of the thread (archive-format.ts),
+      // masked with the values known now.
+      if (!known) throw new Error('no secret values yet');
+      const c = index.chunk(req.threadId, req.from, req.to, { maxChars: req.maxChars, maxBlock: req.maxBlock, maxBytes: req.maxFile, maxEvent: req.maxEvent });
       if (!c) return undefined;
       // Nothing in it (events that make no document): no file, only the mark moves.
-      const files = !c.blocks.length ? [] : packFiles({ rules: SCRUB_RULES_VERSION, threadId: req.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq }, c.blocks, req.maxFile);
+      const files = !c.blocks.length ? [] : packFiles({ rules: SCRUB_RULES_VERSION, threadId: req.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, ...(c.cut ? { cut: c.cut } : {}) }, c.blocks, req.maxFile);
       return { fromSeq: c.fromSeq, toSeq: c.toSeq, files, events: new Set(c.blocks.map((b) => b.seq)).size, chars: c.chars, full: c.full, rules: SCRUB_RULES_VERSION };
     }
     case 'catchUp':
@@ -181,7 +220,7 @@ async function pump(): Promise<void> {
     }
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
-    if (!index || !known || (!urgent.length && !live.size && !backfill.length)) {
+    if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scans.length)) {
       const nextDue = Math.min(...[...failed.values()].map((f) => f.due));
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
       wake = undefined;
@@ -216,6 +255,26 @@ async function pump(): Promise<void> {
         fail(id, cuts, e);
       }
       await yieldNow();
+      continue;
+    }
+    // Values learned since text went up, before the backfill: until it's
+    // looked, Convex may hold one (the upload masks what it sends from now).
+    const scan = scans[0];
+    if (scan) {
+      try {
+        scan.cursor = index.scanSent((text, before, after) => scan.matcher.maskBetween(text, before, after) !== text, scan.cursor, SLICE_MS);
+        if (!scan.cursor) {
+          scans.shift();
+          const done = scanned();
+          for (const h of scan.hashes) done.add(h);
+          saveScanned(done);
+          statusDue = true;
+        }
+      } catch (e) {
+        post({ log: `looking for newly learned values failed: ${e instanceof Error ? e.message : String(e)}` });
+        await sleep(RETRY_MS);
+      }
+      await sleep(Math.max(5, Date.now() - started));
       continue;
     }
     const next = backfill[0]!;

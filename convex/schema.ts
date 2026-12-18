@@ -912,8 +912,10 @@ export const appSchema = defineSchema({
   // back to, the picture allowance.
   //
   // One upload: its one-use ticket, then the file it stored, counted at its
-  // real size from the moment it's stored. Attached once a row names it; one
-  // never attached in a day is deleted and given back (archive.ts pruneTextUploads).
+  // real size (at least MIN_TEXT_CHARGE) from the moment it's stored.
+  // Attached once a row names it; one never attached in a day is deleted and
+  // given back (archiveFiles.ts pruneTextUploads). The row stays a day
+  // whatever happens to its file, as the hourly count of URLs counts it.
   archiveUploads: defineTable({
     ticketHash: v.string(),
     runnerId: v.string(),
@@ -950,15 +952,20 @@ export const appSchema = defineSchema({
     at: v.number(),
   })
     .index('by_thread_seq', ['threadId', 'fromSeq', 'part'])
-    .index('by_storageId', ['storageId']),
+    .index('by_storageId', ['storageId'])
+    .index('by_runnerId', ['runnerId']),
   // How far each thread's text is uploaded: every seq up to throughSeq is in
-  // a file or had nothing to keep. Moves with the thread.
+  // a file or had nothing to keep, but for `holes`. Moves with the thread.
   archiveMarks: defineTable({
     threadId: v.string(),
     runnerId: v.string(),
     throughSeq: v.number(),
     // The rules its last upload was scrubbed under: older, the runner uploads it again.
     rules: v.optional(v.number()),
+    // Stretches up to throughSeq the archive doesn't hold and nobody will
+    // upload again (archiveFiles.ts addHole): a move-in's gap before its
+    // note, a file a move had no room for. Never a silent hole.
+    holes: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])

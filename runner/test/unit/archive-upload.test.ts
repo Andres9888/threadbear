@@ -12,7 +12,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex } from '../../src/archive-index.ts';
 import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
-import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type TextMark, type TextSource } from '../../src/archive-upload.ts';
+import { ArchiveUploader, formatArchiveUpload, type AddText, type AddTextAnswer, type ArchiveTextBackend, type BuiltChunk, type DropAnswer, type TextMark, type TextSource } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -21,6 +21,7 @@ const T0 = Date.parse('2026-12-01T00:00:00Z');
 const A = '11111111-aaaa-4000-8000-000000000001';
 const B = '22222222-bbbb-4000-8000-000000000002';
 const SECRET = 'Zq7xW9pL2mN4vB8kR3tY';
+const LATER = 'Wp4kD7nQ2xV9sL3mT8zC';
 
 type Ev = Record<string, unknown> & { type: string };
 class Thread {
@@ -56,7 +57,7 @@ function setup(values: string[] = []) {
   const known = new KnownValues({ env: {}, folders: false });
   known.adopt(values);
   const index = new ArchiveIndex({ dbFile: path.join(home, 'archive-search', 'index.db'), threadsDir, scrub: (t) => redactSecrets(known.mask(t)).text, mask: (t, b, a) => known.maskBetween(t, b, a) });
-  return { home, threadsDir, index };
+  return { home, threadsDir, index, known };
 }
 const stateOf = (index: ArchiveIndex, id: string) => index.uploadState().find((s) => s.id === id);
 
@@ -105,7 +106,7 @@ test("a stretch's blocks are exactly the index's text: withheld tools empty and 
   index.catchUp(A);
   const s = stateOf(index, A)!;
   assert.equal(s.settled, 5);
-  const c = index.chunk(A, 0, s.settled, 1 << 30, 9 << 20)!;
+  const c = index.chunk(A, 0, s.settled, { maxChars: 1 << 30, maxBlock: 9 << 20 })!;
   assert.equal(c.toSeq, 5);
   const files = packFiles({ rules: SCRUB_RULES_VERSION, threadId: A, fromSeq: 0, toSeq: 5 }, c.blocks, 9 << 20);
   const texts = textsOf(files);
@@ -126,13 +127,13 @@ test('a stretch closes between events at about the size asked, every piece of on
   const t = new Thread(threadsDir, A);
   for (let i = 0; i < 20; i++) t.add(agent(`event ${i} `.padEnd(1000, 'x')));
   index.catchUp(A);
-  const first = index.chunk(A, 0, 20, 5000, 9 << 20)!;
+  const first = index.chunk(A, 0, 20, { maxChars: 5000, maxBlock: 9 << 20 })!;
   assert.equal(first.full, true);
   assert.deepEqual([first.fromSeq, first.toSeq], [0, 5]);
-  const rest = index.chunk(A, 6, 20, 1 << 30, 9 << 20)!;
+  const rest = index.chunk(A, 6, 20, { maxChars: 1 << 30, maxBlock: 9 << 20 })!;
   assert.deepEqual([rest.toSeq, rest.full, rest.blocks.length], [20, false, 15]);
   // A piece too big for a file goes as a note saying so, not cut silently.
-  const tiny = index.chunk(A, 1, 1, 1 << 30, 10)!;
+  const tiny = index.chunk(A, 1, 1, { maxChars: 1 << 30, maxBlock: 10 })!;
   assert.match(new TextDecoder().decode(inflateRaw(tiny.blocks[0]!.z!)), /too big for one archive file/);
 });
 
@@ -163,16 +164,28 @@ test('what changes after it was in is marked to redo: a tool withheld at last, a
 
 // ---- the uploader, against a backend that behaves as convex/archive.ts
 
+// As convex/archive.ts has it: a page of files a dropText, stretches whole.
+const DROP_ROWS = 200;
+
+type Row = { threadId: string; fromSeq: number; toSeq: number; part: number; storageId: string; sha256: string };
+type Mark = TextMark & { holes?: { from: number; to: number }[] };
+
 class FakeBackend {
   files = new Map<string, Uint8Array>();
-  rows: { threadId: string; fromSeq: number; toSeq: number; storageId: string; sha256: string }[] = [];
-  stored = new Map<string, TextMark>();
+  rows: Row[] = [];
+  stored = new Map<string, Mark>();
   urls: string[] = [];
   calls: string[] = [];
   fail?: string;
+  // Threads no longer this runner's (dropText refuses them), and whether the owner allows it at all.
+  notMine = new Set<string>();
+  allowed = true;
+  // An upload the route turns away for good (413), by the bytes.
+  refuseUpload?: (bytes: Uint8Array) => boolean;
   private n = 0;
   async uploadUrl(): Promise<string> {
     this.calls.push('uploadUrl');
+    if (!this.allowed) throw Object.assign(new Error('not allowed'), { data: { kind: 'forbidden' } });
     if (this.fail === 'later') throw Object.assign(new Error('at the cap'), { data: { kind: 'retryLater' } });
     const url = `https://site.example/archive/upload?ticket=${++this.n}`;
     this.urls.push(url);
@@ -181,43 +194,62 @@ class FakeBackend {
   async upload(url: string, bytes: Uint8Array): Promise<string> {
     this.calls.push('upload');
     if (this.fail === 'network') throw new Error('fetch failed');
+    if (this.refuseUpload?.(bytes)) throw Object.assign(new Error('upload refused: HTTP 413'), { data: { kind: 'tooMany' } });
     const id = `s${url.split('=')[1]}`;
     this.files.set(id, bytes);
     return id;
   }
   async addText(a: AddText): Promise<AddTextAnswer> {
-    this.calls.push('addText');
+    this.calls.push(`addText ${a.fromSeq}${a.gap ? ' gap' : ''}`);
+    const discard = () => a.files.forEach((f) => this.files.delete(f.storageId));
+    if (!this.allowed) return (discard(), { notAllowed: true });
+    if (this.notMine.has(a.threadId)) return (discard(), { refused: "not this runner's thread" });
     const m = this.stored.get(a.threadId);
-    if (m && a.fromSeq <= m.throughSeq) return { stale: true, throughSeq: m.throughSeq };
-    for (const f of a.files) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, storageId: f.storageId, sha256: f.sha256 });
-    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules });
+    const expected = (m?.throughSeq ?? -1) + 1;
+    const overlaps = this.rows.some((r) => r.threadId === a.threadId && r.toSeq >= a.fromSeq);
+    if ((m && a.fromSeq < expected) || (a.fromSeq > expected && !a.gap) || overlaps) return (discard(), { stale: true, throughSeq: m?.throughSeq ?? -1 });
+    for (const [part, f] of a.files.entries()) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, storageId: f.storageId, sha256: f.sha256 });
+    const holes = a.fromSeq > expected ? [...(m?.holes ?? []), { from: expected, to: a.fromSeq - 1 }] : m?.holes;
+    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}) });
     return { ok: true, throughSeq: a.toSeq, usage: { bytes: 0, files: this.rows.length, total: 0, cap: 700, allowance: 700 } };
   }
-  async dropText(threadId: string, fromSeq: number): Promise<{ throughSeq: number }> {
+  async dropText(threadId: string, fromSeq: number): Promise<DropAnswer> {
     this.calls.push(`dropText ${fromSeq}`);
-    const m = this.stored.get(threadId);
-    let low = fromSeq;
-    for (const r of this.rows.filter((r) => r.threadId === threadId && r.toSeq >= fromSeq)) {
-      low = Math.min(low, r.fromSeq);
+    if (this.notMine.has(threadId)) return { refused: "not this runner's thread" };
+    const mine = this.rows.filter((r) => r.threadId === threadId && r.toSeq >= fromSeq).sort((x, y) => y.fromSeq - x.fromSeq || y.part - x.part);
+    let low = Infinity;
+    let more = false;
+    let last: number | undefined;
+    const gone = new Set<Row>();
+    for (const r of mine) {
+      if (gone.size >= DROP_ROWS && r.fromSeq !== last) {
+        more = true;
+        break;
+      }
+      gone.add(r);
       this.files.delete(r.storageId);
+      low = Math.min(low, r.fromSeq);
+      last = r.fromSeq;
     }
-    this.rows = this.rows.filter((r) => !(r.threadId === threadId && r.toSeq >= fromSeq));
-    const through = Math.min(m?.throughSeq ?? -1, low - 1);
+    this.rows = this.rows.filter((r) => !gone.has(r));
+    const m = this.stored.get(threadId);
+    if (!m) return { throughSeq: -1, more };
+    const through = Math.min(m.throughSeq, low - 1, more ? Infinity : fromSeq - 1);
     if (through < 0) this.stored.delete(threadId);
-    else this.stored.set(threadId, { ...m!, throughSeq: through });
-    return { throughSeq: through };
+    else this.stored.set(threadId, { ...m, throughSeq: through });
+    return { throughSeq: through, more };
   }
   marksCalls = 0;
-  async marksPage(): Promise<{ marks: TextMark[] }> {
+  async marksPage(): Promise<{ marks: TextMark[]; usage: { bytes: number; files: number; cap: number; allowance: number } }> {
     this.marksCalls++;
-    return { marks: [...this.stored.values()] };
+    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}) })), usage: { bytes: 0, files: 0, cap: 700, allowance: this.allowed ? 700 : 0 } };
   }
   get api(): ArchiveTextBackend {
     return { uploadUrl: () => this.uploadUrl(), upload: (u, b) => this.upload(u, b), addText: (a) => this.addText(a), dropText: (t, f) => this.dropText(t, f), marks: () => this.marksPage() };
   }
   // The text Convex holds of a thread, by seq.
   texts(threadId: string): Map<number, string> {
-    return textsOf(this.rows.filter((r) => r.threadId === threadId).sort((a, b) => a.fromSeq - b.fromSeq).map((r) => this.files.get(r.storageId)!));
+    return textsOf(this.rows.filter((r) => r.threadId === threadId).sort((a, b) => a.fromSeq - b.fromSeq || a.part - b.part).map((r) => this.files.get(r.storageId)!));
   }
 }
 
@@ -226,18 +258,32 @@ function source(index: ArchiveIndex, excluded: () => string[] = () => []): TextS
   return {
     state: async () => ({ threads: index.uploadState(), excluded: excluded() }),
     chunk: async (a) => {
-      const c = index.chunk(a.threadId, a.from, a.to, a.maxChars, a.maxBlock);
+      const c = index.chunk(a.threadId, a.from, a.to, { maxChars: a.maxChars, maxBlock: a.maxBlock, maxBytes: a.maxFile, maxEvent: a.maxEvent });
       if (!c) return undefined;
-      const files = c.blocks.length ? packFiles({ rules: SCRUB_RULES_VERSION, threadId: a.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq }, c.blocks, a.maxFile) : [];
+      const files = c.blocks.length ? packFiles({ rules: SCRUB_RULES_VERSION, threadId: a.threadId, fromSeq: c.fromSeq, toSeq: c.toSeq, ...(c.cut ? { cut: c.cut } : {}) }, c.blocks, a.maxFile) : [];
       return { fromSeq: c.fromSeq, toSeq: c.toSeq, files, events: new Set(c.blocks.map((b) => b.seq)).size, chars: c.chars, full: c.full, rules: SCRUB_RULES_VERSION } satisfies BuiltChunk;
     },
     clearRedo: async (id, redo) => index.clearRedo(id, redo),
+    sent: async (marks) => {
+      for (const [id, through] of marks) index.noteSent(id, through);
+    },
   };
 }
 
-function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: { chunkChars?: number } }) {
+type Limits = { chunkChars?: number; maxFile?: number; maxEvent?: number };
+function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; mine?: () => Set<string>; source?: TextSource }) {
   const clock = o.clock ?? { t: T0 };
-  return new ArchiveUploader({ on: o.on ?? (() => true), backend: o.backend, source: source(o.index, o.excluded), sha256: (b) => crypto.createHash('sha256').update(b).digest('hex'), log: nullLogger, now: () => clock.t, ...(o.limits ? { limits: o.limits } : {}) });
+  return new ArchiveUploader({
+    on: o.on ?? (() => true),
+    backend: o.backend,
+    source: o.source ?? source(o.index, o.excluded),
+    sha256: (b) => crypto.createHash('sha256').update(b).digest('hex'),
+    log: nullLogger,
+    now: () => clock.t,
+    ...(o.limits ? { limits: o.limits } : {}),
+    ...(o.isPrivate ? { isPrivate: o.isPrivate } : {}),
+    ...(o.mine ? { mine: o.mine } : {}),
+  });
 }
 
 test('what has settled goes up, the mark moving only once it is recorded; a second look sends nothing', async () => {
@@ -379,6 +425,9 @@ test('a thread moved here uploads only what came after its move: the other runne
   await uploader({ index, backend: () => be.api }).run();
   assert.deepEqual(be.rows.map((r) => [r.fromSeq, r.toSeq]), [[3, 4]]);
   assert.deepEqual([...be.texts(A).keys()], [3, 4]);
+  // Past the mark on purpose, so said: the backend records the gap as a hole.
+  assert.ok(be.calls.includes('addText 3 gap'));
+  assert.deepEqual(be.stored.get(A)!.holes, [{ from: 2, to: 2 }]);
   // With no mark at all (the other runner never uploaded), still only from the note.
   const be2 = new FakeBackend();
   await uploader({ index, backend: () => be2.api }).run();
@@ -428,7 +477,7 @@ test('the runner side uploads what its index holds, read back the same: never a 
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
   const a = new Thread(threadsDir, A);
-  a.add(user(`plain words and a key ${SECRET}`), call('c', 'Bash', { command: 'echo hi' }), result('c', 'hi'), turnEnd);
+  a.add(user(`plain words and a key ${SECRET}`), call('c', 'Bash', { command: 'echo hi' }), result('c', 'hi'), turnEnd, user(`a password not known yet ${LATER}`), turnEnd);
   const b = new Thread(threadsDir, B);
   b.add(user('private words'));
   const C = '33333333-cccc-4000-8000-000000000003';
@@ -459,8 +508,16 @@ test('the runner side uploads what its index holds, read back the same: never a 
     await until(async () => (await s.search(B, { query: 'plain' }).catch(() => '')).includes('11111111'), 'indexed');
     await until(async () => {
       await s.uploadNow();
-      return (be.stored.get(A)?.throughSeq ?? -1) >= 4;
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 6;
     }, 'uploaded');
+    assert.ok(be.texts(A).get(5)!.includes(LATER), 'not known when it went up');
+    // Learned now: the worker looks for it in what went up, and that thread goes again, masked.
+    known.adopt([SECRET, LATER]);
+    await until(async () => {
+      await s.uploadNow();
+      const t5 = be.texts(A).get(5);
+      return t5 !== undefined && !t5.includes(LATER);
+    }, 'sent again masked');
     const texts = be.texts(A);
     const read = await s.range(A, { fromSeq: 1 });
     assert.ok(!texts.get(1)!.includes(SECRET), 'scrubbed');
@@ -471,4 +528,208 @@ test('the runner side uploads what its index holds, read back the same: never a 
   } finally {
     await s.close();
   }
+});
+
+// ---- the stage 2 review's findings (docs/archive-search-plan.md, stage 2)
+
+const LATE = 'Hq3vN8xT2pK7wZ5mR9bY';
+
+test('a value learned after the text was indexed is masked on the way up, never sent as it was kept', async () => {
+  const { index, threadsDir, known } = setup();
+  new Thread(threadsDir, A).add(user(`the password is ${LATE} ok`), agent('noted'));
+  index.catchUp(A);
+  known.adopt([LATE]);
+  const be = new FakeBackend();
+  await uploader({ index, backend: () => be.api }).run();
+  const text = be.texts(A).get(1)!;
+  assert.ok(!text.includes(LATE), text);
+  assert.match(text, /the password is \[REDACTED\] ok/);
+});
+
+test('a value learned after the text went up is looked for in what was sent, and that thread dropped and sent again masked', async () => {
+  const { index, threadsDir, known } = setup();
+  new Thread(threadsDir, A).add(user('nothing here'), user(`the password is ${LATE} ok`), agent('noted'));
+  new Thread(threadsDir, B).add(user('another thread'));
+  index.catchUp(A);
+  index.catchUp(B);
+  const be = new FakeBackend();
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  assert.ok(be.texts(A).get(2)!.includes(LATE), 'went up before it was known');
+  known.adopt([LATE]);
+  const matcher = new KnownValues({ env: {}, folders: false });
+  matcher.adopt([LATE]);
+  assert.equal(index.scanSent((t, b, a) => matcher.maskBetween(t, b, a) !== t, undefined, 60_000), undefined);
+  assert.equal(stateOf(index, A)!.redo, 2, 'from the event that has it');
+  assert.equal(stateOf(index, B)!.redo, undefined);
+  await u.run();
+  assert.ok(be.calls.includes('dropText 2'));
+  assert.ok(![...be.texts(A).values()].join().includes(LATE));
+  assert.equal(be.texts(A).get(1), 'nothing here');
+  // A slice at a time: where it stopped, it goes on.
+  const NEXT = 'Xr5tB2nM8kQ4wP7zL3vJ';
+  const t = new Thread(threadsDir, '44444444-dddd-4000-8000-000000000004');
+  for (let i = 0; i < 50; i++) t.add(user(`event ${i}`));
+  t.add(user(`and ${NEXT}`));
+  index.catchUp(t.id);
+  index.noteSent(t.id, 51);
+  const next = new KnownValues({ env: {}, folders: false });
+  next.adopt([NEXT]);
+  let cursor: { n: number; id: number } | undefined = { n: 0, id: 0 };
+  let slices = 0;
+  while (cursor && slices < 10_000) {
+    cursor = index.scanSent((x, b, a) => next.maskBetween(x, b, a) !== x, slices ? cursor : undefined, 0);
+    slices++;
+  }
+  assert.ok(slices > 10, `${slices} slices`);
+  assert.equal(stateOf(index, t.id)!.redo, 51);
+});
+
+test('a drop goes on until the backend says there is no more, a page at a time, before the redo is forgotten', async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  for (let i = 0; i < 260; i++) t.add(user(`event ${i}`));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  // 260 files already up, one an event (another look's doing).
+  for (let seq = 0; seq <= 260; seq++) {
+    be.rows.push({ threadId: A, fromSeq: seq, toSeq: seq, part: 0, storageId: `pre${seq}`, sha256: 'x' });
+    be.files.set(`pre${seq}`, packFiles({ rules: SCRUB_RULES_VERSION, threadId: A, fromSeq: seq, toSeq: seq }, [], 1 << 20)[0]!);
+  }
+  be.stored.set(A, { threadId: A, throughSeq: 260, rules: SCRUB_RULES_VERSION });
+  t.add({ type: 'thread.rewound', fromSeq: 5, toSeq: 6 });
+  index.catchUp(A);
+  assert.equal(stateOf(index, A)!.redo, 5);
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  assert.equal(be.calls.filter((c) => c === 'dropText 5').length, 2, 'two pages');
+  assert.equal(be.rows.filter((r) => r.storageId.startsWith('pre') && r.toSeq >= 5).length, 0, 'none of what was there from the rewind on');
+  assert.equal(stateOf(index, A)!.redo, undefined);
+  // And a private one: every page of it.
+  index.exclude(A);
+  await uploader({ index, backend: () => be.api, excluded: () => [A], mine: () => new Set([A]) }).run();
+  assert.equal(be.rows.filter((r) => r.threadId === A).length, 0);
+  assert.equal(be.stored.get(A), undefined);
+});
+
+test('the cached marks never skip a drop: a private thread, or a redo, whose files came after the marks were read', async () => {
+  const { index, threadsDir } = setup();
+  const ta = new Thread(threadsDir, A);
+  ta.add(user('mine'), user('more'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  let excluded: string[] = [];
+  const u = uploader({ index, backend: () => be.api, excluded: () => excluded, mine: () => new Set([A, B]) });
+  await u.run();
+  // B moved here with its files (rehomeRows), its folder private here: the cached marks don't have it.
+  be.rows.push({ threadId: B, fromSeq: 0, toSeq: 3, part: 0, storageId: 'b0', sha256: 'x' });
+  be.stored.set(B, { threadId: B, throughSeq: 3 });
+  excluded = [B];
+  await u.run();
+  assert.equal(be.rows.filter((r) => r.threadId === B).length, 0);
+  assert.equal(be.stored.get(B), undefined);
+  // A redo whose mark the cache lost (read again since): the drop is asked anyway.
+  const v = uploader({ index, backend: () => be.api });
+  await v.run();
+  be.rows.push({ threadId: A, fromSeq: 3, toSeq: 9, part: 0, storageId: 'a9', sha256: 'x' });
+  be.stored.set(A, { threadId: A, throughSeq: 9, rules: SCRUB_RULES_VERSION });
+  ta.add({ type: 'thread.rewound', fromSeq: 1, toSeq: 1 });
+  index.catchUp(A);
+  await v.run();
+  assert.equal(be.rows.some((r) => r.storageId === 'a9'), false);
+});
+
+test('a thread found private as it is about to go is never uploaded, whatever the sweep has done', async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('private words'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  await uploader({ index, backend: () => be.api, isPrivate: () => true }).run();
+  assert.deepEqual(be.calls, []);
+  assert.equal(be.rows.length, 0);
+});
+
+test('a runner key not allowed yet waits, plainly, with nothing tried; refused at the URL, the same', async () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('hello'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.allowed = false;
+  const clock = { t: T0 };
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(u.status().state, 'notAllowed');
+  assert.equal(u.status().error, undefined);
+  assert.equal(be.calls.filter((c) => c === 'uploadUrl').length, 0);
+  assert.match(formatArchiveUpload(u.status()), /hasn't allowed this runner/);
+  // Allowed: on after its pause.
+  be.allowed = true;
+  clock.t += 16 * 60_000;
+  await u.run();
+  assert.equal(be.stored.get(A)!.throughSeq, 1);
+  // With no usage in the marks (an older answer), the URL's refusal pauses it the same way.
+  const be2 = new FakeBackend();
+  be2.allowed = false;
+  const api = { ...be2.api, marks: async () => ({ marks: [] }) };
+  const w = uploader({ index, backend: () => api });
+  await w.run();
+  assert.equal(w.status().state, 'notAllowed');
+  assert.equal(be2.calls.filter((c) => c === 'uploadUrl').length, 1);
+});
+
+test("one very big event is cut to what one event may take, said in the header, every file under the size; one thread's refusal leaves the rest going", async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  // About 4 MB that won't compress much, in pieces of about a megabyte.
+  const blob = Array.from({ length: 4 }, () => crypto.randomBytes(768 * 1024).toString('base64')).join('\n');
+  fs.writeFileSync(path.join(threadsDir, A, 'blobs', 'big.txt'), blob);
+  t.add(call('r', 'Bash', { command: 'cat big' }), result('r', blob.slice(0, 100), { truncated: true, blobPath: '/x/big.txt' }), turnEnd);
+  index.catchUp(A);
+  const limits = { maxFile: 1536 * 1024, maxEvent: 2 * 1024 * 1024 };
+  const be = new FakeBackend();
+  await uploader({ index, backend: () => be.api, limits }).run();
+  const files = be.rows.filter((r) => r.threadId === A).map((r) => be.files.get(r.storageId)!);
+  assert.ok(files.length >= 2, `${files.length} files`);
+  for (const f of files) assert.ok(f.length <= limits.maxFile, `a file of ${f.length}`);
+  const headers = files.map((f) => readHeader(f)).map((h) => ('header' in h ? h.header : undefined));
+  assert.ok(headers.every((h) => h?.cut?.includes(2)), 'the header says seq 2 was cut');
+  assert.match(be.texts(A).get(2)!, /more than the archive takes of one event/);
+  // B's refused by the route for good; A, older, still goes.
+  const { index: index2, threadsDir: dir2 } = setup();
+  new Thread(dir2, A).add(user('older'));
+  index2.catchUp(A);
+  const b = new Thread(dir2, B);
+  b.seq = 5;
+  b.add(user('newer, refused'));
+  index2.catchUp(B);
+  const be2 = new FakeBackend();
+  be2.refuseUpload = (bytes) => new TextDecoder().decode(bytes).includes(B);
+  const u = uploader({ index: index2, backend: () => be2.api });
+  await u.run();
+  assert.equal(be2.stored.get(A)!.throughSeq, 1);
+  assert.equal(u.status().state, 'up');
+  assert.equal(u.status().skipped, 1);
+  assert.match(formatArchiveUpload(u.status()), /1 left for an hour/);
+});
+
+test('a thread moved here says its gap on purpose, and a rewind across the move-in note leaves a hole said, not sealed', async () => {
+  const { index, threadsDir } = setup();
+  const t = new Thread(threadsDir, A);
+  t.add(user('on the other runner'), agent('its words'), { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' }, user('here now'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  // The other runner's file, 0 to 2, carried over by the move.
+  be.rows.push({ threadId: A, fromSeq: 0, toSeq: 2, part: 0, storageId: 'theirs', sha256: 'x' });
+  be.stored.set(A, { threadId: A, throughSeq: 2, rules: SCRUB_RULES_VERSION });
+  const u = uploader({ index, backend: () => be.api });
+  await u.run();
+  assert.ok(be.calls.includes('addText 3'), be.calls.join());
+  // Rewound across the note: the other runner's file goes (it holds the rewound text), and the hole is said.
+  t.add({ type: 'thread.rewound', fromSeq: 1, toSeq: 1 }, user('after the rewind'));
+  index.catchUp(A);
+  await u.run();
+  assert.equal(be.rows.some((r) => r.storageId === 'theirs'), false);
+  assert.ok(be.calls.includes('addText 3 gap'), be.calls.join());
+  assert.deepEqual(be.stored.get(A)!.holes, [{ from: 0, to: 2 }]);
+  assert.deepEqual([...be.texts(A).keys()], [3, 4, 6]);
 });

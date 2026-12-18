@@ -29,7 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
-import { dropTextFile, pruneTextUploads } from './archiveFiles';
+import { clearArchiveAllowed, discardTextUpload, dropTextFile, pruneTextUploads } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -374,7 +374,9 @@ async function claimable(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: 
   const leftovers =
     (await ctx.db.query('messages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
     (await ctx.db.query('shareImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
-    (await ctx.db.query('replyImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null;
+    (await ctx.db.query('replyImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
+    (await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
+    (await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) !== null;
   return mayClaim(caller, { claimedBy, leftovers, threadId });
 }
 
@@ -5306,6 +5308,8 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
   // it may be a different Mac under the same id. It gets no memory either.
   await dropRunnerLogins(ctx, runnerId);
   await clearMemoryAccess(ctx, runnerId);
+  // Nor may it upload archive text until the owner allows it again.
+  await clearArchiveAllowed(ctx, runnerId);
   await ctx.db.insert('runnerKeys', { runnerId, keyHash: await sha256(key), name: label, createdAt: now });
   // It's no longer the main key's runner: off the phone's default at once,
   // not when it next heartbeats (phone.ts mainRunner).
@@ -5351,9 +5355,10 @@ export const revokeRunnerKey = mutation({
       await ctx.db.patch(row._id, { revokedAt: Date.now() });
       n++;
     }
-    // What it shared goes with it (dropRunnerLogins), and its memory switch.
+    // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
     await dropRunnerLogins(ctx, runnerId);
     await clearMemoryAccess(ctx, runnerId);
+    await clearArchiveAllowed(ctx, runnerId);
     return n;
   },
 });
@@ -5532,6 +5537,7 @@ export const auditRemove = mutation({
           await dropRunnerLogins(ctx, row.runnerId);
           // As revokeRunnerKey does: a key made for that id later starts from never chosen.
           await clearMemoryAccess(ctx, row.runnerId);
+          await clearArchiveAllowed(ctx, row.runnerId);
           n++;
         } else {
           await ctx.db.delete(row._id);
@@ -5629,6 +5635,27 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
       if (spent()) return false;
     }
   }
+  // Its archive text (convex/archive.ts): files left of threads already
+  // gone, marks, upload tickets (their files too), then its counts, its
+  // upload switch with them.
+  for await (const r of ctx.db.query('archiveText').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
+    read(r, 1);
+    await dropTextFile(ctx, r);
+    if (spent()) return false;
+  }
+  for await (const r of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
+    read(r);
+    await ctx.db.delete('archiveMarks', r._id);
+    if (spent()) return false;
+  }
+  for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {
+    read(u, 1);
+    await discardTextUpload(ctx, u);
+    await ctx.db.delete('archiveUploads', u._id);
+    if (spent()) return false;
+  }
+  const archiveUsage = await ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  if (archiveUsage) await ctx.db.delete('archiveUsage', archiveUsage._id);
   for await (const r of ctx.db.query('usageReadings').withIndex('by_runner_account', (q) => q.eq('runnerId', runnerId))) {
     read(r);
     await ctx.db.delete('usageReadings', r._id);

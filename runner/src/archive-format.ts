@@ -13,10 +13,11 @@
 //
 // Pure and dependency-free: the runner writes with it and a Convex function
 // (the default runtime has no node:zlib) reads with it, so the inflate here
-// is plain JavaScript. Nothing deflates here: the blocks are the thread
-// index's own compressed copies (archive-index.ts `rows.z`), already made by
-// the runner's zlib, so the text in Convex is byte for byte what the local
-// index holds.
+// is plain JavaScript, and bounded: it reads files any allowed runner
+// wrote, so a header out of bounds is refused and a block inflates to no
+// more than its row says. Nothing deflates here: the blocks are the thread
+// index's own compressed copies (archive-index.ts `rows.z`), or, where the
+// values known now mask more, the runner's zlib's of the masked text.
 
 /** Bumped when the layout changes: Convex refuses a version it doesn't know. */
 export const ARCHIVE_FORMAT = 1;
@@ -42,8 +43,11 @@ export type ArchiveHeader = {
   kinds: string[];
   tools: string[];
   rows: Row[];
+  // Seqs whose text was cut short to fit (a note at the cut says so): an
+  // event bigger than one stretch may hold (archive-index.ts chunk).
+  cut?: number[];
 };
-export type ArchiveMeta = Pick<ArchiveHeader, 'rules' | 'threadId' | 'fromSeq' | 'toSeq'>;
+export type ArchiveMeta = Pick<ArchiveHeader, 'rules' | 'threadId' | 'fromSeq' | 'toSeq' | 'cut'>;
 /** A block as read back: where it is in the file (from the file's first byte). */
 export type BlockAt = { seq: number; piece: number; ts: number; kind: string; tool?: string; start: number; end: number; len: number };
 
@@ -58,7 +62,7 @@ function header(meta: ArchiveMeta, part: number, parts: number, blocks: ArchiveB
     return i;
   };
   const rows = blocks.map((b): Row => [b.seq, b.piece, b.ts, at(kinds, b.kind), b.tool === undefined ? -1 : at(tools, b.tool), b.z?.length ?? 0, b.len]);
-  const h: ArchiveHeader = { format: ARCHIVE_FORMAT, rules: meta.rules, threadId: meta.threadId, fromSeq: meta.fromSeq, toSeq: meta.toSeq, part, parts, kinds, tools, rows };
+  const h: ArchiveHeader = { format: ARCHIVE_FORMAT, rules: meta.rules, threadId: meta.threadId, fromSeq: meta.fromSeq, toSeq: meta.toSeq, part, parts, kinds, tools, rows, ...(meta.cut?.length ? { cut: meta.cut } : {}) };
   return enc.encode(JSON.stringify(h));
 }
 
@@ -82,18 +86,17 @@ function file(meta: ArchiveMeta, part: number, parts: number, blocks: ArchiveBlo
 const ROW_BYTES = 64;
 
 /**
- * The files for one stretch of a thread, each at most `maxBytes`: blocks in
- * order, a new file when the next would pass it. A block that can't fit in a
- * file of its own is the caller's to cut first (it throws). Same blocks,
- * same bytes.
+ * The files for one stretch of a thread, each at most `maxBytes` (checked
+ * on the bytes written, not estimated): blocks in order, a new file when
+ * the next would pass it. A block that can't fit in a file of its own is
+ * the caller's to cut first (it throws). Same blocks, same bytes.
  */
 export function packFiles(meta: ArchiveMeta, blocks: ArchiveBlock[], maxBytes: number): Uint8Array[] {
   const groups: ArchiveBlock[][] = [];
   let cur: ArchiveBlock[] = [];
   let size = FRONT + 512;
   for (const b of blocks) {
-    const add = (b.z?.length ?? 0) + ROW_BYTES + b.kind.length + (b.tool?.length ?? 0);
-    if (FRONT + 512 + add > maxBytes) throw new Error(`a block of ${b.z?.length ?? 0} bytes can't fit in a file of ${maxBytes}`);
+    const add = (b.z?.length ?? 0) + ROW_BYTES + 3 * (b.kind.length + (b.tool?.length ?? 0));
     if (cur.length && size + add > maxBytes) {
       groups.push(cur);
       cur = [];
@@ -103,30 +106,97 @@ export function packFiles(meta: ArchiveMeta, blocks: ArchiveBlock[], maxBytes: n
     size += add;
   }
   if (cur.length || !groups.length) groups.push(cur);
-  return groups.map((g, i) => file(meta, i, groups.length, g));
+  // The estimate is only that (a long thread id, escaped names): a file
+  // over the size is split in two until each fits.
+  const fitted: ArchiveBlock[][] = [];
+  const fit = (g: ArchiveBlock[]) => {
+    if (file(meta, 0, 1, g).length <= maxBytes) return void fitted.push(g);
+    if (g.length < 2) throw new Error(`a block of ${g[0]?.z?.length ?? 0} bytes can't fit in a file of ${maxBytes}`);
+    const half = g.length >> 1;
+    fit(g.slice(0, half));
+    fit(g.slice(half));
+  };
+  for (const g of groups) fit(g);
+  const files = fitted.map((g, i) => file(meta, i, fitted.length, g));
+  // Part numbers are a few bytes: still checked, as the route refuses a byte over.
+  for (const f of files) if (f.length > maxBytes) throw new Error(`a file of ${f.length} bytes is over ${maxBytes}`);
+  return files;
 }
 
-/** The header, or how many bytes from the front it needs to read it. Throws on a file that isn't one. */
-export function readHeader(bytes: Uint8Array): { header: ArchiveHeader; blocks: BlockAt[] } | { need: number } {
+// What a reader takes from a file before it reads a block: a header past
+// this, or rows, names or sizes out of these bounds, isn't one of ours
+// (stage 3 reads them inside Convex, from files any allowed runner wrote).
+const MAX_HEADER = 8 * 1024 * 1024;
+const MAX_ROWS = 200_000;
+const MAX_NAMES = 10_000;
+const MAX_NAME = 1000;
+const MAX_PARTS = 64;
+/** The most a block's compressed bytes may be, and what one inflates to at most. */
+const MAX_BLOCK_BYTES = 16 * 1024 * 1024;
+const MAX_TEXT_BYTES = 64 * 1024 * 1024;
+
+const isCount = (n: unknown, max = Number.MAX_SAFE_INTEGER): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= max;
+const isNames = (a: unknown): a is string[] => Array.isArray(a) && a.length <= MAX_NAMES && a.every((s) => typeof s === 'string' && s.length <= MAX_NAME);
+
+function checkHeader(h: unknown): ArchiveHeader {
+  const bad = (what: string): never => {
+    throw new Error(`not an archive text file: ${what}`);
+  };
+  if (!h || typeof h !== 'object' || Array.isArray(h)) bad('no header');
+  const x = h as Record<string, unknown>;
+  if (x.format !== ARCHIVE_FORMAT) throw new Error(`archive text format ${String(x.format)} isn't known here`);
+  if (!isCount(x.rules) || typeof x.threadId !== 'string' || x.threadId.length > 100) bad('rules or thread');
+  if (!isCount(x.fromSeq) || !isCount(x.toSeq) || x.fromSeq > x.toSeq) bad('seqs');
+  if (!isCount(x.parts, MAX_PARTS) || x.parts < 1 || !isCount(x.part) || x.part >= x.parts) bad('parts');
+  if (!isNames(x.kinds) || !isNames(x.tools)) bad('names');
+  if (x.cut !== undefined && !(Array.isArray(x.cut) && x.cut.length <= MAX_ROWS && x.cut.every((n) => isCount(n)))) bad('cut');
+  const kinds = x.kinds as string[];
+  const tools = x.tools as string[];
+  if (!Array.isArray(x.rows) || x.rows.length > MAX_ROWS) bad('rows');
+  for (const r of x.rows as unknown[]) {
+    if (!Array.isArray(r) || r.length !== 7) bad('a row');
+    const [seq, piece, ts, kind, tool, z, len] = r as unknown[];
+    if (!isCount(seq) || !isCount(piece) || !isCount(ts) || !isCount(kind, kinds.length - 1) || !(tool === -1 || isCount(tool, tools.length - 1)) || !isCount(z, MAX_BLOCK_BYTES) || !isCount(len, MAX_TEXT_BYTES)) bad('a row');
+  }
+  return h as ArchiveHeader;
+}
+
+/**
+ * The header, or how many bytes from the front it needs to read it. Throws
+ * on a file that isn't one, or whose header is out of bounds; with
+ * `fileSize` (the stored file's), on blocks that don't end at its end.
+ */
+export function readHeader(bytes: Uint8Array, fileSize?: number): { header: ArchiveHeader; blocks: BlockAt[] } | { need: number } {
   if (bytes.length < FRONT) return { need: FRONT };
   for (let i = 0; i < MAGIC.length; i++) if (bytes[i] !== MAGIC.charCodeAt(i)) throw new Error('not an archive text file');
   const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(MAGIC.length);
+  if (n > MAX_HEADER) throw new Error(`not an archive text file: a header of ${n} bytes`);
   if (bytes.length < FRONT + n) return { need: FRONT + n };
-  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(FRONT, FRONT + n))) as ArchiveHeader;
-  if (header.format !== ARCHIVE_FORMAT) throw new Error(`archive text format ${String(header.format)} isn't known here`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes.subarray(FRONT, FRONT + n)));
+  } catch {
+    throw new Error('not an archive text file: its header is not JSON');
+  }
+  const header = checkHeader(parsed);
   let at = FRONT + n;
   const blocks = header.rows.map(([seq, piece, ts, kind, tool, z, len]): BlockAt => {
-    const b: BlockAt = { seq, piece, ts, kind: header.kinds[kind] ?? '', ...(tool >= 0 ? { tool: header.tools[tool] } : {}), start: at, end: at + z, len };
+    const b: BlockAt = { seq, piece, ts, kind: header.kinds[kind]!, ...(tool >= 0 ? { tool: header.tools[tool]! } : {}), start: at, end: at + z, len };
     at += z;
     return b;
   });
+  if (fileSize !== undefined && at !== fileSize) throw new Error(`not an archive text file: its blocks end at ${at}, the file at ${fileSize}`);
   return { header, blocks };
 }
 
-/** A block's text from its bytes (`file.subarray(start, end)`, or a range fetch of them). */
-export function blockText(z: Uint8Array): string {
+/**
+ * A block's text from its bytes (`file.subarray(start, end)`, or a range
+ * fetch of them). With `len` (its header row's), it inflates to no more
+ * than that many characters can take.
+ */
+export function blockText(z: Uint8Array, len?: number): string {
   // A byte-order mark at the start is the text's own (a file read whole), kept as the index has it.
-  return z.length ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(inflateRaw(z)) : '';
+  return z.length ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(inflateRaw(z, len === undefined ? MAX_TEXT_BYTES : Math.min(MAX_TEXT_BYTES, 3 * len))) : '';
 }
 
 // ---- Raw DEFLATE (RFC 1951), inflate only, in plain JavaScript.
@@ -161,17 +231,19 @@ function fixedTrees(): { lit: Tree; dist: Tree } {
   return fixed;
 }
 
-/** Inflates raw DEFLATE data. Throws on data that isn't. */
-export function inflateRaw(src: Uint8Array): Uint8Array {
+/** Inflates raw DEFLATE data, to at most `maxOut` bytes. Throws on data that isn't, or that would be more. */
+export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array {
   let pos = 0;
   let bitBuf = 0;
   let bitCnt = 0;
-  let out = new Uint8Array(Math.max(1024, src.length * 4));
+  let out = new Uint8Array(Math.min(maxOut, Math.max(1024, src.length * 4)));
   let n = 0;
   const need = (k: number) => {
     if (n + k <= out.length) return;
-    let size = out.length * 2;
+    if (n + k > maxOut) throw new Error(`inflate: more than ${maxOut} bytes`);
+    let size = Math.max(1024, out.length * 2);
     while (size < n + k) size *= 2;
+    size = Math.min(maxOut, size);
     const grown = new Uint8Array(size);
     grown.set(out.subarray(0, n));
     out = grown;

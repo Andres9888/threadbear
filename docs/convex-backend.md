@@ -630,18 +630,21 @@ experiment. The runner uploads each thread's scrubbed text as files in
 `convex/archiveFiles.ts`):
 
 - `archiveUploads`: one-hour tickets from `archive:textUploadUrl` for
-  the `/archive/upload` route, kept by hash; unused or unattached ones
-  and their files are swept by `pruneTextUploads` from `pruneFiles`.
+  the `/archive/upload` route, kept by hash for a day whatever becomes of
+  their file (the hourly count of 600 counts them); unattached files are
+  swept by `pruneTextUploads` from `pruneFiles`.
 - `archiveText`: one row per file (thread, sequence range, part of
   parts, rules and format versions, real size from `_storage`). In
   `storageInUse`, cleared with the thread (`clearRows`, file and all),
-  carried by a move (`rehomeText`).
-- `archiveMarks`: each thread's "uploaded up to" sequence number and
-  rules version. `addText` accepts only a range starting after it.
-- `archiveUsage`: bytes and files per runner; the deployment total is
-  their sum, capped at 700 MiB (`ARCHIVE_CAP_BYTES`). A runner key
-  uploads only once `archive:allowTextUploads` (owner only) allows it,
-  up to 300 MiB. None of it counts against the picture allowance.
+  carried by a move (`rehomeText`), purged with its runner.
+- `archiveMarks`: each thread's "uploaded up to" sequence number, rules
+  version and `holes` (stretches nobody will upload again). `addText`
+  accepts only a range starting just after it, or further with `gap`.
+- `archiveUsage`: bytes (each file at least 16 KiB) and files per runner;
+  the deployment total is their sum, capped at 700 MiB and 50,000 files.
+  A runner key uploads only once `archive:allowTextUploads` (owner only)
+  allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
+  key loses that. None of it counts against the picture allowance.
 
 Files are never served by URL. Box keys get none of these calls.
 

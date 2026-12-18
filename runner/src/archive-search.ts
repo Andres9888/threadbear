@@ -49,7 +49,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'status' }
   | { kind: 'uploadState' }
   | { kind: 'clearRedo'; threadId: string; redo: number }
-  | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number }
+  | { kind: 'sent'; marks: [string, number][] }
+  | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
 // tb status's: whether it's up, and how far it's got.
@@ -351,7 +352,17 @@ export class ArchiveSearch implements ArchiveToolControl {
           state: () => this.index.call<{ threads: UploadState[]; excluded: string[] }>({ kind: 'uploadState' }, 30_000),
           chunk: (a) => this.index.call<BuiltChunk | undefined>({ kind: 'chunk', ...a }, 60_000),
           clearRedo: (threadId, redo) => this.index.call<void>({ kind: 'clearRedo', threadId, redo }, 30_000),
+          sent: (marks) => this.index.call<void>({ kind: 'sent', marks }, 30_000),
         },
+        // Private now, asked as it's about to go (the sweep, a minute apart,
+        // takes it out of the index too): never uploaded, and dropped.
+        isPrivate: (id) => {
+          if (this.excluded.has(id)) return true;
+          if (this.deps.isPrivate?.(id) !== true) return false;
+          this.exclude(id);
+          return true;
+        },
+        mine: () => new Set(this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)),
       });
     }
   }

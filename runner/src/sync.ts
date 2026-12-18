@@ -40,7 +40,7 @@ import { extForMediaType, MAX_PHONE_VIDEO_BYTES, readVideoInfo, sniffImage, type
 import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
-import type { AddTextAnswer, ArchiveTextBackend } from './archive-upload.ts';
+import type { AddTextAnswer, DropAnswer, ArchiveTextBackend } from './archive-upload.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
@@ -3407,7 +3407,7 @@ export class ConvexSync {
       uploadUrl: async () => (await post('mutation', 'archive:textUploadUrl', {})) as string,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
       addText: async (a) => (await post('mutation', 'archive:addText', a)) as AddTextAnswer,
-      dropText: async (threadId, fromSeq) => (await post('mutation', 'archive:dropText', { threadId, fromSeq })) as { throughSeq: number },
+      dropText: async (threadId, fromSeq) => (await post('mutation', 'archive:dropText', { threadId, fromSeq })) as DropAnswer,
       marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
     };
   }

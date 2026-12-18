@@ -508,9 +508,11 @@ stops offering Agent Archive's thread search.
    "The files", after test 1. **Built 18 Dec 2026** (API 151), behind
    `archiveSearch` like stage 1. What turned out different:
    - Files are built from stage 1's index rows, not from `events.ndjson`
-     again: each row's compressed text is the file's block as it is, so
-     what goes up is exactly what the local index holds and leaves out
-     the same threads (private, withheld, unfinished tools). A thread is
+     again, so what goes up is what the local index holds and leaves out
+     the same threads (private, withheld, unfinished tools). Each piece is
+     masked again with the values known as the file is built (as the
+     index's own answers are), and its compressed text used as it is when
+     that changes nothing. A thread is
      uploaded only up to its "settled" sequence number (before its oldest
      still-open tool), and a live thread waits until its turn ends, a
      chunk is full or two minutes pass with nothing new.
@@ -525,7 +527,9 @@ stops offering Agent Archive's thread search.
      scrubbed text whole would be 48.0 MB (25.9%, the plan's 26.5%), so
      one block per event costs about half as much again; that's the
      price of fetching a few KB per hit. Building the files took 0.7 s
-     once the index existed, and all 108,312 blocks read back identical
+     once the index existed (before the review's change below that masks
+     each piece again as its file is built, which inflates every piece once
+     more; not measured since), and all 108,312 blocks read back identical
      to the index's text.
    - Every key, the owner's too, uploads through its own route
      (`/archive/upload`, one-hour tickets) and is counted at the file's
@@ -542,6 +546,63 @@ stops offering Agent Archive's thread search.
      redaction rules drop the thread's files from that point and upload
      again. Older threads are uploaded newest first, four chunks a pass,
      and pick up where they stopped after a restart.
+   - What two reviews (Gemini Neon and Opus, 18 Dec) found, and what
+     changed for it:
+     - A secret value learned after text was indexed went up unmasked.
+       Now every piece is masked as its file is built, and when the
+       runner learns values, the index worker looks for the new ones in
+       every piece of every thread up to how far the archive may hold it
+       (`sent`, set as a stretch is built and from Convex's marks), a
+       slice at a time before the backfill; a thread where one is found
+       is marked to redo from that seq, so its files are dropped and sent
+       again masked. Which values it has looked for is kept as sha256s in
+       the index's `meta`, never the values, and a value no longer known
+       is forgotten so it's looked for again if it comes back. It costs
+       one look through everything uploaded per batch of new values (the
+       first time stage 2 runs, nothing is uploaded yet, so nothing). An
+       index built again (a format or rules change) marks every thread
+       that had text uploaded to redo, as its rebuilt rows no longer show
+       what was sent.
+     - dropText takes out 200 files a call; the runner calls it until it
+       says there's no more, and only then forgets the redo or the mark.
+       It drops by who has the thread now, so mid-move the new runner's
+       drop takes out the old one's files; a private thread is dropped
+       once per start for each of this runner's private threads, whatever
+       the cached marks say; a redo always asks the backend. Whether a
+       thread is private is asked again just before each stretch goes.
+     - A replaced, revoked or audited-away runner key loses its
+       `allowTextUploads`; `tb runner revoke --purge` takes its archive
+       rows, files, tickets and counts; leftover archive text keeps a
+       thread id from another runner key.
+     - Ticket rows stay their day whatever happens to their file, so a
+       discard or a drop never gives back a place in the 600 URLs an
+       hour. A file counts as at least 16 KB, and a runner key may hold at
+       most 20,000 files (the deployment 50,000); an empty upload is
+       refused. A runner key not allowed can't write a mark and isn't
+       shown the deployment's total; the cap is looked at again when a
+       stretch is named.
+     - One very big event stalled the whole upload: an event now puts at
+       most 16 MB compressed in Convex (the rest is a note and its seq is
+       in the header's `cut`), a stretch closes past one file's worth of
+       bytes, every file's real size is checked before any goes, a
+       stretch the backend can't take is answered `refused` with its files
+       deleted (a throw would have kept them), and a thread whose upload
+       fails for a reason of its own is left an hour (`tb status` counts
+       them) while the rest go on.
+     - addText's same-stretch check let a stretch overlapping a file in;
+       now a stretch must start just past the mark, never over a file
+       still there, or say `gap` (only a thread moved here does), which
+       the mark records in `holes`, as it does a file a move had no room
+       for. A rewind across a move-in note drops the other runner's file
+       that holds it, and that stretch is a hole said, not text lost
+       silently: this runner can't send it again, as only the other knew
+       its secrets.
+     - The reader stage 3 runs inside Convex checks a header's bounds and
+       inflates a block to no more than its row's length allows.
+     - A runner key not allowed yet waits plainly (`tb status`: waiting
+       for the main Mac to allow it) instead of failing every half hour.
+     - addText and dropText take only thread ids, and the owner key can't
+       upload for an id with no thread.
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

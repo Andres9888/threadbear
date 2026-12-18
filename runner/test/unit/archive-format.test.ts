@@ -108,3 +108,52 @@ test("the plain-JavaScript inflate reads what zlib writes: every level, stored b
   assert.throws(() => inflateRaw(new Uint8Array([0xff, 0xff, 0xff])));
   assert.throws(() => inflateRaw(new Uint8Array(zlib.deflateRawSync(text)).subarray(0, 40)), /ends early|bad/);
 });
+
+test('what a reader in Convex takes on trust is bounded: an inflate past its size stops, a header out of bounds is refused', () => {
+  // A block of zeros that would inflate to 100 MB: stopped at the cap, or at what its row's length allows.
+  const bomb = new Uint8Array(zlib.deflateRawSync(Buffer.alloc(100 * 1024 * 1024)));
+  assert.throws(() => inflateRaw(bomb), /more than/);
+  assert.throws(() => blockText(bomb, 1000), /more than 3000 bytes/);
+  assert.equal(blockText(z('café'), 4), 'café', 'its own length is room enough');
+  // A header length past any real one.
+  const front = new Uint8Array(12);
+  front.set(new TextEncoder().encode('TBTEXT1\n'));
+  new DataView(front.buffer).setUint32(8, 0xffffffff);
+  assert.throws(() => readHeader(front), /a header of 4294967295 bytes/);
+  // Fields out of bounds, or rows that don't add up.
+  const [f] = packFiles(META, [block(10, 'hello')], 1 << 20);
+  const n = new DataView(f!.buffer, f!.byteOffset).getUint32(8);
+  const doc = JSON.parse(new TextDecoder().decode(f!.subarray(12, 12 + n)));
+  const withHeader = (h: unknown) => {
+    const body = new TextEncoder().encode(JSON.stringify(h));
+    const out = new Uint8Array(12 + body.length);
+    out.set(f!.subarray(0, 8));
+    new DataView(out.buffer).setUint32(8, body.length);
+    out.set(body, 12);
+    return out;
+  };
+  for (const bad of [
+    { ...doc, rows: 'x' },
+    { ...doc, rows: [[10, 0, 1, 5, -1, 3, 5]] },
+    { ...doc, rows: [[10, 0, 1, 0, 7, 3, 5]] },
+    { ...doc, rows: [[10, 0, 1, 0, -1, -3, 5]] },
+    { ...doc, rows: [[10, 0, 1, 0, -1, 1e12, 5]] },
+    { ...doc, kinds: [1] },
+    { ...doc, part: 3, parts: 2 },
+    { ...doc, fromSeq: 9, toSeq: 2 },
+  ]) {
+    assert.throws(() => readHeader(withHeader(bad)), /not an archive text file/, JSON.stringify(bad).slice(0, 120));
+  }
+  // Blocks that end anywhere but at the stored file's end.
+  assert.ok('header' in readHeader(f!, f!.length));
+  assert.throws(() => readHeader(f!, f!.length + 1), /blocks end at/);
+});
+
+test('every file is under the size by its bytes, not the estimate: names that grow in JSON split the stretch further', () => {
+  // Kinds of control characters, six bytes each once JSON-escaped.
+  const blocks = Array.from({ length: 50 }, (_, i) => block(i, crypto.randomBytes(400).toString('base64'), 0, `${'\u0001'.repeat(200)}${i}`));
+  const max = 64 * 1024;
+  const files = packFiles(META, blocks, max);
+  for (const f of files) assert.ok(f.length <= max, `a file of ${f.length}`);
+  assert.deepEqual(readBack(files).map((b) => b.seq), blocks.map((b) => b.seq));
+});

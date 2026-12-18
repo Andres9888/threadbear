@@ -692,7 +692,7 @@
 //    it in a block as it does for its own runner's. The ask's `action` still
 //    says all of it, for an app that draws the words alone. An older runner
 //    sends none, and an older backend gets the asks without.
-// 151: the archive's text files (archive.ts; docs/protocol/archive.md):
+// 151: the archive's text files (archive.ts; docs/protocol/keys.md, "Archive text"):
 //    archive:textUploadUrl, the /archive/upload route, archive:addText,
 //    dropText, textMarks and the owner's allowTextUploads, with tables of
 //    their own (archiveUploads, archiveText, archiveMarks, archiveUsage).

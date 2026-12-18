@@ -438,9 +438,9 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `projectIcons` | its own | `runnerId` |
 | `setProjectIcon` | its own | `runnerId`, and the file no other runner's row uses |
 | `iconUploadUrl` | any runner | a one-use URL, tied to the key that asked, that records the upload as its runner's; 300 an hour, 10 MB a file, 200 MB an hour |
-| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file (archive.md), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size against the archive's own allowance and cap |
+| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size against the archive's own allowance and cap |
 | `addText` | its own | `runnerId`; one stretch of the thread's text: the thread its runner's, the files its own unnamed archive uploads, starting past the thread's mark (API 151) |
-| `dropText` | its own | `runnerId`; the thread's text from a seq on, on its own thread only (API 151) |
+| `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
 | `setAccounts` | its own | `runnerId`; each reading read no later than now, resets no further off than their window allows |
@@ -807,39 +807,63 @@ runner, the phone and the website never do, and see no change.
   text as raw DEFLATE. Nothing a reader needs is at the end of a file, as
   Convex refuses a suffix range. A stretch too big for one file (10 MB) goes
   as several `part`s in one `addText`; a single piece too big for any file
-  goes as a note saying it stays on the runner.
+  goes as a note saying it stays on the runner, and an event's text past
+  16 MB compressed as one note, its seq in the header's `cut`. Each piece
+  is masked again with the values the runner knows as the file is built.
+  A reader checks the header's bounds before trusting it (`readHeader`) and
+  inflates a block to no more than its row's length allows.
 - **Uploading.** `archive:textUploadUrl({ key, runnerId })` gives a
   one-use URL on `/archive/upload` (any key but a box's; a runner key's
   only once the owner has called `archive:allowTextUploads({ key,
   runnerId, allowed })`). The route claims the ticket before reading the
   body, stores the file, records it (`archiveUploads`) and counts its real
-  size in `archiveUsage` (the archive's own allowance: never
-  `runnerStorage`, the pictures'). 429 at the deployment's cap (700 MB to
-  start) or a runner key's allowance (300 MB); a runner then waits and says
-  so in `tb status`. An upload no row names a day later is deleted and given
-  back (`sync:pruneFiles`), whichever key made it.
+  size, at least 16 KB, in `archiveUsage` (the archive's own allowance:
+  never `runnerStorage`, the pictures'). An empty body is refused. 429 at
+  the deployment's cap (700 MB or 50,000 files to start) or a runner key's
+  allowance (300 MB, 20,000 files); a runner then waits and says so in `tb
+  status`. An upload no row names a day later is deleted and given back
+  (`sync:pruneFiles`), whichever key made it. A ticket's row stays its day
+  whatever happens to its file, so deleting one never gives back a place in
+  the 600 an hour. Replacing, revoking or auditing away a runner key clears
+  its `allowTextUploads`, as it does its memory switch.
 - **Recording.** `archive:addText({ key, runnerId, threadId, fromSeq,
-  toSeq, rules, format, events, files: [{ storageId, sha256 }] })`: the
-  thread must be the runner's (`ownThread`, so the owner key is fenced off
-  a runner key's), the files its own unnamed uploads, and `fromSeq` past
-  the thread's mark (`archiveMarks`). Answers `{ ok, throughSeq, usage }`;
-  the same stretch again answers ok and deletes the repeat's files;
-  `{ stale, throughSeq }` for one at or before the mark; `{ closed }` while
-  the thread's rows are being cleared; `{ refused }` for another runner's
-  thread. Files not kept are deleted. No files: the mark moves alone (a
-  stretch whose events make no text).
+  toSeq, rules, format, events, files: [{ storageId, sha256 }], gap? })`:
+  the thread must exist and be the runner's (`ownThread`, so the owner key
+  is fenced off a runner key's), the files its own unnamed uploads, and
+  `fromSeq` just past the thread's mark (`archiveMarks`), or further with
+  `gap: true` (a thread moved here: what came before its move-in note isn't
+  this runner's to upload), which the mark records in `holes`. Answers `{
+  ok, throughSeq, usage }`; the same stretch again answers ok and deletes
+  the repeat's files; `{ stale, throughSeq }` for one at or before the
+  mark, past it without `gap`, or over a file still there; `{ closed }`
+  while the thread's rows are being cleared; `{ refused }` for another
+  runner's thread or a stretch out of bounds (an unknown format, more than
+  16 files, an id that isn't a thread's); `{ notAllowed }` for a runner key
+  the owner hasn't allowed, files or none; `{ over }` when the cap or
+  allowance, looked at again then, is passed. Every answer deletes the
+  files it doesn't keep. No files: the mark moves alone (a stretch whose
+  events make no text). `usage.total`, the deployment's, is only shown to a
+  runner that may upload.
 - **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq })`
   deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
-  tool withheld after it went up, older scrub rules, or from 0 a thread
-  made private); a mark still at `fromSeq` or past says there's more.
+  tool withheld after it went up, older scrub rules, a secret value learned
+  since, or from 0 a thread made private), 200 files a call, a stretch's
+  parts together: `{ throughSeq, more }`, and the runner calls again while
+  `more`. By who has the thread now (`ownThread`), not whose the files
+  are, so mid-move the new runner's drop takes out what the old one's
+  upload left; `{ refused }` for a thread that isn't the caller's.
 - **Marks.** `archive:textMarks({ key, runnerId, cursor? })`: the runner's
   marks a page at a time, with its usage and the deployment's total and cap.
 - **Lifecycle.** `archiveText` is among the tables a thread clear empties
   (its files and bytes go too, and its mark) and a move carries to the new
   runner, charged to that runner's archive allowance; one with no room for
-  a file drops it. The mark moves with the thread, and the new runner never
+  a file drops it, and its stretch goes into the mark's `holes`. The mark
+  moves with the thread, and the new runner never
   uploads what came before its "Moved from" note: only the old runner knew
   those events' secrets. `storageInUse` counts an archive file as in use.
+  `tb runner revoke --purge` takes a runner's archive rows, files, tickets
+  and counts too, and leftover archive text keeps a thread id from being
+  another runner key's to claim.
 - **Reading.** Nothing hands out a file's link. Stage 2 reads nothing back;
   stage 3's search reads byte ranges inside Convex.
 

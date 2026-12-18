@@ -1,5 +1,5 @@
 // The archive's text (API 151; docs/archive-search-plan.md stage 2, and
-// docs/protocol/archive.md): each runner uploads its threads' scrubbed
+// docs/protocol/keys.md, "Archive text"): each runner uploads its threads' scrubbed
 // events as files (runner/src/archive-format.ts), with a row a file here and
 // a mark of how far each thread is uploaded. Only runners with the
 // archiveSearch experiment on call any of it; with none, its tables stay
@@ -8,8 +8,9 @@
 //
 // Uploads go through their own route (convex/http.ts /archive/upload) for
 // every key, the owner's too, so each is recorded (archiveUploads), counted
-// at its real size against the archive's own allowance and the deployment's
-// cap (archiveFiles.ts), and deleted if nothing names it within a day. A
+// at its real size (at least MIN_TEXT_CHARGE) against the archive's own
+// allowance and the deployment's cap (archiveFiles.ts), and deleted if
+// nothing names it within a day. A
 // box key calls none of it (runnerAccess.ts BOX_CALLS), and a runner key
 // uploads only once the owner allows it (allowTextUploads).
 //
@@ -19,27 +20,37 @@ import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } fr
 import type { Doc } from './_generated/dataModel';
 import { actAs, checkRunnerId, forbidden, hasAllowance, isSeq, runnerAuth, sha256 } from './lib';
 import { closedId, MAX_RUNNER_UPLOAD_BYTES, ownThread } from './sync';
+import { isThreadId, type Caller } from './runnerAccess';
 import { newClaim, UPLOAD_CLAIM_MS } from './uploads';
-import { ARCHIVE_CAP_BYTES, archiveRoom, archiveTotal, archiveUsageRow, countArchive, discardTextUpload, dropTextFile, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS } from './archiveFiles';
+import { ARCHIVE_CAP_BYTES, archiveRoom, archiveTotal, archiveUsageRow, countArchive, discardTextUpload, dropTextFile, holesThrough, RUNNER_ARCHIVE_BYTES, TEXT_TICKET_MS, textCharge, withHole } from './archiveFiles';
 import { ARCHIVE_FORMAT } from '../runner/src/archive-format';
 
 // A runner's upload URLs an hour (a file is about a megabyte of text, so
-// this is far past a busy hour, and a backfill's pace).
+// this is far past a busy hour, and a backfill's pace). Every ticket counts
+// for its day, whatever became of its file (archiveFiles.ts).
 const TEXT_UPLOADS_PER_HOUR = 600;
 // Files in one stretch (one event's text can be bigger than one file), and events.
 const MAX_PARTS = 16;
 const MAX_EVENTS = 100_000;
 const MARKS_PAGE = 500;
+// Files a dropText takes out a call (a stretch's parts all together, so a few more at most).
 const DROP_ROWS = 200;
 
 const later = (message: string) => new ConvexError({ kind: 'retryLater', message });
 
-const usageOut = v.object({ bytes: v.number(), files: v.number(), total: v.number(), cap: v.number(), allowance: v.number() });
+const usageOut = v.object({ bytes: v.number(), files: v.number(), total: v.optional(v.number()), cap: v.number(), allowance: v.number() });
 
-async function usageOf(ctx: QueryCtx | MutationCtx, runnerId: string) {
+// Whether the runner pays from an allowance of its own (a runner key's, or
+// a runner the owner key acts for that has one), and whether it may.
+async function chargedFor(ctx: QueryCtx | MutationCtx, caller: Caller, runnerId: string): Promise<boolean> {
+  return !caller.owner || (await hasAllowance(ctx, runnerId));
+}
+
+// Its usage; the deployment's total only to one that may upload (it says how much everyone else stores).
+async function usageOf(ctx: QueryCtx | MutationCtx, runnerId: string, charged: boolean) {
   const row = await archiveUsageRow(ctx, runnerId);
-  const charged = await hasAllowance(ctx, runnerId);
-  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, total: await archiveTotal(ctx), cap: ARCHIVE_CAP_BYTES, allowance: !charged ? ARCHIVE_CAP_BYTES : row?.allowed ? RUNNER_ARCHIVE_BYTES : 0 };
+  const allowed = !charged || row?.allowed === true;
+  return { bytes: row?.bytes ?? 0, files: row?.files ?? 0, ...(allowed ? { total: (await archiveTotal(ctx)).bytes } : {}), cap: ARCHIVE_CAP_BYTES, allowance: !charged ? ARCHIVE_CAP_BYTES : allowed ? RUNNER_ARCHIVE_BYTES : 0 };
 }
 
 // A one-use URL on the archive's own route for one file.
@@ -49,9 +60,9 @@ export const textUploadUrl = mutation({
   handler: async (ctx, { key, runnerId }) => {
     const caller = await runnerAuth(ctx, key, 'textUploadUrl');
     await actAs(ctx, caller, runnerId);
-    const charged = !caller.owner || (await hasAllowance(ctx, runnerId));
+    const charged = await chargedFor(ctx, caller, runnerId);
     if (charged && (await archiveUsageRow(ctx, runnerId))?.allowed !== true) throw forbidden('upload archive text until the main Mac allows it for this runner');
-    if (!(await archiveRoom(ctx, runnerId, 0, charged))) throw later("The archive is at its cap (or this runner's allowance); nothing more uploads for now.");
+    if (!(await archiveRoom(ctx, runnerId, textCharge(0), charged))) throw later("The archive is at its cap (or this runner's allowance); nothing more uploads for now.");
     const now = Date.now();
     const recent = await ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId).gte('issuedAt', now - TEXT_TICKET_MS)).take(TEXT_UPLOADS_PER_HOUR);
     if (recent.length >= TEXT_UPLOADS_PER_HOUR) throw new ConvexError({ kind: 'rateLimited', message: `This runner has had ${TEXT_UPLOADS_PER_HOUR} archive upload URLs in the last hour; try again later.` });
@@ -79,7 +90,7 @@ async function ticketRow(ctx: MutationCtx, ticket: string) {
 }
 
 // Whether the ticket's runner pays from an allowance of its own (a runner key's).
-async function chargedFor(ctx: MutationCtx, row: Doc<'archiveUploads'>): Promise<boolean> {
+async function ticketCharged(ctx: MutationCtx, row: Doc<'archiveUploads'>): Promise<boolean> {
   return Boolean(row.keyId) || (await hasAllowance(ctx, row.runnerId));
 }
 
@@ -94,7 +105,7 @@ export const claimTextUpload = internalMutation({
     if (!row || row.usedAt || row.issuedAt <= now - TEXT_TICKET_MS) return false;
     const claim = newClaim();
     await ctx.db.patch('archiveUploads', row._id, { usedAt: now, claim });
-    if (!(await archiveRoom(ctx, row.runnerId, 0, await chargedFor(ctx, row)))) {
+    if (!(await archiveRoom(ctx, row.runnerId, textCharge(0), await ticketCharged(ctx, row)))) {
       await ctx.db.patch('archiveUploads', row._id, { claim: undefined });
       return 'later';
     }
@@ -103,9 +114,10 @@ export const claimTextUpload = internalMutation({
 });
 
 // /archive/upload's last step: the file is the ticket's runner's, counted
-// at the size that arrived. False (the route deletes it): not this
-// request's claim, the key revoked meanwhile, too big or no file. "later":
-// it would pass the cap or the allowance (429), and the runner tries again.
+// at the size that arrived (at least MIN_TEXT_CHARGE). False (the route
+// deletes it): not this request's claim, the key revoked meanwhile, empty,
+// too big or no file. "later": it would pass the cap or the allowance
+// (429), and the runner tries again.
 export const finishTextUpload = internalMutation({
   args: { ticket: v.string(), claim: v.string(), storageId: v.optional(v.id('_storage')), bytes: v.number() },
   returns: v.union(v.boolean(), v.literal('later')),
@@ -113,10 +125,10 @@ export const finishTextUpload = internalMutation({
     const row = await ticketRow(ctx, ticket);
     if (!row || !claim || row.claim !== claim || !row.usedAt || row.usedAt <= Date.now() - UPLOAD_CLAIM_MS) return false;
     await ctx.db.patch('archiveUploads', row._id, { claim: undefined });
-    if (!storageId || !(bytes >= 0) || bytes > MAX_RUNNER_UPLOAD_BYTES) return false;
-    if (!(await archiveRoom(ctx, row.runnerId, bytes, await chargedFor(ctx, row)))) return 'later';
+    if (!storageId || !(bytes > 0) || bytes > MAX_RUNNER_UPLOAD_BYTES) return false;
+    if (!(await archiveRoom(ctx, row.runnerId, textCharge(bytes), await ticketCharged(ctx, row)))) return 'later';
     await ctx.db.patch('archiveUploads', row._id, { storageId, bytes });
-    await countArchive(ctx, row.runnerId, bytes, 1);
+    await countArchive(ctx, row.runnerId, textCharge(bytes), 1);
     return true;
   },
 });
@@ -127,26 +139,28 @@ const addAnswer = v.union(
   v.object({ closed: v.literal(true) }),
   v.object({ stale: v.literal(true), throughSeq: v.number() }),
   v.object({ refused: v.string() }),
+  v.object({ notAllowed: v.literal(true) }),
+  v.object({ over: v.literal(true) }),
 );
 
 /**
  * One stretch of a thread, fromSeq..toSeq, in `files` (in order; none when
  * nothing in it is kept): each must be an upload of this runner's through
  * /archive/upload not yet named. The thread must be the runner's, and the
- * stretch must start past its mark (a gap is a stretch another runner had,
- * before a move). The same stretch again (an answer lost) is answered ok
- * and its new files deleted. Whatever isn't kept is deleted.
+ * stretch must start just past its mark, or past it with `gap` (a stretch
+ * another runner had, before a move), which the mark records as a hole.
+ * The same stretch again (an answer lost) is answered ok and its new files
+ * deleted. Every answer but a throw deletes whatever it doesn't keep: a
+ * stretch it can't take is `refused`, not an error, so its files go too.
  */
 export const addText = mutation({
-  args: { key: v.string(), runnerId: v.string(), threadId: v.string(), fromSeq: v.number(), toSeq: v.number(), rules: v.number(), format: v.number(), events: v.number(), files: v.array(fileArg) },
+  args: { key: v.string(), runnerId: v.string(), threadId: v.string(), fromSeq: v.number(), toSeq: v.number(), rules: v.number(), format: v.number(), events: v.number(), files: v.array(fileArg), gap: v.optional(v.boolean()) },
   returns: addAnswer,
   handler: async (ctx, { key, ...a }) => {
     const caller = await runnerAuth(ctx, key, 'addText');
     await actAs(ctx, caller, a.runnerId);
-    if (!isSeq(a.fromSeq) || !isSeq(a.toSeq) || a.fromSeq > a.toSeq || !isSeq(a.rules) || !isSeq(a.events) || a.events > MAX_EVENTS || a.files.length > MAX_PARTS || a.files.some((f) => !/^[0-9a-f]{64}$/.test(f.sha256))) {
-      throw new ConvexError({ kind: 'badArgs', message: 'a stretch of archive text out of bounds' });
-    }
-    if (a.format !== ARCHIVE_FORMAT) throw new ConvexError({ kind: 'badArgs', message: `archive text format ${a.format} isn't known to this backend` });
+    // Past this many it's no runner of ours: refused, and pruneTextUploads has its files in a day.
+    if (a.files.length > 4 * MAX_PARTS) throw new ConvexError({ kind: 'badArgs', message: 'too many files for one stretch' });
     // Only this runner's own unnamed uploads are its to name, or to delete.
     const uploads: Doc<'archiveUploads'>[] = [];
     for (const f of a.files) {
@@ -157,71 +171,120 @@ export const addText = mutation({
     const discard = async () => {
       for (const u of uploads) await discardTextUpload(ctx, u);
     };
+    if (!isThreadId(a.threadId) || !isSeq(a.fromSeq) || !isSeq(a.toSeq) || a.fromSeq > a.toSeq || !isSeq(a.rules) || !isSeq(a.events) || a.events > MAX_EVENTS || a.files.length > MAX_PARTS || a.files.some((f) => !/^[0-9a-f]{64}$/.test(f.sha256))) {
+      await discard();
+      return { refused: 'a stretch of archive text out of bounds' };
+    }
+    if (a.format !== ARCHIVE_FORMAT) {
+      await discard();
+      return { refused: `archive text format ${a.format} isn't known to this backend` };
+    }
+    const charged = await chargedFor(ctx, caller, a.runnerId);
+    const usage = await archiveUsageRow(ctx, a.runnerId);
+    if (charged && usage?.allowed !== true) {
+      await discard();
+      return { notAllowed: true as const };
+    }
     if (await closedId(ctx, a.threadId)) {
       await discard();
       return { closed: true as const };
     }
-    if ((await ownThread(ctx, caller, a.threadId)) !== 'yes') {
+    // A thread that's there, and this runner's (the owner key too: no text for an id with no thread).
+    const row = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', a.threadId)).unique();
+    if (!row || (await ownThread(ctx, caller, a.threadId)) !== 'yes') {
       await discard();
       return { refused: "not this runner's thread" };
     }
     const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', a.threadId)).first();
-    if (mark && a.fromSeq <= mark.throughSeq) {
-      const had = await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', a.threadId).eq('fromSeq', a.fromSeq)).take(MAX_PARTS + 1);
-      const same = had.length === a.files.length && had.every((r, i) => r.toSeq === a.toSeq && r.sha256 === a.files[i]!.sha256);
+    const expected = (mark?.throughSeq ?? -1) + 1;
+    // The file that starts last at or before this stretch's end: one reaching into the stretch overlaps it.
+    const before = await ctx.db
+      .query('archiveText')
+      .withIndex('by_thread_seq', (q) => q.eq('threadId', a.threadId).lte('fromSeq', a.toSeq))
+      .order('desc')
+      .first();
+    if (mark && a.fromSeq < expected) {
+      // An answer lost: the same files at the same place, or nothing where nothing is.
+      const had = a.files.length ? await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', a.threadId).eq('fromSeq', a.fromSeq)).take(MAX_PARTS + 1) : [];
+      const same = a.files.length
+        ? had.length === a.files.length && had.every((r, i) => r.toSeq === a.toSeq && r.sha256 === a.files[i]!.sha256)
+        : mark.throughSeq >= a.toSeq && (!before || before.toSeq < a.fromSeq);
       await discard();
-      if (same || (!had.length && !a.files.length && mark.throughSeq >= a.toSeq)) return { ok: true as const, throughSeq: mark.throughSeq, usage: await usageOf(ctx, a.runnerId) };
+      if (same) return { ok: true as const, throughSeq: mark.throughSeq, usage: await usageOf(ctx, a.runnerId, charged) };
       return { stale: true as const, throughSeq: mark.throughSeq };
+    }
+    // Past the mark only by saying so; never over a file still there (a drop not finished).
+    if ((a.fromSeq > expected && !a.gap) || (before && before.toSeq >= a.fromSeq)) {
+      await discard();
+      return { stale: true as const, throughSeq: mark?.throughSeq ?? -1 };
+    }
+    // Each file at its size as stored, never the runner's word, charged again for any difference.
+    const sizes: number[] = [];
+    for (const u of uploads) {
+      const size = (await ctx.db.system.get('_storage', u.storageId!))?.size ?? u.bytes ?? 0;
+      sizes.push(size);
+      const diff = textCharge(size) - textCharge(u.bytes ?? 0);
+      if (diff) await countArchive(ctx, a.runnerId, diff, 0);
+    }
+    // The cap and the allowance again, now: an upload made long ago counts as it is.
+    if (uploads.length && !(await archiveRoom(ctx, a.runnerId, 0, charged, 0))) {
+      for (const [i, u] of uploads.entries()) await discardTextUpload(ctx, { ...u, bytes: sizes[i] });
+      return { over: true as const };
     }
     const now = Date.now();
     for (const [part, u] of uploads.entries()) {
-      // Its size as stored, never the runner's word.
-      const size = (await ctx.db.system.get('_storage', u.storageId!))?.size ?? u.bytes ?? 0;
-      if (size !== (u.bytes ?? 0)) await countArchive(ctx, a.runnerId, size - (u.bytes ?? 0), 0);
-      await ctx.db.insert('archiveText', { threadId: a.threadId, runnerId: a.runnerId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, parts: uploads.length, storageId: u.storageId!, bytes: size, events: a.events, sha256: a.files[part]!.sha256, rules: a.rules, format: a.format, at: now });
-      await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, bytes: size });
+      await ctx.db.insert('archiveText', { threadId: a.threadId, runnerId: a.runnerId, fromSeq: a.fromSeq, toSeq: a.toSeq, part, parts: uploads.length, storageId: u.storageId!, bytes: sizes[part]!, events: a.events, sha256: a.files[part]!.sha256, rules: a.rules, format: a.format, at: now });
+      await ctx.db.patch('archiveUploads', u._id, { attachedAt: now, bytes: sizes[part]! });
     }
-    if (mark) await ctx.db.patch('archiveMarks', mark._id, { runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, updatedAt: now });
-    else await ctx.db.insert('archiveMarks', { threadId: a.threadId, runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, updatedAt: now });
-    return { ok: true as const, throughSeq: a.toSeq, usage: await usageOf(ctx, a.runnerId) };
+    const holes = a.fromSeq > expected ? withHole(mark?.holes, expected, a.fromSeq - 1) : mark?.holes;
+    if (mark) await ctx.db.patch('archiveMarks', mark._id, { runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, holes, updatedAt: now });
+    else await ctx.db.insert('archiveMarks', { threadId: a.threadId, runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), updatedAt: now });
+    return { ok: true as const, throughSeq: a.toSeq, usage: await usageOf(ctx, a.runnerId, charged) };
   },
 });
 
 /**
  * Takes out the thread's text from `fromSeq` on (every file that reaches
- * it), so the runner can upload it again: a rewind, a tool withheld after
- * it went up, older scrub rules, or (from 0) a thread made private. Answers
- * the mark after it; one still at fromSeq or past means there's more to take
- * out, in another call.
+ * it, whichever runner's it still is mid-move), so the runner can upload it
+ * again: a rewind, a tool withheld after it went up, older scrub rules, a
+ * secret learned since, or (from 0) a thread made private. Answers the
+ * mark after it, and `more` while there's more to take out, in another
+ * call. `refused`: the thread isn't the caller's.
  */
 export const dropText = mutation({
   args: { key: v.string(), runnerId: v.string(), threadId: v.string(), fromSeq: v.number() },
-  returns: v.object({ throughSeq: v.number() }),
+  returns: v.union(v.object({ throughSeq: v.number(), more: v.boolean() }), v.object({ refused: v.string() })),
   handler: async (ctx, { key, runnerId, threadId, fromSeq }) => {
     const caller = await runnerAuth(ctx, key, 'dropText');
     await actAs(ctx, caller, runnerId);
-    if (!isSeq(fromSeq)) throw new ConvexError({ kind: 'badArgs', message: 'fromSeq must be a seq' });
-    const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
-    if ((await ownThread(ctx, caller, threadId)) !== 'yes' || (mark && mark.runnerId !== runnerId)) return { throughSeq: mark?.throughSeq ?? -1 };
-    let low = fromSeq;
+    if (!isSeq(fromSeq) || !isThreadId(threadId)) throw new ConvexError({ kind: 'badArgs', message: 'a thread id and a seq' });
+    // By who has the thread now, not whose the mark is: mid-move, the
+    // files and mark are still the other runner's until rehomeRows moves them.
+    if ((await ownThread(ctx, caller, threadId)) !== 'yes') return { refused: "not this runner's thread" };
+    let low = Infinity;
     let n = 0;
     let more = false;
+    let last: number | undefined;
     for await (const row of ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).order('desc')) {
       if (row.toSeq < fromSeq) break;
-      if (n >= DROP_ROWS) {
+      // Never half a stretch: its parts go together.
+      if (n >= DROP_ROWS && row.fromSeq !== last) {
         more = true;
         break;
       }
       await dropTextFile(ctx, row);
       low = Math.min(low, row.fromSeq);
+      last = row.fromSeq;
       n++;
     }
-    if (!mark) return { throughSeq: -1 };
-    // Rows past it went first: what's left before `low` stays uploaded.
-    const through = more ? Math.max(fromSeq, low - 1) : Math.min(mark.throughSeq, low - 1);
+    const mark = await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first();
+    if (!mark) return { throughSeq: -1, more };
+    // Rows past it went first: what's left before `low` stays uploaded,
+    // and once they've all gone, nothing from fromSeq on is.
+    const through = Math.min(mark.throughSeq, low - 1, more ? Infinity : fromSeq - 1);
     if (through < 0) await ctx.db.delete('archiveMarks', mark._id);
-    else await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, updatedAt: Date.now() });
-    return { throughSeq: through };
+    else await ctx.db.patch('archiveMarks', mark._id, { throughSeq: through, holes: holesThrough(mark.holes, through), updatedAt: Date.now() });
+    return { throughSeq: through, more };
   },
 });
 
@@ -239,7 +302,7 @@ export const textMarks = query({
     return {
       marks: page.page.map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}) })),
       ...(page.isDone ? {} : { next: page.continueCursor }),
-      usage: await usageOf(ctx, runnerId),
+      usage: await usageOf(ctx, runnerId, await chargedFor(ctx, caller, runnerId)),
     };
   },
 });
