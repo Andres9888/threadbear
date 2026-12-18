@@ -1676,14 +1676,23 @@ test('propose_rule with replaces swaps the old line out on approval, in its plac
   assert.equal(r.vault.approveProposal(p!.id).ok, true);
   assert.equal(r.vault.read('global/rules/browser-and-apps.md'), `${after}- New one.\n`);
 
-  // An exact line, with or without its dash, keeps a nested line's indent; one already gone just adds.
+  // An exact line, with or without its dash, keeps a nested line's indent.
   await call(tools, 'propose_rule', { ...topic, rule: 'Slack desktop only when asked.', replaces: ['Slack desktop is a last resort.'] });
-  const nested = r.vault.listProposals()[0]!;
+  await call(tools, 'propose_rule', { ...topic, rule: 'Slack desktop never.', replaces: ['Slack desktop is a last resort.'] });
+  const nested = r.vault.listProposals().find((x) => x.proposedText.includes('only when asked'))!;
+  const rival = r.vault.listProposals().find((x) => x.proposedText.includes('never'))!;
   assert.match(nested.proposedText, /\n- Then ComputerCub\.\n  - Slack desktop only when asked\.\n- New one\.\n$/);
-  r.vault.writeUserRule('global/rules/browser-and-apps.md', '# Browser\n');
-  assert.equal(r.vault.appendProposal(nested.id)!.retiring!.length, 0);
-  assert.equal(r.vault.listProposals()[0]!.proposedText, '# Browser\n- Slack desktop only when asked.\n');
-  assert.equal(r.vault.dismissProposal(nested.id).ok, true);
+  // Opus, 18 Dec: two revisions of one line. Once one is approved the other is out of date:
+  // approving it would only add its line beside the first, so it's refused and changes nothing.
+  assert.equal(r.vault.approveProposal(nested.id).ok, true);
+  const stale = r.vault.listProposals()[0]!;
+  assert.equal(stale.id, rival.id);
+  assert.equal(stale.proposedText, stale.currentText);
+  assert.match(stale.preview, /^Out of date, the line it replaces is gone/);
+  assert.equal(r.vault.appendProposal(rival.id)!.stale, true);
+  assert.match(r.vault.approveProposal(rival.id).error!, /no longer in the rules, so nothing was changed/);
+  assert.doesNotMatch(r.vault.read('global/rules/browser-and-apps.md')!, /never/);
+  assert.equal(r.vault.dismissProposal(rival.id).ok, true);
 
   // The line it replaces is signed too: changed on disk, the proposal is no proposal.
   await call(tools, 'propose_rule', { scope: 'global', rule: 'b', replaces: ['- a'] });
@@ -1743,6 +1752,13 @@ test('rule cards: a revised rule names the line it replaces, and Add swaps it', 
   await t3.end();
   assert.ok(!t3.card().asks?.some((a) => a.options?.includes('Add')));
   assert.equal(r.vault.listProposals().length, 1);
+  // One whose old line went before the turn ended gets no card: Add would only put its line beside the new one.
+  r.vault.writeUserRule('global/RULES.md', '# Rules\n- Old rule\n');
+  const t4 = cardThread(r);
+  await t4.propose({ rule: 'Revised rule', replaces: ['Old rule'] });
+  r.vault.writeUserRule('global/RULES.md', '# Rules\n- Other revision\n');
+  await t4.end();
+  assert.ok(!t4.card().asks?.some((a) => a.options?.includes('Add')));
 });
 
 test('rule cards: a proposal swapped in thread.json, or changed on disk, is refused; the card never does other than it showed', async () => {

@@ -151,8 +151,8 @@ export function ruleAsks(notes: RuleProposalNote[], host: RuleProposalHost, from
     if (seen.has(n.id)) continue;
     seen.add(n.id);
     const change = host.change(n.id);
-    // Gone, or in the file already: nothing waits.
-    if (!change || !pendingChange(change)) continue;
+    // Gone, in the file already, or a revision of a line that's gone: nothing to ask.
+    if (!change || !pendingChange(change) || change.stale) continue;
     const q = ruleQuestion(change, n.project);
     if (!q || held.length >= Math.min(room, MAX_RULE_CARDS) || held.some((h) => words(h.question) === words(q.question))) {
       rest++;

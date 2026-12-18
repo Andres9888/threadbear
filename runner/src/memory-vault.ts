@@ -76,7 +76,19 @@ const APPEND_CONTEXT = 'threadbear-memory-vault-append-v1\n';
  * and `retiring` the replaced ones still in it: neither, and approving it
  * changes nothing (pendingChange).
  */
-export type AppendProposal = { id: string; targetPath: string; lines: string[]; waiting: string[]; replaces?: string[]; retiring?: string[] };
+export type AppendProposal = { id: string; targetPath: string; lines: string[]; waiting: string[]; replaces?: string[]; retiring?: string[]; stale?: true };
+
+/**
+ * A revision whose old lines have all gone from the file while its new
+ * ones aren't in it: approving it would only add them, perhaps beside
+ * another revision of the same rule, so it's refused (approveProposal)
+ * and gets no card.
+ */
+function staleRevision(current: string, p: { lines: string[]; replaces?: string[] }): boolean {
+  if (!p.replaces?.length) return false;
+  const have = new Set(current.split('\n').map((l) => l.trim()));
+  return !p.replaces.some((l) => have.has(l.trim())) && p.lines.some((l) => !have.has(l.trim()));
+}
 
 /** Whether approving it would still change the file. */
 export function pendingChange(p: Pick<AppendProposal, 'waiting' | 'retiring'>): boolean {
@@ -1129,8 +1141,9 @@ export class MemoryVault {
   appendProposal(id: string): AppendProposal | undefined {
     const p = this.readAppend(id);
     if (!p) return undefined;
-    const have = new Set((this.read(p.targetPath) ?? '').split('\n').map((l) => l.trim()));
-    return { id, ...p, waiting: p.lines.filter((l) => !have.has(l.trim())), ...(p.replaces ? { retiring: p.replaces.filter((l) => have.has(l.trim())) } : {}) };
+    const current = this.read(p.targetPath) ?? '';
+    const have = new Set(current.split('\n').map((l) => l.trim()));
+    return { id, ...p, waiting: p.lines.filter((l) => !have.has(l.trim())), ...(p.replaces ? { retiring: p.replaces.filter((l) => have.has(l.trim())) } : {}), ...(staleRevision(current, p) ? { stale: true as const } : {}) };
   }
 
   /** Explicit user-approved write for Tier-1 files (e.g. from Settings or UI approval). */
@@ -2776,8 +2789,11 @@ export class MemoryVault {
         }
         if (!p || at.isSymbolicLink() || !at.isFile()) continue;
         const currentText = this.read(targetPath) ?? '';
-        const proposedText = applyLines(currentText, p.lines, p.replaces);
-        out.push({ id: e.name, targetPath, bytes: Buffer.byteLength(proposedText, 'utf8'), createdAt: at.mtime.toISOString(), preview: p.lines[0]!.slice(0, 160), currentText, proposedText });
+        // A stale revision changes nothing if approved, and says why.
+        const stale = staleRevision(currentText, p);
+        const proposedText = stale ? currentText : applyLines(currentText, p.lines, p.replaces);
+        const preview = stale ? `Out of date, the line it replaces is gone: ${p.lines[0]!}` : p.lines[0]!;
+        out.push({ id: e.name, targetPath, bytes: Buffer.byteLength(proposedText, 'utf8'), createdAt: at.mtime.toISOString(), preview: preview.slice(0, 160), currentText, proposedText });
         continue;
       }
       const abs = path.join(realDir, e.name);
@@ -2833,6 +2849,7 @@ export class MemoryVault {
       if (!p) return { ok: false, error: "Proposal's signature doesn't match: it was changed on disk." };
       const current = this.approvedText(targetPath);
       if (current === undefined) return { ok: false, error: "The rules it adds to can't be read as approved, so nothing was changed." };
+      if (staleRevision(current, p)) return { ok: false, error: 'The line it replaces is no longer in the rules, so nothing was changed: dismiss it, or propose it again against the rules as they are.' };
       const after = applyLines(current, p.lines, p.replaces);
       if (after !== current) {
         const res = this.writeUserRule(targetPath, after);
