@@ -201,11 +201,12 @@ Text is scrubbed before it is split into words, since the words in an
 index can be read. A word's count in one event is capped, so repeating a
 word can't push an event to the top.
 
-**Rows.** Small ones only. Built so far (stage 2 and A1): each thread's
-"uploaded up to" mark (with `high`, how far its stored text reached),
-the limits, and the byte counters. Still design, for the rest of stage
-3: the list of live segments, a small number for each thread, the upload
-counter, and the search grants. No rows for deletions (below).
+**Rows.** Small ones only. Built so far (stage 2, A1 and A2): each
+thread's "uploaded up to" mark (with `high`, how far its stored text
+reached, and `rev`), the limits, the byte counters (text and index
+apart), a small number for each thread, and the upload counter. Still
+design, for the rest of stage 3: the list of live segments and the
+search grants. No rows for deletions (below).
 
 **The file lifecycle.** The segment table joins `storageInUse`, the
 tables cleared with a thread, and what a move carries, as the older
@@ -923,8 +924,16 @@ stops offering Agent Archive's thread search.
      drop Convex refuses backs off to days, and a redo of a thread none
      of whose text was ever in Convex calls nothing. `tb status` says
      which of these the upload is in.
-   - The rest of piece A (thread numbers, `rev`, the dirty periods, the
-     segment format and builder), then segments in Convex (API 153), then
+   - A2 (19 Dec, still API 152): A1's last carry-overs (a refused
+     private drop is never taken as nothing to drop, a refused drop reads
+     the marks early once until a drop of it goes through, and no answer
+     shows another runner's `high`), and Convex's groundwork: the `rev`
+     and `num` counters, thread numbers (`archive:nums`, unused yet), `rev`
+     and `uploadedBy` on text files, `rev` on marks, and uploads of a kind
+     (`text` or `index`) counted apart. Nothing new is called by a runner,
+     so no version bump.
+   - The rest of piece A (the dirty periods, the segment format and
+     builder), then segments in Convex (API 153), then
      search on the Mac (API 154).
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a

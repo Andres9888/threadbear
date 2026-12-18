@@ -28,7 +28,7 @@ import { dropChunks } from './moveMachine';
 import { moveStateFrom } from './moveStates';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep } from './boxHooks';
-import { addHole, archiveUsageRow, countArchive, dropTextFile, RUNNER_ARCHIVE_BYTES, RUNNER_ARCHIVE_FILES, textCharge } from './archiveFiles';
+import { addHole, archiveUsageRow, countArchive, dropTextFile, RUNNER_ARCHIVE_BYTES, RUNNER_ARCHIVE_FILES, textCharge, usageBytes, usageFiles } from './archiveFiles';
 
 // A runner heard from this recently is online (as phone.ts has it).
 const ONLINE_MS = 3 * 60_000;
@@ -586,15 +586,15 @@ async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from: strin
   const charge = textCharge(row.bytes);
   if (await hasAllowance(ctx, to)) {
     const usage = await archiveUsageRow(ctx, to);
-    if (usage?.allowed !== true || usage.bytes + charge > RUNNER_ARCHIVE_BYTES || usage.files + 1 > RUNNER_ARCHIVE_FILES) {
+    if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
       await dropTextFile(ctx, row);
       await addHole(ctx, row.threadId, row.fromSeq, row.toSeq);
       return;
     }
   }
   await ctx.db.patch('archiveText', row._id, { runnerId: to });
-  await countArchive(ctx, from, -charge, -1);
-  await countArchive(ctx, to, charge, 1);
+  await countArchive(ctx, from, 'text', -charge, -1);
+  await countArchive(ctx, to, 'text', charge, 1);
 }
 
 async function countStoredBytes(ctx: MutationCtx, runnerId: string, delta: number): Promise<void> {

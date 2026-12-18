@@ -934,6 +934,10 @@ export const appSchema = defineSchema({
     // ceiling (archiveFiles.ts). Its file not named within TEXT_TICKET_MS
     // is deleted then (archive.ts expireResend), not a day later.
     resend: v.optional(v.object({ threadId: v.string(), toSeq: v.number() })),
+    // What the upload is (stage 3): a text file or an index segment's part,
+    // counted as that kind in archiveUsage (archiveFiles.ts countArchive).
+    // None (stage 2's tickets): text.
+    kind: v.optional(v.union(v.literal('text'), v.literal('index'))),
   })
     .index('by_hash', ['ticketHash'])
     .index('by_runner_issued', ['runnerId', 'issuedAt'])
@@ -957,6 +961,12 @@ export const appSchema = defineSchema({
     rules: v.number(),
     format: v.number(),
     at: v.number(),
+    // The runner whose addText stored it (stage 3): never changed, a move
+    // included (runnerId says whose it is now). None: stage 2's, before this.
+    uploadedBy: v.optional(v.string()),
+    // The deployment's archive revision its addText took (archiveCounters
+    // `rev`): newer rows have higher ones. None: stage 2's, read as 0.
+    rev: v.optional(v.number()),
   })
     .index('by_thread_seq', ['threadId', 'fromSeq', 'part'])
     .index('by_storageId', ['storageId'])
@@ -987,10 +997,32 @@ export const appSchema = defineSchema({
     // nothing's left, so this stays; a thread cleared, a runner purged, a
     // thread made private or an older runner's drop deletes it.
     high: v.optional(v.number()),
+    // The `rev` of the thread's newest stored stretch (stage 3; none: 0).
+    // Kept through a drop to -1, as `high` is, and through a move (its
+    // rows keep their stamps).
+    rev: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index('by_threadId', ['threadId'])
     .index('by_runner_thread', ['runnerId', 'threadId']),
+  // The archive's deployment-wide counters (stage 3): `rev`, the newest
+  // revision an addText took, and `num`, the last thread number given.
+  // A row each, made at first use; only ever raised.
+  archiveCounters: defineTable({
+    name: v.union(v.literal('rev'), v.literal('num')),
+    value: v.number(),
+  }).index('by_name', ['name']),
+  // Each archived thread's number (stage 3; the index's segments name
+  // threads by it): given once, by addText or archive:nums, from the `num`
+  // counter, so never two threads one number. The thread's, not a
+  // runner's: a move keeps it. Deleted with the thread's rows (clearRows)
+  // and its runner's purge; a number is never given again.
+  archiveNums: defineTable({
+    threadId: v.string(),
+    num: v.number(),
+  })
+    .index('by_threadId', ['threadId'])
+    .index('by_num', ['num']),
   // The owner's limits for the archive (archive:setLimits, API 152): one row,
   // or none for the defaults (archiveFiles.ts DEFAULT_TEXT_LIMIT).
   archiveSettings: defineTable({
@@ -1002,8 +1034,12 @@ export const appSchema = defineSchema({
   // runner key upload at all. The deployment's total is their sum.
   archiveUsage: defineTable({
     runnerId: v.string(),
+    // Text files (stage 2's, and every upload with no kind).
     bytes: v.number(),
     files: v.number(),
+    // Index segments' parts (stage 3); none: 0.
+    indexBytes: v.optional(v.number()),
+    indexFiles: v.optional(v.number()),
     allowed: v.optional(v.boolean()),
   }).index('by_runnerId', ['runnerId']),
 

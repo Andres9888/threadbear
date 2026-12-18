@@ -633,11 +633,16 @@ experiment. The runner uploads each thread's scrubbed text as files in
   the `/archive/upload` route, kept by hash for a day whatever becomes of
   their file (the hourly count of 600 counts them); unattached files are
   swept by `pruneTextUploads` from `pruneFiles`, or straight away by
-  `archive:discardText` when the rest of a stretch didn't go up.
+  `archive:discardText` when the rest of a stretch didn't go up. Each
+  says its `kind` (stage 3), `text` or `index`, set at the ticket (none,
+  stage 2's, is text); a discarded or swept one counts its own kind down.
 - `archiveText`: one row per file (thread, sequence range, part of
   parts, rules and format versions, real size from `_storage`). In
   `storageInUse`, cleared with the thread (`clearRows`, file and all),
-  carried by a move (`rehomeText`), purged with its runner.
+  carried by a move (`rehomeText`), purged with its runner. Stage 3:
+  `uploadedBy`, the runner that uploaded it (a move never changes it), and
+  `rev`, the deployment's `rev` counter when it was recorded (none, stage
+  2's, is 0).
 - `archiveMarks`: each thread's "uploaded up to" sequence number, rules
   version and `holes` (stretches nobody will upload again; `mixed` on one
   joined past 100, which may hold some stored text), and from API 152
@@ -649,11 +654,24 @@ experiment. The runner uploads each thread's scrubbed text as files in
   `archive:textThread` gives one thread's mark, or why it won't take any,
   before a runner uploads anything of a thread with no mark. A drop with
   `keep` (152) leaves the mark at -1 with its `high` instead of deleting it.
+  Stage 3: `rev`, that of the thread's last recorded stretch (files or
+  none), kept through a drop to -1 and a move.
+- `archiveCounters` (stage 3): `rev`, one more for every `addText`
+  stretch recorded, deployment-wide, and `num`, the last thread number
+  given. One document each, so two `addText` calls at once conflict and
+  Convex runs one again (all of it, so nothing is half done).
+- `archiveNums` (stage 3): each thread's number, given by `addText` or
+  `archive:nums` when it has none and never given to another thread. It's
+  the thread's, not the runner's: a move keeps it; deleted with the
+  thread's rows (`clearRows`) and its runner's purge.
 - `archiveUsage`: bytes (each file at least 4 KiB) and files per runner;
   the deployment total is their sum, held to the text limit and 50,000
   files. A runner key uploads only once `archive:allowTextUploads` (owner only)
   allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
   key loses that. None of it counts against the picture allowance.
+  Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
+  counted apart (`countArchive` with its kind) but summed with the text
+  against the limit; `usage.indexCeiling` is 1.1 times the limit.
 - `archiveSettings` (API 152, 19 Dec 2026): the owner's text limit `L`
   (`archive:setLimits`, `archive:textLimits`, `tb archive limits`), 450 MiB
   when there's no row: with the 64 MiB re-send margin, two runners'

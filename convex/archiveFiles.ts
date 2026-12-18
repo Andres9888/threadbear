@@ -33,6 +33,9 @@ export const MAX_TEXT_LIMIT = 1024 * 1024 * MIB;
 // re-send, and repeated re-sends can't climb past it. One margin for the
 // whole deployment, not each runner's: past it re-sends wait too.
 export const RESEND_BYTES = 64 * MIB;
+// What text and the index together may take (stage 3, piece B's index
+// tickets): 1.1 L, so the index has room past a full archive of text.
+export const indexCeiling = (limit: number) => Math.floor(1.1 * limit);
 export const RESEND_FILES = 2_000;
 // What a runner key may store, once the owner allows it at all.
 export const RUNNER_ARCHIVE_BYTES = 300 * 1024 * 1024;
@@ -63,22 +66,74 @@ export async function archiveUsageRow(ctx: QueryCtx | MutationCtx, runnerId: str
   return ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
 }
 
-/** Adds to (or takes from) a runner's archive bytes and files. */
-export async function countArchive(ctx: MutationCtx, runnerId: string, bytes: number, files: number): Promise<void> {
+export type ArchiveKind = 'text' | 'index';
+
+/**
+ * Adds to (or takes from) a runner's archive bytes and files of one kind
+ * (inv 7: the counters are what's stored, per runner and per kind). Every
+ * file stored or deleted goes through here: archive.ts finishTextUpload and
+ * addText, dropTextFile, discardTextUpload (so pruneTextUploads and
+ * expireResend), and moves.ts rehomeText.
+ */
+export async function countArchive(ctx: MutationCtx, runnerId: string, kind: ArchiveKind, bytes: number, files: number): Promise<void> {
   const row = await archiveUsageRow(ctx, runnerId);
+  if (kind === 'index') {
+    if (row) await ctx.db.patch('archiveUsage', row._id, { indexBytes: Math.max(0, (row.indexBytes ?? 0) + bytes), indexFiles: Math.max(0, (row.indexFiles ?? 0) + files) });
+    else if (bytes > 0 || files > 0) await ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, indexBytes: Math.max(0, bytes), indexFiles: Math.max(0, files) });
+    return;
+  }
   if (row) await ctx.db.patch('archiveUsage', row._id, { bytes: Math.max(0, row.bytes + bytes), files: Math.max(0, row.files + files) });
   else if (bytes > 0 || files > 0) await ctx.db.insert('archiveUsage', { runnerId, bytes: Math.max(0, bytes), files: Math.max(0, files) });
 }
 
-/** The deployment's archive bytes and files: a row a runner, a handful. */
-export async function archiveTotal(ctx: QueryCtx | MutationCtx): Promise<{ bytes: number; files: number }> {
+/** A runner's archive bytes and files, both kinds. */
+export const usageBytes = (row: Doc<'archiveUsage'> | null | undefined) => (row?.bytes ?? 0) + (row?.indexBytes ?? 0);
+export const usageFiles = (row: Doc<'archiveUsage'> | null | undefined) => (row?.files ?? 0) + (row?.indexFiles ?? 0);
+
+/** The deployment's archive bytes and files, both kinds, and its text bytes alone: a row a runner, a handful. */
+export async function archiveTotal(ctx: QueryCtx | MutationCtx): Promise<{ bytes: number; files: number; textBytes: number }> {
   let bytes = 0;
   let files = 0;
+  let textBytes = 0;
   for await (const row of ctx.db.query('archiveUsage')) {
-    bytes += row.bytes;
-    files += row.files;
+    bytes += usageBytes(row);
+    files += usageFiles(row);
+    textBytes += row.bytes;
   }
-  return { bytes, files };
+  return { bytes, files, textBytes };
+}
+
+/**
+ * The next value of a deployment-wide counter (`rev` or `num`), from 1.
+ * One document each, so two mutations taking one at once conflict and
+ * Convex runs one again: no value is ever given twice.
+ */
+export async function nextCounter(ctx: MutationCtx, name: 'rev' | 'num'): Promise<number> {
+  const row = await ctx.db.query('archiveCounters').withIndex('by_name', (q) => q.eq('name', name)).unique();
+  const value = (row?.value ?? 0) + 1;
+  if (row) await ctx.db.patch('archiveCounters', row._id, { value });
+  else await ctx.db.insert('archiveCounters', { name, value });
+  return value;
+}
+
+/** The thread's number: its own if it has one, or the next, given now and never again. */
+export async function numFor(ctx: MutationCtx, threadId: string): Promise<number> {
+  const row = await ctx.db.query('archiveNums').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+  if (row) return row.num;
+  const num = await nextCounter(ctx, 'num');
+  await ctx.db.insert('archiveNums', { threadId, num });
+  return num;
+}
+
+/** The thread's number, if it has one (a read never gives one). */
+export async function numOf(ctx: QueryCtx | MutationCtx, threadId: string): Promise<number | undefined> {
+  return (await ctx.db.query('archiveNums').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique())?.num;
+}
+
+/** A thread's number goes with the last of its rows (sync.ts clearRows, purgeRunnerRows). */
+export async function dropNum(ctx: MutationCtx, threadId: string): Promise<void> {
+  const row = await ctx.db.query('archiveNums').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+  if (row) await ctx.db.delete('archiveNums', row._id);
 }
 
 /** The archive's text limit `L` now: the owner's, or the default. */
@@ -102,7 +157,7 @@ export async function archiveRoom(ctx: QueryCtx | MutationCtx, runnerId: string,
   if (total.bytes + bytes > (await textLimit(ctx)) + extra || total.files + files > ARCHIVE_CAP_FILES + extraFiles) return false;
   if (!charged) return true;
   const row = await archiveUsageRow(ctx, runnerId);
-  return row?.allowed === true && row.bytes + bytes <= RUNNER_ARCHIVE_BYTES + extra && row.files + files <= RUNNER_ARCHIVE_FILES + extraFiles;
+  return row?.allowed === true && usageBytes(row) + bytes <= RUNNER_ARCHIVE_BYTES + extra && usageFiles(row) + files <= RUNNER_ARCHIVE_FILES + extraFiles;
 }
 
 /**
@@ -123,7 +178,7 @@ export async function dropTextFile(ctx: MutationCtx, row: Doc<'archiveText'>): P
   await ctx.db.delete('archiveText', row._id);
   for (const u of await ctx.db.query('archiveUploads').withIndex('by_storageId', (q) => q.eq('storageId', row.storageId)).take(4)) await forgetFile(ctx, u);
   if (await ctx.db.system.get('_storage', row.storageId)) await ctx.storage.delete(row.storageId);
-  await countArchive(ctx, row.runnerId, -textCharge(row.bytes), -1);
+  await countArchive(ctx, row.runnerId, 'text', -textCharge(row.bytes), -1);
 }
 
 /** An upload no row will name (refused, a repeat, or never attached): deleted and given back, its ticket kept. */
@@ -132,7 +187,7 @@ export async function discardTextUpload(ctx: MutationCtx, u: Doc<'archiveUploads
   if (!storageId || attachedAt) return;
   await forgetFile(ctx, u);
   if (await ctx.db.system.get('_storage', storageId)) await ctx.storage.delete(storageId);
-  await countArchive(ctx, runnerId, -textCharge(bytes ?? 0), -1);
+  await countArchive(ctx, runnerId, u.kind ?? 'text', -textCharge(bytes ?? 0), -1);
 }
 
 /**

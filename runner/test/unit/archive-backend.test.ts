@@ -29,6 +29,7 @@ const moves = load('moves');
 const archive = load('archive');
 const { takeUpload } = load('uploads');
 const access = load('runnerAccess');
+const { countArchive } = load('archiveFiles') as { countArchive: (ctx: unknown, runnerId: string, kind: 'text' | 'index', bytes: number, files: number) => Promise<void> };
 const { DEFAULT_TEXT_LIMIT: ARCHIVE_CAP_BYTES, MIN_TEXT_LIMIT, MAX_TEXT_LIMIT, RESEND_BYTES, RUNNER_ARCHIVE_FILES, MIN_TEXT_CHARGE: MIN, withHole } = load('archiveFiles') as { DEFAULT_TEXT_LIMIT: number; MIN_TEXT_LIMIT: number; MAX_TEXT_LIMIT: number; RESEND_BYTES: number; RUNNER_ARCHIVE_FILES: number; MIN_TEXT_CHARGE: number; withHole: (h: Hole[] | undefined, from: number, to: number) => Hole[] };
 type Hole = { from: number; to: number; mixed?: boolean };
 
@@ -88,7 +89,7 @@ test('the main Mac uploads through the archive route too: recorded, counted at i
   // Its marks, a page at a time, with the deployment's count. `high` is
   // where stored files reach: the empty stretch didn't raise it.
   const m = await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP });
-  assert.deepEqual(m.marks, [{ threadId: T, throughSeq: 12, rules: 1, high: 9 }]);
+  assert.deepEqual(m.marks, [{ threadId: T, throughSeq: 12, rules: 1, high: 9, rev: 2, num: 1 }]);
   assert.equal(m.usage.total, MIN + 50_000);
   // An empty upload is no file at all.
   assert.equal(await upload(b, OWNER, LAPTOP, 'empty', 0), false);
@@ -237,12 +238,12 @@ test('dropText takes out every file reaching a seq, gives their bytes back and l
     await add(b, OWNER, LAPTOP, T, from!, to!, [{ storageId: `t${i}`, sha256: SHA(String(i)) }]);
   }
   // A rewind from seq 7: the file holding 5-9 and the one after go.
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 7 }), { throughSeq: 4, more: false, high: 14 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 7 }), { throughSeq: 4, more: false, high: 14, rev: 3, num: 1 });
   assert.deepEqual([b.hasFile('t0'), b.hasFile('t1'), b.hasFile('t2')], [true, false, false]);
   assert.equal(usage(b, LAPTOP).bytes, MIN);
   assert.equal(mark(b, T)!.throughSeq, 4);
   // A rewind to the start (`keep`): everything, the mark kept at -1 with how far it had been (API 152).
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, high: 14 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, high: 14, rev: 3, num: 1 });
   assert.deepEqual([mark(b, T)!.throughSeq, mark(b, T)!.high, mark(b, T)!.holes], [-1, 14, undefined]);
   // Private now (no `keep`, as an older runner's drop too): the mark goes.
   assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 }), { throughSeq: -1, more: false });
@@ -262,7 +263,9 @@ test('a thread removed takes its files, their bytes and its mark with it', async
     { storageId: 'x2', sha256: SHA('2') },
   ]);
   assert.deepEqual(b.rows('archiveText').map((r) => [r.part, r.parts]), [[0, 2], [1, 2]]);
+  assert.equal(b.rows('archiveNums').length, 1);
   await call(b.ctx, sync.removeThreads, { key: MINI_KEY, threadIds: [M], runnerId: MINI });
+  assert.equal(b.rows('archiveNums').length, 0, 'its number goes with its rows');
   assert.deepEqual([b.hasFile('x1'), b.hasFile('x2')], [false, false]);
   assert.equal(b.rows('archiveText').length, 0);
   assert.equal(mark(b, M), undefined);
@@ -305,7 +308,7 @@ test("a moved thread's files go with it, charged to the new runner, the mark too
   assert.deepEqual([mark(b, M)!.runnerId, mark(b, M)!.throughSeq], [LAPTOP, 7]);
   // The new runner goes on past the mark, and finds it in its marks; not
   // the other's `high`: none of the other's text is a re-send of its own.
-  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: M, throughSeq: 7, rules: 1 }]);
+  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: M, throughSeq: 7, rules: 1, rev: 1, num: 1 }], 'the num and rev stay with the thread');
   // On to a runner key the owner hasn't allowed: no room, so the file goes,
   // and the mark stays (nothing re-uploads it) saying that stretch is a hole.
   await move(b, M, CLOUD, OWNER, CLOUD_KEY);
@@ -338,7 +341,7 @@ test("dropText takes out a page a call, a stretch's parts never split, and says 
   await b.ctx.db.insert('archiveUsage', { runnerId: LAPTOP, bytes: rows.length * MIN, files: rows.length });
   await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: LAPTOP, throughSeq: 208, rules: 1, updatedAt: now });
   const first = await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0 });
-  assert.deepEqual(first, { throughSeq: 8, more: true, high: 208 }, 'the mark kept below what went');
+  assert.deepEqual(first, { throughSeq: 8, more: true, high: 208, rev: 0 }, 'the mark kept below what went');
   // Never half a stretch: seq 9 went whole, past the page's 200.
   const left = b.rows('archiveText');
   assert.equal(left.length, 18);
@@ -457,6 +460,7 @@ test("a runner purged takes its archive with it: files of threads already gone, 
   await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: CLOUD });
   for (let i = 0; i < 20; i++) if ((await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: CLOUD })).done) break;
   for (const t of ['archiveText', 'archiveMarks', 'archiveUploads', 'archiveUsage']) assert.equal(b.rows(t).filter((r) => r.runnerId === CLOUD).length, 0, t);
+  assert.equal(b.rows('archiveNums').length, 0, 'its threads\' numbers too');
   assert.deepEqual([b.hasFile('c1'), b.hasFile('c2')], [false, false]);
 });
 
@@ -469,7 +473,7 @@ test("a thread's mark, or why it won't take any, asked before anything of it is 
   assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: -1 });
   await upload(b, OWNER, LAPTOP, 'a', 100);
   await add(b, OWNER, LAPTOP, T, 0, 4, [{ storageId: 'a', sha256: SHA('a') }]);
-  assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: 4, rules: 1, high: 4 });
+  assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: 4, rules: 1, high: 4, rev: 1, num: 1 });
   // Another runner's, one that isn't there, and a closed id.
   assert.deepEqual(await call(b.ctx, archive.textThread, { key: MINI_KEY, runnerId: MINI, threadId: C }), { refused: "not this runner's thread" });
   assert.deepEqual(await call(b.ctx, archive.textThread, { key: MINI_KEY, runnerId: MINI, threadId: M }), { refused: "not this runner's thread" });
@@ -567,7 +571,7 @@ test('at the limit new text is refused while a drop and its re-send up to the ma
   await b.ctx.db.insert('archiveUsage', { runnerId: CLOUD, bytes: MIN_TEXT_LIMIT, files: 1 });
   assert.equal(await outcome(upload(b, OWNER, LAPTOP, 'new', 1000)), 'retryLater', 'new text waits');
   // A redo: the drop is never checked against the limit...
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 5 }), { throughSeq: 4, more: false, high: 9 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 5 }), { throughSeq: 4, more: false, high: 9, rev: 2, num: 1 });
   // ...and its re-send up to `high` goes, by Convex's own mark.
   assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'again', 1000, T, 9), true);
   assert.equal(await uploadAgain(b, OWNER, LAPTOP, 'sneak', 1000, T, 9), true);
@@ -638,7 +642,7 @@ test('a limit lowered under what is stored deletes nothing and holds back no dro
   await setLimit(b, OWNER, MIN_TEXT_LIMIT);
   assert.equal(b.rows('archiveText').length, 3, 'nothing deleted');
   assert.equal(await outcome(upload(b, OWNER, LAPTOP, 'new', 1000)), 'retryLater');
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 20 }), { throughSeq: 19, more: false, high: 29 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 20 }), { throughSeq: 19, more: false, high: 29, rev: 3, num: 1 });
   await setLimit(b, OWNER, 1024 * MiB);
   assert.equal(await upload(b, OWNER, LAPTOP, 'new2', 1000), true);
   assert.equal((await add(b, OWNER, LAPTOP, T, 20, 35, [{ storageId: 'new2', sha256: SHA('e') }])).high, 35);
@@ -651,8 +655,8 @@ test("a drop to the start keeps the mark at -1 with its high; textThread, textMa
   await add(b, OWNER, LAPTOP, T, 0, 9, [{ storageId: 'a', sha256: SHA('a') }]);
   await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true });
   // textThread and textMarks: -1, with high.
-  assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: -1, rules: 1, high: 9 });
-  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: T, throughSeq: -1, rules: 1, high: 9 }]);
+  assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: -1, rules: 1, high: 9, rev: 1, num: 1 });
+  assert.deepEqual((await call(b.ctx, archive.textMarks, { key: OWNER, runnerId: LAPTOP })).marks, [{ threadId: T, throughSeq: -1, rules: 1, high: 9, rev: 1, num: 1 }]);
   // addText: the next stretch starts at 0, a re-send; one starting past 0 needs `gap`.
   assert.equal(await upload(b, OWNER, LAPTOP, 'b', 1000), true);
   assert.deepEqual(await add(b, OWNER, LAPTOP, T, 3, 5, [{ storageId: 'b', sha256: SHA('b') }]), { stale: true, throughSeq: -1 });
@@ -661,7 +665,7 @@ test("a drop to the start keeps the mark at -1 with its high; textThread, textMa
   assert.deepEqual([ok.ok, ok.throughSeq, ok.high], [true, 5, 9]);
   // An answer lost of a drop to -1, asked again: the same answer.
   await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true });
-  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, high: 9 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true }), { throughSeq: -1, more: false, high: 9, rev: 2, num: 1 });
   // A thread removed takes its kept mark with it.
   await call(b.ctx, sync.removeThreads, { key: OWNER, threadIds: [T], runnerId: LAPTOP });
   assert.equal(mark(b, T), undefined);
@@ -677,4 +681,210 @@ test("mid-move, an empty stretch from the thread's new runner doesn't carry the 
   // So its drop to nothing keeps no mark, and nothing of it is a re-send.
   await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true });
   assert.equal(mark(b, T), undefined);
+});
+
+
+// ---- stage 3 A2: rev, nums, uploadedBy, kind, and what A1's last review left
+
+test("mid-move, textThread and dropText tell the caller nothing of the other runner's mark but how far it holds", async () => {
+  const b = await setup();
+  await upsert(b, OWNER, T, LAPTOP);
+  await b.ctx.db.insert('archiveMarks', { threadId: T, runnerId: MINI, throughSeq: 5, rules: 1, high: 50, rev: 7, updatedAt: 1 });
+  assert.deepEqual(await call(b.ctx, archive.textThread, { key: OWNER, runnerId: LAPTOP, threadId: T }), { throughSeq: 5, rules: 1 });
+  assert.deepEqual(await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 3, keep: true }), { throughSeq: 2, more: false });
+});
+
+test('rev rises with every stretch recorded, across threads and runners; on its rows and mark; kept through a drop to -1', async () => {
+  const b = await setup();
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  await upsert(b, OWNER, T, LAPTOP);
+  await upsert(b, MINI_KEY, M, MINI);
+  const revs: number[] = [];
+  for (const [key, runnerId, threadId, from, id] of [
+    [OWNER, LAPTOP, T, 0, 'r1'],
+    [MINI_KEY, MINI, M, 0, 'r2'],
+    [OWNER, LAPTOP, T, 5, 'r3'],
+    [MINI_KEY, MINI, M, 5, 'r4'],
+  ] as const) {
+    assert.equal(await upload(b, key, runnerId, id, 1000), true);
+    const a = await add(b, key, runnerId, threadId, from, from + 4, [{ storageId: id, sha256: SHA('a') }]);
+    revs.push(a.rev);
+    assert.equal(b.rows('archiveText').find((r) => r.storageId === id)!.rev, a.rev);
+    assert.equal(b.rows('archiveText').find((r) => r.storageId === id)!.uploadedBy, runnerId);
+    assert.equal(mark(b, threadId)!.rev, a.rev);
+  }
+  assert.deepEqual(revs, [1, 2, 3, 4]);
+  // An empty stretch moves the mark, and takes one too.
+  assert.equal((await add(b, OWNER, LAPTOP, T, 10, 12, [])).rev, 5);
+  // A drop to -1 keeps the mark's rev (and high); what goes again takes a new one.
+  const d = await call(b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 0, keep: true });
+  assert.deepEqual([d.throughSeq, d.rev, d.high], [-1, 5, 9]);
+  assert.equal(await upload(b, OWNER, LAPTOP, 'r5', 1000), true);
+  assert.equal((await add(b, OWNER, LAPTOP, T, 0, 4, [{ storageId: 'r5', sha256: SHA('a') }])).rev, 6);
+});
+
+test('a thread is numbered once, by addText or nums, never two threads one number; nums is deduped, bounded and the runner\'s own', async () => {
+  const b = await setup();
+  await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+  await upsert(b, OWNER, T, LAPTOP);
+  await upsert(b, OWNER, C, LAPTOP);
+  await upsert(b, MINI_KEY, M, MINI);
+  // Stage 2's marks have no number: nums gives one, once.
+  await b.ctx.db.insert('archiveMarks', { threadId: C, runnerId: LAPTOP, throughSeq: 3, updatedAt: 1 });
+  const nums = (key: string, runnerId: string, threadIds: string[]) => call(b.ctx, archive.nums, { key, runnerId, threadIds });
+  assert.deepEqual(await nums(OWNER, LAPTOP, [C, C, T, 'not-a-thread']), [{ threadId: C, num: 1 }], 'deduped; T has no mark yet');
+  assert.deepEqual(await nums(OWNER, LAPTOP, [C]), [{ threadId: C, num: 1 }], 'never given again');
+  assert.equal((await add(b, OWNER, LAPTOP, T, 0, 2, [])).num, 2);
+  assert.deepEqual(await nums(OWNER, LAPTOP, [T]), [{ threadId: T, num: 2 }]);
+  // Another runner's thread: nothing, and nothing given.
+  assert.equal(await upload(b, MINI_KEY, MINI, 'm1', 1000), true);
+  const am = await add(b, MINI_KEY, MINI, M, 0, 2, [{ storageId: "m1", sha256: SHA("d") }]);
+  assert.equal(am.num, 3, JSON.stringify(am));
+  assert.deepEqual(await nums(OWNER, LAPTOP, [M]), []);
+  assert.deepEqual(await nums(MINI_KEY, LAPTOP, [T]).catch((e) => e.data?.kind), 'forbidden');
+  assert.equal(await outcome(nums(OWNER, LAPTOP, Array.from({ length: 201 }, () => T))), 'badArgs');
+  assert.equal(new Set(b.rows('archiveNums').map((r) => r.num)).size, b.rows('archiveNums').length);
+  // A move keeps the number (it's the thread's), and uploadedBy.
+  await move(b, M, LAPTOP, MINI_KEY, OWNER);
+  assert.deepEqual(await nums(OWNER, LAPTOP, [M]), [{ threadId: M, num: 3 }]);
+  assert.deepEqual(b.rows('archiveText').filter((r) => r.threadId === M).map((r) => [r.runnerId, r.uploadedBy]), [[LAPTOP, MINI]]);
+});
+
+test('kind: text counts as text, index as index, stage 2 uploads with none as text; totals sum both', async () => {
+  const b = await setup();
+  await upsert(b, OWNER, T, LAPTOP);
+  assert.equal(await upload(b, OWNER, LAPTOP, 't1', 10_000), true);
+  assert.equal(b.rows('archiveUploads')[0]!.kind, 'text');
+  // An index part's upload row (piece B issues them) and a stage 2 one with no kind, both unnamed.
+  await b.ctx.db.insert('archiveUploads', { ticketHash: 'h1', runnerId: LAPTOP, issuedAt: Date.now(), storageId: b.file('i1', 20_000), bytes: 20_000, kind: 'index' });
+  await b.ctx.db.insert('archiveUploads', { ticketHash: 'h2', runnerId: LAPTOP, issuedAt: Date.now(), storageId: b.file('o1', 30_000), bytes: 30_000 });
+  const row = usage(b, LAPTOP) as { bytes: number; files: number; _id: string };
+  await b.ctx.db.patch(row._id, { bytes: 10_000 + 30_000, files: 2, indexBytes: 20_000, indexFiles: 1 });
+  const u = (await call(b.ctx, archive.textUsage, { key: OWNER, runnerId: LAPTOP })) as Record<string, number>;
+  assert.deepEqual([u.bytes, u.indexBytes, u.total, u.textTotal, u.indexCeiling], [40_000, 20_000, 60_000, 40_000, Math.floor(1.1 * ARCHIVE_CAP_BYTES)]);
+  // Discarded: each counts its own kind down.
+  await call(b.ctx, archive.discardText, { key: OWNER, runnerId: LAPTOP, storageIds: ['i1', 'o1', 't1'] });
+  const after = usage(b, LAPTOP) as { bytes: number; files: number; indexBytes?: number; indexFiles?: number };
+  assert.deepEqual([after.bytes, after.files, after.indexBytes, after.indexFiles], [0, 0, 0, 0]);
+  // An index upload is never a stretch's text.
+  await b.ctx.db.insert('archiveUploads', { ticketHash: 'h3', runnerId: LAPTOP, issuedAt: Date.now(), storageId: b.file('i2', 5000), bytes: 5000, kind: 'index' });
+  const ai = await add(b, OWNER, LAPTOP, T, 0, 2, [{ storageId: "i2", sha256: SHA("e") }]).catch((e) => e.data?.kind);
+  assert.equal(ai, 'forbidden', JSON.stringify(ai));
+});
+
+// A seeded random number generator (mulberry32): the same run each time.
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+test('the counters are what is stored, per runner and per kind, after any mix of uploads, discards, prunes, drops, moves, clears and purges (seeded)', async () => {
+  for (const seed of [1, 2, 3]) {
+    const r = rng(seed);
+    const pick = <X,>(xs: readonly X[]): X => xs[Math.floor(r() * xs.length)]!;
+    const b = await setup();
+    await call(b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
+    const keyOf: Record<string, string> = { [LAPTOP]: OWNER, [MINI]: MINI_KEY };
+    // Live threads and whose they are; each clear retires an id for good.
+    const owner = new Map<string, string>();
+    let nextThread = 0;
+    const newThread = async () => {
+      const id = `44444444-dddd-4000-8000-${String(++nextThread).padStart(12, '0')}`;
+      const runnerId = pick([LAPTOP, MINI]);
+      await upsert(b, keyOf[runnerId]!, id, runnerId);
+      owner.set(id, runnerId);
+    };
+    for (let i = 0; i < 3; i++) await newThread();
+    const seen = { add: 0, drop: 0, moved: 0, pruned: 0, indexGone: 0 };
+    let n = 0;
+    const file = () => `f${seed}-${++n}`;
+    const realNow = Date.now;
+    let skew = 0;
+    Date.now = () => realNow() + skew;
+    const check = (step: string) => {
+      for (const runnerId of [LAPTOP, MINI, CLOUD]) {
+        const want = { bytes: 0, files: 0, indexBytes: 0, indexFiles: 0 };
+        for (const t of b.rows('archiveText').filter((x) => x.runnerId === runnerId)) {
+          want.bytes += Math.max(MIN, t.bytes);
+          want.files++;
+          assert.ok(b.hasFile(t.storageId), `${step}: a row's file is stored`);
+        }
+        for (const u of b.rows('archiveUploads').filter((x) => x.runnerId === runnerId && x.storageId && !x.attachedAt)) {
+          if ((u.kind ?? 'text') === 'index') {
+            want.indexBytes += Math.max(MIN, u.bytes ?? 0);
+            want.indexFiles++;
+          } else {
+            want.bytes += Math.max(MIN, u.bytes ?? 0);
+            want.files++;
+          }
+        }
+        const row = b.rows('archiveUsage').find((x) => x.runnerId === runnerId);
+        assert.deepEqual({ bytes: row?.bytes ?? 0, files: row?.files ?? 0, indexBytes: row?.indexBytes ?? 0, indexFiles: row?.indexFiles ?? 0 }, want, `seed ${seed}, ${step}, ${runnerId}`);
+      }
+      const nums = b.rows('archiveNums').map((x) => x.num);
+      assert.equal(new Set(nums).size, nums.length, `${step}: one number one thread`);
+    };
+    try {
+      for (let step = 0; step < 120; step++) {
+        const op = pick(['upload', 'upload', 'add', 'add', 'add', 'index', 'discard', 'drop', 'drop', 'move', 'clear', 'prune', 'thread'] as const);
+        const live = [...owner.keys()];
+        const threadId = live.length ? pick(live) : undefined;
+        const runnerId = threadId ? owner.get(threadId)! : pick([LAPTOP, MINI]);
+        const key = keyOf[runnerId]!;
+        const indexRows = () => b.rows('archiveUploads').filter((u) => u.kind === 'index').length;
+        const indexBefore = indexRows();
+        if (op === 'thread') await newThread();
+        else if (op === 'upload') await upload(b, key, runnerId, file(), 1 + Math.floor(r() * 20_000));
+        else if (op === 'index') {
+          const id = b.file(file(), 1 + Math.floor(r() * 20_000));
+          const size = 1 + Math.floor(r() * 20_000);
+          await b.ctx.db.insert('archiveUploads', { ticketHash: `h${id}`, runnerId, issuedAt: Date.now(), storageId: id, bytes: size, kind: 'index' });
+          await call(b.ctx, { handler: (ctx: unknown) => countArchive(ctx, runnerId, 'index', Math.max(MIN, size), 1) }, {});
+        } else if (op === 'add' && threadId) {
+          const mine = b.rows('archiveUploads').filter((u) => u.runnerId === runnerId && u.storageId && !u.attachedAt && (u.kind ?? 'text') === 'text');
+          const files = mine.slice(0, 1 + Math.floor(r() * 2));
+          const from = (mark(b, threadId)?.throughSeq ?? -1) + 1;
+          const out = await add(b, key, runnerId, threadId, from, from + Math.floor(r() * 5), files.map((u) => ({ storageId: u.storageId, sha256: SHA('a') })));
+          if ('ok' in out && files.length) seen.add++;
+        } else if (op === 'discard') {
+          const mine = b.rows('archiveUploads').filter((u) => u.runnerId === runnerId && u.storageId && !u.attachedAt);
+          if (mine.length) await call(b.ctx, archive.discardText, { key, runnerId, storageIds: [pick(mine).storageId] });
+        } else if (op === 'drop' && threadId) {
+          const had = b.rows('archiveText').length;
+          await call(b.ctx, archive.dropText, { key, runnerId, threadId, fromSeq: Math.floor(r() * 8), keep: r() < 0.5 });
+          if (b.rows('archiveText').length < had) seen.drop++;
+        } else if (op === 'move' && threadId) {
+          const to = runnerId === LAPTOP ? MINI : LAPTOP;
+          for (const row of b.rows('runners')) await b.ctx.db.patch('runners', row._id, { lastSeenAt: Date.now() });
+          await move(b, threadId, to, key, keyOf[to]!);
+          owner.set(threadId, to);
+          if (b.rows('archiveText').some((t) => t.threadId === threadId && t.runnerId === to)) seen.moved++;
+        } else if (op === 'clear' && threadId) {
+          await call(b.ctx, sync.removeThreads, { key, threadIds: [threadId], runnerId });
+          owner.delete(threadId);
+        } else if (op === 'prune') {
+          skew += DAY / 2;
+          const had = b.rows('archiveUploads').filter((u) => u.storageId && !u.attachedAt).length;
+          await call(b.ctx, sync.pruneFiles, {});
+          if (b.rows('archiveUploads').filter((u) => u.storageId && !u.attachedAt).length < had) seen.pruned++;
+        }
+        if (indexRows() < indexBefore) seen.indexGone++;
+        check(`step ${step} (${op})`);
+      }
+      // Every kind of step happened, so the run checked something.
+      for (const [what, count] of Object.entries(seen)) assert.ok(count > 0, `seed ${seed}: no ${what}`);
+      // And the mini purged at the end: nothing of it counted or stored.
+      await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+      for (let i = 0; i < 20; i++) if ((await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done) break;
+      check('purge');
+    } finally {
+      Date.now = realNow;
+    }
+  }
 });

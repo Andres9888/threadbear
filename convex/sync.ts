@@ -29,7 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
-import { clearArchiveAllowed, discardTextUpload, dropTextFile, pruneTextUploads } from './archiveFiles';
+import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, pruneTextUploads } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -674,8 +674,11 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
   }
   for (const [runnerId, bytes] of messages) await countMessageBytes(ctx, runnerId, -bytes);
   for (const [runnerId, bytes] of bodies) await countBodyBytes(ctx, runnerId, -bytes);
-  // With every file of it gone, how far it was uploaded goes too.
-  if (!more) for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) await ctx.db.delete('archiveMarks', m._id);
+  // With every file of it gone, how far it was uploaded goes too, and its number.
+  if (!more) {
+    for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) await ctx.db.delete('archiveMarks', m._id);
+    await dropNum(ctx, threadId);
+  }
   return more;
 }
 
@@ -5644,8 +5647,9 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
     if (spent()) return false;
   }
   for await (const r of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
-    read(r);
+    read(r, 1);
     await ctx.db.delete('archiveMarks', r._id);
+    await dropNum(ctx, r.threadId);
     if (spent()) return false;
   }
   for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {

@@ -443,6 +443,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
 | `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152) |
+| `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; nothing calls it yet) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
 | `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
@@ -873,7 +874,11 @@ runner, the phone and the website never do, and see no change.
   whatever its tickets were, and so is one whose mark is another
   runner's. The mark's `high` (152) is the end of the furthest stretch of
   the runner's own text Convex has stored files of: only a stretch with
-  files raises it, and it comes back with `ok` when there is one.
+  files raises it, and it comes back with `ok` when there is one. Stage 3:
+  every stretch recorded takes the next `rev` (deployment-wide, one more
+  each time), stamped on its files and the mark, and the thread gets a
+  number (`num`) if it has none; `ok` says both. An index upload can't be
+  named as a stretch's text (`forbidden`).
 - **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq,
   keep? })` deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
   tool withheld after it went up, older scrub rules, a secret value learned
@@ -926,7 +931,10 @@ runner, the phone and the website never do, and see no change.
 - **Marks.** `archive:textMarks({ key, runnerId, cursor? })`: the runner's
   marks a page at a time, with its usage and the deployment's total and cap.
   `archive:textThread({ key, runnerId, threadId })`: one thread's `{
-  throughSeq, rules?, high? }` (-1 for none), `{ refused }` if it isn't the
+  throughSeq, rules?, high?, holes?, rev?, num? }` (-1 for none; `high`,
+  `holes`, `rev` and `num` only when the mark is the caller's, so never
+  another runner's mid-move, and the same in `textMarks` and `dropText`;
+  `rev` 0 for a stage 2 mark), `{ refused }` if it isn't the
   runner's thread (or there's none), `{ closed }` for a closed id of the
   caller's, checked in that order. The runner asks it before uploading
   anything of a thread it has no mark for, and again when `addText` says
@@ -939,19 +947,30 @@ runner, the phone and the website never do, and see no change.
   doubling to 16 days like a question's; but whenever marks read since the
   refusal show the runner's mark for the thread (Convex holds its text as
   the runner's), it's tried then, whatever the tries, at most once a read.
-  Marks are read hourly, and once more ten minutes after the first refusal
-  of a thread that had a mark, so a move that completes is picked up within
+  Marks are read hourly, and once more ten minutes after a refusal of a
+  thread with a mark (once a thread until a drop of it goes through,
+  whichever drop it was), so a move that completes is picked up within
   minutes, and a drop Convex would take waits an hour at most while Convex
-  shows the mark; a private thread's refused drop is tried the same way.
-  One Convex never takes and holds no mark of the runner's for costs a
-  call every 8 to 16 days (a private one, nothing: there's nothing of the
-  runner's to drop). Such a redo also needs every mark read (not cut off
-  at 400 pages) before it's taken as never in Convex. A redo of a thread none of whose text was ever in Convex
-  (the index never built a stretch of it, Convex has no mark of the
-  runner's for it, and it didn't come from another runner) calls nothing.
+  shows the mark. A refusal leaves the cached mark as it was (only a read
+  replaces it), and a question refused after keeps the drop's count. A
+  private thread's refused drop is tried the same way, and the runner stops
+  trying (clears it for good) only when Convex says there's nothing of the
+  runner's to drop: it took the drop, or every mark was read (not cut off at
+  400 pages) with none of the runner's for the thread, since the refusal or
+  at its first. One Convex never takes and holds no mark of the runner's
+  for costs a call every 8 to 16 days. A redo of a thread none of whose
+  text was ever in Convex (the index never built a stretch of it, Convex
+  has no mark of the runner's for it, and it didn't come from another
+  runner) calls nothing; that needs every mark read, not cut off at 400
+  pages.
   A mark's `holes` are every seq up to it the archive doesn't hold; one
   with `mixed` (two joined past 100) may hold some stored text after all,
   so a reader looks for files there before calling it missing.
+- **Numbers (stage 3; nothing calls it yet).** `archive:nums({ key,
+  runnerId, threadIds })`: the numbers of up to 200 threads (deduped),
+  only those with a mark of the caller's, each made the first time it's
+  asked and never given to another thread. A move keeps a thread's
+  number; a clear or purge deletes it.
 - **Lifecycle.** `archiveText` is among the tables a thread clear empties
   (its files and bytes go too, and its mark) and a move carries to the new
   runner, charged to that runner's archive allowance; one with no room for

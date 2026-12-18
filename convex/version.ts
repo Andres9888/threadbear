@@ -716,4 +716,10 @@
 //    and dropText answers gain `high`. An older runner sends none of the new
 //    arguments and reads `cap` as before; a runner against a 151 backend
 //    sends none of them either (sync.ts ARCHIVE_LIMITS_API_VERSION).
+// Note: since 19 Dec 2026 (stage 3, piece A2), with no bump as no client
+// calls or reads anything new yet: archive:nums, the rev and num counters,
+// `rev`, `num` and `holes` in the archive's answers (only for the caller's
+// own mark, as `high` now is), and uploads and usage of kind `index`.
+// Runners of 152 ignore the new answer fields; the runner that first calls
+// nums or reads rev bumps this (153) and copes with a backend without them.
 export const API_VERSION = 152;
