@@ -1510,7 +1510,10 @@ If you add a service in Settings > Connectors, the runner starts its own
 MCP server on 127.0.0.1 port 8796. It connects to the services you select
 and opens sign-in in your browser. Its choices, keys, sign-ins and SQLite
 call history live under `secrets/shared-connectors` in the runner data
-folder. Setting Slack up with an agent writes the Client ID and Client
+folder. If you write a `config/search.json` there (optional), it is read
+when that server starts: it names Notion data sources for the agents' one
+search across your services. That search only makes calls the session could
+make itself, each written to the same call history. Setting Slack up with an agent writes the Client ID and Client
 Secret you give it to `secrets/clients/slack.json` there (owner-only), read
 from the secret cards' answer files, which it then deletes; it sends them
 only to Slack, when you sign in and when the sign-in renews. The log includes arguments, which can include message text, for
