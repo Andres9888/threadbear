@@ -12,6 +12,10 @@ directly, so it works with the Mac asleep: whatever you send waits in
 - `ThreadbearKit/`: the rows, the inbox order (same rules as the Mac
   sidebar), the Convex transport, a `FakeBackend` with sample data. `swift
   test` runs on the Mac, and `./check.sh` runs it whenever `ios/` changed.
+  It also builds the app itself for the simulator (`iphone app build`:
+  arm64, unsigned, no simulator booted) whenever something the app compiles
+  changed, `--quick` and so `tb land` included, so a Swift error in
+  `Threadbear/` stops a landing.
 - Every mic tap goes through `Threadbear/MicTap.swift`, which waits for the
   mic's format to settle (a tap too early crashed dictation);
   `MicTapTests` fails on an `installTap` anywhere else.
