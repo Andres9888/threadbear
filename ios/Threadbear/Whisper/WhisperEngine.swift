@@ -32,8 +32,12 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     /// On the queue: readying the encoder failed, so the GPU it is until the
     /// app next comes back to the front.
     private var encoderFailed = false
-    /// On the queue: the app's in the background, where nothing's readied.
-    private var inBackground = false
+    /// The app's in the background, where nothing's readied. A lock, not the
+    /// queue, so it's set at once rather than after a dictation still typing out.
+    private let inBackground = OSAllocatedUnfairLock(initialState: false)
+    /// On the queue: counts the app's returns to the front, so a readying that
+    /// failed across a trip to the background doesn't count against this one.
+    private var visit = 0
     private let readyQueue = DispatchQueue(label: "threadbear.whisper.encoder", qos: .utility)
 
     private init() {
@@ -59,14 +63,15 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     /// The app's gone to the background: the model goes, and no encoder is
     /// readied until it's back (Core ML's load is 1.2 GB and may use the GPU).
     func wentToBackground() {
-        queue.async { self.inBackground = true }
+        inBackground.withLock { $0 = true }
         unload()
     }
 
     /// Back in front: an encoder that failed to ready gets another go.
     func cameBack() {
+        inBackground.withLock { $0 = false }
         queue.async {
-            self.inBackground = false
+            self.visit += 1
             self.encoderFailed = false
         }
     }
@@ -117,7 +122,9 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         // weights is bad, so that goes and the GPU does it all instead. Not
         // when the weights alone failed too: that's not the encoder (memory,
         // say), and dropping it would delete a good 1.2 GB download.
-        if context == nil, weightsAlone == nil, FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path) {
+        // Nor in the background, where the GPU's off limits and any load can fail.
+        if context == nil, weightsAlone == nil, !inBackground.withLock({ $0 }),
+           FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path) {
             log.error("Whisper wouldn't load with the Core ML encoder; dropping it")
             WhisperModel.dropEncoder()
             context = whisper_init_from_file_with_params(path, params)
@@ -136,13 +143,14 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     /// as this can land with the app gone to the background, where a failed
     /// load would look like a bad encoder and have it deleted.
     private func readyEncoder() {
-        guard !readying, !encoderFailed, !inBackground else { return }
+        guard !readying, !encoderFailed, !inBackground.withLock({ $0 }) else { return }
         readying = true
         // Taken before, so an encoder replaced meanwhile isn't marked ready.
         let stamp = Self.encoderStamp
+        let visit = visit
         readyQueue.async {
             // Gone to the background while this waited its turn: not now.
-            if self.queue.sync(execute: { self.inBackground }) {
+            if self.inBackground.withLock({ $0 }) {
                 self.queue.async { self.readying = false }
                 return
             }
@@ -165,7 +173,15 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
                 // The GPU carries on for the rest of this run. Not dropped as a
                 // bad encoder: the app going to the background mid-load could
                 // fail it too, and that would delete a good 1.2 GB download.
-                guard failure == nil else { self.encoderFailed = true; return }
+                guard failure == nil else {
+                    if visit == self.visit {
+                        self.encoderFailed = true
+                    } else if self.gpuOnly {
+                        // It failed over a trip to the background; this visit tries again.
+                        self.readyEncoder()
+                    }
+                    return
+                }
                 // Not marked (it couldn't be written, or the encoder changed):
                 // keep the GPU one rather than load and ready all over again.
                 guard Self.markEncoderReady(stamp), self.gpuOnly, let context = self.context else { return }
