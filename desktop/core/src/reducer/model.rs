@@ -1842,12 +1842,14 @@ impl TranscriptModel {
                 if text.starts_with("Woke up") {
                     self.woke_note_since_turn = true;
                 }
-                self.append(Row::new(
+                let mut row = Row::new(
                     &format!("n:{seq}"),
                     seq,
                     turn_id,
                     RowContent::Note(text.clone()),
-                ));
+                );
+                row.at = (!event.ts.is_empty()).then(|| event.ts.clone());
+                self.append(row);
             }
 
             EventPayload::Error(message) => {

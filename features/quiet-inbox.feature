@@ -33,6 +33,16 @@ Feature: Quietly archived threads
     Then the error bar says "Couldn't bring it back just now. Try again in a moment."
     And the "Archived" section lists "Morning brief"
 
+  # Each note is a pill on a line across the column, and opens into a box
+  # with the whole sentence and what it names (rows/note.rs, Mike's pick of
+  # 18 Dec 2026).
+  @sidebar.quiet
+  Scenario: A note's pill opens into a box saying what's behind it
+    When I open the thread "Morning brief"
+    Then the note starting "Archived by Quiet inbox" shows the pill "Archived by Quiet inbox nothing for you"
+    When I open the note starting "Archived by Quiet inbox"
+    Then the note starting "Archived by Quiet inbox" is open and lists "When"
+
   # The lines come after the turn, and folded into its work out of sight
   # until 25 Nov 2026 (RowContent::is_place_note).
   @sidebar.quiet

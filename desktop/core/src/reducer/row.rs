@@ -27,6 +27,9 @@ pub struct Row {
     /// Shown inside an open work group. Set on display rows only; the same
     /// item renders differently there.
     pub in_group: bool,
+    /// When the event that made it happened (its `ts`), kept for the rows that
+    /// show a time: a system note's pill says it.
+    pub at: Option<String>,
 }
 
 impl Row {
@@ -38,6 +41,7 @@ impl Row {
             turn_id,
             content,
             in_group: false,
+            at: None,
         }
     }
 

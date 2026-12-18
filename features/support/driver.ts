@@ -9,6 +9,9 @@ export type Row = {
   expanded?: boolean;
   /** A schedule's or another thread's message, folded: the words its line shows. */
   gist?: string;
+  /** A system note on its own (rows/note.rs): its kind, whether it's a
+   * warning, the words on its pill and the facts its box lists. */
+  note?: { kind: string; warning: boolean; pill: string; facts: [string, string][] };
   seq?: number;
   turn?: string;
   inGroup?: boolean;
