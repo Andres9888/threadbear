@@ -308,6 +308,23 @@ test('heartbeat and phone:runners preserve folderKept on usagePools (API 130)', 
   ]);
 });
 
+// docs/protocol/task-workspace.md, "The Tasks badge".
+test('the Tasks badge rides the heartbeat to phone:runners, only while Tasks is on', async () => {
+  const s = await setup();
+  const beat = { runnerId: LAPTOP, name: 'Laptop', version: '1', startedAt: new Date().toISOString(), draining: false, threadCount: 0 };
+  const badge = { count: 2, tone: 'red' as const };
+  const seen = async () => ((await call(s.ctx, phone.runners, { token: s.token })) as { runnerId: string; taskBadge?: unknown }[]).find((r) => r.runnerId === LAPTOP)?.taskBadge;
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, taskBadge: badge } });
+  assert.deepEqual(await seen(), badge);
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true } });
+  assert.equal(await seen(), undefined);
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskBadge: badge } });
+  assert.equal(await seen(), undefined);
+  // A count that isn't a positive whole number is dropped, the heartbeat kept.
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true, taskBadge: { count: 1.5, tone: 'amber' } } });
+  assert.equal(await seen(), undefined);
+});
+
 test('Tasks workspace captures with the Mac asleep and records changes exactly once, scoped to its runner', async () => {
   const s = await setup();
   const auth = { token: s.token, runnerId: LAPTOP };

@@ -102,6 +102,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                                   placed: runners ? true : nil, main: true,
                                   usagePools: Self.samplePools, defaults: Self.sampleDefaults)]
         runnerList[0].taskWorkspace = tasks ? true : nil
+        runnerList[0].taskBadge = tasks ? PhoneTaskBadge(count: 2, tone: "red") : nil
         if runners {
             runnerList += [PhoneRunner(runnerId: "mini", name: "Mac mini", version: "0.1.0", lastSeenAt: now, placed: true,
                                        usagePools: Self.samplePools, defaults: Self.sampleDefaults),

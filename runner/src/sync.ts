@@ -207,7 +207,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // refused since offers were retired, 18 Dec 2026).
 // API 146: sync:deleteProjectTasks, a task deleted for good (tasks.delete).
 // API 147: phone:createTask takes details and threadId (Save as task on the phone and web).
-export const BACKEND_API_VERSION = 147;
+// API 148: the heartbeat's `taskBadge` (task-badge.ts), the Tasks count for the phone and web.
+export const BACKEND_API_VERSION = 148;
+export const TASK_BADGE_API_VERSION = 148;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
 export const ARTIFACT_LIST_API_VERSION = 137;
@@ -1010,6 +1012,8 @@ export type SyncDeps = {
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
   taskWorkspace?: () => boolean;
+  // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
+  taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
   // The done card's Tasks strip (project-tasks-store.ts doneTasks), and what
   // a tick on it from the phone or the website does there: the same as the
   // Mac's (docs/protocol/task-workspace.md, "On the phone and the website").
@@ -2467,6 +2471,8 @@ export class ConvexSync {
     this.index?.stop();
     this.flushTimer?.cancel();
     this.heartbeatTimer?.cancel();
+    this.badgeTimer?.cancel();
+    this.badgeTimer = undefined;
     this.sharedUsageTimer?.cancel();
     this.sharedUsageTimer = undefined;
     this.presenceTimer?.cancel();
@@ -5709,6 +5715,26 @@ export class ConvexSync {
     this.presenceTimer = this.deps.clock.setTimeout(() => void this.checkPresence(), PRESENCE_MS);
   }
 
+  // The Tasks badge last sent, and a heartbeat brought forward when a task
+  // change moves it, so the phone's count follows in seconds, not a minute
+  // (docs/protocol/task-workspace.md, "The Tasks badge").
+  private sentBadge = '';
+  private badgeTimer?: TimerHandle;
+
+  taskBadgeChanged(): void {
+    if (!this.running || this.badgeTimer || (this.backendApiVersion ?? 0) < TASK_BADGE_API_VERSION) return;
+    this.badgeTimer = this.deps.clock.setTimeout(() => {
+      this.badgeTimer = undefined;
+      if (!this.running || JSON.stringify(this.badgeNow() ?? null) === this.sentBadge) return;
+      this.heartbeatTimer?.cancel();
+      this.heartbeat();
+    }, 2000);
+  }
+
+  private badgeNow(): { count: number; tone: 'amber' | 'red' } | undefined {
+    return (this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION && this.deps.taskWorkspace?.() ? this.deps.taskBadge?.() : undefined;
+  }
+
   private heartbeat(): void {
     if (!this.running) return;
     this.scrubber.known.refreshIfDue();
@@ -5756,6 +5782,11 @@ export class ConvexSync {
       ...(this.deps.config.icon && (this.backendApiVersion ?? 0) >= RUNNER_ICON_API_VERSION ? { icon: this.deps.config.icon } : {}),
       ...(this.stats?.pressure && (this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION ? { pressure: this.stats.pressure } : {}),
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
+      ...(() => {
+        const badge = this.badgeNow();
+        this.sentBadge = JSON.stringify(badge ?? null);
+        return badge ? { taskBadge: badge } : {};
+      })(),
       ...this.screenField(),
       ...followProblem,
       ...updateFailed,

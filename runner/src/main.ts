@@ -2,6 +2,7 @@
 // scripts/install-runner.sh); tests run it with THREADBEAR_HOME and
 // THREADBEAR_PORT pointing at temp places.
 // First, so every process the runner starts on Windows has no console window.
+import { localDay, taskBadge } from './task-badge.ts';
 import { Exposure, exposure, setExposure } from './patch-exposure.ts';
 import './win32-hide.ts';
 // Before any patch can run: patch trust reads files through its own copy of
@@ -657,6 +658,8 @@ async function main(): Promise<void> {
   const projects = new Projects({ home: cfg.home, clock: realClock, log });
   // Project tasks (experiments/projectTasks.md): Convex's once sync is made, below.
   let tasksSource: () => TasksSource | undefined = () => undefined;
+  // The Tasks badge goes out early when a change moves it (sync.ts taskBadgeChanged).
+  let tasksChanged = () => {};
   const taskStore = new ProjectTaskStore({
     home: cfg.home,
     clock: realClock,
@@ -664,7 +667,10 @@ async function main(): Promise<void> {
     on: () => !box && (experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace')),
     workspace: () => experimentOn(cfg.home, 'taskWorkspace'),
     readyOn: () => experimentOn(cfg.home, 'taskReady'),
-    publish: (n) => runner.publish(n),
+    publish: (n) => {
+      runner.publish(n);
+      if (n.method === 'tasks.updated') tasksChanged();
+    },
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
   });
@@ -1417,7 +1423,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), doneTasks: doneTaskCard, screen: () => screen.info() }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), doneTasks: doneTaskCard, screen: () => screen.info() }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {
@@ -2802,6 +2808,7 @@ async function main(): Promise<void> {
   const handedOver = peers.status().length > 0;
   sync.start({ hold: handedOver });
   tasksSource = () => sync.tasksSource();
+  tasksChanged = () => sync.taskBadgeChanged();
   hostedPages = () => sync.artifactsList();
   taskStore.start();
   clockJumps.start();

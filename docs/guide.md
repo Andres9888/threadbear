@@ -1793,6 +1793,11 @@ or choose **Tasks** on the signed-in website. With an internet connection you ca
 or comment there even while the Mac sleeps. Both show the same list as the
 Mac, newest added first, with the same sort, group and show choices (the
 iPhone keeps them in one menu at the top left). Each remembers its own.
+Their **Tasks** button shows the same red or amber number as the Mac's,
+counting overdue, due-today and urgent tasks; the choices you make on a
+Mac's right-click don't change it there. It can take a minute to catch up.
+When you give an agent a deadline ("by Friday"), it sets the task's due
+date, so the task is counted on the day.
 
 ## Projects
 <!-- slug: projects -->

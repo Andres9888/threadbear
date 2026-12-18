@@ -675,4 +675,8 @@
 //    the created activity, not threadIds). The iPhone and the website offer
 //    Save as task on follow-up rows only from 147, so they never send the
 //    new args to a backend that would refuse them.
-export const API_VERSION = 147;
+// 148: the runner's heartbeat carries `taskBadge` ({ count, tone }), kept on
+//    its runners row: open tasks overdue, due today or urgent, for the Tasks
+//    button on the iPhone and the website. An older backend refuses the
+//    field, so the runner sends it only from 148.
+export const API_VERSION = 148;

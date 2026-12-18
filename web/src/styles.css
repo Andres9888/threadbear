@@ -366,6 +366,11 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .rail-btn > svg { width: 17px; height: 17px; }
 .rail-btn .word { display: none; }
 .rail-btn b { position: absolute; right: -3px; top: -3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--fill); border: 1px solid var(--side); font-size: 9.5px; font-weight: 600; line-height: 13px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* The Tasks count: filled amber, or red when a task is overdue (rail.tsx). */
+.rail-btn b.amber { background: var(--orange); color: #fff; border-color: var(--side); }
+:root[data-theme='dark'] .rail-btn b.amber { color: #000; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .rail-btn b.amber { color: #000; } }
+.rail-btn b.red { background: var(--red); color: #fff; border-color: var(--side); }
 .tile { position: relative; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--hover); font-size: 12px; font-weight: 600; color: var(--muted); }
 .tile:hover { color: var(--text); text-decoration: none; }
 .tile.on { background: var(--fill); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }

@@ -106,6 +106,7 @@ export const projectTaskFields = {
 };
 export const projectTask = v.object(projectTaskFields);
 
+export const taskBadgeValidator = v.object({ count: v.number(), tone: v.union(v.literal('amber'), v.literal('red')) });
 export const userPrefsPatch = v.object({
   recentSlash: v.optional(v.array(v.string())),
   lastPicker: v.optional(lastPickerPrefs),
@@ -470,6 +471,10 @@ export const appSchema = defineSchema({
     // as its heartbeat last said, cut to fit (sync.ts screenOf).
     screen: v.optional(screenKept),
     taskWorkspace: v.optional(v.boolean()),
+    // API 148: how many open tasks are overdue, due today or urgent, and red
+    // when any is overdue (runner/src/task-badge.ts), for the Tasks button on
+    // the phone and the website. Absent when none is.
+    taskBadge: v.optional(taskBadgeValidator),
     // Its active schedules have been copied to scheduleWakes (API 45), once.
     wakesSeeded: v.optional(v.boolean()),
     // How a Mac app reaches this runner to open one of its threads (API 12):

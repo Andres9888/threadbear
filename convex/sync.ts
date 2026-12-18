@@ -10,7 +10,7 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import type { Doc, Id } from './_generated/dataModel';
 import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
@@ -1911,6 +1911,8 @@ export const heartbeat = mutation({
       // screenOf below, never refused.
       screen: v.optional(screenSent),
       taskWorkspace: v.optional(v.boolean()),
+      // API 148: the Tasks count for the phone and web (runner/src/task-badge.ts).
+      taskBadge: v.optional(taskBadgeValidator),
     }),
     // A box stopped by its save (runner/src/box-save.ts SaveHold): this
     // heartbeat makes no work, so it doesn't mark the box as holding any.
@@ -1992,7 +1994,13 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, ...rest } = runner;
+      runner = rest;
+    }
+    // The Tasks badge (API 148) only with Tasks on and a sane count: one
+    // that isn't is dropped, never refused, so the heartbeat still lands.
+    if (runner.taskBadge && (!runner.taskWorkspace || !Number.isInteger(runner.taskBadge.count) || runner.taskBadge.count < 1 || runner.taskBadge.count > 1_000_000)) {
+      const { taskBadge: _dropped, ...rest } = runner;
       runner = rest;
     }
     if (boxRow) {

@@ -187,11 +187,32 @@ marks every open done card. A row too big for the mirror loses its strip
 before its loose ends and follow-ups. The Android app and another Mac's
 relay of this runner's threads don't draw it yet.
 
+## The Tasks badge
+
+The desktop's Tasks button counts open tasks by rules each Mac picks
+(desktop/core/src/task_badge.rs, saved in that Mac's desktop-settings.json).
+The phone and the website show the default rules' count: open tasks
+overdue, due today or urgent, each once, red when any is overdue and amber
+otherwise. Reading every task for that would cost a phone a full task read
+on every change, so from backend API 148 the runner counts it
+(runner/src/task-badge.ts) with its own local date and sends
+`taskBadge: { count, tone: "amber" | "red" }` on its heartbeat, left off when
+nothing is pressing or Tasks is off. Convex keeps it on the runners row and
+phone:runners returns it beside `taskWorkspace`; the apps show the count of
+the runner their Tasks opens on (the main Mac, else the first), so it
+matches the list. A task change that moves the count brings the next
+heartbeat forward (two seconds later); midnight can take up to a heartbeat
+(a minute), and a sleeping Mac's count stays as it last sent. Convex drops
+a count that isn't a positive whole number, or comes without Tasks on. An
+older backend refuses the field, so the runner sends it only from 148.
+
 ## Task management by agents
 
 With the experiment enabled, agents can pass a task id to list_tasks for
 recent activity, choose project "unfiled", and use projectIds and tags on
 add or edit and comment on edit in update_tasks. Edits link the current thread.
+update_tasks' `due` asks agents to set it when the user gives a deadline
+("by Friday"), so the desktop Tasks badge counts it once it's due.
 
 The librarian skips unstarted Backlog and Up next tasks in stale cleanup.
 Its automatic closures have the librarian as author and include the reason

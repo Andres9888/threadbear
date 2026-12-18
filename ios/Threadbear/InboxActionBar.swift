@@ -10,12 +10,18 @@ struct InboxActionBar: View {
     let newThread: () -> Void
 
     var body: some View {
-        let hasTasks = model.runners.contains { $0.taskWorkspace == true }
+        let tasked = model.runners.filter { $0.taskWorkspace == true }
+        let hasTasks = !tasked.isEmpty
+        // Open tasks overdue, due today or urgent (API 148) on the runner the
+        // Tasks sheet opens on (ProjectSheet.swift): the main Mac, else the first.
+        let shown = tasked.first { $0.main == true } ?? tasked.first
+        let pressing = shown?.taskBadge?.count ?? 0
+        let late = shown?.taskBadge?.tone == "red"
         let count = 2 + (hasTasks ? 1 : 0) + (model.hasProjectTasks ? 1 : 0)
         HStack(spacing: 0) {
             shortcut("Settings", symbol: "gearshape", action: settings)
             if hasTasks {
-                shortcut("Tasks", symbol: "checklist", action: tasks)
+                shortcut("Tasks", symbol: "checklist", count: pressing, late: late, action: tasks)
                     .accessibilityHint("Save a task without starting a thread")
             }
             if model.hasProjectTasks {
@@ -31,12 +37,26 @@ struct InboxActionBar: View {
         .padding(.vertical, 8)
     }
 
-    private func shortcut(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func shortcut(_ title: String, symbol: String, count: Int = 0, late: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: symbol)
                     .font(.title2)
                     .frame(height: 26)
+                    .overlay(alignment: .topTrailing) {
+                        // The Tasks count: red when a task is overdue, else amber.
+                        if count > 0 {
+                            Text(count > 99 ? "99+" : "\(count)")
+                                .font(.caption2.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(late ? Color.white : Color.black)
+                                .padding(.horizontal, 5)
+                                .frame(minWidth: 18, minHeight: 18)
+                                .background(late ? Color.red : Color.orange, in: Capsule())
+                                .offset(x: 10, y: -6)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 Text(title)
                     .font(.caption2.weight(.medium))
                     .lineLimit(1)
@@ -48,6 +68,7 @@ struct InboxActionBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+        .accessibilityValue(count > 0 ? "\(count) overdue, due today or urgent" : "")
         .accessibilityShowsLargeContentViewer { Label(title, systemImage: symbol) }
     }
 }

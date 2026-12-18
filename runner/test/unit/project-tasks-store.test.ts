@@ -11,6 +11,7 @@ import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples } from '../../src/task-autofill.ts';
+import { taskBadge, dueDay } from '../../src/task-badge.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -1031,4 +1032,21 @@ test('a task Convex never had is just deleted, with nothing left to send', () =>
   const last = sent.at(-1) as { method: string; params: { tasks: ProjectTask[] } };
   assert.equal(last.method, 'tasks.updated');
   assert.equal(last.params.tasks.length, 0);
+});
+
+// docs/protocol/task-workspace.md, "The Tasks badge".
+test('the Tasks badge counts overdue, due-today and urgent open tasks once each, red when late', () => {
+  const t = (state: string, extra: Partial<ProjectTask>) => ({ id: state + JSON.stringify(extra), state, ...extra }) as unknown as ProjectTask;
+  const today = '2026-12-18';
+  assert.equal(taskBadge([t('todo', {}), t('done', { due: '2026-12-01' })], today), undefined);
+  assert.deepEqual(taskBadge([t('todo', { due: '2026-12-18', priority: 'urgent' }), t('doing', { due: '2026-12-25' })], today), { count: 1, tone: 'amber' });
+  assert.deepEqual(
+    taskBadge([t('waiting', { due: '2026-12-14' }), t('todo', { priority: 'urgent' }), t('dropped', { priority: 'urgent' })], today),
+    { count: 2, tone: 'red' },
+  );
+  assert.equal(dueDay('2026-12-24'), '2026-12-24');
+  assert.equal(dueDay('soon'), undefined);
+  // A time is the local day it falls on.
+  const at = new Date(2026, 11, 24, 23, 30);
+  assert.equal(dueDay(at.toISOString()), '2026-12-24');
 });

@@ -2337,7 +2337,7 @@ export function buildThreadbearTools(
     parent: z.string().nullable().optional().describe('#number or id of the task to nest under; for add, also "+N" for the Nth task in this add (1-based).'),
     details: z.string().nullable().optional().describe('Markdown: what done looks like, context, links.'),
     options: optionsArg.nullable().optional(),
-    due: z.string().nullable().optional().describe('ISO date or time.'),
+    due: z.string().nullable().optional().describe('ISO date or time. Set it when the user gives a deadline ("by Friday").'),
     list: z.string().nullable().optional().describe('Group name inside the project (e.g. Backlog, Milestone 1, Ideas).'),
     priority: z.enum(TASK_PRIORITIES).nullable().optional(),
     kind: z.enum(TASK_KINDS).nullable().optional().describe('Task kind: feature, bug or chore.'),

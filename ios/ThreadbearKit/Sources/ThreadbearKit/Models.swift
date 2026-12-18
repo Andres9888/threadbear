@@ -1011,6 +1011,16 @@ extension Array: LossyListDecodable where Element: Decodable {
     }
 }
 
+/// The Tasks button's count: `tone` is "red" when any is overdue, else "amber".
+public struct PhoneTaskBadge: Codable, Sendable, Hashable {
+    public var count: Int
+    public var tone: String
+    public init(count: Int, tone: String) {
+        self.count = count
+        self.tone = tone
+    }
+}
+
 public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     public var id: String { runnerId }
     public var runnerId: String
@@ -1030,6 +1040,9 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     /// Runner's default pool, login, models and efforts (backend API 107).
     public var defaults: PhoneRunnerDefaults?
     public var taskWorkspace: Bool?
+    /// Open tasks overdue, due today or urgent (backend API 148,
+    /// runner/src/task-badge.ts), for the Tasks button. Nil when none is.
+    public var taskBadge: PhoneTaskBadge?
 
     public init(runnerId: String, name: String, version: String? = nil, lastSeenAt: Date, draining: Bool? = nil, placed: Bool? = nil, main: Bool? = nil, usagePools: [PhoneUsagePool]? = nil, defaults: PhoneRunnerDefaults? = nil) {
         self.runnerId = runnerId
