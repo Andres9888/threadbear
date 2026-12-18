@@ -770,11 +770,12 @@ stops offering Agent Archive's thread search.
        waiting (`tb status` shows it), and that look does its drops and
        nothing else. Apart from that, a look asks about at most 8 threads,
        and each question counts against the look's share of stretches
-       (20 for live threads, 4 for the rest) whatever comes of it. A look
+       (20 for live threads, 4 for the rest) whatever comes of it, so a
+       look with no live thread asks about at most 4. A look
        makes at most: 400 pages of marks (once an hour, after a pause, or
        when the index worker starts); for up to 50 private threads and
        every thread with a drop due, dropText until done (one call each,
-       200 files a call); then at most 8 questions and 24 stretches between
+       200 files a call); then at most 8 questions (4 with nothing live) and 24 stretches between
        them, each up to 16 files (two calls each) and one addText. The
        first stretch of a thread with no mark now costs two of the share,
        so a first backfill goes about half as fast as before.
@@ -814,13 +815,13 @@ stops offering Agent Archive's thread search.
        about every refused thread. One share now serves the whole look,
        used up however each thread's send ends.
      - A refusal is remembered in the index (`refusals`), across
-       restarts. The thread is asked about again after a day, doubling
+       restarts (round 6 adds two short first waits). The thread is asked about again after a day, doubling
        each time to at most 16, each wait a fixed-per-thread half to whole
        of that so they don't come due together; or, once it has new
        events, an hour after it was last asked (sync may have given
        Convex its row since). Accepted, it's forgotten. A runner with
        2,000 threads Convex refuses and nothing else to do asks about them
-       all once (8 a look, about two hours), then about 2,000 the next
+       all once (4 a look, about four hours), then about 2,000 the next
        day or two, falling to about 170 a day once the waits reach 8 to
        16 days (within a month), plus 24 reads of the marks: under 200
        Convex calls a day.
@@ -832,13 +833,58 @@ stops offering Agent Archive's thread search.
      - The hold at a start runs on a clock that never goes back.
      - A thread whose settled seq is below how far Convex may hold it has
        `sent` brought down to it with the redo, so a later value doesn't
-       drop the same nothing again.
+       drop the same nothing again. (Undone in round 6: it fought the
+       move-in rule.)
      - A look on a thread being written to waits where it is (a second
        at a time) while the thread is part read, and goes on from there,
        never starting over: it finishes after its own work plus the time
        the thread spends part read, which lasts as long as reading its
        newest events (longer only while that thread's indexing is failing
-       and waits out its backoff, at most an hour).
+       and waits out its backoff, at most an hour). (Round 6 parks it
+       instead, so it doesn't hold up the others.)
+   - Round 6 (19 Dec): Opus LAND, Neon one blocker (also Opus's), fixed
+     with the regression both named and the smaller ones:
+     - A look waiting on a thread being written to held the only look, so
+       one busy thread stopped every other thread being looked at. Now the
+       waiting look is parked where it is, nothing recorded (the thread
+       still owes it, `cov` unchanged), and the looks go on with other
+       threads; it goes on ahead of any other once its thread is read to
+       the end (or tried again each second), so a busy thread's look still
+       gets through. The worker sleeps no longer than until a parked look
+       is due. A thread left part read is always queued to be read to the
+       end: a file that won't open says so and is tried again, and a
+       `catchUp` out of time goes on with the live threads.
+     - Round 5 brought `sent` down to `settled`, which the move-in rule
+       (`sent` raised to just before the note, `cov` 0) raised again at
+       the next event: a read again and a drop per event. `sent` is only
+       ever raised again. Writes of `sent` now: raised to `moved_in - 1`
+       by an old index's migration and by each `catchUp` (with `cov` 0 if
+       that's past it), raised by `noteSent` (Convex's mark) and by a
+       stretch built (`chunk`); carried as it was when a thread's row is
+       made again (`kept`, a file read again). Nothing lowers it. The
+       redo from just past `settled` is set once for each `sent`
+       (`past`), so later events, looks and values don't set it again.
+     - A thread Convex refused (asked, or a drop) was a thread fault, left
+       an hour, and its drops with it: a redo or a thread made private
+       waited that hour. A refusal is now only remembered (its backoff),
+       and nothing left for a fault holds back a drop: private drops and
+       each thread's redo go every look. A drop Convex refuses (not this
+       runner's thread, so nothing of this runner's is there) waits as a
+       refusal does instead of being tried every hour; any drop Convex
+       would take goes at once.
+     - A refusal is asked about again after 5 minutes, then 30 (sync may
+       not have given Convex the thread's row yet: a thread just made or
+       moved here), then a day doubling to 16, each a half to whole of
+       that. Steady state is as round 5 said: 2,000 refused threads with
+       nothing else to do cost about 6,000 questions the first day (three
+       each, 4 a look), about 2,000 the next day or two, and about 170 a
+       day once the waits reach 8 to 16 days, plus 24 reads of the marks:
+       under 200 Convex calls a day.
+     - Smaller ones: `addText` answering `closed` leaves the thread ten
+       minutes as a question's answer does; a stretch counts against the
+       share before it goes, so a failed upload counts too; a thread's
+       refusal is forgotten when the worker drops the thread (deleted,
+       moved away).
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

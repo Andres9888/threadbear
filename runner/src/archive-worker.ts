@@ -15,7 +15,8 @@
 // slice, so it takes at most half a core and leaves the machine to what
 // Mike's doing.
 import { parentPort, workerData } from 'node:worker_threads';
-import { ArchiveIndex, maskedEpoch, type Cut, type ScanCursor } from './archive-index.ts';
+import { ArchiveIndex, maskedEpoch, type Cut } from './archive-index.ts';
+import { Looks } from './archive-looks.ts';
 import { KnownValues } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
@@ -35,18 +36,10 @@ const failed = new Map<string, { cuts: Cut[]; tries: number; due: number; error:
 const urgent: { id: number; threadId: string; cuts: Cut[]; until: number }[] = [];
 let wake: (() => void) | undefined;
 let statusDue = false;
-// The look through what the archive may hold in Convex for values it
-// wasn't masked with (ArchiveIndex.scanNext, scanStep): where it is in a
-// thread, and the values it looks for there, fixed as that thread's look began.
-let scan: { cursor: ScanCursor; found: (text: string, before: string, after: string) => boolean } | undefined;
-// Whether a thread may be due a look: asked of the index when something
-// changed, or at most this often (a thread whose index caught up to its mark).
-let scanMaybe = true;
-let scanAskedAt = 0;
-// A look whose thread is part read waits this long before it's tried again.
-let scanWaitUntil = 0;
-const SCAN_WAIT_MS = 1000;
-const SCAN_ASK_MS = 5000;
+// The looks through what the archive may hold in Convex for values it
+// wasn't masked with (archive-looks.ts): where each is in its thread, and
+// the values it looks for there, fixed as that thread's look began.
+const looks = new Looks({ next: () => index!.scanNext(), step: (found, cursor, maxMs) => index!.scanStep(found, cursor, maxMs), found: scanFor });
 // Of the slices while live threads are being indexed, the look gets at least one in this many.
 const SCAN_SHARE = 4;
 let liveTurns = 0;
@@ -75,7 +68,7 @@ function noteValues(values: string[]): void {
   index.noteValues(values);
   epochs = new Map(values.map((v) => [v, index!.epochOf(v) ?? index!.valuesEpoch()]));
   upTo.clear();
-  scanMaybe = true;
+  looks.changed();
   statusDue = true;
 }
 
@@ -84,24 +77,6 @@ function scanFor(cov: number): (text: string, before: string, after: string) => 
   const matcher = new KnownValues({ env: {}, folders: false });
   matcher.adopt([...epochs].filter(([, e]) => e > cov).map(([v]) => v));
   return (text, before, after) => matcher.maskBetween(text, before, after) !== text;
-}
-
-function scanDue(): boolean {
-  if (scan) return Date.now() >= scanWaitUntil;
-  if (!index || (!scanMaybe && Date.now() - scanAskedAt < SCAN_ASK_MS)) return false;
-  scanMaybe = false;
-  scanAskedAt = Date.now();
-  const cursor = index.scanNext();
-  if (cursor) scan = { cursor, found: scanFor(cursor.cov) };
-  return Boolean(scan);
-}
-
-// A look on a thread dropped or taken out stops there, nothing recorded
-// (scanStep would see its row gone too).
-function stopLook(id: string): void {
-  if (scan?.cursor.id !== id) return;
-  scan = undefined;
-  scanMaybe = true;
 }
 
 function post(m: ArchiveReply): void {
@@ -153,16 +128,16 @@ function indexed(id: string): void {
   live.delete(id);
   backfill = backfill.filter((b) => b.id !== id);
   statusDue = true;
-  // All of it in: one the look passed over (not all in yet) may be due now.
-  scanMaybe = true;
+  // All of it in: one the look passed over (not all in yet) may be due
+  // now, and its own look, parked, goes on first.
+  looks.changed(id);
 }
 
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   index?.close();
   index = undefined;
   index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, maskedBy, readOnly: role === 'query' });
-  scan = undefined;
-  scanMaybe = true;
+  looks.reset();
   if (known) noteValues(known.values());
 }
 
@@ -188,7 +163,8 @@ function answer(req: ArchiveRequest): unknown {
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
         index.drop(id);
-        stopLook(id);
+        index.noteRefusal(id, undefined);
+        looks.stop(id);
       }
       for (const id of failed.keys()) if (!keep.has(id)) failed.delete(id);
       backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts));
@@ -210,8 +186,11 @@ function answer(req: ArchiveRequest): unknown {
       failed.delete(req.threadId);
       backfill = backfill.filter((b) => b.id !== req.threadId);
       if (req.kind === 'exclude') index.exclude(req.threadId);
-      else index.drop(req.threadId);
-      stopLook(req.threadId);
+      else {
+        index.drop(req.threadId);
+        index.noteRefusal(req.threadId, undefined);
+      }
+      looks.stop(req.threadId);
       statusDue = true;
       return undefined;
     case 'excluded':
@@ -235,7 +214,7 @@ function answer(req: ArchiveRequest): unknown {
       return undefined;
     case 'sent':
       for (const [id, through] of req.marks) index.noteSent(id, through, req.doubt);
-      scanMaybe = true;
+      looks.changed();
       return undefined;
     case 'chunk': {
       // The archive's files for one stretch of the thread (archive-format.ts),
@@ -287,9 +266,10 @@ async function pump(): Promise<void> {
     }
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
-    const scanning = index && known ? scanDue() : false;
+    const scanning = index && known ? looks.due() : false;
     if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scanning)) {
-      const nextDue = Math.min(...[...failed.values()].map((f) => f.due));
+      // Woken for a thread due to be tried again, or a parked look due to go on.
+      const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity);
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
       wake = undefined;
       continue;
@@ -308,6 +288,8 @@ async function pump(): Promise<void> {
       }
       if (done || error || Date.now() >= u.until) {
         urgent.shift();
+        // Out of time, part read: read to the end with the live ones.
+        if (!done && !error) live.set(u.threadId, u.cuts);
         post({ id: u.id, ok: true, value: { done, ...(error ? { error } : {}) } });
       }
       await yieldNow();
@@ -328,21 +310,11 @@ async function pump(): Promise<void> {
     }
     // Values the archive's text in Convex may not have been masked with,
     // before the backfill: until it's looked, Convex may hold one.
-    if (scan && scanning) {
+    if (scanning) {
       liveTurns = 0;
-      const s = scan;
       try {
-        const next = index.scanStep(s.found, s.cursor, SLICE_MS);
-        if (next.done) {
-          scan = undefined;
-          scanMaybe = true;
-          statusDue = true;
-        } else {
-          s.cursor = next;
-          if (next.waiting) scanWaitUntil = Date.now() + SCAN_WAIT_MS;
-        }
+        if (looks.step(SLICE_MS)) statusDue = true;
       } catch (e) {
-        scan = undefined;
         post({ log: `looking for newly learned values failed: ${e instanceof Error ? e.message : String(e)}` });
         await sleep(RETRY_MS);
       }

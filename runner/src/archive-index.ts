@@ -135,7 +135,7 @@ type State = { n: number; builder: DocBuilder; pos: number; rewound: Cut[]; move
 // (from its move-in note on; a count, so a clear can't lose a newer one).
 // `whole`: the index has read all of its file (so its move-in note is known).
 // `refusal`: Convex said it won't take it (noteRefusal). `seq`: its newest event here.
-export type Refusal = { seq: number; tries: number; at: number; until: number };
+export type Refusal = { seq: number; tries: number; at: number; until: number; drop?: boolean };
 export type UploadState = { id: string; settled: number; redo?: number; again?: number; movedIn: number; lastTs: number; whole: boolean; seq: number; refusal?: Refusal };
 // Where a scan is (scanStep): the thread, the next row, the `cov` it started
 // from and the epoch it looks up to, the piece before (for a value across
@@ -239,6 +239,9 @@ export class ArchiveIndex {
     // runner uploaded of it is redone: from its move-in note, never the other
     // runner's text before it (UploadState.again).
     if (!cols.includes('cov')) this.db.exec('ALTER TABLE threads ADD COLUMN cov INTEGER NOT NULL DEFAULT 0; ALTER TABLE threads ADD COLUMN again INTEGER NOT NULL DEFAULT 0');
+    // `past`: the `sent` for which what Convex may hold past `settled` was
+    // already set to be dropped (scanStep), so it's set once, not each look.
+    if (!cols.includes('past')) this.db.exec('ALTER TABLE threads ADD COLUMN past INTEGER NOT NULL DEFAULT -1');
     this.keptTable();
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
@@ -256,8 +259,10 @@ export class ArchiveIndex {
     this.db.exec('CREATE TABLE IF NOT EXISTS vals(h TEXT PRIMARY KEY, epoch INTEGER NOT NULL, present INTEGER NOT NULL)');
     // Threads Convex said it won't take (archive-upload.ts): the seq they
     // were at, how many times in a row, when, and until when (ms since 1970)
-    // it isn't asked again (sooner once the thread has moved on since).
-    this.db.exec('CREATE TABLE IF NOT EXISTS refusals(id TEXT PRIMARY KEY, seq INTEGER NOT NULL, tries INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL)');
+    // it isn't asked again (sooner once the thread has moved on since);
+    // `fordrop`: it was a drop of its text Convex refused.
+    this.db.exec('CREATE TABLE IF NOT EXISTS refusals(id TEXT PRIMARY KEY, seq INTEGER NOT NULL, tries INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL, fordrop INTEGER NOT NULL DEFAULT 0)');
+    if (!(this.db.prepare('PRAGMA table_info(refusals)').all() as { name: string }[]).some((c) => c.name === 'fordrop')) this.db.exec('ALTER TABLE refusals ADD COLUMN fordrop INTEGER NOT NULL DEFAULT 0');
     this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('gen', '0')");
     this.db.exec(`INSERT OR IGNORE INTO meta(key, value) VALUES('salt', '${crypto.randomBytes(32).toString('hex')}')`);
     this.db.exec("DELETE FROM meta WHERE key = 'scanned'");
@@ -524,7 +529,10 @@ export class ArchiveIndex {
     let fd: number;
     try {
       fd = fs.openSync(this.file(id), 'r');
-    } catch {
+    } catch (e) {
+      // Part read (its rows not all in, so not looked at or sent): it must
+      // be read to the end, so the failure is said and it's tried again.
+      if ((this.row(id)?.size ?? 0) < 0) throw e;
       return { done: true, events: 0 };
     }
     let events = 0;
@@ -1080,7 +1088,7 @@ export class ArchiveIndex {
 
   /** Every thread in the index, newest first, as the upload needs it. */
   uploadState(): UploadState[] {
-    const rows = this.read('SELECT t.id, t.settled, t.redo, t.again, t.moved_in, t.size, t.seq, coalesce(t.last_ts, 0) AS last, f.seq AS fseq, f.tries, f.at, f.until FROM threads t LEFT JOIN refusals f ON f.id = t.id ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; again: number; moved_in: number; size: number; seq: number; last: number; fseq: number | null; tries: number | null; at: number | null; until: number | null }[];
+    const rows = this.read('SELECT t.id, t.settled, t.redo, t.again, t.moved_in, t.size, t.seq, coalesce(t.last_ts, 0) AS last, f.seq AS fseq, f.tries, f.at, f.until, f.fordrop FROM threads t LEFT JOIN refusals f ON f.id = t.id ORDER BY last DESC').all() as { id: string; settled: number; redo: number | null; again: number; moved_in: number; size: number; seq: number; last: number; fseq: number | null; tries: number | null; at: number | null; until: number | null; fordrop: number | null }[];
     return rows.map((r) => ({
       id: r.id,
       settled: r.settled,
@@ -1090,13 +1098,13 @@ export class ArchiveIndex {
       seq: r.seq,
       ...(r.redo !== null ? { redo: r.redo } : {}),
       ...(r.again ? { again: r.again } : {}),
-      ...(r.fseq !== null ? { refusal: { seq: r.fseq, tries: r.tries!, at: r.at!, until: r.until! } } : {}),
+      ...(r.fseq !== null ? { refusal: { seq: r.fseq, tries: r.tries!, at: r.at!, until: r.until!, ...(r.fordrop ? { drop: true } : {}) } } : {}),
     }));
   }
 
   /** Convex said it won't take the thread (archive-upload.ts), or, undefined, that it will. */
   noteRefusal(id: string, r: Refusal | undefined): void {
-    if (r) this.write('INSERT OR REPLACE INTO refusals(id, seq, tries, at, until) VALUES (?, ?, ?, ?, ?)', id, r.seq, r.tries, r.at, r.until);
+    if (r) this.write('INSERT OR REPLACE INTO refusals(id, seq, tries, at, until, fordrop) VALUES (?, ?, ?, ?, ?, ?)', id, r.seq, r.tries, r.at, r.until, r.drop ? 1 : 0);
     else this.write('DELETE FROM refusals WHERE id = ?', id);
   }
 
@@ -1169,7 +1177,7 @@ export class ArchiveIndex {
     const started = Date.now();
     const c = { ...cursor };
     delete c.waiting;
-    const t = this.read('SELECT id, sent, cov, redo, settled, size, moved_in FROM threads WHERE n = ?').get(c.n) as { id: string; sent: number; cov: number; redo: number | null; settled: number; size: number; moved_in: number } | undefined;
+    const t = this.read('SELECT id, sent, cov, redo, settled, size, moved_in, past FROM threads WHERE n = ?').get(c.n) as { id: string; sent: number; cov: number; redo: number | null; settled: number; size: number; moved_in: number; past: number } | undefined;
     // Gone (dropped, or read again as a row of another number): stopped,
     // nothing recorded, and looked at again later.
     if (!t || t.id !== c.id) return { ...c, done: true };
@@ -1182,12 +1190,11 @@ export class ArchiveIndex {
     // shorter, a tool another runner left open before a move): no row says
     // what it is, so it's dropped from there (the other runner uploaded no
     // further than its own settled, so that drops nothing of theirs).
-    // `sent` comes down to it with the redo pending (its drop leaves Convex
-    // nothing past it), so the next look doesn't drop it again.
-    if (t.settled < t.sent) {
-      this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?), sent = ? WHERE n = ?', t.settled + 1, t.settled + 1, t.settled, c.n);
+    // Once for each `sent` (`past`): `sent` is only ever raised, so a later
+    // look, new events or a move-in note's rule don't set it again.
+    if (t.settled < t.sent && t.past !== t.sent) {
+      this.write('UPDATE threads SET redo = min(coalesce(redo, ?), ?), past = ? WHERE n = ?', t.settled + 1, t.settled + 1, t.sent, c.n);
       t.redo = Math.min(t.redo ?? Infinity, t.settled + 1);
-      t.sent = t.settled;
     }
     const base = c.n * THREAD;
     // What's redone anyway goes up masked: only what's before it.
