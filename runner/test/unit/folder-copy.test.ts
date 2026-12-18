@@ -22,7 +22,9 @@ const write = (dir: string, file: string, text: string) => {
   fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
   fs.writeFileSync(path.join(dir, file), text);
 };
-const read = (dir: string, file: string) => fs.readFileSync(path.join(dir, file), 'utf8');
+// Line endings aside: git on Windows checks the copy out with CRLF, as
+// core.autocrlf in its system config says.
+const read = (dir: string, file: string) => fs.readFileSync(path.join(dir, file), 'utf8').replace(/\r\n/g, '\n');
 
 // A repo with one commit, and a root for its copies beside it.
 function repo() {
@@ -155,7 +157,8 @@ test('no copy for a folder that is no repo, has no commits, or has too much untr
   assert.equal(listFolderCopies(root).length, 1, 'a refusal leaves nothing behind');
 });
 
-test("the folder's own git config runs nothing while it's copied", async () => {
+// A #!/bin/sh filter doesn't run under git for Windows, so there's no plant to test.
+test("the folder's own git config runs nothing while it's copied", { skip: process.platform === 'win32' }, async () => {
   const { base, src, root } = repo();
   const marker = path.join(base, 'ran.log');
   const prog = path.join(base, 'prog.sh');
