@@ -462,6 +462,26 @@ writes nothing, and anything refused is refused before the project's tasks
 are read. On the iPhone the list is a sheet: tap the project in a
 thread's title, or a project under Projects in the Inbox's top bar.
 
+### Adding tasks from a shortcut
+
+`POST /tasks/add` on the deployment's `.convex.site` adds a task from one of
+Mike's own shortcuts (an iPhone Shortcut, a script) while every Mac sleeps,
+with a key that can add tasks and nothing else (`convex/taskCapture.ts`). A
+phone token would work, but it reads every thread and runs out within a
+year. Send `Authorization: Bearer <key>` and JSON `{ title, details? }`; it
+answers `{ number, title, text }` (`text` is "Added #N: title", for the
+shortcut to show) or `{ error }` with 401 for a bad key, 400 for a bad
+title or details (as `phone:createTask` checks them), 413 past 8 KB, 429
+past the limits. The task is unfiled, in Backlog, as Mike's (`by: "you"`),
+and the runner takes it as it takes a phone's. The key counts against
+limits of its own the size of a sign-in's, and the deployment's
+`TASK_ADD_LIMITS` beside the phones'.
+
+It's off unless the deployment has both `TASK_CAPTURE_RUNNER` (the
+runner's id) and `TASK_CAPTURE_KEY_SHA256` (the key's SHA-256 in hex). Only
+the hash is kept there; setting a new one turns the old key off at once.
+Tasks has to be on for that runner, or every add is refused.
+
 Agents get two tools: `list_tasks` (a project's tasks, open ones nested,
 done ones with `all`) and `update_tasks` (`add` and `edit` lists in one
 call). `read_project` lists the open ones, and a thread's brief says how

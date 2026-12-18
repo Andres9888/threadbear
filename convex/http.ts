@@ -15,6 +15,7 @@ import { PHONE_UPLOADS } from './phone';
 import { takeUpload } from './uploads';
 import { safeDecode, withCard } from './shareCard';
 import { promoteRoute } from './boxImage';
+import { capture, TASK_CAPTURE_PATH } from './taskCapture';
 import { cappedJson } from './httpJson';
 import { READ_SAMPLE } from './artifacts';
 import { validateRowData } from '../runner/src/artifact-tables';
@@ -456,6 +457,10 @@ http.route({
     takeUpload(ctx, request, { maxBytes: PHONE_UPLOADS.maxBytes, claim: internal.phone.claimPhoneUpload, finish: internal.phone.finishPhoneUpload, refused: 'upload refused: a bad or used ticket, or a revoked phone' }),
   ),
 });
+
+// A task from one of Mike's shortcuts, with a key that only adds tasks
+// (taskCapture.ts). Off unless the deployment has its env set.
+http.route({ path: TASK_CAPTURE_PATH, method: 'POST', handler: capture });
 
 // The site's own pages go out with NO_FRAMES too. registerStaticRoutes has
 // no option for headers, so it registers onto this stand-in router, which

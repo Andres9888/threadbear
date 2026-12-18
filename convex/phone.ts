@@ -929,7 +929,7 @@ export const DEVICE_LIMITS = {
 
 type WindowLimit = { readonly max: number; readonly windowMs: number };
 type CountedLimit = { key: string; max: number; windowMs: number };
-function limitKeys(name: string, tokenId: Id<'tokens'> | null, spec: { signIn?: readonly WindowLimit[]; everyone: readonly WindowLimit[] }): CountedLimit[] {
+function limitKeys(name: string, tokenId: string | null, spec: { signIn?: readonly WindowLimit[]; everyone: readonly WindowLimit[] }): CountedLimit[] {
   return [
     ...(tokenId ? (spec.signIn ?? []).map((l) => ({ key: `${name}:signIn:${l.windowMs}:${tokenId}`, max: l.max, windowMs: l.windowMs })) : []),
     ...spec.everyone.map((l) => ({ key: `${name}:everyone:${l.windowMs}`, max: l.max, windowMs: l.windowMs })),
@@ -986,84 +986,109 @@ export const createTask = mutation({
     threadId: v.optional(v.string()),
   },
   returns: projectTask,
-  handler: async (ctx, { token, runnerId, projectId, projectIds, tags, title, type, parentId: givenParent, details: givenDetails, threadId }) => {
+  handler: async (ctx, { token, ...task }) => {
     const me = await checkPhoneToken(ctx, token);
-    // An empty parent is none, and blank details are none.
-    const parentId = givenParent || undefined;
-    const details = givenDetails?.trim() || undefined;
-    const clean = title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
-    if (!clean) throw new ConvexError({ kind: 'badArgs', message: 'A task needs a title.' });
-    if (clean.length > TASK_TITLE_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the title to ${TASK_TITLE_MAX} characters or fewer.` });
-    if (details && details.length > TASK_TEXT_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the details to ${TASK_TEXT_MAX.toLocaleString('en')} characters or fewer.` });
-    if (threadId !== undefined) {
-      const from = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
-      if (!from || from.runnerId !== runnerId) throw new ConvexError({ kind: 'notFound', message: 'That thread is gone.' });
-    }
-    const limits = taskAddLimits(me.id);
-    await withinLimits(ctx, limits, 'Too many tasks added');
-    const workspace = await hasTaskWorkspace(ctx, runnerId);
-    const capture = projectIds !== undefined || tags !== undefined || projectId === 'unfiled';
-    if (capture && !workspace) throw new ConvexError({ kind: 'badArgs', message: 'Tasks is off on that runner.' });
-    const ids = projectIds ?? (projectId === 'unfiled' ? [] : [projectId]);
-    if (ids.length > 12 || (ids[0] ?? 'unfiled') !== projectId) throw new ConvexError({ kind: 'badArgs', message: 'Choose up to 12 projects, with the primary project first.' });
-    for (const id of ids) {
-      const project = await ctx.db.query('projects').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', id)).unique();
-      if (!project) throw new ConvexError({ kind: 'notFound', message: 'That project is gone.' });
-    }
-    // What's refused is found with a row or two, before the project's tasks
-    // are read: a refusal throws, so it counts against no limit.
-    if (parentId) {
-      const parent = await ctx.db.query('projectTasks').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', parentId)).first();
-      if (!parent || parent.projectId !== projectId) throw new ConvexError({ kind: 'badArgs', message: 'That parent task is gone.' });
-    }
-    // Room for the largest task there could be, so nothing is refused once its project's tasks are read.
-    const used = await keptTaskUsage(ctx, runnerId);
-    if (used && (used.rows + 1 > TASK_HARD_CAP.rows || used.bytes + TASK_DOC_MAX > TASK_HARD_CAP.bytes)) throw new ConvexError(TOO_MANY_TASKS);
-    const now = new Date().toISOString();
-    const draft = {
-      id: `t_${Math.random().toString(36).slice(2, 12).padEnd(10, '0')}`,
-      number: 1,
-      projectId,
-      ...(capture ? { projectIds: ids, tags: (tags ?? []).map((tag) => tag.trim()), list: 'Backlog' } : {}),
-      type: type ?? ('task' as const),
-      title: clean,
-      ...(details ? { details } : {}),
-      state: 'todo' as const,
-      ...(parentId ? { parentId } : {}),
-      threadIds: [],
-      order: 1,
-      by: 'you' as const,
-      rev: 1,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const problem = badProjectTask(draft);
-    if (problem) throw new ConvexError({ kind: 'badArgs', message: problem });
-    const { page: rows } = await takeBounded(
-      ctx.db.query('projectTasks').withIndex('by_runner_project_closedAt', (q) => q.eq('runnerId', runnerId).eq('projectId', projectId)),
-      PROJECT_TASKS_MAX * 8,
-      TASK_READ_BYTES,
-    );
-    const siblings = rows.filter((t) => (t.parentId ?? null) === (parentId ?? null));
-    // Numbered and placed after the rest, whatever odd numbers older rows
-    // hold: a whole number in range and a finite order, so the task that
-    // passed as a draft passes now (its size grows by a few digits at most).
-    const highest = (xs: number[]) => xs.reduce((m, x) => (Number.isFinite(x) && x > m ? x : m), 0);
-    const task = {
-      ...draft,
-      number: Math.min(TASK_NUMBER_MAX, Math.floor(highest(rows.map((t) => t.number))) + 1),
-      order: highest(siblings.map((t) => t.order)) + 1,
-    };
-    const late = badProjectTask(task);
-    if (late) throw new ConvexError({ kind: 'badArgs', message: late });
-    if (!used) await ctx.scheduler.runAfter(0, internal.phone.countTasksOf, { runnerId });
-    await countLimits(ctx, limits);
-    await ctx.db.insert('projectTasks', { runnerId, ...task });
-    if (workspace) await recordPhoneActivity(ctx, runnerId, task.id, 'created', 'Created ' + task.title, threadId);
-    await countTasks(ctx, runnerId, 1, taskBytes(task));
-    return task;
+    return await addTask(ctx, taskAddLimits(me.id), task);
   },
 });
+
+// A task one of Mike's own shortcuts adds (POST /tasks/add, taskCapture.ts),
+// once its key has been checked: always unfiled, in Backlog, as Mike's. Its
+// adds count against the key's own limits, the same size as a sign-in's, and
+// the deployment's, beside the phones'.
+export const captureTask = internalMutation({
+  args: { runnerId: v.string(), title: v.string(), details: v.optional(v.string()) },
+  returns: projectTask,
+  handler: async (ctx, { runnerId, title, details }) => addTask(ctx, limitKeys('task', 'capture', TASK_ADD_LIMITS), { runnerId, projectId: 'unfiled', projectIds: [], title, details }),
+});
+
+type NewTask = {
+  runnerId: string;
+  projectId: string;
+  projectIds?: string[];
+  tags?: string[];
+  title: string;
+  type?: 'task' | 'question';
+  parentId?: string;
+  details?: string;
+  threadId?: string;
+};
+
+async function addTask(ctx: MutationCtx, limits: CountedLimit[], { runnerId, projectId, projectIds, tags, title, type, parentId: givenParent, details: givenDetails, threadId }: NewTask): Promise<Infer<typeof projectTask>> {
+  // An empty parent is none, and blank details are none.
+  const parentId = givenParent || undefined;
+  const details = givenDetails?.trim() || undefined;
+  const clean = title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+  if (!clean) throw new ConvexError({ kind: 'badArgs', message: 'A task needs a title.' });
+  if (clean.length > TASK_TITLE_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the title to ${TASK_TITLE_MAX} characters or fewer.` });
+  if (details && details.length > TASK_TEXT_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the details to ${TASK_TEXT_MAX.toLocaleString('en')} characters or fewer.` });
+  if (threadId !== undefined) {
+    const from = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+    if (!from || from.runnerId !== runnerId) throw new ConvexError({ kind: 'notFound', message: 'That thread is gone.' });
+  }
+  await withinLimits(ctx, limits, 'Too many tasks added');
+  const workspace = await hasTaskWorkspace(ctx, runnerId);
+  const capture = projectIds !== undefined || tags !== undefined || projectId === 'unfiled';
+  if (capture && !workspace) throw new ConvexError({ kind: 'badArgs', message: 'Tasks is off on that runner.' });
+  const ids = projectIds ?? (projectId === 'unfiled' ? [] : [projectId]);
+  if (ids.length > 12 || (ids[0] ?? 'unfiled') !== projectId) throw new ConvexError({ kind: 'badArgs', message: 'Choose up to 12 projects, with the primary project first.' });
+  for (const id of ids) {
+    const project = await ctx.db.query('projects').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', id)).unique();
+    if (!project) throw new ConvexError({ kind: 'notFound', message: 'That project is gone.' });
+  }
+  // What's refused is found with a row or two, before the project's tasks
+  // are read: a refusal throws, so it counts against no limit.
+  if (parentId) {
+    const parent = await ctx.db.query('projectTasks').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', parentId)).first();
+    if (!parent || parent.projectId !== projectId) throw new ConvexError({ kind: 'badArgs', message: 'That parent task is gone.' });
+  }
+  // Room for the largest task there could be, so nothing is refused once its project's tasks are read.
+  const used = await keptTaskUsage(ctx, runnerId);
+  if (used && (used.rows + 1 > TASK_HARD_CAP.rows || used.bytes + TASK_DOC_MAX > TASK_HARD_CAP.bytes)) throw new ConvexError(TOO_MANY_TASKS);
+  const now = new Date().toISOString();
+  const draft = {
+    id: `t_${Math.random().toString(36).slice(2, 12).padEnd(10, '0')}`,
+    number: 1,
+    projectId,
+    ...(capture ? { projectIds: ids, tags: (tags ?? []).map((tag) => tag.trim()), list: 'Backlog' } : {}),
+    type: type ?? ('task' as const),
+    title: clean,
+    ...(details ? { details } : {}),
+    state: 'todo' as const,
+    ...(parentId ? { parentId } : {}),
+    threadIds: [],
+    order: 1,
+    by: 'you' as const,
+    rev: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const problem = badProjectTask(draft);
+  if (problem) throw new ConvexError({ kind: 'badArgs', message: problem });
+  const { page: rows } = await takeBounded(
+    ctx.db.query('projectTasks').withIndex('by_runner_project_closedAt', (q) => q.eq('runnerId', runnerId).eq('projectId', projectId)),
+    PROJECT_TASKS_MAX * 8,
+    TASK_READ_BYTES,
+  );
+  const siblings = rows.filter((t) => (t.parentId ?? null) === (parentId ?? null));
+  // Numbered and placed after the rest, whatever odd numbers older rows
+  // hold: a whole number in range and a finite order, so the task that
+  // passed as a draft passes now (its size grows by a few digits at most).
+  const highest = (xs: number[]) => xs.reduce((m, x) => (Number.isFinite(x) && x > m ? x : m), 0);
+  const task = {
+    ...draft,
+    number: Math.min(TASK_NUMBER_MAX, Math.floor(highest(rows.map((t) => t.number))) + 1),
+    order: highest(siblings.map((t) => t.order)) + 1,
+  };
+  const late = badProjectTask(task);
+  if (late) throw new ConvexError({ kind: 'badArgs', message: late });
+  if (!used) await ctx.scheduler.runAfter(0, internal.phone.countTasksOf, { runnerId });
+  await countLimits(ctx, limits);
+  await ctx.db.insert('projectTasks', { runnerId, ...task });
+  if (workspace) await recordPhoneActivity(ctx, runnerId, task.id, 'created', 'Created ' + task.title, threadId);
+  await countTasks(ctx, runnerId, 1, taskBytes(task));
+  return task;
+}
 
 // Legacy Pocket stubs: Pocket was removed, but App Store iPhone 1.0.5/1.0.6
 // and older Android clients still subscribe to phone:pocket and call

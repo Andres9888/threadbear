@@ -2255,6 +2255,96 @@ test('247 follow-up: a missing, foreign or empty parent, refused before the proj
   assert.equal(flat.order, top.order + 1);
 });
 
+// POST /tasks/add (taskCapture.ts): a shortcut's key adds unfiled tasks to
+// the one runner the deployment names, and does nothing else.
+const taskCapture = load('taskCapture') as {
+  captureRunner: (auth: string | null, env: Record<string, string | undefined>) => Promise<string | null>;
+  takeCapture: (ctx: { runMutation: (fn: unknown, args: Record<string, unknown>) => Promise<unknown> }, request: Request, env: Record<string, string | undefined>) => Promise<Response>;
+};
+const CAPTURE_KEY = 'shortcut-key-0123456789';
+async function captureEnv() {
+  return { TASK_CAPTURE_RUNNER: MINI, TASK_CAPTURE_KEY_SHA256: await sha256(CAPTURE_KEY) };
+}
+const captureCtx = (s: S) => ({ runMutation: (fn: unknown, args: Record<string, unknown>) => (assert.match(String(fn), /captureTask$/), call(s.ctx, phone.captureTask, args)) });
+const captureRequest = (body: unknown, key: string | null = CAPTURE_KEY) =>
+  new Request('https://site.example/tasks/add', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+
+test('a shortcut key: off without both settings, and only its own key gets in', async () => {
+  const env = await captureEnv();
+  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, env), MINI);
+  assert.equal(await taskCapture.captureRunner(`bearer   ${CAPTURE_KEY}  `, env), MINI);
+  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}x`, env), null);
+  assert.equal(await taskCapture.captureRunner(`Bearer ${env.TASK_CAPTURE_KEY_SHA256}`, env), null, 'the hash is not the key');
+  assert.equal(await taskCapture.captureRunner(CAPTURE_KEY, env), null);
+  assert.equal(await taskCapture.captureRunner(null, env), null);
+  assert.equal(await taskCapture.captureRunner('Bearer ', env), null);
+  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { TASK_CAPTURE_KEY_SHA256: env.TASK_CAPTURE_KEY_SHA256 }), null);
+  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { TASK_CAPTURE_RUNNER: MINI }), null);
+  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { TASK_CAPTURE_RUNNER: MINI, TASK_CAPTURE_KEY_SHA256: 'abc' }), null);
+  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { ...env, TASK_CAPTURE_KEY_SHA256: env.TASK_CAPTURE_KEY_SHA256.toUpperCase() }), MINI);
+});
+
+test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal writes nothing', async () => {
+  const s = await taskSetup();
+  const env = await captureEnv();
+  // Tasks off on the runner: refused.
+  const off = await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'Buy milk' }), env);
+  assert.equal(off.status, 400);
+  assert.match(((await off.json()) as { error: string }).error, /Tasks is off/);
+  assert.equal(s.rows('projectTasks').length, 0);
+  await s.ctx.db.insert('taskWorkspaces', { runnerId: MINI });
+
+  const res = await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: '  Buy   milk. ', details: 'semi-skimmed' }), env);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { number: 1, title: 'Buy milk', text: 'Added #1: Buy milk' });
+  const [row] = s.rows('projectTasks') as Record<string, unknown>[];
+  assert.equal(row!.runnerId, MINI);
+  assert.equal(row!.projectId, 'unfiled');
+  assert.deepEqual(row!.projectIds, []);
+  assert.equal(row!.list, 'Backlog');
+  assert.equal(row!.by, 'you');
+  assert.equal(row!.state, 'todo');
+  assert.equal(row!.details, 'semi-skimmed');
+
+  // Wrong key, no title, a body too big, a title too long: nothing written.
+  const before = snapshot(s);
+  for (const [request, status] of [
+    [captureRequest({ title: 'x' }, 'wrong'), 401],
+    [captureRequest({ title: 'x' }, null), 401],
+    [captureRequest({ name: 'x' }), 400],
+    [captureRequest('not json'), 400],
+    [captureRequest({ title: 'x', details: 'y'.repeat(9000) }), 413],
+    [captureRequest({ title: 'x'.repeat(1000) }), 400],
+    [captureRequest({ title: '   ' }), 400],
+  ] as const) {
+    const r = await taskCapture.takeCapture(captureCtx(s), request, env);
+    assert.equal(r.status, status, await r.clone().text());
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+  }
+  assert.equal(snapshot(s), before);
+  // Capture off: the right key does nothing.
+  assert.equal((await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'x' }), {})).status, 401);
+  assert.equal(snapshot(s), before);
+});
+
+test('a shortcut key gets a sign-in\'s limits of its own, beside the phones\'', async () => {
+  const s = await taskSetup();
+  await s.ctx.db.insert('taskWorkspaces', { runnerId: MINI });
+  const env = await captureEnv();
+  const perTen = TASK_ADD_LIMITS.signIn[0]!.max;
+  for (let i = 0; i < perTen; i++) {
+    assert.equal((await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: `T${i}` }), env)).status, 200);
+    await runTaskJobs(s);
+  }
+  const before = snapshot(s);
+  const over = await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'one more' }), env);
+  assert.equal(over.status, 429);
+  assert.match(((await over.json()) as { error: string }).error, /Too many tasks added for now/);
+  assert.equal(snapshot(s), before);
+  // A phone still adds its own.
+  assert.equal(await outcome(addTask(s)), 'ok');
+});
+
 // What a phone or browser sends a runner (Daybreak 247's follow-up): every
 // command queue() makes counts against SEND_LIMITS.
 const { SEND_LIMITS, UPLOAD_LIMITS_EVERYONE } = phone as { SEND_LIMITS: { signIn: { max: number; windowMs: number }[]; everyone: { max: number; windowMs: number }[] }; UPLOAD_LIMITS_EVERYONE: { max: number; windowMs: number }[] };

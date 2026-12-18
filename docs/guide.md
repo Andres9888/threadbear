@@ -1716,6 +1716,14 @@ your words clearly name another. Command-Return saves from anywhere in the
 box. A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.
 
+To add tasks from an iPhone Shortcut or a script, give it a key that can
+only add tasks: pick a long random key, set `TASK_CAPTURE_KEY_SHA256` (its
+SHA-256 in hex) and `TASK_CAPTURE_RUNNER` (your runner's id) on your Convex
+deployment, then have the shortcut POST `{"title": "..."}` to
+`https://<your deployment>.convex.site/tasks/add` with the header
+`Authorization: Bearer <key>`. Each one lands unfiled in Backlog, even
+while your Macs sleep. Set a new hash to turn an old key off.
+
 Open a task to read its changes and comments together. On desktop, each
 entry shows how long ago it happened. Hover over the time for the exact
 date and time. Status changes show the icon for the new status. A comment stays on
