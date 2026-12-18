@@ -1392,7 +1392,7 @@ impl Render for TaskCapture {
                     .hover(move |s| s.bg(primary_hover))
                     .text_size(px(style::size::LABEL))
                     .child(label),
-                "Save to Backlog without starting a thread",
+                "Save without starting a thread",
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)))
         };

@@ -7,7 +7,7 @@ type Label = { label: string };
 When('I click Save task in the New task dialog', async function (this: ThreadbearWorld) {
   // The dialog slides in independently of the panels. Click just once,
   // after two successive frames agree where the button is.
-  const tip = 'Save to Backlog without starting a thread';
+  const tip = 'Save without starting a thread';
   let previous: string | undefined;
   await this.until('Save task to stop moving', async () => {
     const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as (Label & { x: number; y: number })[];
@@ -76,6 +76,10 @@ Then('the task {string} was saved to be titled in the background, with {string} 
     const { task } = JSON.parse(okValue(response)) as { task?: { details?: string; autoTitle?: boolean } };
     return task?.details === details && task.autoTitle === true;
   });
+});
+
+When('the small model fills in {string} as {word} priority, due {string}', async function (this: ThreadbearWorld, title: string, priority: string, due: string) {
+  okValue(await this.app.do({ cmd: 'mock', method: 'taskAutoFilled', params: { title, fields: { priority, due } } }));
 });
 
 Then('the task {string} was saved with {string} left on automatic', async function (this: ThreadbearWorld, title: string, fields: string) {

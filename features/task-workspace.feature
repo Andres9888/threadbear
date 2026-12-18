@@ -253,6 +253,10 @@ Feature: Tasks across projects
     And I press the control "Remove the priority"
     And I press Return
     Then the task "Sweep the yard" was saved with "list projects tags due kind" left on automatic
+    When the small model fills in "Water the plants" as high priority, due "2026-12-22"
+    And I press the control "Show All tasks in Tasks"
+    And I press the control "Open task Water the plants"
+    Then the thread has 2 task controls named "Filled in from what you wrote. Change it to make it yours"
 
   @projects.tasks @task-workspace
   Scenario: A task's right-click menu has every field, and Delete removes it for good after asking

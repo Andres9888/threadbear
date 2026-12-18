@@ -718,7 +718,10 @@ impl Threadbear {
             if !task.auto_filled.iter().any(|f| f == field) {
                 return value;
             }
+            // Full width, so a value that grows (the tags box) keeps its room.
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .gap(px(6.))
                 .items_center()
                 .child(value)
