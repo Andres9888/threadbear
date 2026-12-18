@@ -31,7 +31,7 @@ import { withholdPath, withholdReason } from './withhold.ts';
 import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
-import type { Refusal, UploadState } from './archive-index.ts';
+import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
@@ -52,6 +52,7 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'clearRedo'; threadId: string; redo?: number; again?: number }
   | { kind: 'cleared'; threadId: string }
   | { kind: 'sent'; marks: [string, number][]; doubt?: boolean }
+  | { kind: 'confirm'; marks: Confirm[]; stretch?: { id: string; from: number; to: number }; complete?: boolean }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
@@ -362,6 +363,7 @@ export class ArchiveSearch implements ArchiveToolControl {
           clearRedo: (threadId, redo, again) => this.index.call<void>({ kind: 'clearRedo', threadId, ...(redo !== undefined ? { redo } : {}), ...(again ? { again } : {}) }, 30_000),
           cleared: (threadId) => this.index.call<void>({ kind: 'cleared', threadId }, 30_000),
           sent: (marks, doubt) => this.index.call<void>({ kind: 'sent', marks, ...(doubt ? { doubt } : {}) }, 30_000),
+          confirm: (marks, o) => this.index.call<void>({ kind: 'confirm', marks, ...o }, 30_000),
         },
         // Private now, asked as it's about to go (the sweep, a minute apart,
         // takes it out of the index too): never uploaded, and dropped.

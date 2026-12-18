@@ -29,6 +29,7 @@ import type { PersistedEvent } from './protocol.ts';
 import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, recencyFactor, snippet, type RawDoc } from './archive-docs.ts';
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 import { MAX_BLOCK_TEXT, type ArchiveBlock } from './archive-format.ts';
+import { periodOf, plan, type Period } from './archive-periods.ts';
 
 // Bumped when what a document holds changes: the index is built again.
 // A rebuild for FORMAT alone redoes nothing in Convex (archive-upload.ts
@@ -87,6 +88,12 @@ const MAX_N = 2 ** 21 - 1;
 const MASKED = '[REDACTED]';
 
 export type Cut = { from: number; to: number };
+// A stretch of a thread Convex's mark says it doesn't hold (`mixed`: two
+// joined, which may hold some stored text after all).
+export type Hole = { from: number; to: number; mixed?: boolean };
+// What Convex said of a thread (archive-upload.ts gives each answer): how
+// far it holds it, as the mark has it.
+export type Confirm = { id: string; through: number; high?: number; rev?: number; holes?: Hole[]; num?: number };
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
 type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
 export type SearchOptions = {
@@ -167,8 +174,10 @@ export class ArchiveIndex {
   // since it was last asked, 0 for none: what a piece's `vm` records.
   private maskedBy: () => number;
 
-  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean; holdMs?: number; now?: () => number }) {
+  constructor(o: { dbFile: string; threadsDir: string; scrub: (text: string) => string; mask?: Mask; maskedBy?: () => number; readOnly?: boolean; holdMs?: number; now?: () => number; clock?: () => number }) {
     this.threadsDir = o.threadsDir;
+    // The wall clock periods are laid out by (archive-periods.ts).
+    this.clock = o.clock ?? Date.now;
     this.holdMs = o.holdMs ?? HOLD_MS;
     // The hold's clock: one that never goes back (a wall clock set back
     // would hold uploads for as long).
@@ -249,8 +258,32 @@ export class ArchiveIndex {
     // `vm`: the highest epoch of a known value the scrub masked in it as it
     // went in, 0 for none. NULL: indexed by stage 1, before this was kept
     // (scanStep says what that counts as).
-    this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB, vm INTEGER DEFAULT 0)');
-    if (!(this.db.prepare('PRAGMA table_info(rows)').all() as { name: string }[]).some((c) => c.name === 'vm')) this.db.exec('ALTER TABLE rows ADD COLUMN vm INTEGER');
+    // `ze` (stage 3): the epoch of values (noteValues) the row's text is
+    // known clean of, 0 for none known: given at insert (every value known
+    // then, unless one is gone), and by a build that masked it and found
+    // nothing (archive-build.ts), never above that build's own.
+    this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, len INTEGER NOT NULL DEFAULT 0, z BLOB, vm INTEGER DEFAULT 0, ze INTEGER NOT NULL DEFAULT 0)');
+    const rowCols = (this.db.prepare('PRAGMA table_info(rows)').all() as { name: string }[]).map((c) => c.name);
+    if (!rowCols.includes('vm')) this.db.exec('ALTER TABLE rows ADD COLUMN vm INTEGER');
+    // Added to an index from before stage 3: no row known clean, so the first build masks every one.
+    if (!rowCols.includes('ze')) this.db.exec('ALTER TABLE rows ADD COLUMN ze INTEGER NOT NULL DEFAULT 0');
+    // A period's rows, by time (a build reads one period at a time). Made
+    // once, the first time an index from before stage 3 opens.
+    this.db.exec('CREATE INDEX IF NOT EXISTS rows_ts ON rows(ts)');
+    // What Convex said it holds of each thread (its mark: how far, `high`,
+    // `rev`, `holes`), by thread id, so it holds marks of threads not in
+    // the index yet and outlives a thread read again under a new `n`.
+    // Changed only by Convex's answers (confirm), every change touching
+    // the periods it reaches.
+    this.db.exec('CREATE TABLE IF NOT EXISTS confirmed(id TEXT PRIMARY KEY, through INTEGER NOT NULL, high INTEGER, rev INTEGER NOT NULL DEFAULT 0, holes TEXT)');
+    // Each thread's number in Convex (archive:nums), which a segment keys it by.
+    this.db.exec('CREATE TABLE IF NOT EXISTS nums(id TEXT PRIMARY KEY, num INTEGER NOT NULL)');
+    // The periods (archive-periods.ts): `dirty` the `dseq` of the last
+    // touch, 0 when clean; since when; and what piece B records of its
+    // segments once one is put (`segs`, `builtRev`, `buildSeq`).
+    this.db.exec('CREATE TABLE IF NOT EXISTS periods(t0 INTEGER PRIMARY KEY, t1 INTEGER, dirty INTEGER NOT NULL DEFAULT 0, dirtySince INTEGER, segs TEXT, builtRev INTEGER, buildSeq INTEGER)');
+    // Two counters that only go up: a touch's (`dseq`) and a build's (`buildSeq`).
+    this.db.exec("INSERT OR IGNORE INTO meta(key, value) VALUES('dseq', '0'); INSERT OR IGNORE INTO meta(key, value) VALUES('buildSeq', '0')");
     // `maybe`: the archive may still hold some of it (it was indexed, so may
     // have gone up): dropped from Convex once, then 0 (archive-upload.ts).
     this.db.exec('CREATE TABLE IF NOT EXISTS excluded(id TEXT PRIMARY KEY, maybe INTEGER NOT NULL DEFAULT 1)');
@@ -325,6 +358,13 @@ export class ArchiveIndex {
   }
 
   // ---- the secret values the archive's upload masks with (noteValues)
+
+  private clock: () => number;
+  // The periods touched in the transaction under way (t0 to t1), marked dirty at its end.
+  private touched = new Map<number, number | null>();
+  private planned?: { day: number; periods: Period[] };
+  // The thread being caught up's confirmed mark, for its inserts (catchUp).
+  private through = -1;
 
   // The epoch the newest values were learned in, and the newest of those known now.
   private gen = 0;
@@ -496,9 +536,11 @@ export class ArchiveIndex {
       this.dropRows(r.n * THREAD, r.n * THREAD + THREAD - 1);
       this.write('DELETE FROM threads WHERE n = ?', r.n);
       this.saveCount();
+      this.flushTouch();
       this.db.exec('COMMIT');
     } catch (e) {
       this.counted = 0;
+      this.touched.clear();
       this.db.exec('ROLLBACK');
       throw e;
     }
@@ -511,8 +553,12 @@ export class ArchiveIndex {
   }
 
   // Each row's own delete: FTS5 would read the whole table for a range.
+  // One at or below what Convex holds of its thread touches its period
+  // first: a segment may have it (inv 3).
   private dropRows(lo: number, hi: number): void {
-    const ids = this.read('SELECT id FROM rows WHERE id BETWEEN ? AND ?').all(lo, hi) as { id: number }[];
+    const ids = this.read('SELECT id, ts FROM rows WHERE id BETWEEN ? AND ?').all(lo, hi) as { id: number; ts: number }[];
+    const through = ids.length ? this.throughOf(Math.floor(lo / THREAD)) : -1;
+    for (const r of ids) if (seqOf(r.id) <= through) this.touchTs(r.ts);
     for (const r of ids) this.write('DELETE FROM docs WHERE rowid = ?', r.id);
     this.write('DELETE FROM rows WHERE id BETWEEN ? AND ?', lo, hi);
     this.count(-ids.length);
@@ -586,6 +632,8 @@ export class ArchiveIndex {
       }
 
       const base = r.n * THREAD;
+      // Its rows going in at or below what Convex holds of it touch their periods (insert).
+      this.through = this.throughOf(r.n);
       const cutKey = JSON.stringify(cuts);
       const cutOut = (seq: number) => seq > MAX_SEQ || cuts.some((c) => seq >= c.from && seq <= c.to) || state.rewound.some((c) => seq >= c.from && seq <= c.to);
       let seq = r.seq;
@@ -656,13 +704,17 @@ export class ArchiveIndex {
           r.n,
         );
         this.saveCount();
+        this.flushTouch();
         this.db.exec('COMMIT');
       } catch (e) {
         this.counted = 0;
+        this.touched.clear();
         this.db.exec('ROLLBACK');
         // The state saw events that didn't go in: read again next time.
         this.states.delete(id);
         throw e;
+      } finally {
+        this.through = -1;
       }
       return { done, events };
     } finally {
@@ -672,9 +724,11 @@ export class ArchiveIndex {
 
   // `words`: what's searchable, when it isn't all of it (a note of ours isn't).
   // `vm`: what maskedBy said of it (its scrub's), 0 for a note of ours or nothing.
+  // `ze`: scrubbed with every value known now, unless one is gone (held for, not masked).
   private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined, words = body, vm = 0): void {
     this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, words, ts, kind, tool ?? null);
-    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z, vm) VALUES (?, ?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null, vm);
+    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, len, z, vm, ze) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body.length, body ? zlib.deflateRawSync(body, { level: 6 }) : null, vm, this.gone.size ? 0 : this.gen);
+    if (seqOf(rowid) <= this.through) this.touchTs(ts);
     this.count(1);
   }
 
@@ -1148,6 +1202,110 @@ export class ArchiveIndex {
     this.write(sql('kept'), through, doubt ? 1 : 0, through, id);
   }
 
+  // ---- what Convex holds, and the periods it touches (stage 3)
+
+  // The thread numbered `n` here: what Convex said it holds of it, -1 for nothing.
+  private throughOf(n: number): number {
+    return (this.read('SELECT c.through FROM threads t JOIN confirmed c ON c.id = t.id WHERE t.n = ?').get(n) as { through: number } | undefined)?.through ?? -1;
+  }
+
+  private periodsNow(): Period[] {
+    const day = Math.floor(this.clock() / 86_400_000);
+    if (this.planned?.day !== day) this.planned = { day, periods: plan(this.clock()) };
+    return this.planned.periods;
+  }
+
+  // The period a row's time is in, to be marked dirty as the transaction ends (flushTouch).
+  private touchTs(ts: number): void {
+    const p = periodOf(this.periodsNow(), ts);
+    this.touched.set(p.t0, p.t1);
+  }
+
+  /**
+   * touch(id, fromSeq, toSeq): every period holding one of those rows of
+   * the thread numbered `n` is dirty, as the transaction its cause is in
+   * ends (inv 3: a segment may hold them, or should).
+   */
+  private touchSeqs(n: number, from: number, to: number): void {
+    const lo = Math.max(0, from);
+    const hi = Math.min(MAX_SEQ, to);
+    if (hi < lo) return;
+    for (const r of this.read('SELECT ts FROM rows WHERE id BETWEEN ? AND ?').iterate(n * THREAD + lo * PIECES, n * THREAD + hi * PIECES + PIECES - 1) as Iterable<{ ts: number }>) this.touchTs(r.ts);
+  }
+
+  // Inside the cause's transaction, before it commits: one new `dseq` for every period it touched.
+  private flushTouch(): void {
+    if (!this.touched.size) return;
+    const dseq = Number((this.read("SELECT value FROM meta WHERE key = 'dseq'").get() as { value: string }).value) + 1;
+    this.write("UPDATE meta SET value = ? WHERE key = 'dseq'", String(dseq));
+    const now = this.clock();
+    for (const [t0, t1] of this.touched) {
+      this.write('INSERT INTO periods(t0, t1, dirty, dirtySince) VALUES (?, ?, ?, ?) ON CONFLICT(t0) DO UPDATE SET t1 = excluded.t1, dirty = excluded.dirty, dirtySince = CASE WHEN periods.dirty = 0 THEN excluded.dirtySince ELSE periods.dirtySince END', t0, t1, dseq, now);
+    }
+    this.touched.clear();
+  }
+
+  /**
+   * What Convex said of threads (archive-upload.ts, from every answer that
+   * says: a marks read, textThread, addText, dropText), each change touching
+   * what it reaches in one transaction (inv 3):
+   * - `through` moving from a to b: the seqs between;
+   * - `stretch` (addText ok): that stretch, whatever `through` did (the
+   *   same stretch sent again after a lost drop's answer);
+   * - otherwise a `rev` past the one known (a re-send this runner doesn't
+   *   know of): everything up to `through`;
+   * - `holes` changed: the seqs whose hole state changed;
+   * - `complete` (a whole marks read, not cut off): a thread with a mark
+   *   here that Convex no longer has goes to -1, touching all it held.
+   */
+  confirm(marks: Confirm[], o: { stretch?: { id: string; from: number; to: number }; complete?: boolean } = {}): void {
+    this.db.exec('BEGIN');
+    try {
+      const n = (id: string) => (this.read('SELECT n FROM threads WHERE id = ?').get(id) as { n: number } | undefined)?.n;
+      for (const m of marks) {
+        const old = this.read('SELECT through, high, rev, holes FROM confirmed WHERE id = ?').get(m.id) as { through: number; high: number | null; rev: number; holes: string | null } | undefined;
+        const was = old?.through ?? -1;
+        const rev = m.rev ?? old?.rev ?? 0;
+        const holes = m.holes ?? [];
+        const t = n(m.id);
+        if (t !== undefined) {
+          if (was !== m.through) this.touchSeqs(t, Math.min(was, m.through) + 1, Math.max(was, m.through));
+          if (o.stretch?.id === m.id) this.touchSeqs(t, o.stretch.from, o.stretch.to);
+          else if (rev > (old?.rev ?? 0)) this.touchSeqs(t, 0, Math.max(was, m.through));
+          for (const c of holesChanged(old?.holes ? (JSON.parse(old.holes) as Hole[]) : [], holes)) this.touchSeqs(t, c.from, c.to);
+        }
+        this.write('INSERT OR REPLACE INTO confirmed(id, through, high, rev, holes) VALUES (?, ?, ?, ?, ?)', m.id, m.through, m.high ?? old?.high ?? null, Math.max(rev, old?.rev ?? 0), holes.length ? JSON.stringify(holes) : null);
+        if (m.num !== undefined) this.write('INSERT OR REPLACE INTO nums(id, num) VALUES (?, ?)', m.id, m.num);
+      }
+      if (o.complete) {
+        const seen = new Set(marks.map((m) => m.id));
+        for (const c of this.read('SELECT id, through FROM confirmed WHERE through >= 0').all() as { id: string; through: number }[]) {
+          if (seen.has(c.id)) continue;
+          const t = n(c.id);
+          if (t !== undefined) this.touchSeqs(t, 0, c.through);
+          this.write('UPDATE confirmed SET through = -1, holes = NULL WHERE id = ?', c.id);
+        }
+      }
+      this.flushTouch();
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.touched.clear();
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  /** What Convex said of a thread (confirm), or undefined. */
+  confirmedOf(id: string): { through: number; high?: number; rev: number; holes: Hole[] } | undefined {
+    const r = this.read('SELECT through, high, rev, holes FROM confirmed WHERE id = ?').get(id) as { through: number; high: number | null; rev: number; holes: string | null } | undefined;
+    return r && { through: r.through, ...(r.high !== null ? { high: r.high } : {}), rev: r.rev, holes: r.holes ? (JSON.parse(r.holes) as Hole[]) : [] };
+  }
+
+  /** The periods marked dirty, with the `dseq` of their last touch. */
+  dirtyPeriods(): { t0: number; t1: number | null; dirty: number }[] {
+    return this.read('SELECT t0, t1, dirty FROM periods WHERE dirty > 0 ORDER BY t0').all() as { t0: number; t1: number | null; dirty: number }[];
+  }
+
   /**
    * The invariant the archive's upload keeps (decision 2 of the stage 2
    * review, round 2): for every thread, every piece up to `sent` has been
@@ -1354,6 +1512,29 @@ function isNum(x: unknown): x is number {
 // Where a rewind or cut starts, as a seq dropText takes: whole, and from 0 at the least.
 function seqFrom(x: number): number {
   return Math.max(0, Math.floor(x));
+}
+
+// A row id's seq.
+function seqOf(rowid: number): number {
+  return Math.floor((rowid % THREAD) / PIECES);
+}
+
+/** The seqs whose hole state (none, a hole, a mixed one) differs between two marks' holes. */
+function holesChanged(a: Hole[], b: Hole[]): Cut[] {
+  const ends = [...new Set([...a, ...b].flatMap((h) => [h.from, h.to + 1]))].sort((x, y) => x - y);
+  const state = (hs: Hole[], seq: number) => {
+    const h = hs.find((x) => x.from <= seq && seq <= x.to);
+    return h ? (h.mixed ? 2 : 1) : 0;
+  };
+  const out: Cut[] = [];
+  for (let i = 0; i + 1 < ends.length; i++) {
+    const from = ends[i]!;
+    if (state(a, from) === state(b, from)) continue;
+    const last = out.at(-1);
+    if (last && last.to === from - 1) last.to = ends[i + 1]! - 1;
+    else out.push({ from, to: ends[i + 1]! - 1 });
+  }
+  return out;
 }
 
 function movedInNote(e: PersistedEvent): boolean {

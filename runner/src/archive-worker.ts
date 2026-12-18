@@ -219,6 +219,9 @@ function answer(req: ArchiveRequest): unknown {
       for (const [id, through] of req.marks) index.noteSent(id, through, req.doubt);
       looks.changed();
       return undefined;
+    case 'confirm':
+      index.confirm(req.marks, { ...(req.stretch ? { stretch: req.stretch } : {}), ...(req.complete ? { complete: true } : {}) });
+      return undefined;
     case 'chunk': {
       // The archive's files for one stretch of the thread (archive-format.ts),
       // masked with the values known now. A failure is that thread's own

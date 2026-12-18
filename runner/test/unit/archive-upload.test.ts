@@ -276,6 +276,7 @@ class FakeBackend {
   // Sizes said with tickets (152).
   sizes: (number | undefined)[] = [];
   private n = 0;
+  rev = 0;
   async uploadUrl(resend?: { threadId: string; toSeq: number }, bytes?: number): Promise<string> {
     this.calls.push(resend ? 'uploadUrl resend' : 'uploadUrl');
     this.sizes.push(bytes);
@@ -315,8 +316,10 @@ class FakeBackend {
     if (this.grow) this.total += a.files.reduce((n, f) => n + (this.files.get(f.storageId)?.length ?? 0), 0);
     const high = a.files.length ? Math.max(m?.high ?? -1, a.toSeq) : m?.high;
     const h = this.v152 && high !== undefined ? { high } : {};
-    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), ...h });
-    return { ok: true, throughSeq: a.toSeq, ...h, usage: this.usage() };
+    // The deployment's revision, one more a stretch (stage 3).
+    const rev = ++this.rev;
+    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules, rev, ...(holes ? { holes } : {}), ...h });
+    return { ok: true, throughSeq: a.toSeq, rev, ...h, usage: this.usage() };
   }
   usage() {
     return { bytes: 0, files: this.rows.length, total: this.total, ...(this.v152 ? { textTotal: this.total, limit: this.limit } : {}), cap: this.limit, allowance: this.limit };
@@ -360,7 +363,7 @@ class FakeBackend {
   marksCalls = 0;
   async marksPage(): Promise<{ marks: TextMark[]; usage: { bytes: number; files: number; cap: number; allowance: number } }> {
     this.marksCalls++;
-    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(this.v152 && m.high !== undefined ? { high: m.high } : {}) })), usage: this.usageAlone() };
+    return { marks: [...this.stored.values()].map((m) => ({ threadId: m.threadId, throughSeq: m.throughSeq, ...(m.rules !== undefined ? { rules: m.rules } : {}), ...(this.v152 && m.high !== undefined ? { high: m.high } : {}), ...(m.rev !== undefined ? { rev: m.rev } : {}) })), usage: this.usageAlone() };
   }
   usageCalls = 0;
   usageAlone() {
@@ -426,6 +429,7 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
     sent: async (marks, doubt) => {
       for (const [id, through] of marks) index.noteSent(id, through, doubt);
     },
+    confirm: async (marks, o) => index.confirm(marks, o),
   };
 }
 
@@ -1308,6 +1312,7 @@ test("an index made again under an uploader whose marks are cached: a stretch pa
     clearRedo: (id, redo, again) => source(current).clearRedo(id, redo, again),
     cleared: (id) => source(current).cleared(id),
     sent: (marks, doubt) => source(current).sent(marks, doubt),
+    confirm: (marks, o) => source(current).confirm(marks, o),
     refusal: (id, r) => source(current).refusal(id, r),
   };
   const u = uploader({ index, backend: () => be.api, source: src });
@@ -2488,6 +2493,43 @@ test("a 152 runner against a backend with stage 3's groundwork: the new answer f
   assert.ok(plain.calls.includes('dropText 0') && plain.calls.includes('dropText 1'), plain.calls.join());
   // Nor does the runner's Convex client have such a call.
   assert.doesNotMatch(fs.readFileSync(new URL('../../src/sync.ts', import.meta.url), 'utf8'), /archive:nums/);
+});
+
+test("every answer of Convex's reaches the index (confirm): an ok with its stretch, and after a lost answer the next marks read", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  const api = be.api;
+  let lose = false;
+  const u = uploader({
+    index,
+    clock,
+    backend: () => ({
+      ...api,
+      addText: async (x) => {
+        const r = await api.addText(x);
+        if (lose) throw new Error('the answer was lost');
+        return r;
+      },
+    }),
+  });
+  await u.run();
+  assert.deepEqual(index.confirmedOf(A), { through: 3, high: 3, rev: 1, holes: [] });
+  assert.equal(index.dirtyPeriods().length, 1, "the ok's stretch");
+  index.db.exec('UPDATE periods SET dirty = 0');
+  a.add(user('four'));
+  index.catchUp(A);
+  lose = true;
+  await u.run().catch(() => undefined);
+  lose = false;
+  assert.equal(index.confirmedOf(A)!.through, 3, 'nothing heard');
+  clock.t += 61 * 60_000;
+  await u.run();
+  assert.deepEqual([index.confirmedOf(A)!.through, index.confirmedOf(A)!.rev], [4, 2]);
+  assert.equal(index.dirtyPeriods().length, 1, 'touched by the marks read');
 });
 
 test("a re-send the route turns away as over pauses every send, and its body isn't sent again each look", async () => {

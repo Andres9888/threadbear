@@ -29,7 +29,7 @@
 // runner's to upload, as only the other runner knew its secrets; a secret
 // this runner finds in it, a tool withheld or a rewind still takes it out.
 import type { Logger } from './log.ts';
-import type { Refusal, UploadState } from './archive-index.ts';
+import type { Confirm, Hole, Refusal, UploadState } from './archive-index.ts';
 import { ARCHIVE_FORMAT } from './archive-format.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 import { BACKFILL_SHARE } from './archive-limits.ts';
@@ -109,7 +109,11 @@ const CLOSED_MS = 10 * 60_000;
 
 // `high` (API 152): the most the thread has had in Convex; a stretch up to
 // it is text Convex held before (a re-send), which may go 64 MiB past the limit.
-export type TextMark = { threadId: string; throughSeq: number; rules?: number; high?: number };
+// `rev`, `holes` and `num` (stage 3): its newest stretch's place in the
+// deployment's revisions, what it doesn't hold, and the thread's number,
+// all only for this runner's own mark. The index records them (confirm).
+type MarkExtra = { high?: number; rev?: number; holes?: Hole[]; num?: number };
+export type TextMark = { threadId: string; throughSeq: number; rules?: number } & MarkExtra;
 // The archive's bytes in Convex: this runner's, and (once it may upload)
 // the deployment's against its limit (`cap`; 152 says `textTotal` and `limit` too).
 type ArchiveUsage = { bytes: number; files: number; total?: number; textTotal?: number; limit?: number; cap: number; allowance: number };
@@ -121,12 +125,12 @@ export type AddText = { threadId: string; fromSeq: number; toSeq: number; rules:
 // runner's mark): its mark. `notAllowed`: a runner key the owner hasn't
 // allowed. `over`: past the cap or the allowance now. `refused`: for good,
 // for this thread (not its own, or a stretch it can't take).
-export type AddTextAnswer = { ok: true; throughSeq: number; high?: number; usage?: ArchiveUsage } | { closed: true } | { stale: true; throughSeq: number } | { refused: string } | { notAllowed: true } | { over: true };
+export type AddTextAnswer = ({ ok: true; throughSeq: number; usage?: ArchiveUsage } & MarkExtra) | { closed: true } | { stale: true; throughSeq: number } | { refused: string } | { notAllowed: true } | { over: true };
 // `more`: there's more to take out, in another call. `refused`: not this runner's thread.
 // With `keep` (152) the mark stays at -1 with its `high` when nothing's left; without, it's deleted.
-export type DropAnswer = { throughSeq: number; more: boolean; high?: number } | { refused: string };
+export type DropAnswer = ({ throughSeq: number; more: boolean } & MarkExtra) | { refused: string };
 // A thread's mark (-1: none), asked before anything of it goes; or why it won't take any.
-export type TextThreadAnswer = { throughSeq: number; rules?: number; high?: number } | { refused: string } | { closed: true };
+export type TextThreadAnswer = ({ throughSeq: number; rules?: number } & MarkExtra) | { refused: string } | { closed: true };
 /** convex/archive.ts, as ConvexSync gives it (sync.ts archiveText). */
 export type ArchiveTextBackend = {
   // `resend`: a file of a stretch up to the thread's `high` (the backend
@@ -160,6 +164,11 @@ export type TextSource = {
   // How far Convex holds each: what a value learned later is looked for in.
   // `doubt`: Convex's mark wasn't what was cached, so none of it is vouched for.
   sent(marks: [string, number][], doubt?: boolean): Promise<void>;
+  // What Convex said it holds of threads, for the index's segments
+  // (ArchiveIndex.confirm): every answer that says, as it comes, so each
+  // change touches the periods it reaches (inv 3). `stretch`: an addText ok's.
+  // `complete`: every mark read, so one missing is gone.
+  confirm(marks: Confirm[], o?: { stretch?: { id: string; from: number; to: number }; complete?: boolean }): Promise<void>;
 };
 export type UploadStatus = {
   // `over`: new text paused at the limit; `stopped`: the backfill stopped at
@@ -500,6 +509,7 @@ export class ArchiveUploader {
       if ((later?.until ?? 0) > now && !woken) continue;
       if (drops-- <= 0) break;
       const r = await this.drop(b, id, 0);
+      if (r !== 'refused') await this.confirm(id, r);
       // Refused: tried again later, less and less often, and at the next
       // marks read that shows its mark; cleared above once one shows none.
       if (r === 'refused') {
@@ -573,6 +583,7 @@ export class ArchiveUploader {
   private async dropFrom(b: ArchiveTextBackend, id: string, from: number, marks: Map<string, TextMark>): Promise<boolean> {
     const r = await this.drop(b, id, from, true);
     if (r === 'refused') return false;
+    await this.confirm(id, r);
     const mark = marks.get(id);
     // Kept at -1 with its `high` from 152 (what goes again is a re-send); gone before.
     const high = r.high ?? mark?.high;
@@ -689,7 +700,10 @@ export class ArchiveUploader {
         this.asked.delete(t.id);
         this.noMark.delete(t.id);
         await this.deps.source.sent([[t.id, answer.throughSeq]], true);
+        await this.confirm(t.id, answer);
       } else {
+        // The stretch touched whatever the mark did: the same stretch again (inv 3).
+        await this.confirm(t.id, answer, { from: c.fromSeq, to: c.toSeq });
         const h = answer.high ?? marks.get(t.id)?.high;
         marks.set(t.id, { threadId: t.id, throughSeq: answer.throughSeq, rules: c.rules, ...(h !== undefined ? { high: h } : {}) });
         if (answer.usage) this.stat.usage = answer.usage;
@@ -717,6 +731,7 @@ export class ArchiveUploader {
       return false;
     }
     this.closedUntil.delete(t.id);
+    await this.confirm(t.id, a);
     if (t.refusal) {
       await this.deps.source.refusal(t.id, undefined);
       delete t.refusal;
@@ -800,6 +815,11 @@ export class ArchiveUploader {
     return answer;
   }
 
+  // One of Convex's answers about a thread, to the index (TextSource.confirm).
+  private async confirm(id: string, a: { throughSeq: number } & MarkExtra, stretch?: { from: number; to: number }): Promise<void> {
+    await this.deps.source.confirm([confirmOf(id, a)], stretch ? { stretch: { id, ...stretch } } : {});
+  }
+
   private async loadMarks(b: ArchiveTextBackend): Promise<void> {
     const marks = new Map<string, TextMark>();
     let cursor: string | undefined;
@@ -819,6 +839,10 @@ export class ArchiveUploader {
     this.usageAt = this.now();
     // The index looks for a value learned later in what Convex holds.
     if (marks.size) await this.deps.source.sent([...marks.values()].map((m) => [m.threadId, m.throughSeq]));
+    await this.deps.source.confirm(
+      [...marks.values()].map((m) => confirmOf(m.threadId, m)),
+      complete ? { complete } : {},
+    );
     this.marks = marks;
     this.marksAt = this.now();
     this.marksDue = false;
@@ -845,6 +869,10 @@ export class ArchiveUploader {
     this.marks = undefined;
     this.stat = { ...this.stat, state: 'error', error, retryAt: new Date(this.failUntil).toISOString() };
   }
+}
+
+function confirmOf(id: string, a: { throughSeq: number } & MarkExtra): Confirm {
+  return { id, through: a.throughSeq, ...(a.high !== undefined ? { high: a.high } : {}), ...(a.rev !== undefined ? { rev: a.rev } : {}), ...(a.holes ? { holes: a.holes } : {}), ...(a.num !== undefined ? { num: a.num } : {}) };
 }
 
 // Whether Convex's refusal of a thread still stands: until its time, or an
