@@ -260,6 +260,8 @@ test('a command reading an ask_secret answer is withheld', () => {
     `head -c 12 /data/.asked-threadbear/${id}`,
   ]) assert.ok(cmd(command), command);
   assert.ok(withholdPath(`/data/.asked-threadbear/${id}`));
+  assert.ok(cmd('ls -la /data/.asked-threadbear'), 'the folder itself');
+  assert.ok(withholdPath('/data/.asked-threadbear'));
 });
 
 test('commands whose output is withheld', () => {

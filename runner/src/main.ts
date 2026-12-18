@@ -195,11 +195,19 @@ async function main(): Promise<void> {
     throw new Error(`The secrets folder (${paths.secrets(cfg.home)}) couldn't be made yours alone, so the runner won't keep its keys there: ${secretsAclProblem}`);
   }
   ensureHome(cfg.home);
+  // ask_secret's folder beside the data folder, made now, owner-only, before
+  // anything sweeps, guards or reads it. On Windows mode bits do nothing:
+  // it's made private as the secrets folder is (win-acl.ts), or answers stay
+  // in secrets/asked (Gemini's reviews, 18 Dec 2026).
+  let answersInUse = ownFolder(paths.answers(cfg.home), true);
+  const answersAclProblem = answersInUse && process.platform === 'win32' ? await makePrivate(paths.answers(cfg.home)) : undefined;
+  if (answersAclProblem) answersInUse = false;
   const log = createLogger(cfg.logFile, { echo: process.env.THREADBEAR_LOG_STDERR === '1', debug: process.env.THREADBEAR_DEBUG === '1', onError: reportLoggedError, onWarn: reportLoggedWarning });
   // Only the installed runner reports to Sentry (sentry.ts says why).
   const reporting = await startSentry(cfg.home);
   log.info('runner starting', { version: RUNNER_VERSION, home: cfg.home, port: cfg.port, pid: process.pid, sentry: reporting });
   if (secretsAclProblem) log.warn('could not make the secrets folder private', { why: secretsAclProblem });
+  if (answersAclProblem) log.warn("ask_secret's answers folder couldn't be made private, so answers stay in the secrets folder", { why: answersAclProblem });
   // After an uncaught error (error-exits.ts, onUncaught below): restarts
   // for errors lately, whether this runner is leaving after one, and the
   // code it exits with (a dev runner's says not to start it again).
@@ -332,7 +340,7 @@ async function main(): Promise<void> {
   // Only while it's the runner's own folder: a link planted there would be
   // followed by the guard's walk (Opus's and Gemini's reviews, 18 Dec 2026).
   const runnerPaths = protectedRunnerPaths(cfg.home);
-  guardRunnerPaths({ get secrets() { return [...runnerPaths.secrets, ...(ownFolder(paths.answers(cfg.home), false) ? [paths.answers(cfg.home)] : [])]; }, home: runnerPaths.home });
+  guardRunnerPaths({ get secrets() { return [...runnerPaths.secrets, ...(answersInUse && ownFolder(paths.answers(cfg.home), false) ? [paths.answers(cfg.home)] : [])]; }, home: runnerPaths.home });
   // git's private copies of a repo's config go in there too (safe-git.ts).
   useGitSnapshotHome(cfg.home, isRunnerSecret);
 
@@ -905,6 +913,7 @@ async function main(): Promise<void> {
   peers.startAdopting();
   bootStep('threads');
   // Answers to ask_secret go after a day (docs/protocol/threads.md, "Secrets").
+  if (!answersInUse) runner.secrets.keepInSecrets();
   runner.secrets.startSweeping((e) => log.warn('secret sweep failed', { error: String(e) }));
   // Its runner id and name are the mirror's (sync.ts), since that's how other
   // runners and the backend know this one (step 6, docs/archive/step6-plan.md).
@@ -1082,7 +1091,7 @@ async function main(): Promise<void> {
     sharedPools.loadCache();
     runner.sharedPools = sharedPools;
   }
-  const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), answersDir: paths.answers(cfg.home), log });
+  const scrubber = new Scrubber({ secretsDir: paths.secrets(cfg.home), ...(answersInUse ? { answersDir: paths.answers(cfg.home) } : {}), log });
   // A login's year-long token, whole and without its fixed prefix.
   onYearToken((t) => {
     scrubber.known.add(t);
@@ -1095,17 +1104,6 @@ async function main(): Promise<void> {
   // Sentry's events lose them too (sentry.ts scrubForSentry).
   useSentryMask((text) => scrubber.known.mask(text));
   runner.secrets.onWritten = (value) => scrubber.known.add(value);
-  // ask_secret's folder beside the data folder, made now, owner-only. On
-  // Windows mode bits do nothing: it's made private as the secrets folder is
-  // (win-acl.ts), or answers stay in secrets/asked (Gemini's review, 18 Dec
-  // 2026).
-  if (runner.secrets.prepare() && process.platform === 'win32') {
-    const problem = await makePrivate(paths.answers(cfg.home));
-    if (problem) {
-      runner.secrets.keepInSecrets();
-      log.warn("ask_secret's answers folder couldn't be made private, so answers stay in the secrets folder", { problem });
-    }
-  }
   if (box) {
     scrubber.known.add(box.secrets.boxKey);
     scrubber.known.add(box.secrets.threadKey);

@@ -30,7 +30,8 @@ export class SecretStore {
   private owners = new Map<string, string>();
 
   private readonly secretsDir: string;
-  private answersDir: string;
+  private readonly answersDir: string;
+  private writeBeside = true;
   private readonly now: () => number;
   // Told each answer as it's written, in memory only: the runner masks it from
   // what goes to Convex from this moment (src/secret-values.ts).
@@ -56,24 +57,17 @@ export class SecretStore {
   // runner's own folder; else secrets/asked, where a thread below Full
   // access can't use them but nothing else can reach them either.
   private pick(make: boolean): string {
-    return this.answersDir !== this.legacyDir && ownFolder(this.answersDir, make) ? this.answersDir : this.legacyDir;
+    return this.writeBeside && this.answersDir !== this.legacyDir && ownFolder(this.answersDir, make) ? this.answersDir : this.legacyDir;
   }
 
   get dir(): string {
     return this.pick(false);
   }
 
-  // Makes the answers folder (owner-only) ahead of the first answer, at
-  // start, so it's there for the runner's copy guard and Windows' private
-  // list (main.ts). Whether it's in use.
-  prepare(): boolean {
-    return this.pick(true) === this.answersDir;
-  }
-
-  // Answers stay in secrets/asked from now on: the folder beside couldn't be
-  // made private (Windows, main.ts).
+  // New answers stay in secrets/asked from now on: the folder beside couldn't
+  // be made private (Windows, main.ts). Ones from before are still swept.
   keepInSecrets(): void {
-    this.answersDir = this.legacyDir;
+    this.writeBeside = false;
   }
 
   // Both folders an answer of this runner's can be in, for reading one
@@ -255,8 +249,11 @@ export function ownFolder(dir: string, make: boolean): boolean {
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
   if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
     if (!make) return false;
+    // Checked again: some filesystems take a chmod and change nothing (Opus's
+    // review, 18 Dec 2026).
     try {
       fs.chmodSync(dir, 0o700);
+      if ((fs.lstatSync(dir).mode & 0o077) !== 0) return false;
     } catch {
       return false;
     }

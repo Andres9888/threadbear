@@ -947,12 +947,12 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     if (inside(target, dir) && (tool === 'Grep' || /\bsecrets\b|runner-token/i.test(pattern))) return GREP_REASON;
     if (tool === 'Grep' && (inside(copiesTarget, dir) || inside(dir, copiesTarget))) return GREP_REASON;
     // The answers folder: from it or under it; a Grep from above it; a Glob
-    // from above whose pattern names it, as for secrets/ (an answer's name is
-    // what keeps it another thread's: each is random). A Glob that only
-    // passes through lists names its pattern matches, never 32 hex digits
-    // with no extension unless it's `*`-alone at that depth, which is the
-    // same-user boundary's (SECURITY.md).
-    if (inside(dir, answersReal) || (tool === 'Grep' && inside(answersReal, dir)) || /asked/i.test(pattern) || /asked/i.test(String(input.glob ?? ''))) return ANSWERS_REASON;
+    // whose pattern names it (`.asked-*/*` from above, or its own path), as
+    // for secrets/: an answer's random name is what keeps it another
+    // thread's. Not a Grep's pattern, which is text to find ("masked"), nor
+    // a Glob that only passes through, which lists names its pattern
+    // matches: the same-user boundary's (SECURITY.md).
+    if (inside(dir, answersReal) || (tool === 'Grep' && inside(answersReal, dir)) || (tool === 'Glob' && /\.asked-/i.test(pattern))) return ANSWERS_REASON;
   }
   return undefined;
 }

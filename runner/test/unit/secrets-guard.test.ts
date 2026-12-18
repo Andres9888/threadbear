@@ -195,6 +195,11 @@ test("below Full a shell can use an ask_secret answer from its own folder; one l
   ] as const) assert.match(denySecrets(tool, input, home) ?? '', /ask_secret answers are used inside a command/, tool);
   // A Glob from above that doesn't name it still goes ahead, as for secrets/.
   assert.equal(denySecrets('Glob', { path: path.dirname(home), pattern: 'Code/User/*.json' }, home), undefined);
+  // Nor is a search for text or names that only contain "asked" (Opus's and
+  // Gemini's reviews, 18 Dec 2026).
+  assert.equal(denySecrets('Grep', { pattern: 'masked', path: '/tmp/repo' }, home), undefined);
+  assert.equal(denySecrets('Grep', { pattern: 'x', glob: '*asked*.ts', path: '/tmp/repo' }, home), undefined);
+  assert.equal(denySecrets('Glob', { pattern: '**/*Masked*.tsx', path: '/tmp/repo' }, home), undefined);
   // A link not yet leading anywhere is no way to write there.
   const dangling = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-link-')), 'p');
   fs.symlinkSync(path.join(paths.answers(home), `${id}.askpass`), dangling);
