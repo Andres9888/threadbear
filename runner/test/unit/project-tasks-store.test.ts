@@ -655,7 +655,7 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.equal(task.list, 'Backlog');
   assert.deepEqual(task.tags, ['Audio']);
   assert.deepEqual(task.threadIds, []);
-  store.update(task.id, { projectIds: ['p1', 'p2'], state: 'doing', by: 'agent', addThread: 'first', comment: 'Test short clips first' });
+  store.update(task.id, { projectIds: ['p1', 'p2'], state: 'doing', by: 'agent', agent: { provider: 'claude', model: 'claude-opus-5-5' }, addThread: 'first', comment: 'Test short clips first' });
   assert.equal(store.list({ projectId: 'p2' }).length, 1);
   assert.throws(() => store.update(task.id, { projectIds: ['unknown'] }), /No project/);
   assert.throws(() => store.update(task.id, { comment: '   ' }), /empty/);
@@ -667,6 +667,11 @@ test('workspace capture, several projects, local activity and comments survive r
     ['created', 'updated', 'comment', 'comment'],
   );
   assert.match(log.items[1].body, /In progress/);
+  // The agent's model rides on its change and comment; Mike's has none.
+  assert.deepEqual(log.items.map((i) => i.model), [undefined, 'claude-opus-5-5', 'claude-opus-5-5', undefined]);
+  assert.deepEqual(log.items.map((i) => i.provider), [undefined, 'claude', 'claude', undefined]);
+  store.update(task.id, { priority: 'high', agent: { provider: 'codex', model: 'gpt-6.2-sol' } });
+  assert.equal((await store.activity({ taskId: task.id })).items.at(-1)!.model, undefined, 'only an agent change is named');
   assert.deepEqual(
     (await reopened.activity({ threadId: 'first' })).items.map((i) => i.by),
     ['agent', 'agent'],

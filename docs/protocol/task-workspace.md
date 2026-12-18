@@ -22,7 +22,9 @@ in lists named Backlog and Up next. Saving or commenting never starts work.
 - `tasks.activity` takes taskId or threadId and returns `{items: TaskActivity[]}`
   oldest first. Each item has id, taskId, kind (created, updated or comment),
   body (plain text), by (you, agent or librarian), createdAt (ISO string),
-  optional threadId (source thread). A timeline can include changes to
+  optional threadId (source thread), and on an agent's change optional
+  provider and model (the model its turn ran on, as in `modelInUse`), so a
+  timeline can name it. Older entries have neither. A timeline can include changes to
   subtasks. The desktop groups a thread's activity by reply. Historical
   changes keep their original wording and current status comes from tasks.list.
 - API 141 adds optional projectIds and tags on projectTasks. Each entry in

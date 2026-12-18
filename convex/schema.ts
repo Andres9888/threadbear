@@ -70,6 +70,9 @@ export const taskActivityFields = {
   by: v.union(v.literal('you'), v.literal('agent'), v.literal('librarian')),
   createdAt: v.string(),
   threadId: v.optional(v.string()),
+  // The agent's provider and model, on an agent's change.
+  provider: v.optional(v.string()),
+  model: v.optional(v.string()),
 };
 export const taskActivityItem = v.object(taskActivityFields);
 export const taskActivityPage = v.object({ items: v.array(taskActivityItem), before: v.optional(v.string()) });

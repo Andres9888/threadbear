@@ -2429,11 +2429,15 @@ export function buildThreadbearTools(
               if (e.parent === null) throw new Error("Moving a subtask to the top level is the user's to do. Nothing was changed.");
               if (e.type === 'question' && (!id || (await taskStore.find(id))?.type !== 'question')) throw new Error(`${e.task}: ${NOT_A_TASK} Nothing was changed.`);
             }
+            // The activity names the model this turn ran on (task-activity.ts).
+            const me = workspace ? await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined) : undefined;
+            const ran = me?.modelInUse ?? me?.model;
+            const agent = me ? { provider: me.provider, ...(ran ? { model: ran } : {}) } : undefined;
             const lines: string[] = [];
             for (const a of add ?? []) {
               const parentId = await ref(a.parent);
               const parent = parentId ? await taskStore.find(parentId) : undefined;
-              const t = await taskStore.create({ projectId: parent?.projectId ?? p.id, projectIds: a.projectIds, tags: a.tags, title: a.title, type: a.type, state: a.state as ProjectTask['state'] | undefined, owner: ownerOf(a.owner), parentId, details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent' });
+              const t = await taskStore.create({ projectId: parent?.projectId ?? p.id, projectIds: a.projectIds, tags: a.tags, title: a.title, type: a.type, state: a.state as ProjectTask['state'] | undefined, owner: ownerOf(a.owner), parentId, details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent', agent });
               made.push(t);
               lines.push(`Added #${t.number} ${t.title}`);
             }
@@ -2442,7 +2446,7 @@ export function buildThreadbearTools(
               const t = await taskStore.update(id, {
                 title: e.title, type: e.type, state: e.state, owner: ownerOf(e.owner), parentId: e.parent === undefined ? undefined : await ref(e.parent),
                 details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
-                ...(workspace ? { by: 'agent' as const, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId } : e.state === 'doing' ? { addThread: selfId } : {}),
+                ...(workspace ? { by: 'agent' as const, agent, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId } : e.state === 'doing' ? { addThread: selfId } : {}),
               });
               // The user's own task waits for them (project-tasks-store.ts, update).
               lines.push(workspace && e.state === 'done' && t.state !== 'done' ? `#${t.number} ${t.title}: it's the user's task, so it closes when they archive this thread (ticked on the done card). Tell them in your reply.` : `#${t.number} ${t.title}: ${t.state}`);

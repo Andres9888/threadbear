@@ -121,11 +121,16 @@ export type NewTask = WorkspaceFields & {
   links?: TaskLink[] | null;
   threadId?: string;
   by: TaskBy;
+  agent?: TaskAgent;
 };
 
 // null clears a field; undefined leaves it.
+// The agent behind a change, for its activity (task-activity.ts).
+export type TaskAgent = { provider: string; model?: string };
+
 export type TaskEdit = WorkspaceFields & {
   by?: TaskBy;
+  agent?: TaskAgent;
   comment?: string;
   rev?: number;
   title?: string;
@@ -521,7 +526,7 @@ export class ProjectTaskStore {
     this.check(task);
     this.checkRoom([task]);
     this.items.set(task.id, task);
-    if (this.workspace()) for (const item of createActivity(task, undefined, { by:p.by, addThread:p.threadId })) this.queueActivity(item);
+    if (this.workspace()) for (const item of createActivity(task, undefined, { by:p.by, addThread:p.threadId, agent:p.agent })) this.queueActivity(item);
     this.pending.set(task.id, undefined);
     this.changed([task.projectId]);
     return task;
@@ -607,7 +612,7 @@ export class ProjectTaskStore {
     for (const t of changes) {
       const before = this.items.get(t.id)!;
       if (this.workspace()) {
-        const source = t.id === id ? e : {by:e.by, addThread:e.addThread};
+        const source = t.id === id ? e : {by:e.by, addThread:e.addThread, agent:e.agent};
         for (const item of createActivity(t,before,source)) this.queueActivity(item);
       }
       if (!this.pending.has(t.id)) this.pending.set(t.id, before.rev);

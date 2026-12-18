@@ -4675,7 +4675,7 @@ function addDemoSchedules() {
 const taskComments = [];
 function listTaskActivity(p) {
   const threadId = 'demo_sqlite_vs_files';
-  const base = { threadId, taskId: 't_demo0006', by: 'agent', createdAt: threads.get(threadId)?.events.at(-1)?.ts ?? iso() };
+  const base = { threadId, taskId: 't_demo0006', by: 'agent', provider: 'claude', model: 'claude-opus-5-5', createdAt: threads.get(threadId)?.events.at(-1)?.ts ?? iso() };
   const items = [
     { ...base, id: 'comparison', kind: 'created', body: 'Created Compare SQLite and plain files' },
     { ...base, id: 'details', kind: 'updated', body: 'Changed description · Changed links' },

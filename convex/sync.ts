@@ -5788,7 +5788,7 @@ export const taskActivity = query({
 function checkTaskActivity(taskId: string, items: TaskActivity[]) {
   if (items.length > 20) throw new ConvexError({ kind: 'badArgs', message: 'Send at most 20 changes per task.' });
   for (const item of items) {
-    if (item.taskId !== taskId || !item.id || item.id.length > 200 || !isIsoTime(item.createdAt) || (item.threadId !== undefined && (!item.threadId || item.threadId.length > 200))) {
+    if (item.taskId !== taskId || !item.id || item.id.length > 200 || !isIsoTime(item.createdAt) || (item.threadId !== undefined && (!item.threadId || item.threadId.length > 200)) || (item.provider?.length ?? 0) > 40 || (item.model?.length ?? 0) > 100) {
       throw new ConvexError({ kind: 'badArgs', message: 'Invalid task activity.' });
     }
     if (!item.body.trim() || item.body.length > 2000) throw new ConvexError({ kind: 'badArgs', message: 'Write 1 to 2,000 characters.' });

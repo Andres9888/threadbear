@@ -100,6 +100,7 @@ pub mod spelling;
 pub mod starred_models;
 pub mod starting_moves;
 pub mod swift_import;
+pub mod task_activity;
 pub mod task_badge;
 pub mod task_capture;
 pub mod task_mentions;

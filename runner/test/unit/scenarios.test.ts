@@ -324,8 +324,13 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   // is told to say so. Their own form is untouched.
   const sub = store.list().find((t) => t.title === 'Check what changed since 1.0.3')!;
   assert.match((await call({ edit: [{ task: sub.id, state: 'done' }] })).content[0].text, /: done$/);
+  me = { projects: [], provider: 'codex', model: 'gpt-6.2', modelInUse: 'gpt-6.2-sol' };
   const waits = await call({ edit: [{ task: mine.id, state: 'done', comment: 'Live at /releases.' }] });
   assert.equal(waits.isError, undefined);
+  // Its comment names the model the turn ran on, for the timeline.
+  const said = (await store.activity({ taskId: mine.id })).items.findLast((i) => i.kind === 'comment')!;
+  assert.deepEqual([said.by, said.provider, said.model], ['agent', 'codex', 'gpt-6.2-sol']);
+  me = { projects: [] };
   assert.match(waits.content[0].text, /closes when they archive this thread/);
   assert.equal(store.get(mine.id)!.state, 'todo');
   assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [mine.id]);
