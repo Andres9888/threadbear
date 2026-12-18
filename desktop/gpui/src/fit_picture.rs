@@ -766,21 +766,83 @@ fn fetch_picture(url: &str) -> Result<Vec<u8>, Refused> {
     Err(Refused::TooBig)
 }
 
-/// Web pictures fetched at once: each waits its turn on one of these, in
-/// order, so a PR with hundreds of them asks GitHub for a few at a time
-/// and leaves the read room to this Mac's pictures.
-static WEB_TURNS: [futures::lock::Mutex<()>; 4] = [
-    futures::lock::Mutex::new(()),
-    futures::lock::Mutex::new(()),
-    futures::lock::Mutex::new(()),
-    futures::lock::Mutex::new(()),
-];
+/// Web pictures fetched at once, so a PR with hundreds of them asks GitHub
+/// for a few at a time and leaves the read room to this Mac's pictures.
+const WEB_FETCHES_AT_ONCE: usize = 4;
 
-fn web_turn(key: &str) -> &'static futures::lock::Mutex<()> {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut hasher);
-    &WEB_TURNS[(hasher.finish() % WEB_TURNS.len() as u64) as usize]
+/// The fetches running, and those waiting for one to finish, first come
+/// first served: any free turn goes to the next, so one slow picture holds
+/// up none of the rest while others are free (Opus, third review round).
+struct WebTurns {
+    busy: usize,
+    waiting: std::collections::VecDeque<futures::channel::oneshot::Sender<()>>,
+}
+
+static WEB_TURNS: Mutex<WebTurns> = Mutex::new(WebTurns {
+    busy: 0,
+    waiting: std::collections::VecDeque::new(),
+});
+
+fn web_turns() -> std::sync::MutexGuard<'static, WebTurns> {
+    WEB_TURNS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A fetch's turn, handed to the next waiting one when dropped.
+struct WebTurn;
+
+impl WebTurn {
+    async fn take() -> WebTurn {
+        let rx = {
+            let mut turns = web_turns();
+            if turns.busy < WEB_FETCHES_AT_ONCE {
+                turns.busy += 1;
+                return WebTurn;
+            }
+            let (tx, rx) = futures::channel::oneshot::channel();
+            turns.waiting.push_back(tx);
+            rx
+        };
+        let mut waiting = Waiting(Some(rx));
+        let given = match waiting.0.as_mut() {
+            Some(rx) => rx.await.is_ok(),
+            None => false,
+        };
+        waiting.0 = None;
+        if given {
+            WebTurn
+        } else {
+            // Never happens: a sender is only dropped by sending. Wait as
+            // a newcomer would rather than run beyond the limit.
+            Box::pin(WebTurn::take()).await
+        }
+    }
+}
+
+impl Drop for WebTurn {
+    fn drop(&mut self) {
+        let mut turns = web_turns();
+        while let Some(next) = turns.waiting.pop_front() {
+            if next.send(()).is_ok() {
+                return;
+            }
+        }
+        turns.busy -= 1;
+    }
+}
+
+/// A turn being waited for. Dropped with the wait (its task gone) after a
+/// turn was sent to it, it hands that turn on rather than losing it.
+struct Waiting(Option<futures::channel::oneshot::Receiver<()>>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(mut rx) = self.0.take() {
+            rx.close();
+            if let Ok(Some(())) = rx.try_recv() {
+                drop(WebTurn);
+            }
+        }
+    }
 }
 
 /// A raster picture's bytes, drawn through the books.
@@ -977,7 +1039,7 @@ fn budgeted(
             Origin::Web { url } => {
                 // Room for the most it may be before it's asked for, then
                 // down to what came: a slow server holds no more than that.
-                let turn = web_turn(&key).lock().await;
+                let turn = WebTurn::take().await;
                 let mut room = reader(Reads::Here, WEB_MAX_BYTES, cx).await;
                 let (tx, rx) = futures::channel::oneshot::channel();
                 // Its own thread: ureq blocks, for up to its 30 s timeout.
