@@ -15,17 +15,10 @@ struct DictationDrawer: View {
         VStack(spacing: 12) {
             if dictation.isTranscribing {
                 // Not a disabled Stop: that dims it past reading.
-                VStack(spacing: 6) {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text(WhisperModel.shared.loading ? "Getting Whisper ready" : "Typing it out")
-                            .font(.headline).foregroundStyle(.secondary)
-                    }
-                    if WhisperModel.shared.loading {
-                        Text("The first time after an update can take half a minute.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text(WhisperModel.shared.loading ? "Getting Whisper ready" : "Typing it out")
+                        .font(.headline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 56 + 12 + 56)
                 .accessibilityElement(children: .combine)

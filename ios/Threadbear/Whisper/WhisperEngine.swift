@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import UIKit
 import os
@@ -23,6 +24,12 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     private var loadMs: Int?
     private var runMs = 0
     private var loadedDuringRun = false
+    /// On the queue: the context came from the weights alone, on the GPU,
+    /// as the Neural Engine isn't ready for this build yet (`readyEncoder`).
+    private var gpuOnly = false
+    /// On the queue: the Neural Engine is being readied.
+    private var readying = false
+    private let readyQueue = DispatchQueue(label: "threadbear.whisper.encoder", qos: .utility)
 
     private init() {
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -40,6 +47,7 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         queue.async {
             if let context = self.context { whisper_free(context) }
             self.context = nil
+            self.gpuOnly = false
         }
     }
 
@@ -57,6 +65,14 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         if let context { return context }
         let path = WhisperModel.fileURL.path
         guard FileManager.default.fileExists(atPath: path) else { return nil }
+        // The first Core ML load after an install or update took 30 s on the
+        // 15 Pro Max while the Neural Engine readied the encoder for the new
+        // build, against about 1 s after (Mike's first dictation sat on "Typing
+        // it out" for 23 s, 18 Dec). Until it's ready, the weights alone go on
+        // the GPU (about 1 s to load, 2.6 s a dictation) and the encoder is
+        // readied on its own meanwhile, then swapped in.
+        let encoderThere = FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path)
+        let weightsAlone = encoderThere && !Self.encoderReady ? Self.weightsAlone() : nil
         whisper_log_set({ _, _, _ in }, nil)
         // On the main queue, so the two land in order.
         DispatchQueue.main.async { MainActor.assumeIsolated { WhisperModel.shared.loading = true } }
@@ -71,7 +87,12 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         params.use_gpu = true
         #endif
         params.flash_attn = true
-        context = whisper_init_from_file_with_params(path, params)
+        if let weightsAlone {
+            context = whisper_init_from_file_with_params(weightsAlone.path, params)
+            gpuOnly = context != nil
+            if gpuOnly { readyEncoder() }
+        }
+        if context == nil { context = whisper_init_from_file_with_params(path, params) }
         // whisper.cpp won't load at all if the Core ML encoder beside the
         // weights is bad, so that goes and the GPU does it all instead.
         if context == nil, FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path) {
@@ -80,8 +101,74 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
             context = whisper_init_from_file_with_params(path, params)
         }
         loadMs = Int(Date().timeIntervalSince(started) * 1000)
-        log.info("Whisper loaded: \(self.context != nil) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        log.info("Whisper loaded: \(self.context != nil) in \(Int(Date().timeIntervalSince(started) * 1000)) ms, GPU only: \(self.gpuOnly)")
+        appendTiming("loaded ok=\(context != nil) in \(loadMs ?? 0)ms gpuOnly=\(gpuOnly)")
         return context
+    }
+
+    /// On the queue. Loads the Core ML encoder on its own, which readies it on
+    /// the Neural Engine for this build, then swaps the GPU-only context for
+    /// the full one (about 1 s now). The same compute units as whisper.cpp's
+    /// own load (`.all`), so it finds what this one readied.
+    private func readyEncoder() {
+        guard !readying else { return }
+        readying = true
+        readyQueue.async {
+            let started = Date()
+            let config = MLModelConfiguration()
+            config.computeUnits = .all
+            let ok = (try? MLModel(contentsOf: WhisperModel.encoderURL, configuration: config)) != nil
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            self.queue.async {
+                self.readying = false
+                self.log.info("Whisper encoder readied: \(ok) in \(ms) ms")
+                self.appendTiming("readied encoder ok=\(ok) in \(ms)ms")
+                guard ok else { return }
+                Self.markEncoderReady()
+                guard self.gpuOnly, let context = self.context else { return }
+                whisper_free(context)
+                self.context = nil
+                self.gpuOnly = false
+                _ = self.loaded()
+            }
+        }
+    }
+
+    /// The weights alone in a folder of their own, linked, so whisper.cpp
+    /// finds no Core ML encoder beside them and does it all on the GPU.
+    private static func weightsAlone() -> URL? {
+        let folder = WhisperModel.folder.appendingPathComponent("weights-alone")
+        let link = folder.appendingPathComponent(WhisperModel.fileURL.lastPathComponent)
+        // fileExists follows the link, so a dangling one is made again.
+        if FileManager.default.fileExists(atPath: link.path) { return link }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: WhisperModel.fileURL)
+            return link
+        } catch {
+            return nil
+        }
+    }
+
+    /// Which build and which encoder the Neural Engine was readied for: a new
+    /// install or update gets a new bundle path and executable, and a fresh
+    /// download a new encoder date.
+    private static var encoderStamp: String {
+        let fm = FileManager.default
+        let executable = Bundle.main.executableURL.flatMap { try? fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+        let encoder = (try? fm.attributesOfItem(atPath: WhisperModel.encoderURL.path)[.modificationDate]) as? Date
+        return [Bundle.main.bundlePath, "\(executable?.timeIntervalSince1970 ?? 0)", "\(encoder?.timeIntervalSince1970 ?? 0)"].joined(separator: "\n")
+    }
+
+    private static var readyMarker: URL { WhisperModel.folder.appendingPathComponent("encoder-ready") }
+
+    private static var encoderReady: Bool {
+        (try? String(contentsOf: readyMarker, encoding: .utf8)) == encoderStamp
+    }
+
+    private static func markEncoderReady() {
+        try? encoderStamp.write(to: readyMarker, atomically: true, encoding: .utf8)
     }
 
     private func run(_ samples: [Float], prompt: String?) throws -> String {
@@ -157,18 +244,23 @@ nonisolated extension WhisperEngine {
     /// copy from --domain-type appDataContainer`) rather than guessed.
     func note(audioMs: Int, tapToTextMs: Int) {
         queue.async {
-            let line = "\(ISO8601DateFormatter().string(from: .now)) audio=\(audioMs)ms tapToText=\(tapToTextMs)ms "
-                + "run=\(self.runMs)ms load=\(self.loadMs.map { "\($0)ms" } ?? "-") loadedDuringRun=\(self.loadedDuringRun)\n"
-            let url = WhisperModel.fileURL.deletingLastPathComponent().appendingPathComponent("timings.log")
-            guard let handle = try? FileHandle(forWritingTo: url) else {
-                try? Data(line.utf8).write(to: url)
-                return
-            }
-            defer { try? handle.close() }
-            // A few hundred dictations at most; past 64 KB it starts again.
-            if (try? handle.seekToEnd()) ?? 0 > 64_000 { try? handle.truncate(atOffset: 0) }
-            try? handle.write(contentsOf: Data(line.utf8))
+            self.appendTiming("audio=\(audioMs)ms tapToText=\(tapToTextMs)ms run=\(self.runMs)ms "
+                + "load=\(self.loadMs.map { "\($0)ms" } ?? "-") loadedDuringRun=\(self.loadedDuringRun) gpuOnly=\(self.gpuOnly)")
         }
+    }
+
+    /// On the queue: a dated line in timings.log.
+    fileprivate func appendTiming(_ text: String) {
+        let line = "\(ISO8601DateFormatter().string(from: .now)) \(text)\n"
+        let url = WhisperModel.fileURL.deletingLastPathComponent().appendingPathComponent("timings.log")
+        guard let handle = try? FileHandle(forWritingTo: url) else {
+            try? Data(line.utf8).write(to: url)
+            return
+        }
+        defer { try? handle.close() }
+        // A few hundred dictations at most; past 64 KB it starts again.
+        if (try? handle.seekToEnd()) ?? 0 > 64_000 { try? handle.truncate(atOffset: 0) }
+        try? handle.write(contentsOf: Data(line.utf8))
     }
 
     /// With a leading space, as mlx-whisper encoded the prompts Voice Type's
