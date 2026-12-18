@@ -978,8 +978,11 @@ stops offering Agent Archive's thread search.
      - Found while building: the outline's "one-step probe" reads two
        slots, so a term's entry is in its home slot or the next, and
        the dictionary has one slot more than it hashes into so the last
-       home slot has a next. A part's writer runs in one go at a period's
-       end (`finish`), longer than a slice for a big period.
+       home slot has a next. A slice stops after the piece of work it's
+       in (a row, 64K characters of its words, or a small piece of
+       writing the segment out), so it can run over: on a copy of the
+       real index the longest was 89 ms against 50. Sorting a period's
+       terms (up to 55 ms) is the biggest piece left whole.
    - Next: segments in Convex (piece B, the open points above), then
      search on the Mac (API 154).
 4. **Other runners.** They publish (the ownership check, the caps,

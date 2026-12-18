@@ -20,7 +20,8 @@ import {
   SEGMENT_TOKENIZER,
   SegmentError,
   seedOf,
-  segmentTokens,
+  cutToken,
+  Tokens,
   SKIP_BYTES,
   SLOT_BYTES,
   frontBytes,
@@ -60,7 +61,14 @@ export type SegmentBuildOptions = {
   slots?: number;
 };
 
+// finishing() yields after this many terms, and this many bytes written.
+const YIELD_TERMS = 4096;
+const YIELD_BYTES = 1 << 20;
+const YIELD_CHARS = 1 << 16;
+const YIELD_SLOTS = 1024;
+
 export type SegmentStats = { docs: number; tokens: number; terms: number; slots: number; packings: number; dictFill: number; bytes: number; postingsBytes: number };
+type Finished = { header: SegmentHeader; stats: SegmentStats };
 
 // A document's length as BM25 uses it, in a byte: 8 × log2(1 + its words).
 const normOf = (tokens: number) => Math.min(255, Math.round(8 * Math.log2(1 + tokens)));
@@ -95,10 +103,25 @@ export class SegmentWriter {
 
   /** One piece of an event: its words (none: left out). */
   add(seq: number, piece: number, ts: number, text: string): void {
+    const g = this.adding(seq, piece, ts, text);
+    while (!g.next().done);
+  }
+
+  /** add() a little at a time: it yields after each YIELD_CHARS of text read for words. */
+  *adding(seq: number, piece: number, ts: number, text: string): Generator<void, void> {
     const key = seq * 256 + piece;
     if (this.num < 0 || key <= this.lastKey || piece > 255 || seq > 0xffffff) throw new SegmentError('documents out of order');
     this.lastKey = key;
-    const words = segmentTokens(text);
+    const tokens = new Tokens();
+    for (let at = 0; at < text.length; ) {
+      let to = Math.min(text.length, at + YIELD_CHARS);
+      // Never between the halves of a surrogate pair.
+      if (to < text.length && (text.charCodeAt(to) & 0xfc00) === 0xdc00) to++;
+      tokens.feed(text, at, to);
+      at = to;
+      if (at < text.length) yield;
+    }
+    const words = tokens.end().map(cutToken);
     if (!words.length) return;
     const tf = new Map<string, number>();
     for (const w of words) tf.set(w, (tf.get(w) ?? 0) + 1);
@@ -177,15 +200,32 @@ export class SegmentWriter {
    * and what it came to. Throws SegmentError when the dictionary won't
    * pack in MAX_REPACKS + 1 tries, or it's past MAX_SEGMENT_BYTES.
    */
-  finish(write: (bytes: Uint8Array) => void): { header: SegmentHeader; stats: SegmentStats } {
+  finish(write: (bytes: Uint8Array) => void): Finished {
+    const g = this.finishing(write);
+    for (;;) {
+      const r = g.next();
+      if (r.done) return r.value;
+    }
+  }
+
+  /**
+   * finish() a little at a time: it yields after each small piece of work
+   * (a few thousand terms, a packing, a megabyte written), so a build's
+   * slice stops in time (archive-build.ts).
+   */
+  *finishing(write: (bytes: Uint8Array) => void): Generator<void, Finished> {
     this.flush();
+    yield;
     // Each term's place in the postings, and its dictionary entry.
     const entries: { term: Uint8Array; bytes: Uint8Array }[] = [];
     const lists: { t: Term; skip: number[] }[] = [];
     let offset = 0;
     let dictBytes = 0;
     const sorted = [...this.terms.keys()].sort();
+    yield;
+    let n = 0;
     for (const w of sorted) {
+      if (++n % YIELD_TERMS === 0) yield;
       const t = this.terms.get(w)!;
       const term = utf8(w);
       let len = 0;
@@ -234,7 +274,8 @@ export class SegmentWriter {
       if (attempt) slots = Math.ceil(slots * 1.25) | 1;
       seed = seedOf(this.o.buildSeq, attempt);
       packings++;
-      packed = pack(entries, slots, (term) => home(seed, term, slots));
+      packed = yield* pack(entries, slots, (term) => home(seed, term, slots));
+      yield;
     }
     if (!packed) throw new SegmentError(`the dictionary didn't pack in ${packings} tries`);
     const postingsStart = SLOT_BYTES * (slots + 2);
@@ -259,9 +300,17 @@ export class SegmentWriter {
     };
     write(frontBytes(header));
     write(packed);
+    let since = 0;
     for (const { t, skip } of lists) {
       if (skip.length) write(Uint8Array.from(skip));
-      for (let i = 0; i < t.groups.length; i += 3) write(this.slice(t.groups[i]!, t.groups[i + 1]!));
+      for (let i = 0; i < t.groups.length; i += 3) {
+        write(this.slice(t.groups[i]!, t.groups[i + 1]!));
+        since += t.groups[i + 1]!;
+        if (since >= YIELD_BYTES) {
+          since = 0;
+          yield;
+        }
+      }
     }
     return { header, stats: { docs: this.docs, tokens: this.tokens, terms: entries.length, slots, packings, dictFill: dictBytes / (slots * SLOT_BYTES), bytes, postingsBytes: offset } };
   }
@@ -270,12 +319,18 @@ export class SegmentWriter {
 // One pass: slot i takes what slot i-1 passed on (it must all fit), then
 // its own entries, and passes on what doesn't fit to i+1 (the last slot's
 // to the extra one). Undefined when a slot can't hold what it was passed.
-function pack(entries: { term: Uint8Array; bytes: Uint8Array }[], slots: number, home: (term: Uint8Array) => number): Uint8Array | undefined {
+function* pack(entries: { term: Uint8Array; bytes: Uint8Array }[], slots: number, home: (term: Uint8Array) => number): Generator<void, Uint8Array | undefined> {
   const own: { term: Uint8Array; bytes: Uint8Array }[][] = Array.from({ length: slots }, () => []);
-  for (const e of entries) own[home(e.term)]!.push(e);
+  for (let i = 0; i < entries.length; i++) {
+    if (i && i % YIELD_TERMS === 0) yield;
+    const e = entries[i]!;
+    own[home(e.term)]!.push(e);
+  }
+  yield;
   const out = new Uint8Array((slots + 1) * SLOT_BYTES);
   let passed: { bytes: Uint8Array }[] = [];
   for (let i = 0; i <= slots; i++) {
+    if (i && i % YIELD_SLOTS === 0) yield;
     let at = i * SLOT_BYTES;
     const end = at + SLOT_BYTES;
     for (const e of passed) {

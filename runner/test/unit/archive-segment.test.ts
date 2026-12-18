@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { cutToken, ftsTokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, segmentTokens, SegmentReader, SegmentError, SLOT_BYTES, utf8, type ReadRange } from '../../src/archive-segment.ts';
+import { cutToken, ftsTokens, Tokens, MAX_ENTRY, MAX_REPACKS, MAX_TOKEN_BYTES, partsReader, segmentTokens, SegmentReader, SegmentError, SLOT_BYTES, utf8, type ReadRange } from '../../src/archive-segment.ts';
 import { SegmentWriter } from '../../src/archive-segment-build.ts';
 import { FTS5_SQLITE } from '../../src/archive-tokens.ts';
 
@@ -59,6 +59,37 @@ test("words are FTS5's: awkward text, and a sweep of random code points, against
   const all = [...awkward, ...sweep];
   const want = fts5(all);
   all.forEach((t, i) => assert.deepEqual(ftsTokens(t), want[i], JSON.stringify(t)));
+});
+
+test('words read a stretch at a time (a big row over several slices) are the words read at once, wherever the stretches end', () => {
+  const text = 'Héllo wörld 😀 deploy-ready\u{1F600}x ÀB_c 12.5 日本語 ' + 'k'.repeat(70_000) + ' zebrafish 😀end';
+  const whole = ftsTokens(text);
+  for (const step of [1, 2, 3, 7, 64, 1000]) {
+    const t = new Tokens();
+    for (let at = 0; at < text.length; ) {
+      let to = Math.min(text.length, at + step);
+      if (to < text.length && (text.charCodeAt(to) & 0xfc00) === 0xdc00) to++;
+      t.feed(text, at, to);
+      at = to;
+    }
+    assert.deepEqual(t.end(), whole, String(step));
+  }
+  // And a writer's adding(), slice by slice, keys the same words as add().
+  const one = new SegmentWriter({ runnerId: 'r', rules: 1, t0: 0, t1: null, builtRev: 0, buildSeq: 1 });
+  const two = new SegmentWriter({ runnerId: 'r', rules: 1, t0: 0, t1: null, builtRev: 0, buildSeq: 1 });
+  one.thread(1);
+  two.thread(1);
+  one.add(1, 0, 0, text);
+  const g = two.adding(1, 0, 0, text);
+  let yields = 0;
+  while (!g.next().done) yields++;
+  assert.ok(yields >= 1);
+  const bytes = (w: SegmentWriter) => {
+    const out: Uint8Array[] = [];
+    w.finish((b) => out.push(Uint8Array.from(b)));
+    return Buffer.concat(out);
+  };
+  assert.deepEqual(bytes(two), bytes(one));
 });
 
 test('a word is cut at 64 characters or 128 UTF-8 bytes, on a code point; one character is a word', () => {

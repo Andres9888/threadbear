@@ -86,22 +86,68 @@ function runOf(c: number): number {
   return lo;
 }
 
+// The first 128 code points' kind and fold, looked up without a search.
+const ASCII_KIND = new Int8Array(128);
+const ASCII_TO = new Array<string>(128);
+for (let c = 0; c < 128; c++) {
+  const r = runOf(c);
+  ASCII_KIND[c] = FTS5_RUNS[r * 3 + 1]!;
+  ASCII_TO[c] = String.fromCharCode(c + FTS5_RUNS[r * 3 + 2]!);
+}
+
+/**
+ * ftsTokens a stretch at a time (a build gives a big row in a few slices):
+ * feed() the text in order, cut anywhere but inside a surrogate pair, then
+ * end().
+ */
+export class Tokens {
+  readonly out: string[] = [];
+  private word = '';
+
+  feed(text: string, from = 0, to = text.length): void {
+    let word = this.word;
+    const out = this.out;
+    for (let i = from; i < to; i++) {
+      let c = text.charCodeAt(i);
+      if (c < 128) {
+        const kind = ASCII_KIND[c];
+        if (kind === 1) word += ASCII_TO[c];
+        else if (kind === 0 && word) {
+          out.push(word);
+          word = '';
+        }
+        continue;
+      }
+      if (c >= 0xd800 && c < 0xdc00 && i + 1 < to) {
+        const lo = text.charCodeAt(i + 1);
+        if (lo >= 0xdc00 && lo < 0xe000) {
+          c = (c - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000;
+          i++;
+        }
+      }
+      const r = runOf(c);
+      const kind = FTS5_RUNS[r * 3 + 1];
+      if (kind === 1) word += String.fromCodePoint(c + FTS5_RUNS[r * 3 + 2]!);
+      else if (kind === 0 && word) {
+        out.push(word);
+        word = '';
+      }
+    }
+    this.word = word;
+  }
+
+  end(): string[] {
+    if (this.word) this.out.push(this.word);
+    this.word = '';
+    return this.out;
+  }
+}
+
 /** Every word of `text` in order, as the thread index's FTS5 has them (uncut). */
 export function ftsTokens(text: string): string[] {
-  const out: string[] = [];
-  let word = '';
-  for (const ch of text) {
-    const c = ch.codePointAt(0)!;
-    const r = runOf(c);
-    const kind = FTS5_RUNS[r * 3 + 1];
-    if (kind === 1) word += String.fromCodePoint(c + FTS5_RUNS[r * 3 + 2]!);
-    else if (kind === 0 && word) {
-      out.push(word);
-      word = '';
-    }
-  }
-  if (word) out.push(word);
-  return out;
+  const t = new Tokens();
+  t.feed(text);
+  return t.end();
 }
 
 const encoder = new TextEncoder();

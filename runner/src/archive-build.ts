@@ -25,14 +25,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, type ArchiveIndex, type BuildSnapshot, type Hole } from './archive-index.ts';
+import type { Period } from './archive-periods.ts';
 import { PART_BYTES, SegmentError } from './archive-segment.ts';
 import { SegmentWriter, type SegmentStats } from './archive-segment-build.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
 
-// Rows read at a time.
+// Rows read at a time, and bytes of a segment written at a time.
 const ROWS = 256;
+const WRITE_BYTES = 1 << 20;
 
 export type PeriodBuilt = SegmentStats & { t0: number; t1: number | null; threads: number; noNum: number; masked: number; stamped: number; parts: number; ms: number };
+type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: number; g: Generator<void, { stats: SegmentStats }> };
 export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string } | { aborted: string } | { failed: string };
 
 /** The build's folder: removed at the worker's start, and when a build ends. */
@@ -53,6 +56,11 @@ export class SegmentBuild {
   private periodAt = 0;
   private stats = { masked: 0, stamped: 0, noNum: 0 };
   private done: PeriodBuilt[] = [];
+  // Rows read ahead for the thread being built, last first.
+  private rows: { id: number; ts: number; z: Uint8Array | null; ze: number }[] = [];
+  // The period's segment being written out, and a row's words being read.
+  private out?: Out;
+  private adding?: Generator<void, void>;
 
   constructor(index: ArchiveIndex, snap: BuildSnapshot, o: { dir: string; runnerId: string; keep?: string }) {
     this.index = index;
@@ -66,7 +74,13 @@ export class SegmentBuild {
     for (const p of snap.periods) p.threads.sort((a, b) => (a.num ?? Infinity) - (b.num ?? Infinity));
   }
 
-  /** At most `maxMs` of work: undefined while there's more, else how it ended. */
+  /**
+   * About `maxMs` of work: undefined while there's more, else how it ended.
+   * Each piece of work is a row read and masked, 64K characters of its
+   * words (SegmentWriter.adding), or a small piece of writing a period's
+   * segment out (finishing), so a slice runs over by at most one; at least
+   * one a slice, however short (tests give 0).
+   */
   step(maxMs: number): BuildResult | undefined {
     const started = Date.now();
     try {
@@ -74,10 +88,19 @@ export class SegmentBuild {
       if (this.index.buildMark() !== this.snap.mark) return this.end({ aborted: 'the secret values (or the private threads) changed during the build' });
       const clean: number[] = [];
       try {
-        // At least one piece of work a slice, however short (tests give 0).
         do {
           const p = this.snap.periods[this.period];
           if (!p) return this.end({ buildSeq: this.snap.buildSeq, periods: this.done });
+          // A big row's words, a stretch a piece of work.
+          if (this.adding) {
+            if (this.adding.next().done) this.adding = undefined;
+            continue;
+          }
+          if (this.out) {
+            const n = this.out.g.next();
+            if (n.done) this.periodDone(n.value.stats);
+            continue;
+          }
           if (!this.writer) {
             this.writer = new SegmentWriter({ runnerId: this.runnerId, rules: SCRUB_RULES_VERSION, t0: p.t0, t1: p.t1, builtRev: 0, buildSeq: this.snap.buildSeq });
             this.periodAt = Date.now();
@@ -85,7 +108,7 @@ export class SegmentBuild {
           }
           const t = p.threads[this.thread];
           if (!t) {
-            this.finishPeriod();
+            this.startOut(p);
             continue;
           }
           if (t.num === undefined) {
@@ -94,26 +117,28 @@ export class SegmentBuild {
             continue;
           }
           if (this.after < 0) this.writer.thread(t.num);
-          const rows = this.index.periodRows(t.n, p, this.after, ROWS);
-          if (!rows.length) {
-            this.thread++;
-            this.after = -1;
-            continue;
-          }
-          for (const r of rows) {
-            this.after = r.id;
-            const seq = Math.floor((r.id % 2 ** 32) / 256);
-            if (seq > t.through || inHole(t.holes, seq) || !r.z) continue;
-            const { raw, masked } = this.index.rowText(r.id, r.z);
-            if (isLeftOutNote(raw)) continue;
-            let text = raw;
-            if (r.ze < this.snap.newestKnown) {
-              text = masked();
-              this.stats.masked++;
-              if (text === raw) clean.push(r.id);
+          if (!this.rows.length) {
+            // Read ahead, kept across slices: one row a piece of work.
+            this.rows = this.index.periodRows(t.n, p, this.after, ROWS).reverse();
+            if (!this.rows.length) {
+              this.thread++;
+              this.after = -1;
+              continue;
             }
-            this.writer.add(seq, r.id % 256, r.ts, text);
           }
+          const r = this.rows.pop()!;
+          this.after = r.id;
+          const seq = Math.floor((r.id % 2 ** 32) / 256);
+          if (seq > t.through || inHole(t.holes, seq) || !r.z) continue;
+          const { raw, masked } = this.index.rowText(r.id, r.z);
+          if (isLeftOutNote(raw)) continue;
+          let text = raw;
+          if (r.ze < this.snap.newestKnown) {
+            text = masked();
+            this.stats.masked++;
+            if (text === raw) clean.push(r.id);
+          }
+          this.adding = this.writer.adding(seq, r.id % 256, r.ts, text);
         } while (Date.now() - started < maxMs);
       } finally {
         // Values unchanged since the snapshot (checked as the slice began;
@@ -127,41 +152,58 @@ export class SegmentBuild {
     }
   }
 
-  // A period's segment into its parts, PART_BYTES each but the last.
-  private finishPeriod(): void {
-    const p = this.snap.periods[this.period]!;
-    const w = this.writer!;
-    let part = -1;
-    let fd = -1;
-    let inPart = PART_BYTES;
-    const name = (i: number) => path.join(this.dir, `${p.t0}.${i}`);
-    try {
-      const { stats } = w.finish((bytes) => {
-        for (let at = 0; at < bytes.length; ) {
-          if (inPart >= PART_BYTES) {
-            if (fd >= 0) fs.closeSync(fd);
-            fd = fs.openSync(name(++part), 'w');
-            inPart = 0;
-          }
-          const n = Math.min(bytes.length - at, PART_BYTES - inPart);
-          fs.writeSync(fd, bytes, at, n);
-          at += n;
-          inPart += n;
+  // A period's segment out into its parts, PART_BYTES each but the last, a
+  // piece at a time (step).
+  private startOut(p: Period): void {
+    const out: Out = { part: -1, fd: -1, inPart: PART_BYTES, buf: new Uint8Array(WRITE_BYTES), used: 0, g: undefined! };
+    out.g = this.writer!.finishing((bytes) => {
+      for (let at = 0; at < bytes.length; ) {
+        if (out.inPart >= PART_BYTES) {
+          this.closeOut();
+          out.fd = fs.openSync(path.join(this.dir, `${p.t0}.${++out.part}`), 'w');
+          out.inPart = 0;
         }
-      });
-      this.done.push({ ...stats, t0: p.t0, t1: p.t1, threads: p.threads.length, ...this.stats, parts: part + 1, ms: Date.now() - this.periodAt });
-    } finally {
-      if (fd >= 0) fs.closeSync(fd);
-    }
+        const n = Math.min(bytes.length - at, PART_BYTES - out.inPart, WRITE_BYTES - out.used);
+        out.buf.set(bytes.subarray(at, at + n), out.used);
+        out.used += n;
+        at += n;
+        out.inPart += n;
+        if (out.used === WRITE_BYTES || out.inPart >= PART_BYTES) this.flushOut();
+      }
+    });
+    this.out = out;
+  }
+
+  // Written a megabyte at a time: the postings come a group (a few hundred bytes) at a time.
+  private flushOut(): void {
+    const out = this.out!;
+    if (out.used) fs.writeSync(out.fd, out.buf, 0, out.used);
+    out.used = 0;
+  }
+
+  private periodDone(stats: SegmentStats): void {
+    const p = this.snap.periods[this.period]!;
+    const out = this.out!;
+    this.closeOut();
+    this.done.push({ ...stats, t0: p.t0, t1: p.t1, threads: p.threads.length, ...this.stats, parts: out.part + 1, ms: Date.now() - this.periodAt });
+    this.out = undefined;
     this.period++;
     this.thread = 0;
     this.after = -1;
     this.writer = undefined;
   }
 
+  private closeOut(): void {
+    if (!this.out || this.out.fd < 0) return;
+    this.flushOut();
+    fs.closeSync(this.out.fd);
+    this.out.fd = -1;
+  }
+
   // However it ends, its files go (piece B uploads them first); `keep`
   // moves them to a folder of the caller's instead (tb archive build --keep).
   private end(r: BuildResult): BuildResult {
+    this.closeOut();
     this.snap.periods = [];
     if (this.keep && 'periods' in r) {
       fs.mkdirSync(this.keep, { recursive: true });
@@ -174,6 +216,7 @@ export class SegmentBuild {
 
   /** Stopped from outside (the index closing): its files go. */
   stop(): void {
+    this.closeOut();
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 }
