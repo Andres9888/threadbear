@@ -135,6 +135,7 @@ test('Gmail: stops asking once it has five threads, ranks by keyword overlap the
   assert.match(lines[3], /Invoice 1002 is due · Billing · 2026-12-15 09:00 · \+1 similar/);
   assert.match(text, /The budget is attached, it's final/);
   assert.match(text, /Open a result with connectors__open/);
+  assert.match(text, /\nNot here\? Search again with other words for it: most services match words, not meaning\.$/);
 });
 
 // --------------------------------------------------------------- Calendar

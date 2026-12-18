@@ -557,7 +557,8 @@ another runner has them with nothing more to send
   line, a `## <service>` heading per service with one `- title · who · when
   [<ref>]` line and an indented snippet per result, then `Nothing found in:`
   and `Couldn't search:` lines, then one line naming the open tool and the
-  time zone.
+  time zone, and one saying to search again with other words if the thing
+  isn't there.
 - `connectors__open` takes a `ref` and optionally `find`, `offset` and
   `maxChars` (6000 unless given, 20000 at most). It answers with a header
   line (title, length, the range shown and the offset to go on from), an

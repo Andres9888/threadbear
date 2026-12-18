@@ -138,6 +138,10 @@ words, not meaning, so the question is turned into a few keywords and tried
 in several combinations. A calendar is asked from 90 days back to 60 days
 ahead unless dates are given. The same invite in two accounts shows once.
 
+A thing worded differently from the keywords is missed by a service that
+matches words, so the answer ends by telling the agent to search again
+with other words if what it wanted isn't there.
+
 ### Notion data sources of your own
 
 A Notion workspace search can bury one kind of page (recorded calls, say)

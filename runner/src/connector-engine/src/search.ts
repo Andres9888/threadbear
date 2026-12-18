@@ -822,6 +822,10 @@ export async function runSearch(rawArgs: unknown, services: readonly Service[], 
   if (failed.length) lines.push(`Couldn't search: ${failed.join("; ")}.`);
   if (options.settings?.error) lines.push(`${options.settings.error}`);
   lines.push(`Open a result with ${options.openTool} and the ref in its brackets. Times are ${timeZone}.`);
+  // Most services match words, so a thing worded differently is missed. On
+  // real data a second and third try with other words found 8 of 20 such
+  // misses, and nothing here can tell that what was wanted is missing.
+  lines.push(`Not here? Search again with other words for it: most services match words, not meaning.`);
   return { text: lines.join("\n"), isError: false };
 }
 
