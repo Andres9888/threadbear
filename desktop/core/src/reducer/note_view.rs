@@ -298,7 +298,13 @@ fn hibernate(t: &str) -> Option<NoteView> {
     // "Hibernated by <who> on <when>, until <until>[ or your Inbox empties]."
     if let Some(rest) = t.strip_prefix("Hibernated ") {
         let (by, rest) = rest.split_once(" on ").unwrap_or((rest, ""));
-        let until = rest.split_once(", ").map(|(_, u)| u).unwrap_or("");
+        // At ", until ": the time before it has a comma of its own
+        // ("Tue 24 Nov, 3:32 pm"), found by the runner's copy (note-card.ts).
+        let until = rest
+            .split_once(", until ")
+            .map(|(_, u)| format!("until {u}"))
+            .unwrap_or_default();
+        let until = until.as_str();
         let until = until.trim_end_matches('.');
         let v = view(Hibernate, Info, "Hibernated", Some(until.to_owned()), t);
         return Some(with_facts(
