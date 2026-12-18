@@ -128,8 +128,9 @@ function run(
     layout,
     publicUrl,
     fetch: fetchGuarded,
-    // Only an upstream the owner marked local in upstreams.json gets this.
-    localFetch: createGuardedFetch({ allowLoopback: true }),
+    // Only an upstream the owner marked local in upstreams.json gets one,
+    // and it reaches that upstream's own address only.
+    localFetch: (origin) => createGuardedFetch({ only: origin }),
     log,
     connectTimeoutMs: options.connectTimeoutMs,
     googleEndpoints: options.googleEndpoints,

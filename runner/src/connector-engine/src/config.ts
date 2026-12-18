@@ -180,7 +180,8 @@ function parseUpstreams(
       if (upstream.local) {
         // Marked by the owner as a server on this computer: that address
         // and nothing else, and no sign-in flow, which fetches other URLs.
-        if (!isLoopbackHost(url.hostname) || (url.protocol !== "http:" && url.protocol !== "https:")) {
+        // Numbers only: "localhost" is whatever the resolver says it is.
+        if (url.hostname === "localhost" || !isLoopbackHost(url.hostname) || (url.protocol !== "http:" && url.protocol !== "https:")) {
           fail(file, `${upstream.id}: a local upstream's URL must be on this computer (http://127.0.0.1:<port>/...).`);
         }
         if (upstream.auth.type === "oauth") {

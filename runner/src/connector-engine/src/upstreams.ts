@@ -115,9 +115,10 @@ export type UpstreamDeps = {
   layout: Layout;
   publicUrl: string;
   fetch: GuardedFetch;
-  // For an upstream marked local: reaches this computer's own addresses,
-  // which fetch refuses. Without it a local upstream can't connect.
-  localFetch?: GuardedFetch;
+  // For an upstream marked local: a fetch that reaches that one origin on
+  // this computer, which fetch refuses, and nothing else. Without it a
+  // local upstream can't connect.
+  localFetch?: (origin: string) => GuardedFetch;
   log?: Logger;
   connectTimeoutMs?: number;
   // Called when an upstream's state or tool list changes.
@@ -522,7 +523,7 @@ export class UpstreamConnection {
       if (!authProvider.hasTokens()) throw new NeedsSignInError(config.id);
     }
     return new StreamableHTTPClientTransport(new URL(config.url), {
-      fetch: config.local ? (this.deps.localFetch ?? this.deps.fetch) : this.deps.fetch,
+      fetch: this.fetchFor(config),
       reconnectionScheduler: scheduleResponseReconnect,
       authProvider: authProvider ? singleFlightAuth(authProvider) : undefined,
       requestInit: { headers },
@@ -755,6 +756,13 @@ export class UpstreamConnection {
     this.state = "needs_sign_in";
     this.lastError = "Signed out.";
     this.log.info(`${this.id}: disconnected, tokens deleted`);
+  }
+
+  // One per connection, kept across reconnects.
+  private localFetch: GuardedFetch | undefined;
+  private fetchFor(config: HttpUpstreamConfig): GuardedFetch {
+    if (!config.local || !this.deps.localFetch) return this.deps.fetch;
+    return (this.localFetch ??= this.deps.localFetch(new URL(config.url).origin));
   }
 
   /**
