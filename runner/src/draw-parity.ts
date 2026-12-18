@@ -57,7 +57,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'row.review': { what: 'Design review card', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'DesignReviewsView', android: 'DesignReviewsDialog', web: 'ReviewBoard' } },
   'row.plan': { what: 'Plan checklist (plan.updated)', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'row.footer': { what: 'Turn footer ("Worked for 3m")', ios: NOT_YET, android: NOT_YET, web: 'yes', sign: { web: 'meta' } },
-  'row.note': { what: 'System note', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'LoginNoteView', android: 'LoginNoteView', web: 'isNote' } },
+  'row.note': { what: 'System note', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'NoteRow', android: 'LoginNoteView', web: 'isNote' } },
   'row.error': { what: "A failed turn's error", ios: 'yes', android: 'yes', web: 'yes' },
   'row.secret': { what: 'Secret request card', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'SecretCard', android: 'SecretCard' } },
   'row.asks': { what: 'Card of asks under a finished turn', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'AsksCard', android: 'AsksCard' } },
