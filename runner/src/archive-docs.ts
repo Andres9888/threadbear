@@ -11,7 +11,7 @@
 import type { PersistedEvent } from './protocol.ts';
 import { outputOfJob, withholdPath, withholdReason } from './withhold.ts';
 
-export type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
+type DocKind = 'user' | 'agent' | 'reasoning' | 'call' | 'result' | 'diff' | 'action' | 'plan' | 'note' | 'error' | 'withheld';
 
 // A document about to go in, not yet scrubbed: `text` as the event has it,
 // a call's `input` (scrubbed field by field, as full sync does), or `blob`
@@ -157,7 +157,7 @@ function withheldDoc(seq: number, ts: number, tool: string, reason: string): Raw
 }
 
 /** An event's words as the index has them, before scrubbing (a call's input is apart: inputText). */
-export function eventText(e: PersistedEvent): string {
+function eventText(e: PersistedEvent): string {
   switch (e.type) {
     case 'user.message':
     case 'assistant.text':
@@ -257,7 +257,7 @@ export function exactMatch(query: string): { match: string; words: string[] } | 
 // The plan's lean to recent events: up to 30% more for one written today,
 // half that at two weeks old (docs/archive-search-plan.md, "What was measured").
 export const RECENCY_BOOST = 0.3;
-export const RECENCY_HALF_LIFE_MS = 14 * 24 * 3600_000;
+const RECENCY_HALF_LIFE_MS = 14 * 24 * 3600_000;
 export function recencyFactor(ageMs: number): number {
   return 1 + RECENCY_BOOST * 0.5 ** (Math.max(0, ageMs) / RECENCY_HALF_LIFE_MS);
 }

@@ -68,7 +68,7 @@ const AROUND = 4096;
 
 export type Cut = { from: number; to: number };
 export type Hit = { seq: number; ts: number; kind: string; tool?: string; snippet: string; cursor?: string };
-export type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
+type ThreadHits = { threadId: string; hits: Hit[]; cursor?: string };
 export type SearchOptions = {
   query: string;
   mode?: 'ranked' | 'exact';
@@ -91,7 +91,7 @@ export type SearchOptions = {
 // `pagedOut`: there's more, past as deep as paging goes. `cut`: a deadline
 // or a ceiling stopped it before it had looked at every match.
 export type SearchAnswer = { threads: ThreadHits[]; next?: string; words: string[]; leftOut?: string[]; cut?: boolean; pagedOut?: boolean };
-export type RangeEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number };
+type RangeEvent = { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number };
 export type RangeAnswer = { events: RangeEvent[]; next?: number; nextOffset?: number };
 export type CatchUp = { done: boolean; events: number };
 // Masks the values known now in a piece of scrubbed text, with what's either side of it.
@@ -891,7 +891,7 @@ class MinHeap<T> {
  * whether it stopped with whole lines still to read. A line longer than
  * MAX_LINE is passed over.
  */
-export function readLines(fd: number, from: number, to: number, each: (e: PersistedEvent, at: number) => void, stop: () => boolean = () => false): { at: number; stopped: boolean } {
+function readLines(fd: number, from: number, to: number, each: (e: PersistedEvent, at: number) => void, stop: () => boolean = () => false): { at: number; stopped: boolean } {
   let at = from;
   let buf = Buffer.allocUnsafe(READ_CHUNK);
   while (at < to) {
