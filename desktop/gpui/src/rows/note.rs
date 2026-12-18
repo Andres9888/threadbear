@@ -348,11 +348,8 @@ impl ThreadPane {
                 let settled = shown.min(1.);
                 // The box: the line across the column is its top edge, and
                 // its sides and bottom come in as it opens.
-                // At least a point tall: GPUI draws no border round a box
-                // with no height, so a closed note lost its line.
                 let mut frame = div()
                     .w_full()
-                    .min_h(px(1.))
                     .border_t(px(1.))
                     .border_l(px(settled))
                     .border_r(px(settled))
@@ -376,6 +373,18 @@ impl ThreadPane {
                         + PILL_HEIGHT / 2. * (1. - settled)
                         + 4. * settled))
                     .child(frame)
+                    // The line across the column, drawn on its own as
+                    // well: a frame with only a top border (closed, its
+                    // sides at zero) drew no line at all on Tinker Desk.
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(PILL_HEIGHT / 2.))
+                            .left_0()
+                            .right_0()
+                            .h(px(1.))
+                            .bg(mix(paint.hairline, paint.tint.opacity(0.32), settled)),
+                    )
                     .child(
                         h_flex()
                             .absolute()
