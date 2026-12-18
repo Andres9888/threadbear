@@ -1316,7 +1316,11 @@ impl Threadbear {
                     .map(|pane| pane.read(cx).composer.clone())
                     .or_else(|| self.composer(cx));
                 if let Some(composer) = composer {
-                    composer.update(cx, |c, cx| c.attach_images(window, cx));
+                    // The picker reads this app's SVG preference. Let the
+                    // command release its mutable borrow of Threadbear first.
+                    window.defer(cx, move |window, cx| {
+                        composer.update(cx, |c, cx| c.attach_images(window, cx));
+                    });
                 }
             }
             Command::ToggleFrameRate => self.toggle_frame_rate(window, cx),

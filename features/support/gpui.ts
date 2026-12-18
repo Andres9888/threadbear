@@ -154,6 +154,8 @@ export class GpuiDriver implements Driver {
     const env: NodeJS.ProcessEnv = {
       THREADBEAR_HOME: this.home,
       THREADBEAR_AUTOMATION: file,
+      // Stand in for the OS picker, which the driver can't dismiss.
+      THREADBEAR_TEST_ATTACHMENT: path.join(root, 'features/support/sample.png'),
       // Motion plays whatever the machine's Reduce Motion switch says:
       // GitHub's Macs have it on, and the scenarios about the panels gliding
       // and the archive flight failed only there (12 Nov). TB_REDUCE_MOTION=on
