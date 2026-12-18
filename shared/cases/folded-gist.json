@@ -2,7 +2,8 @@
   "about": "The words a folded message's line shows: for a schedule's message, the first line of what its check found (only the words before a tab, with runs of spaces closed up), else its brief's first sentence; for another thread's agent's message, its first sentence. Desktop: desktop/core/src/reducer/row.rs UserMessage::gist. iPhone: ios/ThreadbearKit FoldedMessage.swift. Android: android-native/kit FoldedMessage.kt. Website: web/src/folded-message.ts.",
   "platforms": [
     "desktop",
-    "web"
+    "web",
+    "android"
   ],
   "cases": [
     {
