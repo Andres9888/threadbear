@@ -58,6 +58,9 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         let path = WhisperModel.fileURL.path
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         whisper_log_set({ _, _, _ in }, nil)
+        // On the main queue, so the two land in order.
+        DispatchQueue.main.async { MainActor.assumeIsolated { WhisperModel.shared.loading = true } }
+        defer { DispatchQueue.main.async { MainActor.assumeIsolated { WhisperModel.shared.loading = false } } }
         let started = Date()
         var params = whisper_context_default_params()
         // The simulator's Metal can't map a buffer this big (an XPC trap in
