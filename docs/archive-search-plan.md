@@ -445,13 +445,15 @@ stops offering Agent Archive's thread search.
    - Words in more than one event in ten are left out of a ranked search
      that has rarer ones (312 of the 595 replayed searches), which the
      answer says. With that, a ranked search with snippets took a median
-     of 0.36 seconds, 0.84 at the 95th percentile and 1.5 at worst (exact
-     mode 0.06, 0.22 and 0.78), at background priority on the M5. Every
+     of 0.37 seconds, 0.88 at the 95th percentile and 1.5 at worst (exact
+     mode 0.06, 0.21 and 0.96), at background priority on the M5. Every
      search also stops after four seconds with what it has, and says so;
      none did on the replay. node:sqlite has no progress handler, so the
      deadline is a function in the query (`tb_live()`) that turns every
      row after it away: an exact search for one very common word stops
-     there rather than sorting every match. Ranked paging goes 500
+     there rather than sorting every match (on the real index, about
+     0.1 seconds past it, still reading the word's list; with four
+     seconds, "the" finished in 1.5). Ranked paging goes 500
      threads deep and then says to narrow the search. Past the 20,000 best by BM25, events take
      their place as read rather than strictly by the lean. Searches run
      in a worker of their own, beside the one that writes.
