@@ -29,8 +29,11 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     private var gpuOnly = false
     /// On the queue: the Neural Engine is being readied.
     private var readying = false
-    /// On the queue: readying the encoder failed this run, so the GPU it is.
+    /// On the queue: readying the encoder failed, so the GPU it is until the
+    /// app next comes back to the front.
     private var encoderFailed = false
+    /// On the queue: the app's in the background, where nothing's readied.
+    private var inBackground = false
     private let readyQueue = DispatchQueue(label: "threadbear.whisper.encoder", qos: .utility)
 
     private init() {
@@ -50,6 +53,21 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
             if let context = self.context { whisper_free(context) }
             self.context = nil
             self.gpuOnly = false
+        }
+    }
+
+    /// The app's gone to the background: the model goes, and no encoder is
+    /// readied until it's back (Core ML's load is 1.2 GB and may use the GPU).
+    func wentToBackground() {
+        queue.async { self.inBackground = true }
+        unload()
+    }
+
+    /// Back in front: an encoder that failed to ready gets another go.
+    func cameBack() {
+        queue.async {
+            self.inBackground = false
+            self.encoderFailed = false
         }
     }
 
@@ -96,8 +114,10 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
         }
         if context == nil { context = whisper_init_from_file_with_params(path, params) }
         // whisper.cpp won't load at all if the Core ML encoder beside the
-        // weights is bad, so that goes and the GPU does it all instead.
-        if context == nil, FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path) {
+        // weights is bad, so that goes and the GPU does it all instead. Not
+        // when the weights alone failed too: that's not the encoder (memory,
+        // say), and dropping it would delete a good 1.2 GB download.
+        if context == nil, weightsAlone == nil, FileManager.default.fileExists(atPath: WhisperModel.encoderURL.path) {
             log.error("Whisper wouldn't load with the Core ML encoder; dropping it")
             WhisperModel.dropEncoder()
             context = whisper_init_from_file_with_params(path, params)
@@ -116,11 +136,16 @@ nonisolated final class WhisperEngine: @unchecked Sendable {
     /// as this can land with the app gone to the background, where a failed
     /// load would look like a bad encoder and have it deleted.
     private func readyEncoder() {
-        guard !readying, !encoderFailed else { return }
+        guard !readying, !encoderFailed, !inBackground else { return }
         readying = true
         // Taken before, so an encoder replaced meanwhile isn't marked ready.
         let stamp = Self.encoderStamp
         readyQueue.async {
+            // Gone to the background while this waited its turn: not now.
+            if self.queue.sync(execute: { self.inBackground }) {
+                self.queue.async { self.readying = false }
+                return
+            }
             let started = Date()
             let failure: String? = autoreleasepool {
                 let config = MLModelConfiguration()
