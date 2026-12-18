@@ -1031,9 +1031,18 @@ own secret questions were declined (Codex approvals). Now:
   where answers went before, the secrets guard refused them, and anything
   inside the data folder is refused next to a wildcard (a `?` in a URL).
   In Auto, Claude's classifier is told an answer is the session's to use
-  inside a command, without printing it, and the folder isn't to be listed
-  or changed. Answers still in `secrets/asked/` from before are swept
-  there as before. Declined, timed out, or the turn stopped: it says so,
+  inside a command, without printing it, and the folder isn't to be listed,
+  searched or changed beyond deleting its own answer. Below Full access
+  no file tool (Read, Glob, Grep, Write, Edit) reaches the folder, a
+  Codex or ACP agent's write there is a code write, and a copy the runner
+  makes for a thread refuses an answer it opened as it does a key. The
+  folder is used only if it's the runner's own (made owner-only, not a
+  link, this account's); otherwise, as where the folder above can't be
+  written (`/var/lib/threadbear`), answers go in `secrets/asked/` as
+  before, Full access only. Answers still in `secrets/asked/` from before
+  are swept there as before. A program a thread runs can still list the
+  folder and read another thread's answer from the last 24 hours, as it
+  can read Threadbear's keys (SECURITY.md, the same-user boundary). Declined, timed out, or the turn stopped: it says so,
   and the agent can ask again.
 - **What the card promises.** The value is kept out of the chat, not out
   of the agent's reach: its commands can read the file, and a command

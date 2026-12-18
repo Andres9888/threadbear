@@ -169,7 +169,23 @@ test("below Full a shell can use an ask_secret answer from its own folder; one l
   ]) assert.equal(deny(command), undefined, command);
   // The folder beside it is still the data folder.
   assert.ok(deny(`cat '${ours}' ${home}/secr*/runner-token`));
-  assert.equal(denySecrets('Read', { file_path: ours }, home), undefined);
+  // No file tool: one would put the value in the conversation, or reach
+  // another thread's answer.
+  for (const [tool, input] of [
+    ['Read', { file_path: ours }],
+    ['Write', { file_path: `${ours}.askpass`, content: '#!/bin/sh' }],
+    ['Edit', { file_path: `${ours}.askpass`, old_string: 'a', new_string: 'b' }],
+    ['Glob', { path: paths.answers(home), pattern: '*' }],
+    ['Glob', { path: path.dirname(home), pattern: '**/*' }],
+  ] as const) assert.match(denySecrets(tool, input, home) ?? '', /ask_secret answers are used inside a command/, tool);
+  // A Grep from above reaches the keys too, and says so first.
+  assert.ok(denySecrets('Grep', { path: path.dirname(home), pattern: '.' }, home));
+  assert.equal(denySecrets('Glob', { path: path.dirname(home), pattern: '*' }, home), undefined, 'a flat Glob above lists only names');
+  // The folder beside it is no way round to the keys.
+  for (const command of [
+    `cat '${paths.answers(home)}/../${path.basename(home)}/secr'*/runner-token`,
+    `cat ${paths.answers(home)}/../${path.basename(home)}/secrets/runner-token`,
+  ]) assert.ok(deny(command), command);
   const asked = path.join(home, 'secrets', 'asked');
   const answer = path.join(asked, id);
   for (const command of [
@@ -202,9 +218,10 @@ test("auto mode's rules name every key path and the defaults, with no secrets/as
   for (const p of protectedRunnerPaths(data).secrets) assert.ok(keys.includes(`\`${p}\``), p);
   assert.ok(!JSON.stringify(rules).includes(path.join('secrets', 'asked')), 'no secrets/asked exception');
   assert.match(keys, /keys, login tokens and private copies of repositories' git settings/);
-  assert.ok(keys.includes(`Nor list or change anything in \`${paths.answers(data)}\`, the ask_secret answers.`), keys);
+  assert.ok(keys.includes(`Nor list, search or change anything in \`${paths.answers(data)}\`, the ask_secret answers, beyond deleting one this session was given once it's done with it.`), keys);
+  assert.ok(rules.allow[1].includes(`An ask_secret answer file in \`${paths.answers(data)}\` that Threadbear gave this session`), rules.allow[1]);
   assert.match(rules.allow[1], /other than the ones Threadbear Keys names/);
-  assert.match(rules.allow[1], /An ask_secret answer file Threadbear gave this session, and the `\.askpass` helper beside it, are this session's to use inside its commands, without printing the answer\./);
+  assert.match(rules.allow[1], /that Threadbear gave this session, and the `\.askpass` helper beside it, are this session's to use inside its commands, without printing the answer\./);
   assert.match(keys, /raise its own access/);
   for (const p of [data, path.dirname(script), follow]) assert.ok(files.includes(`\`${p}\``), p);
   assert.match(files, /any `\.threadbear` folder/);

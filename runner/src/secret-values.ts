@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { nameHoldsSecret } from './redaction.ts';
 import { hasLineBreak, hasUrlCredentials, isSpace, lastLineBreakIn, stripEnvComment } from './linear-text.ts';
+import { ownFolder } from './secrets.ts';
 
 export const REFRESH_MS = 5 * 60_000;
 // A value shorter than this is too likely to be an ordinary word, and masking
@@ -317,7 +318,9 @@ export class KnownValues {
       lookedIn.add(this.owner);
       await this.lookInSecrets(this.secretsDir, 0);
     }
-    if (this.answersDir) {
+    // Only a folder of this account's own (not a link to elsewhere), and only
+    // its answer files: it sits beside the data folder, not in it.
+    if (this.answersDir && ownFolder(this.answersDir, false)) {
       this.owner = this.answersDir;
       lookedIn.add(this.owner);
       await this.lookInSecrets(this.answersDir, 3, true);
@@ -360,7 +363,7 @@ export class KnownValues {
       const file = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (depth < 3) await this.lookInSecrets(file, depth + 1);
-      } else if (e.isFile() && !e.name.endsWith('.host') && !e.name.endsWith('.askpass') && !e.name.endsWith('.pub')) {
+      } else if (e.isFile() && (!answers || /^[0-9a-f]{32}$/.test(e.name)) && !e.name.endsWith('.host') && !e.name.endsWith('.askpass') && !e.name.endsWith('.pub')) {
         // Answers to ask_secret outlive their file.
         const sticky = answers || path.basename(dir) === 'asked';
         await this.readSource(file, (text) => valuesOfSecretFile(file, text), sticky);

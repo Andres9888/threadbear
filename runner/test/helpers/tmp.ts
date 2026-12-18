@@ -7,12 +7,24 @@ const made: string[] = [];
 // One something still holds on Windows (a process a test left to be
 // killed, still in it) stays in the temp folder: failing the whole file at
 // exit for it fails tests that passed (patch-isolation, 19 Nov).
+// A data folder's ask_secret answers go beside it (config.ts paths.answers),
+// so that folder goes too.
 process.on('exit', () => {
   for (const d of made) {
+    let answers: string | undefined;
     try {
-      fs.rmSync(d, { recursive: true, force: true });
+      const real = fs.realpathSync(d);
+      answers = path.join(path.dirname(real), `.${path.basename(real).replace(/^\.+/, '')}-asked`);
     } catch {
-      // left for the system's temp cleanup
+      // gone already
+    }
+    for (const dir of [d, answers]) {
+      if (!dir) continue;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // left for the system's temp cleanup
+      }
     }
   }
 });

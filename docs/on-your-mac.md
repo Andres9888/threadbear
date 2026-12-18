@@ -1762,8 +1762,10 @@ your Claude settings. Every Claude session is given auto mode rules as flag
 settings, naming the runner's secrets directory, the rest of the data folder,
 where a link straight in the data folder leads, the email watcher's scripts
 and `.threadbear` folders as off limits; below Full access the runner also
-refuses a command or file tool naming the secrets, `ask_secret` answers
-included, so a thread's commands read an answer only on Full access. A `runner.json` that's a link is replaced
+refuses a command or file tool naming the secrets. `ask_secret` answers are
+in a folder beside the data folder, so a thread's commands can use one in
+every mode, while no file tool below Full access reads, lists or changes
+them. A `runner.json` that's a link is replaced
 by a plain copy of the file it points at the first time the runner reads it,
 so settings are only ever read from the data folder.
 

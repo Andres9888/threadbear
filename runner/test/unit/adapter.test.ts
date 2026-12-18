@@ -1510,7 +1510,7 @@ test("below Full shells run unconfined, and the secrets text guard and tool refu
     assert.equal(await denied('Read', { file_path: answer }), true);
     assert.equal(await denied('Bash', { command: `TOKEN="$(cat '${ours}')" wrangler whoami` }), false, permissionMode);
     assert.equal(await denied('Bash', { command: `SUDO_ASKPASS=${ours}.askpass sudo -A true` }), false, permissionMode);
-    assert.equal(await denied('Read', { file_path: ours }), false, permissionMode);
+    assert.equal(await denied('Read', { file_path: ours }), true, 'used in a command, never read with a file tool');
     state.close!();
     await session.end();
   }

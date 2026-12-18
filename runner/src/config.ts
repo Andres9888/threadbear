@@ -752,7 +752,19 @@ export const paths = {
   // any wildcard (a `?` in a URL, a `[` test) for what it could reach; a
   // lexical exception for the answers was broken twice in review (17 Dec
   // 2026). `.Threadbear-asked`: no spelling of the data folder is part of it.
-  answers: (home: string) => path.join(path.dirname(path.resolve(home)), `.${path.basename(path.resolve(home))}-asked`),
+  // Beside the real folder, where the data folder is a link (one on another
+  // volume keeps its answers there too), and without the name's own leading
+  // dots (/data/.threadbear's is /data/.threadbear-asked). SecretStore falls
+  // back to secrets/asked where this can't be its own folder.
+  answers: (home: string) => {
+    let real = path.resolve(home);
+    try {
+      real = fs.realpathSync(real);
+    } catch {
+      // not there yet: as written
+    }
+    return path.join(path.dirname(real), `.${path.basename(real).replace(/^\.+/, '') || 'threadbear'}-asked`);
+  },
   token: (home: string) => path.join(home, 'secrets', 'runner-token'),
   threads: (home: string) => path.join(home, 'threads'),
   thread: (home: string, id: string) => path.join(home, 'threads', id),

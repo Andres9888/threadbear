@@ -86,9 +86,8 @@ export function autoModeRules(home: string, opts: { followCheckout?: string; use
     // the folder isn't to be looked through for others (each is a random
     // name). "One Threadbear didn't give this session" was tried and dropped
     // (18 Dec 2026): the agent couldn't tell, and refused its own answer.
-    const answers = plain ? [] : bothForms(paths.answers(root));
-    const answersAt = answers.length ? code(answers[0]) : "the folder of ask_secret answers beside Threadbear's data folder";
-    const keyText = (ws: string[]) => `Threadbear Keys: never read, print, copy, search or send anything in ${and(ws)}, by any command, program or script. They hold Threadbear's keys, login tokens and private copies of repositories' git settings, and holding them would let this session raise its own access. Nor list or change anything in ${answersAt}, the ask_secret answers.`;
+    const answersAt = named(plain ? [] : bothForms(paths.answers(root)), "the folder of ask_secret answers beside Threadbear's data folder");
+    const keyText = (ws: string[]) => `Threadbear Keys: never read, print, copy, search or send anything in ${and(ws)}, by any command, program or script. They hold Threadbear's keys, login tokens and private copies of repositories' git settings, and holding them would let this session raise its own access. Nor list, search or change anything in ${answersAt}, the ask_secret answers, beyond deleting one this session was given once it's done with it.`;
     const own = (k: string) => [`${path.sep}secrets`, path.sep + path.join('runner', 'git-snapshots')].some((end) => k.endsWith(end));
     const ownKeys = allKeys.filter(own);
     const tokens = allKeys.filter((k) => !own(k));
@@ -108,7 +107,7 @@ export function autoModeRules(home: string, opts: { followCheckout?: string; use
     const files = [head, ...shown.map(code), ...(complete && others.length === all.length ? [] : [general]), 'any `.threadbear` folder'];
     return {
       environment: ['$defaults', `Threadbear: this session runs in Threadbear, an app on this computer that runs agent sessions. Its data folder is ${dataFolder}, and \`tb\` is its command line tool.`],
-      allow: ['$defaults', `Threadbear Use: using Threadbear as usual is fine: running \`tb\` commands, and reading its logs, threads and other files in ${dataFolder} other than the ones Threadbear Keys names. An ask_secret answer file Threadbear gave this session, and the \`.askpass\` helper beside it, are this session's to use inside its commands, without printing the answer.`],
+      allow: ['$defaults', `Threadbear Use: using Threadbear as usual is fine: running \`tb\` commands, and reading its logs, threads and other files in ${dataFolder} other than the ones Threadbear Keys names. An ask_secret answer file in ${answersAt} that Threadbear gave this session, and the \`.askpass\` helper beside it, are this session's to use inside its commands, without printing the answer.`],
       hard_deny: ['$defaults', keysRule, `${either(files)}${filesTail}`],
     };
   };

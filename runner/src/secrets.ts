@@ -39,25 +39,36 @@ export class SecretStore {
   // Answers go in `answersDir`, the runner's paths.answers. Before 18 Dec
   // 2026 they went in secrets/asked, where a thread below Full access was
   // refused them with the rest of that folder; that one is still swept
-  // until its last answers go. Left out (tests that only need the key),
-  // answers stay in secrets/asked.
+  // until its last answers go, and it's where answers go when `answersDir`
+  // can't be this runner's own folder (ownFolder). Left out (tests that
+  // only need the key), answers stay in secrets/asked.
   constructor(secretsDir: string, now: () => number = Date.now, answersDir: string = path.join(secretsDir, ASKED_DIR)) {
     this.secretsDir = secretsDir;
     this.answersDir = answersDir;
     this.now = now;
   }
 
+  private get legacyDir(): string {
+    return path.join(this.secretsDir, ASKED_DIR);
+  }
+
+  // Where answers go now: `answersDir` if it is, or can be made, this
+  // runner's own folder; else secrets/asked, where a thread below Full
+  // access can't use them but nothing else can reach them either.
   get dir(): string {
-    return this.answersDir;
+    return this.answersDir !== this.legacyDir && ownFolder(this.answersDir, true) ? this.answersDir : this.legacyDir;
   }
 
   // Writes an answer to a new owner-only file and its askpass helper.
   // `wx` never follows or replaces an existing path.
   write(value: string, owner?: string): SecretFiles {
-    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    fs.chmodSync(this.dir, 0o700);
+    const dir = this.dir;
+    if (dir === this.legacyDir) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(dir, 0o700);
+    }
     const name = crypto.randomBytes(16).toString('hex');
-    const file = path.join(this.dir, name);
+    const file = path.join(dir, name);
     const askpass = `${file}.askpass`;
     this.onWritten?.(value);
     fs.writeFileSync(file, value, { flag: 'wx', mode: 0o600 });
@@ -88,7 +99,10 @@ export class SecretStore {
   // many went.
   sweep(): number {
     let removed = 0;
-    for (const dir of new Set([this.dir, path.join(this.secretsDir, ASKED_DIR)])) removed += this.sweepDir(dir);
+    // Only a folder that's this runner's own: never through a link to
+    // somewhere else, or in a folder another account made.
+    if (this.answersDir !== this.legacyDir && ownFolder(this.answersDir, false)) removed += this.sweepDir(this.answersDir);
+    removed += this.sweepDir(this.legacyDir);
     return removed;
   }
 
@@ -189,6 +203,39 @@ export class SecretStore {
     } finally { await file.close(); }
   }
 
+}
+
+// Whether `dir` is a folder of this account's own, not a link (made, owner
+// only, when `make` and it isn't there). Answers sit beside the data folder
+// (config.ts paths.answers), where a link or a folder someone else made
+// could be waiting: mkdir and chmod would follow the one, and the other
+// would let its owner read them (Gemini's review, 18 Dec 2026). False
+// whenever it can't be made (a parent only root can write, as with
+// /var/lib/threadbear), so answers go in secrets/asked instead.
+export function ownFolder(dir: string, make: boolean): boolean {
+  if (make) {
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+    }
+  }
+  let st: fs.Stats | undefined;
+  try {
+    st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+  if (!st || !st.isDirectory() || st.isSymbolicLink()) return false;
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
+  if (make && process.platform !== 'win32' && (st.mode & 0o777) !== 0o700) {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function rawPublic(k: crypto.KeyObject): Buffer {

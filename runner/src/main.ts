@@ -324,7 +324,12 @@ async function main(): Promise<void> {
   // threads/ (potentially thousands of subfolders) sweeps asynchronously once
   // the server is listening so startup doesn't stall on it.
   removeTempFiles(cfg.home, paths.run(cfg.home));
-  guardRunnerPaths(protectedRunnerPaths(cfg.home));
+  // ask_secret's answers too, beside the data folder: a copy the runner
+  // makes for a thread (a picture, a page's asset, git's config) is refused
+  // when it opened one, as for the keys. Not in protectedRunnerPaths, whose
+  // `secrets` auto mode's rules say never to read (auto-mode-rules.ts).
+  const runnerPaths = protectedRunnerPaths(cfg.home);
+  guardRunnerPaths({ get secrets() { return [...runnerPaths.secrets, paths.answers(cfg.home)]; }, home: runnerPaths.home });
   // git's private copies of a repo's config go in there too (safe-git.ts).
   useGitSnapshotHome(cfg.home, isRunnerSecret);
 

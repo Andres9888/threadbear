@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { SecretStore, SECRET_TTL_MS, openSealed, seal } from '../../src/secrets.ts';
+import { paths } from '../../src/config.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { WROTE_INSTEAD } from '../../src/runner.ts';
 // NTFS has no modes: a file in the user's profile is already private to them (chmodSafe in src/platform.ts).
@@ -63,6 +64,45 @@ test('an answer goes to an owner-only file in its own folder, outside secrets/, 
   assert.equal(IS_WINDOWS ? execFileSync(SHELL[0], [askpass], { encoding: 'utf8' }) : execFileSync(askpass, { encoding: 'utf8' }), VALUE);
   const second = store.write('other');
   assert.notEqual(second.file, file, 'each answer gets a file of its own');
+});
+
+// The answers folder is beside the data folder, not in it (config.ts
+// paths.answers): it's used only if it's this account's own folder, never
+// through a link, and where it can't be, answers go in secrets/asked.
+test("answers go in secrets/asked when the folder beside is a link or can't be made, and a link is never swept through", () => {
+  const root = tmpDir();
+  const secrets = path.join(root, 'secrets');
+  const elsewhere = path.join(root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  const old = path.join(elsewhere, 'e'.repeat(32));
+  fs.writeFileSync(old, 'not an answer of ours');
+  const past = new Date(Date.now() - SECRET_TTL_MS - 60_000);
+  fs.utimesSync(old, past, past);
+  const mode = fs.statSync(elsewhere).mode;
+  const beside = path.join(root, '.Threadbear-asked');
+  fs.symlinkSync(elsewhere, beside, 'dir');
+  const store = new SecretStore(secrets, Date.now, beside);
+  assert.equal(store.dir, path.join(secrets, 'asked'));
+  const { file } = store.write(VALUE);
+  assert.equal(path.dirname(file), path.join(secrets, 'asked'));
+  assert.deepEqual(fs.readdirSync(elsewhere), ['e'.repeat(32)], 'nothing written through the link');
+  assert.equal(fs.statSync(elsewhere).mode, mode, 'not chmodded');
+  store.sweep();
+  assert.ok(fs.existsSync(old), 'nothing swept through the link');
+  const nowhere = new SecretStore(secrets, Date.now, path.join(root, 'missing', 'parent', '.x-asked'));
+  assert.equal(path.dirname(nowhere.write('x').file), path.join(secrets, 'asked'), "a folder that can't be made");
+});
+
+test('the answers folder is beside the real data folder, named without its leading dots', () => {
+  const root = fs.realpathSync(tmpDir());
+  assert.equal(paths.answers(path.join(root, 'Threadbear')), path.join(root, '.Threadbear-asked'));
+  assert.equal(paths.answers(path.join(root, 'Threadbear') + path.sep), path.join(root, '.Threadbear-asked'));
+  assert.equal(paths.answers(path.join(root, '.threadbear')), path.join(root, '.threadbear-asked'));
+  const real = path.join(root, 'volume', 'Threadbear');
+  fs.mkdirSync(real, { recursive: true });
+  fs.symlinkSync(real, path.join(root, 'linked'), 'dir');
+  assert.equal(paths.answers(path.join(root, 'linked')), path.join(root, 'volume', '.Threadbear-asked'));
+  assert.equal(path.basename(paths.answers(path.parse(root).root)), '.threadbear-asked', 'a data folder at the root');
 });
 
 test('the sweep removes files older than a day and nothing else, in secrets/asked too, where answers went before', () => {

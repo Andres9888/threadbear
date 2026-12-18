@@ -138,13 +138,20 @@ test('an answer to ask_secret stays masked once its file is swept; a deleted .en
 // 2026): read from there too, after a restart as before, and kept once swept.
 test('an answer in the answers folder is masked from the start and stays masked once swept', async () => {
   const root = tmpDir();
-  const answers = path.join(root, 'asked');
+  const answers = path.join(root, '.Threadbear-asked');
   const value = rand(12);
-  files(answers, { ['0'.repeat(32)]: value, ['0'.repeat(32) + '.askpass']: '#!/bin/sh\nexec /bin/cat x\n' });
+  const legacy = rand(12);
+  const planted = rand(12);
+  const helper = '#!/bin/sh\nexec /bin/cat x\n';
+  files(answers, { ['0'.repeat(32)]: value, ['0'.repeat(32) + '.askpass']: helper, 'notes.txt': planted });
+  files(path.join(root, 'secrets'), { ['asked/' + '1'.repeat(32)]: legacy });
   let now = 1000;
   const known = new KnownValues({ secretsDir: path.join(root, 'secrets'), answersDir: answers, env: {}, home: path.join(root, 'home'), now: () => now });
   await known.refresh();
   assert.ok(!known.mask(`it was ${value}`).includes(value));
+  assert.ok(!known.mask(legacy).includes(legacy), 'one left in secrets/asked too');
+  assert.ok(known.mask(planted).includes(planted), 'only answer files, not whatever else is there');
+  assert.equal(known.mask(helper), helper, 'not the helper');
   fs.rmSync(path.join(answers, '0'.repeat(32)));
   now += REFRESH_MS + 1;
   await known.refresh();
