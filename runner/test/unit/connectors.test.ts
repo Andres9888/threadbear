@@ -1115,6 +1115,17 @@ test('shared runner sees only host-approved services over MCP and loses them on 
   const data = await r.text();
   assert.match(data, /gmail__sign_in/);
   assert.doesNotMatch(data, /gcal__/);
+  // The host's one search reaches the other runner's thread too, held to the services it was given.
+  assert.match(data, /connectors__search/);
+  assert.match(data, /connectors__open/);
+  const searched = await fetch(host.server.url + '/mcp', {
+    method: 'POST',
+    headers: { ...grant.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'connectors__search', arguments: { query: 'studio' } } }),
+  });
+  const answer = await searched.text();
+  assert.match(answer, /Couldn't search: Gmail \(/);
+  assert.doesNotMatch(answer, /Calendar/);
   sharedConfig(home, 'runners.json', []);
   assert.equal((await list()).status, 401);
 });

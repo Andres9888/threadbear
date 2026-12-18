@@ -228,6 +228,51 @@ function readJson(path: string): unknown {
   }
 }
 
+// search.json: what connectors__search needs to know about this install's
+// own data (search.ts). Optional, and nothing ships with it.
+const searchSchema = z.strictObject({
+  // Notion data sources searched for themselves, under their own heading:
+  // a workspace search buries their pages under everything else.
+  notionDataSources: z
+    .array(
+      z.strictObject({
+        // The Notion service's id in the service list.
+        service: idSchema,
+        // The data source's collection:// address.
+        url: z.string().min(1).max(200),
+        // The heading its results go under ("Recorded calls").
+        label: z.string().min(1).max(60),
+      }),
+    )
+    .max(20)
+    .default([]),
+});
+
+// `error` says why the file was left out, in words for the agent to pass on.
+export type SearchConfig = z.infer<typeof searchSchema> & { error?: string };
+
+/**
+ * Reads config/search.json. A missing file is no settings. A bad one is
+ * left out and reported in every search, so a typo there costs the extra
+ * sources and never the host.
+ */
+export function loadSearchConfig(dirs: Pick<ConfigDirs, "configDir">): SearchConfig {
+  const file = join(dirs.configDir, "search.json");
+  if (!existsSync(file)) return { notionDataSources: [] };
+  let why: string;
+  try {
+    const result = searchSchema.safeParse(readJson(file));
+    if (result.success) return result.data;
+    why = z.prettifyError(result.error);
+  } catch (error) {
+    why = (error as Error).message;
+  }
+  return {
+    notionDataSources: [],
+    error: `config/search.json isn't valid, so its Notion data sources were left out: ${why.replace(/\s+/g, " ").slice(0, 300)}`,
+  };
+}
+
 export type ConfigDirs = { configDir: string; examplesDir: string };
 type ConfigName = "upstreams" | "agents" | "policy";
 

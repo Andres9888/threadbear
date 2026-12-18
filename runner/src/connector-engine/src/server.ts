@@ -8,7 +8,7 @@ import { bodyLimit } from "hono/body-limit";
 import { serve } from "@hono/node-server";
 
 import { Approvals, HOLD_MS } from "./approvals.ts";
-import { type Config, loadConfig } from "./config.ts";
+import { type Config, loadConfig, loadSearchConfig } from "./config.ts";
 import { Csrf } from "./csrf.ts";
 import { Store } from "./db.ts";
 import { Gateway, type GatewayDeps } from "./gateway.ts";
@@ -134,6 +134,8 @@ function run(
     googleApiBase: options.googleApiBase,
   });
   const notify = options.notify ?? createNtfyNotifier({ topicFile: layout.ntfyTopic, log });
+  const search = loadSearchConfig(layout);
+  if (search.error) log.warn(search.error);
   const gateway = new Gateway({
     config,
     manager,
@@ -145,6 +147,7 @@ function run(
     publicUrl,
     ownerName: settings.ownerName,
     holdMs: options.holdMs ?? HOLD_MS,
+    search,
     log,
     maxCallsInFlightPerAgent: options.maxCallsInFlightPerAgent,
   });
