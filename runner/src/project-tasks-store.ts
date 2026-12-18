@@ -32,9 +32,9 @@ export type TaskClosing = { threadId: string; on: boolean };
 // (tasks.create's autoFields, task-autofill.ts), and the ones it has filled:
 // shown on the task as automatic until someone else changes them. Kept on
 // this runner only, like a closing note.
-export const AUTO_FIELDS = ['title', 'list', 'priority', 'projects', 'tags', 'due', 'kind'] as const;
+const AUTO_FIELDS = ['title', 'list', 'priority', 'projects', 'tags', 'due', 'kind'] as const;
 export type AutoField = (typeof AUTO_FIELDS)[number];
-export function autoFields(v: unknown): AutoField[] | undefined {
+function autoFields(v: unknown): AutoField[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v) || v.some((f) => typeof f !== 'string' || !(AUTO_FIELDS as readonly string[]).includes(f))) throw bad(`autoFields is a list of ${AUTO_FIELDS.join(', ')}.`);
   return [...new Set(v as AutoField[])];

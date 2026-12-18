@@ -13,7 +13,7 @@ import { cleanTitle } from './runner/messages.ts';
 
 // The lists a task can be put on by the model: Up next and Ideas only when
 // the words say so; Backlog is where it already is.
-export const AUTO_LISTS = ['Backlog', 'Up next', 'Ideas'] as const;
+const AUTO_LISTS = ['Backlog', 'Up next', 'Ideas'] as const;
 const TAGS_MAX = 3;
 const TAG_MAX = 24;
 const PROJECTS_MAX = 3;
