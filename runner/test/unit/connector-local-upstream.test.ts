@@ -1,0 +1,70 @@
+// A connector host refuses its own computer's addresses like any private
+// one, unless the owner marks an upstream local in upstreams.json.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { tmpDir } from '../helpers/fakes.ts';
+import { loadConfig } from '../../src/connector-engine/src/config.ts';
+import { makeLayout } from '../../src/connector-engine/src/layout.ts';
+import { createGuardedFetch } from '../../src/connector-engine/src/ssrf.ts';
+import { UpstreamConnection } from '../../src/connector-engine/src/upstreams.ts';
+
+function upstreams(entry: Record<string, unknown>) {
+  const root = tmpDir();
+  fs.mkdirSync(path.join(root, 'config'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'config', 'upstreams.json'), JSON.stringify([{ id: 'notes', title: 'Notes', prefix: 'notes', type: 'http', auth: { type: 'bearer' }, ...entry }]));
+  return loadConfig(makeLayout({ root })).upstreams;
+}
+
+test('an upstream on this computer has to be marked local, and local means this computer only', () => {
+  const [marked] = upstreams({ url: 'http://127.0.0.1:9440/mcp', local: true });
+  assert.equal(marked?.type === 'http' && marked.local, true);
+  assert.doesNotThrow(() => upstreams({ url: 'http://localhost:9440/mcp', local: true, auth: { type: 'none' } }));
+  assert.throws(() => upstreams({ url: 'http://127.0.0.1:9440/mcp' }), /must use https/);
+  assert.throws(() => upstreams({ url: 'http://127.0.0.1:9440/mcp', local: false }), /not valid/);
+  for (const elsewhere of ['https://notes.example.com/mcp', 'http://192.168.1.20:9440/mcp', 'http://100.101.102.103:9440/mcp', 'http://127.0.0.1.example.com/mcp', 'http://mac.tail1234.ts.net/mcp'])
+    assert.throws(() => upstreams({ url: elsewhere, local: true }), /must be on this computer/, elsewhere);
+  assert.throws(() => upstreams({ url: 'http://127.0.0.1:9440/mcp', local: true, auth: { type: 'oauth' } }), /not oauth/);
+});
+
+test("only the marked upstream reaches this computer's address; the token goes with it", async (t) => {
+  const seen: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    seen.push(req.headers.authorization ?? '');
+    const { id, method } = JSON.parse(body || '{}') as { id?: number; method?: string };
+    if (id === undefined) return void res.writeHead(202).end();
+    const result = method === 'initialize'
+      ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'example', version: '1' } }
+      : { tools: [{ name: 'context_search', inputSchema: { type: 'object' } }] };
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = `http://127.0.0.1:${address.port}/mcp`;
+  const root = tmpDir();
+  const layout = makeLayout({ root });
+  fs.mkdirSync(layout.upstreamTokensDir, { recursive: true });
+  fs.writeFileSync(path.join(layout.upstreamTokensDir, 'notes'), 'example-token\n', { mode: 0o600 });
+  // As the host makes them: the everyday guard, and the one for local upstreams.
+  const deps = { layout, publicUrl: 'https://host.example.com', fetch: createGuardedFetch(), localFetch: createGuardedFetch({ allowLoopback: true }) };
+  const base = { type: 'http' as const, id: 'notes', url, prefix: 'notes', title: 'Notes', tags: [], enabled: true, auth: { type: 'bearer' as const } };
+
+  const unmarked = new UpstreamConnection(base, deps);
+  t.after(() => unmarked.stop());
+  await unmarked.connect();
+  assert.equal(unmarked.tools.length, 0);
+  assert.match(unmarked.lastError ?? '', /Refusing/);
+  assert.deepEqual(seen, [], 'nothing was sent');
+
+  const marked = new UpstreamConnection({ ...base, local: true }, deps);
+  t.after(() => marked.stop());
+  await marked.connect();
+  assert.deepEqual(marked.tools.map((tool) => tool.name), ['notes__context_search']);
+  assert.ok(seen.length > 0 && seen.every((header) => header === 'Bearer example-token'));
+});

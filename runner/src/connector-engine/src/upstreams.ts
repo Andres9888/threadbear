@@ -115,6 +115,9 @@ export type UpstreamDeps = {
   layout: Layout;
   publicUrl: string;
   fetch: GuardedFetch;
+  // For an upstream marked local: reaches this computer's own addresses,
+  // which fetch refuses. Without it a local upstream can't connect.
+  localFetch?: GuardedFetch;
   log?: Logger;
   connectTimeoutMs?: number;
   // Called when an upstream's state or tool list changes.
@@ -519,7 +522,7 @@ export class UpstreamConnection {
       if (!authProvider.hasTokens()) throw new NeedsSignInError(config.id);
     }
     return new StreamableHTTPClientTransport(new URL(config.url), {
-      fetch: this.deps.fetch,
+      fetch: config.local ? (this.deps.localFetch ?? this.deps.fetch) : this.deps.fetch,
       reconnectionScheduler: scheduleResponseReconnect,
       authProvider: authProvider ? singleFlightAuth(authProvider) : undefined,
       requestInit: { headers },

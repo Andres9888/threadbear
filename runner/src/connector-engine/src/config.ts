@@ -54,6 +54,9 @@ const httpUpstreamSchema = z.strictObject({
   url: z.url(),
   auth: httpAuthSchema,
   scopes: z.array(z.string().min(1)).optional(),
+  // A server on this computer (http://127.0.0.1:<port>/...). Without it a
+  // loopback URL is refused like any private address. Only ever true.
+  local: z.literal(true).optional(),
 });
 
 const stdioUpstreamSchema = z.strictObject({
@@ -174,8 +177,18 @@ function parseUpstreams(
     prefixes.add(upstream.prefix);
     if (upstream.type === "http") {
       const url = new URL(upstream.url);
+      if (upstream.local) {
+        // Marked by the owner as a server on this computer: that address
+        // and nothing else, and no sign-in flow, which fetches other URLs.
+        if (!isLoopbackHost(url.hostname) || (url.protocol !== "http:" && url.protocol !== "https:")) {
+          fail(file, `${upstream.id}: a local upstream's URL must be on this computer (http://127.0.0.1:<port>/...).`);
+        }
+        if (upstream.auth.type === "oauth") {
+          fail(file, `${upstream.id}: a local upstream takes a token or no sign-in, not oauth.`);
+        }
+      }
       const loopbackOk =
-        options.allowLoopbackHttp &&
+        (options.allowLoopbackHttp || upstream.local === true) &&
         url.protocol === "http:" &&
         isLoopbackHost(url.hostname);
       if (url.protocol !== "https:" && !loopbackOk) {

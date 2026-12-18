@@ -57,6 +57,11 @@ host start, except for the runner allowlist, which is checked on every request.
 {"id":"example","title":"Example","prefix":"example","type":"http","url":"https://example.org/mcp","auth":{"type":"bearer"}}
 ```
 
+The host refuses every private address, its own computer's included. For an
+MCP server that runs on the host's own computer, add `"local": true` and
+give its `http://127.0.0.1:<port>/…` address. A local service takes a token
+or no sign-in, and `local` on any other address is refused.
+
 For remote MCP servers, the host counts bytes after decompression. It stops
 reading at 12 MiB per HTTP response, including a streamed response. A tool
 result still has to fit in 10 MiB. If it doesn't fit, ask for a smaller page.

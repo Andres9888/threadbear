@@ -76,7 +76,9 @@ function isLoopbackAddress(address: string): boolean {
 }
 
 export type GuardOptions = {
-  // Lets tests reach http://127.0.0.1 servers. Never set in production.
+  // Lets this computer's own addresses through (http://127.0.0.1 too):
+  // for an upstream the owner marked local, and for tests. Other private,
+  // LAN and tailnet addresses stay refused.
   allowLoopback?: boolean;
 };
 
