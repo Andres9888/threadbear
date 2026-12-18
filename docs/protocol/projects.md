@@ -471,10 +471,12 @@ phone token would work, but it reads every thread and runs out within a
 year. Send `Authorization: Bearer <key>` and JSON `{ title, details? }`; it
 answers `{ number, title, text }` (`text` is "Added #N: title", for the
 shortcut to show) or `{ error }` with 401 for a bad key, 400 for a bad
-title or details (as `phone:createTask` checks them), 413 past 8 KB, 429
-past the limits. The task is unfiled, in Backlog, as Mike's (`by: "you"`),
-and the runner takes it as it takes a phone's. The key counts against
-limits of its own the size of a sign-in's, and the deployment's
+title or details (text only, checked as `phone:createTask` checks them),
+413 past 8 KB, 429 past the limits, and a bare 500 for anything else. Other
+fields are ignored. The task is unfiled, in Backlog, as Mike's (`by:
+"you"`), and the runner takes it as it takes a phone's. The key counts
+against limits of its own the size of a sign-in's (keyed by the start of
+its hash, so a new key starts afresh), and the deployment's
 `TASK_ADD_LIMITS` beside the phones'.
 
 It's off unless the deployment has both `TASK_CAPTURE_RUNNER` (the

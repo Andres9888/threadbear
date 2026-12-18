@@ -929,7 +929,7 @@ export const DEVICE_LIMITS = {
 
 type WindowLimit = { readonly max: number; readonly windowMs: number };
 type CountedLimit = { key: string; max: number; windowMs: number };
-function limitKeys(name: string, tokenId: string | null, spec: { signIn?: readonly WindowLimit[]; everyone: readonly WindowLimit[] }): CountedLimit[] {
+function limitKeys(name: string, tokenId: Id<'tokens'> | null, spec: { signIn?: readonly WindowLimit[]; everyone: readonly WindowLimit[] }): CountedLimit[] {
   return [
     ...(tokenId ? (spec.signIn ?? []).map((l) => ({ key: `${name}:signIn:${l.windowMs}:${tokenId}`, max: l.max, windowMs: l.windowMs })) : []),
     ...spec.everyone.map((l) => ({ key: `${name}:everyone:${l.windowMs}`, max: l.max, windowMs: l.windowMs })),
@@ -994,12 +994,16 @@ export const createTask = mutation({
 
 // A task one of Mike's own shortcuts adds (POST /tasks/add, taskCapture.ts),
 // once its key has been checked: always unfiled, in Backlog, as Mike's. Its
-// adds count against the key's own limits, the same size as a sign-in's, and
-// the deployment's, beside the phones'.
+// adds count against the key's own limits (`keyId`, from its hash, so a new
+// key starts afresh), the same size as a sign-in's, and the deployment's,
+// beside the phones'.
 export const captureTask = internalMutation({
-  args: { runnerId: v.string(), title: v.string(), details: v.optional(v.string()) },
+  args: { runnerId: v.string(), keyId: v.string(), title: v.string(), details: v.optional(v.string()) },
   returns: projectTask,
-  handler: async (ctx, { runnerId, title, details }) => addTask(ctx, limitKeys('task', 'capture', TASK_ADD_LIMITS), { runnerId, projectId: 'unfiled', projectIds: [], title, details }),
+  handler: async (ctx, { runnerId, keyId, title, details }) => {
+    const limits = [...TASK_ADD_LIMITS.signIn.map((l) => ({ key: `taskCapture:${l.windowMs}:${keyId}`, max: l.max, windowMs: l.windowMs })), ...limitKeys('task', null, TASK_ADD_LIMITS)];
+    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], title, details });
+  },
 });
 
 type NewTask = {

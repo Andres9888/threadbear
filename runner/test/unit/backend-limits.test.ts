@@ -2258,7 +2258,7 @@ test('247 follow-up: a missing, foreign or empty parent, refused before the proj
 // POST /tasks/add (taskCapture.ts): a shortcut's key adds unfiled tasks to
 // the one runner the deployment names, and does nothing else.
 const taskCapture = load('taskCapture') as {
-  captureRunner: (auth: string | null, env: Record<string, string | undefined>) => Promise<string | null>;
+  captureRunner: (auth: string | null, env: Record<string, string | undefined>) => Promise<{ runnerId: string; keyId: string } | null>;
   takeCapture: (ctx: { runMutation: (fn: unknown, args: Record<string, unknown>) => Promise<unknown> }, request: Request, env: Record<string, string | undefined>) => Promise<Response>;
 };
 const CAPTURE_KEY = 'shortcut-key-0123456789';
@@ -2271,8 +2271,9 @@ const captureRequest = (body: unknown, key: string | null = CAPTURE_KEY) =>
 
 test('a shortcut key: off without both settings, and only its own key gets in', async () => {
   const env = await captureEnv();
-  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, env), MINI);
-  assert.equal(await taskCapture.captureRunner(`bearer   ${CAPTURE_KEY}  `, env), MINI);
+  const keyId = env.TASK_CAPTURE_KEY_SHA256.slice(0, 16);
+  assert.deepEqual(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, env), { runnerId: MINI, keyId });
+  assert.deepEqual(await taskCapture.captureRunner(`bearer   ${CAPTURE_KEY}  `, env), { runnerId: MINI, keyId });
   assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}x`, env), null);
   assert.equal(await taskCapture.captureRunner(`Bearer ${env.TASK_CAPTURE_KEY_SHA256}`, env), null, 'the hash is not the key');
   assert.equal(await taskCapture.captureRunner(CAPTURE_KEY, env), null);
@@ -2281,7 +2282,7 @@ test('a shortcut key: off without both settings, and only its own key gets in', 
   assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { TASK_CAPTURE_KEY_SHA256: env.TASK_CAPTURE_KEY_SHA256 }), null);
   assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { TASK_CAPTURE_RUNNER: MINI }), null);
   assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { TASK_CAPTURE_RUNNER: MINI, TASK_CAPTURE_KEY_SHA256: 'abc' }), null);
-  assert.equal(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { ...env, TASK_CAPTURE_KEY_SHA256: env.TASK_CAPTURE_KEY_SHA256.toUpperCase() }), MINI);
+  assert.deepEqual(await taskCapture.captureRunner(`Bearer ${CAPTURE_KEY}`, { ...env, TASK_CAPTURE_KEY_SHA256: env.TASK_CAPTURE_KEY_SHA256.toUpperCase() }), { runnerId: MINI, keyId });
 });
 
 test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal writes nothing', async () => {
@@ -2316,15 +2317,35 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
     [captureRequest({ title: 'x', details: 'y'.repeat(9000) }), 413],
     [captureRequest({ title: 'x'.repeat(1000) }), 400],
     [captureRequest({ title: '   ' }), 400],
+    [captureRequest({ title: 7 }), 400],
+    [captureRequest({ title: 'x', details: ['a', 'b'] }), 400],
+    [captureRequest({ title: 'x', details: 12 }), 400],
+    [captureRequest({ title: 'x', details: 'y'.repeat(2500) }), 400],
   ] as const) {
     const r = await taskCapture.takeCapture(captureCtx(s), request, env);
     assert.equal(r.status, status, await r.clone().text());
     assert.equal(r.headers.get('cache-control'), 'no-store');
   }
   assert.equal(snapshot(s), before);
+  // Only the title and details are taken: the rest of the body is ignored.
+  const extra = await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'Mine', details: null, runnerId: 'other', projectId: 'p1', projectIds: ['p1'], tags: ['x'], parentId: 'nope', type: 'question' }), env);
+  assert.equal(extra.status, 200);
+  const mine = (s.rows('projectTasks') as Record<string, unknown>[]).find((t) => t.title === 'Mine')!;
+  assert.equal(mine.runnerId, MINI);
+  assert.equal(mine.projectId, 'unfiled');
+  assert.deepEqual(mine.projectIds, []);
+  assert.deepEqual(mine.tags, []);
+  assert.equal(mine.type, 'task');
+  assert.equal(mine.parentId, undefined);
+  assert.equal(mine.details, undefined);
+  // Anything unexpected is a plain 500, saying nothing more.
+  const broken = await taskCapture.takeCapture({ runMutation: () => Promise.reject(new Error('db exploded at row 7')) }, captureRequest({ title: 'x' }), env);
+  assert.equal(broken.status, 500);
+  assert.doesNotMatch(await broken.text(), /exploded/);
+  const before2 = snapshot(s);
   // Capture off: the right key does nothing.
   assert.equal((await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'x' }), {})).status, 401);
-  assert.equal(snapshot(s), before);
+  assert.equal(snapshot(s), before2);
 });
 
 test('a shortcut key gets a sign-in\'s limits of its own, beside the phones\'', async () => {
@@ -2341,8 +2362,11 @@ test('a shortcut key gets a sign-in\'s limits of its own, beside the phones\'', 
   assert.equal(over.status, 429);
   assert.match(((await over.json()) as { error: string }).error, /Too many tasks added for now/);
   assert.equal(snapshot(s), before);
-  // A phone still adds its own.
+  // A phone still adds its own, and a new key starts afresh.
   assert.equal(await outcome(addTask(s)), 'ok');
+  const fresh = { ...env, TASK_CAPTURE_KEY_SHA256: await sha256('a-new-key') };
+  assert.equal((await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'new key' }, 'a-new-key'), fresh)).status, 200);
+  assert.equal((await taskCapture.takeCapture(captureCtx(s), captureRequest({ title: 'old key' }), fresh)).status, 401);
 });
 
 // What a phone or browser sends a runner (Daybreak 247's follow-up): every
