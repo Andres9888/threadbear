@@ -3533,6 +3533,8 @@ fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
 
 const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
 const CELL_MIN_PX: f32 = 48.0;
+/// The width a table cell's picture asks for when it names none.
+const TABLE_PICTURE_PX: f32 = 400.0;
 const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
 
 /// The max-content width of every table column: the widest cell line,
@@ -3632,7 +3634,22 @@ fn measure_table_text_columns(
             }
             let text = cell.children.text();
             let highlights = cell.children.inline_highlights(node_cx, cx);
-            let mut w = 0.0_f32;
+            // A picture isn't text, so measuring the text alone left a
+            // column of screenshots as wide as its header (Threadbear, 18
+            // Dec 2026): it gets its own width, or a thumbnail's, and is
+            // drawn shrunk to fit (`max_w(relative(1.))`).
+            let mut w = cell
+                .children
+                .children
+                .iter()
+                .filter_map(|node| node.image.as_ref())
+                .map(|image| match image.width {
+                    Some(DefiniteLength::Absolute(width)) => {
+                        f32::from(width.to_pixels(window.rem_size()))
+                    }
+                    _ => TABLE_PICTURE_PX,
+                })
+                .fold(0.0_f32, f32::max);
             let mut line_start = 0;
             for line in text.split('\n') {
                 let start = line_start + (line.len() - line.trim_start().len());

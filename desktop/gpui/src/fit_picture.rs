@@ -638,6 +638,9 @@ enum Origin {
     /// or a thumbnail that changes every few seconds can't keep starting
     /// SVG drawing processes (svg_worker.rs).
     Bytes { image: Arc<Image>, svg: bool },
+    /// A raster picture on GitHub, fetched over the public internet only
+    /// (`web_source`).
+    Web { url: String },
 }
 
 /// Budgeted pictures being read, or refused, by key.
@@ -666,6 +669,126 @@ pub(crate) fn file_source(path: PathBuf, stamp: String) -> ImageSource {
         fit: None,
     };
     ImageSource::Custom(Arc::new(move |_window, cx| budgeted(&key, &origin, cx)))
+}
+
+/// The biggest picture fetched from the web (GitHub's own limit for a
+/// picture dropped into a comment is 10 MB).
+const WEB_MAX_BYTES: u64 = 20 * 1024 * 1024;
+
+/// A raster picture at `url`, fetched once through the public-only resolver
+/// (composer_url.rs, so no redirect can reach this Mac or its network) and
+/// drawn through the books. Only for an address the caller has already
+/// checked is one to fetch (`pr_pictures::picture_url`).
+pub(crate) fn web_source(url: String) -> ImageSource {
+    let key = format!("web\n{url}");
+    let origin = Origin::Web { url };
+    ImageSource::Custom(Arc::new(move |_window, cx| budgeted(&key, &origin, cx)))
+}
+
+fn fetch_picture(url: &str) -> Result<Vec<u8>, Refused> {
+    let unreadable = |e: &dyn std::fmt::Display| Refused::Unreadable(e.to_string());
+    // composer_url's address check is the Mac's (its interface list);
+    // elsewhere every hop is still one of GitHub's hosts (below).
+    #[cfg(target_os = "macos")]
+    let agent = {
+        let resolver: crate::composer_url::PublicResolver = Default::default();
+        crate::composer_url::agent(resolver)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .into();
+    // Redirects followed here, so each hop is held to GitHub's picture
+    // addresses as the first was (github.com/<repo>/raw goes on to
+    // raw.githubusercontent.com, a dropped-in picture to
+    // private-user-images), not to wherever a hop points.
+    let mut at = url.to_owned();
+    for _ in 0..=5 {
+        let mut response = agent
+            .get(&at)
+            .config()
+            .max_redirects(0)
+            .build()
+            .header("Accept", "image/*")
+            .call()
+            .map_err(|e| match e {
+                // Gone, or private (a private repo's file asked for with no
+                // login): asking again won't change it, so it isn't retried.
+                ureq::Error::StatusCode(code)
+                    if (400..500).contains(&code) && code != 408 && code != 429 =>
+                {
+                    Refused::TooBig
+                }
+                e => unreadable(&e),
+            })?;
+        if response.status().is_redirection() {
+            let next = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .and_then(threadbear_core::pr_pictures::picture_url)
+                .ok_or_else(|| Refused::Unreadable("Sent somewhere else.".into()))?;
+            at = next;
+            continue;
+        }
+        // A raster picture by its type before any of it is read: a video
+        // dropped into a comment or an SVG badge (never drawn here) isn't
+        // fetched whole.
+        let kind = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !kind.starts_with("image/") || kind.starts_with("image/svg") {
+            return Err(Refused::TooBig);
+        }
+        return response
+            .body_mut()
+            .with_config()
+            .limit(WEB_MAX_BYTES)
+            .read_to_vec()
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => Refused::TooBig,
+                e => unreadable(&e),
+            });
+    }
+    Err(Refused::Unreadable("Too many redirects.".into()))
+}
+
+/// Web pictures being fetched at once, so a PR with hundreds of them asks
+/// GitHub for a few at a time and leaves the read room to this Mac's.
+static WEB_FETCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const WEB_FETCHES_AT_ONCE: usize = 4;
+
+/// One of the `WEB_FETCHES_AT_ONCE` turns, given back when dropped.
+struct WebTurn;
+
+impl WebTurn {
+    async fn take(cx: &mut AsyncApp) -> WebTurn {
+        use std::sync::atomic::Ordering;
+        loop {
+            let now = WEB_FETCHES.load(Ordering::Acquire);
+            if now < WEB_FETCHES_AT_ONCE
+                && WEB_FETCHES
+                    .compare_exchange(now, now + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                return WebTurn;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+        }
+    }
+}
+
+impl Drop for WebTurn {
+    fn drop(&mut self) {
+        WEB_FETCHES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// A raster picture's bytes, drawn through the books.
@@ -855,6 +978,33 @@ fn budgeted(
                             }
                             Err(refused) => Err(refused),
                         }
+                    }
+                    Err(refused) => Err(refused),
+                }
+            }
+            Origin::Web { url } => {
+                // Room for the most it may be before it's asked for, then
+                // down to what came: a slow server holds no more than that.
+                let turn = WebTurn::take(cx).await;
+                let mut room = reader(Reads::Here, WEB_MAX_BYTES, cx).await;
+                let (tx, rx) = futures::channel::oneshot::channel();
+                // Its own thread: ureq blocks, for up to its 30 s timeout.
+                let spawned = std::thread::Builder::new()
+                    .name("web picture".into())
+                    .spawn(move || {
+                        let _ = tx.send(fetch_picture(&url));
+                    });
+                let fetched = match spawned {
+                    Ok(_) => rx
+                        .await
+                        .unwrap_or_else(|_| Err(Refused::Unreadable("Gone.".into()))),
+                    Err(e) => Err(Refused::Unreadable(e.to_string())),
+                };
+                drop(turn);
+                match fetched {
+                    Ok(bytes) => {
+                        room.read(bytes.len() as u64);
+                        decode_kept(key.clone(), Arc::new(bytes), false, None, room, cx).await
                     }
                     Err(refused) => Err(refused),
                 }

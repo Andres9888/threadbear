@@ -1610,6 +1610,11 @@ folder (keeping the PR panel open beside it); Ask Claude to review starts a
 thread there that reads the PR and says whether to merge it, without touching
 it on GitHub.
 
+Screenshots in a PR's description and comments show in place when they're
+on GitHub (a file in the repo, or a picture dropped into a comment). A
+picture from any other site is left out, so opening a PR can't tell that
+site you looked.
+
 PRs load ahead so they're usually ready when you click: when you rest the
 pointer on a link, when you open a thread whose last few messages link to
 PRs, and when a turn ends with one. A PR you've opened before shows
