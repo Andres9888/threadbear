@@ -17,7 +17,7 @@ import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { commandStorageIds, countTasks, listTaskActivity, recordPhoneActivity, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, TASK_READ_BYTES, taskUsage } from './sync';
 import { webLinksOnly, docBytes, holdReviewNumbers, holdThreadTimes, isReadableTime } from './runnerAccess';
 import { HEADS_MARK } from './projectHeads';
-import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, TASK_NUMBER_MAX, TASK_TITLE_MAX, taskBytes } from '../runner/src/project-task-limits';
+import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, TASK_NUMBER_MAX, TASK_TEXT_MAX, TASK_TITLE_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { notesOf } from './projectNotes';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import {
@@ -969,16 +969,36 @@ export const countTasksOf = internalMutation({
 // setTaskState; the runner follows the table and takes it. A runner adding
 // one at the same moment could give the same #number; each keeps its own id.
 // Limited as TASK_ADD_LIMITS says; a refused one throws, so writes nothing.
+// API 147: `details`, and `threadId`, the thread a Done card's follow-up was
+// saved from. That thread marks the created activity only, not threadIds,
+// as the desktop's Save as task leaves it (docs/protocol/projects.md).
 export const createTask = mutation({
-  args: { token: v.string(), runnerId: v.string(), projectId: v.string(), projectIds: v.optional(v.array(v.string())), tags: v.optional(v.array(v.string())), title: v.string(), type: v.optional(v.union(v.literal('task'), v.literal('question'))), parentId: v.optional(v.string()) },
+  args: {
+    token: v.string(),
+    runnerId: v.string(),
+    projectId: v.string(),
+    projectIds: v.optional(v.array(v.string())),
+    tags: v.optional(v.array(v.string())),
+    title: v.string(),
+    type: v.optional(v.union(v.literal('task'), v.literal('question'))),
+    parentId: v.optional(v.string()),
+    details: v.optional(v.string()),
+    threadId: v.optional(v.string()),
+  },
   returns: projectTask,
-  handler: async (ctx, { token, runnerId, projectId, projectIds, tags, title, type, parentId: givenParent }) => {
+  handler: async (ctx, { token, runnerId, projectId, projectIds, tags, title, type, parentId: givenParent, details: givenDetails, threadId }) => {
     const me = await checkPhoneToken(ctx, token);
-    // An empty parent is none.
+    // An empty parent is none, and blank details are none.
     const parentId = givenParent || undefined;
+    const details = givenDetails?.trim() || undefined;
     const clean = title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
     if (!clean) throw new ConvexError({ kind: 'badArgs', message: 'A task needs a title.' });
     if (clean.length > TASK_TITLE_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the title to ${TASK_TITLE_MAX} characters or fewer.` });
+    if (details && details.length > TASK_TEXT_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the details to ${TASK_TEXT_MAX.toLocaleString('en')} characters or fewer.` });
+    if (threadId !== undefined) {
+      const from = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
+      if (!from || from.runnerId !== runnerId) throw new ConvexError({ kind: 'notFound', message: 'That thread is gone.' });
+    }
     const limits = taskAddLimits(me.id);
     await withinLimits(ctx, limits, 'Too many tasks added');
     const workspace = await hasTaskWorkspace(ctx, runnerId);
@@ -1007,6 +1027,7 @@ export const createTask = mutation({
       ...(capture ? { projectIds: ids, tags: (tags ?? []).map((tag) => tag.trim()), list: 'Backlog' } : {}),
       type: type ?? ('task' as const),
       title: clean,
+      ...(details ? { details } : {}),
       state: 'todo' as const,
       ...(parentId ? { parentId } : {}),
       threadIds: [],
@@ -1038,7 +1059,7 @@ export const createTask = mutation({
     if (!used) await ctx.scheduler.runAfter(0, internal.phone.countTasksOf, { runnerId });
     await countLimits(ctx, limits);
     await ctx.db.insert('projectTasks', { runnerId, ...task });
-    if (workspace) await recordPhoneActivity(ctx, runnerId, task.id, 'created', 'Created ' + task.title);
+    if (workspace) await recordPhoneActivity(ctx, runnerId, task.id, 'created', 'Created ' + task.title, threadId);
     await countTasks(ctx, runnerId, 1, taskBytes(task));
     return task;
   },

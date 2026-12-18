@@ -19,6 +19,7 @@ import { OutLink } from './link-confirm';
 import { CommandNote, useCommand } from './command-state';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
+import { SaveTaskButton, SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
 import { withFailed, withoutSent } from './composer-draft';
@@ -563,6 +564,11 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   // and back as it was with the reason if the runner refuses it.
   const update = useMutation(api.phone.update);
   const taskCmd = useCommand<TaskTick>(token);
+  // Save as task on a follow-up row: the row whose form is open, and what
+  // each row saved as, both for this card only (its last message's seq).
+  const saveFollowUp = useSaveFollowUp(token, t.runnerId, t.threadId);
+  const [saving, setSaving] = useState<{ seq?: number; index: number }>();
+  const [saved, setSaved] = useState<{ seq?: number; rows: Record<number, Saved> }>({ rows: {} });
   const asks = !busy(t) && !t.pendingApproval ? (t.asks ?? []) : [];
   const by = picks.card === t.asksSeq ? picks.by : {};
   const paged = isPaged(asks);
@@ -740,26 +746,31 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
               const on = ticked.seq === lastSeq && ticked.set.has(i);
               const suggested = pickOne && t.nextSuggested === i;
               return (
-                <button
-                  key={i}
-                  className={`choice ${on ? 'on' : ''}`}
-                  disabled={holding}
-                  onClick={() => {
-                    const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
-                    if (on) set.delete(i);
-                    else {
-                      if (pickOne) set.clear();
-                      set.add(i);
-                    }
-                    setTicked({ seq: lastSeq, set });
-                  }}
-                >
-                  <span className={pickOne ? 'radio' : 'radio check'} />
-                  <span>
-                    {linkWords(n)}
-                    {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
-                  </span>
-                </button>
+                // Save as task is a button of its own beside the row's, so
+                // it never ticks the row.
+                <div key={i} className="choice-row">
+                  <button
+                    className={`choice ${on ? 'on' : ''}`}
+                    disabled={holding}
+                    onClick={() => {
+                      const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
+                      if (on) set.delete(i);
+                      else {
+                        if (pickOne) set.clear();
+                        set.add(i);
+                      }
+                      setTicked({ seq: lastSeq, set });
+                    }}
+                  >
+                    <span className={pickOne ? 'radio' : 'radio check'} />
+                    <span>
+                      {linkWords(n)}
+                      {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
+                      {saved.seq === lastSeq && saved.rows[i] ? <span className="desc">{savedLine(saved.rows[i])}</span> : null}
+                    </span>
+                  </button>
+                  {saveFollowUp ? <SaveTaskButton onClick={() => setSaving({ seq: lastSeq, index: i })} /> : null}
+                </div>
               );
             })}
           </div>
@@ -767,6 +778,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
       })() : null}
     </section>
   ) : null;
+  const savingText = saveFollowUp && saving && saving.seq === lastSeq ? next[saving.index] : undefined;
 
   const ready = !!text.trim() || Object.values(by).some((n) => n >= 0) || follow.length > 0;
   return (
@@ -775,6 +787,19 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
     <CommandNote command={sending} />
     <CommandNote command={stopCmd} />
     <CommandNote command={taskCmd} />
+    {saveFollowUp && saving && savingText !== undefined ? (
+      <SaveTaskDialog
+        text={savingText}
+        projects={saveFollowUp.projects}
+        project={t.projects?.[0]?.id}
+        save={saveFollowUp.save}
+        onClose={() => setSaving(undefined)}
+        onSaved={(s) => {
+          setSaved((cur) => ({ seq: saving.seq, rows: { ...(cur.seq === saving.seq ? cur.rows : {}), [saving.index]: s } }));
+          setSaving(undefined);
+        }}
+      />
+    ) : null}
     <div className={`box ${t.pendingApproval || asks.length ? 'asking' : ''}`}>
       {card}
       <form

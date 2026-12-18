@@ -636,6 +636,20 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         watch { projectId == "p_garden" ? PhoneProjectDetail(state: "The shady bed's plant list is under way. Next: decide on raised beds, then price the timber.") : PhoneProjectDetail(state: "") }
     }
 
+    public func createTask(runnerId: String, title: String, projectIds: [String], details: String?, threadId: String?) async throws -> PhoneTask {
+        try await Task.sleep(for: .milliseconds(600))
+        var made: PhoneTask!
+        mutate { s in
+            let number = (s.taskList.map(\.number).max() ?? 0) + 1
+            var task = PhoneTask(id: "t_fake\(number)", number: number, projectId: projectIds.first ?? "unfiled", title: title, by: "you", details: details)
+            task.projectIds = projectIds
+            task.list = "Backlog"
+            s.taskList.append(task)
+            made = task
+        }
+        return made
+    }
+
     public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
         var result: Int?
         mutate { s in

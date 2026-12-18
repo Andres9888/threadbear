@@ -204,6 +204,13 @@ editable capture form. Only Save calls `tasks.create` with list Backlog,
 the chosen projectIds and tags. The source thread stays unassigned so its
 activity cannot start the saved task. Long suggestions keep their original
 text in details. No message is sent.
+The iPhone and the website have the same Save as task on each follow-up
+row, with the runner's Tasks on and a backend of API 147 or later:
+`phone:createTask` with the title (the row's link words, cut at a word to
+fit), the whole row as `details`, the thread's project or none as
+projectIds, and `threadId`, which only marks the created activity, so the
+thread stays unassigned there too. The row then says "Saved as #N" while
+the card is open.
 For an existing task agents link to it and record outcomes in its history.
 New subtasks are for milestones and research under a task the user has.
 Keep routine steps and current Needs you requests in the thread.

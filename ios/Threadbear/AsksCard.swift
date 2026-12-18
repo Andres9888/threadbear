@@ -201,6 +201,11 @@ struct DoneCard: View {
     var archived = false
     var send: () -> Void
     var archive: () -> Void
+    /// Save as task on each follow-up row, as the Mac's, when that runner
+    /// has Tasks on (SaveTaskSheet): its own button, so it never ticks the row.
+    var saveTask: ((Int) -> Void)? = nil
+    /// What each row saved as ("Saved as #143 in Threadbear"), for this card.
+    var savedAs: [Int: String] = [:]
     @State private var tickTaps = 0
     @State private var sendTaps = 0
 
@@ -231,36 +236,55 @@ struct DoneCard: View {
                     let step = next[index]
                     let ticked = picked.contains(index)
                     let suggested = pickOne && nextSuggested == index
-                    Button {
-                        tickTaps += 1
-                        if ticked {
-                            picked.remove(index)
-                        } else if pickOne {
-                            picked = [index]
-                        } else {
-                            picked.insert(index)
-                        }
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: ticked ? (pickOne ? "largecircle.fill.circle" : "checkmark.circle.fill") : "circle")
-                                .foregroundStyle(ticked ? Color.accentColor : .secondary)
-                                .contentTransition(.symbolEffect(.replace))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(AskAnswer.linkWords(step)).multilineTextAlignment(.leading)
-                                if suggested {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(AsksCard.recommendedStar)
-                                        Text("Recommended").font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Button {
+                            tickTaps += 1
+                            if ticked {
+                                picked.remove(index)
+                            } else if pickOne {
+                                picked = [index]
+                            } else {
+                                picked.insert(index)
+                            }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Image(systemName: ticked ? (pickOne ? "largecircle.fill.circle" : "checkmark.circle.fill") : "circle")
+                                    .foregroundStyle(ticked ? Color.accentColor : .secondary)
+                                    .contentTransition(.symbolEffect(.replace))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(AskAnswer.linkWords(step)).multilineTextAlignment(.leading)
+                                    if suggested {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(AsksCard.recommendedStar)
+                                            Text("Recommended").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    if let saved = savedAs[index] {
+                                        Text(saved).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                        .accessibilityAddTraits(ticked ? .isSelected : [])
+                        if let saveTask {
+                            Button { saveTask(index) } label: {
+                                Image(systemName: "checklist")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 30, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            // Plain, so it stays grey like the Mac's rather than the accent.
+                            .buttonStyle(.plain)
+                            .help("Save as task")
+                            .accessibilityLabel("Save as task")
+                            .accessibilityHint("Adds it to Backlog without sending it")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
-                    .accessibilityAddTraits(ticked ? .isSelected : [])
                 }
                 if next.indices.contains(where: picked.contains) {
                     Button {
@@ -278,6 +302,14 @@ struct DoneCard: View {
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .sensoryFeedback(.selection, trigger: tickTaps)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTaps)
+    }
+
+    /// The card with Save as task on its rows (nil for none).
+    func savingTasks(_ save: ((Int) -> Void)?, savedAs: [Int: String]) -> DoneCard {
+        var card = self
+        card.saveTask = save
+        card.savedAs = savedAs
+        return card
     }
 
     /// As the Mac's: the tasks that close with the thread.

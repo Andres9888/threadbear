@@ -206,7 +206,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // phone:update takes taskClosing (DONE_TASKS_API_VERSION; its trackOffer is
 // refused since offers were retired, 18 Dec 2026).
 // API 146: sync:deleteProjectTasks, a task deleted for good (tasks.delete).
-export const BACKEND_API_VERSION = 146;
+// API 147: phone:createTask takes details and threadId (Save as task on the phone and web).
+export const BACKEND_API_VERSION = 147;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
 export const ARTIFACT_LIST_API_VERSION = 137;

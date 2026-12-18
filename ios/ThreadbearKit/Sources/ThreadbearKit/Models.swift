@@ -1197,6 +1197,9 @@ public enum BackendCompatibility {
     /// From 129 visitor access requests on private hosted HTML pages
     /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
     public static let artifactAccessRequestsAPIVersion = 129
+    /// From 147 `phone:createTask` takes `details` and `threadId`, so a Done
+    /// card's follow-up can be saved as a task (Save as task on its row).
+    public static let saveFollowUpAPIVersion = 147
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {

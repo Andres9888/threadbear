@@ -65,8 +65,13 @@ public extension Backend {
         AsyncThrowingStream { $0.finish() }
     }
 
-    func createTask(runnerId: String, title: String, projectIds: [String]) async throws -> PhoneTask {
+    func createTask(runnerId: String, title: String, projectIds: [String], details: String?, threadId: String?) async throws -> PhoneTask {
         throw TransportError.server("Tasks are unavailable on this backend.")
+    }
+
+    /// A task with only a title, as the Tasks sheet saves one.
+    func createTask(runnerId: String, title: String, projectIds: [String]) async throws -> PhoneTask {
+        try await createTask(runnerId: runnerId, title: title, projectIds: projectIds, details: nil, threadId: nil)
     }
 
     func commentTask(runnerId: String, taskId: String, body: String) async throws {
@@ -217,7 +222,11 @@ public protocol Backend: Sendable {
     func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool) async throws -> UserPrefsSnapshot
     func allTasks(runnerId: String) -> AsyncThrowingStream<[PhoneTask], Error>
     func taskActivity(runnerId: String, taskId: String) -> AsyncThrowingStream<PhoneActivityPage, Error>
-    func createTask(runnerId: String, title: String, projectIds: [String]) async throws -> PhoneTask
+    /// Adds a task to the runner's Backlog (`phone:createTask`). `details` and
+    /// `threadId` (the thread a Done card follow-up was saved from) need backend
+    /// API 147 (`BackendCompatibility.saveFollowUpAPIVersion`): an older one
+    /// refuses the call, so they're only sent from 147.
+    func createTask(runnerId: String, title: String, projectIds: [String], details: String?, threadId: String?) async throws -> PhoneTask
     func commentTask(runnerId: String, taskId: String, body: String) async throws
     /// A project's tasks and open questions, live (`phone:projectTasks`, API 124).
     func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error>
@@ -709,9 +718,12 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         live("phone:taskActivity", ["runnerId": .string(runnerId), "taskId": .string(taskId)], as: PhoneActivityPage.self)
     }
 
-    public func createTask(runnerId: String, title: String, projectIds: [String]) async throws -> PhoneTask {
-        let data = try await transport.mutation("phone:createTask", args(["runnerId": .string(runnerId),
-            "projectId": .string(projectIds.first ?? "unfiled"), "projectIds": .array(projectIds.map { .string($0) }), "title": .string(title)]))
+    public func createTask(runnerId: String, title: String, projectIds: [String], details: String?, threadId: String?) async throws -> PhoneTask {
+        var fields: [String: JSONValue] = ["runnerId": .string(runnerId), "projectId": .string(projectIds.first ?? "unfiled"),
+                                           "projectIds": .array(projectIds.map { .string($0) }), "title": .string(title)]
+        if let details { fields["details"] = .string(details) }
+        if let threadId { fields["threadId"] = .string(threadId) }
+        let data = try await transport.mutation("phone:createTask", args(fields))
         return try Self.decode(PhoneTask.self, data)
     }
 

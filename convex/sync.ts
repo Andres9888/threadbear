@@ -5849,8 +5849,8 @@ export const deleteProjectTasks = mutation({
   },
 });
 
-export async function recordPhoneActivity(ctx: MutationCtx, runnerId: string, taskId: string, kind: TaskActivity['kind'], body: string) {
-  const item: TaskActivity = { id: crypto.randomUUID(), taskId, kind, body: clean(body.trim()), by: 'you', createdAt: new Date().toISOString() };
+export async function recordPhoneActivity(ctx: MutationCtx, runnerId: string, taskId: string, kind: TaskActivity['kind'], body: string, threadId?: string) {
+  const item: TaskActivity = { id: crypto.randomUUID(), taskId, kind, body: clean(body.trim()), by: 'you', ...(threadId ? { threadId } : {}), createdAt: new Date().toISOString() };
   checkTaskActivity(taskId, [item]);
   await ctx.db.insert('taskActivity', { runnerId, ...item });
   return item;

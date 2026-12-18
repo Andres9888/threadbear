@@ -432,9 +432,17 @@ rev, state: "todo" | "done" }` ticks one off or opens it again, from the
 `rev` the app showed: it answers `{ rev }`, or `null` when the task changed
 meanwhile (the app shows the newer one). The runner follows the table and
 takes the change. `phone:createTask { token, runnerId, projectId, title,
-type?, parentId? }` (API 126) adds one as Mike's (`by: "you"`), at the end of
+type?, parentId?, details?, threadId? }` (API 126) adds one as Mike's (`by: "you"`), at the end of
 its list or its parent's, numbered after the project's highest; a runner
-adding one at the same moment can give the same number. A sign-in may add 30
+adding one at the same moment can give the same number. Since API 147 it
+also takes `details` (up to 2,000 characters, blank is none) and `threadId`,
+the thread it was saved from: that thread must be on `runnerId`, or it's
+refused (`notFound`). It goes on the created activity as its `threadId` (the
+task's history links back to it), not in `threadIds`, as the desktop's Save
+as task leaves it (task-workspace.md, "Follow-up suggestions"): a linked
+thread's work would show the task as doing. The Done card's Save as task on
+the iPhone and the website sends both, and only to a backend of 147 or
+later; the runner takes `details` with the rest of the row. A sign-in may add 30
 every ten minutes and 200 a day, and the deployment takes 60 and 400 in all
 (`TASK_ADD_LIMITS` in `convex/phone.ts`); past one it throws `rateLimited`,
 "Too many tasks added for now. Try again in N minutes" (or hours). A runner

@@ -670,4 +670,9 @@
 // 146: sync:deleteProjectTasks removes tasks the user deleted for good, with
 //    their activity, and keeps the runner's task counts right. A runner from
 //    before never calls it; one from after won't call it on an older backend.
-export const API_VERSION = 146;
+// 147: phone:createTask takes `details` and `threadId` (the thread a Done
+//    card follow-up was saved from, which must be on that runner; it marks
+//    the created activity, not threadIds). The iPhone and the website offer
+//    Save as task on follow-up rows only from 147, so they never send the
+//    new args to a backend that would refuse them.
+export const API_VERSION = 147;

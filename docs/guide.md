@@ -1688,7 +1688,13 @@ you ask it to in that message ("track this", "add a task for..."). Anything
 else it thinks is worth keeping it suggests as a follow-up on the Done
 card, under **Or carry on**. Every follow-up has **Save as task** beside it
 on a local desktop thread: edit the title, priority, projects and tags,
-then save to Backlog without sending a reply. Under a task you already have, agents add milestones and
+then save to Backlog without sending a reply. The iPhone app and the
+website have it too, as a small checklist button at the end of each
+follow-up row, when that Mac has Tasks on: it opens a short form with the
+title (the follow-up's words, cut to fit), the whole follow-up as its
+details and the thread's project, which you can change or clear. Save adds
+it to Backlog, its history links back to the thread, and the row then says
+**Saved as #N** while the card is open. It works while the Mac sleeps. Under a task you already have, agents add milestones and
 research as subtasks, each with a line on why. When an agent
 finishes a task you added, or any top-level task, it doesn't close it: the
 Done card lists it under **Tasks** as **Close #N**, already ticked, and it

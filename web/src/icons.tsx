@@ -328,3 +328,10 @@ export const Copy = () => (
     <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
   </svg>
 );
+// Save as task on a done card's follow-up: the Mac's SF Symbol "checklist".
+export const Checklist = () => (
+  <svg {...base} viewBox="0 0 20 20">
+    <path d="M2.5 4.5l1.5 1.5 2.5-3M2.5 11l1.5 1.5 2.5-3" />
+    <path d="M9.5 5h8M9.5 11.5h8M3 16.5h14.5" />
+  </svg>
+);

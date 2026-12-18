@@ -353,6 +353,36 @@ test('Tasks workspace captures with the Mac asleep and records changes exactly o
   await assert.rejects(call(s.ctx, phone.commentTask, { ...info, body: 'still off' }));
 });
 
+test('Save as task from a Done card (API 147): details kept, the thread on its runner marks the activity, not threadIds', async () => {
+  const s = await setup();
+  const auth = { token: s.token, runnerId: LAPTOP };
+  const beat = { runnerId: LAPTOP, name: 'Laptop', version: '1', startedAt: new Date().toISOString(), draining: false, threadCount: 0 };
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true } });
+  await s.ctx.db.insert('projects', { runnerId: LAPTOP, ...project('p1', 'One') });
+  await call(s.ctx, sync.upsertThreads, { key: OWNER, threads: [thread('MINE', LAPTOP)] });
+  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [thread('THEIRS', MINI)] });
+  const save = { ...auth, projectId: 'p1', projectIds: ['p1'], title: 'Install the build', details: '  Install the build on my phone, it is on wifi now  ', threadId: 'MINE' };
+  const made = (await call(s.ctx, phone.createTask, save)) as { id: string; details?: string; threadIds: string[]; list?: string; number: number };
+  assert.equal(made.details, 'Install the build on my phone, it is on wifi now');
+  assert.deepEqual(made.threadIds, [], 'the source thread stays unassigned, as on the desktop');
+  assert.equal(made.list, 'Backlog');
+  // The runner follows the table and gets the details with the row.
+  const theirs = (await call(s.ctx, sync.projectTasks, { key: OWNER, runnerId: LAPTOP })) as { id: string; details?: string }[];
+  assert.equal(theirs.find((t) => t.id === made.id)?.details, made.details);
+  const history = (await call(s.ctx, phone.taskActivity, { ...auth, taskId: made.id })).items as { kind: string; threadId?: string }[];
+  assert.deepEqual(history.map((i) => [i.kind, i.threadId]), [['created', 'MINE']]);
+  // Blank details are none, and old callers (no details, no thread) still work.
+  const plain = (await call(s.ctx, phone.createTask, { ...save, details: '   ', threadId: undefined })) as { details?: string };
+  assert.equal(plain.details, undefined);
+  const before = s.rows('projectTasks').length;
+  await assert.rejects(call(s.ctx, phone.createTask, { ...save, details: 'x'.repeat(2001) }), /2,000 characters/);
+  // Another runner's thread, or one that isn't there, is refused, and nothing is written.
+  await assert.rejects(call(s.ctx, phone.createTask, { ...save, threadId: 'THEIRS' }), /thread is gone/);
+  await assert.rejects(call(s.ctx, phone.createTask, { ...save, threadId: 'NOPE' }), /thread is gone/);
+  assert.equal(s.rows('projectTasks').length, before);
+  await assert.rejects(call(s.ctx, phone.createTask, { ...save, token: 'tbp_wrong' }), /token/);
+});
+
 test('Task history keeps older changes across batches and rejects a mismatched task or an oversized comment', async () => {
   const s = await setup();
   const auth = { key: MINI_KEY, runnerId: MINI };
