@@ -1,6 +1,7 @@
 //! The Tasks page as a month: each task on the day it's due, dragged to
-//! another day to move it. Under the month, open tasks due before it (when
-//! it's this month) and the tasks with no due date, which drag on too.
+//! another day to move it. Beside Today, buttons open the open tasks due
+//! before the month (on this month) and the ones with no due date over it,
+//! to drag onto a day.
 use super::*;
 use crate::task_pills::Pill;
 use threadbear_core::task_calendar::{
@@ -10,8 +11,10 @@ use threadbear_core::task_capture::{today, NaiveDate};
 
 /// The chips a day shows before the rest go behind "+N more".
 const CHIPS_PER_DAY: usize = 4;
-/// The fold key and element id of the tasks due before the month.
+/// The element ids (and row sections) of the tasks due before the month and
+/// of the ones with no due date.
 const EARLIER: &str = "calendar-earlier";
+const UNDATED: &str = "calendar-undated";
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 impl Threadbear {
@@ -77,29 +80,106 @@ impl Threadbear {
         } else {
             Vec::new()
         };
+        // Beside Today: the tasks due before the month (on this month) and
+        // the ones with no due date, each opening its rows over the month.
+        let earlier_open = self.tasks.page.earlier_open && !earlier.is_empty();
+        let undated_open = self.tasks.page.undated_open && !undated.is_empty();
+        let mut extras = Vec::new();
+        if !earlier.is_empty() {
+            let toggle = self
+                .render_calendar_toggle(
+                    EARLIER,
+                    "overdue from before",
+                    earlier.len(),
+                    earlier_open,
+                    true,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.tasks.page.earlier_open = !this.tasks.page.earlier_open;
+                    cx.notify();
+                }));
+            extras.push(
+                tipped(
+                    toggle,
+                    if earlier_open {
+                        "Hide tasks overdue from before this month"
+                    } else {
+                        "Show tasks overdue from before this month"
+                    },
+                )
+                .into_any_element(),
+            );
+        }
+        if !undated.is_empty() {
+            let toggle = self
+                .render_calendar_toggle(
+                    UNDATED,
+                    "with no due date",
+                    undated.len(),
+                    undated_open,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.tasks.page.undated_open = !this.tasks.page.undated_open;
+                    cx.notify();
+                }))
+                .drag_over::<Pill>(drop_target(cx))
+                .on_drop(cx.listener(|this, pill: &Pill, _, cx| {
+                    this.set_task_due_day(&pill.id, None, cx);
+                }));
+            extras.push(
+                tipped(
+                    toggle,
+                    if undated_open {
+                        "Hide tasks with no due date"
+                    } else {
+                        "Show tasks with no due date, to drag onto a day"
+                    },
+                )
+                .into_any_element(),
+            );
+        }
         let mut body = v_flex()
             .w_full()
-            .child(self.render_calendar_header(month, today, cx))
-            .child(
-                h_flex()
+            .child(self.render_calendar_header(month, today, extras, cx));
+        if earlier_open {
+            body = body.child(
+                v_flex()
                     .w_full()
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(style::hairline(cx))
-                    .children(WEEKDAYS.iter().map(|d| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(6.))
-                            .py(px(4.))
-                            .border_r_1()
-                            .border_b_1()
-                            .border_color(style::hairline(cx))
-                            .text_size(px(style::size::SMALL))
-                            .text_color(style::secondary_text(cx))
-                            .child(*d)
-                    })),
+                    .pb(px(10.))
+                    .children(self.render_folding_tasks(&earlier, all, EARLIER, (sort, show), cx)),
             );
+        }
+        if undated_open {
+            body = body.child(
+                v_flex()
+                    .w_full()
+                    .pb(px(10.))
+                    .children(self.render_folding_tasks(&undated, all, UNDATED, (sort, show), cx)),
+            );
+        }
+        body = body.child(
+            h_flex()
+                .w_full()
+                .border_t_1()
+                .border_l_1()
+                .border_color(style::hairline(cx))
+                .children(WEEKDAYS.iter().map(|d| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(style::hairline(cx))
+                        .text_size(px(style::size::SMALL))
+                        .text_color(style::secondary_text(cx))
+                        .child(*d)
+                })),
+        );
         for week in &grid {
             body = body.child(
                 h_flex()
@@ -113,78 +193,15 @@ impl Threadbear {
                     })),
             );
         }
-        if !earlier.is_empty() {
-            let open = !self.tasks.page.collapsed.contains(EARLIER);
-            let heading = self
-                .render_calendar_heading(
-                    EARLIER,
-                    "Overdue from before this month",
-                    earlier.len(),
-                    open,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if !this.tasks.page.collapsed.remove(EARLIER) {
-                        this.tasks.page.collapsed.insert(EARLIER.to_owned());
-                    }
-                    cx.notify();
-                }));
-            body = body.child(tipped(
-                heading,
-                if open {
-                    "Hide tasks overdue from before this month"
-                } else {
-                    "Show tasks overdue from before this month"
-                },
-            ));
-            if open {
-                body = body.children(self.render_folding_tasks(
-                    &earlier,
-                    all,
-                    EARLIER,
-                    (sort, show),
-                    cx,
-                ));
-            }
-        }
-        if !undated.is_empty() {
-            let open = self.tasks.page.undated_open;
-            let heading = self
-                .render_calendar_heading("calendar-undated", "No due date", undated.len(), open, cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.tasks.page.undated_open = !this.tasks.page.undated_open;
-                    cx.notify();
-                }))
-                .drag_over::<Pill>(drop_target(cx))
-                .on_drop(cx.listener(|this, pill: &Pill, _, cx| {
-                    this.set_task_due_day(&pill.id, None, cx);
-                }));
-            body = body.child(tipped(
-                heading,
-                if open {
-                    "Hide tasks with no due date"
-                } else {
-                    "Show tasks with no due date"
-                },
-            ));
-            if open {
-                body = body.children(self.render_folding_tasks(
-                    &undated,
-                    all,
-                    "calendar-undated",
-                    (sort, show),
-                    cx,
-                ));
-            }
-        }
         body.into_any_element()
     }
 
-    /// The month's name, the arrows either side of it, and Today.
+    /// The month's name, the arrows either side of it, `extras`, and Today.
     fn render_calendar_header(
         &self,
         month: NaiveDate,
         today: NaiveDate,
+        extras: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = style::hover_fill(cx);
@@ -222,6 +239,7 @@ impl Threadbear {
             .child(arrow("calendar-back", "chevron.left", "Previous month", -1))
             .child(arrow("calendar-on", "chevron.right", "Next month", 1))
             .child(div().flex_1())
+            .children(extras)
             .child(
                 tipped(
                     div()
@@ -415,39 +433,35 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// A heading under the month, with its count; the arrow shows whether
-    /// its tasks are unfolded.
-    fn render_calendar_heading(
+    /// A small button beside Today: "3 with no due date", its arrow
+    /// showing whether its rows are open over the month. Red for late work.
+    fn render_calendar_toggle(
         &self,
         id: &'static str,
-        title: &'static str,
+        what: &'static str,
         count: usize,
         open: bool,
+        late: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let hover = style::hover_fill(cx);
         h_flex()
             .id(id)
-            .w_full()
-            .gap(px(7.))
-            .mt(px(10.))
-            .py(px(10.))
-            .px(px(2.))
+            .gap(px(5.))
+            .px(px(9.))
+            .py(px(3.))
             .rounded(px(6.))
+            .border_1()
+            .border_color(style::hairline(cx))
             .cursor_pointer()
-            .text_size(px(style::size::LABEL))
+            .text_size(px(style::size::DETAIL))
+            .when(late, |el| el.text_color(style::removed_text(cx)))
+            .when(!late, |el| el.text_color(style::secondary_text(cx)))
+            .hover(move |s| s.bg(hover))
+            .child(format!("{count} {what}"))
             .child(
-                crate::icons::symbol(if open {
-                    "chevron.down"
-                } else {
-                    "chevron.right"
-                })
-                .with_size(px(10.)),
-            )
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(
-                div()
-                    .text_color(style::secondary_text(cx))
-                    .child(count.to_string()),
+                crate::icons::symbol(if open { "chevron.up" } else { "chevron.down" })
+                    .with_size(px(9.)),
             )
     }
 }

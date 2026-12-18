@@ -1688,9 +1688,10 @@ calendar shows a month, Monday first, each task on the day it's due, subtasks
 included: red once it's late, struck through once done. Use the arrows to
 change month and Today to come back. A day with more than four tasks shows
 three and **+N more**, which lists the rest. Drag a task onto another day to
-change its due date, or onto **No due date** under the month to clear it.
-That list starts folded; open it to drag its tasks onto a day. On this month,
-open tasks due before it are listed under the month too. Use the filter and sort buttons next to **Projects** to narrow
+change its due date. Beside Today, **N with no due date** opens those tasks
+above the month to drag onto a day; drop a task on that button to clear its
+date. On this month, a red **N overdue from before** does the same for open
+tasks due before the month's first week. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
 tasks. Click the **Projects** or **Tags** heading to fold it, or drag one
 above the other to swap them, as with the Threads sidebar's sections; the

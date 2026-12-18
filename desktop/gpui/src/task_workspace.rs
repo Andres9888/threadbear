@@ -110,8 +110,10 @@ pub(crate) struct Workspace {
     tags_folded: bool,
     /// The month the calendar shows, as its first day. None is this month.
     month: Option<threadbear_core::task_capture::NaiveDate>,
-    /// The calendar's tasks with no due date, unfolded under the month.
+    /// The calendar's tasks with no due date, and those due before the
+    /// month, opened over it.
     undated_open: bool,
+    earlier_open: bool,
     quick: Option<Entity<crate::task_capture::TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
     pub(crate) seen: BTreeSet<String>,
