@@ -29,7 +29,9 @@ const RULES: Record<Exclude<AutoField, 'title'>, string[]> = {
   priority: [`priority: one of ${TASK_PRIORITIES.join(', ')}, only when the words say how urgent or important it is ("urgent", "asap", "today", "when I get a chance"), else null.`],
   projects: ['projects: ids from the projects list below that the text is clearly about, by name or by subject, else []. Keep the current one unless the text clearly points elsewhere.'],
   tags: [`tags: up to ${TAGS_MAX} short lowercase topic words for what it's about, reusing existing tags when one fits, else [].`],
-  due: ['due: a date as YYYY-MM-DD, only when the words name a day or deadline ("today", "by Friday", "next week"), worked out from today\'s date below, else null.'],
+  // A hedged time still counts: "probably next week" left it empty once,
+  // while the same words without the hedge filled it.
+  due: ['due: a date as YYYY-MM-DD when the words name a day, deadline or time to do it, even a hedged one ("today", "by Friday", "next week", "probably next week", "sometime in January"), worked out from today\'s date below, else null.'],
   kind: [`kind: one of ${TASK_KINDS.join(', ')} for work on something being built (a bug to fix, a feature to add, a chore to tidy), else null. Everyday errands are null.`],
 };
 
@@ -115,6 +117,9 @@ export async function fillTask(d: TaskFillDeps, task: ProjectTask, wanted: reado
     d.log.info('task fields kept', { taskId: task.id, reason: 'unreadable' });
     return undefined;
   }
+  // What it answered for each field but the title (which shows on the
+  // task anyway), so a field left empty can be told apart from one dropped.
+  d.log.info('task fields answered', { taskId: task.id, fields, answer: Object.fromEntries(fields.filter((f) => f !== 'title').map((f) => [f, got[f] ?? null])) });
   const now = d.find(task.id);
   if (!now) return undefined;
   // Each field only while it's still as it was saved: one changed meanwhile
