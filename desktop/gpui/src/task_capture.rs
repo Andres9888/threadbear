@@ -16,6 +16,7 @@ use crate::project_tasks::{priority_color, status_icon};
 use crate::style::{self, px};
 use crate::task_workspace::{parse_tags, Filter};
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::calendar::{CalendarState, Date};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::mac_look;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
@@ -176,6 +177,8 @@ pub(crate) struct TaskCapture {
     due: Option<NaiveDate>,
     kind: Option<WorkKind>,
     picker: Option<Picker>,
+    /// The month beside the Due menu's rows (`due_calendar`).
+    due_month: Entity<CalendarState>,
     highlight: usize,
     /// A menu closed by a click outside it, and when: the click on its own
     /// chip that closed it shouldn't open it again.
@@ -213,7 +216,18 @@ impl TaskCapture {
                 .placeholder(placeholder)
         });
         let search = cx.new(|cx| InputState::new(window, cx));
+        let due_month = crate::due_calendar::new_state(None, window, cx);
         let mut subs = vec![
+            cx.subscribe_in(&due_month, window, |this, _, event, window, cx| {
+                if let Some(day) = crate::due_calendar::picked_day(event) {
+                    if this.saving {
+                        return;
+                    }
+                    this.due = Some(day);
+                    this.touched.insert(Picker::Due);
+                    this.close_picker(window, cx);
+                }
+            }),
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save(window, cx),
                 InputEvent::Change => this.title_changed(cx),
@@ -271,6 +285,7 @@ impl TaskCapture {
             due: None,
             kind: None,
             picker: None,
+            due_month,
             highlight: 0,
             closed_outside: None,
             chip_bounds: Rc::default(),
@@ -290,6 +305,12 @@ impl TaskCapture {
             .as_ref()
             .is_some_and(|f| f.contains_focused(window, cx))
             || (self.picker.is_some() && self.search.read(cx).focus_handle(cx).is_focused(window))
+            || (self.picker == Some(Picker::Due)
+                && self
+                    .due_month
+                    .read(cx)
+                    .focus_handle
+                    .contains_focused(window, cx))
     }
 
     /// A key pressed anywhere while the box is open, before the text fields
@@ -357,6 +378,11 @@ impl TaskCapture {
         self.picker = Some(picker);
         self.highlight = 0;
         self.closed_outside = None;
+        if picker == Picker::Due {
+            let due = self.due;
+            self.due_month
+                .update(cx, |m, cx| m.set_date(Date::Single(due), window, cx));
+        }
         self.search.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.set_placeholder(picker.placeholder(), window, cx);
@@ -1325,10 +1351,10 @@ impl TaskCapture {
                 Role::MenuItem,
             ));
         }
-        let width = if picker == Picker::Project {
-            300.
-        } else {
-            250.
+        let width = match picker {
+            Picker::Project => 300.,
+            Picker::Due => 510.,
+            _ => 250.,
         };
         let panel = v_flex()
             .id("task-capture-menu")
@@ -1355,7 +1381,24 @@ impl TaskCapture {
                     .border_color(look.separator)
                     .child(Input::new(&self.search).small().appearance(false)),
             )
-            .child(list);
+            .child(if picker == Picker::Due {
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(list.flex_1().min_w_0())
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(240.))
+                            .pl(px(8.))
+                            .border_l_1()
+                            .border_color(look.separator)
+                            .child(crate::due_calendar::month(&self.due_month)),
+                    )
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            });
         let _ = window;
         Some(
             deferred(

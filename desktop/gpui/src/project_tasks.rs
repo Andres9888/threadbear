@@ -166,7 +166,8 @@ pub(crate) struct TasksState {
     pub(crate) title_edit: Option<TaskTitleEdit>,
     pub(crate) details_edit: Option<TaskDetailsEdit>,
     pub(crate) custom_list_input: Option<(String, Entity<InputState>, Subscription)>,
-    pub(crate) due_input: Option<(String, Entity<InputState>, Subscription)>,
+    pub(crate) due_picker: Option<crate::due_calendar::DuePicker>,
+    pub(crate) due_closed_outside: crate::due_calendar::ClosedOutside,
     pub(crate) link_input: Option<(String, Entity<InputState>, Subscription)>,
     pub(crate) subtask_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Resolution-note fields for open questions.
@@ -1086,7 +1087,7 @@ impl Threadbear {
             self.tasks.title_edit = None;
             self.tasks.details_edit = None;
             self.tasks.custom_list_input = None;
-            self.tasks.due_input = None;
+            self.tasks.due_picker = None;
             self.tasks.link_input = None;
             self.tasks.drawer_scroll.set_offset(Point::default());
         }
@@ -1107,7 +1108,7 @@ impl Threadbear {
         self.tasks.title_edit.is_some()
             || self.tasks.details_edit.is_some()
             || self.tasks.custom_list_input.is_some()
-            || self.tasks.due_input.is_some()
+            || self.tasks.due_picker.is_some()
             || self.tasks.link_input.is_some()
     }
 

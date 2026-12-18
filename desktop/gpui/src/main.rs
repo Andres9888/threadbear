@@ -60,6 +60,7 @@ mod deep_links;
 mod ding;
 mod draft_boxes;
 mod drafts;
+mod due_calendar;
 mod event_watch;
 mod explain_pane;
 mod far_rows;

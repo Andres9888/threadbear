@@ -292,6 +292,22 @@ Feature: Tasks across projects
     Then the thread has 2 task controls named "Filled in from what you wrote. Change it to make it yours"
 
   @projects.tasks @task-workspace
+  Scenario: A task's due date is picked from a calendar and cleared from its chip
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Pack the picnic blanket" where the cursor is
+    And I press Return
+    And I press the control "Show No project in Tasks"
+    And I press the control "Open task Pack the picnic blanket"
+    And I press the control "Set a due date"
+    And I press the control "Due tomorrow"
+    Then the task "Pack the picnic blanket" was saved due tomorrow
+    And the thread has 1 task control named "Change the due date"
+    When I press the control "Clear the due date"
+    Then the task "Pack the picnic blanket" was saved with no due date
+    And the thread has 1 task control named "Set a due date"
+
+  @projects.tasks @task-workspace
   Scenario: A task's right-click menu has every field, and Delete removes it for good after asking
     When I click "Tasks" in the activity bar
     And I right-click the task "Relay keys" in Tasks

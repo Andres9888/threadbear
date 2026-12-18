@@ -1844,7 +1844,10 @@ one (into the active list filter if one is selected), click a task's circle to
 tick it off (or back on), click its run pill to jump straight to its thread, or
 click any row to open the slide-over detail drawer on the right to edit its
 title, list, type, status, priority, owner, due date, links, description,
-resolution note or subtasks, or start a linked thread. Use Up/Down to step
+resolution note or subtasks, or start a linked thread. A due date is picked
+from a calendar, with quick picks beside it (today, tomorrow, this weekend,
+next week, in 2 weeks, end of month); the same calendar sits beside New
+task's Due menu, and the ✕ on a date clears it. Use Up/Down to step
 between tasks and Escape to close the drawer. Agents add and move them as they
 work, and open questions about where a project goes next fill in by themselves
 as you talk them through in its threads, then tick themselves off once you've

@@ -82,6 +82,31 @@ When('the small model fills in {string} as {word} priority, due {string}', async
   okValue(await this.app.do({ cmd: 'mock', method: 'taskAutoFilled', params: { title, fields: { priority, due } } }));
 });
 
+/** The Mac's local date `days` from today, as the wire writes a due day. */
+function localDay(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+Then('the task {string} was saved due tomorrow', async function (this: ThreadbearWorld, title: string) {
+  const want = localDay(1);
+  await this.until(`"${title}" saved due ${want}`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { due?: string | null } };
+    return task?.due === want;
+  });
+});
+
+Then('the task {string} was saved with no due date', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" saved with no due date`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { due?: string | null } };
+    return task !== undefined && (task.due === undefined || task.due === null);
+  });
+});
+
 Then('the task {string} was saved with {string} left on automatic', async function (this: ThreadbearWorld, title: string, fields: string) {
   await this.until(`"${title}" saved with ${fields} on automatic`, async () => {
     const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
