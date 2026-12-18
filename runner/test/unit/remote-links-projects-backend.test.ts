@@ -400,6 +400,47 @@ test('Save as task from a Done card (API 147): details kept, the thread on its r
   await assert.rejects(call(s.ctx, phone.createTask, { ...save, token: 'tbp_wrong' }), /token/);
 });
 
+// docs/protocol/projects.md, "Tasks": the phone's New task box (API 153).
+test("phone:createTask keeps autoFields as the row's autoFill for the runner, with the fields picked by hand", async () => {
+  const s = await setup();
+  const auth = { token: s.token, runnerId: LAPTOP };
+  const beat = { runnerId: LAPTOP, name: 'Laptop', version: '1', startedAt: new Date().toISOString(), draining: false, threadCount: 0 };
+  await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { ...beat, taskWorkspace: true } });
+  await s.ctx.db.insert('projects', { runnerId: LAPTOP, ...project('p1', 'One') });
+  const said = 'Call the bank about moving the mortgage payment date, by friday, it is urgent';
+  const add = { ...auth, projectId: 'unfiled', projectIds: [], title: 'Call the bank about moving the mortgage…', details: said };
+  const made = (await call(s.ctx, phone.createTask, { ...add, autoFields: ['title', 'tags', 'title', 'projects'], list: '  Up   next ', priority: 'high', due: '2026-12-24', kind: 'chore' })) as Record<string, unknown>;
+  assert.deepEqual(made.autoFill, ['title', 'tags', 'projects']);
+  assert.deepEqual([made.list, made.priority, made.due, made.kind], ['Up next', 'high', '2026-12-24', 'chore']);
+  // The runner hears the request with the row.
+  const theirs = (await call(s.ctx, sync.projectTasks, { key: OWNER, runnerId: LAPTOP })) as Record<string, unknown>[];
+  assert.deepEqual(theirs.find((t) => t.id === made.id)?.autoFill, ['title', 'tags', 'projects']);
+  // Without them, as before: Backlog, nothing to fill.
+  const plain = (await call(s.ctx, phone.createTask, add)) as Record<string, unknown>;
+  assert.equal(plain.list, 'Backlog');
+  assert.equal('autoFill' in plain, false);
+  assert.equal((await call(s.ctx, phone.createTask, { ...add, autoFields: [], list: ' ' })).autoFill, undefined);
+
+  const before = s.rows('projectTasks').length;
+  await assert.rejects(call(s.ctx, phone.createTask, { ...add, autoFields: ['title', 'colour'] }), /autoFields is a list of title, list/);
+  for (const due of ['2026-02-30', '24/12/2026', '2026-12-24T10:00:00Z']) await assert.rejects(call(s.ctx, phone.createTask, { ...add, due }), /YYYY-MM-DD/);
+  await assert.rejects(call(s.ctx, phone.createTask, { ...add, list: 'x'.repeat(41) }), /list name/);
+  await assert.rejects(call(s.ctx, phone.createTask, { ...add, priority: 'soon' }));
+  // Only on a capture, as tags.
+  await assert.rejects(call(s.ctx, phone.createTask, { ...auth, projectId: 'p1', title: 'Old style', autoFields: ['due'] }), /for Tasks/);
+  await assert.rejects(call(s.ctx, phone.createTask, { ...auth, projectId: 'p1', title: 'Old style', priority: 'low' }), /for Tasks/);
+  assert.equal(s.rows('projectTasks').length, before, 'a refusal writes nothing');
+
+  // An older runner writes the row back as it heard it; a newer one without
+  // autoFill, which drops it.
+  const task = theirs.find((t) => t.id === made.id)!;
+  await call(s.ctx, sync.putProjectTasks, { key: OWNER, runnerId: LAPTOP, tasks: [{ task: { ...task, state: 'doing' }, baseRev: 1 }] });
+  assert.deepEqual(s.rows('projectTasks').find((t) => t.id === made.id)?.autoFill, ['title', 'tags', 'projects']);
+  const { autoFill: _a, ...dropped } = task;
+  await call(s.ctx, sync.putProjectTasks, { key: OWNER, runnerId: LAPTOP, tasks: [{ task: dropped, baseRev: 2 }] });
+  assert.equal('autoFill' in s.rows('projectTasks').find((t) => t.id === made.id)!, false);
+});
+
 test('Task history keeps older changes across batches and rejects a mismatched task or an oversized comment', async () => {
   const s = await setup();
   const auth = { key: MINI_KEY, runnerId: MINI };

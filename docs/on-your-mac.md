@@ -1243,7 +1243,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   A task you type or dictate in New task sends its text once, right after
   saving, with your project names and tags, to fill in the fields you left
   on automatic and a short title for long text
-  (`runner/src/task-autofill.ts`).
+  (`runner/src/task-autofill.ts`). One saved in the iPhone's New task box
+  does the same once the runner hears it from Convex, if it was saved in
+  the last week; `tasks.json` remembers which it has done (`autoFillHeard`).
   It also asks for a few search words for each thread, and threads from
   before that get them in batches of 15 (title, first message and last
   reply), every 2 minutes until each has some, once.

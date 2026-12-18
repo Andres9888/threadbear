@@ -41,7 +41,9 @@ page. The runner also merges pending changes into the first page by id.
 The runner advertises `taskWorkspace: true` from API 141 in its heartbeat.
 A sleeping runner retains its last setting. `phone:runners` exposes the flag.
 On the signed-in phone and website, `phone:allTasks` reads that runner's
-tasks. `phone:createTask` with projectIds saves to Backlog.
+tasks. `phone:createTask` with projectIds saves to Backlog, or the list it's
+given; from API 153 its `autoFields` are filled in by the runner's model as
+the Mac's New task box's are (projects.md, "Tasks").
 `phone:taskActivity` takes runnerId, taskId and optional before.
 `phone:commentTask` takes runnerId, taskId and body and writes an activity
 without changing the task revision. These calls require the phone token.

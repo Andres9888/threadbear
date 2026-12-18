@@ -56,6 +56,7 @@ shot save-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSaveTask
 shot saved-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSavedTask
 shot project -ThreadbearProject p_garden
 shot tasks -ThreadbearTasks
+shot new-task -ThreadbearTaskWorkspace -ThreadbearNewTask -ThreadbearNewTaskText "Get the bike brakes fixed this weekend, they're rubbing on the back wheel. Pretty urgent"
 shot tasks-grouped -ThreadbearTasks -taskGroup status -taskShowClosed YES
 shot december -ThreadbearOpen a5 -ThreadbearBearDate 2026-12-24T12:00
 shot dictating -ThreadbearOpen a3 -ThreadbearDictating

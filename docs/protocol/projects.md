@@ -414,6 +414,19 @@ projects it knows, at most three short tags. A field changed meanwhile
 stays. No pool, no room, an unreadable answer or a private folder leaves
 the task as saved. An older runner ignores `autoFields`.
 
+The phone's New task box asks the same through Convex (`phone:createTask`'s
+`autoFields`, API 153, below): the row carries them as `autoFill`
+(`sync:projectTasks` gives it), and the runner that hears one, saved in the
+last 7 days (the Mac may have slept since) and not filled before, fills it
+by the same path as `tasks.create`: `autoFilling` until the model answers,
+then `autoFilled`. It keeps `autoFill` off its own copy, so its next write
+drops it from the row; when the model changes nothing, it writes the row
+back as it is once the model has answered, so the row stops asking.
+`tasks.json` keeps the ids it has filled (`autoFillHeard`, for 7 days), so a
+restart, a later snapshot or an older runner writing the row back as it
+heard it doesn't fill one twice. An older runner leaves `autoFill` alone,
+and `sync:putProjectTasks` takes it back from one.
+
 Until the model answers (or gives up after 90 s), each task the runner
 sends also carries `autoFilling`, the fields it's still filling in
 (`title` only for long text), from the create reply and the first
@@ -454,7 +467,17 @@ its list or its parent's, numbered after the project's highest; a runner
 adding one at the same moment can give the same number. Since API 147 it
 also takes `details` (up to 2,000 characters, blank is none) and `threadId`,
 the thread it was saved from: that thread must be on `runnerId`, or it's
-refused (`notFound`). It goes on the created activity as its `threadId` (the
+refused (`notFound`). Since API 153 it takes the New task box's fields too,
+only on a capture (`projectIds` or `tags` given, or `unfiled`; otherwise
+`badArgs`): `autoFields` (any of `title`, `list`, `priority`, `projects`,
+`tags`, `due`, `kind`, repeats dropped, anything else `badArgs`), kept on
+the row as `autoFill` for the runner's model (above), and the ones picked by
+hand, `list` (blank is Backlog, up to 40 characters), `priority` (`urgent`,
+`high`, `medium`, `low`), `due` (a real day as `YYYY-MM-DD`) and `kind`
+(`feature`, `bug`, `chore`). For long text the phone sends all of it as
+`details`, a title cut to 80 characters and `title` in `autoFields`; a short
+line gets no new title, as on the Mac. A phone sends them only to a backend
+of 153 or later. It goes on the created activity as its `threadId` (the
 task's history links back to it), not in `threadIds`, as the desktop's Save
 as task leaves it (task-workspace.md, "Follow-up suggestions"): a linked
 thread's work would show the task as doing. The Done card's Save as task on

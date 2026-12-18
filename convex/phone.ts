@@ -17,7 +17,7 @@ import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { commandStorageIds, countTasks, listTaskActivity, recordPhoneActivity, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, TASK_READ_BYTES, taskUsage } from './sync';
 import { webLinksOnly, docBytes, holdReviewNumbers, holdThreadTimes, isReadableTime } from './runnerAccess';
 import { HEADS_MARK } from './projectHeads';
-import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, TASK_NUMBER_MAX, TASK_TEXT_MAX, TASK_TITLE_MAX, taskBytes } from '../runner/src/project-task-limits';
+import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_RUNNER, TASK_AUTO_FIELDS, TASK_DOC_MAX, TASK_NUMBER_MAX, TASK_TEXT_MAX, TASK_TITLE_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { notesOf } from './projectNotes';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import {
@@ -972,6 +972,9 @@ export const countTasksOf = internalMutation({
 // API 147: `details`, and `threadId`, the thread a Done card's follow-up was
 // saved from. That thread marks the created activity only, not threadIds,
 // as the desktop's Save as task leaves it (docs/protocol/projects.md).
+// API 153: the New task box's `autoFields`, kept on the row as `autoFill` for
+// the runner's model to fill in (as tasks.create's), and the fields picked
+// by hand, `list`, `priority`, `due` and `kind`. Only on a capture, as tags.
 export const createTask = mutation({
   args: {
     token: v.string(),
@@ -984,6 +987,11 @@ export const createTask = mutation({
     parentId: v.optional(v.string()),
     details: v.optional(v.string()),
     threadId: v.optional(v.string()),
+    autoFields: v.optional(v.array(v.string())),
+    list: v.optional(v.string()),
+    priority: v.optional(v.union(v.literal('urgent'), v.literal('high'), v.literal('medium'), v.literal('low'))),
+    due: v.optional(v.string()),
+    kind: v.optional(v.union(v.literal('feature'), v.literal('bug'), v.literal('chore'))),
   },
   returns: projectTask,
   handler: async (ctx, { token, ...task }) => {
@@ -1026,12 +1034,29 @@ type NewTask = {
   parentId?: string;
   details?: string;
   threadId?: string;
+  autoFields?: string[];
+  list?: string;
+  priority?: 'urgent' | 'high' | 'medium' | 'low';
+  due?: string;
+  kind?: 'feature' | 'bug' | 'chore';
 };
 
-async function addTask(ctx: MutationCtx, limits: CountedLimit[], { runnerId, projectId, projectIds, tags, title, type, parentId: givenParent, details: givenDetails, threadId }: NewTask): Promise<Infer<typeof projectTask>> {
+// A due date the phone picked: a real day, YYYY-MM-DD.
+function badDue(due: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return true;
+  const at = Date.parse(due + 'T00:00:00Z');
+  return !Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== due;
+}
+
+async function addTask(ctx: MutationCtx, limits: CountedLimit[], { runnerId, projectId, projectIds, tags, title, type, parentId: givenParent, details: givenDetails, threadId, autoFields, list: givenList, priority, due, kind }: NewTask): Promise<Infer<typeof projectTask>> {
   // An empty parent is none, and blank details are none.
   const parentId = givenParent || undefined;
   const details = givenDetails?.trim() || undefined;
+  // A blank list is the default one.
+  const list = givenList?.replace(/\s+/g, ' ').trim() || undefined;
+  if (autoFields?.some((f) => !(TASK_AUTO_FIELDS as readonly string[]).includes(f))) throw new ConvexError({ kind: 'badArgs', message: `autoFields is a list of ${TASK_AUTO_FIELDS.join(', ')}.` });
+  const autoFill = [...new Set(autoFields ?? [])];
+  if (due !== undefined && badDue(due)) throw new ConvexError({ kind: 'badArgs', message: 'due must be a date as YYYY-MM-DD.' });
   const clean = title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
   if (!clean) throw new ConvexError({ kind: 'badArgs', message: 'A task needs a title.' });
   if (clean.length > TASK_TITLE_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the title to ${TASK_TITLE_MAX} characters or fewer.` });
@@ -1044,6 +1069,7 @@ async function addTask(ctx: MutationCtx, limits: CountedLimit[], { runnerId, pro
   const workspace = await hasTaskWorkspace(ctx, runnerId);
   const capture = projectIds !== undefined || tags !== undefined || projectId === 'unfiled';
   if (capture && !workspace) throw new ConvexError({ kind: 'badArgs', message: 'Tasks is off on that runner.' });
+  if (!capture && (autoFill.length || list !== undefined || priority !== undefined || due !== undefined || kind !== undefined)) throw new ConvexError({ kind: 'badArgs', message: 'autoFields, list, priority, due and kind are for Tasks: send projectIds too.' });
   const ids = projectIds ?? (projectId === 'unfiled' ? [] : [projectId]);
   if (ids.length > 12 || (ids[0] ?? 'unfiled') !== projectId) throw new ConvexError({ kind: 'badArgs', message: 'Choose up to 12 projects, with the primary project first.' });
   for (const id of ids) {
@@ -1064,10 +1090,14 @@ async function addTask(ctx: MutationCtx, limits: CountedLimit[], { runnerId, pro
     id: `t_${Math.random().toString(36).slice(2, 12).padEnd(10, '0')}`,
     number: 1,
     projectId,
-    ...(capture ? { projectIds: ids, tags: (tags ?? []).map((tag) => tag.trim()), list: 'Backlog' } : {}),
+    ...(capture ? { projectIds: ids, tags: (tags ?? []).map((tag) => tag.trim()), list: list ?? 'Backlog' } : {}),
     type: type ?? ('task' as const),
     title: clean,
     ...(details ? { details } : {}),
+    ...(due !== undefined ? { due } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(autoFill.length ? { autoFill } : {}),
     state: 'todo' as const,
     ...(parentId ? { parentId } : {}),
     threadIds: [],

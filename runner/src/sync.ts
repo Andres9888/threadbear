@@ -215,7 +215,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 150: an open card's asks carry `rule`, a rule card's change in parts.
 // API 151: the archive's text files (convex/archive.ts, ARCHIVE_TEXT_API_VERSION).
 // API 152: the archive's text limit, re-sends and kept marks (ARCHIVE_LIMITS_API_VERSION).
-export const BACKEND_API_VERSION = 152;
+// API 153: phone:createTask's autoFields, kept on the row as `autoFill` for
+// this runner's model to fill in (project-tasks-store.ts heard).
+export const BACKEND_API_VERSION = 153;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;

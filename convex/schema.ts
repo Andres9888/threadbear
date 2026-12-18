@@ -124,6 +124,10 @@ export const projectTaskFields = {
   createdAt: v.string(),
   updatedAt: v.string(),
   closedAt: v.optional(v.string()),
+  // API 153: the fields phone:createTask left for the runner's model to fill
+  // in (autoFields, docs/protocol/projects.md "Tasks"). The runner fills them
+  // once and its next write drops this; an older runner may send it back.
+  autoFill: v.optional(v.array(v.string())),
 };
 export const projectTask = v.object(projectTaskFields);
 

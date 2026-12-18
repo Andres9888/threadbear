@@ -795,6 +795,80 @@ test('a task saved with autoFields gets the ones its words give a reason for, an
   assert.equal(store.get(third.task.id)!.priority, undefined);
 });
 
+// docs/protocol/projects.md, "Tasks": phone:createTask's autoFields (API 153).
+test('a task the phone saved with autoFields is filled in once, as tasks.create fills one, even after the Mac slept', async () => {
+  const cx = fakeConvex({ apiVersion: 153 });
+  const home = tmpDir();
+  const { store, clock } = make({ home, workspace: true, source: () => cx.source });
+  const asked: [string, string[]][] = [];
+  const answers = new Map<string, () => void>();
+  store.setAutoFill((t, f) => {
+    asked.push([t.id, f]);
+    return new Promise<void>((r) => answers.set(t.id, r));
+  });
+  type Shown = ProjectTask & { autoFilling?: string[] };
+  const filling = (id: string) => (store.forDisplay(store.get(id)!) as Shown).autoFilling;
+  const asking = (id: string) => 'autoFill' in cx.rows.get(id)!;
+  const ago = (ms: number) => new Date(clock.now() - ms).toISOString();
+  const row = (id: string, extra: Record<string, unknown>) => ({ id, number: 1, projectId: 'unfiled', projectIds: [], tags: [], list: 'Backlog', type: 'task', title: 'Call the bank', state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: ago(60_000), updatedAt: ago(60_000), ...extra }) as ProjectTask;
+  const said = 'Call the bank about moving the mortgage payment date, by friday, it is urgent';
+  cx.rows.set('t_fresh00001', row('t_fresh00001', { title: 'Call the bank about moving the mortgage…', details: said, autoFill: ['title', 'due', 'priority', 'colour'] }));
+  // Saved overnight while the Mac slept: filled when it wakes.
+  cx.rows.set('t_night00001', row('t_night00001', { title: 'Book the dentist', autoFill: ['due'], createdAt: ago(10 * 3600_000) }));
+  // A short line asks for no title, so nothing is left to fill.
+  cx.rows.set('t_short00001', row('t_short00001', { autoFill: ['title'] }));
+  // Over a week old (an older runner wrote it back): never filled.
+  cx.rows.set('t_old0000001', row('t_old0000001', { autoFill: ['due'], createdAt: ago(8 * 24 * 3600_000) }));
+  store.start();
+  await settle();
+  assert.deepEqual(asked, [['t_fresh00001', ['title', 'due', 'priority']], ['t_night00001', ['due']]], 'the new and the overnight one, with the fields this runner knows');
+  assert.deepEqual(filling('t_fresh00001'), ['title', 'due', 'priority'], 'shown as filling, as on the Mac');
+  assert.equal(filling('t_short00001'), undefined);
+  assert.equal('autoFill' in store.get('t_fresh00001')!, false, 'kept off the local copy');
+  assert.equal(asking('t_short00001'), false, 'nothing to fill: its row stops asking at once');
+  assert.equal(asking('t_old0000001'), true, 'an old row is left alone');
+  assert.equal(asking('t_fresh00001'), true, 'left as it is while the model is on it');
+
+  // The next snapshot, still asking, starts nothing new.
+  cx.notify();
+  await settle();
+  assert.equal(asked.length, 2);
+
+  // The model's change goes up without autoFill, so the row stops asking.
+  store.update('t_fresh00001', { priority: 'urgent', by: 'librarian' });
+  answers.get('t_fresh00001')!();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(filling('t_fresh00001'), undefined);
+  assert.equal(asking('t_fresh00001'), false);
+  assert.equal(cx.rows.get('t_fresh00001')!.priority, 'urgent');
+  assert.equal(cx.rows.get('t_fresh00001')!.rev, 2, 'one write, the model\'s');
+
+  // A model that fills nothing: the row stops asking once it answers.
+  answers.get('t_night00001')!();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(filling('t_night00001'), undefined);
+  assert.equal(asking('t_night00001'), false);
+  store.stop();
+
+  // After a restart, rows written back still asking (an older runner) are
+  // neither filled again nor left asking.
+  for (const id of ['t_night00001', 't_short00001']) cx.rows.set(id, { ...cx.rows.get(id)!, autoFill: ['due'] } as ProjectTask);
+  const again = make({ home, workspace: true, source: () => cx.source });
+  again.store.setAutoFill((t, f) => void asked.push([t.id, f]));
+  again.store.start();
+  await settle();
+  await again.store.flush();
+  await settle();
+  assert.equal(asked.length, 2);
+  assert.equal(asking('t_night00001'), false);
+  assert.equal(asking('t_short00001'), false);
+  again.store.stop();
+});
+
 test("the small model learns a tag from the tasks that have it, never from a private folder's", async () => {
   const { store } = make({ workspace: true });
   const rpc = taskMethods(store, { autoFill: () => {} });

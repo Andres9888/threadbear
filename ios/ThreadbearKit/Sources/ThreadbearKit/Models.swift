@@ -1220,6 +1220,10 @@ public enum BackendCompatibility {
     /// From 147 `phone:createTask` takes `details` and `threadId`, so a Done
     /// card's follow-up can be saved as a task (Save as task on its row).
     public static let saveFollowUpAPIVersion = 147
+    /// From 153 `phone:createTask` takes `autoFields`, `list`, `priority`,
+    /// `due` and `kind`: the New task box's chips, with the runner filling in
+    /// the ones left on automatic.
+    public static let taskAutoFillAPIVersion = 153
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {

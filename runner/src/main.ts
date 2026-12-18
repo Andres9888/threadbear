@@ -1992,29 +1992,30 @@ async function main(): Promise<void> {
     subscribe: (slug, onUpdate, onError) => sync.subscribeArtifactData(slug, onUpdate, onError),
     changed: (file) => runner.publish({ method: 'artifacts.dataChanged', params: { path: file } }),
   });
+  // The New task box's automatic fields, from the Mac (tasks.create) and
+  // from the phone (a heard row's autoFill, API 153), filled in by the model.
+  taskStore.setAutoFill((task, fields) =>
+    fillTask({
+      generate: (p) => models.generate(p),
+      find: (id) => taskStore.find(id),
+      update: (id, e) => taskStore.update(id, e),
+      markAutoFilled: (id, f) => taskStore.markAutoFilled(id, f),
+      log,
+      now: () => realClock.now(),
+      projects: () => projects.list().map((p) => ({ id: p.id, title: p.title })),
+      tags: () => [...new Set(taskStore.list().flatMap((t) => t.tags ?? []))],
+      tagExamples: () => tagExamples(taskStore.list(), (t) => {
+        const cwd = projects.find(t.projectId)?.folders[0];
+        return cwd !== undefined && models.isPrivateFolder(cwd);
+      }),
+      cwd: (t) => projects.find(t.projectId)?.folders[0],
+    }, task, fields)
+      .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })));
   const methods = {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
-    ...taskMethods(taskStore, {
-      autoFill: (task, fields) =>
-        fillTask({
-          generate: (p) => models.generate(p),
-          find: (id) => taskStore.find(id),
-          update: (id, e) => taskStore.update(id, e),
-          markAutoFilled: (id, f) => taskStore.markAutoFilled(id, f),
-          log,
-          now: () => realClock.now(),
-          projects: () => projects.list().map((p) => ({ id: p.id, title: p.title })),
-          tags: () => [...new Set(taskStore.list().flatMap((t) => t.tags ?? []))],
-          tagExamples: () => tagExamples(taskStore.list(), (t) => {
-            const cwd = projects.find(t.projectId)?.folders[0];
-            return cwd !== undefined && models.isPrivateFolder(cwd);
-          }),
-          cwd: (t) => projects.find(t.projectId)?.folders[0],
-        }, task, fields)
-          .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })),
-    }),
+    ...taskMethods(taskStore),
     ...livePageMethods(livePages, livePagesOn),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),

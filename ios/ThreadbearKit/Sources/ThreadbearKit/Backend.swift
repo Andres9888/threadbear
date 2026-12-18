@@ -227,6 +227,10 @@ public protocol Backend: Sendable {
     /// API 147 (`BackendCompatibility.saveFollowUpAPIVersion`): an older one
     /// refuses the call, so they're only sent from 147.
     func createTask(runnerId: String, title: String, projectIds: [String], details: String?, threadId: String?) async throws -> PhoneTask
+    /// The New task box's save: its chips and the fields left on automatic for
+    /// the runner to fill in (`autoFields`, `list`, `priority`, `due`, `kind`
+    /// need backend API 153, `BackendCompatibility.taskAutoFillAPIVersion`).
+    func createTask(runnerId: String, task: NewTask) async throws -> PhoneTask
     func commentTask(runnerId: String, taskId: String, body: String) async throws
     /// A project's tasks and open questions, live (`phone:projectTasks`, API 124).
     func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error>
@@ -723,6 +727,21 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
                                            "projectIds": .array(projectIds.map { .string($0) }), "title": .string(title)]
         if let details { fields["details"] = .string(details) }
         if let threadId { fields["threadId"] = .string(threadId) }
+        let data = try await transport.mutation("phone:createTask", args(fields))
+        return try Self.decode(PhoneTask.self, data)
+    }
+
+    public func createTask(runnerId: String, task: NewTask) async throws -> PhoneTask {
+        var fields: [String: JSONValue] = ["runnerId": .string(runnerId), "projectId": .string(task.projectIds.first ?? "unfiled"),
+                                           "projectIds": .array(task.projectIds.map { .string($0) }),
+                                           "tags": .array(task.tags.map { .string($0) }), "title": .string(task.title)]
+        if let details = task.details { fields["details"] = .string(details) }
+        if let threadId = task.threadId { fields["threadId"] = .string(threadId) }
+        if !task.autoFields.isEmpty { fields["autoFields"] = .array(task.autoFields.map { .string($0.rawValue) }) }
+        if let list = task.list { fields["list"] = .string(list) }
+        if let priority = task.priority { fields["priority"] = .string(priority) }
+        if let due = task.due { fields["due"] = .string(due) }
+        if let kind = task.kind { fields["kind"] = .string(kind) }
         let data = try await transport.mutation("phone:createTask", args(fields))
         return try Self.decode(PhoneTask.self, data)
     }

@@ -1812,6 +1812,13 @@ or choose **Tasks** on the signed-in website. With an internet connection you ca
 or comment there even while the Mac sleeps. Both show the same list as the
 Mac, newest added first, with the same sort, group and show choices (the
 iPhone keeps them in one menu at the top left). Each remembers its own.
+
+On the iPhone, **New** › **New task** (or **New task** at the top of Tasks)
+opens the same box as the Mac's: type or dictate as much as you like, and
+under it each field (list, priority, project, tags, due date and kind) shows
+blue **auto** until you pick it yourself. Your Mac fills the automatic ones in
+from what you wrote a few seconds after it gets the task, and writes a short
+title for long text. Saved while the Mac sleeps, they're filled in when it wakes.
 Their **Tasks** button shows the same red or amber number as the Mac's,
 counting overdue, due-today and urgent tasks; the choices you make on a
 Mac's right-click don't change it there. It can take a minute to catch up.
@@ -3305,7 +3312,8 @@ thread a question, steer it, answer the ones that need you, start new
 ones, and see how they're all getting on.
 
 The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
-(when enabled), **Projects** and **New thread**. It hides while you search.
+(when enabled) and **Projects**, with a big **New** in the middle. With Tasks
+on, **New** asks whether you want a new thread or a new task. It hides while you search.
 In the sample app, **Settings** is where you can **Leave the demo**.
 
 The Inbox sorts threads the way the Mac's does, into Starred, Inbox,

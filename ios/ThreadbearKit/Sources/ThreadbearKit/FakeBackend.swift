@@ -694,6 +694,19 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         return made
     }
 
+    public func createTask(runnerId: String, task new: NewTask) async throws -> PhoneTask {
+        var made = try await createTask(runnerId: runnerId, title: new.title, projectIds: new.projectIds, details: new.details, threadId: new.threadId)
+        mutate { s in
+            guard let i = s.taskList.firstIndex(where: { $0.id == made.id }) else { return }
+            s.taskList[i].tags = new.tags.isEmpty ? nil : new.tags
+            s.taskList[i].list = new.list ?? "Backlog"
+            s.taskList[i].priority = new.priority
+            s.taskList[i].due = new.due
+            made = s.taskList[i]
+        }
+        return made
+    }
+
     public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
         var result: Int?
         mutate { s in
