@@ -34,7 +34,7 @@ Feature: Task activity inside a thread
     Then the comparison task has one comment from me saying "Keep the files readable"
     # Creation, a minor edit, two status changes, and the reopen with the
     # comment written with it, as one entry.
-    And the thread has 5 task controls named "View the source thread"
+    And the task drawer has 5 timeline entries linking to their thread
     And the thread has 0 task controls named "Show Everything for this task"
 
   @projects.tasks @task-workspace
