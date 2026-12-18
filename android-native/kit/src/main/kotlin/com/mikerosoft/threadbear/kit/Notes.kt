@@ -15,7 +15,7 @@ import kotlinx.serialization.json.JsonObject
 
 /** What kind of thing a note says happened, which picks its icon and colour. */
 enum class NoteKind {
-    HIBERNATE, WAKE, ARCHIVE, INBOX, SCHEDULE, LOGIN, FOLDER, OUTSIDE, SAVED, OTHER;
+    HIBERNATE, WAKE, LATER, ARCHIVE, INBOX, SCHEDULE, LOGIN, FOLDER, OUTSIDE, SAVED, OTHER;
 
     companion object {
         /** The backend's word for it; one this app doesn't know yet is OTHER. */
@@ -114,7 +114,7 @@ data class NoteView(
 
         /**
          * The wait line between turns ("6 min later · Mine the repo
-         * finished") as a wake's pill: the sun, how long it waited, then what
+         * finished") as a pill: a clock, how long it waited, then what
          * woke it. It opens only when there's more than the pill shows:
          * several things finished, or what finished didn't fit (the Mac's
          * `gap_view`).
@@ -124,7 +124,7 @@ data class NoteView(
             val label = gap.label
             val at = label.indexOf(" · ")
             val cause = if (at >= 0) firstLine(label.substring(at + 3)) else null
-            val view = make(NoteKind.WAKE, false, later, cause, "")
+            val view = make(NoteKind.LATER, false, later, cause, "")
             val finished = gap.wokeBy.filter { it.description.isNotBlank() }.take(4).map {
                 NoteFact(if (it.kind == "agent") "Sub-agent" else "Background job", clip(firstLine(it.description), 120))
             }.filter { it.value.isNotEmpty() }

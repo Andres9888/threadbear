@@ -69,11 +69,11 @@ class NotesTest {
         assertFalse(NoteView.sentence("Moved to Hibernating on Fri: nothing needs you.").warning)
     }
 
-    @Test fun theWaitLineIsAWakePill() {
+    @Test fun theWaitLineIsAClockPill() {
         val t0 = Instant.ofEpochSecond(0)
         val restart = TurnGap(1, t0, t0.plusSeconds(480), runnerWake = "The Threadbear app restarted onto f49286a47")
         val v = NoteView.gap(restart)
-        assertEquals(NoteKind.WAKE, v.kind)
+        assertEquals(NoteKind.LATER, v.kind)
         assertEquals("8 min later", v.headline)
         assertEquals("The Threadbear app restarted onto f49286a47", v.detail)
         assertFalse(v.opens)

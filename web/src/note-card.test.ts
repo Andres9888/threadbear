@@ -52,7 +52,7 @@ test('the wait between turns is a wake pill', () => {
   const from = '2026-12-18T09:00:00.000Z';
   const to = '2026-12-18T09:06:00.000Z';
   const one = gapView({ seq: 1, from, to, wokeBy: [{ kind: 'agent', description: 'Mine the repo' }] });
-  assert.deepEqual([one.kind, one.headline, one.detail, one.opens], ['wake', '6 min later', 'Mine the repo finished', false]);
+  assert.deepEqual([one.kind, one.headline, one.detail, one.opens], ['later', '6 min later', 'Mine the repo finished', false]);
 
   const many = gapView({
     seq: 1,

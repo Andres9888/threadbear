@@ -68,10 +68,10 @@ import Testing
         #expect(!NotePill(note: note("Woke at 9:00.")).warning)
     }
 
-    @Test func aWaitIsAWakePill() {
+    @Test func aWaitIsAClockPill() {
         let one = TurnGap(seq: 4, from: t0, to: t0.addingTimeInterval(360), wokeBy: [WokeTask(kind: "agent", description: "Mine the repo")])
         let pill = NotePill(gap: one)
-        #expect(pill.kind == .wake)
+        #expect(pill.kind == .later)
         #expect(pill.headline == "6 min later")
         #expect(pill.detail == "Mine the repo finished")
         #expect(!pill.opens)

@@ -20,7 +20,8 @@ fn kind(k: NoteKind) -> &'static str {
         NoteKind::Folder => "folder",
         NoteKind::Outside => "outside",
         NoteKind::Saved => "saved",
-        NoteKind::Worktree
+        NoteKind::Later
+        | NoteKind::Worktree
         | NoteKind::Patch
         | NoteKind::Review
         | NoteKind::Model

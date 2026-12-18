@@ -70,7 +70,7 @@ enum NoteStyle {
         case .login: dynamic(0x30D158, 0x248A3D)
         case .folder: dynamic(0x4CC9F0, 0x0B7FA3)
         case .outside: dynamic(0xFFA36C, 0xB35A1F)
-        case .archive, .saved, .other: dynamic(0xA1A1A6, 0x6E6E73)
+        case .later, .archive, .saved, .other: dynamic(0xA1A1A6, 0x6E6E73)
         }
     }
 
@@ -80,6 +80,7 @@ enum NoteStyle {
         case .hibernate: "moon.zzz"
         case .schedule: "calendar.badge.clock"
         case .wake: "sun.max"
+        case .later: "clock"
         case .archive: "archivebox"
         case .inbox: "tray"
         case .login: "key"

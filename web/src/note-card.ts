@@ -10,7 +10,7 @@
 // sentence in the box. Tests: node --test web/src/note-card.test.ts
 import { gapParts, type TurnGap } from './turns.ts';
 
-const NOTE_KINDS = ['hibernate', 'wake', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
+const NOTE_KINDS = ['hibernate', 'wake', 'later', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
 type NoteFact = { label: string; value: string };
 
@@ -81,7 +81,7 @@ export function gapView(gap: TurnGap): NoteView {
       ? gap.wokeBy.map((t) => ({ label: t.kind === 'agent' ? 'Sub-agent' : 'Background job', value: firstLine(t.description) })).filter((f) => f.value)
       : [];
   const cut = !!cause && detail !== cause.replace(/\.+$/, '').trim();
-  return { kind: 'wake', warning: false, headline: time, detail, full: cause ? `${cause}.` : time, facts, opens: facts.length > 0 || cut };
+  return { kind: 'later', warning: false, headline: time, detail, full: cause ? `${cause}.` : time, facts, opens: facts.length > 0 || cut };
 }
 
 // A schedule's folded message as a pill: its title, then the folded words.

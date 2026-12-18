@@ -18,6 +18,9 @@
 pub enum NoteKind {
     Hibernate,
     Wake,
+    /// The wait line between turns ("6 min later"): time passing, so a
+    /// clock, not the wake's sun (Mike, 19 Dec 2026).
+    Later,
     Archive,
     Inbox,
     Schedule,
@@ -169,8 +172,8 @@ fn with_facts(mut v: NoteView, facts: Vec<NoteFact>) -> NoteView {
 }
 
 /// The line between replies when the agent picked up again by itself ("8
-/// min later · Mine the repo finished"), as a pill like a note's: the sun of
-/// a wake, how long it waited, then what woke it. It opens only when there's
+/// min later · Mine the repo finished"), as a pill like a note's: a clock,
+/// how long it waited, then what woke it. It opens only when there's
 /// more than the pill shows: several things finished, or what finished
 /// didn't fit (Mike, 18 Dec 2026: "should be labelled like this as well").
 pub fn gap_view(gap: &super::TurnGap) -> NoteView {
@@ -180,7 +183,7 @@ pub fn gap_view(gap: &super::TurnGap) -> NoteView {
     let cause = label
         .split_once(" · ")
         .map(|(_, cause)| first_line(cause).trim().to_owned());
-    let mut v = view(NoteKind::Wake, NoteTone::Info, &later, cause.clone(), "");
+    let mut v = view(NoteKind::Later, NoteTone::Info, &later, cause.clone(), "");
     let finished: Vec<NoteFact> = gap
         .woke_by
         .iter()
@@ -1168,7 +1171,7 @@ mod tests {
             runner_wake: Some("The Threadbear app restarted onto f49286a47".into()),
         };
         let v = gap_view(&restart);
-        assert_eq!(v.kind, NoteKind::Wake);
+        assert_eq!(v.kind, NoteKind::Later);
         assert_eq!(v.headline, "8 min later");
         assert_eq!(
             v.detail.as_deref(),

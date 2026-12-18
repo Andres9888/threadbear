@@ -14,6 +14,7 @@ const ICONS: Record<NoteKind, () => ReactNode> = {
   hibernate: Icon.Moon,
   schedule: Icon.CalendarClock,
   wake: Icon.Sun,
+  later: Icon.Clock,
   archive: Icon.Archive,
   inbox: Icon.Inbox,
   login: Icon.Key,

@@ -56,6 +56,7 @@ fn symbol(view: &NoteView) -> &'static str {
         NoteKind::Hibernate => "moon.zzz",
         NoteKind::Schedule => "calendar.badge.clock",
         NoteKind::Wake => "sun.max",
+        NoteKind::Later => "clock",
         NoteKind::Archive => "archivebox",
         NoteKind::Inbox => "tray",
         NoteKind::Login => "key",

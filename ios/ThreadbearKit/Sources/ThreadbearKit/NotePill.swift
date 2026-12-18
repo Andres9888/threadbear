@@ -41,7 +41,7 @@ public struct NoteFact: Codable, Sendable, Hashable {
 /// desktop/core/src/reducer/note_view.rs and desktop/gpui/src/rows/note.rs.
 public struct NotePill: Sendable, Hashable {
     public enum Kind: String, Sendable, Hashable, CaseIterable {
-        case hibernate, wake, archive, inbox, schedule, login, folder, outside, saved, other
+        case hibernate, wake, later, archive, inbox, schedule, login, folder, outside, saved, other
     }
 
     public var kind: Kind
@@ -112,7 +112,7 @@ public struct NotePill: Sendable, Hashable {
     }
 
     /// The line between replies when the agent picked up again by itself
-    /// ("6 min later · Mine the repo finished"): the sun of a wake, how long
+    /// ("6 min later · Mine the repo finished"): a clock, how long
     /// it waited, then what woke it. It opens only when there's more than
     /// the pill shows: several things finished, or what finished was cut
     /// (the Mac's `gap_view`).
@@ -121,7 +121,7 @@ public struct NotePill: Sendable, Hashable {
         let label = gap.label
         let cause = label.range(of: " · ").map { Self.firstLine(String(label[$0.upperBound...])) }
         let detail = cause.map { Self.clip($0, Self.detailChars) }
-        var pill = NotePill(kind: .wake, headline: later, detail: detail, full: "")
+        var pill = NotePill(kind: .later, headline: later, detail: detail, full: "")
         let finished = gap.wokeBy
             .filter { !$0.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .prefix(4)

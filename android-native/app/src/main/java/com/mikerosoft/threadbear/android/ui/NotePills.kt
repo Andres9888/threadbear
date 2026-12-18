@@ -97,7 +97,7 @@ private fun noteTint(kind: NoteKind, warning: Boolean): Color {
         NoteKind.LOGIN -> pick(0xFF30D158, 0xFF248A3D)
         NoteKind.FOLDER -> pick(0xFF4CC9F0, 0xFF0B7FA3)
         NoteKind.OUTSIDE -> pick(0xFFFFA36C, 0xFFB35A1F)
-        NoteKind.ARCHIVE, NoteKind.SAVED, NoteKind.OTHER -> pick(0xFFA1A1A6, 0xFF6E6E73)
+        NoteKind.LATER, NoteKind.ARCHIVE, NoteKind.SAVED, NoteKind.OTHER -> pick(0xFFA1A1A6, 0xFF6E6E73)
     }
 }
 
@@ -105,6 +105,7 @@ private fun noteIcon(view: NoteView): ImageVector = if (view.warning) Line.Alert
     NoteKind.HIBERNATE -> Line.Moon
     NoteKind.SCHEDULE -> Line.Calendar
     NoteKind.WAKE -> Line.Sun
+    NoteKind.LATER -> Line.Clock
     NoteKind.ARCHIVE -> Line.Archive
     NoteKind.INBOX -> Line.Inbox
     NoteKind.LOGIN -> Line.Key

@@ -1411,7 +1411,7 @@ pub fn note_tint(kind: threadbear_core::reducer::NoteKind, warning: bool, cx: &A
         K::Model => pick(cx, rgb_hsla(0xff6fb5), rgb_hsla(0xc2307a)),
         K::Outside => pick(cx, rgb_hsla(0xffa36c), rgb_hsla(0xb35a1f)),
         K::Network => pick(cx, rgb_hsla(0xffb340), rgb_hsla(0xb06d00)),
-        K::Archive | K::Session | K::Saved | K::Other => {
+        K::Later | K::Archive | K::Session | K::Saved | K::Other => {
             pick(cx, rgb_hsla(0xa1a1a6), rgb_hsla(0x6e6e73))
         }
     }

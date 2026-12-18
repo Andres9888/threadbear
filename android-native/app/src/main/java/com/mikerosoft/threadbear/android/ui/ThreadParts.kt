@@ -613,7 +613,7 @@ private fun StepLine(seq: Int, content: @Composable () -> Unit) {
 
 /**
  * "6 min later · Mine the repo finished" before a turn the agent started by
- * itself: a wake's pill on its line, the sun of the moon on Hibernating, as on
+ * itself: a clock pill on its line, as on
  * the Mac. It opens only when more finished than the pill can say.
  */
 @Composable
