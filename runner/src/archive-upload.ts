@@ -89,6 +89,11 @@ const REFUSAL_FIRST_MS = [5 * 60_000, 30 * 60_000];
 const REFUSAL_MS = 24 * 3600_000;
 const REFUSAL_MAX_MS = 16 * REFUSAL_MS;
 const REFUSAL_MOVED_MS = 3600_000;
+// A drop Convex refused (the thread not this runner's as Convex sees it)
+// waits less: a minute, two, then five for good, spread the same way, and
+// not at all once this runner's mark for it shows. A drop Convex would
+// take never waits more than a few minutes.
+const DROP_REFUSAL_MS = [60_000, 2 * 60_000, 5 * 60_000];
 // A thread being cleared (`closed`): not asked about again for this long.
 const CLOSED_MS = 10 * 60_000;
 
@@ -403,7 +408,7 @@ export class ArchiveUploader {
       // Refused with a mark of this runner's: tried again later. Refused
       // with none (never this runner's, as Convex sees it): nothing of its to drop.
       if (r === 'refused' && marks.has(id)) {
-        this.dropLater.set(id, now + REFUSED_MS);
+        this.dropLater.set(id, now + DROP_REFUSAL_MS.at(-1)!);
         continue;
       }
       marks.delete(id);
@@ -425,7 +430,9 @@ export class ArchiveUploader {
   private async settle(b: ArchiveTextBackend, t: UploadState, marks: Map<string, TextMark>, now: number): Promise<boolean> {
     // Its drop refused (not this runner's thread as Convex sees it, so
     // nothing of this runner's is there to drop): tried again as a refusal is.
-    if (t.refusal?.drop && refused(t, now)) return false;
+    // A mark of this runner's for it (marks are read by runner) says Convex
+    // holds it as this runner's now: tried at once.
+    if (t.refusal?.drop && refused(t, now) && !marks.has(t.id)) return false;
     let from = t.redo ?? Infinity;
     let again: number | undefined;
     if (t.whole) {
@@ -442,7 +449,10 @@ export class ArchiveUploader {
         await this.refuse(t, now, true);
         return false;
       }
-      if (t.refusal?.drop) await this.deps.source.refusal(t.id, undefined);
+      if (t.refusal?.drop) {
+        await this.deps.source.refusal(t.id, undefined);
+        delete t.refusal;
+      }
       if (t.redo !== undefined || again) await this.deps.source.clearRedo(t.id, t.redo, again);
     }
     return t.whole;
@@ -461,8 +471,9 @@ export class ArchiveUploader {
   // Convex won't take the thread (or, `drop`, drop its text): remembered,
   // so it isn't asked every hour for ever, and seen as such for the rest of this look.
   private async refuse(t: UploadState, now: number, drop = false): Promise<void> {
-    const tries = (t.refusal?.tries ?? 0) + 1;
-    const base = REFUSAL_FIRST_MS[tries - 1] ?? Math.min(REFUSAL_MAX_MS, REFUSAL_MS * 2 ** (tries - 1 - REFUSAL_FIRST_MS.length));
+    // Each kind counts its own: a drop refused after questions refused starts at its first wait.
+    const tries = drop ? (t.refusal?.drop ? t.refusal.tries + 1 : 1) : !t.refusal?.drop ? (t.refusal?.tries ?? 0) + 1 : 1;
+    const base = drop ? DROP_REFUSAL_MS[Math.min(tries, DROP_REFUSAL_MS.length) - 1]! : (REFUSAL_FIRST_MS[tries - 1] ?? Math.min(REFUSAL_MAX_MS, REFUSAL_MS * 2 ** (tries - 1 - REFUSAL_FIRST_MS.length)));
     const wait = base * (0.5 + spread(t.id, tries) / 2);
     t.refusal = { seq: t.seq, tries, at: now, until: Math.round(now + wait), ...(drop ? { drop } : {}) };
     await this.deps.source.refusal(t.id, t.refusal);

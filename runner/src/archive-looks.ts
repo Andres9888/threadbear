@@ -8,7 +8,8 @@
 import type { ScanCursor } from './archive-index.ts';
 
 type Found = (text: string, before: string, after: string) => boolean;
-type Look = { cursor: ScanCursor; found: Found };
+// `waits`: how many times in a row it found its thread part read.
+type Look = { cursor: ScanCursor; found: Found; waits?: number };
 
 type LooksOptions = {
   next: () => ScanCursor | undefined;
@@ -19,6 +20,11 @@ type LooksOptions = {
 };
 
 const SCAN_WAIT_MS = 1000;
+// A look parked this many times in a row (about five minutes: a thread
+// whose indexing keeps failing stays part read for good) gives up, nothing
+// recorded: the thread still owes it, and scanNext takes it up again once
+// it's read whole.
+export const MAX_WAITS = 300;
 // Whether a thread may be due a look is asked of the index when something changed, or at most this often.
 const SCAN_ASK_MS = 5000;
 
@@ -105,9 +111,10 @@ export class Looks {
     look.cursor = next;
     if (next.waiting) {
       this.look = undefined;
-      this.parked.set(next.id, { look, at: this.now() + SCAN_WAIT_MS });
+      look.waits = (look.waits ?? 0) + 1;
+      if (look.waits < MAX_WAITS) this.parked.set(next.id, { look, at: this.now() + SCAN_WAIT_MS });
       this.maybe = true;
-    }
+    } else look.waits = 0;
     return false;
   }
 }

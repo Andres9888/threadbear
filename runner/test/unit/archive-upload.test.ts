@@ -9,8 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ArchiveIndex, maskedEpoch } from '../../src/archive-index.ts';
-import { Looks } from '../../src/archive-looks.ts';
+import { ArchiveIndex, maskedEpoch, type ScanCursor } from '../../src/archive-index.ts';
+import { Looks, MAX_WAITS } from '../../src/archive-looks.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { blockText, inflateRaw, packFiles, readHeader } from '../../src/archive-format.ts';
 import { ArchiveSearch, type IndexedThread } from '../../src/archive-search.ts';
@@ -1772,15 +1772,22 @@ test("a drop Convex refuses (not this runner's thread) waits as a refusal does, 
   assert.equal(drops(), 1);
   assert.equal(stateOf(index, A)!.refusal?.drop, true);
   for (let i = 0; i < 2; i++) {
-    clock.t += 60_000;
+    clock.t += 10_000;
     await u.run();
   }
   assert.equal(drops(), 1, 'not asked again each look');
+  // A few minutes on, still refused: tried again, waiting a little longer each time, never more than five minutes.
+  for (let i = 0; i < 4; i++) {
+    clock.t += 5 * 60_000;
+    await u.run();
+  }
+  assert.equal(drops(), 5);
+  assert.ok(stateOf(index, A)!.refusal!.until - clock.t <= 5 * 60_000);
   // Its wait over, and Convex would take it now: it goes, and the refusal is forgotten.
   be.notMine.clear();
   clock.t += 10 * 60_000;
   await u.run();
-  assert.equal(drops(), 2);
+  assert.equal(drops(), 6);
   assert.equal(stateOf(index, A)!.redo, undefined);
   assert.equal(stateOf(index, A)!.refusal, undefined);
 });
@@ -1816,4 +1823,106 @@ test('an upload that fails as a fault of its thread uses up the share like any s
   await uploader({ index, backend: () => be.api, limits: { chunkChars: 1 } }).run();
   const added = be.calls.filter((c) => c.startsWith('addText')).length;
   assert.equal(added, 3, `${added} stretches after one turned away, in a look of four`);
+});
+
+// ---- stage 3, carry-overs from stage 2's last review
+
+test('a drop refused after questions refused counts on its own: a few minutes at most, and at once when its mark shows', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.notMine = new Set([A]);
+  const u = uploader({ index, backend: () => be.api, clock });
+  for (let i = 0; i < 3; i++) {
+    await u.run();
+    clock.t += 25 * 3600_000;
+  }
+  assert.equal(be.asked.length, 3);
+  assert.equal(stateOf(index, A)!.refusal!.tries, 3);
+  a.add({ type: 'thread.rewound', fromSeq: 2, toSeq: 3 });
+  index.catchUp(A);
+  await u.run();
+  const r = stateOf(index, A)!.refusal!;
+  assert.deepEqual([r.drop, r.tries], [true, 1]);
+  assert.ok(r.until - r.at <= 5 * 60_000, `${r.until - r.at}`);
+  // Convex holds it as this runner's now (its mark shows): the next look drops at once.
+  be.notMine.clear();
+  be.stored.set(A, { threadId: A, throughSeq: 3, rules: SCRUB_RULES_VERSION });
+  const drops = be.calls.filter((c) => c.startsWith('dropText')).length;
+  clock.t += 10_000;
+  await uploader({ index, backend: () => be.api, clock }).run();
+  assert.equal(be.calls.filter((c) => c.startsWith('dropText')).length, drops + 1);
+  assert.equal(stateOf(index, A)!.redo, undefined);
+});
+
+test('a drop accepted after a drop refusal lets the thread send in the same look', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  a.add({ type: 'thread.rewound', fromSeq: 2, toSeq: 3 });
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.notMine = new Set([A]);
+  const u = uploader({ index, backend: () => be.api, clock });
+  await u.run();
+  assert.equal(stateOf(index, A)!.refusal?.drop, true);
+  // Its refusal still stands, but its mark shows: dropped at once, and sent on in the same look.
+  be.notMine.clear();
+  be.stored.set(A, { threadId: A, throughSeq: 3, rules: SCRUB_RULES_VERSION });
+  clock.t += 10_000;
+  const from = be.calls.length;
+  await uploader({ index, backend: () => be.api, clock }).run();
+  const calls = be.calls.slice(from);
+  assert.ok(calls.includes('dropText 2'), calls.join());
+  assert.ok(calls.some((c) => c.startsWith('addText')), calls.join());
+});
+
+test('a parked look on a thread that never becomes whole gives up, nothing recorded, and is taken up again once it is', () => {
+  let whole = true;
+  const clock = { t: T0 };
+  const cursor = (): ScanCursor => ({ n: 1, id: A, next: 1, cov: 0, epoch: 1 });
+  let started = 0;
+  const looks = new Looks({
+    next: () => (whole ? (started++, cursor()) : undefined),
+    step: (_f, c) => (whole ? { ...c, done: true } : { ...c, waiting: true }),
+    found: () => () => false,
+    now: () => clock.t,
+  });
+  assert.ok(looks.due());
+  whole = false;
+  let waits = 0;
+  for (; waits < MAX_WAITS + 10; waits++) {
+    if (!looks.due()) break;
+    looks.step(50);
+    clock.t += 1000;
+  }
+  assert.equal(waits, MAX_WAITS);
+  assert.equal(looks.nextAt(), undefined, 'not parked any more');
+  clock.t += 60_000;
+  assert.equal(looks.due(), false, 'not taken up while part read');
+  whole = true;
+  looks.changed(A);
+  assert.ok(looks.due());
+  assert.equal(started, 2);
+  assert.equal(looks.step(50), true);
+});
+
+test('a rewind with a seq below 0 redoes from 0, and the next look drops from there', async () => {
+  const { index, threadsDir } = setup();
+  const a = new Thread(threadsDir, A);
+  a.add(user('one'), user('two'), user('three'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  await uploader({ index, backend: () => be.api }).run();
+  a.add({ type: 'thread.rewound', fromSeq: -3, toSeq: 1 });
+  index.catchUp(A);
+  assert.equal(stateOf(index, A)!.redo, 0);
+  await uploader({ index, backend: () => be.api }).run();
+  assert.ok(be.calls.includes('dropText 0'), be.calls.join());
+  assert.equal(stateOf(index, A)!.redo, undefined);
 });

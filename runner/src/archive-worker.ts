@@ -119,6 +119,8 @@ function fail(id: string, cuts: Cut[], e: unknown): void {
   failed.set(id, { cuts, tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
   live.delete(id);
   backfill = backfill.filter((b) => b.id !== id);
+  // A parked look on it waits no more: it's looked at again once it's read whole.
+  looks.stop(id);
   post({ log: `indexing a thread failed (try ${tries}): ${error}`, threadId: id });
   statusDue = true;
 }
@@ -134,10 +136,11 @@ function indexed(id: string): void {
 }
 
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
+  // First, so no look of the old database survives a new one that fails to open.
+  looks.reset();
   index?.close();
   index = undefined;
   index = new ArchiveIndex({ dbFile: req.dbFile, threadsDir: req.threadsDir, scrub, mask, maskedBy, readOnly: role === 'query' });
-  looks.reset();
   if (known) noteValues(known.values());
 }
 

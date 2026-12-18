@@ -572,8 +572,9 @@ export class ArchiveIndex {
       // thread's start, nothing indexed, a slice at a time like the rest.
       if (state.pos < r.offset) {
         const got = readLines(fd, state.pos, r.offset, (e) => {
-          if (e.type === 'thread.rewound') state.rewound.push({ from: e.fromSeq, to: e.toSeq });
-          else {
+          if (e.type === 'thread.rewound') {
+            if (typeof e.fromSeq === 'number') state.rewound.push({ from: Math.max(0, e.fromSeq), to: e.toSeq });
+          } else {
             if (movedInNote(e)) state.movedIn = e.seq;
             state.builder.see(e);
           }
@@ -597,7 +598,8 @@ export class ArchiveIndex {
           // Other cuts than it had: whatever they reach is redone.
           const was = r.cuts ? (JSON.parse(r.cuts) as Cut[]) : [];
           const changed = [...cuts.filter((c) => !was.some((w) => w.from === c.from && w.to === c.to)), ...was.filter((w) => !cuts.some((c) => w.from === c.from && w.to === c.to))];
-          for (const c of changed) this.redoFrom = Math.min(this.redoFrom, c.from);
+          // From 0 at the least: a seq below it is nothing Convex holds, and dropText refuses one.
+          for (const c of changed) this.redoFrom = Math.min(this.redoFrom, Math.max(0, c.from));
           for (const c of cuts) this.dropSeqs(base, c.from, c.to);
         }
         const got = readLines(fd, r.offset, size, (e) => {
@@ -605,9 +607,11 @@ export class ArchiveIndex {
           seq = Math.max(seq, e.seq);
           events++;
           if (e.type === 'thread.rewound') {
-            state.rewound.push({ from: e.fromSeq, to: e.toSeq });
-            this.dropSeqs(base, e.fromSeq, e.toSeq);
-            this.redoFrom = Math.min(this.redoFrom, e.fromSeq);
+            if (typeof e.fromSeq !== 'number') return;
+            const from = Math.max(0, e.fromSeq);
+            state.rewound.push({ from, to: e.toSeq });
+            this.dropSeqs(base, from, e.toSeq);
+            this.redoFrom = Math.min(this.redoFrom, from);
             return;
           }
           if (movedInNote(e)) state.movedIn = e.seq;
