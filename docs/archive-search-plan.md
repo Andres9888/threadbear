@@ -164,6 +164,11 @@ place in the file lifecycle), with three changes:
   whole turn (1.25 MB for the turns holding 50 hits).
 - Text over 64 KB comes from the thread's `blobs/` file, whole. Full
   sync's prepared documents are cut to 96 KB, so they can't be reused.
+  Whole doesn't fit one file: every upload is capped at 10 MiB, so a
+  chunk too big for one is stored as several parts, each holding whole
+  pieces of an event (stage 1 cuts a blob into pieces of about 1 MB).
+  Nothing is dropped silently: a piece that alone wouldn't fit is
+  replaced by a note saying so.
 - Pictures and clips are not part of this plan. They stay as the older
   plan has them, parked.
 
@@ -201,10 +206,13 @@ number (a counter that goes up each time the list changes, so two
 writers can't both replace it), each thread's "uploaded up to" sequence
 number, deletions, the search grants, and the byte counters.
 
-**The file lifecycle.** The segment table joins `storageInUse` (without
-it `pruneFiles` deletes a runner key's upload after a day as unused),
-the tables cleared with a thread, and what a move carries, as the older
-plan says for text chunks.
+**The file lifecycle.** The segment table joins `storageInUse`, the
+tables cleared with a thread, and what a move carries, as the older
+plan says for text chunks. (This said `pruneFiles` would otherwise
+delete only a runner key's upload; it sweeps every unclaimed file, the
+owner's too, so any table holding files must be in `storageInUse`.
+Stage 2's text files have their own upload route and tickets, swept by
+`pruneTextUploads`, and are in `storageInUse`.)
 
 ## A search
 
@@ -497,7 +505,43 @@ stops offering Agent Archive's thread search.
      still find the thread, but the value itself never reaches an agent:
      what's shown is masked again as it's shown. The purge is stage 3's.
 2. **Text to Convex.** The older plan's stage 1 with the changes under
-   "The files", after test 1.
+   "The files", after test 1. **Built 18 Dec 2026** (API 151), behind
+   `archiveSearch` like stage 1. What turned out different:
+   - Files are built from stage 1's index rows, not from `events.ndjson`
+     again: each row's compressed text is the file's block as it is, so
+     what goes up is exactly what the local index holds and leaves out
+     the same threads (private, withheld, unfinished tools). A thread is
+     uploaded only up to its "settled" sequence number (before its oldest
+     still-open tool), and a live thread waits until its turn ends, a
+     chunk is full or two minutes pass with nothing new.
+   - The format (`runner/src/archive-format.ts`, no dependencies, used by
+     the runner and Convex): a magic line, a JSON header (format, rules
+     version, thread, sequence range, part of parts, and a row per block)
+     and then raw DEFLATE blocks, one per event piece. The reader has its
+     own small inflate so Convex needs no zlib.
+   - Measured on the 200 most recent of Mike's threads (185.7 MB of
+     `events.ndjson`, 20.7 MB of blobs, 161.8 MB once scrubbed): 289
+     files, 70.8 MB, 38.1% of the raw events. Compressing each thread's
+     scrubbed text whole would be 48.0 MB (25.9%, the plan's 26.5%), so
+     one block per event costs about half as much again; that's the
+     price of fetching a few KB per hit. Building the files took 0.7 s
+     once the index existed, and all 108,312 blocks read back identical
+     to the index's text.
+   - Every key, the owner's too, uploads through its own route
+     (`/archive/upload`, one-hour tickets) and is counted at the file's
+     real size, never against the picture allowance. A runner key may
+     upload only once the owner allows it (`archive:allowTextUploads`;
+     nothing in the app sets it yet), up to 300 MiB, and the whole
+     deployment stops at 700 MiB, which `tb status` shows. Files are
+     never handed out by link; stage 3 reads them inside Convex.
+   - A thread moved to another runner keeps its files (they and its
+     "uploaded up to" mark move with it, charged to the new runner if it
+     has room, else dropped). The new runner doesn't upload again what
+     came before the "Moved from" note.
+   - A retracted or rewound event, a thread whose cuts changed, or newer
+     redaction rules drop the thread's files from that point and upload
+     again. Older threads are uploaded newest first, four chunks a pass,
+     and pick up where they stopped after a restart.
 3. **Index segments and the search action, the main Mac's threads
    only.** With the budget, the completeness line, the box-key refusal,
    the exact-match path, deletions and rewinds, the secret purge, the

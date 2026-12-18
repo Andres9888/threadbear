@@ -23,7 +23,7 @@ function readBack(files: Uint8Array[]) {
 }
 
 test('a round trip: header at the front, each block readable from its range alone, kinds and tools kept, empty events too', () => {
-  const blocks = [block(10, 'hello world'), block(11, '', 0, 'withheld:secret file', 'Bash'), block(12, 'ls -la\nfile.txt', 0, 'call', 'Bash'), block(12, '', 1, 'call', 'Bash'), block(13, 'café ☕ 𝄞 日本語 "quotes" \\ \u0000 end', 0, 'result', 'Read')];
+  const blocks = [block(10, '\ufeffhello world'), block(11, '', 0, 'withheld:secret file', 'Bash'), block(12, 'ls -la\nfile.txt', 0, 'call', 'Bash'), block(12, '', 1, 'call', 'Bash'), block(13, 'café ☕ 𝄞 日本語 "quotes" \\ \u0000 end', 0, 'result', 'Read')];
   const files = packFiles(META, blocks, 10 * 1024 * 1024);
   assert.equal(files.length, 1);
   const f = files[0]!;
@@ -41,7 +41,7 @@ test('a round trip: header at the front, each block readable from its range alon
   const back = readBack(files);
   assert.deepEqual(
     back.map((b) => [b.seq, b.piece, b.kind, b.tool, b.text, b.len, b.ts]),
-    blocks.map((b, i) => [b.seq, b.piece, b.kind, b.tool, ['hello world', '', 'ls -la\nfile.txt', '', blocks[4]!.z ? 'café ☕ 𝄞 日本語 "quotes" \\ \u0000 end' : ''][i], b.len, b.ts]),
+    blocks.map((b, i) => [b.seq, b.piece, b.kind, b.tool, ['\ufeffhello world', '', 'ls -la\nfile.txt', '', blocks[4]!.z ? 'café ☕ 𝄞 日本語 "quotes" \\ \u0000 end' : ''][i], b.len, b.ts]),
   );
   // Blocks lie end to end, the last ending at the file's end: nothing after them.
   for (let i = 1; i < back.length; i++) assert.equal(back[i]!.start, back[i - 1]!.end);

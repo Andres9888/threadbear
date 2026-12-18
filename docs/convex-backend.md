@@ -622,6 +622,29 @@ For anything new that reads or writes Convex, from the I/O thread's report
 A machine's own threads stay on loopback, so most of Mike's reading costs
 nothing.
 
+## Archive text (API 151, 18 Dec 2026)
+
+Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch`
+experiment. The runner uploads each thread's scrubbed text as files in
+`runner/src/archive-format.ts`'s format (`convex/archive.ts`,
+`convex/archiveFiles.ts`):
+
+- `archiveUploads`: one-hour tickets from `archive:textUploadUrl` for
+  the `/archive/upload` route, kept by hash; unused or unattached ones
+  and their files are swept by `pruneTextUploads` from `pruneFiles`.
+- `archiveText`: one row per file (thread, sequence range, part of
+  parts, rules and format versions, real size from `_storage`). In
+  `storageInUse`, cleared with the thread (`clearRows`, file and all),
+  carried by a move (`rehomeText`).
+- `archiveMarks`: each thread's "uploaded up to" sequence number and
+  rules version. `addText` accepts only a range starting after it.
+- `archiveUsage`: bytes and files per runner; the deployment total is
+  their sum, capped at 700 MiB (`ARCHIVE_CAP_BYTES`). A runner key
+  uploads only once `archive:allowTextUploads` (owner only) allows it,
+  up to 300 MiB. None of it counts against the picture allowance.
+
+Files are never served by URL. Box keys get none of these calls.
+
 ## Usage and the free plan (2 Nov 2026)
 
 Measured for release card 6b (thread 4b8626ed) before the repo goes public,

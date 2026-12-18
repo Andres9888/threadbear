@@ -163,10 +163,10 @@ test('what changes after it was in is marked to redo: a tool withheld at last, a
 
 // ---- the uploader, against a backend that behaves as convex/archive.ts
 
-class FakeBackend implements ArchiveTextBackend {
+class FakeBackend {
   files = new Map<string, Uint8Array>();
   rows: { threadId: string; fromSeq: number; toSeq: number; storageId: string; sha256: string }[] = [];
-  marks = new Map<string, TextMark>();
+  stored = new Map<string, TextMark>();
   urls: string[] = [];
   calls: string[] = [];
   fail?: string;
@@ -187,15 +187,15 @@ class FakeBackend implements ArchiveTextBackend {
   }
   async addText(a: AddText): Promise<AddTextAnswer> {
     this.calls.push('addText');
-    const m = this.marks.get(a.threadId);
+    const m = this.stored.get(a.threadId);
     if (m && a.fromSeq <= m.throughSeq) return { stale: true, throughSeq: m.throughSeq };
     for (const f of a.files) this.rows.push({ threadId: a.threadId, fromSeq: a.fromSeq, toSeq: a.toSeq, storageId: f.storageId, sha256: f.sha256 });
-    this.marks.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules });
+    this.stored.set(a.threadId, { threadId: a.threadId, throughSeq: a.toSeq, rules: a.rules });
     return { ok: true, throughSeq: a.toSeq, usage: { bytes: 0, files: this.rows.length, total: 0, cap: 700, allowance: 700 } };
   }
   async dropText(threadId: string, fromSeq: number): Promise<{ throughSeq: number }> {
     this.calls.push(`dropText ${fromSeq}`);
-    const m = this.marks.get(threadId);
+    const m = this.stored.get(threadId);
     let low = fromSeq;
     for (const r of this.rows.filter((r) => r.threadId === threadId && r.toSeq >= fromSeq)) {
       low = Math.min(low, r.fromSeq);
@@ -203,14 +203,14 @@ class FakeBackend implements ArchiveTextBackend {
     }
     this.rows = this.rows.filter((r) => !(r.threadId === threadId && r.toSeq >= fromSeq));
     const through = Math.min(m?.throughSeq ?? -1, low - 1);
-    if (through < 0) this.marks.delete(threadId);
-    else this.marks.set(threadId, { ...m!, throughSeq: through });
+    if (through < 0) this.stored.delete(threadId);
+    else this.stored.set(threadId, { ...m!, throughSeq: through });
     return { throughSeq: through };
   }
   marksCalls = 0;
   async marksPage(): Promise<{ marks: TextMark[] }> {
     this.marksCalls++;
-    return { marks: [...this.marks.values()] };
+    return { marks: [...this.stored.values()] };
   }
   get api(): ArchiveTextBackend {
     return { uploadUrl: () => this.uploadUrl(), upload: (u, b) => this.upload(u, b), addText: (a) => this.addText(a), dropText: (t, f) => this.dropText(t, f), marks: () => this.marksPage() };
@@ -248,7 +248,7 @@ test('what has settled goes up, the mark moving only once it is recorded; a seco
   const be = new FakeBackend();
   const u = uploader({ index, backend: () => be.api });
   await u.run();
-  assert.equal(be.marks.get(A)!.throughSeq, 2);
+  assert.equal(be.stored.get(A)!.throughSeq, 2);
   assert.deepEqual([...be.texts(A).values()], ['upload me', 'sure']);
   const before = be.calls.length;
   await u.run();
@@ -256,7 +256,7 @@ test('what has settled goes up, the mark moving only once it is recorded; a seco
   t.add(result('c', 'a.txt'), turnEnd);
   index.catchUp(A);
   await u.run();
-  assert.equal(be.marks.get(A)!.throughSeq, 5);
+  assert.equal(be.stored.get(A)!.throughSeq, 5);
   assert.match(be.texts(A).get(3)!, /^Bash/);
   assert.equal(u.status().state, 'up');
   assert.match(formatArchiveUpload(u.status()), /archive upload: 2 files/);
@@ -272,7 +272,7 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   const u = uploader({ index, backend: () => be.api, clock });
   be.fail = 'network';
   await u.run();
-  assert.equal(be.marks.get(A), undefined);
+  assert.equal(be.stored.get(A), undefined);
   assert.equal(u.status().state, 'error');
   // Asleep for hours (a ticket lasts one): the next look is a new URL.
   be.fail = undefined;
@@ -282,7 +282,7 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   await u.run();
   assert.equal(be.urls.length, 2);
   assert.notEqual(be.urls[0], be.urls[1]);
-  assert.equal(be.marks.get(A)!.throughSeq, 2);
+  assert.equal(be.stored.get(A)!.throughSeq, 2);
   // Over the cap: paused a while, tb status says so, then tries again.
   t.add(user('three'));
   index.catchUp(A);
@@ -293,10 +293,10 @@ test('a failed upload leaves the mark, and after a sleep goes again with a fresh
   be.fail = undefined;
   clock.t += 60_000;
   await u.run();
-  assert.equal(be.marks.get(A)!.throughSeq, 2, 'still paused');
+  assert.equal(be.stored.get(A)!.throughSeq, 2, 'still paused');
   clock.t += 20 * 60_000;
   await u.run();
-  assert.equal(be.marks.get(A)!.throughSeq, 3);
+  assert.equal(be.stored.get(A)!.throughSeq, 3);
 });
 
 test('a restart goes on from the mark in Convex, not from the start', async () => {
@@ -355,17 +355,17 @@ test('a change after upload is dropped from there and sent again; a private thre
   assert.equal(stateOf(index, A)!.redo, undefined, 'seen to');
   assert.equal(be.texts(A).get(1), 'before');
   // Scrubbed under older rules: dropped and sent again.
-  be.marks.set(A, { ...be.marks.get(A)!, rules: SCRUB_RULES_VERSION - 1 });
+  be.stored.set(A, { ...be.stored.get(A)!, rules: SCRUB_RULES_VERSION - 1 });
   const fresh = uploader({ index, backend: () => be.api, excluded: () => excluded });
   await fresh.run();
   assert.ok(be.calls.includes('dropText 0'));
-  assert.equal(be.marks.get(A)!.rules, SCRUB_RULES_VERSION);
+  assert.equal(be.stored.get(A)!.rules, SCRUB_RULES_VERSION);
   assert.equal(be.texts(A).get(1), 'before');
   // Its folder made private: nothing of it stays.
   index.exclude(A);
   excluded = [A];
   await fresh.run();
-  assert.equal(be.marks.get(A), undefined);
+  assert.equal(be.stored.get(A), undefined);
   assert.equal(be.rows.length, 0);
 });
 
@@ -375,7 +375,7 @@ test('a thread moved here uploads only what came after its move: the other runne
   t.add(user('on the other runner'), agent('its words'), { type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' }, user('here now'));
   index.catchUp(A);
   const be = new FakeBackend();
-  be.marks.set(A, { threadId: A, throughSeq: 1, rules: SCRUB_RULES_VERSION });
+  be.stored.set(A, { threadId: A, throughSeq: 1, rules: SCRUB_RULES_VERSION });
   await uploader({ index, backend: () => be.api }).run();
   assert.deepEqual(be.rows.map((r) => [r.fromSeq, r.toSeq]), [[3, 4]]);
   assert.deepEqual([...be.texts(A).keys()], [3, 4]);
@@ -407,7 +407,7 @@ test('a thread being worked on goes when its turn ends, after two minutes, or on
   u.noteEvent(A, 'turn.completed');
   await u.run();
   assert.equal(be.rows.length, 3, 'the turn over');
-  assert.equal(be.marks.get(A)!.throughSeq, 3);
+  assert.equal(be.stored.get(A)!.throughSeq, 3);
   u.close();
 });
 
@@ -459,14 +459,14 @@ test('the runner side uploads what its index holds, read back the same: never a 
     await until(async () => (await s.search(B, { query: 'plain' }).catch(() => '')).includes('11111111'), 'indexed');
     await until(async () => {
       await s.uploadNow();
-      return (be.marks.get(A)?.throughSeq ?? -1) >= 4;
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 4;
     }, 'uploaded');
     const texts = be.texts(A);
     const read = await s.range(A, { fromSeq: 1 });
     assert.ok(!texts.get(1)!.includes(SECRET), 'scrubbed');
     assert.ok(read.includes(texts.get(1)!.slice(0, 20)), 'what the index holds');
-    assert.ok(![...be.marks.keys()].includes(B), 'never the private one');
-    assert.ok(![...be.marks.keys()].includes(C), 'nor one whose folder is unread');
+    assert.ok(![...be.stored.keys()].includes(B), 'never the private one');
+    assert.ok(![...be.stored.keys()].includes(C), 'nor one whose folder is unread');
     assert.match(String(s.status()?.upload?.state), /up/);
   } finally {
     await s.close();

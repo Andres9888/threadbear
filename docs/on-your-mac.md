@@ -1176,9 +1176,19 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   and every ten minutes over the whole list of threads, dropping deleted,
   moved and private ones. One runner writes the index at a time, by
   `archive-search/writer.lock` (its process id); in an update the old
-  runner hands it over and keeps searching. Nothing leaves the Mac; search
-  results go only to the agent that asked. On Mike's 4,600 threads the file
-  is about 1.8 GB, nine tenths of the size of their events.
+  runner hands it over and keeps searching. Search results go only to the
+  agent that asked. On Mike's 4,600 threads the file is about 1.8 GB, nine
+  tenths of the size of their events. When the runner is connected to
+  Convex (API 151 or later), the writing runner also uploads that same
+  scrubbed text to your Convex deployment as compressed files
+  (`runner/src/archive-upload.ts`), a chunk of a thread at a time once its
+  tools have finished, older threads slowly, newest first. Each file goes
+  up through a one-hour upload ticket (`archive:textUploadUrl`, then
+  `archive:addText`); what's been uploaded is asked of Convex
+  (`archive:textMarks`) and kept only in memory. It stops when the
+  deployment holds 700 MiB of archive text, which `tb status` shows, and
+  a runner key uploads nothing until the owner allows it. With the
+  experiment off, nothing is uploaded.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's

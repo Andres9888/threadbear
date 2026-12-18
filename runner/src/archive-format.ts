@@ -125,7 +125,8 @@ export function readHeader(bytes: Uint8Array): { header: ArchiveHeader; blocks: 
 
 /** A block's text from its bytes (`file.subarray(start, end)`, or a range fetch of them). */
 export function blockText(z: Uint8Array): string {
-  return z.length ? new TextDecoder().decode(inflateRaw(z)) : '';
+  // A byte-order mark at the start is the text's own (a file read whole), kept as the index has it.
+  return z.length ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(inflateRaw(z)) : '';
 }
 
 // ---- Raw DEFLATE (RFC 1951), inflate only, in plain JavaScript.
