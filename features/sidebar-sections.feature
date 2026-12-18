@@ -102,7 +102,7 @@ Feature: Section headings in the sidebar
     Given the Inbox is sorted by what needs me first
     And "Ship the beta to TestFlight" comes before "Compare SQLite and plain files for the runner" in the "Inbox" section
     When I choose "Priority > High" on the row "Compare SQLite and plain files for the runner"
-    Then the thread has 1 task control named "Open #6 Compare SQLite and plain files · High priority"
+    Then the thread has 1 task control named "Open #6 Compare SQLite and plain files · High priority · Due today"
     When I sort the Inbox by priority
     Then the Inbox is sorted by priority
     And "Compare SQLite and plain files for the runner" comes before "Ship the beta to TestFlight" in the "Inbox" section
