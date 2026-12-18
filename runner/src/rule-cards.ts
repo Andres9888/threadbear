@@ -116,10 +116,6 @@ function targetLabel(rel: string, project?: RuleProject): string | undefined {
 }
 
 const quoted = (lines: string[]) => lines.map((l) => `"${l}"`).join(' and ');
-// A line it replaces, on the card: it's in the approved rules already and
-// the signed proposal names it whole, so a long one is cut to fit.
-const MAX_RETIRED = 120;
-const clip = (l: string) => (l.length > MAX_RETIRED ? `${l.slice(0, MAX_RETIRED - 1).trimEnd()}…` : l);
 
 /**
  * The ask's words for a proposal: where it goes, the lines it replaces (and
@@ -131,7 +127,8 @@ function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines' | 'replaces
   const where = targetLabel(p.targetPath, project);
   if (!where || !p.lines.length) return undefined;
   const rest = more ? ` (${more} more ${more === 1 ? 'waits' : 'wait'} in Librarian > Memory)` : '';
-  const instead = p.replaces?.length ? `, in place of ${quoted(p.replaces.map((l) => literal(clip(l))))}` : '';
+  // The lines it takes out are shown whole too: one too long for a card waits in Librarian.
+  const instead = p.replaces?.length ? `, in place of ${quoted(p.replaces.map(literal))}` : '';
   const question = `Add ${p.lines.length > 1 ? 'these rules' : 'this rule'} to ${literal(where)}${instead}${rest}: ${quoted(p.lines.map(literal))}`;
   return question.length <= MAX_QUESTION + rest.length ? { question, where } : undefined;
 }
@@ -238,7 +235,7 @@ export function settleRuleAsk(held: RuleAsk, pick: 'add' | 'skip', host: RulePro
   const res = host.settle(held.id, pick === 'add');
   if (res.ok) {
     const instead = p.replaces?.length ? `, in place of ${quoted(p.replaces)},` : '';
-    return { note: pick === 'add' ? `The user added the rule ${rule} to ${held.where}${instead} from its card.` : `The user skipped the rule ${rule} on its card, so it was dismissed and not added to ${held.where}.`, resolved: true };
+    return { note: pick === 'add' ? `The user added the rule ${rule} to ${held.where}${instead} from its card.` : `The user skipped the rule ${rule} on its card, so it was dismissed and ${held.replaces?.length ? `nothing in ${held.where} changed` : `not added to ${held.where}`}.`, resolved: true };
   }
   if (!host.change(held.id)) return { note: goneNote(held, host), resolved: true };
   return { note: `The user picked ${pick === 'add' ? 'Add' : 'Skip'} on the rule ${rule}, but it couldn't be done (${res.error ?? 'unknown error'}), so it still waits in Librarian > Memory.`, resolved: false };
@@ -251,7 +248,7 @@ function alreadyNote(held: RuleAsk): string {
 /** The note for a rule ask whose proposal went some other way (Librarian, another thread's card). */
 function goneNote(held: RuleAsk, host: RuleProposalHost): string {
   const rule = quoted(held.lines);
-  return inFile(held, host) ? `The rule ${rule} you proposed was approved outside this thread (in Librarian > Memory), so it's in ${held.where} now.` : `The rule ${rule} you proposed was dismissed outside this thread (in Librarian > Memory), so it isn't in ${held.where}.`;
+  return inFile(held, host) ? `The rule ${rule} you proposed was approved outside this thread (in Librarian > Memory), so it's in ${held.where} now.` : `The rule ${rule} you proposed was dismissed outside this thread (in Librarian > Memory), so ${held.replaces?.length ? `nothing in ${held.where} changed` : `it isn't in ${held.where}`}.`;
 }
 
 /** What a rule ask's proposal has come to, when it's no longer waiting for him: a note for the agent, or undefined while it waits. */

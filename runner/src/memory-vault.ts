@@ -98,23 +98,28 @@ function appendLines(current: string, lines: string[]): string {
 
 /**
  * `current` with `lines` in place of `replaces` (each matched by its trimmed
- * text): the new lines where the first replaced one was, with its indent, and
- * the others taken out. None of them in it, and it's appendLines.
+ * text, its first such line only): the new lines where the first replaced
+ * one was, with its indent, and the others taken out. None of them in it,
+ * and it's appendLines.
  */
 function applyLines(current: string, lines: string[], replaces: string[] = []): string {
-  const gone = new Set(replaces.map((l) => l.trim()));
   const rows = current.split('\n');
-  const at = rows.findIndex((l) => gone.has(l.trim()));
-  if (at < 0) return appendLines(current, lines);
+  const out = new Set<number>();
+  for (const r of replaces) {
+    const i = rows.findIndex((l) => l.trim() === r.trim());
+    if (i >= 0) out.add(i);
+  }
+  if (!out.size) return appendLines(current, lines);
+  const at = Math.min(...out);
   const indent = /^\s*/.exec(rows[at]!)![0];
-  const have = new Set(rows.filter((l) => !gone.has(l.trim())).map((l) => l.trim()));
+  const have = new Set(rows.filter((_l, i) => !out.has(i)).map((l) => l.trim()));
   const add: string[] = [];
   for (const l of lines) {
     if (have.has(l.trim())) continue;
     have.add(l.trim());
     add.push(indent + l.trim());
   }
-  return rows.flatMap((l, i) => (i === at ? add : gone.has(l.trim()) ? [] : [l])).join('\n');
+  return rows.flatMap((l, i) => (i === at ? add : out.has(i) ? [] : [l])).join('\n');
 }
 
 const SIG_CONTEXT = 'threadbear-memory-vault-v1\n';
@@ -1068,6 +1073,7 @@ export class MemoryVault {
     const have = new Set(current.split('\n').map((l) => l.trim()));
     const replaces = [...new Set(rawReplaces.map((l) => l.trim()))];
     if (!replaces.every((l) => isLine(l) && have.has(l))) return { outcome: 'rejected', path: rel, reason: 'Each line it replaces must be a line of the file as it is.' };
+    if (lines.some((l) => replaces.includes(l))) return { outcome: 'rejected', path: rel, reason: 'A rule can not replace itself.' };
     const after = applyLines(current, lines, replaces);
     const limit = isGlobalRulesPath(rel) ? MAX_RULES_BODY : MAX_MEMORY_FILE;
     if (Buffer.byteLength(after, 'utf8') > limit) return { outcome: 'rejected', path: rel, reason: `File exceeds the ${limit}-byte limit.` };
@@ -3099,15 +3105,18 @@ function checkRuleTopicName(vault: MemoryVault, topic: string): void {
  * One that names no line, or several, is refused.
  */
 function replacedLines(current: string, raw: string | string[] | undefined, where: string): string[] {
-  const asked = (typeof raw === 'string' ? [raw] : (raw ?? [])).map((q) => q.trim()).filter(Boolean);
-  const rows = [...new Set(current.split('\n').map((l) => l.trim()).filter(Boolean))];
+  const asked = (typeof raw === 'string' ? [raw] : (raw ?? [])).map((q) => q.trim());
+  const rows = current.split('\n').map((l) => l.trim()).filter(Boolean);
   if (asked.length > 5) throw new Error('replaces names at most 5 lines, so nothing was proposed.');
+  if (asked.some((q) => !q)) throw new Error('replaces has an empty entry, so nothing was proposed: name each old line.');
   const out: string[] = [];
   for (const q of asked) {
     if (/[\r\n\u2028\u2029]/.test(q)) throw new Error('Each of replaces must be one line, so nothing was proposed.');
+    // Exact first, then without its list marker, then a part; a line in the file twice counts twice.
     const bare = q.replace(/^[-*+]\s+/, '');
-    const exact = rows.filter((l) => l === q || l.replace(/^[-*+]\s+/, '') === bare);
-    const hits = exact.length ? exact : rows.filter((l) => l.includes(q));
+    const exact = rows.filter((l) => l === q);
+    const unmarked = exact.length ? exact : rows.filter((l) => l.replace(/^[-*+]\s+/, '') === bare);
+    const hits = unmarked.length ? unmarked : rows.filter((l) => l.includes(q));
     if (!hits.length) throw new Error(`replaces "${oneLine(q, 80)}" matches no line in ${where}, so nothing was proposed. Give the old line's exact text, or a part only it has.`);
     if (hits.length > 1) throw new Error(`replaces "${oneLine(q, 80)}" matches ${hits.length} lines in ${where} (${hits.slice(0, 3).map((l) => `"${oneLine(l, 60)}"`).join(', ')}), so nothing was proposed. Give more of the one you mean.`);
     if (!out.includes(hits[0]!)) out.push(hits[0]!);

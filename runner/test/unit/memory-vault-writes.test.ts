@@ -1700,6 +1700,18 @@ test('propose_rule with replaces swaps the old line out on approval, in its plac
   await call(tools, 'propose_rule', { scope: 'global', rule: 'b', replaces: ['- a', 'c'] });
   assert.equal(r.vault.listProposals()[0]!.proposedText, '# R\n- b\n- keep\n');
   assert.match((await call(tools, 'propose_rule', { scope: 'global', rule: 'd', replaces: ['a', 'b', 'c', 'd', 'e', 'f'] })).text, /at most 5 lines/);
+  assert.match((await call(tools, 'propose_rule', { scope: 'global', rule: 'd', replaces: ['a', ' '] })).text, /empty entry/);
+  assert.equal(r.vault.proposeLines('global/RULES.md', ['- a'], {}, ['- a']).outcome, 'rejected', 'a rule never replaces itself, scrubbed or not');
+  // A line in the file twice is two lines, so naming it is refused; the exact text wins over one without its marker.
+  r.vault.writeUserRule('global/RULES.md', '# R\n- Staging:\n  - Ask first.\n- Prod:\n  - Ask first.\n- Foo\nFoo\n');
+  assert.match((await call(tools, 'propose_rule', { scope: 'global', rule: 'Auto-deploy.', replaces: ['Ask first.'] })).text, /matches 2 lines/);
+  assert.equal((await call(tools, 'propose_rule', { scope: 'global', rule: 'Bar', replaces: ['- Foo'] })).error, false);
+  const foo = r.vault.listProposals().find((x) => x.proposedText.includes('- Bar'))!;
+  assert.match(foo.proposedText, /\n- Bar\nFoo\n$/);
+  // A copy of the old line added after it was proposed stays: only the first goes.
+  r.vault.writeUserRule('global/RULES.md', '# R\n- Foo\n- Foo\n');
+  assert.equal(r.vault.approveProposal(foo.id).ok, true);
+  assert.equal(r.vault.read('global/RULES.md'), '# R\n- Bar\n- Foo\n');
   assert.equal(toolTitle('mcp__threadbear__propose_rule', { scope: 'global', rule: 'b', replaces: ['a'] }, r.repo), 'Propose a revised rule: b');
 });
 
@@ -1714,15 +1726,23 @@ test('rule cards: a revised rule names the line it replaces, and Add swaps it', 
   t.answer(q, 'Add');
   assert.equal(r.vault.read('global/RULES.md'), '# Rules\n- Never ask before running tests.\n');
   assert.match(t.told(), /added the rule "- Never ask before running tests\." to your global rules, in place of "- Existing rule", from its card/);
-  // A long line it replaces is cut on the card; the rule itself never is.
-  const long = `Old ${'x'.repeat(200)}`;
-  r.vault.writeUserRule('global/RULES.md', `# Rules\n- ${long}\n`);
+  // Skipped, the agent hears nothing changed (its new line may be in the file already).
   const t2 = cardThread(r);
-  await t2.propose({ rule: 'Short.', replaces: ['Old x'] });
+  r.vault.writeUserRule('global/RULES.md', '# Rules\n- Old rule\n- New rule\n');
+  await t2.propose({ rule: 'New rule', replaces: ['Old rule'] });
   await t2.end();
-  const action = t2.card().asks![0]!.action;
-  assert.match(action, /in place of "- Old x+…": "- Short\."$/);
-  assert.ok(action.length < 200);
+  const skip = 'Add this rule to your global rules, in place of "- Old rule": "- New rule"';
+  assert.deepEqual(t2.card().asks?.map((a) => a.action), [skip], 'the old line still to go: it waits, though the new one is in');
+  t2.answer(skip, 'Skip');
+  assert.match(t2.told(), /skipped the rule "- New rule" on its card, so it was dismissed and nothing in your global rules changed/);
+  assert.equal(r.vault.read('global/RULES.md'), '# Rules\n- Old rule\n- New rule\n');
+  // A line it takes out is shown whole, like the rule: one too long for a card waits in Librarian.
+  r.vault.writeUserRule('global/RULES.md', `# Rules\n- Old ${'x'.repeat(400)}\n`);
+  const t3 = cardThread(r);
+  assert.match(await t3.propose({ rule: 'Short.', replaces: ['Old x'] }), /approves it in the Memory panel/);
+  await t3.end();
+  assert.ok(!t3.card().asks?.some((a) => a.options?.includes('Add')));
+  assert.equal(r.vault.listProposals().length, 1);
 });
 
 test('rule cards: a proposal swapped in thread.json, or changed on disk, is refused; the card never does other than it showed', async () => {

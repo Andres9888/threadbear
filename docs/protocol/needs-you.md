@@ -914,7 +914,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
 - **Rule asks.** With the memoryVault experiment on, each rule the agent proposed with `propose_rule`
   that turn gets an ask the runner adds after all the agent's own, in the room left (at most three; none for a tainted thread),
   worded from the signed proposal (`Add this rule to <where>: "<line>"`, or for a revision `Add this rule to <where>, in place of "<old line>": "<line>"`
-  with each old line cut at 120 characters, the lines Markdown-escaped, options `Add` and `Skip`),
+  every line shown whole and Markdown-escaped, so one too long for a card waits in Librarian; options `Add` and `Skip`),
   so the card needs Mike. Add or Skip in `answers` approves or dismisses it once the ask's signed binding holds and the proposal is what it showed (no Add from a phone view the scrubbing changed);
   settled in Librarian or already in the rules, the ask is `resolved`. More in runner/src/experiments/memoryVault.md.
 - **Asks settled elsewhere.** An ask on an idle inbox thread's open card
