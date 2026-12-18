@@ -413,35 +413,61 @@ stops offering Agent Archive's thread search.
    `archiveSearch` (runner/src/experiments/archiveSearch.md). What
    turned out different:
    - On the replay, built from the real threads folder by the runner's
-     own code (scrubbed, withheld tools left out, `blobs/` text whole):
-     opened threads 89.9% in the top ten and 93.7% in the top twenty with
-     the recency lean (the plan's 92.4% and 94.9%), 86.1% and 92.4%
-     without it (87.3% and 94.9%); agreement 81.9% at ten with the lean
-     and 80.9% without (83.1% and 82.1%). Within 3 points everywhere. Where
-     the measured design found a thread this doesn't, the answer was in
-     a tool now withheld as reading a secret file, or the thread came
-     just outside the top ten.
-   - The index is 0.79 GB for 4,572 threads, 38% of the event text and
-     not 28.8%: it also keeps each event's time, kind, tool and byte
-     offset, as the text itself isn't copied (a snippet is read from
-     `events.ndjson` again). Building all of it took 13.5 minutes of
-     one core at background priority, nearly all of it the scrubbing,
-     and the runner gives it at most half a core, so about half an hour
-     on the M5.
-   - Searches with many common words are slow: a ranked search with
-     snippets took a median of 0.5 seconds, 2.2 at the 95th percentile
-     and 10.6 at worst (exact mode 0.05, 0.3 and 2.9), all at background
-     priority on the M5, as SQLite scores every event holding any of the
-     words. Leaving out words in more than one event in ten (test 4's
-     lever) is the fix if agents notice. Past the 20,000 best by BM25,
-     events take their place as read rather than strictly by the lean.
+     own code (scrubbed, withheld tools left out, `blobs/` text whole,
+     common words left out): opened threads 88.6% in the top ten and
+     93.7% in the top twenty with the recency lean (the plan's 92.4% and
+     94.9%), 83.5% and 92.4% without it (87.3% and 94.9%); agreement
+     81.7% at ten with the lean and 79.8% without (83.1% and 82.1%).
+     Before the review fixes below it was 89.9%, 93.7% and 81.9%. Where
+     the measured design found a thread this doesn't, the answer was in a
+     tool now withheld as reading a secret file, or the thread came just
+     outside the top ten.
+   - Each event is scrubbed whole before anything is cut from it (as full
+     sync's `prepareBody`), a tool's input field by field
+     (`scrubEveryString`), and the scrubbed text is kept, compressed, in a
+     `rows` table beside the full-text index: snippets and read_thread's
+     ranges are cut from it, masked again with the values known at answer
+     time, and nothing is read from `events.ndjson` again to answer. A
+     blob goes in whole however big, as pieces of one event of about 1 MB,
+     each cut where scrubbing either side apart gives what scrubbing them
+     together does (the cross-lab review found cutting raw text first let
+     a secret after `Bearer` or inside a key block through).
+   - The index is 1.8 GB for 4,610 threads, about nine tenths of the
+     event text: 0.79 GB of words (38%, not the plan's 28.8%, as it keeps
+     each event's time, kind and tool too) and 0.90 GB of scrubbed text.
+     Building all of it took 20 minutes of one core at background
+     priority, nearly all of it the scrubbing, and the runner gives it at
+     most half a core, so about forty minutes on the M5.
+   - Words in more than one event in ten are left out of a ranked search
+     that has rarer ones (312 of the 595 replayed searches), which the
+     answer says. With that, a ranked search with snippets took a median
+     of 0.36 seconds, 0.84 at the 95th percentile and 1.5 at worst (exact
+     mode 0.06, 0.22 and 0.78), at background priority on the M5. Every
+     search also stops after four seconds with what it has, and says so;
+     none did on the replay. Past the 20,000 best by BM25, events take
+     their place as read rather than strictly by the lean. Searches run
+     in a worker of their own, beside the one that writes.
+   - A tool goes in only once it has finished (or its turn ended), so a
+     later diff of a secret file can still hold it back; a thread's
+     withhold state is read again from its start after a restart, in
+     slices. Threads in a private folder, a worktree of one, or one that
+     came from one aren't indexed. A thread started from outside or at
+     another runner's request gets neither tool (read_thread without
+     fromSeq already let any thread read any thread's recent messages,
+     and still does). Both tools check the experiment at each call.
+   - One runner writes the index at a time (`archive-search/writer.lock`);
+     in a handover the draining runner stops writing, keeps answering its
+     agents' searches, and the new runner indexes the threads it keeps. A
+     worker that fails is started again with backoff, a thread whose
+     indexing fails is tried again and counted, and `tb status` says when
+     the index is down.
    - A search_threads answer isn't indexed (it would make every thread
      that searched for a word look like one about it); a read_thread
      answer is, as dropping those cost 3 of 79 opened threads.
    - A secret learned after its text was indexed stays in the index's
-     words until the thread is indexed again, but never reaches an
-     agent: snippets and reads are scrubbed again as they're shown. The
-     purge is stage 3's.
+     words until the thread is indexed again, so a search for it can
+     still find the thread, but the value itself never reaches an agent:
+     what's shown is masked again as it's shown. The purge is stage 3's.
 2. **Text to Convex.** The older plan's stage 1 with the changes under
    "The files", after test 1.
 3. **Index segments and the search action, the main Mac's threads

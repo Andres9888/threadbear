@@ -8,8 +8,10 @@
 //
 // Each event's text is scrubbed whole before anything is cut from it (as
 // full sync's prepareBody), and the scrubbed text is what's kept: the
-// full-text table holds only its words, and `texts` a compressed copy that
-// snippets and read_thread's ranges are cut from. Nothing is ever read again
+// full-text table holds only its words, and `rows` each event's time, kind
+// and tool with a compressed copy of the text that snippets and
+// read_thread's ranges are cut from. `rows` is also how a range of a thread
+// is found: FTS5 reads every row for a range of ids, a plain table doesn't. Nothing is ever read again
 // from the thread's own files to answer. A cut tool result's whole text
 // (its blob) goes in as several pieces of one event, each scrubbed whole
 // with its edges checked, so a blob of any size is read in bounded memory.
@@ -28,7 +30,7 @@ import { DocBuilder, exactMatch, fold, inputText, rankedMatch, RECENCY_BOOST, re
 import { SCRUB_RULES_VERSION, scrubEveryString } from './redaction.ts';
 
 // Bumped when what a document holds changes: the index is built again.
-const FORMAT = 2;
+const FORMAT = 3;
 const THREAD = 2 ** 32;
 // Pieces an event can have, and so the most seqs a thread can have here.
 const PIECES = 256;
@@ -122,14 +124,14 @@ export class ArchiveIndex {
     const have = (this.db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value?: string } | undefined)?.value;
     if (have !== want) {
       // Another format, or text scrubbed under other rules: built again.
-      this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS threads;');
+      this.db.exec('DROP TABLE IF EXISTS docs_v; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS texts; DROP TABLE IF EXISTS rows; DROP TABLE IF EXISTS threads;');
     }
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS threads(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, cuts TEXT NOT NULL DEFAULT '', first_ts INTEGER, last_ts INTEGER, ino TEXT, mark TEXT, size INTEGER NOT NULL DEFAULT -1, mtime REAL NOT NULL DEFAULT -1)`,
     );
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, ts UNINDEXED, kind UNINDEXED, tool UNINDEXED, content='', contentless_delete=1, contentless_unindexed=1, tokenize='unicode61')`);
     this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_v USING fts5vocab(docs, 'row')`);
-    this.db.exec('CREATE TABLE IF NOT EXISTS texts(id INTEGER PRIMARY KEY, z BLOB NOT NULL)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, z BLOB)');
     this.write("INSERT OR REPLACE INTO meta(key, value) VALUES('format', ?)", want);
   }
 
@@ -195,8 +197,7 @@ export class ArchiveIndex {
     if (!r) return;
     this.db.exec('BEGIN');
     try {
-      this.write('DELETE FROM docs WHERE rowid BETWEEN ? AND ?', r.n * THREAD, r.n * THREAD + THREAD - 1);
-      this.write('DELETE FROM texts WHERE id BETWEEN ? AND ?', r.n * THREAD, r.n * THREAD + THREAD - 1);
+      this.dropRows(r.n * THREAD, r.n * THREAD + THREAD - 1);
       this.write('DELETE FROM threads WHERE n = ?', r.n);
       this.db.exec('COMMIT');
     } catch (e) {
@@ -208,9 +209,13 @@ export class ArchiveIndex {
   private dropSeqs(base: number, from: number, to: number): void {
     const lo = base + Math.max(0, from) * PIECES;
     const hi = base + Math.min(MAX_SEQ, to) * PIECES + PIECES - 1;
-    if (hi < lo) return;
-    this.write('DELETE FROM docs WHERE rowid BETWEEN ? AND ?', lo, hi);
-    this.write('DELETE FROM texts WHERE id BETWEEN ? AND ?', lo, hi);
+    if (hi >= lo) this.dropRows(lo, hi);
+  }
+
+  // Each row's own delete: FTS5 would read the whole table for a range.
+  private dropRows(lo: number, hi: number): void {
+    for (const r of this.read('SELECT id FROM rows WHERE id BETWEEN ? AND ?').all(lo, hi) as { id: number }[]) this.write('DELETE FROM docs WHERE rowid = ?', r.id);
+    this.write('DELETE FROM rows WHERE id BETWEEN ? AND ?', lo, hi);
   }
 
   /**
@@ -322,12 +327,13 @@ export class ArchiveIndex {
 
   private insert(rowid: number, body: string, ts: number, kind: string, tool: string | undefined): void {
     this.write('INSERT OR REPLACE INTO docs(rowid, body, ts, kind, tool) VALUES (?, ?, ?, ?, ?)', rowid, body, ts, kind, tool ?? null);
-    if (body) this.write('INSERT OR REPLACE INTO texts(id, z) VALUES (?, ?)', rowid, zlib.deflateRawSync(body, { level: 6 }));
+    this.write('INSERT OR REPLACE INTO rows(id, ts, kind, tool, z) VALUES (?, ?, ?, ?, ?)', rowid, ts, kind, tool ?? null, body ? zlib.deflateRawSync(body, { level: 6 }) : null);
   }
 
   private put(id: string, base: number, doc: RawDoc): void {
     const at = base + doc.seq * PIECES;
-    this.dropSeqs(base, doc.seq, doc.seq);
+    // In already (a tool given out at its turn's end, now withheld): out first, every piece.
+    if (this.read('SELECT 1 AS x FROM rows WHERE id BETWEEN ? AND ? LIMIT 1').get(at, at + PIECES - 1)) this.dropSeqs(base, doc.seq, doc.seq);
     if (doc.kind === 'withheld') {
       this.insert(at, '', doc.ts, `withheld:${doc.reason ?? ''}`, doc.tool);
       return;
@@ -421,8 +427,8 @@ export class ArchiveIndex {
   // A piece's scrubbed text as kept, with the values known now masked over
   // the whole of it (and a value across its edges, from the pieces either side).
   private textAt(rowid: number): string {
-    const z = this.read('SELECT z FROM texts WHERE id = ?').get(rowid) as { z: Uint8Array } | undefined;
-    if (!z) return '';
+    const z = this.read('SELECT z FROM rows WHERE id = ?').get(rowid) as { z: Uint8Array | null } | undefined;
+    if (!z?.z) return '';
     const text = zlib.inflateRawSync(z.z).toString('utf8');
     const piece = rowid % PIECES;
     const before = piece > 0 ? this.rawText(rowid - 1).slice(-AROUND) : '';
@@ -431,8 +437,8 @@ export class ArchiveIndex {
   }
 
   private rawText(rowid: number): string {
-    const z = this.read('SELECT z FROM texts WHERE id = ?').get(rowid) as { z: Uint8Array } | undefined;
-    return z ? zlib.inflateRawSync(z.z).toString('utf8') : '';
+    const z = this.read('SELECT z FROM rows WHERE id = ?').get(rowid) as { z: Uint8Array | null } | undefined;
+    return z?.z ? zlib.inflateRawSync(z.z).toString('utf8') : '';
   }
 
   private threadNumbers(): { n: Map<string, number>; id: Map<number, string> } {
@@ -510,7 +516,7 @@ export class ArchiveIndex {
     // final place. When scores are close that can mean reading very many,
     // so past EXACT_READS the rest go in as read. More are asked for only
     // when those aren't enough threads, and not once it's late.
-    const cols = this.read('SELECT ts, kind, tool FROM docs WHERE rowid = ?');
+    const cols = this.read('SELECT ts, kind, tool FROM rows WHERE id = ?');
     const boost = 1 + RECENCY_BOOST;
     for (let rows = FIRST_ROWS; ; rows *= 10) {
       const params: (number | string)[] = [q.match];
@@ -632,7 +638,7 @@ export class ArchiveIndex {
     const base = r.n * THREAD;
     const lo = base + Math.max(0, fromSeq) * PIECES;
     const hi = base + Math.min(MAX_SEQ, toSeq) * PIECES + PIECES - 1;
-    const rows = this.read('SELECT rowid, ts, kind, tool FROM docs WHERE rowid BETWEEN ? AND ? ORDER BY rowid').all(lo, hi) as DocRow[];
+    const rows = this.read('SELECT id AS rowid, ts, kind, tool FROM rows WHERE id BETWEEN ? AND ? ORDER BY id').all(lo, hi) as DocRow[];
     const out: RangeEvent[] = [];
     let used = 0;
     for (let i = 0; i < rows.length; ) {

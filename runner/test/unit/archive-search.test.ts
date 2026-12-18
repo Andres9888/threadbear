@@ -195,7 +195,7 @@ test("a cut tool result is indexed whole from the thread's blobs, past 8 MB, in 
   assert.match(hit.threads[0].hits[0].snippet, /capybara/);
   assert.equal(index.search({ query: 'narwhal' }).threads.length, 0, 'a path outside blobs/ is never read');
   assert.equal(index.search({ query: SECRET, mode: 'exact' }).threads.length, 0);
-  const pieces = (index.db.prepare('SELECT count(*) AS c FROM texts').get() as { c: number }).c;
+  const pieces = (index.db.prepare('SELECT count(*) AS c FROM rows WHERE z IS NOT NULL').get() as { c: number }).c;
   assert.ok(pieces >= 10, `${pieces} pieces`);
   // Read through the whole of it: every character, never the secret.
   let text = '';

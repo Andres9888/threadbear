@@ -124,8 +124,8 @@ With the [Thread search](#experiments) experiment on, agents can search
 every word of this computer's threads, tool output included, with
 `search_threads`, and open what they find with `read_thread`. Ask one
 "find the thread where we fixed the land queue" and it looks there. Text is
-scrubbed of secrets first, and only this computer's threads are searched
-for now.
+scrubbed of secrets first, threads in a folder marked private are left
+out, and only this computer's threads are searched for now.
 
 ### What a row tells you
 

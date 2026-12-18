@@ -1159,19 +1159,26 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   the archive's own command, as a tool server. It never reads the
   archive's credentials.
 - **Thread search** (`runner/src/archive-search.ts`, the experiment
-  archiveSearch, off unless you turn it on): a worker thread in the runner
-  keeps a SQLite full-text index of this runner's own threads in
-  `archive-search/index.db` in the data folder. It reads each thread's
-  `events.ndjson` and the cut tool results in its `blobs/`, and indexes
-  their text only after the same secret scrubbing as the Convex mirror
-  (your `.env` values and the shape rules), leaving out tools whose output
-  is never uploaded. New events go in a couple of seconds after they're
-  written; threads from before are indexed in the background, newest
-  first, resting as long as it works so it uses at most half a core. It
-  looks every minute whether the experiment is on, and every ten minutes
-  over the whole list of threads, dropping deleted and moved ones. Nothing
-  leaves the Mac; search results go only to the agent that asked. On
-  Mike's 4,500 threads the file is about 40% of the size of their events.
+  archiveSearch, off unless you turn it on): two worker threads in the
+  runner keep a SQLite full-text index of this runner's own threads in
+  `archive-search/index.db` in the data folder, one writing it and one
+  answering searches. It reads each thread's `events.ndjson` and the cut
+  tool results in its `blobs/`, scrubs each event's text whole with the
+  same secret scrubbing as the Convex mirror (your `.env` values and the
+  shape rules), and keeps the scrubbed text, compressed, beside its words:
+  searches and reads are cut from that copy and masked again with the
+  values known then. Tools whose output is never uploaded are left out, a
+  tool goes in only once it has finished, and threads in a folder marked
+  private (or a worktree of one) aren't read at all. New events go in a
+  couple of seconds after they're written; threads from before are indexed
+  in the background, newest first, resting as long as it works so it uses
+  at most half a core. It looks every minute whether the experiment is on,
+  and every ten minutes over the whole list of threads, dropping deleted,
+  moved and private ones. One runner writes the index at a time, by
+  `archive-search/writer.lock` (its process id); in an update the old
+  runner hands it over and keeps searching. Nothing leaves the Mac; search
+  results go only to the agent that asked. On Mike's 4,600 threads the file
+  is about 1.8 GB, nine tenths of the size of their events.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
   and your own, in `~/ThreadbearThreads/recipes` (runner.json's
