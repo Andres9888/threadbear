@@ -1024,10 +1024,11 @@ struct MessageView: View {
 
     var body: some View {
         switch message.role {
-        case .user where folds && !open && message.isFromSchedule:
-            // A schedule's: a calendar pill on a line, like a note's, that
-            // opens the whole message.
-            NoteRow(pill: NotePill(schedule: ScheduledHeader(message.text)?.title ?? "Sent by a schedule", gist: message.gist), at: message.at) { open = true }
+        case .user where folds && message.isFromSchedule:
+            // A schedule's: a blue "Scheduled message" pill on a line, like a
+            // note's, that opens into a note's box with the message in it
+            // (Mike, 19 Dec 2026, option A of review 8e97aa7f).
+            NoteRow(scheduled: message)
         case .user where folds && !open:
             FoldedMessageLine(message: message) { open = true }
         case .user where message.agentHeader != nil:
