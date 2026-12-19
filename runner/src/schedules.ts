@@ -2646,8 +2646,14 @@ export class Scheduler {
       rec.nextRunAt = rec.at;
       return;
     }
-    const t = nextRun(parseCron(rec.cron!), this.clock.now(), rec.timezone ?? this.zone());
-    if (t !== undefined) rec.nextRunAt = new Date(t).toISOString();
+    // Edits validate the rule up front, but a synced row can come back
+    // redacted. Record the run already due without scheduling another.
+    try {
+      const nextMs = nextRun(parseCron(rec.cron ?? ''), this.clock.now(), rec.timezone ?? this.zone());
+      if (nextMs !== undefined) rec.nextRunAt = new Date(nextMs).toISOString();
+    } catch {
+      this.log.warn('Cannot schedule another run until the repeat rule or time zone is corrected', { scheduleId: rec.id });
+    }
   }
 
   private finish(rec: ScheduleRecord): void {

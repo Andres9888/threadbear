@@ -1349,6 +1349,33 @@ test('two updates at once both land: a rename after a lowering keeps it lowered'
   sched.stop();
 });
 
+for (const field of ['cron', 'timezone'] as const) {
+  test(`a damaged ${field} leaves other schedules running and can be repaired`, async (t) => {
+    const h = makeHarness();
+    const b = fakeBackend(h.clock, [LAPTOP]);
+    const sched = backendScheduler(h);
+    t.after(() => sched.stop());
+    await sched.attach(b.for('laptop', LAPTOP.id));
+    await tick();
+    const first = await sched.create({ text: 'First', cron: '* * * * *', accountId: 'claude-3' });
+    const second = await sched.create({ text: 'Second', cron: '*/2 * * * *', accountId: 'claude-3' });
+    b.rows.get(first.id)![field] = 'unreadable';
+    b.push();
+    await tick();
+    h.clock.advance(MIN);
+    await tick();
+    assert.ok(b.rows.get(first.id)?.lastRun);
+    assert.equal(b.rows.get(first.id)?.nextRunAt, undefined);
+    h.clock.advance(MIN);
+    await tick();
+    assert.ok(b.rows.get(second.id)?.lastRun);
+    assert.ok(b.rows.get(second.id)?.nextRunAt);
+    await assert.rejects(sched.update({ scheduleId: first.id, cron: 'bad' }), /5 fields/);
+    await sched.update({ scheduleId: first.id, cron: '@daily', timezone: 'UTC' });
+    assert.ok(b.rows.get(first.id)?.nextRunAt);
+  });
+}
+
 test('meeting a backend moves schedules.json up once, then the file is only its copy', async () => {
   const h = makeHarness();
   const { thread } = idleThread(h);
