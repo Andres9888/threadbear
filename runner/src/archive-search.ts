@@ -62,7 +62,7 @@ export type ArchiveRequest = { id: number } & (
 );
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number };
 // tb status's: whether it's up, and how far it's got.
-// `segments`: 'tooOld' when the backend can't give thread numbers yet (API 153), so no index segment is built.
+// `segments`: 'tooOld' when the backend can't give thread numbers yet (API 154), so no index segment is built.
 export type ArchiveStatus = { on: true; state: 'up' | 'starting' | 'down' | 'waiting'; error?: string; upload?: UploadStatus; segments?: 'tooOld' } & Partial<ArchiveStats>;
 export type ArchiveReply =
   | { id: number; ok: true; value: unknown }
@@ -103,7 +103,7 @@ const STUCK_MS = 10_000;
 const BUILD_MS = 30 * 60_000;
 const NUMS_A_CALL = 200;
 const BUILD_TRIES = 3;
-const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 153 (it deploys with the next update)';
+const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
 // Starting a worker again after it failed: 1 s, doubling, up to 5 minutes.

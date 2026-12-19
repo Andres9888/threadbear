@@ -2259,7 +2259,7 @@ async function main(): Promise<void> {
     }
   };
   // tb archive build (docs/protocol/connection.md, "archive.build"): a trial
-  // build of the archive's index segments, its sizes and timings (API 153).
+  // build of the archive's index segments, its sizes and timings (API 154).
   methods['archive.build'] = async (p) => {
     const { at, keep } = (p ?? {}) as { at?: unknown; keep?: unknown };
     if (at !== undefined && (typeof at !== 'number' || !Number.isFinite(at))) throw new RpcError(ErrorCode.badParams, 'at must be a time in ms');

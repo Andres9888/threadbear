@@ -1319,7 +1319,7 @@ export class ArchiveIndex {
         const old = this.read('SELECT through, high, rev, holes FROM confirmed WHERE id = ?').get(given.id) as { through: number; high: number | null; rev: number; holes: string | null } | undefined;
         const oldHoles = old?.holes ? (JSON.parse(old.holes) as Hole[]) : [];
         // Only an answer about this runner's own mark says what Convex
-        // holds of it: one of 153 or later always carries `rev` for that,
+        // holds of it: one of 154 or later always carries `rev` for that,
         // and never for another runner's (a mid-move answer, a stale one
         // about a mark not ours). One without that says only "nothing" (-1,
         // no mark at all), which is only ever less.

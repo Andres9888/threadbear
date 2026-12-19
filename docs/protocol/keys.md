@@ -443,7 +443,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
 | `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152) |
-| `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; API 153, a runner's segment build) |
+| `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; API 154, a runner's segment build) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
 | `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
@@ -879,7 +879,7 @@ runner, the phone and the website never do, and see no change.
   each time), stamped on its files and the mark, and the thread gets a
   number (`num`) if it has none; `ok` says both, with the mark's `holes`
   (`[]` for none), and `stale` says the same of the mark when it's the
-  caller's (API 153). An index upload can't be
+  caller's (API 154). An index upload can't be
   named as a stretch's text (`forbidden`).
 - **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq,
   keep? })` deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
@@ -974,13 +974,13 @@ runner, the phone and the website never do, and see no change.
   A mark's `holes` are every seq up to it the archive doesn't hold; one
   with `mixed` (two joined past 100) may hold some stored text after all,
   so a reader looks for files there before calling it missing.
-- **Numbers (stage 3, API 153).** `archive:nums({ key,
+- **Numbers (stage 3, API 154).** `archive:nums({ key,
   runnerId, threadIds })`: the numbers of up to 200 threads (deduped),
   only those with a mark of the caller's, each made the first time it's
   asked and never given to another thread. A move keeps a thread's
   number; a clear or purge deletes it. A runner asks for the threads a
   segment build needs that it has no number for (`tb archive build`),
-  only of a backend at API 153 or later.
+  only of a backend at API 154 or later.
 - **Lifecycle.** `archiveText` is among the tables a thread clear empties
   (its files and bytes go too, and its mark) and a move carries to the new
   runner, charged to that runner's archive allowance; one with no room for

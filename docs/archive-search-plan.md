@@ -939,7 +939,7 @@ stops offering Agent Archive's thread search.
      margin, pictures and a move) doesn't hold while a replaced index set
      and its replacement both exist: piece B decides the ceiling or the
      order of deletes before it uploads an index.
-   - A3 (19 Dec, API 153): the rest of piece A, the runner's side up to
+   - A3 (19 Dec, API 154): the rest of piece A, the runner's side up to
      segments on disk. Built:
      - The segment format (`archive-segment.ts`, writer in
        `archive-segment-build.ts`) as outlined: 2 KiB dictionary slots
@@ -992,8 +992,8 @@ stops offering Agent Archive's thread search.
        and, found clean, stamped at `buildGen`, never above. A thread
        with no number yet is left out and counted; a period with no words
        writes no segment.
-     - Thread numbers come from `archive:nums`, called only from API 153;
-       against 152 nothing is built and `tb status` says so.
+     - Thread numbers come from `archive:nums`, called only from API 154;
+       against 153 or older nothing is built and `tb status` says so.
      - Only `tb archive build [--period <date>] [--keep <dir>]` and tests
        start a build, and a finished build is thrown away with its days
        still dirty: step 3 (Convex's live segments, `builtRev` is 0 until

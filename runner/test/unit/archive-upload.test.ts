@@ -727,7 +727,7 @@ test('the runner side uploads what its index holds, read back the same: never a 
   }
 });
 
-test('tb archive build: against a 152 backend nothing is built and status says why; from 153 it builds what went up, with the numbers Convex gives', async () => {
+test('tb archive build: against a 153 backend nothing is built and status says why; from 154 it builds what went up, with the numbers Convex gives', async () => {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');
   new Thread(threadsDir, A).add(user('plain words about a zebrafish'), agent('noted'), turnEnd);
@@ -756,8 +756,8 @@ test('tb archive build: against a 152 backend nothing is built and status says w
       return (be.stored.get(A)?.throughSeq ?? -1) >= 3;
     }, 'uploaded');
     assert.equal(s.status()?.segments, 'tooOld');
-    assert.match(formatArchiveSearch(s.status()!), /archive index segments: none built: the Convex backend is older than API 153/);
-    await assert.rejects(s.build(), /older than API 153/);
+    assert.match(formatArchiveSearch(s.status()!), /archive index segments: none built: the Convex backend is older than API 154/);
+    await assert.rejects(s.build(), /older than API 154/);
     api = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => (asked.push(ids), ids.map((threadId) => ({ threadId, num: 7 }))) };
     assert.equal(s.status()?.segments, undefined);
     const keep = path.join(tmpDir(), 'kept');
@@ -2861,7 +2861,7 @@ test("an older-rules drop Convex refuses keeps its count and reads the marks ear
   assert.ok(be.marksCalls <= again + 1 + 2, `${be.marksCalls - again} reads in two hours`);
 });
 
-test("the upload against a backend with stage 3's groundwork: the new answer fields change nothing, and it never asks for numbers (a build does, from 153)", async () => {
+test("the upload against a backend with stage 3's groundwork: the new answer fields change nothing, and it never asks for numbers (a build does, from 154)", async () => {
   const run = async (extra: boolean) => {
     const clock = { t: T0 };
     const { index, threadsDir } = setup();
@@ -2910,8 +2910,10 @@ test("the upload against a backend with stage 3's groundwork: the new answer fie
   assert.deepEqual(stage3, plain);
   assert.ok(!plain.used.includes('nums'), plain.used.join());
   assert.ok(plain.calls.includes('dropText 0') && plain.calls.includes('dropText 1'), plain.calls.join());
-  // The runner's Convex client has the call only for a backend of 153 or later.
-  assert.match(fs.readFileSync(new URL('../../src/sync.ts', import.meta.url), 'utf8'), /backendApiVersion >= ARCHIVE_NUMS_API_VERSION \? \{ nums: .*'archive:nums'/);
+  // The runner's Convex client has the call only for a backend of 154 or later: a 153 one is old.
+  const sync = fs.readFileSync(new URL('../../src/sync.ts', import.meta.url), 'utf8');
+  assert.match(sync, /backendApiVersion >= ARCHIVE_NUMS_API_VERSION \? \{ nums: .*'archive:nums'/);
+  assert.match(sync, /const ARCHIVE_NUMS_API_VERSION = 154;/);
 });
 
 test("every answer of Convex's reaches the index (confirm): an ok with its stretch, and after a lost answer the next marks read", async () => {

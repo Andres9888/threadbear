@@ -1172,7 +1172,7 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   thread's number in Convex, and which UTC days have changed since
   Convex last had them (a period, before 2024, then each month, this
   month's weeks, and today, is to build when any of its days has). `tb archive build [--period <date>] [--keep <folder>]` runs a
-  trial build of those periods' search segments (backend API 153) into
+  trial build of those periods' search segments (backend API 154) into
   `archive-search/build/`, prints each one's sizes and timings, never its
   text, and deletes the files, or moves them to `--keep`. Nothing builds
   one on its own and nothing of it is uploaded yet; a period with no

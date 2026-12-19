@@ -148,8 +148,8 @@ export type ArchiveTextBackend = {
   // Uploads of its own no stretch names (one of a stretch's files failed): deleted now, not in a day.
   discard(storageIds: string[]): Promise<void>;
   // This runner's id, and the numbers of up to 200 of its threads with a
-  // mark (153; archive:nums): what the index segments key them by
-  // (archive-build.ts). Undefined before 153: no segment is built.
+  // mark (154; archive:nums): what the index segments key them by
+  // (archive-build.ts). Undefined before 154: no segment is built.
   runnerId?: string;
   nums?(threadIds: string[]): Promise<{ threadId: string; num: number }[]>;
 };
