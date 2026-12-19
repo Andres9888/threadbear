@@ -654,7 +654,8 @@ test('a thread being worked on holds its text up to five minutes, unless its tur
 test("a thread's file gone: a part-read one's read fails; a whole one with a cut added has it applied to the rows it holds, and one with a cut taken back fails, rather than saying done with it unapplied; neither is clean for a build", () => {
   const { threadsDir, index, dbFile } = setup();
   const t = new Thread(threadsDir, A);
-  for (let i = 0; i < 200; i++) t.add(user(`words ${i}`), agent(`answer ${i}`));
+  // Seq 3 says zebracut.
+  for (let i = 0; i < 200; i++) t.add(user(i === 1 ? 'words zebracut' : `words ${i}`), agent(`answer ${i}`));
   t.add(turnEnd);
   index.catchUp(A, [], 0);
   assert.ok(!index.uploadState().find((x) => x.id === A)!.whole, 'part read');
@@ -677,11 +678,31 @@ test("a thread's file gone: a part-read one's read fails; a whole one with a cut
     }
   };
   const had = rows();
+  const found = () => index.search({ query: 'zebracut' }).threads.length;
+  assert.equal(found(), 1);
   assert.ok(index.catchUp(A, [{ from: 3, to: 3 }]).done, 'a cut added: applied without the file');
   assert.equal(rows(), had - 1, "its row's gone");
+  assert.equal(found(), 0, 'not found by its words');
   assert.equal(stateOf(index, A)!.redo, 3, 'and redone in Convex');
   assert.ok(index.catchUp(A, [{ from: 3, to: 3 }]).done, 'then nothing to do');
   assert.throws(() => index.catchUp(A, []), 'a cut taken back: not done with it unapplied');
+  assert.throws(() => index.catchUp(A, [{ from: 3, to: 4 }]), 'a cut widened: its old range is taken back');
+  assert.throws(() => index.catchUp(A, [{ from: 2, to: 3 }]), 'two cuts merged: the same');
+  // The file back: read on from where it was, the cut row not made again.
+  fs.renameSync(`${t.file}.away`, t.file);
+  assert.ok(index.catchUp(A, [{ from: 3, to: 3 }], 60_000).done);
+  assert.equal(found(), 0, 'not back');
+  assert.equal(rows(), had - 1);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    // There but unreadable: an added cut is applied, and the read fails (tried again later).
+    fs.chmodSync(t.file, 0o000);
+    try {
+      assert.throws(() => index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }]), /EACCES/);
+      assert.equal(rows(), had - 2, 'the added cut applied first');
+    } finally {
+      fs.chmodSync(t.file, 0o644);
+    }
+  }
 });
 
 // ---- the whole runner side: workers, index and uploader together
@@ -4365,8 +4386,8 @@ function postsOf(c: Awaited<ReturnType<typeof twoUploaded>>): Posted[] {
   return posted;
 }
 
-// `change` made once, as the first wait on the folders' secrets that `when` says is the one ends.
-function duringWait(c: Awaited<ReturnType<typeof twoUploaded>>, when: () => boolean, change: () => void): () => boolean {
+// `change` made (and awaited) once, as the first wait on the folders' secrets that `when` says is the one ends.
+function duringWait(c: Awaited<ReturnType<typeof twoUploaded>>, when: () => boolean, change: () => unknown): () => boolean {
   const settled = c.known.settled.bind(c.known);
   let armed = true;
   c.known.settled = async (ms) => {
@@ -4374,7 +4395,7 @@ function duringWait(c: Awaited<ReturnType<typeof twoUploaded>>, when: () => bool
     const r = await settled(ms);
     if (mine) {
       armed = false;
-      change();
+      await change();
     }
     return r;
   };
@@ -4441,18 +4462,19 @@ test("A5: a cut made while reconcile waits on the folders' secrets is what its l
   const posted = postsOf(c);
   const x = c.inner as unknown as { reconcile: () => Promise<void>; reconciling: boolean };
   try {
-    // The cut made and sent (its own flush) while the list waits.
+    // The cut made and sent (its own flush, done) while the list waits: the update's posted before the list.
     const fired = duringWait(
       c,
       () => x.reconciling,
-      () => {
+      async () => {
         cutA(c);
         heardA(c);
+        await c.inner.flush();
+        assert.ok(posted.some((p) => p.kind === 'update' && p.threads!.some((t) => t.id === A)), 'sent first');
       },
     );
     await x.reconcile();
     assert.ok(fired());
-    await c.inner.flush();
     const lists = posted.filter((p) => p.kind === 'threads');
     assert.equal(lists.length, 1);
     assert.deepEqual(lists[0]!.threads!.find((t) => t.id === A)?.cuts, CUT);
@@ -4721,6 +4743,127 @@ test('a flush that fails on every try gives the period up, and build() answers r
     assert.ok('periods' in r && r.gaveUp?.length === 1, JSON.stringify(r));
     assert.match(JSON.stringify(r.gaveUp), /disk is full/);
   } finally {
+    await c.s.close();
+  }
+});
+
+// ---- A5 review: a file that can't be opened, and a failed thread's cuts
+
+const unopenable = { skip: (process.platform === 'win32' && 'file modes are POSIX only') || (process.getuid?.() === 0 && 'root opens a file of mode 000') };
+
+// A thread's row: how much of its file it has read.
+function rowSize(home: string, id: string): number | undefined {
+  const db = new DatabaseSync(path.join(home, 'archive-search', 'index.db'), { readOnly: true });
+  try {
+    return (db.prepare('SELECT size FROM threads WHERE id = ?').get(id) as { size: number } | undefined)?.size;
+  } finally {
+    db.close();
+  }
+}
+
+for (const row of ['no row', 'a row'] as const) {
+  for (const how of ['read_thread', 'the backfill'] as const) {
+    test(`a thread whose file can be stat'ed but not opened (${row}), after ${how}: failed, tried again after a wait; the thread behind it read, and the pump idle`, unopenable, async () => {
+      const warns: { threadId?: string; tries?: number }[] = [];
+      const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string, x?: { threadId?: string; tries?: number }) => void (m.startsWith('indexing a thread failed') && warns.push(x ?? {})) } });
+      const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+      const C = '33333333-cccc-4000-8000-000000000003';
+      let file = '';
+      try {
+        await idle(c);
+        let target = A;
+        if (row === 'no row') {
+          const t = new Thread(path.join(c.home, 'threads'), C);
+          t.add(user('charlie words'), turnEnd);
+          target = C;
+          file = t.file;
+        } else {
+          // Grown since it was read, so it's still wanted.
+          c.a.add(agent('more alpha'));
+          file = c.a.file;
+        }
+        fs.chmodSync(file, 0o000);
+        c.b.add(agent('more bravo'));
+        if (how === 'read_thread') {
+          const r = await c.inner.index.call<{ done: boolean; error?: string }>({ kind: 'catchUp', threadId: target, cuts: [], maxMs: 5000 }, 10_000);
+          assert.ok(!r.done && /EACCES|permission/i.test(r.error ?? ''), JSON.stringify(r));
+          side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+        } else {
+          // The list as reconcile posts it, the unreadable one first in line.
+          side.post({ kind: 'threads', threads: [{ id: target, cuts: [] }, ...(target === A ? [] : [{ id: A, cuts: [] }]), { id: B, cuts: [] }] });
+        }
+        await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+        // Only the failed one left, waiting its turn: nothing live or in the backfill to spin on.
+        await until(async () => {
+          const st = await c.inner.index.call<{ pending: number; failed: number }>({ kind: 'status' }, 10_000);
+          return st.failed === 1 && st.pending === 1;
+        }, 'failed, nothing else queued');
+        assert.deepEqual(warns.filter((w) => w.threadId === target).map((w) => w.tries), [1], 'tried once: its retry is due later');
+      } finally {
+        if (file) fs.chmodSync(file, 0o644);
+        await c.s.close();
+      }
+    });
+  }
+}
+
+test("a folder made private while reconcile waits: the thread's excluded (Convex's copy to be taken out) before the list that leaves it out", async () => {
+  const c = await twoUploaded();
+  const posted = postsOf(c);
+  const x = c.inner as unknown as { reconcile: () => Promise<void>; reconciling: boolean; sweepPrivate: () => Promise<void> };
+  try {
+    duringWait(
+      c,
+      () => x.reconciling,
+      () => c.privateNow.add(A),
+    );
+    await x.reconcile();
+    const kinds = posted.map((p) => (p.threadId === A ? `${p.kind} A` : p.kind));
+    assert.ok(kinds.includes('exclude A') && kinds.indexOf('exclude A') < kinds.indexOf('threads'), kinds.join());
+    assert.ok(!kinds.includes('drop A'), 'never merely dropped');
+    await x.sweepPrivate();
+    const st = await c.inner.index.call<{ excluded: string[]; uncleared: string[] }>({ kind: 'uploadState' }, 10_000);
+    assert.ok(st.excluded.includes(A), 'out for good');
+    assert.ok(st.uncleared.includes(A), 'and what Convex may hold of it to be taken out');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('read_thread of a thread made private while it waits on the folders answers as for a thread it never had', async () => {
+  const c = await twoUploaded();
+  let reading = false;
+  try {
+    duringWait(
+      c,
+      () => reading,
+      () => c.privateNow.add(A),
+    );
+    reading = true;
+    await assert.rejects(c.s.range(A, { fromSeq: 1 }), /isn't one this computer's index has/);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("a failed thread whose cuts change is tried again now, its tries kept; once it reads, the cut's in", async () => {
+  const warns: { tries?: number }[] = [];
+  const c = await twoUploaded({ log: { ...nullLogger, warn: (m: string, x?: { tries?: number }) => void (m.startsWith('indexing a thread failed') && warns.push(x ?? {})) } });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    c.mark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => warns.length === 1, 'failed once');
+    // Still failing: tried again at once for the cut, not after the backoff, and counted on.
+    side.post({ kind: 'update', threads: [{ id: A, cuts: CUT }] });
+    await until(() => warns.length === 2, 'tried again for the cut');
+    assert.deepEqual(warns.map((w) => w.tries), [1, 2]);
+    c.unmark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [{ from: 1, to: 1 }, ...CUT] }] });
+    await until(() => rowCuts(c.home, A) === JSON.stringify([{ from: 1, to: 1 }, ...CUT]), 'the cut in');
+  } finally {
+    c.unmark('throw');
     await c.s.close();
   }
 });

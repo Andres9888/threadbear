@@ -684,6 +684,10 @@ export class ArchiveIndex {
           throw e2;
         }
       } else if (r && (r.size < 0 || (r.cuts || '[]') !== JSON.stringify(cuts))) throw e;
+      // Only a file that's gone is done with (stat fails too, so needs() is
+      // false). One there but unreadable (EACCES, EPERM) or a passing EMFILE
+      // throws, its added cuts applied first: tried again after a wait.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       return { done: true, events: 0 };
     }
     let events = 0;

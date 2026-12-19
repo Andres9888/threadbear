@@ -172,7 +172,9 @@ function cutsOf(id: string): Cut[] {
 
 // A read of a thread to its end, with `cuts`: done with only if those are
 // still its newest and nothing's come since (needs); otherwise it stays
-// queued (live, if it's in no queue), so the newer cuts are read too.
+// queued (live, if it's in no queue), so the newer cuts are read too. A
+// read that's done and still needs more means the file changed since it
+// read it (catchUp throws for a file it can't open, unless it's gone).
 function readTo(id: string, cuts: Cut[]): void {
   if (cutsOf(id) === cuts && !index!.needs(id, cuts)) return indexed(id);
   if (!live.has(id) && !failed.has(id) && !backfill.includes(id)) live.add(id);
@@ -270,9 +272,14 @@ function answer(req: ArchiveRequest): unknown {
     }
     case 'update':
       for (const t of req.threads) {
+        const was = cutsById.get(t.id);
         cutsById.set(t.id, t.cuts);
-        // A failed one waits its turn to be tried again.
-        if (!failed.has(t.id)) live.add(t.id);
+        // A failed one waits its turn to be tried again, unless its cuts
+        // changed: due now, so a cut isn't left out for the backoff (its
+        // tries stay, and so does the longer wait after its next failure).
+        const f = failed.get(t.id);
+        if (!f) live.add(t.id);
+        else if (!was || JSON.stringify(was) !== JSON.stringify(t.cuts)) f.due = 0;
       }
       statusDue = true;
       return undefined;
@@ -368,7 +375,7 @@ function answer(req: ArchiveRequest): unknown {
       if (!building?.ready || building.stopped || building.settle) throw new Error('no build to settle');
       // Its own timer too: the limit holds while the pump sleeps (a look
       // that threw waits RETRY_MS) or is busy elsewhere.
-      building.settle = { id: req.id, until: Date.now() + req.settleMs, timer: setTimeout(settle, req.settleMs) };
+      building.settle = { id: req.id, until: Date.now() + req.settleMs, timer: setTimeout(() => settle(true), req.settleMs) };
       settle();
       return LATER;
     }
@@ -462,12 +469,14 @@ parentPort?.on('message', (req: ArchiveRequest) => {
 // A build waiting to end (buildSettle) told so once none of its threads
 // is live or urgent, or at its limit; looked at each time the pump turns
 // or a message comes (a drop, an exclude, a failure takes one out).
-function settle(): void {
+// `atLimit`: its timer, answered whatever the clock says (a timer can fire
+// a moment before Date.now() reaches `until`).
+function settle(atLimit = false): void {
   const s = building?.settle;
   if (!s) return;
   const ids = building!.ids;
   const busy = [...live, ...urgent.map((u) => u.threadId)].some((id) => ids.has(id));
-  if (busy && Date.now() < s.until) return;
+  if (busy && !atLimit && Date.now() < s.until) return;
   clearTimeout(s.timer);
   building!.settle = undefined;
   post({ id: s.id, ok: true, value: { settled: !busy } });

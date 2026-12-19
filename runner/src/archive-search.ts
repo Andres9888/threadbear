@@ -993,9 +993,11 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (list.length) this.index.post({ kind: 'update', threads: list });
   }
 
-  // Private now: out for good. Otherwise moved away or deleted: dropped.
+  // Private now: out for good (excluded, which the worker gets first, so
+  // what Convex may hold of it is taken out too); never merely dropped.
+  // Otherwise moved away or deleted: dropped.
   private dropGone(ids: string[]): void {
-    const gone = ids.filter((id) => !this.meta(id));
+    const gone = ids.filter((id) => !this.meta(id) || this.deps.isPrivate?.(id) === true);
     for (const id of gone) if (this.deps.isPrivate?.(id) === true) this.exclude(id);
     for (const id of gone) {
       this.cutKeys.delete(id);
@@ -1054,6 +1056,10 @@ export class ArchiveSearch implements ArchiveToolControl {
       // next look has read its folder's secrets.
       const looked = new Map(list.map((t) => [t.id, t.cwd]));
       const fresh = this.newestFirst(this.all());
+      // Gone since the first look (private, moved away, deleted): excluded
+      // or dropped before the list that leaves it out goes.
+      const listed = new Set(fresh.map((t) => t.id));
+      this.dropGone(list.filter((t) => !listed.has(t.id)).map((t) => t.id));
       const hold = fresh
         .filter((t) => {
           if (looked.get(t.id) === t.cwd) return !this.readable(t);
@@ -1304,7 +1310,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     // Ready first: the list of threads left out for good comes with it.
     await this.ready();
     const t = this.meta(threadId);
-    if (!t) throw new Error("That thread isn't one this computer's index has (another runner's, or in a private folder), so its tool calls can't be read from here. Leave fromSeq out to read its messages.");
+    if (!t) throw new Error(NOT_HERE);
     const fromSeq = Math.max(1, Math.floor(args.fromSeq));
     const toSeq = Math.max(fromSeq, Math.floor(args.toSeq ?? fromSeq + 10_000));
     // Whatever's new in it first, so a hit just found can be opened: once its
@@ -1316,10 +1322,12 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (this.index.ready && (await this.secretsRead([t], RANGE_CATCH_UP_MS, (x) => Boolean(x.archived))) && this.deps.known.folderRead(t.cwd) && this.index.ready) {
         this.sendValues();
         // Read again now, with no wait before it's posted: a cut made
-        // during the wait is what's sent. Gone or moved folder meanwhile:
-        // not caught up (what's indexed already is shown).
+        // during the wait is what's sent. Gone or private meanwhile: as if
+        // it were never here. Moved folder: not caught up (what's indexed
+        // already is shown).
         const now = this.meta(threadId);
-        if (now && now.cwd === t.cwd) {
+        if (!now || this.deps.isPrivate?.(threadId) === true) throw new Error(NOT_HERE);
+        if (now.cwd === t.cwd) {
           const r = await this.index
             .call<{ done: boolean }>({ kind: 'catchUp', threadId: now.id, cuts: cutsOf(now), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + this.stuckMs)
             .catch(() => ({ done: false }));
@@ -1341,6 +1349,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     return formatRange(t, fromSeq, toSeq, answer, this.deps.scrub, indexing);
   }
 }
+
+const NOT_HERE = "That thread isn't one this computer's index has (another runner's, or in a private folder), so its tool calls can't be read from here. Leave fromSeq out to read its messages.";
 
 /**
  * Threads draining runners still keep, or had when they went until they're

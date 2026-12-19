@@ -1104,13 +1104,33 @@ stops offering Agent Archive's thread search.
        takes them from there; a read done clears the thread's queue
        entries only if nothing's come since (`needs`). Reads are
        synchronous, so the cuts a read used are always the newest when it
-       ends; the check is kept as a guard. A thread dropped, excluded or
+       ends; the check is kept as a guard. Only a file that's gone (ENOENT)
+       lets a read say done without reading; one there but unreadable
+       (EACCES, EPERM: mode 000, root's after a sudo) or a passing EMFILE
+       fails, its added cuts applied first, and is tried again after the
+       backoff, so it never spins in `live` or blocks the backfill (before
+       A5 it was marked read). A read done that still needs more means
+       the file changed since. A failed thread whose cuts change is
+       due at once (its tries, and the longer wait after its next
+       failure, kept; the same cuts again change nothing). A thread dropped, excluded or
        left off reconcile's list leaves no entry (live ones included,
        which closes A4's open point), and a read_thread catch-up asked
        for before its drop doesn't read it back in.
      - A last line half written no longer leaves its thread out of a
        build: the end compares the file with the size recorded when it
-       was read (as `needs` does), not the offset of the last whole line.
+       was read (as `needs` does), not the offset of the last whole line
+       (an accepted trade-off: that line's event isn't in the period
+       until it's whole and the period is built again).
+     - `flushIds` looks for threads gone again after its wait, so one
+       whose record is briefly missing then is dropped, losing what the
+       index knew of its upload (`sent`, `redo`, `again`, `cov`), though
+       nothing in Convex; no case that does it has been found.
+     - A thread made private during a wait is excluded (so Convex's copy
+       is taken out) before any message that leaves it out: `dropGone`
+       excludes anything private, and reconcile sends what's gone since
+       its first look through it before the list. read_thread of a thread
+       gone or private after its wait answers as for one it never had.
+       The end's `buildSettle` timer answers whatever the clock says.
      - `buildSettle` has its own timer, so its limit holds while the pump
        sleeps (30 s after a look that threw); the end's check or
        `finish()` throwing still takes the build's temp files away; a
@@ -1129,7 +1149,9 @@ stops offering Agent Archive's thread search.
        only trace is that a search for the exact value finds the thread
        (its text masked).
    - Open for piece B (from A5): each thread left out costs a full
-     rebuild of its period, to settle before builds are scheduled.
+     rebuild of its period, to settle before builds are scheduled; and
+     read_thread of a thread moved to another folder during its wait
+     shows the rows already indexed, without the new folder's catch-up.
    - Open for piece B (from A4's review): `live` isn't in the snapshot's
      leave-out set (buildSettle waits for it, and the end leaves out one
      still live); an event written after the end's post is in the segment
