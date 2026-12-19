@@ -60,15 +60,24 @@ struct InboxActionBar: View {
                     .frame(height: 26)
                     .overlay(alignment: .topTrailing) {
                         // The Tasks count: red when a task is overdue, else amber.
+                        // It hangs off a point at the symbol's top right corner,
+                        // up and to the right, so it starts at the symbol's edge
+                        // and grows away from it and never covers it. At its own
+                        // size: the symbol's width cut "99+" short.
                         if count > 0 {
-                            Text(count > 99 ? "99+" : "\(count)")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(late ? Color.white : Color.black)
-                                .padding(.horizontal, 5)
-                                .frame(minWidth: 18, minHeight: 18)
-                                .background(late ? Color.red : Color.orange, in: Capsule())
-                                .offset(x: 10, y: -6)
+                            Color.clear
+                                .frame(width: 0, height: 0)
+                                .overlay(alignment: .bottomLeading) {
+                                    Text(count > 99 ? "99+" : "\(count)")
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(late ? Color.white : Color.black)
+                                        .padding(.horizontal, 5)
+                                        .frame(minWidth: 18, minHeight: 18)
+                                        .background(late ? Color.red : Color.orange, in: Capsule())
+                                        .fixedSize()
+                                        .offset(x: 1, y: 11)
+                                }
                                 .accessibilityHidden(true)
                         }
                     }
