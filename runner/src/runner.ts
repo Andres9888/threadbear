@@ -3094,7 +3094,9 @@ export class Runner {
       delete rec.labReviews;
       delete rec.labReview;
       this.abandonPendingReview(st, 'the thread it was reviewing moved on');
-      // A council carries on, unlike a review (runner/council.ts).
+      // A council carries on, unlike a review (runner/council.ts). The
+      // user has had their say, so its agent may ask one on its own again.
+      delete rec.councilOwn;
       this.councilHeardUser(st);
     } else {
       // Preserve legacy waitingOn review entries before park() clears SLEEP_FIELDS.

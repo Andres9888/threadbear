@@ -35,7 +35,7 @@ import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { TimerHandle } from '../clock.ts';
 import type { Account, Action, TurnOutcome } from '../protocol.ts';
-import { LIMITS, sentByAgent } from '../protocol.ts';
+import { ErrorCode, LIMITS, RpcError, sentByAgent } from '../protocol.ts';
 import type { QueuedSend, ThreadRecord } from '../store.ts';
 import { experimentOn } from '../experiments.ts';
 import { peekRunnerJson } from '../config.ts';
@@ -46,10 +46,12 @@ import { createFolderCopy, deleteFolderCopy, deleteUnwantedFolderCopies, folderC
 import { placeOf } from '../place.ts';
 import { fromMike, oneLine } from './messages.ts';
 import { heldMode } from './outside.ts';
+import { ceilingMode } from './ceiling.ts';
 import { keptForPool, labOfModel, paidPerToken, reviewMode, reviewPicker } from './lab-review.ts';
 import {
   COUNCIL_ANSWER_CHARS, COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
-  COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM,
+  COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM, COUNCIL_ASKED_REASON, COUNCIL_OWN_LIMIT,
+  askedNotice, askedQuestion, askedStarted, councilAskAction, ownCouncilRefusal,
   addCouncilFact, attackBrief, beginAttack, beginEvidence, chairBrief, closeCouncilWork, councilActions, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilTakesFacts,
   councilThreads, councilTookMs, councilWorked, cutOffWhy, finishCouncilEarly,
   bestReply, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, joinNames, measureBrief, moveCouncil, nextCouncilStep, noteAsked, parseCouncilCommand, pickBrief, pickSeats, scriptBrief,
@@ -93,6 +95,14 @@ function nameOf(r: LabReviewer, account: Account, running?: string): string {
 function listFrom(home: string, key: 'councilSeats' | 'councilChair'): LabReviewer[] | undefined {
   const said = (peekRunnerJson(home) as Record<string, unknown>)[key];
   return parseLabReviewers(Array.isArray(said) ? said : said && typeof said === 'object' ? [said] : undefined);
+}
+
+// How many councils a thread's agent may start on its own between two of
+// the user's messages: runner.json `councilOwnLimit`, which only the user
+// writes, else COUNCIL_OWN_LIMIT.
+function ownLimit(home: string): number {
+  const said = (peekRunnerJson(home) as Record<string, unknown>).councilOwnLimit;
+  return typeof said === 'number' && Number.isInteger(said) && said >= 0 && said <= 20 ? said : COUNCIL_OWN_LIMIT;
 }
 
 export const councilPart = {
@@ -198,12 +208,70 @@ export const councilPart = {
     );
   },
 
+  // Whether a thread's agent is offered ask_council as its session starts:
+  // the experiment on, and not one of a council's own threads or a
+  // reviewer. A seat's mark goes on just after its thread is made, so who
+  // started it is read as well.
+  councilToolFor(this: Runner, threadId: string): boolean {
+    if (!this.councilOn()) return false;
+    const rec = this.threads.get(threadId)?.rec;
+    if (!rec) return false;
+    return !(rec.councilOf || rec.reviewOf || rec.sample || (rec.startedBy?.kind === 'thread' && rec.startedBy.label === COUNCIL_LABEL));
+  },
+
+  // ask_council: the thread's own agent puts a question to a council, in
+  // the turn it is running. The same run /council starts, with the same
+  // refusals, seats and limits. `userAsked`: the user named a council in
+  // what they said this turn, which the tool reads from the thread's
+  // events, so it is theirs. Otherwise it is the agent's own, and those
+  // are counted on the record since the user's last message
+  // (rec.councilOwn) and refused past ownLimit. Resolves to what the agent
+  // is told. When its turn ends the thread waits on the council
+  // (councilTurnEnded), and the answer wakes it (councilAnswerTurn).
+  async askCouncil(this: Runner, threadId: string, ask: { question: string; facts?: string[]; why: string; userAsked: boolean }): Promise<string> {
+    const st = this.mustGet(threadId);
+    const { rec, rt } = st;
+    const refuse = (text: string): never => {
+      throw new RpcError(ErrorCode.badParams, text);
+    };
+    if (!this.councilOn()) refuse('The council is an experiment that is switched off on this runner.');
+    const turn = rt.turn;
+    if (!turn || turn.local) refuse('ask_council only works during your own turn.');
+    const refusal = this.councilRefusal(st);
+    if (refusal) refuse(`Not started: ${refusal}`);
+    const question = askedQuestion(ask.question, ask.facts);
+    if (!question) refuse('Give the question to put to the council.');
+    const own = !ask.userAsked;
+    if (own) {
+      const no = ownCouncilRefusal(rec.councilOwn ?? 0, ownLimit(this.cfg.home));
+      if (no) refuse(no);
+    }
+    const candidates = this.councilCandidates(rec);
+    if (candidates.length < 2) refuse(`Not started: a council needs logins with room on at least two labs, and this folder has ${candidates.length ? `only ${candidates[0].lab}` : 'none'}. Tell the user; Usage shows each login's limits.`);
+    const why = oneLine(ask.why, 300);
+    this.emit(st, { type: 'system.note', text: `Council · starting, asked by this thread's agent${own ? ' on its own' : ''}: ${why} Each seat gets its own copy of this folder.` }, turn!.turnId);
+    if (own) rec.councilOwn = (rec.councilOwn ?? 0) + 1;
+    this.markDirty(st);
+    let note: string;
+    try {
+      note = await this.startCouncil(st, question, candidates, { why, ...(own ? { own: true as const } : {}) });
+    } catch (e) {
+      this.log.warn('a council failed to start', { threadId: rec.id, error: e instanceof Error ? e.message : String(e) });
+      this.dropCouncil(st, 'it could not start');
+      return refuse(`The council couldn't start: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!councilRunning(rec.council)) return refuse(note || "The council didn't start: the turn was stopped as it started.");
+    this.emit(st, { type: 'system.note', text: note }, turn!.turnId);
+    this.markDirty(st);
+    return askedStarted(note);
+  },
+
   // Makes the copies and starts the seats, one lab after another until
   // COUNCIL_SEATS are going: a lab that won't start (its model list still
   // loading) leaves its copy to the next. Resolves to the note for the
   // thread. The record is on the thread before the first seat starts, so a
   // seat that ends at once is still heard.
-  async startCouncil(this: Runner, st: ThreadState, question: string, candidates: CouncilSeatPick[]): Promise<string> {
+  async startCouncil(this: Runner, st: ThreadState, question: string, candidates: CouncilSeatPick[], by?: CouncilRecord['by']): Promise<string> {
     const { rec, rt } = st;
     const turn = rt.turn;
     // An earlier council's copies go: this one's replace them.
@@ -211,7 +279,7 @@ export const councilPart = {
     const run: CouncilRun = { starting: true, threads: [] };
     this.councilRuns.set(rec.id, run);
     const now = this.clock.now();
-    const c: CouncilRecord = { id: crypto.randomUUID().slice(0, 8), question, startedAt: new Date(now).toISOString(), phase: 'round1', round: 1, seats: [], deadline: new Date(now + COUNCIL_ROUND_MS).toISOString() };
+    const c: CouncilRecord = { id: crypto.randomUUID().slice(0, 8), question, startedAt: new Date(now).toISOString(), phase: 'round1', round: 1, seats: [], deadline: new Date(now + COUNCIL_ROUND_MS).toISOString(), ...(by ? { by } : {}) };
     rec.council = c;
     this.markDirty(st);
     const root = folderCopiesRoot(this.cfg.home);
@@ -269,7 +337,7 @@ export const councilPart = {
     const { rec } = st;
     const copy = made.kind === 'copy' ? made.copy : undefined;
     const { thread } = this.create({
-      text: seatBrief({ question: rec.council!.question, copy: Boolean(copy), folder: copy?.folder ?? rec.cwd, minutes, seats: COUNCIL_SEATS, lean: paidPerToken({ account: { provider: pick.provider } }) }),
+      text: seatBrief({ question: rec.council!.question, copy: Boolean(copy), folder: copy?.folder ?? rec.cwd, minutes, seats: COUNCIL_SEATS, lean: paidPerToken({ account: { provider: pick.provider } }), byAgent: Boolean(rec.council!.by) }),
       cwd: copy?.folder ?? rec.cwd,
       accountId: pick.accountId,
       model: pick.model ?? this.defaultModelFor(pick.provider),
@@ -395,7 +463,14 @@ export const councilPart = {
   // is no reply of a seat's.
   councilTurnEnded(this: Runner, st: ThreadState, outcome: TurnOutcome, lastText: string | undefined, local: boolean): void {
     const { rec } = st;
-    if (rec.council) return this.reconcileCouncil(st);
+    if (rec.council) {
+      this.reconcileCouncil(st);
+      // The agent that asked (ask_council) has ended its turn: the thread
+      // waits on the council, as it does after /council, until the answer
+      // wakes it.
+      if (rec.council.by && !local) this.parkOnCouncil(st);
+      return;
+    }
     if (!rec.councilOf) return;
     const owner = this.threads.get(rec.councilOf);
     if (owner && !local) this.reconcileCouncil(owner, { threadId: rec.id, outcome, lastText });
@@ -631,7 +706,7 @@ export const councilPart = {
         if (!seat || !from) continue;
         try {
           const { thread } = this.create({
-            text: measureBrief({ question: c.question, evidence: { ...e, runBy: letter }, folder: copy.folder, minutes: Math.round(COUNCIL_MEASURE_MS / 60_000) }),
+            text: measureBrief({ question: c.question, evidence: { ...e, runBy: letter }, folder: copy.folder, minutes: Math.round(COUNCIL_MEASURE_MS / 60_000), byAgent: Boolean(c.by) }),
             cwd: copy.folder,
             accountId: from.accountId,
             model: from.model,
@@ -984,8 +1059,14 @@ export const councilPart = {
 
   // The chips over the asking thread's message box while its council runs
   // (worktrees.ts, actionsOf): Finish now and Stop council.
-  councilChips(this: Runner, rec: ThreadRecord): Action[] {
-    return rec.council && councilRunning(rec.council) && !rec.archivedAt ? councilActions(rec.council) : [];
+  councilChips(this: Runner, st: ThreadState): Action[] {
+    const { rec, rt } = st;
+    if (rec.archivedAt) return [];
+    if (rec.council && councilRunning(rec.council)) return councilActions(rec.council);
+    // Ask the council, while the thread waits on the user with a choice.
+    if (rt.turn || rec.queue.length || rec.councilOf || rec.reviewOf || rec.sample || rec.confined || rec.outside) return [];
+    const card = rec.needs?.needs === 'you' && rec.needs.seq === rec.lastTurnCompletedSeq ? rec.needs : undefined;
+    return councilAskAction({ on: this.councilOn(), council: rec.council, asks: card?.asks, resolved: card?.resolved });
   },
 
   // What the council's threads cost, as their CLIs said (rec.costUsd): the
@@ -1033,13 +1114,19 @@ export const councilPart = {
       // notification, the phone, read_thread).
       this.emit(st, { type: 'assistant.text', itemId: crypto.randomUUID(), text: `${answer}${held}`, final: true, summary: true }, turn.turnId);
       rec.preview = oneLine(answer.replace(/^#+\s*/, ''), LIMITS.previewChars);
-      if (tellAgent) {
+      // Its own agent asked (ask_council) and may hear it: the answer wakes
+      // it as the next turn, and what the thread needs then is its to say.
+      const wake = Boolean(c.by) && tellAgent;
+      if (wake) this.sendTo(st, askedNotice(c, answer, details), [], { origin: 'runner', queue: true, wakeReason: COUNCIL_ASKED_REASON, ceiling: ceilingMode(me.mode) });
+      else if (tellAgent) {
         const notice = councilNotice(c, answer, details);
         rec.agentNotice = rec.agentNotice ? `${rec.agentNotice}\n\n${notice}` : notice;
       }
       // The user's to act on: the card under the answer, in Needs you.
-      turn.localCard = councilCard(c, tellAgent);
-      rec.forceUnread = true;
+      if (!wake) {
+        turn.localCard = councilCard(c, tellAgent);
+        rec.forceUnread = true;
+      }
       // This turn is as long as the council was: its length is what an
       // app's "Worked for 9m" over the answer adds up (completeTurn
       // measures from startedAt).

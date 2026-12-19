@@ -1159,6 +1159,12 @@ export class ThreadRouter implements ThreadControl {
 
   // Only a thread's own agent makes its buttons, from its CLI on the
   // runner that has the thread, so this never goes elsewhere either.
+  // ask_council (runner/council.ts): the thread's agent is here, so its
+  // council starts here.
+  askCouncil(threadId: string, ask: Parameters<Runner['askCouncil']>[1]): ReturnType<Runner['askCouncil']> {
+    return this.runner.askCouncil(threadId, ask);
+  }
+
   createButton(threadId: string, input: Parameters<Runner['createButton']>[1]): ReturnType<Runner['createButton']> {
     return this.runner.createButton(threadId, input);
   }

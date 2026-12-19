@@ -375,6 +375,9 @@ export type ThreadRecord = {
   // is set on a seat's or the chair's thread (the thread that asked).
   council?: CouncilRecord;
   councilOf?: string;
+  // Councils its agent started on its own (ask_council) since the user's
+  // last message: the runner refuses past the limit (runner/council.ts).
+  councilOwn?: number;
   // The ledger of the review under way (lab-review.ts, LabLedger): its
   // findings and the agent's answers, until Mike next writes.
   labReview?: LabLedger;

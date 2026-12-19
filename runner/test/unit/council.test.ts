@@ -10,7 +10,7 @@ import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex, type F
 import {
   COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_FACTS, COUNCIL_NO_LAND, COUNCIL_PICK_MS, COUNCIL_ROUND_MS, addCouncilFact, attackBrief, beginAttack,
   beginEvidence, chairBrief, clipOutput, councilActions, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilThreads, councilWants, councilWorked, councilWorkers,
-  evidenceFiles, finishCouncilEarly, freshEyesPrompt, isCouncilNotice,
+  evidenceFiles, finishCouncilEarly, freshEyesPrompt, isCouncilNotice, COUNCIL_ASKED_REASON, COUNCIL_ASK_PROMPT, askedNotice, askedQuestion, askedStarted, councilAskAction, ownCouncilRefusal, userAskedForCouncil,
   missingAttackHeadings, missingHeadings, moveCouncil, nextCouncilStep, parseCouncilCommand, pickBrief, pickSeats, readAttack, readPick, readScript, readSeatScript, scriptBrief, seatAfterReply, seatBrief,
   seatName, settleGone, settleReply, bestReply, type CouncilEvidence, type CouncilRecord, type CouncilSeat,
 } from '../../src/council.ts';
@@ -1216,4 +1216,206 @@ test("council: a seat's name says its lab once", () => {
 
 test('council: tb land has one thing to say in a seat', () => {
   assert.match(COUNCIL_NO_LAND, /lands nothing/);
+});
+
+// ------------------------------------------------- asked by the agent
+
+test('council: ask_council counts as the user\'s when they named a council, and an agent\'s own are limited', () => {
+  assert.ok(userAskedForCouncil(['hey please /council should the index live on the phone']));
+  assert.ok(userAskedForCouncil(['first this', 'then ask the Council about it']));
+  assert.ok(userAskedForCouncil([COUNCIL_ASK_PROMPT]), "the chip's own message names it");
+  assert.ok(!userAskedForCouncil(['which is better, a or b?', 'councils are slow']), 'the word itself, not one like it');
+  assert.ok(!userAskedForCouncil([]));
+
+  assert.equal(ownCouncilRefusal(0, 1), undefined);
+  assert.match(ownCouncilRefusal(1, 1)!, /already started a council on your own since the user's last message, and the limit is 1\. Only the user can/);
+  assert.match(ownCouncilRefusal(0, 0)!, /^Not started/);
+  assert.equal(ownCouncilRefusal(1, 2), undefined, 'a limit the user raised');
+
+  // The question the seats get: the agent's wording, then what it says it
+  // checked, marked as its claims.
+  assert.equal(askedQuestion('  Phone or runner?  '), 'Phone or runner?');
+  const q = askedQuestion('Phone or runner?', ['The phone has\n 2 GB free', '  ', 'x'.repeat(900)]);
+  assert.match(q, /^Phone or runner\?\n\nWhat the asking thread's agent says it has checked\. These are its claims, not the user's/);
+  assert.match(q, /- The phone has 2 GB free\n- x{500}…$/);
+  assert.match(askedStarted('Council · round 1: A and B.'), /^Council · round 1: A and B\.\n\nStarted\. Now end your turn with end_turn/);
+
+  // A brief says whose wording the question is.
+  const byUser = seatBrief({ question: 'Q?', copy: false, folder: '/f', minutes: 20, seats: 3 });
+  const byAgent = seatBrief({ question: 'Q?', copy: false, folder: '/f', minutes: 20, seats: 3, byAgent: true });
+  assert.match(byUser, /The question, in the user's own words\./);
+  assert.match(byAgent, /The question, as the asking thread's agent put it for its user\./);
+  assert.match(chairBrief(record({ by: { why: 'x' } }), 10), /as the asking thread's agent put it for its user/);
+
+  // What wakes the agent that asked.
+  const mine = askedNotice(record({ phase: 'answered', by: { why: 'costly to undo', own: true } }), '## Council\'s answer\nA.', 'What the council did');
+  assert.match(mine, /^\[Threadbear\] The council you asked \(ask_council\) has answered/);
+  assert.match(mine, /You asked on your own, so carry on/);
+  assert.match(mine, /Where should the index live\?[\s\S]*Council's answer\nA\.\n\nWhat the council did/);
+  assert.match(askedNotice(record({ phase: 'answered', by: { why: 'asked' } }), 'A.'), /The user asked for this council\. In your reply say in a few plain lines what it decided/);
+});
+
+test('council: the Ask the council chip shows only while a choice is open and no council runs', () => {
+  const asks = [{ action: 'Where should the index live?', options: ['On the phone', 'On the runner'] }];
+  assert.deepEqual(councilAskAction({ on: true }), []);
+  assert.deepEqual(councilAskAction({ on: true, asks: [{ action: 'Restart the app' }, { action: 'Ship it?', options: ['Yes'] }] }), [], 'a step, or one answer, is no choice');
+  assert.deepEqual(councilAskAction({ on: true, asks, resolved: [0] }), [], 'already answered');
+  assert.deepEqual(councilAskAction({ on: false, asks }), []);
+  assert.deepEqual(councilAskAction({ on: true, asks, council: record() }), [], 'one is running');
+  assert.deepEqual(councilAskAction({ on: true, asks: councilCard(record({ phase: 'answered' }), true).asks }), [], "not on the council's own card");
+  const [chip] = councilAskAction({ on: true, asks, council: record({ phase: 'answered' }) });
+  assert.deepEqual([chip.id, chip.title, chip.kind, chip.patch], ['council.ask', 'Ask the council', 'prompt', 'council']);
+  assert.match(chip.prompt!, /^Ask the council: put the design question that is open in this thread to the council with ask_council/);
+  assert.ok(chip.note);
+});
+
+// The agent's turn, under way: the user's words, then its tools.
+async function tools(h: H, id: string) {
+  const { buildThreadbearTools } = await import('../../src/threadbear-mcp.ts');
+  const list = buildThreadbearTools(h.runner, id, Date.now, undefined, undefined, undefined, { council: h.runner.councilToolFor(id) });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const t = list.find((x) => x.name === name)!;
+    const r = (await t.handler(args as never, {})) as { content: { text: string }[]; isError?: boolean };
+    return { text: r.content.map((c) => c.text).join('\n'), failed: Boolean(r.isError) };
+  };
+  return { names: list.map((t) => t.name), call };
+}
+
+test('council: asked for in words, the agent starts one with ask_council, the thread waits, and the answer wakes it', async () => {
+  const h = setup({ grok: true });
+  const id = await asker(h);
+  assert.ok((await tools(h, id)).names.includes('ask_council'));
+  // Outside its own turn there is nothing to ask from.
+  assert.match((await (await tools(h, id)).call('ask_council', { question: 'Where should the index live?', why: 'The user asked.' })).text, /only works during your own turn/);
+
+  h.runner.send(id, 'hey please /council where should the search index live, phone or runner');
+  await tick();
+  assert.equal(h.session(id).sent.at(-1)!.text.includes('/council where should'), true, 'partway through a message it goes to the agent as words');
+  const t = await tools(h, id);
+  const started = await t.call('ask_council', { question: 'Where should the search index live: on the phone or on the runner?', facts: ['The phone has 2 GB free.'], why: 'The user asked for a council.' });
+  assert.ok(!started.failed, started.text);
+  assert.match(started.text, /Council · round 1: [\s\S]*Started\. Now end your turn with end_turn/);
+  const c = h.rec(id).council!;
+  assert.deepEqual(c.by, { why: 'The user asked for a council.' }, "the user's own: nothing counted against the agent");
+  assert.equal(h.rec(id).councilOwn, undefined);
+  assert.ok(h.said(id).some((n) => /^Council · starting, asked by this thread's agent: The user asked for a council\./.test(n)));
+  const brief = h.events(c.seats[0].threadId).find((e) => e.type === 'user.message').text as string;
+  assert.match(brief, /as the asking thread's agent put it for its user[\s\S]*on the phone or on the runner\?[\s\S]*- The phone has 2 GB free\./);
+  assert.ok(!(await tools(h, c.seats[0].threadId)).names.includes('ask_council'), 'a seat is not offered it');
+  // A second while one runs is refused, in words.
+  const again = await t.call('ask_council', { question: 'And where should the cache live?', why: 'Another.' });
+  assert.ok(again.failed);
+  assert.match(again.text, /Not started: A council is already working in this thread/);
+
+  // Its turn ends: the thread waits on the seats, under Running.
+  reply(h, id, 'A council is working on it.');
+  await tick();
+  assert.equal(h.runner.get(id).waitState, 'onThreads');
+  assert.deepEqual(h.runner.get(id).waitingOn?.map((w) => w.threadId).sort(), c.seats.map((s) => s.threadId).sort());
+  for (const s of c.seats) reply(h, s.threadId, ANSWER(`an index for ${s.letter}`));
+  await tick();
+  await attack(h, c);
+  assert.equal(c.phase, 'chair');
+  reply(h, c.chair!.threadId, VERDICT);
+  await tick();
+  assert.equal(c.phase, 'answered');
+
+  // The answer is in the thread as before, with no card of the runner's,
+  // and then its own agent is woken with it.
+  const events = h.events(id);
+  const answerTurn = events.filter((e) => e.type === 'user.message' && e.wakeReason === COUNCIL_ANSWER_REASON).at(-1);
+  const ended = events.find((e) => e.type === 'turn.completed' && e.turnId === answerTurn.turnId);
+  assert.equal(ended.needs, undefined, "what the thread needs next is its agent's to say");
+  assert.equal(h.rec(id).agentNotice, undefined);
+  const wake = events.filter((e) => e.type === 'user.message').at(-1);
+  assert.equal(wake.origin, 'runner');
+  assert.equal(wake.wakeReason, COUNCIL_ASKED_REASON);
+  assert.match(h.session(id).sent.at(-1)!.text, /^\[Threadbear\] The council you asked \(ask_council\) has answered[\s\S]*The user asked for this council[\s\S]*A is the base/);
+  assert.ok(h.runner.threads.get(id)!.rt.turn, 'its turn is under way');
+  reply(h, id, 'The council picked A.', { needs: 'you', asks: [{ action: 'Write the plan?' }] });
+  await tick();
+  assert.equal(h.rec(id).needs?.needs, 'you');
+});
+
+test("council: an agent's own council is one between the user's messages, and the user's next message resets it", async () => {
+  const h = setup({ grok: true });
+  const id = await asker(h);
+  h.runner.send(id, 'Which design is better, a or b?');
+  await tick();
+  const t = await tools(h, id);
+  const first = await t.call('ask_council', { question: 'Which design is better for the index, a or b?', why: 'Costly to reverse, and both are real.' });
+  assert.ok(!first.failed, first.text);
+  assert.deepEqual(h.rec(id).council!.by, { why: 'Costly to reverse, and both are real.', own: true });
+  assert.equal(h.rec(id).councilOwn, 1);
+  assert.ok(h.said(id).some((n) => /asked by this thread's agent on its own: Costly to reverse/.test(n)));
+  // It ends (stopped here), and the agent tries another in the same stretch.
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+  const second = await t.call('ask_council', { question: 'Then which cache is better, c or d?', why: 'Another.' });
+  assert.ok(second.failed);
+  assert.match(second.text, /already started a council on your own since the user's last message, and the limit is 1/);
+  assert.equal(h.rec(id).council!.phase, 'stopped', 'nothing started');
+  reply(h, id, 'Done.');
+  await tick();
+
+  // The user writes again: one more is allowed. And asked in words, any is.
+  h.runner.send(id, 'ok, carry on');
+  await tick();
+  assert.equal(h.rec(id).councilOwn, undefined);
+  const third = await (await tools(h, id)).call('ask_council', { question: 'Then which cache is better, c or d?', why: 'Another.' });
+  assert.ok(!third.failed, third.text);
+  assert.equal(h.rec(id).councilOwn, 1);
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+  reply(h, id, 'Done.');
+  await tick();
+
+  // runner.json raises the limit, which only the user writes.
+  const raised = setup({ grok: true, json: { councilOwnLimit: 2 } });
+  const rid = await asker(raised);
+  raised.runner.send(rid, 'Which is better?');
+  await tick();
+  const rt = await tools(raised, rid);
+  assert.ok(!(await rt.call('ask_council', { question: 'Which design is better, a or b?', why: 'One.' })).failed);
+  raised.runner.stopCouncil(raised.runner.threads.get(rid)!, 'test');
+  assert.ok(!(await rt.call('ask_council', { question: 'Which design is better, c or d?', why: 'Two.' })).failed);
+  raised.runner.stopCouncil(raised.runner.threads.get(rid)!, 'test');
+  assert.ok((await rt.call('ask_council', { question: 'Which design is better, e or f?', why: 'Three.' })).failed);
+});
+
+test('council: ask_council is offered only while the experiment is on, and the chip shows on a card with a choice', async () => {
+  const off = setup({ on: false });
+  const offId = await asker(off);
+  assert.ok(!(await tools(off, offId)).names.includes('ask_council'));
+
+  const h = setup({ grok: true });
+  const id = await asker(h);
+  assert.ok(!h.runner.get(id).actions?.some((a) => a.id === 'council.ask'), 'no choice is open');
+  h.runner.send(id, 'What do you suggest?');
+  await tick();
+  reply(h, id, 'Two ways to go.', { needs: 'you', asks: [{ action: 'Where should the index live?', options: ['On the phone', 'On the runner'] }] });
+  await tick();
+  const chip = h.runner.get(id).actions?.find((a) => a.id === 'council.ask');
+  assert.ok(chip, 'a choice is open');
+  assert.ok(h.runner.get(id).patches?.some((p) => p.id === 'council' && p.source === 'builtin'));
+  // Pressing it is the user asking, in a message of theirs to the agent.
+  await h.runner.runAction(id, 'council.ask');
+  await tick();
+  assert.match(h.session(id).sent.at(-1)!.text, /^Ask the council: put the design question that is open/);
+  assert.ok(!h.runner.get(id).actions?.some((a) => a.id === 'council.ask'), 'gone once pressed: the card is answered');
+  const started = await (await tools(h, id)).call('ask_council', { question: 'Where should the index live: on the phone or on the runner?', why: 'The user pressed Ask the council.' });
+  assert.ok(!started.failed, started.text);
+  assert.equal(h.rec(id).council!.by?.own, undefined, 'the chip names the council, so it is theirs');
+  assert.deepEqual(h.runner.get(id).actions?.filter((a) => a.patch === 'council').map((a) => a.id), ['council.finish', 'council.stop']);
+});
+
+test("council: /council as a brand-new thread's first message starts one there", async () => {
+  const h = setup({ grok: true });
+  const { thread } = h.runner.create({ text: '/council Where should the search index live?', accountId: 'claude-main' });
+  await until('the seats', () => !h.runner.threads.get(thread.id)!.rt.turn && Boolean(h.rec(thread.id).council) && h.rec(thread.id).queue.length === 0);
+  await tick();
+  const c = h.rec(thread.id).council!;
+  assert.equal(c.phase, 'round1');
+  assert.equal(c.question, 'Where should the search index live?');
+  assert.equal(c.seats.length, 3);
+  assert.equal(h.runner.get(thread.id).waitState, 'onThreads');
+  assert.ok(!h.claude.sessions.some((s) => s.opts.threadId === thread.id && s.sent.length), "nothing went to the new thread's own agent");
 });

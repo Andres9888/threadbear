@@ -25,7 +25,8 @@ Behind the `council` experiment (off unless runner.json turns it on):
 `/council <question>`, where what was measured decides, ending on a card
 with two buttons. The seats and the chair landed on 18 Dec 2026; fresh
 eyes, the measurement, the attack rounds, the card and Finish now on
-19 Dec.
+19 Dec; asking in words (`ask_council`) and the Ask the council chip
+later that day.
 
 - **Round 1.** Up to three seats on three labs, each a thread of its
   own in its own copy of the folder, with no more access than the asking
@@ -102,9 +103,40 @@ eyes, the measurement, the attack rounds, the card and Finish now on
   go to the thread's agent and resets no limit. Once the chair is
   deciding, a message goes to the agent as usual.
 - **The asking thread's agent** takes no part and hears nothing while it
-  runs. It is told the answer, and what the two buttons mean, with the
-  user's next message, unless a seat had less access than the thread
-  has by then (the card then has no buttons).
+  runs. After `/council` it is told the answer, and what the two buttons
+  mean, with the user's next message, unless a seat had less access than
+  the thread has by then (the card then has no buttons). After
+  `ask_council` the answer wakes it.
+- **Asking in words: `ask_council`.** Mike dictates, and on 19 Dec he
+  typed "hey please /cou" in a new thread and the palette had no
+  `/council`: a command only runs as the start of a message. So the
+  thread's agent has a tool, `ask_council` (the question, facts it has
+  checked, and one line of why), offered while the experiment is on and
+  never to a council's own threads or a reviewer. It starts the same run
+  in the agent's turn, the thread says who asked and why, and the tool's
+  result tells the agent to end its turn. The thread then waits under
+  Running as after `/council`. When the council ends, the work and the
+  answer go into the thread as before, without the card, and one more
+  message from the runner hands the agent the answer and starts its
+  turn. Claude Code shows a deferred tool by name only, so a line in the
+  tool server's instructions says when to call it.
+- **Whose council it is, and the agent's cap.** The runner reads the
+  user's own messages of the turn from the thread's events. If one names
+  a council (the word, `/council` partway through a message, the chip's
+  message), it is the user's and always allowed. Otherwise it is the
+  agent's own, counted on the thread's record since the user's last
+  message, and refused past one (`runner.json` `councilOwnLimit`), with
+  words the agent can pass on. Nothing the agent passes to the tool
+  changes which it is.
+- **The Ask the council chip.** While a thread waits on the user with a
+  choice of two or more on its card, and no council runs there, a third
+  chip of the runner's sits over the message box on the Mac. Its message
+  asks the thread's agent to put the open question to the council with
+  `ask_council`. It isn't on the council's own card.
+- **`/council` partway through a message** is in the palette on the Mac,
+  the iPhone and Android (one line each, and a shared case), beside the
+  skills an agent runs when it reads one named. Picking it puts the word
+  in the message, and the agent does the rest.
 - **Limits.** Round 1 has 20 minutes, picking 5, the script 10, running
   it 10, an attack round 15, and everything before the chair 60 in all;
   then the chair has 10. A stage that runs out is left behind and the
@@ -258,8 +290,58 @@ Where it departs from the plan below, and why:
   written after the pick. The pass mark is still set before anything
   runs, and the picker can ask for a new script.
 
-Not built yet, in the order the plan has them: `ask_council`, the
-choice on a decision card, keeping what a seat built, and the group
+- **`ask_council` takes no favourite.** The plan had the agent pass its
+  own favourite, sealed. Nothing reads a sealed favourite yet (it was
+  for the blind comparison), and a field for it is one more way for it
+  to leak into a brief, so the tool's description forbids it and there
+  is nowhere to put it. The seats get the agent's wording and its
+  checked facts, marked as its claims.
+- **A council the user asked for in words wakes the agent too.** The
+  plan woke the agent only for its own. Someone who says "ask the
+  council and then go with what it picks" expects the thread to carry
+  on, and an agent that was only asked to ask ends its turn with the
+  choice.
+- **Whose council it is comes from one word.** The runner counts a
+  council as the user's when their message this turn has the word
+  "council" in it. It can't read intent, and an agent can't write the
+  user's messages, so that is the line the cap stands on. A user who
+  mentions a council in passing lets the agent start one that turn.
+- **The chip shows only on a card with a choice**, not in every thread.
+  The plan left the button to a patch a folder could add, because a
+  built-in Second opinion button there was taken out in December. A
+  choice on the card is when a design question is open, which is also
+  what the plan's "choice on a decision card" was for, and it needs no
+  app change. From a thread with no card, say it in words.
+- **The cap is a line in runner.json**, not a control in Settings.
+
+Tried for real on a dev runner on 19 Dec, on a scratch folder with a
+Codex thread asking, Codex and Grok seated and Gemini in the chair:
+
+- **Asked in words.** "ok try again please: /council should slug.js
+  strip accents..." partway through a message: the agent called
+  `ask_council`, ended its turn in one line, the thread waited under
+  Running, and 7 minutes later (2 models, 2 rounds, nothing to measure)
+  it was woken with the answer and said what the council picked and
+  what it left open.
+- **The button.** A thread waiting on a card with two choices showed
+  "Ask the council" over the message box in the debug app. Pressing it
+  sent its message, the agent asked, it counted as the user's, and
+  Finish now and Stop council took the chip's place. That run was
+  stopped there to save the logins.
+- **On its own.** A thread opened by another agent's `tb new` has no
+  words of the user's in its first message, so the same request there
+  was counted as the agent's own, as it should be.
+- **What it showed.** The agent first ended its turn waiting for a
+  thread called "council", which there isn't, so the tool's reply now
+  says to add no wait of its own. The chip's first icon name was one
+  the Mac app doesn't draw.
+- **Not tried live:** a Claude thread asking (its logins wouldn't sign
+  in on the dev runner, so only the tests cover the deferred tool and
+  the line in its instructions), and the palette change in a built app
+  (the Rust cases cover it).
+
+Not built yet, in the order the plan has them: the `council: true`
+choice inside a decision card, keeping what a seat built, and the group
 chat.
 
 ## What it has to do
@@ -531,12 +613,14 @@ press Play).
   question, optional options, and its own favourite. Capped at one
   council between two of the user's messages, a cap only the user can
   raise in Settings. A council started this way says so in the thread and
-  why.
+  why. (Built on 19 Dec without the favourite, and with the cap in
+  runner.json: "What is built" says why.)
 - **A button above the message box** needs no app change: a patch
   action whose `prompt` is `/council` (`runner/src/runner/patches.ts`
   sends it as a message, and commands are caught before the CLI). Mike
   had a built-in Second opinion button there removed in December, so
-  this stays a patch a folder can add.
+  this stays a patch a folder can add. (Built on 19 Dec as a chip of the
+  runner's own that shows only on a card with a choice.)
 
 Limits, all enforced by the runner:
 

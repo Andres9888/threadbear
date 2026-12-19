@@ -2847,6 +2847,15 @@ question in a thread:
 /council should search run on the phone or on the runner?
 ```
 
+You can also ask in words, anywhere in a message: "run a council on
+this", "ask the council whether search should run on the phone", or
+`/council` partway through a sentence. The thread's own agent words the
+question, starts the council and ends its turn. When the council is done
+the agent is given the answer and carries on with what you asked for.
+And while a thread waits on you with a choice to make, an **Ask the
+council** button sits over the message box on the Mac: it has the agent
+put that choice to the council.
+
 Each lab's model gets the question and its own copy of the thread's
 folder, with your work in progress in it, and works alone: it can read the
 code, run things and build a rough version to test its idea. None of them
@@ -2908,6 +2917,15 @@ can do next:
 
 Or write your own question or instruction on the card, as on any other.
 
+- **When the agent asks on its own.** An agent may also start a council
+  without being asked, for a design decision that is costly to undo and
+  has real rival designs. The thread says so and why. It gets one of
+  those between two of your messages: past that the runner refuses and
+  the agent has to ask you. `councilOwnLimit` in `runner.json` changes
+  the number (0 means never on its own). A council you asked for, in
+  words or with `/council`, never counts against it. The seats get the
+  agent's wording of the question and what it says it has checked, never
+  which answer it favours.
 - **Finishing early.** Finish now, or `/council finish`, stops the models
   where they are and has the chair decide on what there is. A model that
   had a whole answer written keeps it, and the answer says which stages

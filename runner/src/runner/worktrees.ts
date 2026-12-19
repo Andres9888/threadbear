@@ -688,7 +688,7 @@ export const worktreesPart = {
   // council it asked for runs, that council's two (runner/council.ts).
   actionsOf(this: Runner, st: ThreadState, set: PatchSet): Action[] {
     const land = this.worktreeAction(st.rec);
-    const council = this.councilChips(st.rec);
+    const council = this.councilChips(st);
     return land || council.length ? [...set.actions, ...(land ? [land] : []), ...council] : set.actions;
   },
 

@@ -32,6 +32,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
+import { COUNCIL_ASK_FACTS, userAskedForCouncil } from './council.ts';
 import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged,  unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
@@ -65,6 +66,8 @@ import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, ref
 type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 export type ThreadControl = {
+  // ask_council (runner/council.ts): start a council for this thread's agent.
+  askCouncil?: (...args: Parameters<Runner['askCouncil']>) => ReturnType<Runner['askCouncil']>;
   eventWatchesEnabled?: Runner['eventWatchesEnabled'];
   hasStagedWatch?: Runner['hasStagedWatch'];
   stageEventWatch?: Runner['stageEventWatch'];
@@ -329,6 +332,9 @@ export function buildThreadbearTools(
     // Project tasks (project-tasks-store.ts), offered while that experiment is on.
     tasks?: () => TaskControl | undefined;
     multiReview?: boolean;
+    // ask_council, while the council experiment is on and the thread isn't
+    // one of a council's own or a reviewer (Runner.councilToolFor).
+    council?: boolean;
     // The thread index (archive-search.ts), offered while archiveSearch is on.
     archive?: () => ArchiveToolControl | undefined;
   } = {},
@@ -2633,6 +2639,24 @@ export function buildThreadbearTools(
     ...memoryTools,
     ...(projects ? taskTools : []),
     ...archiveTools,
+    // A council (experiments/council.md): the same run /council starts.
+    ...(opts.council && control.askCouncil
+      ? [
+          tool(
+            'ask_council',
+            'Puts one design question to a council: models from other labs each work on it alone in a copy of this folder, one claim is measured, they attack each other\'s answers, and a chair picks one design. Takes 5 to 20 minutes. Use it when the user asks for a council in words ("run a council on this", "ask the council", or /council written partway through a message). On your own, sparingly: only for a design decision that is costly to reverse and where you see real rival designs; the runner allows one of those between the user\'s messages. Then end your turn: you are woken with the answer.',
+            {
+              question: z.string().min(10).max(4000).describe('The question, neutrally worded, with the real options and constraints. Never which option you favour: seats must not be led.'),
+              facts: z.array(z.string().max(500)).max(COUNCIL_ASK_FACTS).optional().describe('Things you have checked that the seats need (measurements, file paths, constraints the user gave). Not opinions.'),
+              why: z.string().min(5).max(300).describe('One line, shown in the thread: why this goes to a council.'),
+            },
+            handle(async ({ question, facts, why }) => {
+              const userAsked = userAskedForCouncil(await saidThisTurn());
+              return control.askCouncil!(selfId, { question, ...(facts?.length ? { facts } : {}), why, userAsked });
+            }),
+          ),
+        ]
+      : []),
     tool(
       'list_threads',
       "Lists Threadbear threads, newest activity first: short id, title, status, folder, account; another runner's say which. By default the inbox; include snoozed and archived ones to see everything. With a query, searches titles and previews across all threads.",
@@ -3276,7 +3300,12 @@ export function patchesLine(guide = guidePath(), exists: (p: string) => boolean 
 // What a Claude session's threadbear server tells it, standing in every
 // turn's context. Measured by the context budget test with the tools
 // (test/unit/context-budget.test.ts), so growth is a choice.
-export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean }): string {
+// Claude Code lists a deferred tool by name only, so what sends an agent to
+// ask_council when the user asks for one in words is said here (while the
+// council experiment is on).
+const COUNCIL_LINE = 'When the user asks for a council on something ("run a council on this", "ask the council", /council partway through a message), call ask_council with the question, then end your turn.';
+
+export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean; council?: boolean }): string {
   const guide = guideLine();
   const patches = patchesLine();
   return (
@@ -3291,6 +3320,7 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
     `${LIVE_PAGES_LINE} ` +
     `${WEB_PAGES_LINE} ` +
     (o.projects ? `${FILING_PROJECTS} ` : '') +
+    (o.council ? `${COUNCIL_LINE} ` : '') +
     (o.one
       ? 'End every turn by calling end_turn, then writing your reply straight after it: the reply is the only text the user sees from the turn.'
       : o.bulletReplies
@@ -3299,13 +3329,13 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false, archive?: () => ArchiveToolControl | undefined): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
-    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects) }),
-    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview, archive }),
+    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council }),
+    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview, archive, council }),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));
   return server;

@@ -249,6 +249,10 @@ command sent during a turn waits in the queue rather than steering into
 it, and nothing goes in front of its text (the phone's line, project news
 wait for the next message).
 
+A picker that offers commands partway through a message offers only
+what does something there: skills the agent can run when it reads one
+named, and `/council` (the agent reads it and calls `ask_council`).
+
 `threads.commands` lists what the picker shows: Threadbear's (`/model`,
 `/effort`, `/council` while its experiment is on, and Codex's mapped ones), then the CLI's for the thread's login
 and folder, with Claude's terminal-only ones left out. Claude's come from
@@ -372,6 +376,34 @@ agent.
   and both go when the council ends. A client with no action chips (the
   phone, the website, a thread reached through the relay) has the two
   commands and Stop.
+- **Asked by the thread's own agent.** While the experiment is on, a
+  thread's agent has an `ask_council` tool (`question`, optional `facts`
+  it has checked, and `why` in one line; never its own preferred answer).
+  A council's own threads and a review thread aren't offered it, and it
+  only works during the agent's own turn. It starts the same run in that
+  turn: a `system.note` "Council · starting, asked by this thread's
+  agent: <why>" (or "... agent on its own: <why>"), then the note naming
+  who sits, and the tool's result tells the agent to end its turn. When
+  that turn ends the thread waits as it does after `/council`. The
+  runner reads the user's own messages of that turn from the thread's
+  events: if one names a council (the word, `/council` partway through a
+  message, the chip's message below), the council is the user's.
+  Otherwise it is the agent's own, and the runner allows one of those
+  between two of the user's messages (`runner.json` `councilOwnLimit`
+  raises it), refusing the next with words for the agent to pass on.
+  When it ends, the work and the answer arrive as the same two turns,
+  but the answer's turn has no card: a third message follows it,
+  `origin: 'runner'` with `wakeReason: 'The council it asked answered'`,
+  which hands the answer to the agent and starts its turn, and what the
+  thread needs after that is that turn's `end_turn`. If a seat had less
+  access than the thread has by then, the agent isn't woken and the
+  answer ends on the user's card, as after `/council`.
+- **A chip that asks for one.** While a thread waits on the user with a
+  card that has a choice of two or more (and no council runs there, and
+  the card isn't the council's own), its `actions` gain `council.ask`
+  ("Ask the council"), `kind: 'prompt'` with `patch: 'council'`. Its
+  prompt is a message to the thread's agent, in the user's name, asking
+  it to put the open question to the council with `ask_council`.
 - **Finishing early.** `/council finish` is answered by the runner with
   a `system.note` ("Council · finishing early: ..."). Whatever was
   working is interrupted, a seat's reply that was already a whole answer

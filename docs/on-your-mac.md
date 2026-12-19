@@ -449,6 +449,13 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   asks again, or go at once when a council is stopped or gives no answer.
   Each time the runner starts it deletes any copy older than six hours that
   no open thread's council lists.
+  A thread's own agent can start the same run with its `ask_council` tool,
+  when you ask for a council in words or, once between two of your
+  messages, on its own (`councilOwnLimit` in `runner.json` sets that
+  number, and 0 turns it off). The seats then get the agent's wording of
+  the question and the facts it passed. The runner reads your messages of
+  that turn to tell which kind it is, and nothing the agent passes can
+  change that.
 
 - **Optional ⌘K search review**
   Turn on the activity log and create a separate file in the data folder to opt in.
