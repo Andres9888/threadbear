@@ -337,7 +337,13 @@ struct ThreadView: View {
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
                         case let .gap(gap): NoteRow(gap: gap)
-                        case let .note(note): NoteRow(note: note)
+                        case let .note(note):
+                            let pill = NotePill(note: note)
+                            NoteRow(note: note,
+                                    buttons: NoteButton.buttons(for: pill, note: note, in: messages, thread: model.shown(thread),
+                                                                now: model.now, canSayShouldHaveShown: model.canSayShouldHaveShown)) {
+                                model.change(thread.threadId, $0.change)
+                            }
                         }
                     }
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }

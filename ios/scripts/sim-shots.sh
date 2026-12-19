@@ -50,6 +50,7 @@ shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
 shot notes -ThreadbearNotes -ThreadbearOpen notes
 shot notes-open -ThreadbearNotes -ThreadbearOpen notes -ThreadbearNotesOpen
+shot notes-wake -ThreadbearNotes -ThreadbearOpen nap -ThreadbearNotesOpen
 shot done-tasks -ThreadbearOpen a4
 shot save-task-row -ThreadbearOpen a4 -ThreadbearTaskWorkspace
 shot save-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSaveTask

@@ -74,9 +74,10 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             messagesById[thread.thread.threadId] = thread.messages
         }
         if notes {
-            let thread = Self.notesThread(now: now)
-            threadsById[thread.thread.threadId] = thread.thread
-            messagesById[thread.thread.threadId] = thread.messages
+            for thread in [Self.notesThread(now: now), Self.napThread(now: now)] {
+                threadsById[thread.thread.threadId] = thread.thread
+                messagesById[thread.thread.threadId] = thread.messages
+            }
         }
         if long {
             let thread = Self.longThread(now: now)
@@ -370,6 +371,26 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             PhoneMessage(seq: 8, role: .assistant, text: "Release 1.2 is out, and the store listing and notes match it.", turn: "n3",
                          wokeBy: [WokeTask(kind: "agent", description: "Check the store listing"), WokeTask(kind: "agent", description: "Read the release notes")], at: ago(33)),
             PhoneMessage(seq: 9, role: .note, text: "Archived by Quiet inbox: it finished with nothing for you, and Opus judged you didn't need to see it.", noteCard: archived, at: ago(32)),
+        ]
+        return (thread, messages)
+    }
+
+    /// `-ThreadbearNotes` too: a thread hibernating now, its last note the
+    /// hibernate one, so its box has Wake now ("nap").
+    private static func napThread(now: Date) -> (thread: PhoneThread, messages: [PhoneMessage]) {
+        let ago = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
+        let until = now.addingTimeInterval(2 * 3600)
+        let thread = PhoneThread(threadId: "nap", title: "Wait for the store review", cwd: "~/code/garden-planner",
+                                 preview: "I'll look again when the review's done.", lastActivityAt: ago(3), snoozedUntil: until)
+        let hibernate = NoteCard(kind: "hibernate", headline: "Hibernating", detail: "until the review check or in 2 hours", facts: [
+            NoteFact(label: "Waiting on", value: "Store review done (every 10 min)"),
+            NoteFact(label: "At the latest", value: "in 2 hours"),
+            NoteFact(label: "Asked by", value: "this thread's agent"),
+        ])
+        let messages = [
+            PhoneMessage(seq: 1, role: .user, text: "Tell me when the store review of 1.2 is done.", turn: "z1", at: ago(5)),
+            PhoneMessage(seq: 2, role: .assistant, text: "It's waiting for review. I'll look again when the review's done.", turn: "z1", at: ago(4)),
+            PhoneMessage(seq: 3, role: .note, text: "Hibernating until the \"Store review done\" check fires, or in 2 hours at the latest.", noteCard: hibernate, at: ago(3)),
         ]
         return (thread, messages)
     }
@@ -1202,7 +1223,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                 s.threadsById[threadId]?.snoozedUntil = nil
                 s.threadsById[threadId]?.snoozedUntilRestart = nil
             case .archive, .archiveWithVerdict: s.threadsById[threadId]?.archivedAt = .now
-            case .unarchive: s.threadsById[threadId]?.archivedAt = nil
+            case .unarchive, .unarchiveWithVerdict: s.threadsById[threadId]?.archivedAt = nil
             case .markSeen:
                 s.threadsById[threadId]?.unread = false
                 s.threadsById[threadId]?.needsYou = false

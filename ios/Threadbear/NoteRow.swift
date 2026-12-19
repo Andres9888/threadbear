@@ -12,14 +12,18 @@ import ThreadbearKit
 ///
 /// Mike picked the design for the Mac on 18 Dec 2026
 /// (~/dev/me/misc/notes-mockups/l3-facts-row.html); this is the Mac's
-/// desktop/gpui/src/rows/note.rs, without its buttons for now. Before, a
-/// note was a line of small grey centred words. What the pill says is
-/// `NotePill`'s, in ThreadbearKit.
+/// desktop/gpui/src/rows/note.rs, with the buttons the phone has somewhere
+/// to go for (Wake now, Should've shown me: `NoteButton`) bottom right of
+/// the box. Before, a note was a line of small grey centred words. What
+/// the pill says is `NotePill`'s, in ThreadbearKit.
 struct NoteRow: View {
     let pill: NotePill
     var at: Date?
     /// The message's seq, for a schedule's: which upload a picture in it means.
     var seq: Int?
+    /// Bottom right of the opened box, and what tapping one does.
+    var buttons: [NoteButton] = []
+    var act: (NoteButton) -> Void = { _ in }
     @State private var open = NoteRow.startOpen
     @State private var measured: CGFloat = 0
 
@@ -46,6 +50,13 @@ struct NoteRow: View {
         self.init(pill: NotePill(note: note), at: note.at)
     }
 
+    /// A note row with buttons in its box (`NoteButton.buttons`).
+    init(note: PhoneMessage, buttons: [NoteButton], act: @escaping (NoteButton) -> Void) {
+        self.init(note: note)
+        self.buttons = buttons
+        self.act = act
+    }
+
     /// "6 min later · Mine the repo finished", at the time it woke.
     init(gap: TurnGap) {
         self.init(pill: NotePill(gap: gap), at: gap.to)
@@ -54,6 +65,7 @@ struct NoteRow: View {
     var body: some View {
         let shown = pill.opens && open
         NoteFrame(pill: pill, seq: seq, time: at.map { NotePill.time($0) }, opens: pill.opens,
+                  buttons: buttons, act: act,
                   open: shown, progress: shown ? 1 : 0, measured: measured,
                   measure: { if abs($0 - measured) > 0.5 { measured = $0 } },
                   press: { withAnimation(Juice.note) { open.toggle() } })
@@ -120,6 +132,8 @@ private struct NoteFrame: View, Animatable {
     let seq: Int?
     let time: String?
     let opens: Bool
+    let buttons: [NoteButton]
+    let act: (NoteButton) -> Void
     let open: Bool
     var progress: Double
     let measured: CGFloat
@@ -156,12 +170,14 @@ private struct NoteFrame: View, Animatable {
             // sides and bottom come down as it opens.
             VStack(spacing: 0) {
                 if opens {
-                    NoteBox(pill: pill, seq: seq, shown: shown)
+                    NoteBox(pill: pill, seq: seq, buttons: buttons, act: act, shown: shown)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measure($0) }
                         .frame(height: measured * shown, alignment: .top)
                         .clipped()
                         .accessibilityHidden(!open)
+                        // Shut, its buttons are out of reach too.
+                        .allowsHitTesting(open)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -249,6 +265,8 @@ private struct NoteFrame: View, Animatable {
 private struct NoteBox: View {
     let pill: NotePill
     let seq: Int?
+    let buttons: [NoteButton]
+    let act: (NoteButton) -> Void
     let shown: Double
 
     var body: some View {
@@ -283,6 +301,35 @@ private struct NoteBox: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(below)
+                .offset(y: -4 * (1 - below))
+            }
+            if !buttons.isEmpty {
+                // Bottom right, the first in the kind's tint (the Mac's
+                // note_box). Their own taps: the pill's button is above the
+                // box, so these don't open or close it.
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+                    ForEach(Array(buttons.enumerated()), id: \.element) { i, button in
+                        Button { act(button) } label: {
+                            Text(button.label)
+                                .font(.caption)
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(i == 0 ? NoteStyle.tint(pill).opacity(0.22) : Color.primary.opacity(0.08),
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                // A finger's worth to hit, round the small face.
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -6)
+                        .accessibilityLabel(button.label)
+                        .accessibilityHint(button.hint)
+                        .accessibilityAddTraits(.isButton)
+                    }
+                }
                 .opacity(below)
                 .offset(y: -4 * (1 - below))
             }
