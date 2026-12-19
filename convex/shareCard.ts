@@ -2,7 +2,7 @@
 // title and its Open Graph and Twitter card tags. Plain functions with no
 // Convex imports, so runner/test/unit/share-card.test.ts can run them.
 
-type Card = { title: string; description: string; image?: string; width?: number; height?: number };
+type Card = { title: string; description: string; image?: string; imageType?: 'image/png'; width?: number; height?: number };
 
 export function previewTags(card: Card, url: URL): string {
   const e = escapeHtml;
@@ -14,6 +14,7 @@ export function previewTags(card: Card, url: URL): string {
     card.description ? `<meta property="og:description" content="${e(card.description)}" />` : '',
     card.description ? `<meta name="description" content="${e(card.description)}" />` : '',
     `<meta property="og:image" content="${e(card.image ?? `${url.origin}/icon.png`)}" />`,
+    card.imageType ? `<meta property="og:image:type" content="${card.imageType}" />` : '',
     card.width ? `<meta property="og:image:width" content="${card.width}" />` : '',
     card.height ? `<meta property="og:image:height" content="${card.height}" />` : '',
     card.image ? `<meta name="twitter:image" content="${e(card.image)}" />` : '',

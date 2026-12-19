@@ -533,7 +533,7 @@ test('only a currently public Live page serves its preview, including cached and
   const share = (visibility: string) => change({ action: 'setVisibility', visibility, expected: url });
   const image = (page: string) => {
     const link = page.match(/property="og:image" content="([^"]+)"/)?.[1];
-    assert.ok(link?.startsWith(url + '/card.png?v='));
+    assert.ok(link?.startsWith(url + '/card?v='));
     return link!;
   };
   assert.doesNotMatch(await (await get(url)).text(), /og:|twitter:|Picnic/);
@@ -543,7 +543,12 @@ test('only a currently public Live page serves its preview, including cached and
   assert.match(page, /property="og:description" content="&quot;&gt;&lt;script&gt;"/);
   assert.match(page, /name="twitter:card" content="summary_large_image"/);
   assert.ok(page.includes('property="og:url" content="' + url + '"'));
+  assert.match(page, /property="og:image:type" content="image\/png"/);
   const link = image(page);
+  const oldLink = link.replace('/card?', '/card.png?');
+  const redirect = await get(oldLink);
+  assert.equal(redirect.status, 302);
+  assert.equal(new URL(redirect.headers.get('Location')!, oldLink).href, link);
   const response = await get(link);
   assert.equal(response.headers.get('Content-Type'), 'image/png');
   assert.match(response.headers.get('Cache-Control')!, /no-store/);
@@ -551,6 +556,7 @@ test('only a currently public Live page serves its preview, including cached and
   assert.equal(renders, 1);
   await share('private');
   assert.equal((await get(link)).status, 404);
+  assert.equal((await get(oldLink)).status, 404);
   assert.equal(b.rows('artifactCards').length, 0);
   await share('public');
   const next = image(await (await get(url)).text());

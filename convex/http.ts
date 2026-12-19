@@ -67,16 +67,24 @@ http.route({
   }),
 });
 
-const PREVIEW_SUFFIX = '/card.png';
+// On the hosted site a .png suffix changes no-store to a four-hour
+// browser cache lifetime. Keep the URL extensionless so revocation works.
+const PREVIEW_SUFFIX = '/card';
+const OLD_PREVIEW_SUFFIX = '/card.png';
 
 async function servePreview(ctx: ActionCtx, url: URL): Promise<Response> {
   const missing = () => new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
-  const slug = artifactSlug(url.pathname.slice(0, -PREVIEW_SUFFIX.length));
+  const legacy = url.pathname.endsWith(OLD_PREVIEW_SUFFIX);
+  const slug = artifactSlug(url.pathname.slice(0, -(legacy ? OLD_PREVIEW_SUFFIX : PREVIEW_SUFFIX).length));
   const revision = url.searchParams.get('v');
   if (!slug || !revision || !/^\d{1,15}$/.test(revision)) return missing();
   const key = { slug, version: Number(revision) };
   const source = await ctx.runQuery(internal.artifacts.readPreview, key);
   if (!source) return missing();
+  // Chat apps may have saved the first version of the image URL.
+  if (legacy) return new Response(null, { status: 302, headers: {
+    Location: `${ARTIFACT_PATH}${slug}${PREVIEW_SUFFIX}?v=${revision}`, 'Cache-Control': 'no-store',
+  } });
   let png: ArrayBuffer;
   if (source.png) png = source.png;
   else {
@@ -96,7 +104,7 @@ http.route({
   method: 'GET',
   handler: httpAction(async (ctx, request) => {
     const url = new URL(request.url);
-    if (url.pathname.endsWith(PREVIEW_SUFFIX)) return servePreview(ctx, url);
+    if (url.pathname.endsWith(PREVIEW_SUFFIX) || url.pathname.endsWith(OLD_PREVIEW_SUFFIX)) return servePreview(ctx, url);
     const statusSlug = artifactAccessStatusSlug(url.pathname);
     if (statusSlug) {
       const status = await ctx.runQuery(internal.sync.artifactAccessStatus, { slug: statusSlug });
