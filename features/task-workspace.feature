@@ -16,7 +16,7 @@ Feature: Tasks across projects
   Scenario: An inline suggestion prepares a draft and does not send it
     When I open the thread "Compare SQLite and plain files for the runner"
     And I press the control "Prepare a draft for task #9"
-    Then the composer says "Message the tea room when on the bus"
+    Then the composer's chips are "task: #9 Message the tea room when on the bus"
     And the task "Message the tea room when on the bus" is todo with 0 linked threads
 
   @projects.tasks @task-workspace
