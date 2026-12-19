@@ -7,16 +7,21 @@ use serde_json::{json, Map, Value};
 use threadbear_core::project_tasks::{Priority, Status};
 use threadbear_core::task_activity::{actor, phrases, turns, Entry, Phrase, Tone};
 
-fn cases(path: &str) -> Vec<Value> {
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let cases: Vec<Value> = file["cases"]
+fn cases(file: &Value) -> Vec<Value> {
+    file["cases"]
         .as_array()
-        .unwrap()
-        .iter()
+        .into_iter()
+        .flatten()
         .filter(|c| c["differs"].get("desktop").is_none())
         .cloned()
-        .collect();
-    assert!(!cases.is_empty(), "{path}");
+        .collect()
+}
+
+fn read(path: &str) -> Vec<Value> {
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default())
+        .unwrap_or_default();
+    let cases = cases(&file);
+    assert!(!cases.is_empty(), "no cases in {path}");
     cases
 }
 
@@ -67,7 +72,7 @@ fn changes_read_as_the_shared_phrases() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../shared/cases/task-activity-phrases.json"
     );
-    for case in cases(path) {
+    for case in read(path) {
         let name = case["name"].as_str().unwrap();
         let body = case["input"].as_str().unwrap();
         let got: Vec<Value> = phrases(body).iter().map(shape).collect();
@@ -81,7 +86,7 @@ fn entries_name_the_shared_actor() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../shared/cases/task-activity-actor.json"
     );
-    for case in cases(path) {
+    for case in read(path) {
         let name = case["name"].as_str().unwrap();
         let input = &case["input"];
         let got = actor(
@@ -97,13 +102,13 @@ struct Item(Vec<Value>);
 
 impl Entry for Item {
     fn kind(&self) -> &str {
-        self.0[0].as_str().unwrap()
+        self.0[0].as_str().unwrap_or_default()
     }
     fn by(&self) -> &str {
-        self.0[1].as_str().unwrap()
+        self.0[1].as_str().unwrap_or_default()
     }
     fn created_at(&self) -> &str {
-        self.0[2].as_str().unwrap()
+        self.0[2].as_str().unwrap_or_default()
     }
     fn thread_id(&self) -> Option<&str> {
         self.0[3].as_str()
@@ -116,7 +121,7 @@ fn entries_group_into_the_shared_turns() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../shared/cases/task-activity-turns.json"
     );
-    for case in cases(path) {
+    for case in read(path) {
         let name = case["name"].as_str().unwrap();
         let items: Vec<Item> = case["input"]
             .as_array()
