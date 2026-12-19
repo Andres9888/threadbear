@@ -591,7 +591,7 @@ test('once the upload has done what was owed (redo, again), the days of all a bu
   assert.deepEqual(dirty(o.index), [], 'nothing cleared: nothing touched');
 });
 
-test('a --keep folder loosened during the build is refused as the files go in', () => {
+test('a --keep folder loosened during the build is refused as the files go in', { skip: process.platform === 'win32' && 'file modes are POSIX only; Windows has no 0600/0700' }, () => {
   const o = busy();
   const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));
   assert.ok(!('wait' in snap));
@@ -677,7 +677,7 @@ test('a period with no words to index writes no segment, and says it is empty', 
   assert.deepEqual(fs.existsSync(keep) ? fs.readdirSync(keep) : [], []);
 });
 
-test('kept segments are 0600 in a 0700 folder; a move that fails leaves none of the set there, and says so', () => {
+test('kept segments are 0600 in a 0700 folder; a move that fails leaves none of the set there, and says so', { skip: process.platform === 'win32' && 'file modes are POSIX only; Windows has no 0600/0700' }, () => {
   const o = busy();
   const { r, keep } = build(o.index, o.dbFile);
   assert.ok('kept' in r);
@@ -701,7 +701,7 @@ test('kept segments are 0600 in a 0700 folder; a move that fails leaves none of 
   assert.ok(!fs.existsSync(buildDir(o.dbFile)));
 });
 
-test('--keep across volumes: each file is made 0600 from the start and the build folder emptied', (t) => {
+test('--keep across volumes: each file is made 0600 from the start and the build folder emptied', { skip: process.platform === 'win32' && 'file modes are POSIX only; Windows has no 0600/0700' }, (t) => {
   const o = busy();
   const run = () => {
     const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));

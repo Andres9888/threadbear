@@ -945,12 +945,14 @@ test('a value learned while the index worker boots reaches it: the upload and a 
     const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
     assert.deepEqual([...((await seg.lookup('alpha'))?.hi ?? [])], [1]);
     assert.equal(await seg.lookup(V.toLowerCase()), undefined, 'the build masks it');
-    // A --keep folder others can open: refused before anything is built.
-    const loose = path.join(tmpDir(), 'loose');
-    fs.mkdirSync(loose);
-    fs.chmodSync(loose, 0o755);
-    await assert.rejects(s.build({ keep: loose }), /opened by others/);
-    assert.deepEqual(fs.readdirSync(loose), []);
+    // A --keep folder others can open: refused before anything is built (POSIX modes only).
+    if (process.platform !== 'win32') {
+      const loose = path.join(tmpDir(), 'loose');
+      fs.mkdirSync(loose);
+      fs.chmodSync(loose, 0o755);
+      await assert.rejects(s.build({ keep: loose }), /opened by others/);
+      assert.deepEqual(fs.readdirSync(loose), []);
+    }
   } finally {
     await s.close();
   }
