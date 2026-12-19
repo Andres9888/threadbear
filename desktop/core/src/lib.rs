@@ -41,6 +41,7 @@ pub mod inline_chips;
 pub mod investigate;
 pub mod juice;
 pub mod keyboard;
+pub mod left_bar;
 pub mod librarian;
 pub mod link_marks;
 pub mod live_pages;

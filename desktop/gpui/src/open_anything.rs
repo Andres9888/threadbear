@@ -487,6 +487,11 @@ impl Threadbear {
             "Inbox",
             Some(ShortcutCommand::ShowInbox),
         )];
+        // Tasks has no key of its own, so this is the way to it from the
+        // keyboard, with its button hidden too (left_bar.rs).
+        if self.task_workspace_on() {
+            pages.push(entry(Page::Tasks, "Tasks", None));
+        }
         if self.schedules_supported {
             pages.push(entry(
                 Page::Scheduled,
@@ -634,6 +639,10 @@ impl Threadbear {
     fn open_anything_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let command = match page {
             Page::Inbox => Command::ShowInbox,
+            Page::Tasks => {
+                self.reveal_ready_tasks();
+                return self.show_activity_page(shell::SidebarMode::Tasks, window, cx);
+            }
             Page::Scheduled => Command::ShowScheduled,
             Page::Projects => Command::ShowProjects,
             Page::Librarian => Command::ShowLibrarian,

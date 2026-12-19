@@ -308,6 +308,8 @@ pub struct Threadbear {
     /// connectors_panel.rs: the two were panels until 11 Dec 2026).
     pub(crate) runners_panel: crate::runners_panel::RunnersPanelState,
     pub(crate) updates_panel: crate::updates_panel::UpdatesPanelState,
+    /// The left bar's Edit left bar popover, while it's open (left_bar.rs).
+    pub(crate) left_bar: crate::left_bar::LeftBarState,
     pub(crate) connectors_panel: crate::connectors_panel::ConnectorsPanelState,
     /// Each thread's slash commands, for the composer's palette.
     pub(crate) slash: crate::slash_palette::SlashState,
@@ -773,6 +775,7 @@ impl Threadbear {
             remote: Default::default(),
             runners_panel: Default::default(),
             updates_panel: Default::default(),
+            left_bar: Default::default(),
             connectors_panel: Default::default(),
             slash: Default::default(),
             move_sheet: None,

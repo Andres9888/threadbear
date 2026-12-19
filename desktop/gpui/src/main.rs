@@ -90,6 +90,7 @@ mod inbox_priority;
 mod input_probe;
 mod installed;
 mod key_hints;
+mod left_bar;
 mod librarian;
 mod live_pages;
 mod live_pages_list;

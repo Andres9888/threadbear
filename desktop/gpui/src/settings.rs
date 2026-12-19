@@ -74,6 +74,9 @@ pub struct Saved {
     /// `taskBadge`: what the Tasks button's badge counts, rule to tone
     /// (`task_badge::Rules`). None is overdue, due today and urgent.
     pub task_badge: Option<threadbear_core::task_badge::Rules>,
+    /// `leftBar`: which left-bar buttons show, and when (`left_bar::Rules`).
+    /// None shows them all.
+    pub left_bar: Option<threadbear_core::left_bar::Rules>,
     /// `inboxGroup`: `InboxGroup`'s name. None groups nothing.
     pub inbox_group: Option<String>,
     /// `expandedInboxGroups`: the Inbox's groups opened up, by group

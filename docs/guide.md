@@ -36,6 +36,12 @@ matches the count on the Threads icon in the left-hand rail. Starred
 threads sit under Starred and don't count towards that total. Each icon
 in that rail has its name under it. In a window too short for all of them,
 the names go and the icons stay, with their names in their tooltips.
+Right-click an icon in the rail to choose when it shows: **Always Show**,
+**Only When It Needs Me** (while its blue dot or star is lit, for the
+icons that have one) or **Hide**. Right-click the rail itself, or Threads
+or Settings (which always show), or choose **Edit Left Bar…**, to set them
+all at once and bring a hidden one back. A hidden page still opens from
+its shortcut or ⌘K, and its icon shows while it's open.
 The arrows at the end of the Inbox heading
 sort it newest first or oldest first instead, which is handy for working
 through a long inbox from the bottom up. With Tasks on, **Priority first**

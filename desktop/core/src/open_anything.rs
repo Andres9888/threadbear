@@ -35,6 +35,8 @@ pub const PROMPT: &str = "Open a thread, panel, project or page";
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Inbox,
+    /// The Tasks page, while the task workspace is on.
+    Tasks,
     Scheduled,
     Projects,
     Librarian,
@@ -54,6 +56,7 @@ impl Page {
     pub fn name(&self) -> String {
         match self {
             Page::Inbox => "inbox".into(),
+            Page::Tasks => "tasks".into(),
             Page::Scheduled => "scheduled".into(),
             Page::Projects => "projects".into(),
             Page::Librarian => "librarian".into(),
@@ -70,6 +73,7 @@ impl Page {
     fn symbol(&self) -> &'static str {
         match self {
             Page::Inbox => "bubble.left.and.bubble.right",
+            Page::Tasks => "checklist",
             Page::Scheduled => "clock",
             Page::Projects => "square.stack.3d.up",
             Page::Librarian => "books.vertical",

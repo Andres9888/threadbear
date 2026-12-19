@@ -155,7 +155,8 @@ impl Threadbear {
             )
             .child(list)
             .child(div().h(px(1.)).mx(px(8.)).bg(style::hairline(cx)))
-            .child(show);
+            .child(show)
+            .child(self.left_bar_popover_foot(threadbear_core::left_bar::Button::Tasks, cx));
         // Beside the button, its top level with the button's, kept in the
         // window.
         div()
