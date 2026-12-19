@@ -57,3 +57,9 @@ export function periodOf(periods: Period[], ts: number): Period {
 export function stillPlanned(p: Period, now: number): boolean {
   return plan(now).some((x) => x.t0 === p.t0 && x.t1 === p.t1);
 }
+
+/** A period as a build's lines name it: `undated..2024-01-01`, `2026-12-01..2026-12-08`, `2026-12-19..now`. */
+export function periodSpan(p: Period): string {
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  return p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`;
+}

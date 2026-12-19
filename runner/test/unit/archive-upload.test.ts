@@ -1554,6 +1554,362 @@ test("(d) a thread in the snapshot that doesn't get to its end at the build's en
   }
 });
 
+test("(d) a withhold carried by an event the runner heard after the end's flush took its ids: read from the file at the end, never built", async () => {
+  const c = await twoUploaded();
+  try {
+    let step = 0;
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (step === 0 && c.kinds.includes('buildRun')) {
+        // The end's own look: B is dirty, so its flush takes B and waits on the folders.
+        step = 1;
+        const seq = c.b.add(agent('more bravo'));
+        c.inner.notify({ method: 'thread.event', params: { threadId: B, event: { seq, type: 'assistant.text' } } });
+      } else if (step === 1) {
+        // The flush's wait: A's withhold heard now, after the flush took its ids.
+        step = 2;
+        c.withholdA();
+      }
+      return settled(ms);
+    };
+    const r = await c.s.build({ keep: c.keep });
+    assert.equal(step, 2);
+    assert.deepEqual(await wordIn(c.keep, r, 'moosevalue'), []);
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
+for (const how of ['an event', 'a cut'] as const) {
+  test(`(d) the end's flush timing out on the secrets (a look at some other folder), with a withhold carried by ${how} pending: not built`, async () => {
+    const c = await twoUploaded();
+    try {
+      let step = 0;
+      const settled = c.known.settled.bind(c.known);
+      c.known.settled = async (ms) => {
+        if (step === 0 && c.kinds.includes('buildRun')) {
+          step = 1;
+          const seq = c.b.add(agent('more bravo'));
+          c.inner.notify({ method: 'thread.event', params: { threadId: B, event: { seq, type: 'assistant.text' } } });
+          if (how === 'an event') c.withholdA();
+          else {
+            // The patch's call itself held back (withheldSeqs): a cut, in A's record only.
+            c.recs.set(A, { ...meta(A), withheldSeqs: [2] });
+            c.inner.notify({ method: 'thread.updated', params: { thread: { id: A } } });
+          }
+          return settled(ms);
+        }
+        if (step === 1) {
+          // The end's flush: the look runs out of time, so nothing's posted.
+          step = 2;
+          await settled(ms);
+          return false;
+        }
+        return settled(ms);
+      };
+      const r = await c.s.build({ keep: c.keep });
+      assert.equal(step, 2);
+      assert.deepEqual(await wordIn(c.keep, r, 'moosevalue'), []);
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+for (const how of ['made private', 'deleted'] as const) {
+  test(`(d) a thread ${how} while the build's end reads the snapshot's threads: the period is built again without it`, async () => {
+    const c = await twoUploaded();
+    try {
+      let armed = true;
+      const settled = c.known.settled.bind(c.known);
+      c.known.settled = async (ms) => {
+        if (armed && c.kinds.includes('buildRun')) {
+          armed = false;
+          // B grows and its reads are slow and get nowhere: the end reads it until A goes.
+          c.mark(`busy-${B}`);
+          c.b.add(agent('more bravo'));
+        }
+        return settled(ms);
+      };
+      const goes = setInterval(() => {
+        if (!c.kinds.includes('buildEnd')) return;
+        clearInterval(goes);
+        if (how === 'made private') c.inner.exclude(A);
+        else {
+          c.recs.delete(A);
+          c.inner.notify({ method: 'thread.deleted', params: { threadId: A } });
+        }
+        setTimeout(() => c.unmark(`busy-${B}`), 100);
+      }, 10);
+      const r = await c.s.build({ keep: c.keep });
+      clearInterval(goes);
+      assert.ok('total' in r && r.total!.retried >= 1, JSON.stringify(r));
+      assert.deepEqual(await wordIn(c.keep, r, 'alpha'), []);
+      assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+test("(d) a thread the end can't read in time is left out of the period's next tries, which then build without it", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const a = new Thread(threadsDir, A);
+  a.add(user('alpha words'), turnEnd);
+  new Thread(threadsDir, B).add(user('bravo words'), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  const marks = tmpDir();
+  const { s } = sideWith(home, recs, be, new Set(), { script: readsWorker(marks), limits: { buildEndMs: 200 } });
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 2 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
+    }, 'uploaded');
+    // A's file grows and its reads get nowhere, all through the build.
+    fs.writeFileSync(path.join(marks, 'stall'), '');
+    a.add(agent('more alpha'));
+    const keep = path.join(tmpDir(), 'kept');
+    const r = await s.build({ keep });
+    assert.ok('periods' in r && !r.gaveUp && r.total!.retried === 1, JSON.stringify(r));
+    assert.deepEqual(await wordIn(keep, r, 'alpha'), []);
+    assert.deepEqual(await wordIn(keep, r, 'bravo'), [2]);
+  } finally {
+    await s.close();
+  }
+});
+
+test('(d) a period whose end aborts three times is given up, and the others still build', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('alpha words'), turnEnd);
+  new Thread(threadsDir, B).add({ ...user('october words'), ts: '2026-10-15T12:00:00Z' }, { ...turnEnd, ts: '2026-10-15T12:01:00Z' });
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  const { s, inner, known } = sideWith(home, recs, be, new Set());
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 2 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
+    }, 'uploaded');
+    // A value learned at every end of December's period: each try changed under it.
+    let period = 0;
+    let last = '';
+    const callWorker = inner.index.call.bind(inner.index);
+    inner.index.call = (ask, ms) => {
+      const x = ask as { kind: string; t0?: number };
+      if (x.kind === 'buildStart') period = x.t0!;
+      last = x.kind;
+      return callWorker(ask, ms);
+    };
+    const settled = known.settled.bind(known);
+    let learned = 0;
+    known.settled = async (ms) => {
+      if (period > T0 - 31 * 86_400_000 && (last === 'buildRun' || last === 'buildMore')) {
+        known.add(`Lq${++learned}x7wP2mK9vR4tN8zB${learned}`);
+        last = 'learned';
+      }
+      return settled(ms);
+    };
+    const r = await s.build();
+    assert.ok('periods' in r, JSON.stringify(r));
+    assert.deepEqual(r.periods.map((p) => new Date(p.t0).toISOString().slice(0, 7)), ['2026-10']);
+    assert.equal(r.gaveUp?.length, 1);
+    assert.match(formatBuild(r), /not built, the secret values, the private threads or what Convex holds changed during the build \(tried three times/);
+    assert.equal(r.total!.retried, 2);
+    assert.equal(learned, 3);
+    assert.equal(buildExit(r), 0, 'October was built');
+  } finally {
+    await s.close();
+  }
+});
+
+test("(d) a thread unsure at the end (heard with its folder unread) aborts the period; the retry leaves it out", async () => {
+  const c = await twoUploaded();
+  try {
+    let armed = true;
+    const folderRead = c.known.folderRead.bind(c.known);
+    let unread = false;
+    c.known.folderRead = (cwd) => (unread && cwd === '/tmp/repo-a' ? false : folderRead(cwd));
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (armed && c.kinds.includes('buildRun')) {
+        armed = false;
+        unread = true;
+        c.recs.set(A, { ...meta(A), cwd: '/tmp/repo-a' });
+        const seq = c.a.add(agent('more alpha'));
+        c.inner.notify({ method: 'thread.event', params: { threadId: A, event: { seq, type: 'assistant.text' } } });
+      }
+      return settled(ms);
+    };
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('total' in r && r.total!.retried === 1, JSON.stringify(r));
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), []);
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("(d) a newer move-in note the runner heard after the end's flush took its ids: what's before it isn't built", async () => {
+  const c = await twoUploaded();
+  try {
+    let step = 0;
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (step === 0 && c.kinds.includes('buildRun')) {
+        step = 1;
+        const seq = c.b.add(agent('more bravo'));
+        c.inner.notify({ method: 'thread.event', params: { threadId: B, event: { seq, type: 'assistant.text' } } });
+      } else if (step === 1) {
+        step = 2;
+        const seq = c.a.add({ type: 'system.note', text: 'Moved from Laptop to Mini, in /x.' });
+        c.inner.notify({ method: 'thread.event', params: { threadId: A, event: { seq, type: 'system.note' } } });
+      }
+      return settled(ms);
+    };
+    const r = await c.s.build({ keep: c.keep });
+    assert.equal(step, 2);
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), []);
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("(d) a cut for a thread reconcile held (its folder unread) during the build, drained into dirty after the end's flush: the worker's own check of the cuts catches it", async () => {
+  const c = await twoUploaded();
+  try {
+    type Inner = { reconcile: () => Promise<void>; held: Set<string>; mark: (id: string) => void };
+    const x = c.inner as unknown as Inner;
+    const folderRead = c.known.folderRead.bind(c.known);
+    let unread = false;
+    c.known.folderRead = (cwd) => (unread && cwd === '/tmp/repo-a' ? false : folderRead(cwd));
+    let step = 0;
+    let inside = false;
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (inside) return settled(ms);
+      if (step === 0 && c.kinds.includes('buildRun')) {
+        step = 1;
+        // The patch's call held back (withheldSeqs) while A's folder can't be read, and the 10 minutes' reconcile then.
+        unread = true;
+        c.recs.set(A, { ...meta(A), cwd: '/tmp/repo-a', withheldSeqs: [2] });
+        inside = true;
+        await x.reconcile();
+        inside = false;
+        assert.ok(x.held.has(A), 'held');
+        unread = false;
+        const seq = c.b.add(agent('more bravo'));
+        c.inner.notify({ method: 'thread.event', params: { threadId: B, event: { seq, type: 'assistant.text' } } });
+      } else if (step === 1) {
+        // The minute's tick, in the flush's wait: held ones back to dirty.
+        step = 2;
+        for (const id of x.held) x.mark(id);
+        x.held.clear();
+      }
+      return settled(ms);
+    };
+    const r = await c.s.build({ keep: c.keep });
+    assert.equal(step, 2);
+    assert.deepEqual(await wordIn(c.keep, r, 'moosevalue'), []);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("(d) a flush that throws at the build's end puts back what it took and fails that try, which is run again", async () => {
+  const c = await twoUploaded();
+  try {
+    let armed = true;
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (armed && c.kinds.includes('buildRun')) {
+        armed = false;
+        c.withholdA();
+        const get = c.recs.get.bind(c.recs);
+        c.recs.get = (id) => {
+          c.recs.get = get;
+          throw new Error(`no record for ${id.slice(0, 4)}`);
+        };
+      }
+      return settled(ms);
+    };
+    // What it took, put back: A's update goes to the worker after all.
+    const posted: string[] = [];
+    const side = c.inner.index as unknown as { post: (ask: { kind: string; threads?: { id: string }[] }) => void };
+    const post = side.post.bind(side);
+    side.post = (ask) => {
+      if (!armed && ask.kind === 'update') posted.push(...(ask.threads ?? []).map((t) => t.id));
+      post(ask);
+    };
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('total' in r && r.total!.retried >= 1, JSON.stringify(r));
+    assert.ok(posted.includes(A), 'sent after the throw');
+    assert.deepEqual(await wordIn(c.keep, r, 'moosevalue'), []);
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("(d) a thread read_thread is catching up when a period starts is left out; one at the end is read before the last check", async () => {
+  const c = await twoUploaded();
+  try {
+    // At the start: A's read is under way (stalled) as the snapshot's taken.
+    c.mark('stall');
+    const asked = c.inner.index.call({ kind: 'catchUp', threadId: A, cuts: [], maxMs: 3000 }, 10_000);
+    const watch = setInterval(() => c.kinds.includes('buildStart') && c.unmark('stall'), 10);
+    const r = await c.s.build({ keep: c.keep });
+    clearInterval(watch);
+    await asked;
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), [], 'left out');
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+    // At the end: a withhold in A's file, and read_thread asking for A as the end goes out.
+    let armed = true;
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (armed && c.kinds.filter((k) => k === 'buildRun').length === 2) {
+        armed = false;
+        c.withholdA({ notify: false });
+        void c.inner.index.call({ kind: 'catchUp', threadId: A, cuts: [], maxMs: 3000 }, 10_000);
+      }
+      return settled(ms);
+    };
+    const keep2 = path.join(tmpDir(), 'kept2');
+    const r2 = await c.s.build({ keep: keep2 });
+    assert.ok(!armed);
+    assert.deepEqual(await wordIn(keep2, r2, 'moosevalue'), []);
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("a build's end reading many events a slice at a time tells its call it's going on", async () => {
+  const c = await twoUploaded({ limits: { buildAnswerMs: 0, buildSliceMs: 0 } });
+  try {
+    let armed = true;
+    const settled = c.known.settled.bind(c.known);
+    c.known.settled = async (ms) => {
+      if (armed && c.kinds.includes('buildRun')) {
+        armed = false;
+        for (let i = 0; i < 400; i++) c.b.add(agent(`streamed line ${i}`));
+      }
+      return settled(ms);
+    };
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('periods' in r && !r.gaveUp, JSON.stringify(r));
+    const afterEnd = c.kinds.slice(c.kinds.lastIndexOf('buildEnd'));
+    assert.ok(afterEnd.filter((k) => k === 'buildMore').length >= 1, afterEnd.join(' '));
+  } finally {
+    await c.s.close();
+  }
+});
+
 test("a build call waiting behind a long catch-up is told it's going on, and its worker isn't ended as stuck", async () => {
   const c = await twoUploaded({ limits: { buildAnswerMs: 0, buildCallMs: 500 } });
   try {
@@ -1636,6 +1992,34 @@ test('--keep: a later period failing says which periods\' files are there', asyn
     assert.ok('failed' in r, JSON.stringify(r));
     assert.match(r.failed, /none of this period's were kept \(after 1 period built; the files of 2026-10-01\.\.2026-11-01 are in /);
     assert.equal(buildExit(r), 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('--keep: a later period throwing still says which periods\' files are there, undated as "undated"', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add({ ...user('october words'), ts: '2026-10-15T12:00:00Z' }, { ...turnEnd, ts: '2026-10-15T12:01:00Z' });
+  new Thread(threadsDir, B).add(user('december words'), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  const { s } = sideWith(home, recs, be, new Set());
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 2 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
+    }, 'uploaded');
+    const api = (s as unknown as { deps: { text: { backend: () => ArchiveTextBackend } } }).deps.text.backend();
+    const nums = api.nums!;
+    let calls = 0;
+    api.nums = async (ids) => {
+      if (++calls === 2) throw new Error('Convex is unreachable');
+      return nums(ids);
+    };
+    const keep = path.join(tmpDir(), 'kept');
+    await assert.rejects(s.build({ keep }), /Convex is unreachable \(the files of 2026-10-01\.\.2026-11-01 are in /);
   } finally {
     await s.close();
   }

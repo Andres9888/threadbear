@@ -581,6 +581,24 @@ export class ArchiveIndex {
     return st.size !== r.size || String(st.ino) !== r.ino || st.mtimeMs !== r.mtime || r.cuts !== JSON.stringify(cuts);
   }
 
+  /**
+   * What a build's end needs of a thread (archive-worker.ts): its file's
+   * size now if that's past what the index has read of it (longer, or
+   * another file), and the cuts it was last read with, as the runner
+   * keys them (JSON of cutsOf; `[]` for none). Undefined: not in the index.
+   */
+  unread(id: string): { size?: number; cuts: string } | undefined {
+    const r = this.row(id);
+    if (!r) return undefined;
+    let st: fs.Stats | undefined;
+    try {
+      st = fs.statSync(this.file(id));
+    } catch {
+      // Gone: nothing to read (catchUp says the same).
+    }
+    return { ...(st && (st.size !== r.offset || String(st.ino) !== r.ino) ? { size: st.size } : {}), cuts: r.cuts || '[]' };
+  }
+
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
   drop(id: string): void {
     const r = this.row(id);
@@ -628,9 +646,11 @@ export class ArchiveIndex {
   /**
    * Indexes what's new in the thread, for at most `maxMs` (then it says it isn't done).
    * `cuts`: the seq ranges an edit took out and messages held back (thread.json's
-   * `rewinds` and `withheldSeqs`), taken out of the index too.
+   * `rewinds` and `withheldSeqs`), taken out of the index too. `upTo`: no
+   * further than this many bytes of its file (a build's end, unread), done
+   * once there, so a thread that keeps growing is read once, not chased.
    */
-  catchUp(id: string, cuts: Cut[] = [], maxMs = 100): CatchUp {
+  catchUp(id: string, cuts: Cut[] = [], maxMs = 100, upTo = Infinity): CatchUp {
     const started = Date.now();
     const over = () => Date.now() - started >= maxMs;
     if (this.isExcluded(id)) return { done: true, events: 0 };
@@ -646,7 +666,7 @@ export class ArchiveIndex {
     let events = 0;
     try {
       const st = fs.fstatSync(fd);
-      const size = st.size;
+      const size = Math.min(st.size, upTo);
       let r = this.row(id);
       // Not the file it read (rewritten, cut short, replaced, or a thread
       // that moved away and came back): again from the start.

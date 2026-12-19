@@ -1019,15 +1019,22 @@ stops offering Agent Archive's thread search.
      - Each worker remembers the values it was sent (`valuesKey`).
      - The rule's (d): a thread is built only if nothing is pending for it
        when its period's build ends. The main thread's flushes go one at a
-       time, and a build's start and end each wait for one, then name what
-       is still unsent (`unsure`: held as its folder isn't read, or marked
-       with cuts not yet sent; new events alone don't count). At the
-       snapshot a thread unsure, failed, in the backfill or being read for
-       read_thread is left out; at the end the snapshot's threads with
-       events to read are read to their end a slice at a time (60 s at
-       most), and one that can't be, or is pending, aborts the period,
-       whose retry leaves it out (a failed thread stays failed). A thread
-       streaming all through never stops a build ending.
+       time (at most one waiting), and a build's start and end each wait
+       for one, then name the threads `unsure` (held, or heard with their
+       folder unread); a flush that throws puts back what it took and
+       fails that try. At the snapshot a thread unsure, failed, in the
+       backfill or being read for read_thread is left out. At the end the
+       worker doesn't rely on the main thread's bookkeeping: it reads
+       every snapshot thread whose file is past what it has read, up to
+       the size it finds then (the runner writes an event to the file
+       before it says so, so a withhold or move-in note it heard is
+       there), and the runner sends every thread's cuts, which the worker
+       compares with what it read each with and applies. What's read
+       taking text back aborts the period, and so does a thread unsure,
+       failed, or not read in 60 s; the retry leaves it out (a failed
+       thread stays failed; one not read in time is left out of the
+       period's later tries). A thread streaming all through never stops
+       a build ending.
      - One period per build: each its own snapshot, nums, slices, fresh
        checks and end, its own three tries, and the one-at-a-time guard
        around them all. The periods are laid out once and each built as
@@ -1060,6 +1067,18 @@ stops offering Agent Archive's thread search.
        120 searches took 28.8-32.6 s against 30.1-34.5, at 200-203 MiB
        against 245-250. A row's text is inflated to at most 3 bytes a
        character of its recorded length (512 MiB at most).
+   - Open for piece B (from A4's review): a build's end reads its
+     threads before live threads, looks and the backfill get a turn, so
+     ordinary indexing of other threads waits up to 60 s per try, fine for
+     a build by hand, to settle before builds run on a schedule; `live`
+     isn't in the snapshot's leave-out set (a thread mid-read is, by its
+     size), which costs only recall; an event written after the end's look
+     at the files is in the segment until the period's next build (its
+     period is dirty again), the upload's exposure, so piece B checks the
+     worker's mark and runs the end's read of the files again just before
+     it uploads; and the layout is checked at each period's start only, so
+     a build across a UTC midnight can make a segment of the old layout,
+     which piece B drops (anything not in plan(now)).
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before

@@ -12,14 +12,18 @@
 //   (c) was checked against every value known, and the private set, as
 //       the main thread knows them when the build ENDS;
 //   (d) is of a thread with nothing still to read when the build of its
-//       period ENDS: no change the main thread has heard of and not yet
-//       sent (a withhold or cut not flushed, a flush not yet posted, a
-//       thread held as its folder isn't read), and nothing waiting in the
-//       worker (failed, the backfill). One with something pending at the
-//       snapshot is left out; one in the snapshot is read to its end at
-//       the end (buildEnd), and if it can't be, or something's still
-//       pending for it, the period is aborted and built again, the retry's
-//       snapshot leaving it out. Pending never makes a build throw.
+//       period ENDS: its file read to the size it has then (an event, a
+//       withhold among them, is in the file before the runner says so),
+//       no cut the main thread knows and hasn't sent, its folder read, and
+//       its indexing not failing. At the snapshot one with something
+//       pending (unsure, failed, in the backfill, read for read_thread) is
+//       left out. At the end (buildEnd) every snapshot thread whose file is
+//       past what's read is read up to that size, and the period aborts
+//       (built again, up to three times) if one can't be, in time, or is
+//       failed or unsure; what's read taking text back moves buildMark, so
+//       finish aborts too. An event written after that is in the segment
+//       until the period's next build, as it would be in an upload; its
+//       period is dirty again. Pending never makes a build throw.
 // Anything else is left out or aborts the build (which is then run again,
 // ArchiveSearch.build); leaving text out is always allowed, as the next
 // build and the show step cover it. One mechanism holds it across the
@@ -42,7 +46,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, type ArchiveIndex, type BuildSnapshot, type Hole } from './archive-index.ts';
-import type { Period } from './archive-periods.ts';
+import { periodSpan, type Period } from './archive-periods.ts';
 import { keepFolder } from './archive-keep.ts';
 import { PART_BYTES } from './archive-segment.ts';
 import { SegmentWriter, type SegmentStats } from './archive-segment-build.ts';
@@ -63,7 +67,7 @@ type BuildTotal = { built: number; empty: number; retried: number; aborted: numb
 // `stale`: past a UTC midnight or a month end, no longer one of plan(now)'s
 // periods (stillPlanned), so not built and not tried again.
 export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true };
-export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string } | { failed: string };
+export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string; slow?: string[] } | { failed: string };
 // What step() says: more to do (undefined), every period written and the
 // final check still to come (finish), or how it ended.
 export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string };
@@ -333,9 +337,8 @@ function moveAll(from: string, to: string): true | string {
 export function formatBuild(r: BuildResult): string {
   if ('aborted' in r) return `archive build: stopped, ${r.aborted} (built again three times; try again)`;
   if ('failed' in r) return `archive build: failed, ${r.failed}`;
-  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(2)} MiB`;
-  const spanOf = (p: { t0: number; t1: number | null }) => (p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`);
+  const spanOf = periodSpan;
   const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}, nothing uploaded (piece B)${r.kept ? `, files kept in ${r.kept}` : ''}`];
   for (const p of r.periods) {
     const span = spanOf(p);
@@ -350,14 +353,22 @@ export function formatBuild(r: BuildResult): string {
     );
   }
   for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale ? '' : ' (tried three times; the next build tries again)'}`);
+  if (r.gaveUp?.some((g) => g.stale)) lines.push('  periods changed while it ran (a UTC midnight or a month end): run it again for them');
+  if (r.kept) lines.push("  the kept files are as the build ended: anything withheld since isn't taken out of them");
   const t = r.total;
   // The worker shares the runner's process, so its own RSS can't be read: its heap and buffers are.
   if (t) lines.push(`total: ${t.built} built, ${t.empty} empty, ${t.aborted} not built, ${t.retried} built again, ${(t.ms / 1000).toFixed(1)} s, the index worker's heap and buffers at most ${mib(t.heapPeak)}`);
   return lines.join('\n');
 }
 
-/** `tb archive build`'s exit code: 1 when it failed, or built nothing and gave up on a period. */
+/**
+ * `tb archive build`'s exit code: 1 when it failed, or built nothing and
+ * gave up on a period after its tries. Periods only skipped as stale (laid
+ * out before a midnight or a month end) aren't a failure: 0, and
+ * formatBuild says to run it again.
+ */
 export function buildExit(r: BuildResult): 0 | 1 {
   if (!('periods' in r)) return 1;
-  return r.gaveUp?.length && r.periods.every((p) => p.empty) ? 1 : 0;
+  return r.gaveUp?.some((g) => !g.stale) && r.periods.every((p) => p.empty) ? 1 : 0;
 }
+

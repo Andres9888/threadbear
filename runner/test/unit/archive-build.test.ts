@@ -8,7 +8,7 @@ import zlib from 'node:zlib';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
-import { buildDir, buildExit, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
+import { buildDir, buildExit, formatBuild, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader, segmentTokens } from '../../src/archive-segment.ts';
 import { firstOwnSeq } from '../../src/archive-format.ts';
 import { periodOf, plan, stillPlanned, UNDATED_END } from '../../src/archive-periods.ts';
@@ -800,4 +800,22 @@ test("a row whose text runs past the length recorded for it throws, allocating n
   } finally {
     zlib.inflateRawSync = inflate;
   }
+});
+
+test("a row of 3-byte characters, of astral ones and of a lone surrogate, each at its cap, inflates whole", () => {
+  const { threadsDir, index, catchUp } = open();
+  const texts = ['€'.repeat(30_000), '😀'.repeat(20_000), `${'\ud800'.repeat(10_000)}x`];
+  new Thread(threadsDir, A).add(NOW - 10 * 86_400_000, ...texts.map((t) => user(t)));
+  catchUp(A);
+  const rows = index.db.prepare('SELECT id FROM rows WHERE z IS NOT NULL ORDER BY id').all() as { id: number }[];
+  const got = rows.map((r) => index.rowText(r.id)!.raw).join('');
+  for (const t of texts) assert.ok(got.includes(t.slice(0, 5000).replace(/\ud800/g, '\ufffd')), `${t.slice(0, 2)}… read back`);
+});
+
+test("tb archive build's exit code when every period it gave up was only stale: 0, and it says to run it again", () => {
+  const r: BuildResult = { buildSeq: 0, periods: [], gaveUp: [{ t0: Date.UTC(2026, 11, 1), t1: Date.UTC(2026, 11, 7), why: 'laid out differently now', stale: true }] };
+  assert.equal(buildExit(r), 0);
+  assert.match(formatBuild(r), /periods changed while it ran \(a UTC midnight or a month end\): run it again for them/);
+  assert.equal(buildExit({ ...r, gaveUp: [...r.gaveUp!, { t0: 0, t1: 1, why: 'changed' }] }), 1);
+  assert.match(formatBuild({ buildSeq: 1, periods: [], kept: '/k' }), /the kept files are as the build ended: anything withheld since isn't taken out of them/);
 });
