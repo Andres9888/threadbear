@@ -300,6 +300,12 @@ export class KnownValues {
     return true;
   }
 
+  // A look under way, or a folder waiting for one (lookSoon, noteFolder):
+  // what's masked may be about to change, wherever the thread's own folder is.
+  get looking(): boolean {
+    return Boolean(this.refreshing) || [...this.folders.values()].some((at) => at === -Infinity);
+  }
+
   // Whether mask() is right for this folder now: looked through, and it
   // answered. One never looked through (home, an external drive) only
   // ever has the shape rules, as everywhere else.

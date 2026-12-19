@@ -582,21 +582,22 @@ export class ArchiveIndex {
   }
 
   /**
-   * What a build's end needs of a thread (archive-worker.ts): its file's
-   * size now if that's past what the index has read of it (longer, or
-   * another file), and the cuts it was last read with, as the runner
-   * keys them (JSON of cutsOf; `[]` for none). Undefined: not in the index.
+   * What a build's end needs of a thread (archive-worker.ts): whether its
+   * file has more than the index has read of it (`more`: longer, another
+   * file, or part read, whose file catchUp must read on or fail), and the
+   * cuts it was last read with, as the runner keys them (JSON of cutsOf;
+   * `[]` for none). Undefined: not in the index.
    */
-  unread(id: string): { size?: number; cuts: string } | undefined {
+  unread(id: string): { more: boolean; cuts: string } | undefined {
     const r = this.row(id);
     if (!r) return undefined;
     let st: fs.Stats | undefined;
     try {
       st = fs.statSync(this.file(id));
     } catch {
-      // Gone: nothing to read (catchUp says the same).
+      // Gone: nothing to read (catchUp says the same), unless it's part read.
     }
-    return { ...(st && (st.size !== r.offset || String(st.ino) !== r.ino) ? { size: st.size } : {}), cuts: r.cuts || '[]' };
+    return { more: r.size < 0 || (st !== undefined && (st.size !== r.offset || String(st.ino) !== r.ino)), cuts: r.cuts || '[]' };
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
@@ -646,11 +647,9 @@ export class ArchiveIndex {
   /**
    * Indexes what's new in the thread, for at most `maxMs` (then it says it isn't done).
    * `cuts`: the seq ranges an edit took out and messages held back (thread.json's
-   * `rewinds` and `withheldSeqs`), taken out of the index too. `upTo`: no
-   * further than this many bytes of its file (a build's end, unread), done
-   * once there, so a thread that keeps growing is read once, not chased.
+   * `rewinds` and `withheldSeqs`), taken out of the index too.
    */
-  catchUp(id: string, cuts: Cut[] = [], maxMs = 100, upTo = Infinity): CatchUp {
+  catchUp(id: string, cuts: Cut[] = [], maxMs = 100): CatchUp {
     const started = Date.now();
     const over = () => Date.now() - started >= maxMs;
     if (this.isExcluded(id)) return { done: true, events: 0 };
@@ -660,13 +659,16 @@ export class ArchiveIndex {
     } catch (e) {
       // Part read (its rows not all in, so not looked at or sent): it must
       // be read to the end, so the failure is said and it's tried again.
-      if ((this.row(id)?.size ?? 0) < 0) throw e;
+      // So must one with other cuts than it was read with: done would leave
+      // in the rows they take back, as if they'd been applied.
+      const r = this.row(id);
+      if (r && (r.size < 0 || (r.cuts || '[]') !== JSON.stringify(cuts))) throw e;
       return { done: true, events: 0 };
     }
     let events = 0;
     try {
       const st = fs.fstatSync(fd);
-      const size = Math.min(st.size, upTo);
+      const size = st.size;
       let r = this.row(id);
       // Not the file it read (rewritten, cut short, replaced, or a thread
       // that moved away and came back): again from the start.

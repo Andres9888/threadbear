@@ -12,15 +12,16 @@
 //   (c) was checked against every value known, and the private set, as
 //       the main thread knows them when the build ENDS;
 //   (d) is of a thread with nothing still to read when the build of its
-//       period ENDS: its file read to the size it has then (an event, a
-//       withhold among them, is in the file before the runner says so),
-//       no cut the main thread knows and hasn't sent, its folder read, and
-//       its indexing not failing. At the snapshot one with something
-//       pending (unsure, failed, in the backfill, read for read_thread) is
-//       left out. At the end (buildEnd) every snapshot thread whose file is
-//       past what's read is read up to that size, and the period aborts
-//       (built again, up to three times) if one can't be, in time, or is
-//       failed or unsure; what's read taking text back moves buildMark, so
+//       period ENDS: its file read to its end then (an event, a withhold
+//       among them, is in the file before the runner says so), no cut the
+//       main thread knows and hasn't sent, its folder read, and its
+//       indexing not failing. At the snapshot one with something pending
+//       (unsure, failed, in the backfill, read for read_thread) is left
+//       out. At the end (buildEnd) every snapshot thread whose file is past
+//       what's read, or whose cuts the runner lists otherwise, is read
+//       till it's done, and the period aborts (built again, up to three
+//       times) if one can't be, in time, or is failed, unsure, or no
+//       longer listed; what's read taking text back moves buildMark, so
 //       finish aborts too. An event written after that is in the segment
 //       until the period's next build, as it would be in an upload; its
 //       period is dirty again. Pending never makes a build throw.

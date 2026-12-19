@@ -11,7 +11,7 @@ import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../sr
 import { buildDir, buildExit, formatBuild, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader, segmentTokens } from '../../src/archive-segment.ts';
 import { firstOwnSeq } from '../../src/archive-format.ts';
-import { periodOf, plan, stillPlanned, UNDATED_END } from '../../src/archive-periods.ts';
+import { periodOf, periodSpan, plan, stillPlanned, UNDATED_END } from '../../src/archive-periods.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets } from '../../src/redaction.ts';
 
@@ -85,6 +85,8 @@ test("periods: undated before 2024, closed months, this month's closed week bloc
   assert.equal(periodOf(p, -5).t0, 0);
   assert.equal(periodOf(p, 0).t0, 0);
   assert.equal(periodOf(p, NOW + 400 * 86_400_000).t1, null);
+  // As a build's lines name them.
+  assert.deepEqual([p[0]!, p[1]!, p.at(-2)!, p.at(-1)!].map(periodSpan), ['undated..2024-01-01', '2024-01-01..2024-02-01', '2026-12-15..2026-12-19', '2026-12-19..now']);
   // The first of a month: no blocks, last month closed. A block's first day: the block before is closed, none open.
   assert.deepEqual(plan(Date.UTC(2026, 11, 1, 9)).slice(-2).map((x) => iso(x.t0)), ['2026-11-01', '2026-12-01']);
   assert.deepEqual(plan(Date.UTC(2026, 11, 29, 9)).slice(-2).map((x) => [iso(x.t0), iso(x.t1)]), [['2026-12-22', '2026-12-29'], ['2026-12-29', null]]);

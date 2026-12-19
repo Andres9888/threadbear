@@ -63,7 +63,9 @@ let maskedSince = 0;
 // calls, for the next. `ids`: the snapshot's threads. `heapPeak`: the most
 // this worker's heap and buffers held over its slices.
 let snapshot: BuildSnapshot | undefined;
-type Ending = { toRead: Map<string, { cuts: Cut[]; upTo: number }>; unsure: Set<string>; keep?: string; threw: boolean; until: number };
+// `reading`: the one it's started on and not finished (out of time, left out of the period's next tries).
+// `leaveOut`: ones aborted on before reading (not the runner's to build any more), left out too.
+type Ending = { toRead: Map<string, Cut[]>; unsure: Set<string>; keep?: string; threw: boolean; why?: string; leaveOut: Set<string>; reading?: string; until: number };
 // The most a build's end reads its threads for: one that never gets to its
 // end (a file growing as fast as it's read) aborts the period rather than
 // keep it going for ever, its calls each told it's going on.
@@ -175,6 +177,19 @@ function indexed(id: string): void {
   looks.changed(id);
 }
 
+// One newest cuts per thread: the message that came last (update, threads,
+// buildEnd) says them, and every queue holding the thread, a build's end's
+// list too, takes them, so none reads it later with older ones (taking
+// back what the newer cut, and redoing it twice in Convex).
+function newest(cutsOf: (id: string) => Cut[] | undefined): void {
+  for (const [id, was] of live) live.set(id, cutsOf(id) ?? was);
+  for (const [id, f] of failed) f.cuts = cutsOf(id) ?? f.cuts;
+  for (const b of backfill) b.cuts = cutsOf(b.id) ?? b.cuts;
+  for (const u of urgent) u.cuts = cutsOf(u.threadId) ?? u.cuts;
+  const toRead = building?.ending?.toRead;
+  if (toRead) for (const [id, was] of toRead) toRead.set(id, cutsOf(id) ?? was);
+}
+
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   // First, so no look of the old database survives a new one that fails to open.
   looks.reset();
@@ -235,8 +250,12 @@ function answer(req: ArchiveRequest): unknown {
       // Held ones (their folder's secrets not read yet) stay, but wait.
       const keep = new Set(req.threads.map((t) => t.id));
       const hold = new Set(req.hold ?? []);
+      const cuts = new Map(req.threads.map((t) => [t.id, t.cuts]));
+      newest((id) => cuts.get(id));
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
+        // Out of a build's end's list too, never read back in by it.
+        building?.ending?.toRead.delete(id);
         index.drop(id);
         index.noteRefusal(id, undefined);
         looks.stop(id);
@@ -246,7 +265,9 @@ function answer(req: ArchiveRequest): unknown {
       statusDue = true;
       return undefined;
     }
-    case 'update':
+    case 'update': {
+      const cuts = new Map(req.threads.map((t) => [t.id, t.cuts]));
+      newest((id) => cuts.get(id));
       for (const t of req.threads) {
         const f = failed.get(t.id);
         // A failed one waits its turn to be tried again.
@@ -255,11 +276,14 @@ function answer(req: ArchiveRequest): unknown {
       }
       statusDue = true;
       return undefined;
+    }
     case 'drop':
     case 'exclude':
       live.delete(req.threadId);
       failed.delete(req.threadId);
       backfill = backfill.filter((b) => b.id !== req.threadId);
+      // Out of a build's end's list too: its rows going is a removal, so the end aborts.
+      building?.ending?.toRead.delete(req.threadId);
       if (req.kind === 'exclude') {
         try {
           index.exclude(req.threadId);
@@ -353,26 +377,33 @@ function answer(req: ArchiveRequest): unknown {
       // may have heard it and not yet sent it on. The runner writes each
       // event to the file before it says so (Runner.emit; a draining
       // runner's, forwarded by handover.ts, were written by it first), so
-      // what's in the file now is all it's heard. Read once, up to the
-      // size seen now: a thread that keeps growing isn't chased.
+      // what's in the file now is all it's heard. Each is read as any
+      // thread is, till catchUp first says it's done (at its file's end
+      // then): what's written after is after the end.
       //
       // Cuts (rewinds, withheldSeqs) live in the runner's records, not the
-      // files: it sends every thread's now (`cuts`), and one read with
-      // others is read again with these, which takes back what they cut
-      // (a removal, so finish aborts and the period is built again).
-      // Unsure ones aren't read (their folder's secrets may not be): they
-      // abort the period below.
+      // files: it sends every thread's now (`cuts`), newer than any it sent
+      // before, so they're what every queue reads the thread with from here
+      // (newest); one read with others is read again with these, which takes
+      // back what they cut (a removal, so finish aborts and the period is
+      // built again). Unsure ones aren't read (their folder's secrets may
+      // not be): they abort the period below. So does one the runner didn't
+      // list but the index still holds (made private in the sweep's yields,
+      // or moved away before its drop came): not read, and left out of the
+      // period's next tries.
       const unsure = new Set(req.unsure);
-      const toRead = new Map<string, { cuts: Cut[]; upTo: number }>();
+      newest((id) => (req.cuts[id] === undefined ? undefined : (JSON.parse(req.cuts[id]) as Cut[])));
+      const toRead = new Map<string, Cut[]>();
+      const leaveOut = new Set<string>();
       for (const id of building.ids) {
         if (unsure.has(id)) continue;
         const state = index.unread(id);
         if (!state) continue;
-        // One the runner doesn't have (going, or being dropped) keeps the cuts it was read with.
-        const now = req.cuts[id] ?? state.cuts;
-        if (state.size !== undefined || now !== state.cuts) toRead.set(id, { cuts: JSON.parse(now) as Cut[], upTo: state.size ?? Infinity });
+        const now = req.cuts[id];
+        if (now === undefined) leaveOut.add(id);
+        else if (state.more || now !== state.cuts) toRead.set(id, JSON.parse(now) as Cut[]);
       }
-      building.ending = { toRead, unsure, ...(req.keep ? { keep: req.keep } : {}), threw: false, until: Date.now() + (req.endMs ?? END_MS) };
+      building.ending = { toRead, unsure, ...(req.keep ? { keep: req.keep } : {}), threw: leaveOut.size > 0, ...(leaveOut.size ? { why: 'a thread it holds is no longer one to build' } : {}), leaveOut, until: Date.now() + (req.endMs ?? END_MS) };
       building.id = req.id;
       building.since = Date.now();
       return LATER;
@@ -410,6 +441,7 @@ let dbFile: string | undefined;
 function stopBuild(why: string): void {
   snapshot = undefined;
   if (!building) return;
+  if (building.ending) handBack(building.ending);
   building.build.stop();
   if (building.id !== undefined) post({ id: building.id, ok: true, value: { aborted: why } satisfies BuildResult });
   building = undefined;
@@ -428,29 +460,34 @@ parentPort?.on('message', (req: ArchiveRequest) => {
 });
 
 // A slice of a build's end: one of the snapshot's threads with something
-// in its file still to read, read on, up to the size buildEnd saw. A
-// withhold or rewind among it takes rows back (a removal: buildMark moves,
-// and finish aborts); new rows are no removal, so a thread that streams
-// all through never stops a build ending. Then, all read, the last check:
-// a thread of it that couldn't be read (or not in END_MS), failed, or
-// unsure aborts the period. A thread that failed stays in `failed` (fail):
-// that's what makes the retry's snapshot leave it out, where forgetting
-// it would build the next try from the rows the failed read never got to
-// change.
+// in its file still to read (or other cuts), read on as any thread is, till
+// catchUp says it's done. A withhold or rewind among it takes rows back (a
+// removal: buildMark moves, and finish aborts); new rows are no removal,
+// so a thread that streams all through never stops a build ending. Then,
+// all read, the last check: a thread of it that couldn't be read (or not
+// in END_MS), failed, unsure or unlisted aborts the period. A thread that
+// failed stays in `failed` (fail): that's what makes the retry's snapshot
+// leave it out, where forgetting it would build the next try from the
+// rows the failed read never got to change.
 function endStep(b: NonNullable<typeof building>, e: Ending): void {
-  const next = e.toRead.entries().next().value;
+  const next = e.threw ? undefined : e.toRead.entries().next().value;
   if (next) {
-    const [id, t] = next;
+    // Its newest cuts: any message since buildEnd has put its own here (newest).
+    const [id, cuts] = next;
     try {
-      if (index!.catchUp(id, t.cuts, b.sliceMs, t.upTo).done) {
+      if (index!.catchUp(id, cuts, b.sliceMs).done) {
         e.toRead.delete(id);
-        // Read to its end: done with. Past what buildEnd saw: the rest
-        // waits its turn as a live thread's would.
-        if (!index!.needs(id, t.cuts)) indexed(id);
-        else if (!live.has(id) && !failed.has(id)) live.set(id, t.cuts);
-      }
+        e.reading = undefined;
+        // Read whole with the cuts every queue holds: done with, failed
+        // or not before, unless it's grown since; then the rest waits its
+        // turn as a live thread's would.
+        if (index!.needs(id, cuts)) {
+          failed.delete(id);
+          live.set(id, cuts);
+        } else indexed(id);
+      } else e.reading = id;
     } catch (err) {
-      fail(id, t.cuts, err);
+      fail(id, cuts, err);
       e.threw = true;
     }
   }
@@ -460,8 +497,12 @@ function endStep(b: NonNullable<typeof building>, e: Ending): void {
   let r: BuildResult;
   if (e.threw || e.toRead.size || [...b.ids].some((x) => pend.has(x))) {
     b.build.stop();
-    // One not read in time is left out of the period's next tries (archive-search.ts buildPeriod).
-    r = e.toRead.size && late && !e.threw ? { aborted: "a thread it holds couldn't be read to its end in time", slow: [...e.toRead.keys()] } : { aborted: 'a thread it holds had changes still to read' };
+    // Left out of the period's next tries (archive-search.ts buildPeriod):
+    // the one it was reading when its time ran out, or one not to build.
+    const slow = [...e.leaveOut, ...(late && !e.threw && e.reading ? [e.reading] : [])];
+    const why = e.why ?? (e.toRead.size && late && !e.threw ? "a thread it holds couldn't be read to its end in time" : 'a thread it holds had changes still to read');
+    r = { aborted: why, ...(slow.length ? { slow } : {}) };
+    handBack(e);
   } else {
     r = b.build.finish(e.keep);
     noteHeap();
@@ -471,6 +512,18 @@ function endStep(b: NonNullable<typeof building>, e: Ending): void {
     post({ id: b.id, ok: true, value: r });
     building = undefined;
   } else b.stopped = r;
+}
+
+// The threads an end stopped before reading with other cuts than the
+// index has, read with them as live ones are: the runner's list may be all
+// that says them (one failed has them already, and waits its turn). New
+// events alone need nothing: the runner's update for them is queued or coming.
+function handBack(e: Ending): void {
+  for (const [id, cuts] of e.toRead) {
+    const was = index?.unread(id)?.cuts;
+    if (!failed.has(id) && was !== undefined && was !== JSON.stringify(cuts)) live.set(id, cuts);
+  }
+  e.toRead.clear();
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

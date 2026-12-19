@@ -1025,15 +1025,25 @@ stops offering Agent Archive's thread search.
        fails that try. At the snapshot a thread unsure, failed, in the
        backfill or being read for read_thread is left out. At the end the
        worker doesn't rely on the main thread's bookkeeping: it reads
-       every snapshot thread whose file is past what it has read, up to
-       the size it finds then (the runner writes an event to the file
-       before it says so, so a withhold or move-in note it heard is
+       every snapshot thread whose file is past what it has read, as any
+       thread is read, till it's done (the runner writes an event to the
+       file before it says so, so a withhold or move-in note it heard is
        there), and the runner sends every thread's cuts, which the worker
-       compares with what it read each with and applies. What's read
-       taking text back aborts the period, and so does a thread unsure,
-       failed, or not read in 60 s; the retry leaves it out (a failed
-       thread stays failed; one not read in time is left out of the
-       period's later tries). A thread streaming all through never stops
+       compares with what it read each with and applies. The worker keeps
+       one newest set of cuts a thread: the message that came last
+       (update, threads, buildEnd) sets them in every queue, the end's
+       list too. Unsure at the end also counts every thread a flush has
+       taken and not yet posted, and, while a look at any folder is under
+       way, every thread heard of and not sent. What's read taking text
+       back aborts the period, and so does a thread unsure, failed, not
+       read in 60 s, or one the runner no longer lists (made private in
+       the sweep, moved away before its drop); the retry leaves it out (a
+       failed thread stays failed; the one being read when the time ran
+       out, or one not listed, is left out of the period's later tries).
+       A thread whose file can't be opened and whose cuts changed fails
+       its read (ordinary indexing too) rather than saying it's done with
+       them unapplied. A flush that keeps throwing is tried again at 2 s,
+       doubling to 60 s, and logged once a run of the same error. A thread streaming all through never stops
        a build ending.
      - One period per build: each its own snapshot, nums, slices, fresh
        checks and end, its own three tries, and the one-at-a-time guard
@@ -1079,6 +1089,15 @@ stops offering Agent Archive's thread search.
      it uploads; and the layout is checked at each period's start only, so
      a build across a UTC midnight can make a segment of the old layout,
      which piece B drops (anything not in plan(now)).
+   - Open for piece B (from A4's third review): held threads now flush on
+     every thread.updated, and each such flush can wait up to 30 s while
+     a look at the folders runs; a draining runner's cuts still only in
+     its memory are invisible to the end during a handover, and one whose
+     `store.save` failed still notifies, so `keptRecord` reads its stale
+     thread.json; `unread()` ignores mtime (fine while EventLog only
+     appends, truncates or renames); the `threads` message drops a thread
+     no longer listed but leaves a `live` entry for it, which can read it
+     back in (as before A4).
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before
