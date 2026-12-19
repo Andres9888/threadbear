@@ -1034,10 +1034,10 @@ Down move, Return, Tab or a click puts the thread in as its chip, and Esc
 closes the list. A Markdown heading or a search with no matches leaves it shut.
 
 With **Tasks** on, the same list includes tasks. Type `#27` or part of a
-title like `#upload`, then press Tab or click a result. An exact number
-comes first. Check the project beside the status if two tasks have the same
-number. The pill keeps the ID of the task you chose. Return on a number
-without an arrow selection sends the words as typed. `PR #27` and
+title like `#upload`, then press Return or Tab, or click a result. An exact
+number comes first. Check the project beside the status if two tasks have the
+same number. The pill keeps the ID of the task you chose. To send a plain
+`#27` instead, press Esc to close the list, then Return. `PR #27` and
 `issue #27` stay plain text. On desktop, a blue ring turns beside the task
 number while the task is in progress.
 
