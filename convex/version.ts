@@ -745,4 +745,16 @@
 //    builds no segment and tb status says why; the answers' new fields it
 //    reads where they are and does without where they aren't. Older runners
 //    ignore them.
-export const API_VERSION = 154;
+// 155: phone:updateTask, the phone's Tasks screen changing a task: any of
+//    its state, list, priority, due date (YYYY-MM-DD), projects, tags, title
+//    and details from the rev it showed, written as the runner's
+//    tasks.update writes them (null clears; dropping drops the open tasks
+//    under it), each a history entry in the runner's words
+//    (runner/src/task-changes.ts). A field set there leaves the row's
+//    `autoFill`. Answers { rev }, the same rev for no change, or null when
+//    stale; counts against setTaskState's allowance. A runner that knows it
+//    stops showing a field changed elsewhere as automatic and lets a new
+//    state settle a closing note; an older one takes the row as it takes
+//    setTaskState's. A phone calls it only on a backend of 155 or later and
+//    keeps setTaskState for older ones.
+export const API_VERSION = 155;

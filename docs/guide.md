@@ -1836,12 +1836,46 @@ The app doesn't know where you are or watch your other apps for these tasks.
 Short-lived suggestions disappear after 30 minutes and others after a week.
 
 With a connected runner, tap **Tasks** at the bottom of the iPhone Inbox
-or choose **Tasks** on the signed-in website. With an internet connection you can save a task
-or comment there even while the Mac sleeps. Both show the same list as the
+or choose **Tasks** on the signed-in website. With an internet connection you can save,
+change or comment on a task there even while the Mac sleeps. Both show the same list as the
 Mac, newest added first, with the same sort, group and show choices (the
-iPhone keeps them in one menu at the top left). Each remembers its own.
+iPhone keeps them in the filter menu at the top right). Each remembers its own.
 
-On the iPhone, **New** › **New task** (or **New task** at the top of Tasks)
+On the iPhone, Tasks is a page of its own. The chips under its title are the
+Mac's views, each with its count of open tasks: **All**, **Needs you**,
+**Pressing** (the same tasks the Tasks button's number counts), **Up next**,
+**Backlog**, **No project**, then **Project**, which lists your projects to
+pick one. The search button looks through titles, details and tags. The bar
+at the bottom switches between three layouts, and the phone remembers the
+one you last used and the chip you picked:
+
+- **List**: every task full width, with its priority, projects, Needs you or
+  Waiting, its due date (red when late, blue today) and how many of its
+  subtasks are done on one line. Tap the arrow on a task with subtasks to
+  unfold them.
+- **Board**: one status column at a time, in the Mac's order. Swipe sideways
+  or tap a status above it. Empty columns are left out, and Done and Dropped
+  only show with **Done and dropped** switched on.
+- **Month**: a calendar with a dot for each task due (red for late, orange for
+  urgent, blue for today's). Tap a day to list its tasks and the days after
+  it. **N overdue from before** and **N with no due date** list those tasks
+  instead; tap again to go back. Hold a task under the calendar and drag it
+  onto a day to make it due then, or onto the no due date button to clear it.
+
+Tap a task's circle to tick it off, or to open a done one again. Tap the
+task to open it: its status, priority, due date, projects and tags each change
+from their chip, its subtasks tick off from their own circles, and its
+activity and comment box are underneath. In the List, swipe a task left for
+**Due** (Today, Tomorrow, Monday, Next week, a day from the calendar, or no
+due date), **Priority** and **More**. On iOS before 26 a swipe right ticks it
+off; from iOS 26 that swipe goes back to the Inbox, so use the circle. Hold
+any task for its menu: Open, Mark done, Status, Priority, Due and Copy title.
+Changes show at once; if your Mac turns one down, or the task changed
+somewhere else meanwhile, it goes back as it was with a note saying why.
+With an older Threadbear on the Mac, the phone can only tick tasks off and
+open them again.
+
+On the iPhone, **New** › **New task** (or the round **New** at the bottom of Tasks)
 opens the same box as the Mac's: type or dictate as much as you like, and
 under it each field (list, priority, project, tags, due date and kind) shows
 blue **auto** until you pick it yourself. Your Mac fills the automatic ones in

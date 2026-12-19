@@ -508,6 +508,29 @@ writes nothing, and anything refused is refused before the project's tasks
 are read. On the iPhone the list is a sheet: tap the project in a
 thread's title, or a project under Projects in the Inbox's top bar.
 
+The phone's Tasks screen changes the rest of a task the same way (API 155):
+`phone:updateTask { token, runnerId, taskId, rev, patch }`, where `patch`
+holds any of `state` (all five), `list`, `priority`, `due` (a real day as
+`YYYY-MM-DD`), `details` (each of these `null` to clear), `projectIds` and
+`tags` (`[]` for none) and `title`. A field left out stays as it is. It
+writes the row as `tasks.update` would have: the title cleaned the same way,
+a blank list or details is none, repeated projects and tags dropped, closing
+sets `closedAt` and reopening takes it off, and dropping a task drops the
+open tasks anywhere under it (each its own history entry). Each changed task
+gets one history entry, `by: "you"`, in the runner's words for the same
+change ("To do → Waiting · priority none → high", `runner/src/task-changes.ts`).
+A field the patch names leaves the row's `autoFill`, so the runner's model
+doesn't fill it over Mike's choice; the runner, hearing the row, stops showing
+a field changed there as automatic, and a new state settles a closing note
+(task-workspace.md, "Closing with the thread"). It answers `{ rev }`, the same
+`rev` when nothing would change (nothing written), or `null` when the task
+changed meanwhile, as `setTaskState`. A missing task is `notFound`, a missing
+project `notFound`, anything else wrong `badArgs`; `projectIds` and `tags`
+need Tasks on that runner. With Tasks on a change also counts against
+`setTaskState`'s allowance (200 every ten minutes a sign-in, `SEND_LIMITS`),
+"Too many task changes for now". A phone calls it only on a backend of 155
+or later; `setTaskState` stays for older phones.
+
 ### Adding tasks from a shortcut
 
 `POST /tasks/add` on the deployment's `.convex.site` adds a task from one of

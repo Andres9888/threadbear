@@ -15,6 +15,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     private var starredModelsSnapshot: StarredModelsSnapshot? = StarredModelsSnapshot(models: [], rev: 1)
     private var userPrefsSnapshot: UserPrefsSnapshot? = UserPrefsSnapshot(revs: [:])
     private var taskList: [PhoneTask] = FakeBackend.sampleTasks
+    private var activityByTask: [String: [PhoneTaskActivity]] = FakeBackend.sampleActivity
     private var commands: [String: CommandStatus] = [:]
     /// Messages sent while the runner's offline (`runnerOnline: false`),
     /// by thread, as phone:waiting lists them.
@@ -55,7 +56,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     /// for the new thread sheet's runner picker. Left out of the usual samples.
     /// `queued`: with the runner offline, a3 already has two messages
     /// waiting for it, for the screenshots.
-    /// `tasks`: the Mac has the Tasks experiment on, so the Inbox offers the Tasks sheet.
+    /// `tasks`: the Mac has the Tasks experiment on, so the Inbox offers the Tasks page, with its own sample tasks.
     public init(now: Date = .now, turnDelay: Duration = .seconds(2), runnerOnline: Bool = true, listDelay: Duration = .zero, pictures: Bool = false, long: Bool = false, secret: Bool = false, diagrams: Bool = false, code: Bool = false, runners: Bool = false, queued: Bool = false, many: Bool = false, loginMoved: Bool = false, notes: Bool = false, tasks: Bool = false) {
         let sample = Self.sample(now: now)
         threadsById = Dictionary(uniqueKeysWithValues: sample.threads.map { ($0.threadId, $0) })
@@ -107,7 +108,15 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                                   placed: runners ? true : nil, main: true,
                                   usagePools: Self.samplePools, defaults: Self.sampleDefaults)]
         runnerList[0].taskWorkspace = tasks ? true : nil
-        runnerList[0].taskBadge = tasks ? PhoneTaskBadge(count: 2, tone: "red") : nil
+        if tasks {
+            // The Tasks page's own samples, due around today, and the badge
+            // counting them as the runner would.
+            taskList = Self.sampleTasks + Self.sampleWorkspaceTasks(now: now)
+            let today = TaskDay(date: now)
+            let pressing = taskList.filter { TaskFilters.isPressing($0, today: today) }
+            let late = pressing.contains { TaskDates.findDueDay($0.due).map { $0 < today } ?? false }
+            runnerList[0].taskBadge = pressing.isEmpty ? nil : PhoneTaskBadge(count: pressing.count, tone: late ? "red" : "amber")
+        }
         if runners {
             runnerList += [PhoneRunner(runnerId: "mini", name: "Mac mini", version: "0.1.0", lastSeenAt: now, placed: true,
                                        usagePools: Self.samplePools, defaults: Self.sampleDefaults),
@@ -717,6 +726,33 @@ public final class FakeBackend: Backend, @unchecked Sendable {
             result = s.taskList[i].rev
         }
         return result
+    }
+
+    public func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int? {
+        try await Task.sleep(for: changeDelay > .zero ? changeDelay : .milliseconds(300))
+        if changesFail { throw TransportError.server("The Mac turned that change down.") }
+        var result: Int?
+        mutate { s in
+            guard let i = s.taskList.firstIndex(where: { $0.id == taskId }), s.taskList[i].rev == rev else { return }
+            s.taskList[i] = s.taskList[i].applyingEdits(edits)
+            s.taskList[i].rev += 1
+            s.taskList[i].updatedAt = ISODate.string(.now)
+            result = s.taskList[i].rev
+        }
+        return result
+    }
+
+    public func taskActivity(runnerId: String, taskId: String) -> AsyncThrowingStream<PhoneActivityPage, Error> {
+        watch { [unowned self] in PhoneActivityPage(items: lock.withLock { activityByTask[taskId] ?? [] }, before: nil) }
+    }
+
+    public func commentTask(runnerId: String, taskId: String, body: String) async throws {
+        try await Task.sleep(for: .milliseconds(300))
+        mutate { s in
+            let item = PhoneTaskActivity(id: UUID().uuidString, taskId: taskId, kind: "comment", by: "you", body: body,
+                                         createdAt: ISODate.string(.now))
+            s.activityByTask[taskId, default: []].append(item)
+        }
     }
 
     public func inboxChanges() -> AsyncThrowingStream<[PhoneThread], Error> { threads(.inbox) }
@@ -1374,6 +1410,52 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     public static let sampleProjects = [
         PhoneProject(id: "p_garden", title: "Garden planner", icon: PhoneProjectIcon(symbol: "leaf", by: "librarian")),
         PhoneProject(id: "p_site", title: "Website", icon: PhoneProjectIcon(symbol: "globe", by: "librarian")),
+        PhoneProject(id: "p_home", title: "Home", icon: PhoneProjectIcon(symbol: "house", by: "librarian")),
+    ]
+
+    /// More tasks for the Tasks page (`tasks: true`): late, today, the days
+    /// ahead and undated, each priority, one with subtasks, across projects.
+    public static func sampleWorkspaceTasks(now: Date) -> [PhoneTask] {
+        let today = TaskDay(date: now)
+        func due(_ days: Int) -> String { today.addingDays(days).text }
+        func ago(_ hours: Double) -> String { ISODate.string(now.addingTimeInterval(-hours * 3600)) }
+        func task(_ n: Int, _ project: String, _ title: String, state: PhoneTask.State = .todo, priority: String? = nil,
+                  due: String? = nil, parent: Int? = nil, list: String? = nil, tags: [String]? = nil, details: String? = nil,
+                  hours: Double) -> PhoneTask {
+            var t = PhoneTask(id: "t_work\(n)", number: 100 + n, projectId: project, title: title, state: state,
+                              parentId: parent.map { "t_work\($0)" }, priority: priority, due: due, by: "you", details: details,
+                              createdAt: ago(hours), updatedAt: ago(hours / 2))
+            t.list = list
+            t.tags = tags
+            return t
+        }
+        return [
+            task(1, "p_site", "Retry with backoff", priority: "high", due: due(-2), hours: 60),
+            task(2, "p_home", "Order the cards", due: due(-1), hours: 50),
+            task(3, "p_site", "Compare SQLite and plain files", state: .doing, priority: "medium", due: due(0), tags: ["storage"],
+                 details: "Which is simpler to back up and search for a year of threads? Try both on the sample set and time them.", hours: 12),
+            task(4, "p_site", "Load the sample threads", state: .done, parent: 3, hours: 11),
+            task(5, "p_site", "Time a search on each", state: .doing, due: due(0), parent: 3, hours: 11),
+            task(6, "p_site", "Write up the result", parent: 3, hours: 11),
+            task(7, "p_home", "Collect the turkey", priority: "urgent", due: due(5), hours: 30),
+            task(8, "p_site", "Edit the launch videos", priority: "high", due: due(2), list: "Up next", hours: 40),
+            task(9, "p_home", "Wrap the presents", due: due(4), hours: 20),
+            task(10, "p_site", "Post the changelog", priority: "low", due: due(4), list: "Up next", hours: 9),
+            task(11, "p_home", "Pegboard for the garage", priority: "low", list: "Backlog", hours: 70),
+            task(12, "p_site", "Rename the Settings tabs", priority: "low", list: "Backlog", hours: 80),
+            task(13, "p_site", "Tidy the old screenshots", due: due(-30), hours: 900),
+            task(14, "unfiled", "Book the dentist", due: due(10), hours: 4),
+        ]
+    }
+
+    /// What the open task's activity shows on the sample tasks.
+    static let sampleActivity: [String: [PhoneTaskActivity]] = [
+        "t_work3": [
+            PhoneTaskActivity(id: "a_w3a", taskId: "t_work3", kind: "comment", by: "agent",
+                              body: "Plain files search in 40 ms on the sample set. Trying SQLite next.", createdAt: "2026-12-18T15:00:00Z"),
+            PhoneTaskActivity(id: "a_w3b", taskId: "t_work3", kind: "change", by: "you", body: "Set the due date to today",
+                              createdAt: "2026-12-19T08:00:00Z"),
+        ],
     ]
 
     /// The Garden planner's tasks, for the project sheet and the Tasks
@@ -1384,7 +1466,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         return [
             PhoneTask(id: "t_garden01", number: 1, projectId: "p_garden", title: "Plant list for the shady bed", state: .doing, owner: .init(kind: "agent"), priority: "high", by: "you", createdAt: ago(30), updatedAt: ago(1)),
             PhoneTask(id: "t_garden02", number: 2, projectId: "p_garden", type: .question, title: "Raised beds or straight into the ground", owner: .init(kind: "you"), by: "agent", createdAt: ago(26), updatedAt: ago(26)),
-            PhoneTask(id: "t_garden03", number: 3, projectId: "p_garden", title: "Price up the timber", state: .waiting, owner: .init(kind: "person", name: "Sam"), due: "2026-12-20", by: "you", createdAt: ago(20), updatedAt: ago(5)),
+            PhoneTask(id: "t_garden03", number: 3, projectId: "p_garden", title: "Price up the timber", state: .waiting, owner: .init(kind: "person", name: "Sam"), due: TaskDay(date: Date()).addingDays(2).text, by: "you", createdAt: ago(20), updatedAt: ago(5)),
             PhoneTask(id: "t_garden04", number: 4, projectId: "p_garden", title: "Watering rota", parentId: "t_garden01", by: "agent", createdAt: ago(8), updatedAt: ago(8)),
             PhoneTask(id: "t_garden05", number: 5, projectId: "p_garden", title: "Sketch the layout", by: "you", createdAt: ago(3), updatedAt: ago(3)),
             PhoneTask(id: "t_garden06", number: 6, projectId: "p_garden", title: "Measure the plot", state: .done, closedAt: "2026-11-30T10:00:00Z", by: "you", createdAt: ago(50), updatedAt: ago(40)),

@@ -14,14 +14,15 @@ struct InboxActionBar: View {
     let newThread: () -> Void
     let newTask: () -> Void
 
-    /// The bar and New are the same height, so they read as one row.
-    fileprivate static let height: CGFloat = 62
+    /// The bar and New are the same height, so they read as one row. The
+    /// Tasks page's bar (TasksThumbBar) is too.
+    static let height: CGFloat = 62
 
     var body: some View {
         let tasked = model.runners.filter { $0.taskWorkspace == true }
         let hasTasks = !tasked.isEmpty
         // Open tasks overdue, due today or urgent (API 148) on the runner the
-        // Tasks sheet opens on (ProjectSheet.swift): the main Mac, else the first.
+        // Tasks page opens on (Tasks/TasksPage.swift): the main Mac, else the first.
         let shown = tasked.first { $0.main == true } ?? tasked.first
         let pressing = shown?.taskBadge?.count ?? 0
         let late = shown?.taskBadge?.tone == "red"
@@ -97,7 +98,8 @@ struct InboxActionBar: View {
     }
 }
 
-private struct InboxBarBackground: ViewModifier {
+/// The bar's glass capsule, also under the Tasks page's layout switch.
+struct InboxBarBackground: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26, *) {
             content.glassEffect(.regular, in: Capsule())
@@ -169,7 +171,7 @@ struct InboxSearchField: View {
 /// A menu of New thread and New task when this Mac has Tasks on, else New
 /// thread at once. The glass goes on the menu or button itself, not inside its
 /// label, and nothing offsets it, so what's drawn is what takes the tap.
-private struct NewButton: View {
+struct NewButton: View {
     let hasTasks: Bool
     let newThread: () -> Void
     let newTask: () -> Void
@@ -180,11 +182,11 @@ private struct NewButton: View {
                 Menu {
                     Button("New thread", systemImage: "square.and.pencil", action: newThread)
                     Button("New task", systemImage: "checklist", action: newTask)
-                } label: { face }
+                } label: { Self.face }
                 .menuOrder(.fixed)
                 .accessibilityHint("Start a thread or save a task")
             } else {
-                Button(action: newThread) { face }
+                Button(action: newThread) { Self.face }
                     .accessibilityHint("Start a thread")
             }
         }
@@ -194,7 +196,8 @@ private struct NewButton: View {
         .accessibilityShowsLargeContentViewer { Label("New", systemImage: "plus") }
     }
 
-    private var face: some View {
+    /// The plus, the size of the bar; the Tasks page's New uses it too.
+    static var face: some View {
         Image(systemName: "plus")
             .font(.system(size: 26, weight: .semibold))
             .foregroundStyle(.white)
@@ -203,7 +206,8 @@ private struct NewButton: View {
     }
 }
 
-private struct NewButtonBackground: ViewModifier {
+/// The round accent glass under New, here and on the Tasks page.
+struct NewButtonBackground: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26, *) {
             content.glassEffect(.regular.tint(Color.accentColor).interactive(), in: Circle())

@@ -90,6 +90,10 @@ public extension Backend {
         nil
     }
 
+    func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int? {
+        throw TransportError.server("Changing tasks needs a newer Threadbear on your Mac.")
+    }
+
     func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool = false) async throws -> UserPrefsSnapshot {
         UserPrefsSnapshot(recentSlash: patch.recentSlash, lastPicker: patch.lastPicker, accent: patch.accent, dictationWords: patch.dictationWords, revs: [:])
     }
@@ -239,6 +243,10 @@ public protocol Backend: Sendable {
     /// Ticks a task off or opens it again from the rev the sheet showed: the new
     /// rev, or nil when it changed meanwhile (`phone:setTaskState`).
     func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int?
+    /// Changes a task's fields from the rev the page showed (`phone:updateTask`,
+    /// backend API 155, `BackendCompatibility.taskEditAPIVersion`): the new rev,
+    /// or nil when it changed meanwhile.
+    func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int?
     /// Pending visitor requests to view private hosted HTML pages (API 129), live.
     func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error>
     /// Answers a pending access request (API 129).
@@ -762,6 +770,13 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
         let data = try await transport.mutation("phone:setTaskState", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
             "rev": .number(Double(rev)), "state": .string(done ? "done" : "todo")]))
+        struct Answer: Decodable { var rev: Int }
+        return try Self.decode(Answer?.self, data)?.rev
+    }
+
+    public func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int? {
+        let data = try await transport.mutation("phone:updateTask", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
+            "rev": .number(Double(rev)), "patch": .object(TaskEdits.getPatch(edits))]))
         struct Answer: Decodable { var rev: Int }
         return try Self.decode(Answer?.self, data)?.rev
     }

@@ -217,7 +217,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 153: phone:createTask's autoFields, kept on the row as `autoFill` for
 // this runner's model to fill in (project-tasks-store.ts heard).
 // API 154: thread numbers for the archive's index segments (archive:nums, ARCHIVE_NUMS_API_VERSION).
-export const BACKEND_API_VERSION = 154;
+// API 155: phone:updateTask, a task changed from the phone's Tasks screen
+// (project-tasks-store.ts heard takes the row as it comes).
+export const BACKEND_API_VERSION = 155;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;

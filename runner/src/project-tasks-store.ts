@@ -52,6 +52,20 @@ function editedFields(e: TaskEdit): AutoField[] {
   if (e.kind !== undefined) out.push('kind');
   return out;
 }
+// Which of those fields differ between two copies of a task, compared as
+// fillTask compares them (task-autofill.ts).
+function changedAutoFields(a: ProjectTask, b: ProjectTask): AutoField[] {
+  const same: Record<AutoField, boolean> = {
+    title: a.title === b.title,
+    list: a.list === b.list,
+    priority: a.priority === b.priority,
+    projects: JSON.stringify(a.projectIds ?? []) === JSON.stringify(b.projectIds ?? []),
+    tags: JSON.stringify(a.tags ?? []) === JSON.stringify(b.tags ?? []),
+    due: a.due === b.due,
+    kind: a.kind === b.kind,
+  };
+  return TASK_AUTO_FIELDS.filter((f) => !same[f]);
+}
 // The ones waiting on a thread, as its done card shows them off this Mac
 // (the thread row's `doneTasks` in Convex, API 145;
 // docs/protocol/task-workspace.md, "On the phone and the website").
@@ -372,6 +386,24 @@ export class ProjectTaskStore {
     this.publish([this.items.get(id)!.projectId]);
   }
 
+  // Someone other than the small model changed these fields: they're theirs
+  // now, so no longer shown as automatic, and one changed while the model is
+  // still thinking stops waiting at once (fillTask leaves it as they set it).
+  // True when that changed what the task shows.
+  private forgetAutoFields(id: string, edited: readonly AutoField[]): boolean {
+    let noted = false;
+    for (const notes of [this.autoFilled, this.autoFilling]) {
+      const had = notes.get(id);
+      if (!had) continue;
+      const left = had.filter((f) => !edited.includes(f));
+      if (left.length === had.length) continue;
+      noted = true;
+      if (left.length) notes.set(id, left);
+      else notes.delete(id);
+    }
+    return noted;
+  }
+
   // The top level of the list is the user's, and so is anything they added:
   // an agent that finishes one doesn't close it. It closes when the user
   // archives the thread that finished it, where the done card shows it ticked,
@@ -656,29 +688,7 @@ export class ProjectTaskStore {
     this.check(task);
     // Any other state anyone sets settles it: closed, or back to work.
     let noted = Boolean(withThread);
-    // Someone else changed a field the small model filled: it's theirs now.
-    const auto = this.autoFilled.get(id);
-    if (auto && e.by !== 'librarian') {
-      const edited = editedFields(e);
-      const left = auto.filter((f) => !edited.includes(f));
-      if (left.length !== auto.length) {
-        noted = true;
-        if (left.length) this.autoFilled.set(id, left);
-        else this.autoFilled.delete(id);
-      }
-    }
-    // One changed while the model is still thinking is theirs: it stops
-    // waiting at once (fillTask leaves it as they set it).
-    const filling = this.autoFilling.get(id);
-    if (filling && e.by !== 'librarian') {
-      const edited = editedFields(e);
-      const left = filling.filter((f) => !edited.includes(f));
-      if (left.length !== filling.length) {
-        noted = true;
-        if (left.length) this.autoFilling.set(id, left);
-        else this.autoFilling.delete(id);
-      }
-    }
+    if (e.by !== 'librarian') noted = this.forgetAutoFields(id, editedFields(e)) || noted;
     if (withThread) this.closing.set(id, { threadId: withThread, on: true });
     else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
     if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
@@ -900,11 +910,21 @@ export class ProjectTaskStore {
       if (!next.has(id) && this.pending.has(id)) next.set(id, local);
     }
     for (const [id, t] of next) if (JSON.stringify(this.items.get(id)) !== JSON.stringify(t)) projects.add(t.projectId);
+    // Changed elsewhere (the phone's phone:updateTask, API 155), as a change
+    // made here would leave it: a field set there is no longer automatic, and
+    // any new state settles a closing note.
+    let noted = false;
+    for (const [id, t] of next) {
+      const was = this.items.get(id);
+      if (!was || was === t) continue;
+      noted = this.forgetAutoFields(id, changedAutoFields(was, t)) || noted;
+      if (was.state !== t.state) noted = this.closing.delete(id) || noted;
+    }
     for (const [id, t] of this.items) if (!next.has(id)) projects.add(t.projectId);
     this.items = next;
     const dropping = [...this.fillsHeard.keys()].filter((id) => this.queueAutoFillDrop(id));
     if (projects.size) this.changed([...projects], false);
-    else if (started.length || dropping.length) this.save();
+    else if (started.length || dropping.length || noted) this.save();
     if (dropping.length) void Promise.resolve().then(() => this.flush());
     for (const { task, auto, filling } of started) this.startAutoFill(task, auto, filling);
   }

@@ -869,6 +869,52 @@ test('a task the phone saved with autoFields is filled in once, as tasks.create 
   again.store.stop();
 });
 
+// docs/protocol/task-workspace.md, "On the phone and the website": a task
+// the phone changed (phone:updateTask, API 155) is taken as it comes, and
+// what Mike picked there is his, as a change made here would leave it.
+test('a task the phone changed is taken as it comes: a field picked there stops being automatic, a new state settles its closing note', async () => {
+  const cx = fakeConvex({ apiVersion: 155 });
+  const { store, sent } = make({ workspace: true, source: () => cx.source });
+  store.start();
+  await settle();
+  let answer!: () => void;
+  const rpc = taskMethods(store, { autoFill: () => new Promise<void>((r) => { answer = r; }) });
+  type Shown = ProjectTask & { autoFilled?: string[]; autoFilling?: string[]; closing?: unknown };
+  const shown = (id: string) => store.forDisplay(store.get(id)!) as Shown;
+  const { task } = rpc['tasks.create']({ projectId: 'p1', title: 'Rough', details: 'call the bank by friday', autoFields: ['title', 'due', 'priority'] }) as { task: Shown };
+  store.markAutoFilled(task.id, ['tags', 'kind']);
+  // An agent finished it: it waits on the thread's archive.
+  store.update(task.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  await store.flush();
+  await settle();
+  assert.deepEqual(shown(task.id).closing, { threadId: 'th1', on: true });
+  const puts = cx.calls.length;
+
+  // The phone sets its status, priority and tags, as phone:updateTask writes the row.
+  const up = cx.rows.get(task.id)!;
+  cx.rows.set(task.id, { ...up, state: 'waiting', priority: 'low', tags: ['Money'], rev: up.rev + 1, updatedAt: new Date().toISOString() });
+  cx.notify();
+  await settle();
+  const now = store.get(task.id)!;
+  assert.deepEqual([now.state, now.priority, now.tags, now.rev], ['waiting', 'low', ['Money'], up.rev + 1]);
+  assert.deepEqual(shown(task.id).autoFilling, ['title', 'due'], 'the model stops waiting on the one Mike picked');
+  assert.deepEqual(shown(task.id).autoFilled, ['kind'], "tags are Mike's now");
+  assert.equal(shown(task.id).closing, undefined, 'a state set on the phone settles it');
+  assert.deepEqual(store.pendingCloses('th1'), []);
+  const update = sent.filter((n) => n.method === 'tasks.updated').at(-1)!.params as { tasks: Shown[] };
+  assert.equal(update.tasks.find((t) => t.id === task.id)?.state, 'waiting', 'the app hears it');
+  assert.equal(cx.calls.length, puts, 'nothing written back');
+
+  // The same row again changes nothing.
+  cx.notify();
+  await settle();
+  assert.deepEqual(shown(task.id).autoFilled, ['kind']);
+  answer();
+  await settle();
+  assert.equal(shown(task.id).autoFilling, undefined);
+  store.stop();
+});
+
 test("the small model learns a tag from the tasks that have it, never from a private folder's", async () => {
   const { store } = make({ workspace: true });
   const rpc = taskMethods(store, { autoFill: () => {} });

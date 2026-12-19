@@ -46,7 +46,10 @@ given; from API 153 its `autoFields` are filled in by the runner's model as
 the Mac's New task box's are (projects.md, "Tasks").
 `phone:taskActivity` takes runnerId, taskId and optional before.
 `phone:commentTask` takes runnerId, taskId and body and writes an activity
-without changing the task revision. These calls require the phone token.
+without changing the task revision. From API 155 `phone:updateTask` changes
+a task's state, list, priority, due date, projects, tags, title or details
+as `tasks.update` would (projects.md, "Tasks"). These calls require the
+phone token.
 
 ## Ready tasks (taskReady experiment, desktop)
 

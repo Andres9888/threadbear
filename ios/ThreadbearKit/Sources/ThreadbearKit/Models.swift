@@ -1224,6 +1224,10 @@ public enum BackendCompatibility {
     /// `due` and `kind`: the New task box's chips, with the runner filling in
     /// the ones left on automatic.
     public static let taskAutoFillAPIVersion = 153
+    /// From 155 `phone:updateTask` changes a task's state, list, priority,
+    /// due date, projects, tags, title and details from the phone. Older
+    /// backends can only tick a task off or open it again (`phone:setTaskState`).
+    public static let taskEditAPIVersion = 155
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
