@@ -104,6 +104,14 @@ and title to Convex through the signed-in Convex CLI. Opening or editing the
 local file leaves the published version alone. Update keeps the link, and
 unpublish takes it down. The slug is the last part of the published URL.
 
+When you paste a public Live page link into chat, Threadbear offers the
+page title, a short description and a 1200 × 630 image. Give the page a
+`<title>` and a `<meta name="description">` to choose the wording. Open Graph
+tags take priority. Otherwise Threadbear looks for the first heading and a
+paragraph in the uploaded HTML. It never runs the page or reads its tables
+to make the card. Updates replace the card and making a page private takes
+it down. Chat apps may keep copies they already fetched.
+
 Hosted artifacts take one UTF-8 HTML file up to 10 MB, stored in Convex file
 storage (`_storage`). Opening a local HTML preview in the desktop app uploads
 it automatically as **Private** (viewable only when signed in to Threadbear in

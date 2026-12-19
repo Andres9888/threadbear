@@ -703,3 +703,32 @@ test('a frame guard that cannot take hold stops the page before anything authore
   assert.equal(late.stopped(), 1);
   assert.equal(guardedFrame(guard).stopped(), 0);
 });
+
+test('Live page previews use authored metadata or visible text within a bounded prefix', async () => {
+  const { readPreviewText } = await import('../../../convex/livePagePreview.ts');
+  const read = (html: string) => readPreviewText(new Blob([html]), 'index');
+  const intro = 'Bring a picnic to the foreshore on Saturday. Tap to RSVP.';
+  assert.deepEqual(await read(`<title>Picnic</title><meta content="Party &amp; lunch" property="og:title">
+    <meta name="description" content="old"><meta property='og:description' content="A &quot;new&quot; plan">`),
+  { title: 'Party & lunch', description: 'A "new" plan' });
+  assert.deepEqual(await read(`<!-- <title>old</title> --><script>const s = '<h1>ignore</h1>'</script>
+    <template><p>${intro} old</p></template><svg><title>icon</title></svg>
+    <h1>Southwest <em>Tech</em> picnic</h1><p>Skip</p><p hidden>${intro} cancelled</p><p>${intro}</p>`),
+  { title: 'Southwest Tech picnic', description: intro });
+  assert.deepEqual(await read(' '.repeat(140_000) + '<title>Too late</title>'), { title: 'index', description: '' });
+  assert.deepEqual(await readPreviewText('<title>A &amp; B</title><h1>C</h1>', 'index'), { title: 'A & B', description: '' });
+});
+
+test('the Live page renderer makes a landscape PNG using Threadbear’s static assets', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { drawPreview } = await import('../../../convex/drawPreview.ts');
+  const asset = (path: string) => readFile(new URL('../../../web/public/' + path, import.meta.url));
+  const icon = await asset('icon.png');
+  const fontBuffers = await Promise.all(['fonts/allo/Allo-Bold.otf', 'fonts/allo/Allo-Regular.otf', 'fonts/Caveat-Bold.ttf'].map(asset));
+  const text = { title: 'A & B <picnic>', description: 'Saturday '.repeat(22) };
+  const png = Buffer.from(await drawPreview(text, { icon, fontBuffers }));
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.readUInt32BE(16), 1200);
+  assert.equal(png.readUInt32BE(20), 630);
+  assert.ok(png.length < 1_000_000);
+});

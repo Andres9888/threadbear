@@ -380,10 +380,15 @@ export const moveStates = ['asking', 'ready', 'packing', 'unpacking', 'claimed',
 // Named as well as the default, so the state machines (machines.ts) can be
 // defined against it.
 export const appSchema = defineSchema({
+  // Keep the PNG off the rows the Live pages list reads.
+  artifactCards: defineTable({ png: v.bytes() }),
+
   // One current version of each uploaded HTML artifact (API 109, file storage +
   // private/public visibility since API 110, optional component tables since API 121).
   // Legacy rows keep inline `html` and default to public; new rows store bytes in `_storage`.
   artifacts: defineTable({
+    previewId: v.optional(v.id('artifactCards')),
+    previewVersion: v.optional(v.number()),
     slug: v.string(),
     title: v.string(),
     html: v.optional(v.string()),

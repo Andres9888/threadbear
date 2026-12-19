@@ -1,4 +1,4 @@
-import { escapeHtml } from './shareCard.ts';
+import { escapeHtml, previewTags } from './shareCard.ts';
 import type { ArtifactTableSpec } from '../runner/src/artifact-tables.ts';
 
 export const ARTIFACT_PATH = '/a/';
@@ -375,6 +375,7 @@ export function artifactPage(
   extraHeaders?: Record<string, string>,
   title = 'Threadbear page',
   dataConfig?: ArtifactDataConfig,
+  preview?: { url: URL; title: string; description: string; image: string },
 ): Response {
   const content = body && typeof body === 'object' && !(body instanceof Blob) ? body.html : body;
   if (content === null) {
@@ -398,7 +399,8 @@ export function artifactPage(
   // Plain pages get the whole viewport; the strip only earns its space when it carries data access controls.
   const header = activeData ? `<header><span>${safeTitle}</span>${headerRight}</header>` : '';
 
-  const head = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${safeTitle}</title><style>
+  const tags = preview ? previewTags({ ...preview, width: 1200, height: 630 }, preview.url) : '';
+  const head = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${safeTitle}</title>${tags}<style>
   :root {color-scheme:light dark;font:14px system-ui} body{margin:0;display:flex;flex-direction:column;height:100dvh} header{padding:8px 12px;border-bottom:1px solid #8885;display:flex;gap:12px;align-items:center;justify-content:space-between} .badge{font-size:12px;opacity:.75;padding:2px 8px;border:1px solid #8885;border-radius:999px} .owner-link{font-size:12px;color:inherit;opacity:.75;text-decoration:none;padding:2px 8px;border:1px solid #8885;border-radius:999px} .owner-link:hover{opacity:1} #link[hidden]{display:none} #destination{overflow-wrap:anywhere} iframe{border:0;flex:1;width:100%;min-height:0} button,a{font:inherit} #link{padding:10px;background:Canvas;border-bottom:1px solid #8885}
     #downloads{position:fixed;bottom:14px;right:14px;width:min(412px,calc(100% - 28px));max-height:47dvh;overflow:auto;box-sizing:border-box;border:1px solid #8886;border-radius:14px;padding:4px 14px;background:Canvas;color:CanvasText;box-shadow:0 15px 45px #0004}
     #downloads:empty{display:none}

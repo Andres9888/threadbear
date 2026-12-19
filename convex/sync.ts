@@ -104,6 +104,7 @@ export const hostedArtifact = internalQuery({
       html: v.optional(v.string()),
       storageId: v.optional(v.id('_storage')),
       visibility: artifactVisibility,
+      previewVersion: v.optional(v.number()),
       hasTables: v.optional(v.boolean()),
     }),
   ),

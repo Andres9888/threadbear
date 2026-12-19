@@ -643,6 +643,11 @@ requests, subresources, forms and WebRTC blocked. Frames inside the page (an
 (`<template shadowrootmode>`) don't work there: the page has them taken out.
 Files beside the page stay on your Mac.
 
+When you paste an **Anyone with link** URL into a chat, the chat app can
+show the page title, a short description and a picture with the Threadbear
+bear. Switching back to **Private** stops new previews. A chat app may
+still show a copy it saved earlier.
+
 #### Pages with data
 
 A hosted page can keep data of its own, such as RSVPs, votes or a running
