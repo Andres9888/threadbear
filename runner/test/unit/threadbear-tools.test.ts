@@ -280,7 +280,12 @@ test('update renames and snoozes others, but will not stop its own turn', async 
   const archived = await t.call('update_thread', { threadId: other.id, archived: true });
   assert.match(archived.text, /archived: \S+ by an agent/);
   assert.equal(h.runner.get(other.id).archivedBy, 'agent');
-  h.runner.update({ threadId: other.id, archived: false });
+  // Its note names the thread that did it (19 Dec 2026: a check-in brought
+  // back a thread Mike had archived, and its note named nobody).
+  const said = () => h.events(other.id).filter((e) => e.type === 'system.note').at(-1)!.text;
+  assert.match(said(), /^Archived by an agent on .+: from "Renamed me"\.$/);
+  await t.call('update_thread', { threadId: other.id, archived: false, why: ' Its brief said to keep it in the Inbox. ' });
+  assert.match(said(), /^Brought back from the archive by an agent on .+: from "Renamed me": Its brief said to keep it in the Inbox\.$/);
   h.runner.update({ threadId: other.id, archived: true, verdict: 'didntWork' });
   assert.match((await t.call('list_threads', { include: ['archived'] })).text, /archived by the user: it didn't work/);
   h.runner.update({ threadId: other.id, archived: false });
@@ -3123,7 +3128,7 @@ test("another runner's thread can be archived, snoozed and stopped, and says it 
   const archived = await call('update_thread', { threadId: 'ba5bb5ec', archived: true });
   assert.equal(archived.error, false, archived.text);
   assert.match(archived.text, /"Rust port for Linux and Windows" on Cloud is archived/);
-  assert.deepEqual(updates().at(-1), { kind: 'update', args: { archive: true, by: 'agent' } });
+  assert.deepEqual(updates().at(-1), { kind: 'update', args: { archive: true, by: 'agent', why: 'from "Tidier"' } });
 
   const snoozed = await call('update_thread', { threadId: 'ba5bb5ec', snooze: '2h' });
   assert.equal(snoozed.error, false, snoozed.text);

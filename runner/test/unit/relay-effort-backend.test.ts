@@ -41,6 +41,13 @@ test("commandArgs keeps an agent's mark, ceiling and outside source on a send, n
   assert.throws(() => commandArgs('send', { text: 'hi', by: 'agent', ceiling: 'root' }), /ceiling must be one of/);
 });
 
+test("commandArgs keeps an archive or unarchive's why, cut to 300 characters, and no other update's", () => {
+  assert.deepEqual(commandArgs('update', { unarchive: true, by: 'agent', why: ' from "Check-in" ' }), { unarchive: true, by: 'agent', why: 'from "Check-in"' });
+  assert.deepEqual(commandArgs('update', { archive: true, why: 'x'.repeat(400) }), { archive: true, why: 'x'.repeat(300) });
+  assert.deepEqual(commandArgs('update', { star: true, why: 'x' }), { star: true });
+  assert.deepEqual(commandArgs('update', { unarchive: true, why: 42 }), { unarchive: true });
+});
+
 test('commandArgs accepts effort (and null) on update commands and rejects invalid or mixed ones', () => {
   for (const level of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
     assert.deepEqual(commandArgs('update', { effort: level }), { effort: level });

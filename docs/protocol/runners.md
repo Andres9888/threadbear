@@ -300,7 +300,9 @@ only way the app opens another runner's thread.
   archive (an agent's `update_thread`): the command carries `by: "agent"`,
   which `relay:queueCommand` keeps only on an archive, and that runner
   records the archive as an agent's. From an older backend it's dropped and
-  the archive reads as Mike's, as before.
+  the archive reads as Mike's, as before. An archive or unarchive also
+  carries `why` (`update_thread`'s: which thread did it), kept by the
+  backend since 19 Dec 2026 for that runner's note; an older one drops it.
 - `threads.send` (text, `answers` and pictures, below;
   the answer has `queued: true` when that runner hasn't taken it in the 20
   seconds; one marked `notOwner`, as the RPC gate marks a thread's own

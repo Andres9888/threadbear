@@ -2162,7 +2162,9 @@ export class Relay {
         const changes: [Record<string, unknown>, Partial<RemoteThread>][] = [];
         if (typeof p.title === 'string') changes.push([{ title: p.title }, { title: p.title }]);
         if (typeof p.archived === 'boolean') {
-          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}) }, { archivedAt: now }] : [{ unarchive: true }, { archivedAt: undefined }]);
+          // `why` for the note it leaves there (from 19 Dec 2026; an older backend drops it).
+          const why = typeof p.why === 'string' && p.why ? { why: p.why } : {};
+          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}), ...why }, { archivedAt: now }] : [{ unarchive: true, ...why }, { archivedAt: undefined }]);
         }
         if (typeof p.starred === 'boolean') changes.push([{ star: p.starred }, { starredAt: p.starred ? (t?.starredAt ?? now) : undefined }]);
         if ('snoozedUntil' in p) {
@@ -2174,7 +2176,7 @@ export class Relay {
         // runner's threads.update takes them together. A folder, pool or mode
         // change still isn't possible this way.
         const settings = ['accountId', 'model', 'effort', 'carryOn'] as const;
-        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'unconfine']);
+        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'unconfine', 'why']);
         // The backend's snooze command has no "or if inbox empties" yet: the app offers it only for this Mac's threads.
         if (p.wakeOnEmptyInbox === true) this.unsupported(w, 'Waking it when the Inbox empties');
         if (Object.keys(p).some((k) => !known.has(k) && p[k] !== undefined)) this.unsupported(w, 'Changing its folder, pool or mode');

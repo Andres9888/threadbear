@@ -6813,7 +6813,7 @@ export class ConvexSync {
           // A verdict still rides along if sent (backend API 42), though no app sends one now.
           const verdict = ARCHIVE_VERDICTS.includes(a.verdict as ArchiveVerdict) ? { verdict: a.verdict as ArchiveVerdict } : {};
           // `by: "agent"`: an agent on the main Mac archived it (relay.ts).
-          await host.update({ threadId: id, archived: true, ...verdict, ...(a.by === 'agent' ? { archivedBy: 'agent' as const } : {}) });
+          await host.update({ threadId: id, archived: true, ...verdict, ...(a.by === 'agent' ? { archivedBy: 'agent' as const } : {}), ...noteWhy(a.why) });
         }
         else if (typeof a.trackOffer === 'string') {
           // A "Track: " row ticked on an older phone or website build: task
@@ -6826,7 +6826,8 @@ export class ConvexSync {
           this.deps.doneTasks.setClosing(id, c.taskId, c.on);
           return { threadId: id };
         }
-        else if (a.unarchive) await host.update({ threadId: id, archived: false });
+        // An agent's (update_thread on the main Mac) says so, and which thread.
+        else if (a.unarchive) await host.update({ threadId: id, archived: false, ...(a.by === 'agent' ? { byAgent: true } : {}), ...noteWhy(a.why) });
         else if (a.markSeen) await host.markSeen(id);
         else if (typeof a.star === 'boolean') await host.update({ threadId: id, starred: a.star });
         else if (typeof a.title === 'string') await host.update({ threadId: id, title: a.title });
@@ -7132,6 +7133,11 @@ export class ConvexSync {
 }
 
 // A deployment on Convex cloud, whose plans have the Free limits convex-use.ts warns about.
+// A command's `why` for the note an archive or unarchive leaves (convex/relay.ts keeps it).
+function noteWhy(why: unknown): { why?: string } {
+  return typeof why === 'string' && why.trim() ? { why: why.trim().slice(0, 300) } : {};
+}
+
 export function isConvexCloud(url: string | undefined): boolean {
   try {
     return url !== undefined && /\.convex\.cloud$/.test(new URL(url).hostname);

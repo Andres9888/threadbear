@@ -401,6 +401,9 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
       // An agent on the main Mac archived it (its threadbear tools), so that
       // runner says "archived by an agent", not by Mike.
       if (a.by === 'agent') out.by = 'agent';
+      // Why, for the note an archive or unarchive leaves there: which thread
+      // did it and its reason (update_thread, 19 Dec 2026).
+      if ((out.archive === true || out.unarchive === true) && typeof a.why === 'string' && a.why.trim()) out.why = a.why.trim().slice(0, 300);
       break;
     case 'create':
       // Pictures alone will do (API 63), as a new thread from this Mac's own composer.

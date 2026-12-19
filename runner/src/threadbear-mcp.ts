@@ -840,6 +840,16 @@ export function buildThreadbearTools(
     throw new Error(`The user said no${a.message ? `: ${a.message.replace(/[.\s]+$/, '')}` : ''}. Nothing changed; ask them how to proceed.${a.reviewer ? ` ${a.reviewer}` : ''}`);
   };
   const threadName = (id: string, title: string): string => (id === selfId ? 'this thread' : `"${title}"`);
+  // The why for the note another thread gets when this one archives or
+  // unarchives it (place-notes.ts): which thread did it, then the agent's
+  // own reason. Mike, 19 Dec 2026: a check-in brought back a thread he'd
+  // archived and its note named no thread and gave no reason.
+  const archiveWhy = async (why: string | undefined): Promise<string> => {
+    const name = (await control.get(selfId)).title.replace(/\s+/g, ' ').trim();
+    const from = `from "${name.length > 60 ? `${name.slice(0, 59)}…` : name}"`;
+    const said = why?.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '').slice(0, 200);
+    return said ? `${from}: ${said}` : from;
+  };
   // A message to a thread with more access than the caller.
   // `seen`: the receiver's access as the caller already read it, so the card
   // shows the same look the message's ceiling is worked out from.
@@ -2904,9 +2914,10 @@ export function buildThreadbearTools(
         pool: z.string().nullable().optional().describe('Pool id or title to put the thread in (it moves onto one of its logins from the next turn if its current one isn\'t in it), or null or "pin" to pin it to its current login.'),
         permissionMode: z.enum(['full', 'ask', 'auto']).optional(),
         snooze: z.string().optional().describe('Snooze until: 30m, 2h, 1d, tomorrow, an ISO time, "restart" (until the runner next starts), "release" (until it starts on a new release), or "off" to wake it.'),
-        archived: z.boolean().optional().describe('true to archive, false to bring back to the inbox.'),
+        archived: z.boolean().optional().describe("true to archive, false to bring back to the inbox: never one the user archived unless they ask now (an older brief doesn't count)."),
+        why: z.string().optional().describe('With archived: why, for its note.'),
       },
-      handle(async ({ threadId, id: alias, title, mikeAsked, model, effort, pool: p, permissionMode, snooze, archived }, extra) => {
+      handle(async ({ threadId, id: alias, title, mikeAsked, model, effort, pool: p, permissionMode, snooze, archived, why }, extra) => {
         const asked = threadId ?? alias;
         const hit = asked ? await find(asked) : { id: selfId };
         const remote = opts.remote?.();
@@ -2921,6 +2932,7 @@ export function buildThreadbearTools(
           if (archived !== undefined) {
             change.archived = archived;
             if (archived) change.archivedBy = 'agent';
+            change.why = await archiveWhy(why);
           }
           if (snooze !== undefined) {
             const word = snooze.trim().toLowerCase();
@@ -2954,6 +2966,7 @@ export function buildThreadbearTools(
         }
         if (archived !== undefined) upd.archived = archived;
         if (archived === true) upd.archivedBy = 'agent';
+        if (archived !== undefined && id !== selfId) upd.why = await archiveWhy(why);
         // Plan first ranks with Ask, but only Mike takes a thread out of it,
         // by approving the plan: not a card here, nor an Always allow saved
         // before (Daybreak 232). The runner checks again as it changes it.

@@ -1034,6 +1034,9 @@ export class RpcServer {
           if (typeof p.archived !== 'boolean') throw bad('archived must be a boolean');
           upd.archived = p.archived;
         }
+        // Why, for the note an archive or unarchive leaves (update_thread
+        // names the thread that did it), as a draining runner passes it on.
+        if (typeof p.why === 'string' && p.why.trim()) upd.why = p.why.trim().slice(0, 300);
         if (p.archivedBy !== undefined) {
           if (p.archivedBy !== 'mike' && p.archivedBy !== 'agent' && p.archivedBy !== 'threadbear') throw bad('archivedBy must be "mike", "agent" or "threadbear"');
           upd.archivedBy = p.archivedBy;

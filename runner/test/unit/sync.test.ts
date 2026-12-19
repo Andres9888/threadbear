@@ -1501,7 +1501,7 @@ test('commands: a known Opus can start while an iPhone create waits for OpenCode
   assert.equal(h.runner.list().length, 2);
 });
 
-test('an archive command an agent sent (by: "agent") says an agent archived it; one without, the user', async () => {
+test('an archive or unarchive command an agent sent (by: "agent") says an agent did it, and why; one without, the user', async () => {
   const { h, sync, push } = setupFull();
   sync.start();
   await sync.flushNow();
@@ -1521,6 +1521,11 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
   assert.equal(h.runner.get(a.id).archivedBy, 'agent');
   assert.notEqual(h.runner.get(b.id).archivedBy, 'agent');
   assert.ok(h.runner.get(b.id).archivedAt);
+  // An agent's unarchive says so too, with which thread did it.
+  push([{ commandId: 'ag3', kind: 'update', threadId: a.id, args: { unarchive: true, by: 'agent', why: 'from "Check-in"' }, createdAt: 3 }]);
+  await tick(10);
+  assert.equal(h.runner.get(a.id).archivedAt, undefined);
+  assert.match((h.runner.events(a.id, {}).events.filter((e) => e.type === 'system.note').at(-1) as { text: string }).text, /^Brought back from the archive by an agent on .+: from "Check-in"\.$/);
 });
 
 // 10 Dec 2026: a thread a held-back one on the main Mac started here
