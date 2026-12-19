@@ -192,6 +192,8 @@ impl Threadbear {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         crate::web_panels::keyboard_to_app(window);
+        // Beside the bar, not over the buttons it's about.
+        let at = point(at.x.max(px(crate::rails::BAR_WIDTH + 6.)), at.y);
         self.left_bar.popover = Some(Popover { focus, at });
         cx.notify();
     }
