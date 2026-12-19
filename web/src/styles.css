@@ -1107,10 +1107,31 @@ a.lab-review-head:hover { color: var(--muted); }
 .task-history header .muted { flex: 1; }
 .task-history h2 { margin: 10px 0; }
 .task-history .history-filter { border-top: 1px solid var(--line); margin: 20px 0 6px; padding: 14px 0; }
-.task-history article { border-left: 2px solid var(--line); margin-left: 5px; padding: 8px 12px; color: var(--muted); }
-.task-history time { margin-left: 8px; font-size: 11px; color: var(--muted); }
-.task-history .comment { border-color: var(--accent); background: var(--card-bg); color: var(--text); }
 .task-history p { margin: 5px 0 8px; white-space: pre-wrap; }
+/* The activity timeline, as the Mac's drawer: a mark on a rail, a sentence, the comment under it. */
+.activity-rail { list-style: none; margin: 6px 0 0; padding: 0; }
+.activity-turn { display: flex; gap: 9px; position: relative; padding-bottom: 14px; }
+.activity-turn:not(:last-child)::before { content: ''; position: absolute; left: 10px; top: 22px; bottom: 0; width: 1px; background: var(--line); }
+.activity-mark { flex: none; display: grid; place-items: center; width: 21px; height: 21px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); background: var(--fill); color: var(--muted); }
+.task-history .activity-mark svg { width: 11px; height: 11px; }
+.task-history .activity-turn.logo .activity-mark svg { width: 12px; height: 12px; color: var(--text); }
+.activity-mark .task-mark { width: 11px; height: 11px; box-sizing: border-box; }
+.activity-body { flex: 1; min-width: 0; padding-top: 1px; }
+.activity-head { display: flex; align-items: flex-start; gap: 6px; }
+.task-history .activity-words { flex: 1; min-width: 0; margin: 0; color: var(--muted); line-height: 1.5; white-space: normal; }
+.activity-words strong { color: var(--text); font-weight: 600; }
+.activity-words .faint { color: var(--faint); }
+.activity-value { padding: 0 6px; border-radius: 5px; color: var(--text); background: var(--fill); }
+.activity-value.blue { color: var(--accent); background: var(--accent-soft); }
+.activity-value.green { color: var(--added-text); background: var(--added-bg); }
+.activity-value.red { color: var(--removed-text); background: var(--removed-bg); }
+.activity-value.orange { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.activity-value.faint { color: var(--muted); }
+.activity-head a { flex: none; line-height: 1.5; }
+.task-history .activity-head time { flex: none; font-size: 12px; line-height: 1.5; color: var(--faint); font-variant-numeric: tabular-nums; }
+.activity-comment { margin-top: 6px; padding: 10px; border-radius: 10px; background: var(--hover); color: var(--text); }
+.task-history .activity-comment p { margin: 0; }
+.activity-comment a { display: inline-block; margin-top: 6px; font-size: 12px; }
 .task-history form { margin-top: 20px; text-align: right; }
 .task-history textarea { display: block; width: 100%; margin-bottom: 6px; resize: vertical; }
 @media (max-width: 760px) {
