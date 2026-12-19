@@ -67,6 +67,8 @@ pub(crate) struct RowsState {
     pub(crate) subscriptions: Vec<Subscription>,
     /// The working line's once-a-second redraw is queued.
     pub(crate) tick_scheduled: bool,
+    /// The footers' once-a-minute redraw, for their "3 days ago", is queued.
+    pub(crate) age_tick_scheduled: bool,
     /// A step lit up by a work link, for a moment.
     pub(crate) lit_row: Option<String>,
     /// Counts each lighting, so lighting the same row again starts its fade
@@ -264,7 +266,7 @@ impl ThreadPane {
             RowContent::Review(review) => self.review_card(ix, &row, review, cx),
             RowContent::Plan(entries) => self.plan_row(ix, entries, cx),
             RowContent::PlanCard(card) => self.plan_card(ix, &row, card, window, cx),
-            RowContent::Footer(done) => self.footer_row(done, cx),
+            RowContent::Footer(done) => self.footer_row(&row, done, cx),
             // Open Needs you / Decision and Done cards live right here at the
             // bottom of the transcript and scroll naturally with it (the
             // composer shows a slim sticky bar once the card scrolls out of
@@ -1043,29 +1045,45 @@ impl ThreadPane {
             .into_any_element()
     }
 
-    /// `footerText`: how long it took and what it cost; a failure the runner
-    /// doesn't explain says why after it.
-    fn footer_row(&mut self, done: &TurnCompletion, cx: &mut Context<Self>) -> AnyElement {
+    /// `footerText`: how long it took, what it cost and how long ago it was
+    /// sent; a failure the runner doesn't explain says why after it.
+    fn footer_row(
+        &mut self,
+        row: &Row,
+        done: &TurnCompletion,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let failed = done.outcome == TurnOutcome::Failed;
         let color = if failed {
             style::failed_text(cx)
         } else {
             style::faint_text(cx)
         };
-        // The tokens broken out, with what they'd cost at API prices, over the
-        // words only (`footerTip`).
-        let words = div().truncate().child(footer_text(done));
-        let words: AnyElement = match TurnTokens::from_usage(done.usage.as_ref()) {
-            Some(tokens) => crate::highlights::tipped_as(
+        // "3 days ago" (Mike, 19 Dec 2026), redrawn each minute while a footer
+        // is on screen so it keeps up.
+        let sent = row.at.as_deref().and_then(threadbear_core::inbox::parse_ms);
+        let age = sent.map(|ms| threadbear_core::context_breakdown::age(ms, crate::now_ms()));
+        self.ensure_age_ticking(sent.is_some(), cx);
+        // When it was sent, and the tokens broken out with what they'd cost
+        // at API prices, over the words only (`footerTip`).
+        let words = div().truncate().child(footer_text(done, age.as_deref()));
+        let tip: Vec<String> = sent
+            .and_then(sent_words)
+            .into_iter()
+            .chain(TurnTokens::from_usage(done.usage.as_ref()).map(|t| t.tip(done.cost_usd)))
+            .collect();
+        let words: AnyElement = if tip.is_empty() {
+            words.into_any_element()
+        } else {
+            crate::highlights::tipped_as(
                 div()
                     .id(SharedString::from(format!("footer-{}", done.turn_id)))
                     .min_w_0()
                     .child(words),
-                tokens.tip(done.cost_usd),
+                tip.join("\n"),
                 gpui_kit::Role::GenericContainer,
             )
-            .into_any_element(),
-            None => words.into_any_element(),
+            .into_any_element()
         };
         h_flex()
             .w_full()
@@ -1591,8 +1609,25 @@ fn error_advice(kind: TurnErrorKind) -> Option<&'static str> {
     }
 }
 
-/// `footerText`: "12s · 1.7k out · 381k in".
-fn footer_text(done: &TurnCompletion) -> String {
+/// The footer's tooltip line for when a reply was sent:
+/// "Sent Wed 16 Dec 2026, 2:05 pm".
+fn sent_words(ms: i64) -> Option<String> {
+    use threadbear_core::chrono::{Local, TimeZone as _};
+    let when = Local.timestamp_millis_opt(ms).single()?;
+    let clock = if style::uses_24_hour_clock() {
+        "%H:%M"
+    } else {
+        "%-I:%M %P"
+    };
+    Some(format!(
+        "Sent {}, {}",
+        when.format("%a %-d %b %Y"),
+        when.format(clock)
+    ))
+}
+
+/// `footerText`: "12s · 1.7k out · 381k in · 3 days ago".
+fn footer_text(done: &TurnCompletion, age: Option<&str>) -> String {
     let mut parts = vec![match done.outcome {
         TurnOutcome::Completed => duration(done.duration_ms),
         TurnOutcome::Interrupted => format!("Stopped after {}", duration(done.duration_ms)),
@@ -1607,6 +1642,7 @@ fn footer_text(done: &TurnCompletion) -> String {
     } else if let Some(cost) = cost_text(done.cost_usd) {
         parts.push(cost);
     }
+    parts.extend(age.map(str::to_owned));
     let mut text = parts.join(" · ");
     if let Some(error) = done
         .error
@@ -1667,6 +1703,27 @@ impl crate::thread::ThreadPane {
                 _ => None,
             })
             .ok_or_else(|| format!("no row of {count} pictures in this thread"))
+    }
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::footer_text;
+    use threadbear_core::reducer::TurnCompletion;
+
+    /// How long ago it was sent goes on the end, after the tokens.
+    #[test]
+    fn the_footer_ends_with_how_long_ago() {
+        let done = TurnCompletion {
+            duration_ms: 12_000.,
+            usage: Some(serde_json::json!({"inputTokens": 381_000, "outputTokens": 1_700})),
+            ..TurnCompletion::default()
+        };
+        assert_eq!(
+            footer_text(&done, Some("3 days ago")),
+            "12s · 1.7k out · 381k in · 3 days ago"
+        );
+        assert_eq!(footer_text(&done, None), "12s · 1.7k out · 381k in");
     }
 }
 

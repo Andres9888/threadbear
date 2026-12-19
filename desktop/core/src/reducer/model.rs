@@ -1758,12 +1758,15 @@ impl TranscriptModel {
                     self.update(&id, move |content| *content = RowContent::Footer(footer));
                 } else {
                     let row_turn = turn_id.clone().or_else(|| Some(completion.turn_id.clone()));
-                    self.append(Row::new(
+                    let mut row = Row::new(
                         &id,
                         seq,
                         row_turn.clone(),
                         RowContent::Footer(completion.clone()),
-                    ));
+                    );
+                    // When the reply was sent, which its footer says ("3 days ago").
+                    row.at = (!event.ts.is_empty()).then(|| event.ts.clone());
+                    self.append(row);
                     if completion.outcome == TurnOutcome::Completed
                         && completion.needs.as_deref() == Some("you")
                         && self.carry_open_asks(seq, completion)
@@ -3276,12 +3279,14 @@ impl TranscriptModel {
                                 .copied()
                                 .reduce(std::ops::Add::add)
                                 .map(TurnTokens::usage);
-                            out.push(derived(
+                            let mut summed = derived(
                                 &row.id,
                                 row.seq,
                                 row.turn_id.clone(),
                                 RowContent::Footer(done),
-                            ));
+                            );
+                            summed.at = row.at.clone();
+                            out.push(summed);
                         } else {
                             out.push(row.clone());
                         }

@@ -2458,6 +2458,26 @@ impl ThreadPane {
         })
         .detach();
     }
+
+    /// Redraws once a minute while a reply's footer is on screen, so its
+    /// "5 min ago" keeps up without the row changing.
+    pub(crate) fn ensure_age_ticking(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !active || self.rows.age_tick_scheduled {
+            return;
+        }
+        self.rows.age_tick_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
+            this.update(cx, |this, cx| {
+                this.rows.age_tick_scheduled = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
 }
 
 impl ThreadPane {
