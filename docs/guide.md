@@ -232,8 +232,8 @@ as Wake now while the thread is still asleep or Should've shown me while
 Quiet inbox still has it archived. The iPhone and Android apps and the
 website draw the same pills and boxes. On the website a box has Wake now,
 Should've shown me, Show schedules (on a schedule's note or message) and Open
-Usage (on a login's note) too, and on the iPhone Wake now and Should've shown
-me; Android's have no buttons for now. They show only the notes that sync (a login or folder move, a saved message,
+Usage (on a login's note) too, and on the iPhone and Android Wake now and
+Should've shown me. They show only the notes that sync (a login or folder move, a saved message,
 putting a thread to sleep, waking or archiving it), and a thread on an
 older runner shows its notes as plain pills with the sentence.
 
