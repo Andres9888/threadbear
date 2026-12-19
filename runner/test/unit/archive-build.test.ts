@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
@@ -734,4 +735,24 @@ test('--keep across volumes: each file is made 0600 from the start and the build
   for (const x of fs.readdirSync(keep)) assert.equal(fs.statSync(path.join(keep, x)).mode & 0o777, 0o600);
   assert.ok(fs.readdirSync(keep).length > 0);
   assert.ok(!fs.existsSync(buildDir(o.dbFile)));
+});
+
+test("a build reads a row's text in one piece of zlib's output when it's ASCII, and reads it right when it isn't", () => {
+  const { threadsDir, index, catchUp } = open();
+  const t = new Thread(threadsDir, A);
+  const ascii = 'plain words '.repeat(4000);
+  const wide = 'grüße 🦊 '.repeat(4000);
+  t.add(NOW - 10 * 86_400_000, user(ascii), user(wide));
+  catchUp(A);
+  const sizes: number[] = [];
+  const inflate = zlib.inflateRawSync;
+  zlib.inflateRawSync = ((buf: zlib.InputType, o?: zlib.ZlibOptions) => (sizes.push(o?.chunkSize ?? zlib.constants.Z_DEFAULT_CHUNK), inflate(buf, o))) as typeof zlib.inflateRawSync;
+  try {
+    const rows = index.db.prepare('SELECT id, len FROM rows WHERE z IS NOT NULL ORDER BY id').all() as { id: number; len: number }[];
+    const texts = rows.map((r) => index.rowText(r.id)!.raw);
+    assert.ok(texts.join('').includes(ascii.slice(0, 20_000)) && texts.join('').includes(wide.slice(0, 20_000)));
+    for (const [i, r] of rows.entries()) assert.ok(sizes[i]! >= r.len, `row ${i}: ${r.len} characters, output in ${sizes[i]}-byte pieces`);
+  } finally {
+    zlib.inflateRawSync = inflate;
+  }
 });

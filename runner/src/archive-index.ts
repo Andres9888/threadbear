@@ -1462,9 +1462,9 @@ export class ArchiveIndex {
    * values known now as chunk() masks it (with the pieces either side).
    */
   rowText(id: number): { raw: string; masked: () => string } | undefined {
-    const z = (this.read('SELECT z FROM rows WHERE id = ?').get(id) as { z: Uint8Array | null } | undefined)?.z;
-    if (!z) return undefined;
-    const raw = zlib.inflateRawSync(z).toString('utf8');
+    const r = this.read('SELECT z, len FROM rows WHERE id = ?').get(id) as { z: Uint8Array | null; len: number } | undefined;
+    if (!r?.z) return undefined;
+    const raw = inflateText(r.z, r.len);
     return { raw, masked: () => this.textAt(id, raw) };
   }
 
@@ -1642,7 +1642,7 @@ export class ArchiveIndex {
         blocks.push({ ...head, z: null, len: row.len });
         continue;
       }
-      const raw = zlib.inflateRawSync(row.z).toString('utf8');
+      const raw = inflateText(row.z, row.len);
       const after = head.piece < PIECES - 1 ? this.rawText(row.id + 1).slice(0, AROUND) : '';
       const text = this.mask(raw, prev.slice(-AROUND), after);
       prev = raw;
@@ -1886,4 +1886,14 @@ function nextLineEnd(fd: number, from: number, to: number): number {
     at += n;
   }
   return -1;
+}
+
+/**
+ * A row's text inflated, its output in one piece when it's ASCII: `len`
+ * (its length as kept, in UTF-16 units) sizes the output, where zlib's
+ * 16 KiB pieces, joined at the end, each a malloc of its own, left a
+ * build of a big month holding about 30 MiB more of the process (A4).
+ */
+function inflateText(z: Uint8Array, len: number): string {
+  return zlib.inflateRawSync(z, { chunkSize: Math.max(1024, len + 64) }).toString('utf8');
 }

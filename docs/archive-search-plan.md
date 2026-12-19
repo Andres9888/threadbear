@@ -1026,14 +1026,23 @@ stops offering Agent Archive's thread search.
        still come before every slice, so one waits at most a slice (50
        ms, longer by the piece of work it's in) plus a period's snapshot
        or end. `tb archive build` ends with a total line.
+     - Memory: the workers' young generation is held to 12 MiB, and a
+       row's text is inflated in one piece of zlib's output. On a copy of
+       the real index (its biggest month, November: 118 threads, 87,000
+       rows, 14.3 million tokens), a build in a worker peaked at 380-391
+       MiB of the process against 517-524 before, in the same 8-10 s; a
+       bare process with the index open is about 109 MiB of that. What
+       holds the rest is V8's old generation (about 190 MiB committed for
+       60-80 MiB live: it grows ahead of the garbage text makes), the 32
+       MiB postings arena and the native code. Under 300 MB needs the old
+       generation capped (120 MiB gave 287 MiB), which could end a bigger
+       month's build out of memory, so it isn't: piece B plans for 450 MB
+       a build, and the total line's heap figure shows a month nearing it.
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before
      it uploads a segment, and throws it away if it changed; a build of a month as big as the real November peaks at about
-     518 MiB of the worker's memory (most of it inflating text and V8's
-     headroom; the writer's own is under 100 MiB), over the 300 MB aimed
-     at, fine for a trial build by hand but to bring down before builds
-     run on their own; `sendValues` may start a look at the folders it
+     385 MiB (A4, from 518), so plan for 450 MB; `sendValues` may start a look at the folders it
      doesn't wait for, when the sweep crosses the refresh time (as the
      uploader does); a planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is

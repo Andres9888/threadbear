@@ -1258,6 +1258,22 @@ test("a withhold the main thread has heard of but not yet sent on (FLUSH_MS) is 
 
 // ---- A4 part 2: a build fit to run unattended
 
+test("the workers' young generation is held to a few MiB, and nothing else is: what lives is never cut short", async () => {
+  const home = tmpDir();
+  const { s, inner } = sideWith(home, new Map(), new FakeBackend(), new Set());
+  try {
+    s.start();
+    await until(() => Boolean(inner.index.ready && inner.query.ready), 'both workers up');
+    for (const side of [inner.index, inner.query]) {
+      const limits = (side.worker as { resourceLimits: { maxYoungGenerationSizeMb: number; maxOldGenerationSizeMb: number } }).resourceLimits;
+      assert.ok(limits.maxYoungGenerationSizeMb <= 12, `young ${limits.maxYoungGenerationSizeMb} MiB`);
+      assert.ok(limits.maxOldGenerationSizeMb >= 1024, `old ${limits.maxOldGenerationSizeMb} MiB`);
+    }
+  } finally {
+    await s.close();
+  }
+});
+
 test('tb archive build: each period is its own build, its slices in calls that each answer in time; what changes under one period costs only that period; the total line', async () => {
   const home = tmpDir();
   const threadsDir = path.join(home, 'threads');

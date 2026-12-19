@@ -111,6 +111,16 @@ const BUILD_TRIES = 3;
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
+// The workers' young generation (V8's nursery: two 4 MiB halves and a
+// third for objects that survive), not V8's default of up to 64 MiB: a
+// build allocates a row's text and its words by the gigabyte, all of it
+// garbage at once, so a bigger nursery only holds more of it. Limits
+// nothing that lives (what survives goes to the old generation, which is
+// left at V8's own limit, so no build ends out of memory): on a copy of
+// the real index a build of its biggest month peaked about 75 MiB lower,
+// in the same time (A4).
+const YOUNG_MB = 12;
+
 // Starting a worker again after it failed: 1 s, doubling, up to 5 minutes.
 const RETRY_MS = 1000;
 const RETRY_MAX_MS = 5 * 60_000;
@@ -165,7 +175,7 @@ class Side {
     // Box mode's gate (spawn-gate.ts) holds the main thread's processes
     // only: main.ts makes no index there, and no worker starts past it.
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
-    const worker = new Worker(this.script, { env: SHARE_ENV, execArgv: [], workerData: { role: this.role } });
+    const worker = new Worker(this.script, { env: SHARE_ENV, execArgv: [], workerData: { role: this.role }, resourceLimits: { maxYoungGenerationSizeMb: YOUNG_MB } });
     worker.unref();
     this.worker = worker;
     this.ready = false;
