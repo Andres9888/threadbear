@@ -98,3 +98,10 @@ test('titles and details clip on a word', () => {
   assert.equal(scheduleTitle(''), 'Scheduled');
   assert.equal(scheduleTitle('Email doorbell'), 'Email doorbell');
 });
+
+// Option A of the icon set (Mike, 19 Dec 2026): a lifted hold gets its own kind,
+// and so its own icon, though the runner sends it as 'outside'.
+test('a lifted hold is its own kind', () => {
+  assert.equal(noteView("You've written here, so its agent is back.", { kind: 'outside', headline: 'Hold lifted' }).kind, 'lifted');
+  assert.equal(noteView('An email started this, so it is read-only.', { kind: 'outside', headline: 'Held after an email' }).kind, 'outside');
+});

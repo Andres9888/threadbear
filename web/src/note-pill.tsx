@@ -19,13 +19,16 @@ const ICONS: Record<NoteKind, () => ReactNode> = {
   inbox: Icon.Inbox,
   login: Icon.Key,
   folder: Icon.Folder,
-  outside: Icon.Envelope,
-  saved: Icon.Copy,
+  outside: Icon.ShieldAlert,
+  lifted: Icon.LockOpen,
+  saved: Icon.Bookmark,
   other: Icon.Info,
 };
 
 function PillWords({ view, time, chevron }: { view: Pick<NoteView, 'kind' | 'warning' | 'headline' | 'detail'>; time?: string; chevron: boolean }) {
-  const Glyph = view.warning ? Icon.Warning : ICONS[view.kind];
+  // A warning keeps its own icon in amber; only one with nothing more
+  // specific gets the triangle (as on the Mac).
+  const Glyph = view.warning && view.kind === 'other' ? Icon.Warning : ICONS[view.kind];
   return (
     <>
       <span className="note-ic">

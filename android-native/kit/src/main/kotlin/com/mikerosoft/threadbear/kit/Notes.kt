@@ -15,7 +15,7 @@ import kotlinx.serialization.json.JsonObject
 
 /** What kind of thing a note says happened, which picks its icon and colour. */
 enum class NoteKind {
-    HIBERNATE, WAKE, LATER, ARCHIVE, INBOX, SCHEDULE, LOGIN, FOLDER, OUTSIDE, SAVED, OTHER;
+    HIBERNATE, WAKE, LATER, ARCHIVE, INBOX, SCHEDULE, LOGIN, FOLDER, OUTSIDE, LIFTED, SAVED, OTHER;
 
     companion object {
         /** The backend's word for it; one this app doesn't know yet is OTHER. */
@@ -87,7 +87,9 @@ data class NoteView(
             val card = m.noteCard ?: return sentence(m.text)
             val full = m.text.trim()
             val warning = card.warning || isWarning(firstLine(full))
-            return make(card.kind, warning, clip(card.headline, DETAIL_CHARS), card.detail, full,
+            // The runner sends a lifted hold as "outside" too; it gets an open lock.
+            val kind = if (card.kind == NoteKind.OUTSIDE && card.headline.trim() == "Hold lifted") NoteKind.LIFTED else card.kind
+            return make(kind, warning, clip(card.headline, DETAIL_CHARS), card.detail, full,
                 card.facts.map { NoteFact(it.label.trim(), it.value.trim()) })
         }
 

@@ -1409,11 +1409,19 @@ pub fn note_tint(kind: threadbear_core::reducer::NoteKind, warning: bool, cx: &A
         K::Patch => pick(cx, rgb_hsla(0x63e6be), rgb_hsla(0x0f8a6b)),
         K::Review => pick(cx, rgb_hsla(0x8fb3ff), rgb_hsla(0x3d5fc4)),
         K::Model => pick(cx, rgb_hsla(0xff6fb5), rgb_hsla(0xc2307a)),
-        K::Outside => pick(cx, rgb_hsla(0xffa36c), rgb_hsla(0xb35a1f)),
+        K::Outside | K::Lifted => pick(cx, rgb_hsla(0xffa36c), rgb_hsla(0xb35a1f)),
         K::Network => pick(cx, rgb_hsla(0xffb340), rgb_hsla(0xb06d00)),
-        K::Later | K::Archive | K::Session | K::Saved | K::Other => {
-            pick(cx, rgb_hsla(0xa1a1a6), rgb_hsla(0x6e6e73))
-        }
+        K::Later
+        | K::Archive
+        | K::Session
+        | K::Compact
+        | K::Resume
+        | K::Clear
+        | K::NewSession
+        | K::Stopped
+        | K::Instructions
+        | K::Saved
+        | K::Other => pick(cx, rgb_hsla(0xa1a1a6), rgb_hsla(0x6e6e73)),
     }
 }
 

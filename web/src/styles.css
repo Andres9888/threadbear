@@ -539,7 +539,7 @@ a.thread-chip:hover { text-decoration: underline; }
 .note-row.k-inbox { --tint: var(--note-inbox); }
 .note-row.k-login { --tint: var(--note-login); }
 .note-row.k-folder { --tint: var(--note-folder); }
-.note-row.k-outside { --tint: var(--note-outside); }
+.note-row.k-outside, .note-row.k-lifted { --tint: var(--note-outside); }
 .note-row.warn { --tint: var(--note-warning); }
 .note-seam { position: relative; border: 1px solid transparent; border-top-color: var(--line); border-radius: 0; transition: border-color 0.35s, border-radius 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.35s; }
 .note-row.open .note-seam { border-color: color-mix(in srgb, var(--tint) 32%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--tint) 4.5%, transparent); }

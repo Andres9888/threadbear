@@ -48,9 +48,12 @@ struct NoteButton {
     press: Press,
 }
 
-/// The icon a kind of note shows.
+/// The icon a kind of note shows. A warning keeps its own icon (the amber
+/// says it's a warning), so "Worktree setup failed" still shows the branch;
+/// only a warning with nothing more specific gets the triangle (Mike picked
+/// this set on 19 Dec 2026).
 fn symbol(view: &NoteView) -> &'static str {
-    if view.tone == NoteTone::Warning {
+    if view.tone == NoteTone::Warning && view.kind == NoteKind::Other {
         return "exclamationmark.triangle";
     }
     match view.kind {
@@ -64,12 +67,19 @@ fn symbol(view: &NoteView) -> &'static str {
         NoteKind::Folder => "folder",
         NoteKind::Worktree => "arrow.triangle.branch",
         NoteKind::Patch => "wrench.and.screwdriver",
-        NoteKind::Review => "checklist",
-        NoteKind::Model => "bolt",
+        NoteKind::Review => "checkmark.shield",
+        NoteKind::Model => "cpu",
         NoteKind::Session => "arrow.clockwise",
-        NoteKind::Network => "cloud.bolt",
-        NoteKind::Outside => "envelope",
-        NoteKind::Saved => "doc.on.doc",
+        NoteKind::Compact => "arrow.down.right.and.arrow.up.left",
+        NoteKind::Resume => "play",
+        NoteKind::Clear => "eraser",
+        NoteKind::NewSession => "plus.bubble",
+        NoteKind::Stopped => "stop.circle",
+        NoteKind::Instructions => "doc.badge.pencil",
+        NoteKind::Network => "wifi.slash",
+        NoteKind::Outside => "exclamationmark.shield",
+        NoteKind::Lifted => "lock.open",
+        NoteKind::Saved => "bookmark",
         NoteKind::Message => "envelope",
         NoteKind::Other => "info.circle",
     }

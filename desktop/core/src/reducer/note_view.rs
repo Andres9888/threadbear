@@ -30,9 +30,25 @@ pub enum NoteKind {
     Patch,
     Review,
     Model,
+    /// The runner restarted, or any other session note without its own icon.
     Session,
+    /// "Compacted the conversation" (or couldn't).
+    Compact,
+    /// "Resumed session".
+    Resume,
+    /// "Cleared", or the thread's earlier messages are gone.
+    Clear,
+    /// A new session, picked or because the old one couldn't resume.
+    NewSession,
+    /// "Stopped background work".
+    Stopped,
+    /// The agent was told about a change to your standing instructions.
+    Instructions,
     Network,
+    /// Held read-only (or asking first) after an email or outside content.
     Outside,
+    /// That hold was lifted.
+    Lifted,
     Saved,
     /// A schedule's message to the thread, not a change to the thread.
     Message,
@@ -854,49 +870,62 @@ fn model(t: &str) -> Option<NoteView> {
 
 fn session(t: &str) -> Option<NoteView> {
     use NoteKind::Session;
+    use NoteKind::{Clear, Compact, Instructions, NewSession, Resume, Stopped};
     use NoteTone::*;
-    let simple: &[(&str, &str, NoteTone)] = &[
+    // Each gets its own icon, not one shared arrow (Mike picked this on
+    // 19 Dec 2026).
+    let simple: &[(&str, &str, NoteKind, NoteTone)] = &[
         (
             "Compacted the conversation",
             "Compacted the conversation",
+            Compact,
             Info,
         ),
-        ("Resumed session", "Resumed session", Info),
-        ("Cleared the conversation", "Cleared", Info),
+        ("Resumed session", "Resumed session", Resume, Info),
+        ("Cleared the conversation", "Cleared", Clear, Info),
         (
             "Couldn't resume the earlier session",
             "New session",
+            NewSession,
             Warning,
         ),
         (
             "Couldn't compact the conversation",
             "Not compacted",
+            Compact,
             Warning,
         ),
-        ("Runner restarted", "Runner restarted", Info),
-        ("Stopped background work", "Stopped background work", Info),
+        ("Runner restarted", "Runner restarted", Session, Info),
+        (
+            "Stopped background work",
+            "Stopped background work",
+            Stopped,
+            Info,
+        ),
         (
             "This thread's earlier messages are gone",
             "Earlier messages gone",
+            Clear,
             Warning,
         ),
         (
             "Told this thread's agent about a change to your standing instructions",
             "Instructions changed",
+            Instructions,
             Info,
         ),
     ];
-    for (start, head, tone) in simple {
+    for (start, head, kind, tone) in simple {
         if let Some(rest) = t.strip_prefix(start) {
             let rest = rest.trim_start_matches([':', '.', ',']).trim();
             let detail = (!rest.is_empty() && rest.len() < 80).then(|| rest.to_owned());
-            return Some(view(Session, *tone, head, detail, t));
+            return Some(view(*kind, *tone, head, detail, t));
         }
     }
     if let Some(rest) = t.strip_prefix("Started a new session in ") {
         let (path, account) = rest.split_once(" on ").unwrap_or((rest, ""));
         let v = view(
-            Session,
+            NewSession,
             Info,
             "New session",
             Some(account.trim_end_matches('.').to_owned()),
@@ -956,7 +985,7 @@ fn outside(t: &str) -> Option<NoteView> {
         || t.starts_with("You switched to Full access, so ")
         || t.starts_with("You turned off holding threads after an email")
     {
-        return Some(view(Outside, Info, "Hold lifted", None, t));
+        return Some(view(NoteKind::Lifted, Info, "Hold lifted", None, t));
     }
     None
 }
@@ -1235,5 +1264,41 @@ mod tests {
         assert_eq!(v.facts.len(), 2);
         assert_eq!(v.facts[0].label, "Sub-agent");
         assert_eq!(v.facts[0].value, "Mine the repo");
+    }
+
+    // Option A of the icon set (Mike, 19 Dec 2026): each session note is its
+    // own kind, so its own icon, and a lifted hold isn't drawn as a hold.
+    #[test]
+    fn session_notes_and_a_lifted_hold_get_kinds_of_their_own() {
+        let kinds = [
+            ("Compacted the conversation.", NoteKind::Compact),
+            (
+                "Couldn't compact the conversation: too short.",
+                NoteKind::Compact,
+            ),
+            ("Resumed session.", NoteKind::Resume),
+            ("Cleared the conversation.", NoteKind::Clear),
+            (
+                "Couldn't resume the earlier session, so this is a new one.",
+                NoteKind::NewSession,
+            ),
+            (
+                "Started a new session in /Users/me/dev/app on Claude 2.",
+                NoteKind::NewSession,
+            ),
+            ("Runner restarted.", NoteKind::Session),
+            ("Stopped background work.", NoteKind::Stopped),
+            (
+                "You've written here, so its agent is back to full access.",
+                NoteKind::Lifted,
+            ),
+            (
+                "An email started this, so it is read-only until you write.",
+                NoteKind::Outside,
+            ),
+        ];
+        for (text, kind) in kinds {
+            assert_eq!(note_view(text).kind, kind, "{text}");
+        }
     }
 }

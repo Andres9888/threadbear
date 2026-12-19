@@ -351,12 +351,6 @@ export const Key = () => (
     <path d="M7.1 8.9 13.6 2.4M11.4 4.6l1.8 1.8M9.7 6.3l1.3 1.3" />
   </svg>
 );
-// Something from outside, a mail or a message: "envelope".
-export const Envelope = () => (
-  <svg {...base}>
-    <path d="M1.8 3.5h12.4v9H1.8zM2.2 4l5.8 4.6L13.8 4" />
-  </svg>
-);
 // Anything else: "info.circle".
 export const Info = () => (
   <svg {...base}>
@@ -402,3 +396,24 @@ export const ProviderMark = ({ provider }: { provider: string }) =>
       <path d={LOGOS[provider]} />
     </svg>
   ) : null;
+
+// Lucide's bookmark: a saved message.
+export const Bookmark = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z" />
+  </svg>
+);
+// Lucide's shield-alert: held read-only after an email or outside content.
+export const ShieldAlert = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+    <path d="M12 8v4M12 16h.01" />
+  </svg>
+);
+// Lucide's lock-open: that hold was lifted.
+export const LockOpen = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+    <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+  </svg>
+);

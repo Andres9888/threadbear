@@ -41,7 +41,7 @@ public struct NoteFact: Codable, Sendable, Hashable {
 /// desktop/core/src/reducer/note_view.rs and desktop/gpui/src/rows/note.rs.
 public struct NotePill: Sendable, Hashable {
     public enum Kind: String, Sendable, Hashable, CaseIterable {
-        case hibernate, wake, later, archive, inbox, schedule, login, folder, outside, saved, other
+        case hibernate, wake, later, archive, inbox, schedule, login, folder, outside, lifted, saved, other
     }
 
     public var kind: Kind
@@ -84,7 +84,10 @@ public struct NotePill: Sendable, Hashable {
     public init(note message: PhoneMessage) {
         let full = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let card = message.noteCard, !card.headline.trimmingCharacters(in: .whitespaces).isEmpty {
-            self.init(kind: Kind(rawValue: card.kind) ?? .other, warning: card.warning ?? false,
+            // The runner sends a lifted hold as "outside" too; it gets an open lock.
+            let known = Kind(rawValue: card.kind) ?? .other
+            let lifted = known == .outside && card.headline.trimmingCharacters(in: .whitespaces) == "Hold lifted"
+            self.init(kind: lifted ? .lifted : known, warning: card.warning ?? false,
                       headline: card.headline, detail: card.detail, full: full, facts: card.facts ?? [])
         } else {
             self = Self.fallback(full)

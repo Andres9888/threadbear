@@ -10,7 +10,7 @@
 // sentence in the box. Tests: node --test web/src/note-card.test.ts
 import { gapParts, type TurnGap } from './turns.ts';
 
-const NOTE_KINDS = ['hibernate', 'wake', 'later', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
+const NOTE_KINDS = ['hibernate', 'wake', 'later', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'lifted', 'saved', 'other'] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
 type NoteFact = { label: string; value: string };
 
@@ -46,7 +46,9 @@ export function noteView(text: string, card?: NoteCard): NoteView {
   const warns = WARNINGS.some((w) => line.replace(/’/g, "'").startsWith(w));
   const headline = card?.headline?.trim();
   if (card && headline) {
-    const kind = NOTE_KINDS.includes(card.kind) ? card.kind : 'other';
+    const known = NOTE_KINDS.includes(card.kind) ? card.kind : 'other';
+    // The runner sends a lifted hold as 'outside' too; it gets an open lock.
+    const kind = known === 'outside' && headline === 'Hold lifted' ? 'lifted' : known;
     const detail = card.detail?.trim() ? clip(card.detail, DETAIL_CHARS) : undefined;
     const facts = (card.facts ?? []).map((f) => ({ label: f.label.trim(), value: f.value.trim() })).filter((f) => f.label && f.value);
     return finish({ kind, warning: !!card.warning || warns, headline, detail, full, facts });

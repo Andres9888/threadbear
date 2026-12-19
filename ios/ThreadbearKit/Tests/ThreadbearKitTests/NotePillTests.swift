@@ -11,6 +11,13 @@ import Testing
         PhoneMessage(seq: 5, role: .note, text: text, noteCard: card, at: t0)
     }
 
+    @Test func aLiftedHoldIsItsOwnKind() {
+        let lifted = NotePill(note: note("You've written here, so its agent is back.", card: NoteCard(kind: "outside", headline: "Hold lifted")))
+        #expect(lifted.kind == .lifted)
+        let held = NotePill(note: note("An email started this, so it is read-only.", card: NoteCard(kind: "outside", headline: "Held after an email")))
+        #expect(held.kind == .outside)
+    }
+
     @Test func aRunnersCardSaysWhatThePillShows() throws {
         let card = NoteCard(kind: "hibernate", headline: "Hibernating", detail: "until 11:37 am",
                             facts: [NoteFact(label: "At the latest", value: "Fri 18 Dec, 11:37 am"), NoteFact(label: "Empty", value: " ")])

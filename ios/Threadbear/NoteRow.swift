@@ -69,13 +69,15 @@ enum NoteStyle {
         case .inbox: dynamic(0x64B5FF, 0x1F6FD1)
         case .login: dynamic(0x30D158, 0x248A3D)
         case .folder: dynamic(0x4CC9F0, 0x0B7FA3)
-        case .outside: dynamic(0xFFA36C, 0xB35A1F)
+        case .outside, .lifted: dynamic(0xFFA36C, 0xB35A1F)
         case .later, .archive, .saved, .other: dynamic(0xA1A1A6, 0x6E6E73)
         }
     }
 
     static func symbol(_ pill: NotePill) -> String {
-        if pill.warning { return "exclamationmark.triangle" }
+        // A warning keeps its own icon in amber; only one with nothing more
+        // specific gets the triangle (as on the Mac).
+        if pill.warning && pill.kind == .other { return "exclamationmark.triangle" }
         return switch pill.kind {
         case .hibernate: "moon.zzz"
         case .schedule: "calendar.badge.clock"
@@ -85,8 +87,9 @@ enum NoteStyle {
         case .inbox: "tray"
         case .login: "key"
         case .folder: "folder"
-        case .outside: "envelope"
-        case .saved: "doc.on.doc"
+        case .outside: "exclamationmark.shield"
+        case .lifted: "lock.open"
+        case .saved: "bookmark"
         case .other: "info.circle"
         }
     }

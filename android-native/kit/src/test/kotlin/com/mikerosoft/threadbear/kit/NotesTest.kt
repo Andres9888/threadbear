@@ -39,6 +39,13 @@ class NotesTest {
         assertNull(notObject.noteCard)
     }
 
+    @Test fun aLiftedHoldIsItsOwnKind() {
+        val lifted = row("""{"seq":8,"role":"note","text":"You've written here, so its agent is back.","at":"2026-12-18T01:02:00.000Z","noteCard":{"kind":"outside","headline":"Hold lifted"}}""")
+        assertEquals(NoteKind.LIFTED, NoteView.of(lifted).kind)
+        val held = row("""{"seq":9,"role":"note","text":"An email started this, so it is read-only.","at":"2026-12-18T01:02:00.000Z","noteCard":{"kind":"outside","headline":"Held after an email"}}""")
+        assertEquals(NoteKind.OUTSIDE, NoteView.of(held).kind)
+    }
+
     @Test fun aNoteWithNoCardIsReadFromItsSentence() {
         val moved = NoteView.sentence("Moved to alex@example.org: alex@example.net hit its 5-hour limit, back at 11:30 am.")
         assertEquals(NoteKind.OTHER, moved.kind)
