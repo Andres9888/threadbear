@@ -689,14 +689,6 @@ export type Runtime = {
   claudeSkipped?: string;
   // True when `claudeSkipped` was a silent container skip (no note emitted).
   claudeSkippedSilent?: boolean;
-  // The live Claude session started without the folder's own settings,
-  // trusted as they are, as they run something by themselves and the
-  // thread isn't on Full access (Daybreak 253: a shell below Full could
-  // rewrite what a hook runs before the next message's look). Full access
-  // at a later message starts a CLI with them.
-  claudeHeld?: boolean;
-  // The live Claude session started on Full with them (projectCommandsLive).
-  claudeLive?: boolean;
   // A look at the folder's Claude Code settings on the trust worker for the
   // message at the front of the queue, before it starts a turn on the live
   // CLI (kickQueue). Taken before the turn exists, so the CLI's own turns
@@ -3711,14 +3703,7 @@ export class Runner {
     else if (runningSession(rt) && rec.provider === 'claude') {
       const v = this.patchTrust.checkClaude(rec.cwd, claudeOptions(rec), lookFor(live && !('failed' in live) ? live : undefined, rec.cwd, claudeOptions(rec)));
       const silentNow = !v.trusted && v.reason === 'unchecked' && Boolean(v.silent);
-      // Or the thread moved into or out of Full access with settings that
-      // run something: they load only on Full (claudeHeld).
-      const loadNow = v.trusted && !(v.runs && claudeOptions(rec).grants);
-      // Or ones that run something came since a CLI started on Full without
-      // any (a pull, the agent's own edit): a fresh one holds its tools if
-      // the thread leaves Full mid-turn.
-      const unheld = loadNow && v.runs && !rt.claudeLive;
-      if (!(rt.claudeSkipped || rt.claudeHeld) !== loadNow || unheld || (rt.claudeSkippedSilent && !silentNow)) this.releaseSession(st);
+      if (Boolean(rt.claudeSkipped) === v.trusted || (rt.claudeSkippedSilent && !silentNow)) this.releaseSession(st);
     }
     // Never two live CLIs on one session: wait for a releasing one to exit.
     while (rt.closing) await rt.closing;
@@ -3987,7 +3972,7 @@ export class Runner {
   // What a thread's CLI starts with, for startSession and for a CLI started
   // ahead of a new thread (runner/warm-start.ts), which only fits it while
   // these come out the same.
-  sessionOptions(st: ThreadState, account: Account, looks: ClaudeLook[] | undefined, resume: boolean): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; claudeHeld: boolean; heldGrants: boolean } {
+  sessionOptions(st: ThreadState, account: Account, looks: ClaudeLook[] | undefined, resume: boolean): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; heldGrants: boolean } {
     const { rec } = st;
     // Read now, not from the patch list's cache: a pull just before this
     // message may have brought hooks.
@@ -3996,11 +3981,6 @@ export class Runner {
     if (retired) throw new Error(retired);
     const claude = rec.provider === 'claude' ? this.patchTrust.checkClaude(rec.cwd, claudeOptions(rec), lookFor(looks, rec.cwd, claudeOptions(rec))) : undefined;
     const claudeSkipped = claude && !claude.trusted ? claude.hash : undefined;
-    // Trusted settings that run something by themselves load only on Full
-    // access: below it the shell could change what a hook runs, and the
-    // hook would run that in this same session, before the next message's
-    // look (Daybreak 253). Started as an untrusted folder's are.
-    const claudeHeld = Boolean(claude?.trusted && claude.runs && claudeOptions(rec).grants);
     const heldGrants = Boolean(claude?.trusted && this.modeOf(rec) === 'full' && !this.patchTrust.checkClaude(rec.cwd, { grants: true }, lookFor(looks, rec.cwd, { grants: true })).trusted);
     const id = rec.id;
     const opts: StartSessionOptions = {
@@ -4021,10 +4001,7 @@ export class Runner {
       allowRules: rec.allowRules ?? [],
       env: threadEnv(rec.id, this.cfg.home, undefined, this.threadKey?.(rec.id)),
       ...this.briefFor(rec, resume, st.rt),
-      ...(claudeSkipped || claudeHeld ? { untrustedProjectSettings: claudeSettingsWithoutCommands(rec.cwd) } : {}),
-      // Loaded on Full: a mid-turn switch below it holds the tools that
-      // change things until the next message starts a CLI without them.
-      ...(claude?.trusted && claude.runs && !claudeHeld ? { projectCommandsLive: true } : {}),
+      ...(claudeSkipped ? { untrustedProjectSettings: claudeSettingsWithoutCommands(rec.cwd) } : {}),
       ...(this.followCheckout ? { followCheckout: this.followCheckout } : {}),
       // Read at each call, from the thread's folder then (the thread's own
       // record once there is one: a CLI started ahead of it was started
@@ -4032,7 +4009,7 @@ export class Runner {
       runsAsCode: (file) => this.writeRunsAsCode(this.threads.get(id)?.rec ?? rec, file),
       ...(heldGrants ? { heldGrants: true } : {}),
     };
-    return { opts, claude, claudeSkipped, claudeHeld, heldGrants };
+    return { opts, claude, claudeSkipped, heldGrants };
   }
 
   // Tracks when any thread's CLI is active below Full access so RunnerUpdater
@@ -4093,10 +4070,8 @@ export class Runner {
     rt.sessionAccountId = account.id;
     rt.sessionModel = undefined;
     rt.startVersion = this.cliList()?.find((c) => c.provider === rec.provider)?.installedVersion;
-    const { opts, claude, claudeSkipped, claudeHeld, heldGrants } = this.sessionOptions(st, account, looks, resume);
+    const { opts, claude, claudeSkipped, heldGrants } = this.sessionOptions(st, account, looks, resume);
     rt.claudeSkipped = claudeSkipped;
-    rt.claudeHeld = claudeHeld;
-    rt.claudeLive = Boolean(opts.projectCommandsLive);
     rt.claudeSkippedSilent = Boolean(claude && !claude.trusted && claude.reason === 'unchecked' && claude.silent);
     rt.claudeHeldGrants = heldGrants;
     // A CLI started ahead of this thread with these same options takes the
@@ -4110,7 +4085,6 @@ export class Runner {
     const send = session.send.bind(session);
     session.send = (input) => send(this.ownInput(st, input));
     if (claude && !claude.trusted && !(claude.reason === 'unchecked' && claude.silent)) this.noteClaudeSkipped(st, claude);
-    else if (claudeHeld) this.noteClaudeHeld(st);
     this.log.info('session started', { threadId: rec.id, resume, accountId: account.id, ...(rec.resumeAt ? { resumeAt: rec.resumeAt } : {}) });
     this.markDirty(st);
   }
@@ -6042,10 +6016,6 @@ export class Runner {
         rt.session.askBeforeEveryTool?.();
         this.cli(st, { kind: 'leave' });
       }
-      // Out of Full with the folder's settings that run something loaded:
-      // its tools are held (onLiveProjectCommands), and nothing more goes
-      // to that CLI, a steered message included (Daybreak 253).
-      if (rt.session && rt.claudeLive && held !== 'full') this.cli(st, { kind: 'leave' });
       // A session on its way out (another login or folder in the same
       // call) still hears it: its turn runs on till the next message, and
       // on Full a Codex one answers its own approvals.
