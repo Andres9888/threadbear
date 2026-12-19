@@ -829,8 +829,13 @@ test("tb archive build masks with the values the main thread knows and leaves ou
   };
   // A value Convex's copy of A holds: A is in no segment until the upload
   // has dropped that copy (a redo owed), and masked after.
-  const maybeA = (hits: Record<string, number[]>) => {
+  // Words only A holds that aren't masked (alongA) are in the segment exactly when A is.
+  const maybeA = (hits: Record<string, number[]>, ...alongA: string[]) => {
     assert.ok(hits.alpha!.length === 0 || hits.alpha![0] === 1, JSON.stringify(hits));
+    for (const w of alongA) {
+      assert.deepEqual(hits[w], hits.alpha, `${w} goes with A: ${JSON.stringify(hits)}`);
+      delete hits[w];
+    }
     delete hits.alpha;
     return hits;
   };
@@ -850,7 +855,7 @@ test("tb archive build masks with the values the main thread knows and leaves ou
     known.adopt([V1]);
     looks = 0;
     let keep = path.join(tmpDir(), 'one');
-    assert.deepEqual(maybeA(await words(await s.build({ keep }), keep, 'alpha', V1.toLowerCase(), V2.toLowerCase(), 'bravo')), { [V1.toLowerCase()]: [], [V2.toLowerCase()]: [], bravo: [2] });
+    assert.deepEqual(maybeA(await words(await s.build({ keep }), keep, 'alpha', V1.toLowerCase(), V2.toLowerCase(), 'bravo'), V2.toLowerCase()), { [V1.toLowerCase()]: [], bravo: [2] });
     await settled(V1);
     keep = path.join(tmpDir(), 'one again');
     assert.deepEqual(await words(await s.build({ keep }), keep, 'alpha', V1.toLowerCase(), V2.toLowerCase(), 'bravo'), { alpha: [1], [V1.toLowerCase()]: [], [V2.toLowerCase()]: [1], bravo: [2] });
