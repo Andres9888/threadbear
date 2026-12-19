@@ -611,7 +611,11 @@ the mirror back as state. The Mac app doesn't use it.
   pictures no marker places gets a `[1 picture]` line, as the pictures
   themselves stay on the Mac; the ones a marker places show as chips. `update` takes one
   of `{ snooze: { until?, untilRestart? } }`, `{ wake }`, `{ archive, verdict? }` (`verdict` from API 42),
-  `{ unarchive }`, `{ markSeen }`, `{ title }` or `{ star: boolean }` (API 27); `respond` is
+  `{ unarchive, verdict? }` (`verdict` from API 156, only `"shouldHaveShown"`: Quiet
+  inbox's "Should've shown me" from an archive note's button on the website or a
+  phone, which the runner takes as `threads.update`'s `archived: false` with that
+  verdict, as the Mac's; an app sends it only to a backend of 156 or later, and a
+  runner from before brings the thread back without it), `{ markSeen }`, `{ title }` or `{ star: boolean }` (API 27); `respond` is
   `approvals.respond`'s decision, message and answers; `page` is
   `{ beforeSeq }` (above). `interrupt` (API 44)
   stops the thread's turn, and `call` (API 44) runs one allow-listed method

@@ -1520,6 +1520,32 @@ test('an archive or unarchive command an agent sent (by: "agent") says an agent 
   assert.match((h.runner.events(a.id, {}).events.filter((e) => e.type === 'system.note').at(-1) as { text: string }).text, /^Brought back from the archive by an agent on .+: from "Check-in"\.$/);
 });
 
+// 19 Dec 2026: "Should've shown me" on an archive note's box on the website
+// or a phone (backend API 156) is the Mac's, verdict and all.
+test("an unarchive command with Quiet inbox's shouldHaveShown verdict brings it back and says Quiet inbox shouldn't have hidden it", async () => {
+  const { h, sync, push, applied } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const s = session(h, t.id);
+  s.init();
+  s.result('completed');
+  await tick();
+  push([{ commandId: 'w1', kind: 'update', threadId: t.id, args: { archive: true }, createdAt: 1 }]);
+  await tick(10);
+  assert.ok(h.runner.get(t.id).archivedAt);
+  push([{ commandId: 'w2', kind: 'update', threadId: t.id, args: { unarchive: true, verdict: 'shouldHaveShown' }, createdAt: 2 }]);
+  await tick(10);
+  assert.ok(applied.includes(`update {"threadId":"${t.id}","archived":false,"verdict":"shouldHaveShown"}`), applied.join('\n'));
+  assert.equal(h.runner.get(t.id).archivedAt, undefined);
+  assert.match((h.runner.events(t.id, {}).events.filter((e) => e.type === 'system.note').at(-1) as { text: string }).text, /^Brought back from the archive by you on .+: Quiet inbox shouldn't have hidden it\.$/);
+  // An archive's verdict on an unarchive is no verdict at all.
+  push([{ commandId: 'w3', kind: 'update', threadId: t.id, args: { archive: true }, createdAt: 3 }]);
+  push([{ commandId: 'w4', kind: 'update', threadId: t.id, args: { unarchive: true, verdict: 'worked' }, createdAt: 4 }]);
+  await tick(10);
+  assert.ok(applied.includes(`update {"threadId":"${t.id}","archived":false}`), applied.join('\n'));
+});
+
 // 10 Dec 2026: a thread a held-back one on the main Mac started here
 // started free, where one it started there starts held back.
 test('a create command for a thread outside content holds back starts the new thread held back; one without starts free', async () => {

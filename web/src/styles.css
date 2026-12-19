@@ -578,7 +578,17 @@ button.note-pill:hover { background: var(--fill); }
 .note-full { margin: 0; font-size: 12.5px; line-height: 19px; color: color-mix(in srgb, var(--text) 80%, transparent); overflow-wrap: anywhere; }
 /* A schedule's message in its box: the message as a reply's words. */
 .note-msg { color: var(--text); }
-.note-facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 10px 0 0; }
+.note-below { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; margin-top: 10px; }
+.note-facts { flex: 1 1 200px; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; }
+/* What can be done about it now, bottom right (the Mac's note_box); the first
+   tinted. On a narrow screen they go under the facts, still on the right. */
+.note-acts { flex: none; margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.note-act { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 0; border-radius: 7px; background: var(--fill); font: inherit; font-size: 12px; line-height: 17px; color: var(--text); cursor: pointer; white-space: nowrap; }
+.note-act:first-child { background: color-mix(in srgb, var(--tint) 22%, transparent); }
+.note-act:hover:not(:disabled) { opacity: 0.85; }
+.note-act:disabled { cursor: default; opacity: 0.6; }
+.note-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.note-act .spinner { width: 10px; height: 10px; }
 .note-fact { min-width: 0; max-width: 280px; }
 .note-fact dt { font-size: 10.5px; line-height: 15px; color: var(--faint); }
 .note-fact dd { margin: 0; font-size: 12px; line-height: 17px; color: color-mix(in srgb, var(--text) 90%, transparent); overflow-wrap: anywhere; }

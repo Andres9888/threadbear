@@ -9,7 +9,7 @@
 // note says comes from note-card.ts; the look and motion are in styles.css
 // under "Notes".
 import { useId, useState, type ReactNode } from 'react';
-import type { NoteKind, NoteView } from './note-card';
+import type { NoteButton, NoteButtonId, NoteKind, NoteView } from './note-card';
 import * as Icon from './icons';
 
 const ICONS: Record<NoteKind, () => ReactNode> = {
@@ -53,15 +53,23 @@ function rowClass(view: Pick<NoteView, 'kind' | 'warning'>, open = false): strin
   return `note-row k-${view.kind}${view.warning ? ' warn' : ''}${open ? ' open' : ''}`;
 }
 
+// What a note's buttons do (transcript-rows.tsx noteActions): `busy` while
+// one sent to the runner is on its way, so none takes another click.
+export type NoteButtonPress = { press: (id: NoteButtonId) => void; busy: boolean };
+
 // A note, or the wait between two turns: the pill, and the box it opens into
-// when that shows more than the pill. body: what the box holds in place of
-// the note's sentence (a schedule's message, as a reply's words), drawn only
-// once the box has been opened, so a closed pill lays out no Markdown.
-export function NoteRow({ view, time, body }: { view: NoteView; time?: string; body?: () => ReactNode }) {
+// when that shows more than the pill, with what can be done about it now
+// bottom right (note-card.ts noteButtons). body: what the box holds in place
+// of the note's sentence (a schedule's message, as a reply's words), drawn
+// only once the box has been opened, so a closed pill lays out no Markdown.
+export function NoteRow({ view, time, body, buttons = [], actions }: { view: NoteView; time?: string; body?: () => ReactNode; buttons?: NoteButton[]; actions?: NoteButtonPress }) {
   const [open, setOpen] = useState(false);
   const [seen, setSeen] = useState(false);
+  // The button last pressed, for its spinner while the command is on its way.
+  const [pressed, setPressed] = useState<NoteButtonId>();
   const boxId = useId();
   const shown = view.opens && open;
+  const acts = actions ? buttons : [];
   return (
     <div className={rowClass(view, shown)}>
       <div className="note-seam">
@@ -92,15 +100,45 @@ export function NoteRow({ view, time, body }: { view: NoteView; time?: string; b
             <div>
               <div className="note-in">
                 {body ? <div className="note-msg">{seen ? body() : null}</div> : <p className="note-full">{view.full}</p>}
-                {view.facts.length ? (
-                  <dl className="note-facts">
-                    {view.facts.map((f, i) => (
-                      <div key={i} className="note-fact">
-                        <dt>{f.label}</dt>
-                        <dd>{f.value}</dd>
+                {view.facts.length || acts.length ? (
+                  <div className="note-below">
+                    <dl className="note-facts">
+                      {view.facts.map((f, i) => (
+                        <div key={i} className="note-fact">
+                          <dt>{f.label}</dt>
+                          <dd>{f.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {acts.length && actions ? (
+                      <div className="note-acts" role="group" aria-label="What you can do">
+                        {acts.map((b) => {
+                          const waits = !!b.sends && actions.busy;
+                          const spinning = waits && pressed === b.id;
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              className="note-act"
+                              title={b.tip}
+                              aria-busy={spinning || undefined}
+                              disabled={waits}
+                              tabIndex={shown ? undefined : -1}
+                              onClick={(e) => {
+                                // A press acts; it never folds the box.
+                                e.stopPropagation();
+                                setPressed(b.id);
+                                actions.press(b.id);
+                              }}
+                            >
+                              {spinning ? <span className="spinner" /> : null}
+                              {b.label}
+                            </button>
+                          );
+                        })}
                       </div>
-                    ))}
-                  </dl>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             </div>

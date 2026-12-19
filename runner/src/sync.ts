@@ -43,7 +43,7 @@ import type { AddTextAnswer, DropAnswer, ArchiveTextBackend, TextThreadAnswer } 
 import type { ArchiveLimits } from './archive-limits.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
-import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
+import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
 import type { ScheduleBackend, StoredSchedule } from './schedules.ts';
@@ -219,7 +219,11 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 154: thread numbers for the archive's index segments (archive:nums, ARCHIVE_NUMS_API_VERSION).
 // API 155: phone:updateTask, a task changed from the phone's Tasks screen
 // (project-tasks-store.ts heard takes the row as it comes).
-export const BACKEND_API_VERSION = 155;
+// API 156: an unarchive can carry Quiet inbox's "Should've shown me" verdict,
+// which the website's and the phones' note button sends (the `update`
+// command below) and relay.ts sends on to another runner's thread
+// (SHOULD_HAVE_SHOWN_API there).
+export const BACKEND_API_VERSION = 156;
 // From this one the backend takes the archive's text files (archive:textUploadUrl,
 // the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
 const ARCHIVE_TEXT_API_VERSION = 151;
@@ -935,7 +939,8 @@ export type CommandHost = {
     title?: string;
     snoozedUntil?: string | null;
     archived?: boolean;
-    verdict?: ArchiveVerdict;
+    // With archived: false, only 'shouldHaveShown' (runner.ts, threads.update).
+    verdict?: ArchiveVerdict | UnarchiveVerdict;
     starred?: boolean;
     // A login, pool, model or effort change from the main Mac (API 77) or phone (API 107).
     accountId?: string;
@@ -6793,7 +6798,12 @@ export class ConvexSync {
           return { threadId: id };
         }
         // An agent's (update_thread on the main Mac) says so, and which thread.
-        else if (a.unarchive) await host.update({ threadId: id, archived: false, ...(a.by === 'agent' ? { byAgent: true } : {}), ...noteWhy(a.why) });
+        // Quiet inbox's "Should've shown me" from a note's button on the
+        // website or a phone (backend API 156) rides along as the Mac's does.
+        else if (a.unarchive) {
+          const wrong = a.verdict === 'shouldHaveShown' ? { verdict: 'shouldHaveShown' as const } : {};
+          await host.update({ threadId: id, archived: false, ...wrong, ...(a.by === 'agent' ? { byAgent: true } : {}), ...noteWhy(a.why) });
+        }
         else if (a.markSeen) await host.markSeen(id);
         else if (typeof a.star === 'boolean') await host.update({ threadId: id, starred: a.star });
         else if (typeof a.title === 'string') await host.update({ threadId: id, title: a.title });

@@ -757,4 +757,10 @@
 //    state settle a closing note; an older one takes the row as it takes
 //    setTaskState's. A phone calls it only on a backend of 155 or later and
 //    keeps setTaskState for older ones.
-export const API_VERSION = 155;
+// 156: phone:update's unarchive takes `verdict: "shouldHaveShown"`, Quiet
+//    inbox's "Should've shown me" (the button on an archive note's box on
+//    the website and the phones): the runner brings the thread back and
+//    writes the wrong hide down, as the Mac's does. relay:queueCommand
+//    passes it on an unarchive too. An app sends it only to a backend of
+//    156 or later; a runner from before brings the thread back without it.
+export const API_VERSION = 156;

@@ -303,6 +303,9 @@ only way the app opens another runner's thread.
   the archive reads as Mike's, as before. An archive or unarchive also
   carries `why` (`update_thread`'s: which thread did it), kept by the
   backend since 19 Dec 2026 for that runner's note; an older one drops it.
+  An unarchive with `verdict: "shouldHaveShown"` (Quiet inbox's "Should've
+  shown me") carries it to a backend of API 156 or later, which keeps it;
+  to an older one it goes without, and the thread just comes back.
 - `threads.send` (text, `answers` and pictures, below;
   the answer has `queued: true` when that runner hasn't taken it in the 20
   seconds; one marked `notOwner`, as the RPC gate marks a thread's own

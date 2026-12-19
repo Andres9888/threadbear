@@ -9,7 +9,7 @@ import { InboxProvider, useInbox } from './inbox';
 import { useTranscript } from './transcript';
 import { ConvexError } from 'convex/values';
 import { api } from '../../convex/_generated/api';
-import { go, threadPath, useRoute } from './route';
+import { go, threadPath, useRoute, viewPath } from './route';
 import { stillWorking } from './sections';
 import { useSignInNote, useSigningIn, useToken } from './token';
 import { MessageText, WorkingLine, type PageMessage } from './messages';
@@ -37,6 +37,7 @@ import { OpenReview } from './review-open';
 import { NewThread, ProjectPage, ProjectsList, RunnerPage, RunnersList, ScheduledList, SchedulePage, UsageList, UsagePage } from './pages';
 import { duration, fold, isNote, splitTurns } from './turns';
 import { folderName, linkWords } from './format';
+import { lastSleepNoteSeq, type NoteButtonId } from './note-card';
 import * as Icon from './icons';
 import { reviewSeq, type LabReviewLedger } from './lab-review';
 
@@ -195,6 +196,8 @@ function Shell({ token, route }: { token: string; route: ReturnType<typeof useRo
 }
 
 const ACCESS_REQUESTS_API = 129;
+// phone:update's unarchive takes Quiet inbox's "Should've shown me" verdict.
+const SHOULD_HAVE_SHOWN_API = 156;
 
 function AccessRequestBanners({ token }: { token: string }) {
   const me = useQuery(api.phone.me, { token });
@@ -289,8 +292,11 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
   // For thread: links, as agents may give only the start of an id.
   const inbox = useInbox();
   const update = useMutation(api.phone.update);
-  // The ... menu's Star, Hibernate, Wake, Archive and Bring back, and the
-  // done card's Archive: one at a time, each said under the thread.
+  // Should've shown me's verdict needs a backend of SHOULD_HAVE_SHOWN_API.
+  const me = useQuery(api.phone.me, { token });
+  // The ... menu's Star, Hibernate, Wake, Archive and Bring back, the
+  // done card's Archive and a note's Wake now and Should've shown me: one
+  // at a time, each said under the thread.
   const change = useCommand(token);
   const bottom = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -339,6 +345,8 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         ? (t.cardTurn ?? messages.at(-1)?.turn)
         : undefined;
   const items = useMemo(() => fold(rows, t ? busy(t) : false, keepTurn), [rows, t?.status, keepTurn]);
+  // Wake now goes only on the last note that put it to sleep or woke it.
+  const lastSleepSeq = useMemo(() => lastSleepNoteSeq(shown?.messages ?? []), [shown?.messages]);
   if (!shown || !t) return <div className="pad muted">Loading…</div>;
 
   // A live page (API 95) runs only in the Mac and iPhone apps' sealed views:
@@ -347,6 +355,21 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
   const resolveThreadId = (id: string) => inbox?.find((r) => r.threadId.startsWith(id))?.threadId;
   const linkTo = (id: string) => threadPath(resolveThreadId(id) ?? id);
   const act = (c: Parameters<typeof update>[0]['change']) => void change.run(() => update({ token, threadId, change: c }), undefined);
+  // A note's buttons, as the Mac's (note-card.ts noteButtons).
+  const noteActions = {
+    now: {
+      asleep: t.view === 'hibernating' || !!t.snoozedUntil,
+      archived: t.view === 'den' || !!t.archivedAt,
+      lastSleepSeq,
+      canSayShouldHaveShown: me?.apiVersion !== undefined && me.apiVersion >= SHOULD_HAVE_SHOWN_API,
+    },
+    busy: change.busy,
+    press: (id: NoteButtonId) => {
+      if (id === 'wake') act({ wake: true });
+      else if (id === 'shouldHaveShown') act({ unarchive: true, verdict: 'shouldHaveShown' });
+      else go(viewPath(id === 'schedules' ? 'scheduled' : 'usage'));
+    },
+  };
   // Another lab's review goes over its turn's reply, as on the Mac (backend API 76).
   const reviewAt = review ? reviewSeq(messages, t.cardTurn, items) : undefined;
   // The message the thread opened with sets it up, so it stays open where
@@ -426,6 +449,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
           buttonFor={buttonFor}
           review={review}
           reviewAt={reviewAt}
+          noteActions={noteActions}
         />
         {meta ? <div className="meta">{meta}</div> : null}
         {busy(t) ? (

@@ -1642,7 +1642,9 @@ export const update = mutation({
       v.object({ wake: v.literal(true) }),
       // verdict (API 43): how it went, from the done card's Archive menu.
       v.object({ archive: v.literal(true), verdict: v.optional(v.union(v.literal('worked'), v.literal('didntWork'), v.literal('notNeeded'))) }),
-      v.object({ unarchive: v.literal(true) }),
+      // verdict (API 156): Quiet inbox's "Should've shown me", from a note's
+      // button: bring it back and say Quiet inbox shouldn't have hidden it.
+      v.object({ unarchive: v.literal(true), verdict: v.optional(v.literal('shouldHaveShown')) }),
       v.object({ markSeen: v.literal(true) }),
       v.object({ title: v.string() }),
       v.object({ star: v.boolean() }),

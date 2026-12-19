@@ -48,6 +48,13 @@ test("commandArgs keeps an archive or unarchive's why, cut to 300 characters, an
   assert.deepEqual(commandArgs('update', { unarchive: true, why: 42 }), { unarchive: true });
 });
 
+test("commandArgs keeps Quiet inbox's shouldHaveShown verdict on an unarchive (API 156), and an archive's verdicts only on an archive", () => {
+  assert.deepEqual(commandArgs('update', { unarchive: true, verdict: 'shouldHaveShown' }), { unarchive: true, verdict: 'shouldHaveShown' });
+  assert.deepEqual(commandArgs('update', { unarchive: true, verdict: 'worked' }), { unarchive: true });
+  assert.deepEqual(commandArgs('update', { archive: true, verdict: 'shouldHaveShown' }), { archive: true });
+  assert.deepEqual(commandArgs('update', { archive: true, verdict: 'worked' }), { archive: true, verdict: 'worked' });
+});
+
 test('commandArgs accepts effort (and null) on update commands and rejects invalid or mixed ones', () => {
   for (const level of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
     assert.deepEqual(commandArgs('update', { effort: level }), { effort: level });

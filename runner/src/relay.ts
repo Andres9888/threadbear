@@ -144,6 +144,10 @@ const SETTINGS_API = 77;
 // An effort change for a thread there (convex/relay.ts commandArgs,
 // convex/sync.ts finishCommand, version.ts 112).
 const EFFORT_API = 112;
+// From this one relay:queueCommand keeps an unarchive's `verdict:
+// "shouldHaveShown"` (Quiet inbox's "Should've shown me"); before it the
+// backend drops it, so it isn't sent, and the thread just comes back.
+const SHOULD_HAVE_SHOWN_API = 156;
 // Deleting an archived thread on a virtual runner (convex/boxes.ts
 // deleteThread, version.ts 119).
 const DELETE_BOX_THREAD_API = 119;
@@ -2164,7 +2168,7 @@ export class Relay {
         if (typeof p.archived === 'boolean') {
           // `why` for the note it leaves there (from 19 Dec 2026; an older backend drops it).
           const why = typeof p.why === 'string' && p.why ? { why: p.why } : {};
-          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}), ...why }, { archivedAt: now }] : [{ unarchive: true, ...why }, { archivedAt: undefined }]);
+          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}), ...why }, { archivedAt: now }] : [{ unarchive: true, ...(p.verdict === 'shouldHaveShown' && (this.src().apiVersion ?? 0) >= SHOULD_HAVE_SHOWN_API ? { verdict: 'shouldHaveShown' } : {}), ...why }, { archivedAt: undefined }]);
         }
         if (typeof p.starred === 'boolean') changes.push([{ star: p.starred }, { starredAt: p.starred ? (t?.starredAt ?? now) : undefined }]);
         if ('snoozedUntil' in p) {

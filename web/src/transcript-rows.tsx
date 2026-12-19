@@ -12,8 +12,8 @@ import { go } from './route';
 import { ReviewRow } from './review-row';
 import type { LabReviewLedger } from './lab-review';
 import { duration, startsTurn, type Item } from './turns';
-import { gapView, noteTime, noteView, scheduleView } from './note-card';
-import { NoteRow } from './note-pill';
+import { gapView, noteButtons, noteTime, noteView, scheduleView, type NoteThreadNow } from './note-card';
+import { NoteRow, type NoteButtonPress } from './note-pill';
 import { mapTurnAnchorIds, mapTurnMeta } from './transcript-meta';
 import * as Icon from './icons';
 
@@ -30,6 +30,10 @@ export type TranscriptRowsProps = {
   buttonFor?: (m: PageMessage) => (id: string, title: ReactNode) => ReactNode;
   review?: LabReviewLedger;
   reviewAt?: number;
+  // A note's buttons (Wake now, Should've shown me, Show schedules, Open
+  // Usage): the thread as it is now and what a press does. Left out on
+  // public shared pages, which have none.
+  noteActions?: NoteButtonPress & { now: NoteThreadNow };
   // On public shared links, surface pictures taken during folded work below
   // the turn's reply, preserve #turn-N anchors, and show quiet per-turn durations.
   showWorkPictures?: boolean;
@@ -59,6 +63,7 @@ export function TranscriptRows({
   buttonFor,
   review,
   reviewAt,
+  noteActions,
   showWorkPictures = false,
   showTurnDurations = false,
   turnAnchors = false,
@@ -109,9 +114,10 @@ export function TranscriptRows({
     }
     const m = item.m;
     if (item.kind === 'note') {
+      const view = noteView(m.text, m.noteCard);
       return (
         <div key={m.seq} id={anchorId} data-seq={m.seq}>
-          <NoteRow view={noteView(m.text, m.noteCard)} time={noteTime(m.at)} />
+          <NoteRow view={view} time={noteTime(m.at)} buttons={noteActions ? noteButtons(view, m.seq, noteActions.now) : undefined} actions={noteActions} />
         </div>
       );
     }
@@ -124,13 +130,16 @@ export function TranscriptRows({
     // `schedule_message_pill`). It had opened into the card below.
     if (!inWorked && folded?.kind === 'schedule') {
       const words = folded.body.trim();
+      const view = scheduleView(folded.title, folded.when, folded.found, words);
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
           <div id={anchorId} data-seq={m.seq}>
             <NoteRow
-              view={scheduleView(folded.title, folded.when, folded.found, words)}
+              view={view}
               time={noteTime(m.at)}
+              buttons={noteActions ? noteButtons(view, m.seq, noteActions.now) : undefined}
+              actions={noteActions}
               body={() => (
                 <>
                   {words ? <MessageText text={words} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} /> : null}

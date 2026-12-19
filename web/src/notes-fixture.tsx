@@ -2,7 +2,8 @@
 // whose check found something, one without) on sample rows with no backend (web/notes-fixture.html), drawn by the real
 // transcript (transcript-rows.tsx), for checking them beside the mockup
 // (~/dev/me/misc/notes-mockups/l3-facts-row.html). ?dark=1 for the dark look,
-// ?open=1 to start with every note open. Dev only.
+// ?open=1 to start with every note open. The thread is asleep and archived,
+// so the boxes show their buttons (a press only logs). Dev only.
 import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TranscriptRows } from './transcript-rows';
@@ -142,7 +143,13 @@ function Page() {
   }, []);
   return (
     <div className="messages" style={{ height: '100vh' }}>
-      <TranscriptRows items={items} messages={messages} pictures={[]} busy={false} />
+      <TranscriptRows
+        items={items}
+        messages={messages}
+        pictures={[]}
+        busy={false}
+        noteActions={{ now: { asleep: true, archived: true, canSayShouldHaveShown: true }, busy: false, press: (id) => console.log('pressed', id) }}
+      />
     </div>
   );
 }

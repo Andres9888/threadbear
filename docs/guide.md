@@ -230,8 +230,9 @@ the line opens into a box with the whole sentence, what it names (when,
 who asked, which login) and buttons for what you can do about it now, such
 as Wake now while the thread is still asleep or Should've shown me while
 Quiet inbox still has it archived. The iPhone and Android apps and the
-website draw the same pills and boxes, without the buttons for now. They
-show only the notes that sync (a login or folder move, a saved message,
+website draw the same pills and boxes. On the website a box has Wake now,
+Should've shown me, Show schedules (on a schedule's note or message) and Open
+Usage (on a login's note) too. They show only the notes that sync (a login or folder move, a saved message,
 putting a thread to sleep, waking or archiving it), and a thread on an
 older runner shows its notes as plain pills with the sentence.
 

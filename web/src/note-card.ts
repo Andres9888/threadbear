@@ -75,6 +75,59 @@ function finish(v: Omit<NoteView, 'opens'>): NoteView {
   return { ...v, opens: v.facts.length > 0 || sentence !== pill };
 }
 
+// A button in a note's opened box, bottom right, as the Mac's note_buttons
+// (desktop/gpui/src/rows/note.rs) offers them. The first is tinted.
+export type NoteButtonId = 'wake' | 'shouldHaveShown' | 'schedules' | 'usage';
+// `sends`: it sends a command to the runner, so it waits while one is on its
+// way; the others only open a page here.
+export type NoteButton = { id: NoteButtonId; label: string; tip: string; sends?: true };
+
+// The thread as it is now, which decides which buttons a note offers.
+export type NoteThreadNow = {
+  // Hibernating or snoozed.
+  asleep: boolean;
+  archived: boolean;
+  // The seq of the last note that put it to sleep or woke it
+  // (lastSleepNoteSeq): Wake now goes only on that one or later.
+  lastSleepSeq?: number;
+  // The backend takes Should've shown me's verdict (API 156).
+  canSayShouldHaveShown: boolean;
+};
+
+// A note saying the thread went to sleep or woke, read from its sentence
+// as the Mac does.
+export function isSleepNote(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith('Hibernat') || t.startsWith('Moved to Hibernating') || t.startsWith('Woke') || t.startsWith('Woken');
+}
+
+export function lastSleepNoteSeq(rows: readonly { seq: number; role: string; text: string }[]): number | undefined {
+  let last: number | undefined;
+  for (const r of rows) if (r.role === 'note' && isSleepNote(r.text) && (last === undefined || r.seq > last)) last = r.seq;
+  return last;
+}
+
+// Which buttons a note's box offers, in the Mac's order: Wake now on a
+// sleep or schedule note while the thread still sleeps and nothing later
+// woke it or put it to sleep again; Show schedules on a schedule's note or
+// message;
+// Should've shown me on Quiet inbox's archive note while it's still
+// archived; Open Usage on a login's note. Only a box that opens has any.
+export function noteButtons(view: NoteView, seq: number, now: NoteThreadNow): NoteButton[] {
+  if (!view.opens) return [];
+  const out: NoteButton[] = [];
+  const laterSleep = now.lastSleepSeq !== undefined && now.lastSleepSeq > seq;
+  if ((view.kind === 'hibernate' || view.kind === 'schedule') && !view.warning && now.asleep && !laterSleep) {
+    out.push({ id: 'wake', label: 'Wake now', tip: 'Bring this thread back to the inbox now', sends: true });
+  }
+  if (view.kind === 'schedule' || view.kind === 'message') out.push({ id: 'schedules', label: 'Show schedules', tip: 'Open the Scheduled list' });
+  if (view.kind === 'archive' && view.headline.includes('Quiet inbox') && now.archived && now.canSayShouldHaveShown) {
+    out.push({ id: 'shouldHaveShown', label: "Should've shown me", tip: 'Bring it back, and teach Quiet inbox to show threads like this', sends: true });
+  }
+  if (view.kind === 'login') out.push({ id: 'usage', label: 'Open Usage', tip: 'See how much room each login has left' });
+  return out;
+}
+
 // The wait between turns as a pill, the pair of Hibernating's moon: "6 min
 // later", what woke it and when. It opens when more than one thing finished
 // (each a fact) or the cause didn't fit.
