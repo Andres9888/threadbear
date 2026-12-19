@@ -890,6 +890,9 @@ impl TaskCapture {
                                         &pressing,
                                     ) {
                                         app.tasks.page.filter = Filter::All;
+                                        // Another list showing is a step:
+                                        // Back goes to the one it was on.
+                                        app.note_navigation();
                                     }
                                     app.open_workspace_task(&task.id, window, cx);
                                 }

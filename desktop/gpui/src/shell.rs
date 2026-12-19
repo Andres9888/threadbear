@@ -107,6 +107,9 @@ pub(crate) struct NavPlace {
     pub(crate) project_subview: crate::projects::ProjectSubView,
     /// Watch Tower vs Cards when `home` is Projects.
     pub(crate) projects_home_mode: crate::projects::ProjectsHomeMode,
+    /// The list the Tasks page showed (All tasks, Pressing, a project, a
+    /// tag), when it was the page: each list picked is a step of its own.
+    pub(crate) task_filter: Option<crate::task_workspace::Filter>,
 }
 
 /// How many archives and hibernates ⌘Z can take back, newest first: a run
@@ -1471,6 +1474,13 @@ impl Threadbear {
                 self.projects.open = None;
             }
             self.note_navigation();
+        } else if self.history.current().is_some_and(|now| {
+            now.home
+                && now.mode == SidebarMode::Tasks
+                && now.task_filter != self.place().task_filter
+        }) {
+            // Still on the Tasks page, but another of its lists.
+            self.note_navigation();
         }
         cx.notify();
     }
@@ -1494,6 +1504,8 @@ impl Threadbear {
                 crate::projects::ProjectSubView::Home
             },
             projects_home_mode: self.projects.home_mode,
+            task_filter: (self.home_page() == Some(SidebarMode::Tasks))
+                .then(|| self.tasks.page.filter.clone()),
         }
     }
 
@@ -1610,6 +1622,15 @@ impl Threadbear {
         // After the thread: opening one takes a page away.
         self.shows_home = place.home;
         self.projects.home_mode = place.projects_home_mode;
+        if let Some(filter) = place.task_filter {
+            // A project's list whose project has gone since shows them all.
+            self.tasks.page.filter = match filter {
+                crate::task_workspace::Filter::Project(id) if self.project(&id).is_none() => {
+                    crate::task_workspace::Filter::All
+                }
+                filter => filter,
+            };
+        }
         let prev_open = self.projects.open.clone();
         self.projects.open = place.project.filter(|id| self.project(id).is_some());
         self.projects.subview = if let Some(ref pid) = self.projects.open {
@@ -1681,6 +1702,14 @@ impl Threadbear {
                         "Projects".to_string()
                     }
                 }
+                (Some(SidebarMode::Tasks), _) => match place.task_filter {
+                    Some(filter) if filter != crate::task_workspace::Filter::All => {
+                        format!("Tasks · {}", filter.label(self))
+                    }
+                    _ => "Tasks".to_string(),
+                },
+                (Some(SidebarMode::Recipes), _) => "Recipes".to_string(),
+                (Some(SidebarMode::LivePages), _) => "Live pages".to_string(),
                 (Some(_), _) => "Librarian".to_string(),
                 (None, Some(t)) if t.title.is_empty() => "Untitled".to_string(),
                 (None, Some(t)) => t.title.clone(),
@@ -2579,7 +2608,11 @@ impl Threadbear {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
                 }
             }))
-            // The mouse's side buttons (`MouseNavigation`).
+            // The mouse's side buttons (`MouseNavigation`). In the bubble
+            // phase and only with the shell under the pointer, so a press over
+            // ⌘K, the picture viewer or a popover (they block what's behind
+            // them) doesn't go back behind it, and the thread gone back to
+            // keeps the keyboard rather than what was under the press.
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.go_back(window, cx)),

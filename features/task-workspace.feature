@@ -157,6 +157,26 @@ Feature: Tasks across projects
     When I press the control "Show All tasks in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
 
+  # Picking another of the Tasks page's lists wasn't a step, so Back went
+  # straight past the page to wherever was before it (19 Dec).
+  @projects.tasks @task-workspace @nav.history @nav.sidebuttons
+  Scenario: The mouse's back and forward buttons step through the Tasks page's lists
+    Given I open the thread "Morning brief"
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Needs you in Tasks"
+    Then the thread has 0 task controls named "Open task Relay keys"
+    When I press the mouse's "back" button
+    Then the sidebar shows the "tasks" view
+    And the thread has 1 task control named "Open task Relay keys"
+    When I press the mouse's "back" button
+    Then the sidebar shows the "inbox" view
+    And the open thread is "Morning brief"
+    When I press the mouse's "forward" button
+    Then the sidebar shows the "tasks" view
+    And the thread has 1 task control named "Open task Relay keys"
+    When I press the mouse's "forward" button
+    Then the thread has 0 task controls named "Open task Relay keys"
+
   @projects.tasks @task-workspace
   Scenario: Order and narrow the list of projects without changing the selected task view
     When I click "Tasks" in the activity bar

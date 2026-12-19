@@ -88,7 +88,7 @@ impl Filter {
         }
     }
 
-    fn label(&self, app: &Threadbear) -> String {
+    pub(crate) fn label(&self, app: &Threadbear) -> String {
         match self {
             Self::All => "All tasks",
             Self::NeedsYou => "Needs you",
