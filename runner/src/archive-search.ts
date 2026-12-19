@@ -940,6 +940,9 @@ export class ArchiveSearch implements ArchiveToolControl {
       if (this.flushTimer) clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
       for (const id of ids) if (!this.excluded.has(id)) this.mark(id);
+      // Others heard meanwhile lost their timer above: one for them too.
+      const waiting = this.dirty.values().next();
+      if (!this.flushTimer && !waiting.done) this.mark(waiting.value);
       throw e;
     } finally {
       for (const id of ids) this.taken.delete(id);
@@ -960,15 +963,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   private async flushIds(ids: string[]): Promise<void> {
-    const gone = ids.filter((id) => !this.meta(id));
-    if (gone.length) {
-      // Private now: out for good. Otherwise moved away or deleted: dropped.
-      for (const id of gone) if (this.deps.isPrivate?.(id) === true) this.exclude(id);
-      for (const id of gone) {
-        this.cutKeys.delete(id);
-        if (!this.excluded.has(id)) this.index.post({ kind: 'drop', threadId: id });
-      }
-    }
+    this.dropGone(ids);
     const threads = ids.flatMap((id) => this.meta(id) ?? []);
     // Each one's folder's .env values, looked at again from time to time,
     // before any of its new text is scrubbed.
@@ -978,12 +973,34 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
     if (!this.writing || !this.index.ready) return;
     this.sendValues();
-    const list = threads.filter((t) => this.readable(t)).map((t) => {
+    // Each read again now, with no wait before it's posted: a cut made
+    // during the wait is what's sent, never the one from before it. Gone
+    // meanwhile: dropped as above. Moved to another folder: marked again,
+    // so that folder's secrets are read first.
+    this.dropGone(threads.map((t) => t.id));
+    const list = threads.flatMap((was) => {
+      const t = this.meta(was.id);
+      if (!t) return [];
+      if (t.cwd !== was.cwd) {
+        this.mark(t.id);
+        return [];
+      }
+      if (!this.readable(t)) return [];
       const cuts = cutsOf(t);
       this.cutKeys.set(t.id, JSON.stringify(cuts));
-      return { id: t.id, cuts };
+      return [{ id: t.id, cuts }];
     });
     if (list.length) this.index.post({ kind: 'update', threads: list });
+  }
+
+  // Private now: out for good. Otherwise moved away or deleted: dropped.
+  private dropGone(ids: string[]): void {
+    const gone = ids.filter((id) => !this.meta(id));
+    for (const id of gone) if (this.deps.isPrivate?.(id) === true) this.exclude(id);
+    for (const id of gone) {
+      this.cutKeys.delete(id);
+      if (!this.excluded.has(id)) this.index.post({ kind: 'drop', threadId: id });
+    }
   }
 
   // The values the scrub masks, to both workers whenever they change: an
@@ -1024,16 +1041,28 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.reconciling = true;
     try {
       await this.sweepPrivate();
-      const list = this.all().sort((a, b) => (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0));
+      const list = this.newestFirst(this.all());
       // Tried again at the next tick. Only new folders are added, each as
       // begin() noted it: never one taken off looked-at-once.
       if (!(await this.secretsRead(list, 30_000, () => true))) return;
       if (!this.writing || !this.index.ready) return;
       this.lastReconcile = Date.now();
       this.sendValues();
-      const hold = list.filter((t) => !this.readable(t)).map((t) => t.id);
+      // The list read again now, with no wait before it's posted: a cut
+      // made during the wait is what's sent. One that's moved folder or is
+      // new since is held, as one whose folder didn't answer is, till the
+      // next look has read its folder's secrets.
+      const looked = new Map(list.map((t) => [t.id, t.cwd]));
+      const fresh = this.newestFirst(this.all());
+      const hold = fresh
+        .filter((t) => {
+          if (looked.get(t.id) === t.cwd) return !this.readable(t);
+          this.held.add(t.id);
+          return true;
+        })
+        .map((t) => t.id);
       const held = new Set(hold);
-      const threads = list.map((t) => {
+      const threads = fresh.map((t) => {
         const cuts = cutsOf(t);
         // Only what the worker takes: it leaves held ones as they are.
         if (!held.has(t.id)) this.cutKeys.set(t.id, JSON.stringify(cuts));
@@ -1044,6 +1073,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     } finally {
       this.reconciling = false;
     }
+  }
+
+  private newestFirst(list: IndexedThread[]): IndexedThread[] {
+    return list.sort((a, b) => (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0));
   }
 
   private retrySoon(): void {
@@ -1282,10 +1315,16 @@ export class ArchiveSearch implements ArchiveToolControl {
       indexing = true;
       if (this.index.ready && (await this.secretsRead([t], RANGE_CATCH_UP_MS, (x) => Boolean(x.archived))) && this.deps.known.folderRead(t.cwd) && this.index.ready) {
         this.sendValues();
-        const r = await this.index
-          .call<{ done: boolean }>({ kind: 'catchUp', threadId: t.id, cuts: cutsOf(t), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + this.stuckMs)
-          .catch(() => ({ done: false }));
-        indexing = !r.done;
+        // Read again now, with no wait before it's posted: a cut made
+        // during the wait is what's sent. Gone or moved folder meanwhile:
+        // not caught up (what's indexed already is shown).
+        const now = this.meta(threadId);
+        if (now && now.cwd === t.cwd) {
+          const r = await this.index
+            .call<{ done: boolean }>({ kind: 'catchUp', threadId: now.id, cuts: cutsOf(now), maxMs: RANGE_CATCH_UP_MS }, RANGE_CATCH_UP_MS + this.stuckMs)
+            .catch(() => ({ done: false }));
+          indexing = !r.done;
+        }
       }
     }
     this.sendValues();

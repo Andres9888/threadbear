@@ -1040,7 +1040,7 @@ stops offering Agent Archive's thread search.
        unsure, in no queue (live, failed, backfill, urgent), read with the
        listed cuts, read whole, owing Convex no redo or again (a look can
        set a redo mid-build without moving buildMark), and its file is as
-       read: size the offset read to, same inode and mtime (`.delta`
+       read: the same size, inode and mtime (`.delta`
        events are never written to the file, and the rest are read as
        they come, so a thread streaming tokens isn't unread). Any not
        clean aborts the period, named, and its next tries leave it out;
@@ -1049,8 +1049,8 @@ stops offering Agent Archive's thread search.
        finish checks buildMark. The cost is recall: a thread with an event
        in the last moments before the check, or anything pending, is left
        out of that period's segment for that build and is in the next. A
-       thread whose file can't be opened and whose cuts changed (or that's
-       part read) fails its read in ordinary indexing too, rather than
+       thread whose file can't be opened and whose cuts changed (since A5,
+       other than by one added) or that's part read fails its read in ordinary indexing too, rather than
        saying it's done with them unapplied (a passing EMFILE or EACCES
        mustn't clear a pending cut). Rejected: a read-only "peek" at a
        thread's unread lines for anything that takes text back
@@ -1089,6 +1089,47 @@ stops offering Agent Archive's thread search.
        120 searches took 28.8-32.6 s against 30.1-34.5, at 200-203 MiB
        against 245-250. A row's text is inflated to at most 3 bytes a
        character of its recorded length (512 MiB at most).
+   - A5, cuts applied in the order they were made (a bug in ordinary
+     indexing, with or without a build):
+     - The main thread reads a thread's record again after its last wait
+       (`flushIds`, `reconcile` and `range` wait on the folders' secrets)
+       and posts those cuts, with no wait between the read and the post,
+       so a later message never carries older cuts. One gone meanwhile is
+       dropped (excluded if private); one moved to another folder is
+       marked again (`flushIds`), held (`reconcile`) or not caught up
+       (`range`), so its new folder's secrets are read first.
+     - The index worker keeps each thread's newest cuts (`cutsById`), set
+       by every message that carries them in the order they arrive, and
+       every read (live, backfill, a failed one's retry, read_thread's)
+       takes them from there; a read done clears the thread's queue
+       entries only if nothing's come since (`needs`). Reads are
+       synchronous, so the cuts a read used are always the newest when it
+       ends; the check is kept as a guard. A thread dropped, excluded or
+       left off reconcile's list leaves no entry (live ones included,
+       which closes A4's open point), and a read_thread catch-up asked
+       for before its drop doesn't read it back in.
+     - A last line half written no longer leaves its thread out of a
+       build: the end compares the file with the size recorded when it
+       was read (as `needs` does), not the offset of the last whole line.
+     - `buildSettle` has its own timer, so its limit holds while the pump
+       sleeps (30 s after a look that threw); the end's check or
+       `finish()` throwing still takes the build's temp files away; a
+       flush that throws re-arms the timer for threads heard while it ran.
+     - A thread whose file is gone and whose cuts were only added since
+       it was read whole has them applied to the rows it holds (dropped,
+       redone in Convex from the lowest); a cut taken back still needs
+       the file, so its read fails and is tried again.
+     - Left as it is: a thread already queued can be read past an event
+       quoting a value its folder's look hasn't sent yet, so the local
+       rows hold it unmasked until the thread is read again. Nothing
+       leaves the Mac or shows that way: uploads (`chunk`), builds (rows
+       older than the newest value are masked as they're read) and
+       answers (the main thread's scrub) mask with the values known then,
+       and the thread's own events file holds the value as written. The
+       only trace is that a search for the exact value finds the thread
+       (its text masked).
+   - Open for piece B (from A5): each thread left out costs a full
+     rebuild of its period, to settle before builds are scheduled.
    - Open for piece B (from A4's review): `live` isn't in the snapshot's
      leave-out set (buildSettle waits for it, and the end leaves out one
      still live); an event written after the end's post is in the segment
@@ -1103,18 +1144,7 @@ stops offering Agent Archive's thread search.
      a look at the folders runs; a draining runner's cuts still only in
      its memory are invisible to the end during a handover, and one whose
      `store.save` failed still notifies, so `keptRecord` reads its stale
-     thread.json; the `threads` message drops a thread no longer listed
-     but leaves a `live` entry for it, which can read it back in (as
-     before A4).
-   - A5 (next slice, its own review): stale cuts in ordinary indexing,
-     with or without a build. `flushIds`, `reconcile` and `range` hold a
-     thread's record across `await secretsRead` and can post older cuts
-     after newer ones, and `urgent` finishing a thread calls indexed(),
-     which clears a newer update's entry. A build is safe from it by
-     construction (a row's cuts must equal the list taken as buildEnd is
-     posted); the local index and the upload aren't. Also there: a thread
-     already queued can be read past a new secret's event before
-     lookForSecrets has sent the value.
+     thread.json.
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before

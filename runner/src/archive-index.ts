@@ -583,15 +583,15 @@ export class ArchiveIndex {
 
   /**
    * Whether a build's end may take a thread's rows as they are
-   * (archive-worker.ts buildEnd): read whole, to its file's end as it is
-   * now (its size the offset read to, its inode and mtime as needs()
-   * compares them: a line half written is not yet read), with `cuts` (the
+   * (archive-worker.ts buildEnd): read whole, its file as it was read
+   * (its size, inode and mtime as needs() compares them: a last line half
+   * written, read past as far as it can be, is as read), with `cuts` (the
    * runner's now, as it keys them: JSON of cutsOf), and owing Convex
    * nothing (no `redo` or `again`, as buildSnapshot asks: a look can set a
    * redo mid-build). Reads no file but its stat, and writes nothing.
    */
   cleanForEnd(id: string, cuts: string): boolean {
-    const r = this.read('SELECT offset, cuts, ino, size, mtime, redo, again FROM threads WHERE id = ?').get(id) as { offset: number; cuts: string; ino: string | null; size: number; mtime: number; redo: number | null; again: number } | undefined;
+    const r = this.read('SELECT cuts, ino, size, mtime, redo, again FROM threads WHERE id = ?').get(id) as { cuts: string; ino: string | null; size: number; mtime: number; redo: number | null; again: number } | undefined;
     if (!r || !wholeFile(r.size) || r.redo !== null || r.again || (r.cuts || '[]') !== cuts) return false;
     let st: fs.Stats;
     try {
@@ -599,7 +599,7 @@ export class ArchiveIndex {
     } catch {
       return false;
     }
-    return st.size === r.offset && String(st.ino) === r.ino && st.mtimeMs === r.mtime;
+    return st.size === r.size && String(st.ino) === r.ino && st.mtimeMs === r.mtime;
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */
@@ -661,10 +661,29 @@ export class ArchiveIndex {
     } catch (e) {
       // Part read (its rows not all in, so not looked at or sent): it must
       // be read to the end, so the failure is said and it's tried again.
-      // So must one with other cuts than it was read with: done would leave
-      // in the rows they take back, as if they'd been applied.
+      // So must one with a cut taken back since it was read: done would
+      // leave its rows out, as if it still held.
       const r = this.row(id);
-      if (r && (r.size < 0 || (r.cuts || '[]') !== JSON.stringify(cuts))) throw e;
+      const was = r?.cuts ? (JSON.parse(r.cuts) as Cut[]) : [];
+      const added = cuts.filter((c) => !was.some((w) => w.from === c.from && w.to === c.to));
+      // Read whole, and cuts only added since: they're taken out of the rows
+      // it has, as they would be with the file there.
+      if (r && r.size >= 0 && added.length && was.every((w) => cuts.some((c) => w.from === c.from && w.to === c.to))) {
+        const from = Math.min(...added.map((c) => seqFrom(c.from)));
+        this.db.exec('BEGIN');
+        try {
+          for (const c of added) this.dropSeqs(r.n * THREAD, c.from, c.to);
+          this.write('UPDATE threads SET cuts = ?, redo = min(coalesce(redo, ?), ?) WHERE n = ?', JSON.stringify(cuts), from, from, r.n);
+          this.saveCount();
+          this.flushTouch();
+          this.db.exec('COMMIT');
+        } catch (e2) {
+          this.counted = 0;
+          this.touched.clear();
+          this.db.exec('ROLLBACK');
+          throw e2;
+        }
+      } else if (r && (r.size < 0 || (r.cuts || '[]') !== JSON.stringify(cuts))) throw e;
       return { done: true, events: 0 };
     }
     let events = 0;

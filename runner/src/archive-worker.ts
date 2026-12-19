@@ -33,10 +33,15 @@ const RETRY_MAX_MS = 3600_000;
 const role: 'index' | 'query' = (workerData as { role?: 'index' | 'query' } | undefined)?.role ?? 'index';
 let index: ArchiveIndex | undefined;
 let known: KnownValues | undefined;
-const live = new Map<string, Cut[]>();
-let backfill: { id: string; cuts: Cut[] }[] = [];
-const failed = new Map<string, { cuts: Cut[]; tries: number; due: number; error: string }>();
-const urgent: { id: number; threadId: string; cuts: Cut[]; until: number }[] = [];
+// Each thread's newest cuts (rewinds and withheldSeqs), as the last message
+// that carried them said (update, threads, catchUp: the runner reads a
+// thread's record just as it posts, so a later message is never older).
+// Every read takes them from here, whichever queue it's in.
+const cutsById = new Map<string, Cut[]>();
+const live = new Set<string>();
+let backfill: string[] = [];
+const failed = new Map<string, { tries: number; due: number; error: string }>();
+const urgent: { id: number; threadId: string; until: number }[] = [];
 let wake: (() => void) | undefined;
 let statusDue = false;
 // The looks through what the archive may hold in Convex for values it
@@ -62,7 +67,7 @@ let maskedSince = 0;
 // ended between two calls, for the next. `ids`: the snapshot's threads.
 // `heapPeak`: the most this worker's heap and buffers held over its slices.
 let snapshot: BuildSnapshot | undefined;
-let building: { build: SegmentBuild; ids: Set<string>; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; settle?: { id: number; until: number }; stopped?: BuildStep | BuildResult } | undefined;
+let building: { build: SegmentBuild; ids: Set<string>; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; settle?: { id: number; until: number; timer: NodeJS.Timeout }; stopped?: BuildStep } | undefined;
 const RUN_CALL_MS = 20_000;
 let heapPeak = 0;
 function noteHeap(): void {
@@ -124,8 +129,8 @@ function mask(text: string, before: string, after: string): string {
 }
 
 function pending(): number {
-  const ids = new Set(live.keys());
-  for (const b of backfill) ids.add(b.id);
+  const ids = new Set(live);
+  for (const b of backfill) ids.add(b);
   for (const id of failed.keys()) ids.add(id);
   return ids.size;
 }
@@ -141,18 +146,18 @@ function stats() {
 function pendingIds(unsure: Iterable<string>): Set<string> {
   const ids = new Set(unsure);
   for (const id of failed.keys()) ids.add(id);
-  for (const b of backfill) ids.add(b.id);
+  for (const b of backfill) ids.add(b);
   for (const u of urgent) ids.add(u.threadId);
   return ids;
 }
 
-function fail(id: string, cuts: Cut[], e: unknown): void {
+function fail(id: string, e: unknown): void {
   const was = failed.get(id);
   const tries = (was?.tries ?? 0) + 1;
   const error = e instanceof Error ? e.message : String(e);
-  failed.set(id, { cuts, tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
+  failed.set(id, { tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
   live.delete(id);
-  backfill = backfill.filter((b) => b.id !== id);
+  backfill = backfill.filter((b) => b !== id);
   // A parked look on it waits no more: it's looked at again once it's read whole.
   looks.stop(id);
   // The same words each try, so the log's and Sentry's like-message limits hold; the count goes alongside.
@@ -160,14 +165,35 @@ function fail(id: string, cuts: Cut[], e: unknown): void {
   statusDue = true;
 }
 
+const NO_CUTS: Cut[] = [];
+function cutsOf(id: string): Cut[] {
+  return cutsById.get(id) ?? NO_CUTS;
+}
+
+// A read of a thread to its end, with `cuts`: done with only if those are
+// still its newest and nothing's come since (needs); otherwise it stays
+// queued (live, if it's in no queue), so the newer cuts are read too.
+function readTo(id: string, cuts: Cut[]): void {
+  if (cutsOf(id) === cuts && !index!.needs(id, cuts)) return indexed(id);
+  if (!live.has(id) && !failed.has(id) && !backfill.includes(id)) live.add(id);
+}
+
 function indexed(id: string): void {
   failed.delete(id);
   live.delete(id);
-  backfill = backfill.filter((b) => b.id !== id);
+  backfill = backfill.filter((b) => b !== id);
   statusDue = true;
   // All of it in: one the look passed over (not all in yet) may be due
   // now, and its own look, parked, goes on first.
   looks.changed(id);
+}
+
+// Gone from the index (dropped, excluded, no longer this runner's): nothing of it stays queued.
+function forget(id: string): void {
+  cutsById.delete(id);
+  live.delete(id);
+  failed.delete(id);
+  backfill = backfill.filter((b) => b !== id);
 }
 
 function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
@@ -230,31 +256,29 @@ function answer(req: ArchiveRequest): unknown {
       // Held ones (their folder's secrets not read yet) stay, but wait.
       const keep = new Set(req.threads.map((t) => t.id));
       const hold = new Set(req.hold ?? []);
+      for (const t of req.threads) cutsById.set(t.id, t.cuts);
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
         index.drop(id);
         index.noteRefusal(id, undefined);
         looks.stop(id);
       }
-      for (const id of failed.keys()) if (!keep.has(id)) failed.delete(id);
-      backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts));
+      for (const id of [...cutsById.keys(), ...live, ...failed.keys()]) if (!keep.has(id)) forget(id);
+      backfill = req.threads.filter((t) => !hold.has(t.id) && !failed.has(t.id) && index!.needs(t.id, t.cuts)).map((t) => t.id);
       statusDue = true;
       return undefined;
     }
     case 'update':
       for (const t of req.threads) {
-        const f = failed.get(t.id);
+        cutsById.set(t.id, t.cuts);
         // A failed one waits its turn to be tried again.
-        if (f) f.cuts = t.cuts;
-        else live.set(t.id, t.cuts);
+        if (!failed.has(t.id)) live.add(t.id);
       }
       statusDue = true;
       return undefined;
     case 'drop':
     case 'exclude':
-      live.delete(req.threadId);
-      failed.delete(req.threadId);
-      backfill = backfill.filter((b) => b.id !== req.threadId);
+      forget(req.threadId);
       if (req.kind === 'exclude') {
         try {
           index.exclude(req.threadId);
@@ -342,7 +366,9 @@ function answer(req: ArchiveRequest): unknown {
       // it reads any, or at `settleMs` (settle). Not the backfill: that
       // can sit behind older threads at half speed; the end leaves it out.
       if (!building?.ready || building.stopped || building.settle) throw new Error('no build to settle');
-      building.settle = { id: req.id, until: Date.now() + req.settleMs };
+      // Its own timer too: the limit holds while the pump sleeps (a look
+      // that threw waits RETRY_MS) or is busy elsewhere.
+      building.settle = { id: req.id, until: Date.now() + req.settleMs, timer: setTimeout(settle, req.settleMs) };
       settle();
       return LATER;
     }
@@ -361,15 +387,21 @@ function answer(req: ArchiveRequest): unknown {
       const b = building;
       building = undefined;
       const unsure = new Set(req.unsure);
-      const queued = new Set([...live.keys(), ...failed.keys(), ...backfill.map((x) => x.id), ...urgent.map((u) => u.threadId)]);
-      const leaveOut = [...b.ids].filter((id) => req.cuts[id] === undefined || unsure.has(id) || queued.has(id) || !index!.cleanForEnd(id, req.cuts[id]));
-      if (leaveOut.length) {
+      const queued = new Set([...live, ...failed.keys(), ...backfill, ...urgent.map((u) => u.threadId)]);
+      try {
+        const leaveOut = [...b.ids].filter((id) => req.cuts[id] === undefined || unsure.has(id) || queued.has(id) || !index!.cleanForEnd(id, req.cuts[id]));
+        if (leaveOut.length) {
+          b.build.stop();
+          return { aborted: 'a thread it holds had something pending', leaveOut } satisfies BuildResult;
+        }
+        const r = b.build.finish(req.keep);
+        noteHeap();
+        return 'periods' in r ? { ...r, heapPeak } : r;
+      } catch (e) {
+        // The check or the last write threw: its temp files go all the same.
         b.build.stop();
-        return { aborted: 'a thread it holds had something pending', leaveOut } satisfies BuildResult;
+        throw e;
       }
-      const r = b.build.finish(req.keep);
-      noteHeap();
-      return 'periods' in r ? { ...r, heapPeak } : r;
     }
     case 'buildCancel':
       stopBuild('cancelled');
@@ -394,7 +426,8 @@ function answer(req: ArchiveRequest): unknown {
     }
     case 'catchUp':
       // Answered by the pump, when it's done or out of time.
-      urgent.push({ id: req.id, threadId: req.threadId, cuts: req.cuts, until: Date.now() + req.maxMs });
+      cutsById.set(req.threadId, req.cuts);
+      urgent.push({ id: req.id, threadId: req.threadId, until: Date.now() + req.maxMs });
       return LATER;
   }
 }
@@ -405,7 +438,10 @@ function stopBuild(why: string): void {
   snapshot = undefined;
   if (!building) return;
   building.build.stop();
-  if (building.settle) post({ id: building.settle.id, ok: true, value: { aborted: why } satisfies BuildResult });
+  if (building.settle) {
+    clearTimeout(building.settle.timer);
+    post({ id: building.settle.id, ok: true, value: { aborted: why } satisfies BuildResult });
+  }
   if (building.id !== undefined) post({ id: building.id, ok: true, value: { aborted: why } satisfies BuildResult });
   building = undefined;
 }
@@ -430,8 +466,9 @@ function settle(): void {
   const s = building?.settle;
   if (!s) return;
   const ids = building!.ids;
-  const busy = [...live.keys(), ...urgent.map((u) => u.threadId)].some((id) => ids.has(id));
+  const busy = [...live, ...urgent.map((u) => u.threadId)].some((id) => ids.has(id));
   if (busy && Date.now() < s.until) return;
+  clearTimeout(s.timer);
   building!.settle = undefined;
   post({ id: s.id, ok: true, value: { settled: !busy } });
 }
@@ -451,7 +488,7 @@ async function pump(): Promise<void> {
     }
     settle();
     const now = Date.now();
-    for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
+    for (const [id, f] of failed) if (f.due <= now) live.add(id);
     const scanning = index && known ? looks.due() : false;
     if (!index || !known || excluding.length || (!urgent.length && !live.size && !backfill.length && !scanning && !(building && !building.stopped && !building.ready))) {
       // Woken for a thread due to be tried again, a parked look due to go
@@ -472,17 +509,22 @@ async function pump(): Promise<void> {
     if (u) {
       let done = false;
       let error: string | undefined;
+      const cuts = cutsOf(u.threadId);
+      // Dropped or excluded since it was asked for: not read back in.
+      const gone = !cutsById.has(u.threadId);
       try {
-        done = index.catchUp(u.threadId, u.cuts, SLICE_MS * 2).done;
-        if (done) indexed(u.threadId);
+        if (!gone) {
+          done = index.catchUp(u.threadId, cuts, SLICE_MS * 2).done;
+          if (done) readTo(u.threadId, cuts);
+        }
       } catch (e) {
         error = e instanceof Error ? e.message : String(e);
-        fail(u.threadId, u.cuts, e);
+        fail(u.threadId, e);
       }
-      if (done || error || Date.now() >= u.until) {
+      if (gone || done || error || Date.now() >= u.until) {
         urgent.shift();
         // Out of time, part read: read to the end with the live ones.
-        if (!done && !error) live.set(u.threadId, u.cuts);
+        if (!gone && !done && !error) live.add(u.threadId);
         post({ id: u.id, ok: true, value: { done, ...(error ? { error } : {}) } });
       }
       await yieldNow();
@@ -490,13 +532,14 @@ async function pump(): Promise<void> {
     }
     // Live threads first, but a look that's due gets a slice in SCAN_SHARE.
     if (live.size && !(scanning && ++liveTurns >= SCAN_SHARE)) {
-      const [id, cuts] = live.entries().next().value!;
+      const id = live.values().next().value!;
+      const cuts = cutsOf(id);
       live.delete(id);
       try {
-        if (index.catchUp(id, cuts, SLICE_MS).done) indexed(id);
-        else live.set(id, cuts);
+        if (index.catchUp(id, cuts, SLICE_MS).done) readTo(id, cuts);
+        else live.add(id);
       } catch (e) {
-        fail(id, cuts, e);
+        fail(id, e);
       }
       await yieldNow();
       continue;
@@ -536,10 +579,11 @@ async function pump(): Promise<void> {
       continue;
     }
     const next = backfill[0]!;
+    const cuts = cutsOf(next);
     try {
-      if (index.catchUp(next.id, next.cuts, SLICE_MS).done) indexed(next.id);
+      if (index.catchUp(next, cuts, SLICE_MS).done) readTo(next, cuts);
     } catch (e) {
-      fail(next.id, next.cuts, e);
+      fail(next, e);
     }
     // Low priority: as long asleep as it worked.
     await sleep(Math.max(5, Date.now() - started));
