@@ -38,7 +38,8 @@ import { keepFolder } from './archive-keep.ts';
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
 export type ArchiveRequest = { id: number } & (
-  | { kind: 'init'; dbFile: string; threadsDir: string; exclude?: string[] }
+  | { kind: 'init'; dbFile: string; threadsDir: string; exclude?: string[]; excludeMs?: number }
+  | { kind: 'initMore' }
   | { kind: 'values'; values: string[] }
   | { kind: 'threads'; threads: { id: string; cuts: Cut[] }[]; hold?: string[] }
   | { kind: 'update'; threads: { id: string; cuts: Cut[] }[] }
@@ -135,6 +136,10 @@ class Side {
   retryAt = 0;
   error?: string;
   private stopped = new WeakSet<Worker>();
+  // The values this worker was last sent since it was ready (sendValues):
+  // its own, so a post that never reached the other worker can't stand
+  // for this one. '' while it isn't ready.
+  private valuesKey = '';
   // What was posted while the worker started, posted once it's ready (post).
   private early: Ask[] = [];
   private calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
@@ -161,6 +166,7 @@ class Side {
     this.worker = worker;
     this.ready = false;
     this.early.length = 0;
+    this.valuesKey = '';
     // stop() (switched off, a handover, closing) may come at any await below.
     const still = () => {
       if (this.worker !== worker) throw new Error('stopped while starting');
@@ -197,7 +203,13 @@ class Side {
       });
       still();
       for (const a of first) worker.postMessage({ ...a, id: 0 });
-      const got = await this.send<T>(init, 60_000);
+      // Init may answer that it has more to do (a lot to take out for good,
+      // archive-worker.ts excludeSome): each part its own call, its own time.
+      let got = await this.send<unknown>(init, 60_000);
+      while (got && typeof got === 'object' && (got as { more?: unknown }).more === true) {
+        still();
+        got = await this.send<unknown>({ kind: 'initMore' }, 60_000);
+      }
       still();
       this.ready = true;
       this.failures = 0;
@@ -205,7 +217,7 @@ class Side {
       // What was posted while it started (newer values, an exclude, a
       // drop): after `first` and init, in order, so nothing older wins.
       for (const a of this.early.splice(0)) worker.postMessage({ ...a, id: 0 });
-      return got;
+      return got as T;
     } catch (e) {
       // Stopped on purpose isn't a failure, and leaves the next start alone.
       if (!this.stopped.has(worker)) this.failed((e as Error).message);
@@ -229,6 +241,7 @@ class Side {
     if (this.worker !== worker) return;
     this.worker = undefined;
     this.early.length = 0;
+    this.valuesKey = '';
     const was = this.ready;
     this.ready = false;
     for (const c of this.calls.values()) {
@@ -240,6 +253,15 @@ class Side {
       this.failed(why);
       this.onLost(why);
     }
+  }
+
+  // The values, to a worker that's ready and wasn't sent these last. One
+  // not ready gets none here: its start's first message has them, and the
+  // runner sends them again once it's ready (begin()).
+  sendValues(values: string[], key: string): void {
+    if (!this.worker || !this.ready || key === this.valuesKey) return;
+    this.valuesKey = key;
+    this.worker.postMessage({ kind: 'values', values, id: 0 });
   }
 
   // Posted to a worker that's ready; one still starting gets it once it is
@@ -282,6 +304,7 @@ class Side {
     this.stopped.add(w);
     this.worker = undefined;
     this.early.length = 0;
+    this.valuesKey = '';
     for (const c of this.calls.values()) {
       clearTimeout(c.timer);
       c.reject(new Error(`The thread index stopped (${why}).`));
@@ -319,7 +342,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number };
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -338,7 +361,6 @@ export class ArchiveSearch implements ArchiveToolControl {
   private valuesTimer?: NodeJS.Timeout;
   private retryTimer?: NodeJS.Timeout;
   private lastReconcile = 0;
-  private valuesKey = '';
   private cutKeys = new Map<string, string>();
   // Calls that read a file of secrets: that folder is looked at again once they finish.
   private secretCalls = new Map<string, string>();
@@ -364,10 +386,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     const lost = (role: string) => (why: string) => {
       if (this.closed) return;
       this.deps.log.warn('thread index worker stopped', { role, why });
-      if (role === 'index') {
-        this.stats = undefined;
-        this.valuesKey = '';
-      }
+      if (role === 'index') this.stats = undefined;
       this.retrySoon();
     };
     this.index = new Side('index', script, (m) => this.fromIndex(m), lost('index'));
@@ -483,6 +502,15 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async freshForBuild(): Promise<void> {
     this.deps.known.refreshIfDue();
     if (!(await this.deps.known.settled(30_000))) throw new Error('the secret values are still being read; try again');
+    // Withholds and cuts the main thread has heard of and not yet posted
+    // (FLUSH_MS) go now, so the build's end is as fresh for those too: the
+    // worker reads each such thread to its end before its last check.
+    if (this.dirty.size) {
+      if (this.flushTimer) clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+      await this.flush();
+      if (this.dirty.size) throw new Error("a thread's folder couldn't be read yet; try again");
+    }
     if (this.deps.isPrivate) {
       const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
       for (let i = 0; i < ids.length; i += SWEEP_CHUNK) {
@@ -573,7 +601,6 @@ export class ArchiveSearch implements ArchiveToolControl {
   private async stopAll(why: string): Promise<void> {
     await Promise.all([this.index.stop(why), this.query.stop(why)]);
     this.stats = undefined;
-    this.valuesKey = '';
     this.unlock();
   }
 
@@ -736,10 +763,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     this.deps.known.refreshIfDue();
     const values = this.deps.known.values();
     const key = `${values.length}:${values.join('\u0000')}`;
-    if (key === this.valuesKey) return;
-    this.valuesKey = key;
-    this.index.post({ kind: 'values', values });
-    this.query.post({ kind: 'values', values });
+    this.index.sendValues(values, key);
+    this.query.sendValues(values, key);
   }
 
   // Each folder's secrets read before any of its text is scrubbed: false
@@ -833,21 +858,19 @@ export class ArchiveSearch implements ArchiveToolControl {
         if (!(await this.deps.known.settled())) throw new Error('still reading what to take out of text');
         if (this.closed || !this.on() || !this.writing) return;
         fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
-        this.valuesKey = '';
         // Every thread the main thread holds private goes with init, and the
         // worker records each (its excluded table) before it answers: one
         // excluded while no worker ran, or whose exclude was lost with a
         // start that failed, is out of the index (and dropped from Convex)
         // before anything can read it. Its answer is the worker's whole list.
-        const had = await this.index.start<string[]>([values()], { ...init, exclude: [...this.excluded] });
-        // The values now, whatever was sent while it started: valuesKey
-        // names only a set this worker has had since it was ready.
-        this.valuesKey = '';
+        const had = await this.index.start<string[] | undefined>([values()], { ...init, exclude: [...this.excluded], ...(this.deps.limits?.excludeMs !== undefined ? { excludeMs: this.deps.limits.excludeMs } : {}) });
+        // The values now, whatever was sent while it started: its key names
+        // only a set this worker has had since it was ready.
         this.sendValues();
         // A worker started again, its database maybe made again: the
         // uploader's marks are read again and given to it before more goes.
         this.uploader?.forgetMarks();
-        this.excluded = new Set([...this.excluded, ...had]);
+        this.excluded = new Set([...this.excluded, ...(had ?? [])]);
       } finally {
         // Not started (or stopped meanwhile): the lock waits for the next try, not held through the backoff.
         if (!this.index.ready) this.unlock();
@@ -857,10 +880,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
     if (!this.query.ready && Date.now() >= this.query.retryAt && (this.index.ready || !this.writing)) {
       if (this.closed || !this.on()) return;
-      const had = await this.query.start<string[]>([values()], init);
-      this.valuesKey = '';
+      const had = await this.query.start<string[] | undefined>([values()], init);
       this.sendValues();
-      if (!this.writing) this.excluded = new Set([...this.excluded, ...had]);
+      if (!this.writing) this.excluded = new Set([...this.excluded, ...(had ?? [])]);
     }
   }
 

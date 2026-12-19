@@ -158,14 +158,30 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
   if (known) noteValues(known.values());
 }
 
+// The main thread's private threads that init gave, still to take out
+// (archive-search.ts begin()): recorded before the runner counts this worker
+// ready, a few seconds' worth a call (init, then initMore), so many big
+// threads made private while no worker ran never keep a start from ending
+// inside its call's time. Nothing reads the index meanwhile: the runner
+// sends nothing else until the last answer, and the pump waits.
+let excluding: string[] = [];
+let excludeMs = 10_000;
+function excludeSome(): unknown {
+  const end = Date.now() + excludeMs;
+  // At least one a call, so each makes progress.
+  for (let id = excluding.shift(); id !== undefined; id = Date.now() < end ? excluding.shift() : undefined) index!.exclude(id);
+  // The whole list back once they're all in.
+  return excluding.length ? { more: true } : index!.excludedIds();
+}
+
 function answer(req: ArchiveRequest): unknown {
   if (req.kind === 'init') {
     open(req);
-    // The main thread's private threads, recorded before anything else is
-    // answered (archive-search.ts begin()); the whole list back.
-    if (role === 'index') for (const id of req.exclude ?? []) index!.exclude(id);
-    return index!.excludedIds();
+    excluding = role === 'index' ? [...(req.exclude ?? [])] : [];
+    excludeMs = req.excludeMs ?? excludeMs;
+    return excludeSome();
   }
+  if (req.kind === 'initMore') return excludeSome();
   if (req.kind === 'values') {
     known ??= new KnownValues({ env: {}, folders: false });
     known.adopt(req.values);
@@ -205,8 +221,18 @@ function answer(req: ArchiveRequest): unknown {
       live.delete(req.threadId);
       failed.delete(req.threadId);
       backfill = backfill.filter((b) => b.id !== req.threadId);
-      if (req.kind === 'exclude') index.exclude(req.threadId);
-      else {
+      if (req.kind === 'exclude') {
+        try {
+          index.exclude(req.threadId);
+        } catch (e) {
+          // Not recorded (a full disk, a lock held too long): this worker
+          // ends, so the runner starts another, whose init records it before
+          // anything reads the thread. Left running, it would go on serving
+          // the thread's rows while the runner counts it out for good.
+          post({ log: `taking a private thread out of the index failed, so the index is started again: ${e instanceof Error ? e.message : String(e)}`, threadId: req.threadId });
+          process.exit(1);
+        }
+      } else {
         index.drop(req.threadId);
         index.noteRefusal(req.threadId, undefined);
       }
@@ -261,6 +287,19 @@ function answer(req: ArchiveRequest): unknown {
       if (!building?.ready) throw new Error('no build to end');
       const b = building.build;
       building = undefined;
+      // The withholds and cuts the runner flushed just before (freshForBuild)
+      // are in first: each live thread read to its end now, so the check
+      // sees what they took out.
+      for (const [id, cuts] of [...live]) {
+        try {
+          while (!index.catchUp(id, cuts, 1000).done);
+          indexed(id);
+        } catch (e) {
+          fail(id, cuts, e);
+          b.stop();
+          return { aborted: 'a thread it may hold could not be read to its end' } satisfies BuildResult;
+        }
+      }
       return b.finish(req.keep);
     }
     case 'buildCancel':
@@ -329,7 +368,7 @@ async function pump(): Promise<void> {
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
     const scanning = index && known ? looks.due() : false;
-    if (!index || !known || (!urgent.length && !live.size && !backfill.length && !scanning && !(building && !building.ready))) {
+    if (!index || !known || excluding.length || (!urgent.length && !live.size && !backfill.length && !scanning && !(building && !building.ready))) {
       // Woken for a thread due to be tried again, or a parked look due to go on.
       const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity);
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);

@@ -517,15 +517,36 @@ export class ArchiveIndex {
     return (this.read('SELECT id FROM threads').all() as { id: string }[]).map((r) => r.id);
   }
 
-  /** Takes a thread out for good: it was in a private folder. */
+  /**
+   * Takes a thread out for good: it was in a private folder. One
+   * transaction, so whether it may be in Convex (`maybe`), its rows going
+   * and its place in `excluded` happen together or not at all: a worker
+   * ended half way never leaves it dropped but not recorded, which a retry
+   * would record with `maybe` 0, leaving its text in Convex. One recorded
+   * already with nothing of it left writes nothing.
+   */
   exclude(id: string): void {
-    // In the index (or known to the upload), so maybe uploaded: made sure gone from Convex once.
-    const maybe = this.row(id) || this.read('SELECT 1 AS x FROM kept WHERE id = ?').get(id) ? 1 : 0;
-    this.drop(id);
-    this.write('DELETE FROM kept WHERE id = ?', id);
-    this.write('DELETE FROM refusals WHERE id = ?', id);
-    this.write('INSERT OR IGNORE INTO excluded(id, maybe) VALUES (?, ?)', id, maybe);
-    if (maybe) this.write('UPDATE excluded SET maybe = 1 WHERE id = ?', id);
+    this.states.delete(id);
+    const r = this.row(id);
+    const kept = this.read('SELECT 1 AS x FROM kept WHERE id = ?').get(id);
+    if (!r && !kept && this.isExcluded(id)) return;
+    this.db.exec('BEGIN');
+    try {
+      // In the index (or known to the upload), so maybe uploaded: made sure gone from Convex once.
+      const maybe = r || kept ? 1 : 0;
+      if (r) this.dropThread(r);
+      this.write('DELETE FROM kept WHERE id = ?', id);
+      this.write('DELETE FROM refusals WHERE id = ?', id);
+      this.write('INSERT OR IGNORE INTO excluded(id, maybe) VALUES (?, ?)', id, maybe);
+      if (maybe) this.write('UPDATE excluded SET maybe = 1 WHERE id = ?', id);
+      this.flushTouch();
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.counted = 0;
+      this.touched.clear();
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   excludedIds(): string[] {
@@ -567,9 +588,7 @@ export class ArchiveIndex {
     if (!r) return;
     this.db.exec('BEGIN');
     try {
-      this.dropRows(r.n * THREAD, r.n * THREAD + THREAD - 1);
-      this.write('DELETE FROM threads WHERE n = ?', r.n);
-      this.saveCount();
+      this.dropThread(r);
       this.flushTouch();
       this.db.exec('COMMIT');
     } catch (e) {
@@ -578,6 +597,13 @@ export class ArchiveIndex {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+
+  // Inside the caller's transaction: its rows, its row in threads, the count.
+  private dropThread(r: ThreadRow): void {
+    this.dropRows(r.n * THREAD, r.n * THREAD + THREAD - 1);
+    this.write('DELETE FROM threads WHERE n = ?', r.n);
+    this.saveCount();
   }
 
   private dropSeqs(base: number, from: number, to: number): void {

@@ -1043,6 +1043,219 @@ for (const when of ['down', 'a start that fails'] as const) {
   });
 }
 
+// ---- A4 part 1: what A3's last review left
+
+test('exclude is all or nothing: one that fails half way leaves the thread as it was, so the retry still knows Convex may hold it; once recorded, again writes nothing', () => {
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'), user('two'));
+  index.catchUp(A);
+  const inner = index as unknown as { write: (sql: string, ...p: unknown[]) => unknown };
+  const write = inner.write.bind(index);
+  let failOnce = true;
+  let writes = 0;
+  inner.write = (sql, ...p) => {
+    writes++;
+    if (failOnce && sql.startsWith('INSERT OR IGNORE INTO excluded')) {
+      failOnce = false;
+      throw new Error('disk full');
+    }
+    return write(sql, ...p);
+  };
+  assert.throws(() => index.exclude(A), /disk full/);
+  assert.ok(index.ids().includes(A), 'its rows still there');
+  index.exclude(A);
+  assert.ok(!index.ids().includes(A));
+  assert.deepEqual(index.unclearedIds(), [A], 'Convex may hold it');
+  writes = 0;
+  index.exclude(A);
+  assert.equal(writes, 0, 'recorded already, nothing left: nothing written');
+});
+
+// The runner side with a worker of its own (archive-worker.ts, as it is,
+// and `patch` run in it first), for a test that makes it fail.
+function patchedWorker(patch: string): URL {
+  const dir = tmpDir();
+  const src = new URL('../../src/', import.meta.url).href;
+  const file = path.join(dir, 'worker.mjs');
+  fs.writeFileSync(file, `import fs from 'node:fs';\nimport { ArchiveIndex } from '${src}archive-index.ts';\n${patch}\nawait import('${src}archive-worker.ts');\n`);
+  return new URL(`file://${file}`);
+}
+
+function sideWith(home: string, recs: Map<string, IndexedThread>, be: FakeBackend, privateNow: Set<string>, extra: Partial<ConstructorParameters<typeof ArchiveSearch>[0]> = {}) {
+  const known = new KnownValues({ env: {}, folders: false });
+  const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) };
+  const s = new ArchiveSearch({
+    home,
+    log: nullLogger,
+    on: () => true,
+    known,
+    scrub: (t) => t,
+    threads: () => [...recs.values()],
+    thread: (id) => recs.get(id),
+    isPrivate: (id) => privateNow.has(id),
+    ids: () => [...recs.keys()],
+    text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+    limits: { tickMs: 3_600_000, ...extra.limits },
+    ...(extra.script ? { script: extra.script } : {}),
+  });
+  type Side = { ready: boolean; valuesKey: string; worker?: unknown; send: (ask: { kind: string }, ms: number) => Promise<unknown>; stop: (why: string) => Promise<void>; call: <T>(ask: unknown, ms: number) => Promise<T> };
+  const inner = s as unknown as { index: Side; query: Side; exclude: (id: string) => void; ensure: () => Promise<void>; sendValues: () => void; notify: ArchiveSearch['notify'] };
+  return { s, inner, known };
+}
+
+test("an exclude a ready index worker couldn't record ends that worker: the next one records it before anything reads the thread", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add(user('alpha words'), turnEnd);
+  new Thread(threadsDir, B).add(user('bravo words'), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  const privateNow = new Set<string>();
+  const marker = path.join(tmpDir(), 'fail-next-exclude');
+  const script = patchedWorker(`const exclude = ArchiveIndex.prototype.exclude;
+ArchiveIndex.prototype.exclude = function (id) {
+  if (fs.existsSync(${JSON.stringify(marker)})) {
+    fs.rmSync(${JSON.stringify(marker)});
+    throw new Error('database or disk is full');
+  }
+  return exclude.call(this, id);
+};`);
+  const { s, inner } = sideWith(home, recs, be, privateNow, { script });
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(B)?.throughSeq ?? -1) >= 1;
+    }, 'uploaded');
+    const first = inner.index.worker;
+    fs.writeFileSync(marker, '');
+    privateNow.add(B);
+    inner.exclude(B);
+    await until(async () => {
+      await inner.ensure();
+      if (!inner.index.ready || inner.index.worker === first) return false;
+      const st = await inner.index.call<{ threads: { id: string }[]; excluded: string[] }>({ kind: 'uploadState' }, 30_000);
+      return st.excluded.includes(B) && !st.threads.some((t) => t.id === B);
+    }, 'recorded by a new worker');
+    assert.ok(!fs.existsSync(marker), 'the failing exclude ran');
+  } finally {
+    await s.close();
+  }
+});
+
+test('many threads made private while the index worker was down are taken out a part per call as it starts, and it is ready only once all are', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const C = '33333333-cccc-4000-8000-000000000003';
+  for (const id of [A, B, C]) new Thread(threadsDir, id).add(user(`words of ${id.slice(0, 4)}`), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)], [C, meta(C)]]);
+  const be = new FakeBackend();
+  const privateNow = new Set<string>();
+  const { s, inner } = sideWith(home, recs, be, privateNow, { limits: { excludeMs: 0 } });
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return [A, B, C].every((id) => (be.stored.get(id)?.throughSeq ?? -1) >= 1);
+    }, 'uploaded');
+    await inner.index.stop('a test');
+    for (const id of [A, B, C]) {
+      privateNow.add(id);
+      inner.exclude(id);
+    }
+    const send = inner.index.send.bind(inner.index);
+    const asked: string[] = [];
+    inner.index.send = (ask, ms) => {
+      asked.push(ask.kind);
+      // Never ready while one is still to take out.
+      if (ask.kind === 'initMore') assert.equal(inner.index.ready, false);
+      return send(ask, ms);
+    };
+    await until(async () => {
+      await inner.ensure();
+      return inner.index.ready;
+    }, 'started again');
+    assert.deepEqual(asked.filter((k) => k === 'init' || k === 'initMore'), ['init', 'initMore', 'initMore'], 'one a call (a limit of 0)');
+    const st = await inner.index.call<{ threads: { id: string }[]; excluded: string[] }>({ kind: 'uploadState' }, 30_000);
+    assert.deepEqual([...st.excluded].sort(), [A, B, C].sort());
+    assert.deepEqual(st.threads, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test("each worker's values key is its own: a send while the index worker is down changes only the query side's, and the index gets the values once it starts", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const V = 'Vq5mK2wR8xP3tN7zL4bH';
+  new Thread(threadsDir, A).add(user(`alpha ${V}`), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)]]);
+  const be = new FakeBackend();
+  const { s, inner, known } = sideWith(home, recs, be, new Set());
+  try {
+    s.start();
+    await until(() => inner.index.ready && inner.query.ready, 'up');
+    const before = inner.index.valuesKey;
+    await inner.index.stop('a test');
+    known.adopt([V]);
+    inner.sendValues();
+    assert.notEqual(inner.query.valuesKey, before, "the query side's moved on");
+    assert.equal(inner.index.valuesKey, '', "the index side's names nothing it wasn't sent");
+    await until(async () => {
+      await inner.ensure();
+      return inner.index.ready;
+    }, 'started again');
+    assert.equal(inner.index.valuesKey, inner.query.valuesKey);
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 1;
+    }, 'uploaded');
+    assert.ok(!be.texts(A).get(1)!.includes(V), 'masked');
+  } finally {
+    await s.close();
+  }
+});
+
+test("a withhold the main thread has heard of but not yet sent on (FLUSH_MS) is in before a build's last check: that build is thrown away", async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const a = new Thread(threadsDir, A);
+  a.add(user('alpha words'), call('p1', 'apply_patch', { patch: 'add moosevalue' }), turnEnd);
+  new Thread(threadsDir, B).add(user('bravo words'), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  const { s, inner, known } = sideWith(home, recs, be, new Set());
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 3 && (be.stored.get(B)?.throughSeq ?? -1) >= 1;
+    }, 'uploaded');
+    // Heard after the last slice, as the end's values settle: the patch was of a secret file.
+    let armed = true;
+    const settled = known.settled.bind(known);
+    let ends = 0;
+    known.settled = async (ms) => {
+      if (inner.index.ready && armed && ++ends === 2) {
+        armed = false;
+        a.add(diff('p1', '/repo/.env', 'SECRET=moosevalue'), result('p1', 'patched'));
+        for (const seq of [4, 5]) inner.notify({ method: 'thread.event', params: { threadId: A, event: { seq, type: seq === 4 ? 'edit.diff' : 'tool.result' } } });
+      }
+      return settled(ms);
+    };
+    const keep = path.join(tmpDir(), 'kept');
+    const r = await s.build({ keep });
+    assert.ok(!armed, 'heard at the end');
+    assert.ok('periods' in r, JSON.stringify(r));
+    const p = r.periods.find((x) => !x.empty)!;
+    const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
+    assert.deepEqual([...((await seg.lookup('moosevalue'))?.hi ?? [])], [], 'withheld by the end');
+    assert.deepEqual([...((await seg.lookup('bravo'))?.hi ?? [])], [2]);
+  } finally {
+    await s.close();
+  }
+});
+
 // The end of a build: the look at the folders that's due is waited for, and
 // only then the private sweep and the values sent, in that order.
 for (const what of ['a thread made private while the values settle', 'a look at the folders due at the end, finding a new value'] as const) {

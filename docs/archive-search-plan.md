@@ -1017,14 +1017,9 @@ stops offering Agent Archive's thread search.
      518 MiB of the worker's memory (most of it inflating text and V8's
      headroom; the writer's own is under 100 MiB), over the 300 MB aimed
      at, fine for a trial build by hand but to bring down before builds
-     run on their own; the end's fresh look doesn't flush withhold and cut
-     updates the main thread hasn't posted to the worker yet (the upload
-     has the same exposure); and `sendValues` may start a look at the
-     folders it doesn't wait for, when the sweep crosses the refresh time
-     (as the uploader does); and one `valuesKey` stands for what both
-     workers were sent (they never differ for long, as each start sends
-     the values again); a key per worker would make the rule local; a
-     planned period with no live segment that matches it (a layout
+     run on their own; `sendValues` may start a look at the folders it
+     doesn't wait for, when the sweep crosses the refresh time (as the
+     uploader does); a planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is
      also to build; the uploader now waits on the index taking each of
      Convex's answers (`confirm`) before its own bookkeeping, and a
