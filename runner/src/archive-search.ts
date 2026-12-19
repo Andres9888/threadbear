@@ -60,7 +60,8 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'buildStart'; t0: number; t1: number | null; unsure: string[] }
   | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number }
   | { kind: 'buildMore' }
-  | { kind: 'buildEnd'; keep?: string; unsure: string[]; cuts: Record<string, string>; endMs?: number }
+  | { kind: 'buildSettle'; settleMs: number }
+  | { kind: 'buildEnd'; keep?: string; unsure: string[]; cuts: Record<string, string> }
   | { kind: 'buildCancel' }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
 );
@@ -73,7 +74,7 @@ export type ArchiveReply =
   | { id: number; ok: false; error: string }
   | { ready: true }
   | { status: ArchiveStats }
-  | { log: string; threadId?: string };
+  | { log: string; threadId?: string; tries?: number };
 type Ask = ArchiveRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never;
 
 // What it needs to know of a thread: this runner's own (or one a draining
@@ -109,7 +110,13 @@ const STUCK_MS = 10_000;
 // builds of a period started again when the values change under one.
 const RUN_CALL_MS = 5 * 60_000;
 const NUMS_A_CALL = 200;
+// A period's tries: BUILD_TRIES that end with it changed under them (its
+// mark, values or private set), and a try that only leaves out threads
+// not left out before isn't one of those, up to BUILD_TRIES_MAX in all.
 const BUILD_TRIES = 3;
+const BUILD_TRIES_MAX = 8;
+// The longest a period's end waits for its threads' ordinary reading (buildSettle).
+const SETTLE_MS = 10_000;
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
 // How long read_thread waits for its thread to be caught up.
 const RANGE_CATCH_UP_MS = 5000;
@@ -359,7 +366,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildEndMs?: number };
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; buildAnswerMs?: number; buildSliceMs?: number; buildCallMs?: number; buildSettleMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -535,23 +542,25 @@ export class ArchiveSearch implements ArchiveToolControl {
    * snapshot and again before the end, the values known now go to the
    * worker and every thread is looked at for being private (fresh: the
    * rule's (c), archive-build.ts); anything changed under it, it's built
-   * again from a new snapshot, up to BUILD_TRIES times. Its slices run in
+   * again from a new snapshot, up to BUILD_TRIES times, and a try whose
+   * end names threads not left out before is run again without them, up
+   * to BUILD_TRIES_MAX tries in all (endPeriod). Its slices run in
    * calls that each answer within RUN_CALL_MS or say it's going on
    * (archive-worker.ts), so a call's time limit ends only a stuck worker.
    */
   private async buildPeriod(backend: ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> }, period: { t0: number; t1: number | null }, keep: string | undefined): Promise<{ result: BuildResult | { stale: true }; tries: number }> {
     let last: BuildResult = { aborted: 'not started' };
     let tries = 0;
-    // Threads the end couldn't read in time (END_MS), or whose cuts it
-    // couldn't apply: left out of this period's next tries, so one such
-    // thread doesn't give the period up.
-    const slow = new Set<string>();
-    while (tries < BUILD_TRIES) {
+    let counted = 0;
+    // Threads an end found something pending for: left out of this
+    // period's next tries (its next build has them).
+    const leaveOut = new Set<string>();
+    while (counted < BUILD_TRIES && tries < BUILD_TRIES_MAX) {
       tries++;
       let started = false;
+      let more = 0;
       try {
-        const fresh = await this.freshForBuild();
-        const unsure = [...new Set([...fresh.unsure, ...slow])];
+        const unsure = [...new Set([...(await this.freshForBuild()), ...leaveOut])];
         type Start = { wait: number } | { stale: true } | { buildSeq: number; periods: number; needNums: string[] };
         let start: Start;
         for (;;) {
@@ -566,19 +575,16 @@ export class ArchiveSearch implements ArchiveToolControl {
         const nums: { threadId: string; num: number }[] = [];
         for (let i = 0; i < start.needNums.length; i += NUMS_A_CALL) nums.push(...(await backend.nums(start.needNums.slice(i, i + NUMS_A_CALL))));
         type Run = BuildStep | { going: true };
-        const { buildAnswerMs: answerMs, buildSliceMs: sliceMs, buildCallMs: callMs = RUN_CALL_MS, buildEndMs: endMs } = this.deps.limits ?? {};
+        const { buildAnswerMs: answerMs, buildSliceMs: sliceMs, buildCallMs: callMs = RUN_CALL_MS } = this.deps.limits ?? {};
         let ran = await this.index.call<Run>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '', ...(answerMs !== undefined ? { answerMs } : {}), ...(sliceMs !== undefined ? { sliceMs } : {}) }, callMs);
         while (ran && 'going' in ran) ran = await this.index.call<Run>({ kind: 'buildMore' }, callMs);
-        if (ran && 'ready' in ran) {
-          // The end: fresh values and the private sweep again, then the worker's last check.
-          const end0 = await this.freshForBuild(true);
-          let end = await this.index.call<BuildResult | { going: true }>({ kind: 'buildEnd', unsure: [...new Set([...end0.unsure, ...slow])], cuts: end0.cuts!, ...(keep ? { keep } : {}), ...(endMs !== undefined ? { endMs } : {}) }, callMs);
-          while (end && 'going' in end) end = await this.index.call<BuildResult | { going: true }>({ kind: 'buildMore' }, callMs);
-          last = end ?? { failed: 'no answer' };
-        } else last = ran ?? { failed: 'no answer' };
+        last = ran && 'ready' in ran ? await this.endPeriod(keep) : (ran ?? { failed: 'no answer' });
         started = false;
         if (!('aborted' in last)) return { result: last, tries };
-        for (const id of (last as { slow?: string[] }).slow ?? []) slow.add(id);
+        for (const id of last.leaveOut ?? []) {
+          if (!leaveOut.has(id)) more++;
+          leaveOut.add(id);
+        }
       } catch (e) {
         // What the runner had heard couldn't all be sent (a flush that
         // threw): this try is given up and the period tried again, never
@@ -589,43 +595,63 @@ export class ArchiveSearch implements ArchiveToolControl {
         // Failed or timed out between the snapshot and the end: the worker forgets it (and its files).
         if (started) await this.index.call<void>({ kind: 'buildCancel' }, 30_000).catch(() => undefined);
       }
+      if (!more) counted++;
     }
     return { result: last, tries };
   }
 
-  // The values and the private set as fresh as the uploader's when it
-  // builds a file, no staler: a look at the folders that's due (the same
-  // REFRESH_MS) is started and waited for; only then is every thread looked
-  // at for being private now, not at the last minute's sweep (exclude goes
-  // to the worker), and the values known this moment sent straight after,
-  // with nothing between the two that waits on more than a tick. The worker
-  // reads its messages in order, so the next one (buildStart, or buildEnd
-  // and its last check of buildMark) sees both. The build "ends" at the
-  // start of this last call; piece B's upload relies on it, and checks the
+  // A period's end (the rule's (d), archive-build.ts): the worker checks,
+  // it never reads a thread or applies a cut. What the main thread has
+  // heard is posted (a flush), then the worker answers once none of the
+  // snapshot's threads is being read or asked for (buildSettle: its
+  // ordinary reading does the work), or at its limit. Then the private
+  // sweep (it yields), then the values as fresh as the uploader's (a look
+  // that's due, waited for), and from there to the post nothing waits: the
+  // values, `unsure` (every thread heard of and not yet posted: dirty,
+  // held, or taken by a flush under way) and every thread's cuts, as the
+  // main thread knows them as it posts buildEnd. No second flush: what's
+  // heard since stays unsure and its thread is left out, where a flush
+  // would only make it live, which the end leaves out as well. The build
+  // "ends" with that post; piece B's upload relies on it, and checks the
   // worker's mark once more just before it uploads.
-  //
-  // Withholds and cuts the main thread has heard of go first, so the build
-  // is as fresh for those too (the rule's (d), archive-build.ts): a flush
-  // now, after any already under way (flush is one at a time), so each is
-  // posted before the next build call. What's still not sent after it is
-  // returned, `unsure`, for the worker to leave out (buildStart) or abort
-  // on (buildEnd): a thread held, taken by a flush not yet done, or marked
-  // since with its folder not read, a look under way, or no longer this
-  // runner's. With the end (`withCuts`), `cuts`: every thread's cuts
-  // now, none included (rewinds and withheldSeqs live in its record, not its file), which
-  // the worker compares with what it last read each snapshot thread with
-  // and applies, so a cut never sent can't be missed whatever the main
-  // thread's bookkeeping says. Events need neither: one may withhold what
-  // Convex holds (a retract, a newer move-in note), but it's in the
-  // thread's file before the runner says so, and the worker reads every
-  // snapshot thread with more in its file to its end. One it holds
-  // that isn't in `cuts` (made private in the sweep's yields below, moved
-  // away before its drop) aborts the period and is left out. Nothing
-  // pending ever makes it throw; a flush that threw fails the try
+  private async endPeriod(keep: string | undefined): Promise<BuildResult> {
+    await this.flushForBuild();
+    const settleMs = this.deps.limits?.buildSettleMs ?? SETTLE_MS;
+    const settled = await this.index.call<{ settled: boolean } | BuildResult>({ kind: 'buildSettle', settleMs }, settleMs + this.stuckMs);
+    if ('aborted' in settled) return settled;
+    await this.sweepForBuild();
+    await this.valuesSettled();
+    this.sendValuesNow();
+    const cuts: Record<string, string> = {};
+    for (const t of this.all()) cuts[t.id] = JSON.stringify(cutsOf(t));
+    const { buildCallMs: callMs = RUN_CALL_MS } = this.deps.limits ?? {};
+    return this.index.call<BuildResult>({ kind: 'buildEnd', unsure: this.unsure(), cuts, ...(keep ? { keep } : {}) }, callMs);
+  }
+
+  // Before a period's snapshot: the values and the private set as fresh as
+  // the uploader's when it builds a file, no staler (a look at the folders
+  // that's due, started and waited for), what the main thread has heard
+  // posted (a flush, after any already under way), then every thread
+  // looked at for being private now (exclude goes to the worker), and the
+  // values known this moment sent straight after. The worker reads its
+  // messages in order, so buildStart sees all of it. Returned, `unsure`:
+  // the threads the snapshot leaves out (heard of and not yet posted).
+  // Nothing pending ever makes it throw; a flush that threw fails the try
   // (FlushFailed), which is run again.
-  private async freshForBuild(withCuts = false): Promise<{ unsure: string[]; cuts?: Record<string, string> }> {
+  private async freshForBuild(): Promise<string[]> {
+    await this.valuesSettled();
+    await this.flushForBuild();
+    await this.sweepForBuild();
+    this.sendValuesNow();
+    return this.unsure();
+  }
+
+  private async valuesSettled(): Promise<void> {
     this.deps.known.refreshIfDue();
     if (!(await this.deps.known.settled(30_000))) throw new Error('the secret values are still being read; try again');
+  }
+
+  private async flushForBuild(): Promise<void> {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     try {
@@ -633,31 +659,23 @@ export class ArchiveSearch implements ArchiveToolControl {
     } catch (e) {
       throw new FlushFailed(`what the runner had heard couldn't be sent to the index (${e instanceof Error ? e.message : String(e)})`);
     }
-    if (this.deps.isPrivate) {
-      const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
-      for (let i = 0; i < ids.length; i += SWEEP_CHUNK) {
-        if (i) await new Promise((r) => setImmediate(r));
-        for (const id of ids.slice(i, i + SWEEP_CHUNK)) if (this.deps.isPrivate(id) === true) this.exclude(id);
-      }
+  }
+
+  // Every thread looked at for being private now, a few hundred a turn
+  // (as sweepPrivate, but whatever sweep is under way: a build waits for its own).
+  private async sweepForBuild(): Promise<void> {
+    if (!this.deps.isPrivate) return;
+    const ids = (this.deps.ids?.() ?? this.deps.threads().map((t) => t.id)).filter((id) => !this.excluded.has(id));
+    for (let i = 0; i < ids.length; i += SWEEP_CHUNK) {
+      if (i) await new Promise((r) => setImmediate(r));
+      for (const id of ids.slice(i, i + SWEEP_CHUNK)) if (this.deps.isPrivate(id) === true) this.exclude(id);
     }
-    this.sendValues();
-    // From here to the worker's next message, nothing waits: `unsure`
-    // and `cuts` are as the main thread knows them as it sends it.
-    // A look under way anywhere (a secrets file may be in another folder
-    // than the thread's own), or not settled: every thread heard of and
-    // not yet sent is unsure, whatever its own folder says. The worker
-    // would otherwise read its new events (buildEnd) before the values
-    // the look finds; the retry's freshForBuild waits the look out first.
-    const looking = this.deps.known.looking;
-    const unsure = new Set([...this.held, ...this.taken]);
-    for (const id of this.dirty) {
-      const t = this.meta(id);
-      if (looking || !t || !this.deps.known.folderRead(t.cwd)) unsure.add(id);
-    }
-    if (!withCuts) return { unsure: [...unsure] };
-    const cuts: Record<string, string> = {};
-    for (const t of this.all()) cuts[t.id] = JSON.stringify(cutsOf(t));
-    return { unsure: [...unsure], cuts };
+  }
+
+  // Every thread heard of and not yet posted to the worker: dirty, held
+  // (its folder's secrets not read), or taken by a flush not yet done.
+  private unsure(): string[] {
+    return [...new Set([...this.dirty, ...this.held, ...this.taken])];
   }
 
   private get searchMs(): number {
@@ -799,7 +817,7 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   private fromIndex(m: ArchiveReply): void {
     if ('status' in m) this.stats = m.status;
-    else if ('log' in m) this.deps.log.warn(m.log, m.threadId ? { threadId: m.threadId } : {});
+    else if ('log' in m) this.deps.log.warn(m.log, { ...(m.threadId ? { threadId: m.threadId } : {}), ...(m.tries ? { tries: m.tries } : {}) });
     else if ('id' in m && !m.ok) this.deps.log.warn('thread index refused a change', { error: m.error });
   }
 
@@ -903,16 +921,19 @@ export class ArchiveSearch implements ArchiveToolControl {
   }
 
   private async flushNow(): Promise<void> {
-    if (!this.writing || !this.index.ready || !this.dirty.size) return;
+    if (!this.writing || !this.index.ready) return;
+    if (!this.dirty.size) {
+      this.flushOk();
+      return;
+    }
     const ids = [...this.dirty];
     this.dirty.clear();
     // Taken, till each is posted, held or marked again: a build's end
-    // counts these as unsure (freshForBuild), as they're in neither.
+    // counts these as unsure (unsure()), as they're in neither.
     for (const id of ids) this.taken.add(id);
     try {
       await this.flushIds(ids);
-      this.flushFails = 0;
-      this.flushError = undefined;
+      this.flushOk();
     } catch (e) {
       // Tried again later, the timer one under way put off too.
       this.flushFails++;
@@ -923,6 +944,19 @@ export class ArchiveSearch implements ArchiveToolControl {
     } finally {
       for (const id of ids) this.taken.delete(id);
     }
+  }
+
+  // A flush that got through ends a run of failures: a retry the backoff
+  // put off goes at the usual pace again.
+  private flushOk(): void {
+    if (!this.flushFails && this.flushError === undefined) return;
+    this.flushFails = 0;
+    this.flushError = undefined;
+    if (!this.flushTimer) return;
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    const dirty = [...this.dirty];
+    for (const id of dirty) this.mark(id);
   }
 
   private async flushIds(ids: string[]): Promise<void> {
@@ -956,6 +990,11 @@ export class ArchiveSearch implements ArchiveToolControl {
   // answer to ask_secret is masked from the next search on.
   private sendValues(): void {
     this.deps.known.refreshIfDue();
+    this.sendValuesNow();
+  }
+
+  // The values known this moment, no look at the folders started.
+  private sendValuesNow(): void {
     const values = this.deps.known.values();
     const key = `${values.length}:${values.join('\u0000')}`;
     this.index.sendValues(values, key);

@@ -582,22 +582,24 @@ export class ArchiveIndex {
   }
 
   /**
-   * What a build's end needs of a thread (archive-worker.ts): whether its
-   * file has more than the index has read of it (`more`: longer, another
-   * file, or part read, whose file catchUp must read on or fail), and the
-   * cuts it was last read with, as the runner keys them (JSON of cutsOf;
-   * `[]` for none). Undefined: not in the index.
+   * Whether a build's end may take a thread's rows as they are
+   * (archive-worker.ts buildEnd): read whole, to its file's end as it is
+   * now (its size the offset read to, its inode and mtime as needs()
+   * compares them: a line half written is not yet read), with `cuts` (the
+   * runner's now, as it keys them: JSON of cutsOf), and owing Convex
+   * nothing (no `redo` or `again`, as buildSnapshot asks: a look can set a
+   * redo mid-build). Reads no file but its stat, and writes nothing.
    */
-  unread(id: string): { more: boolean; cuts: string } | undefined {
-    const r = this.row(id);
-    if (!r) return undefined;
-    let st: fs.Stats | undefined;
+  cleanForEnd(id: string, cuts: string): boolean {
+    const r = this.read('SELECT offset, cuts, ino, size, mtime, redo, again FROM threads WHERE id = ?').get(id) as { offset: number; cuts: string; ino: string | null; size: number; mtime: number; redo: number | null; again: number } | undefined;
+    if (!r || !wholeFile(r.size) || r.redo !== null || r.again || (r.cuts || '[]') !== cuts) return false;
+    let st: fs.Stats;
     try {
       st = fs.statSync(this.file(id));
     } catch {
-      // Gone: nothing to read (catchUp says the same), unless it's part read.
+      return false;
     }
-    return { more: r.size < 0 || (st !== undefined && (st.size !== r.offset || String(st.ino) !== r.ino)), cuts: r.cuts || '[]' };
+    return st.size === r.offset && String(st.ino) === r.ino && st.mtimeMs === r.mtime;
   }
 
   /** Takes a thread out: deleted, moved away or no longer this runner's. */

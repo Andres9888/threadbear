@@ -1018,32 +1018,44 @@ stops offering Agent Archive's thread search.
        `tb status` says so and which step, and the log says it once.
      - Each worker remembers the values it was sent (`valuesKey`).
      - The rule's (d): a thread is built only if nothing is pending for it
-       when its period's build ends. The main thread's flushes go one at a
-       time (at most one waiting), and a build's start and end each wait
-       for one, then name the threads `unsure` (held, or heard with their
-       folder unread); a flush that throws puts back what it took and
-       fails that try. At the snapshot a thread unsure, failed, in the
-       backfill or being read for read_thread is left out. At the end the
-       worker doesn't rely on the main thread's bookkeeping: it reads
-       every snapshot thread whose file is past what it has read, as any
-       thread is read, till it's done (the runner writes an event to the
-       file before it says so, so a withhold or move-in note it heard is
-       there), and the runner sends every thread's cuts, which the worker
-       compares with what it read each with and applies. The worker keeps
-       one newest set of cuts a thread: the message that came last
-       (update, threads, buildEnd) sets them in every queue, the end's
-       list too. Unsure at the end also counts every thread a flush has
-       taken and not yet posted, and, while a look at any folder is under
-       way, every thread heard of and not sent. What's read taking text
-       back aborts the period, and so does a thread unsure, failed, not
-       read in 60 s, or one the runner no longer lists (made private in
-       the sweep, moved away before its drop); the retry leaves it out (a
-       failed thread stays failed; the one being read when the time ran
-       out, or one not listed, is left out of the period's later tries).
-       A thread whose file can't be opened and whose cuts changed fails
-       its read (ordinary indexing too) rather than saying it's done with
-       them unapplied. A flush that keeps throwing is tried again at 2 s,
-       doubling to 60 s, and logged once a run of the same error. A thread streaming all through never stops
+       anywhere when its period's build ends, and the end CHECKS: it never
+       reads a thread or applies a cut (four rounds of an end that read
+       the files and applied the runner's cuts itself, around the main
+       thread's ordinary path, each found new ways for withheld, cut or
+       secret text to get in). The main thread's flushes go one at a time
+       (at most one waiting); one that throws puts back what it took and
+       fails that try, and one that keeps throwing is tried again at 2 s,
+       doubling to 60 s, and logged once a run of the same error. At the
+       snapshot a thread unsure (dirty, held, or taken by a flush under
+       way), failed, in the backfill or being read for read_thread is left
+       out. At the end: a flush; then `buildSettle`, answered once none of
+       the snapshot's threads is live or urgent (ordinary reading does the
+       work; not the backfill, which can sit behind older threads at half
+       speed) or after 10 s; then the private sweep, the values fresh, and,
+       with no wait between, the values, `unsure` and every thread's cuts
+       posted with buildEnd. No second flush: what's heard since stays
+       unsure. The worker, reading no file and writing nothing, takes a
+       snapshot thread as clean only if it's listed (one made private in
+       the sweep's yields, or moved away before its drop, isn't), not
+       unsure, in no queue (live, failed, backfill, urgent), read with the
+       listed cuts, read whole, owing Convex no redo or again (a look can
+       set a redo mid-build without moving buildMark), and its file is as
+       read: size the offset read to, same inode and mtime (`.delta`
+       events are never written to the file, and the rest are read as
+       they come, so a thread streaming tokens isn't unread). Any not
+       clean aborts the period, named, and its next tries leave it out;
+       such a try isn't one of the three a period gets when it changes
+       under it, but a period has eight tries at most. If all are clean,
+       finish checks buildMark. The cost is recall: a thread with an event
+       in the last moments before the check, or anything pending, is left
+       out of that period's segment for that build and is in the next. A
+       thread whose file can't be opened and whose cuts changed (or that's
+       part read) fails its read in ordinary indexing too, rather than
+       saying it's done with them unapplied (a passing EMFILE or EACCES
+       mustn't clear a pending cut). Rejected: a read-only "peek" at a
+       thread's unread lines for anything that takes text back
+       (DocBuilder's retract needs the open tools' state, replayed from
+       byte 0). A thread streaming all through never stops
        a build ending.
      - One period per build: each its own snapshot, nums, slices, fresh
        checks and end, its own three tries, and the one-at-a-time guard
@@ -1077,27 +1089,32 @@ stops offering Agent Archive's thread search.
        120 searches took 28.8-32.6 s against 30.1-34.5, at 200-203 MiB
        against 245-250. A row's text is inflated to at most 3 bytes a
        character of its recorded length (512 MiB at most).
-   - Open for piece B (from A4's review): a build's end reads its
-     threads before live threads, looks and the backfill get a turn, so
-     ordinary indexing of other threads waits up to 60 s per try, fine for
-     a build by hand, to settle before builds run on a schedule; `live`
-     isn't in the snapshot's leave-out set (a thread mid-read is, by its
-     size), which costs only recall; an event written after the end's look
-     at the files is in the segment until the period's next build (its
-     period is dirty again), the upload's exposure, so piece B checks the
-     worker's mark and runs the end's read of the files again just before
-     it uploads; and the layout is checked at each period's start only, so
-     a build across a UTC midnight can make a segment of the old layout,
-     which piece B drops (anything not in plan(now)).
+   - Open for piece B (from A4's review): `live` isn't in the snapshot's
+     leave-out set (buildSettle waits for it, and the end leaves out one
+     still live); an event written after the end's post is in the segment
+     until the period's next build (its period is dirty again), the
+     upload's exposure, so piece B checks the worker's mark and runs the
+     end's check again just before it uploads; and the layout is checked at
+     each period's start only, so a build across a UTC midnight can make a
+     segment of the old layout, which piece B drops (anything not in
+     plan(now)).
    - Open for piece B (from A4's third review): held threads now flush on
      every thread.updated, and each such flush can wait up to 30 s while
      a look at the folders runs; a draining runner's cuts still only in
      its memory are invisible to the end during a handover, and one whose
      `store.save` failed still notifies, so `keptRecord` reads its stale
-     thread.json; `unread()` ignores mtime (fine while EventLog only
-     appends, truncates or renames); the `threads` message drops a thread
-     no longer listed but leaves a `live` entry for it, which can read it
-     back in (as before A4).
+     thread.json; the `threads` message drops a thread no longer listed
+     but leaves a `live` entry for it, which can read it back in (as
+     before A4).
+   - A5 (next slice, its own review): stale cuts in ordinary indexing,
+     with or without a build. `flushIds`, `reconcile` and `range` hold a
+     thread's record across `await secretsRead` and can post older cuts
+     after newer ones, and `urgent` finishing a thread calls indexed(),
+     which clears a newer update's entry. A build is safe from it by
+     construction (a row's cuts must equal the list taken as buildEnd is
+     posted); the local index and the upload aren't. Also there: a thread
+     already queued can be read past a new secret's event before
+     lookForSecrets has sent the value.
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before

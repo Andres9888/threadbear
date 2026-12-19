@@ -11,20 +11,27 @@
 //       ENDS: up to Convex's mark of it, in no hole of it;
 //   (c) was checked against every value known, and the private set, as
 //       the main thread knows them when the build ENDS;
-//   (d) is of a thread with nothing still to read when the build of its
-//       period ENDS: its file read to its end then (an event, a withhold
-//       among them, is in the file before the runner says so), no cut the
-//       main thread knows and hasn't sent, its folder read, and its
-//       indexing not failing. At the snapshot one with something pending
-//       (unsure, failed, in the backfill, read for read_thread) is left
-//       out. At the end (buildEnd) every snapshot thread whose file is past
-//       what's read, or whose cuts the runner lists otherwise, is read
-//       till it's done, and the period aborts (built again, up to three
-//       times) if one can't be, in time, or is failed, unsure, or no
-//       longer listed; what's read taking text back moves buildMark, so
-//       finish aborts too. An event written after that is in the segment
-//       until the period's next build, as it would be in an upload; its
-//       period is dirty again. Pending never makes a build throw.
+//   (d) is of a thread with nothing pending anywhere when the build of its
+//       period ENDS. The end CHECKS: it never reads a thread or applies a
+//       cut. At the snapshot one with something pending (unsure, failed,
+//       in the backfill, read for read_thread) is left out. Before the
+//       end the main thread posts what it heard (a flush) and the worker
+//       waits, up to about 10 s, till none of the snapshot's threads is
+//       live or urgent (buildSettle: ordinary reading does the work). Then
+//       the main thread sweeps for private threads, gets its values fresh,
+//       and with no wait between, sends them, `unsure` (dirty, held, or
+//       taken by a flush under way) and every thread's cuts, as buildEnd.
+//       The worker, reading no file and writing nothing, takes a snapshot
+//       thread as clean only if: it's listed, not unsure, in no queue
+//       (live, failed, backfill, urgent), read with the listed cuts, read
+//       whole, owing Convex no redo or again, and its file is as read
+//       (size, inode, mtime: an event, a withhold or move-in note among
+//       them, is in the file before the runner says so). Any not clean
+//       aborts the period, named, and its next try leaves it out (such a
+//       try isn't one of the three; eight at most); if all are, finish
+//       checks buildMark. An event written after the post is in the
+//       segment until the period's next build, as it would be in an
+//       upload; its period is dirty again. Pending never makes a build throw.
 // Anything else is left out or aborts the build (which is then run again,
 // ArchiveSearch.build); leaving text out is always allowed, as the next
 // build and the show step cover it. One mechanism holds it across the
@@ -68,7 +75,7 @@ type BuildTotal = { built: number; empty: number; retried: number; aborted: numb
 // `stale`: past a UTC midnight or a month end, no longer one of plan(now)'s
 // periods (stillPlanned), so not built and not tried again.
 export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true };
-export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string; slow?: string[] } | { failed: string };
+export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string; leaveOut?: string[] } | { failed: string };
 // What step() says: more to do (undefined), every period written and the
 // final check still to come (finish), or how it ended.
 export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string };
@@ -336,7 +343,7 @@ function moveAll(from: string, to: string): true | string {
 
 /** `tb archive build`'s lines: per period its sizes and timings, never its text. */
 export function formatBuild(r: BuildResult): string {
-  if ('aborted' in r) return `archive build: stopped, ${r.aborted} (built again three times; try again)`;
+  if ('aborted' in r) return `archive build: stopped, ${r.aborted} (tried again as often as it may; try again)`;
   if ('failed' in r) return `archive build: failed, ${r.failed}`;
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(2)} MiB`;
   const spanOf = periodSpan;
@@ -353,7 +360,7 @@ export function formatBuild(r: BuildResult): string {
       `    ${p.masked} rows masked (${p.stamped} found clean), ${p.ms} ms`,
     );
   }
-  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale ? '' : ' (tried three times; the next build tries again)'}`);
+  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale ? '' : ' (changed under it three times, or tried eight; the next build tries again)'}`);
   if (r.gaveUp?.some((g) => g.stale)) lines.push('  periods changed while it ran (a UTC midnight or a month end): run it again for them');
   if (r.kept) lines.push("  the kept files are as the build ended: anything withheld since isn't taken out of them");
   const t = r.total;
