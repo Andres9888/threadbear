@@ -46,3 +46,14 @@ export function periodOf(periods: Period[], ts: number): Period {
   }
   return periods[lo]!;
 }
+
+/**
+ * Whether `p` is still one of plan(now)'s periods, exactly. A build lays
+ * its periods out once and builds each as laid out: past a UTC midnight or
+ * a month end, one that's no longer there (today become yesterday, a
+ * week's blocks merged into the month) is skipped as stale, never built
+ * as whatever period now holds its start.
+ */
+export function stillPlanned(p: Period, now: number): boolean {
+  return plan(now).some((x) => x.t0 === p.t0 && x.t1 === p.t1);
+}

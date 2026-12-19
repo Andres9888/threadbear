@@ -1014,15 +1014,31 @@ stops offering Agent Archive's thread search.
        anything reads the thread. A start records its exclusions a part
        per call (`init`, then `initMore`, about 10 s each), so a long list
        never runs into one call's time limit; nothing is indexed meanwhile.
-     - Each worker remembers the values it was sent (`valuesKey`), and a
-       build's last check first flushes withholds and cuts heard but not
-       yet sent.
+       One that fails at every start keeps the index down (failing closed):
+       `tb status` says so and which step, and the log says it once.
+     - Each worker remembers the values it was sent (`valuesKey`).
+     - The rule's (d): a thread is built only if nothing is pending for it
+       when its period's build ends. The main thread's flushes go one at a
+       time, and a build's start and end each wait for one, then name what
+       is still unsent (`unsure`: held as its folder isn't read, or marked
+       with cuts not yet sent; new events alone don't count). At the
+       snapshot a thread unsure, failed, in the backfill or being read for
+       read_thread is left out; at the end the snapshot's threads with
+       events to read are read to their end a slice at a time (60 s at
+       most), and one that can't be, or is pending, aborts the period,
+       whose retry leaves it out (a failed thread stays failed). A thread
+       streaming all through never stops a build ending.
      - One period per build: each its own snapshot, nums, slices, fresh
        checks and end, its own three tries, and the one-at-a-time guard
-       around them all. A period changed under it three times is left
-       out (`gaveUp`) and the rest go on. Its slices run in calls that
-       answer after 20 s at most (`going`), so the 5-minute call limit
-       only ends a stuck worker, never one that's working. Live threads
+       around them all. The periods are laid out once and each built as
+       laid out: one gone from plan(now) by its turn (a midnight or a
+       month end) is skipped as stale. A period changed under it three
+       times is left out (`gaveUp`) and the rest go on; a later one
+       failing says which periods' files `--keep` holds, and a build that
+       built nothing and gave one up exits 1. Its calls, slices and end
+       alike, answer after 20 s at most (`going`), whatever the worker's
+       doing, so the 5-minute call limit only ends a stuck worker, never
+       one that's working. Live threads
        still come before every slice, so one waits at most a slice (50
        ms, longer by the piece of work it's in) plus a period's snapshot
        or end. `tb archive build` ends with a total line.
@@ -1038,6 +1054,12 @@ stops offering Agent Archive's thread search.
        generation capped (120 MiB gave 287 MiB), which could end a bigger
        month's build out of memory, so it isn't: piece B plans for 450 MB
        a build, and the total line's heap figure shows a month nearing it.
+       The young generation's cap costs ordinary work nothing: on the same
+       copy, catching up 60 threads (41,811 events) took 21.6-22.1 s with
+       it and 21.5-21.9 s without, peaking at 180-190 MiB against 231-341;
+       120 searches took 28.8-32.6 s against 30.1-34.5, at 200-203 MiB
+       against 245-250. A row's text is inflated to at most 3 bytes a
+       character of its recorded length (512 MiB at most).
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before

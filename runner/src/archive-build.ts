@@ -10,7 +10,16 @@
 //   (b) Convex still holds as far as this runner knows when the build
 //       ENDS: up to Convex's mark of it, in no hole of it;
 //   (c) was checked against every value known, and the private set, as
-//       the main thread knows them when the build ENDS.
+//       the main thread knows them when the build ENDS;
+//   (d) is of a thread with nothing still to read when the build of its
+//       period ENDS: no change the main thread has heard of and not yet
+//       sent (a withhold or cut not flushed, a flush not yet posted, a
+//       thread held as its folder isn't read), and nothing waiting in the
+//       worker (failed, the backfill). One with something pending at the
+//       snapshot is left out; one in the snapshot is read to its end at
+//       the end (buildEnd), and if it can't be, or something's still
+//       pending for it, the period is aborted and built again, the retry's
+//       snapshot leaving it out. Pending never makes a build throw.
 // Anything else is left out or aborts the build (which is then run again,
 // ArchiveSearch.build); leaving text out is always allowed, as the next
 // build and the show step cover it. One mechanism holds it across the
@@ -51,7 +60,10 @@ type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: nu
 // archive-search.ts build(), with those it gave up on after BUILD_TRIES
 // (`gaveUp`) and its totals.
 type BuildTotal = { built: number; empty: number; retried: number; aborted: number; ms: number; heapPeak: number };
-export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: { t0: number; t1: number | null; why: string }[]; total?: BuildTotal } | { aborted: string } | { failed: string };
+// `stale`: past a UTC midnight or a month end, no longer one of plan(now)'s
+// periods (stillPlanned), so not built and not tried again.
+export type GaveUp = { t0: number; t1: number | null; why: string; stale?: true };
+export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: GaveUp[]; total?: BuildTotal } | { aborted: string } | { failed: string };
 // What step() says: more to do (undefined), every period written and the
 // final check still to come (finish), or how it ended.
 export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string };
@@ -189,7 +201,7 @@ export class SegmentBuild {
     const r: BuildResult = { buildSeq: this.snap.buildSeq, periods: this.done };
     if (!keep) return this.end(r);
     const moved = moveAll(this.dir, keep);
-    return this.end(moved === true ? { ...r, kept: keep } : { failed: `the segments couldn't be moved to ${keep} (${moved}); none were kept` });
+    return this.end(moved === true ? { ...r, kept: keep } : { failed: `the segments couldn't be moved to ${keep} (${moved}); none of this period's were kept` });
   }
 
   // A period's segment out into its parts, PART_BYTES each but the last, a
@@ -337,9 +349,15 @@ export function formatBuild(r: BuildResult): string {
       `    ${p.masked} rows masked (${p.stamped} found clean), ${p.ms} ms`,
     );
   }
-  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why} (tried three times; the next build tries again)`);
+  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why}${g.stale ? '' : ' (tried three times; the next build tries again)'}`);
   const t = r.total;
   // The worker shares the runner's process, so its own RSS can't be read: its heap and buffers are.
   if (t) lines.push(`total: ${t.built} built, ${t.empty} empty, ${t.aborted} not built, ${t.retried} built again, ${(t.ms / 1000).toFixed(1)} s, the index worker's heap and buffers at most ${mib(t.heapPeak)}`);
   return lines.join('\n');
+}
+
+/** `tb archive build`'s exit code: 1 when it failed, or built nothing and gave up on a period. */
+export function buildExit(r: BuildResult): 0 | 1 {
+  if (!('periods' in r)) return 1;
+  return r.gaveUp?.length && r.periods.every((p) => p.empty) ? 1 : 0;
 }

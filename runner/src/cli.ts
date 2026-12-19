@@ -30,7 +30,7 @@ import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
 import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
-import { formatBuild, type BuildResult } from './archive-build.ts';
+import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
 import { untrustedGit } from './safe-git.ts';
@@ -893,7 +893,7 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         const keep = typeof f.keep === 'string' ? path.resolve(f.keep) : undefined;
         const r = await client.call<{ build: BuildResult }>('archive.build', { ...(at !== undefined ? { at } : {}), ...(keep ? { keep } : {}) });
         console.log(formatBuild(r.build));
-        return 'periods' in r.build ? 0 : 1;
+        return buildExit(r.build);
       }
       if ((f.period !== undefined || f.keep !== undefined) && cmd === 'archive') throw new Error('--period and --keep go with tb archive build');
       const id = await resolveId(client, args[0]);

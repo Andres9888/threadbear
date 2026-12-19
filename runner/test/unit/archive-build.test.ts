@@ -8,10 +8,10 @@ import zlib from 'node:zlib';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ArchiveIndex, isLeftOutNote, leftOutNote, type Confirm } from '../../src/archive-index.ts';
-import { buildDir, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
+import { buildDir, buildExit, SegmentBuild, type BuildResult, type PeriodBuilt } from '../../src/archive-build.ts';
 import { partsReader, SegmentReader, segmentTokens } from '../../src/archive-segment.ts';
 import { firstOwnSeq } from '../../src/archive-format.ts';
-import { periodOf, plan, UNDATED_END } from '../../src/archive-periods.ts';
+import { periodOf, plan, stillPlanned, UNDATED_END } from '../../src/archive-periods.ts';
 import { KnownValues } from '../../src/secret-values.ts';
 import { redactSecrets } from '../../src/redaction.ts';
 
@@ -696,7 +696,7 @@ test('kept segments are 0600 in a 0700 folder; a move that fails leaves none of 
   fs.mkdirSync(dest, { mode: 0o700 });
   fs.writeFileSync(path.join(dest, `${OCT}.0`), 'mine');
   const f = b.finish(dest);
-  assert.ok('failed' in f && /none were kept/.test(f.failed), JSON.stringify(f));
+  assert.ok('failed' in f && /none of this period's were kept/.test(f.failed), JSON.stringify(f));
   assert.deepEqual(fs.readdirSync(dest), [`${OCT}.0`]);
   assert.equal(fs.readFileSync(path.join(dest, `${OCT}.0`), 'utf8'), 'mine');
   assert.ok(!fs.existsSync(buildDir(o.dbFile)));
@@ -752,6 +752,51 @@ test("a build reads a row's text in one piece of zlib's output when it's ASCII, 
     const texts = rows.map((r) => index.rowText(r.id)!.raw);
     assert.ok(texts.join('').includes(ascii.slice(0, 20_000)) && texts.join('').includes(wide.slice(0, 20_000)));
     for (const [i, r] of rows.entries()) assert.ok(sizes[i]! >= r.len, `row ${i}: ${r.len} characters, output in ${sizes[i]}-byte pieces`);
+  } finally {
+    zlib.inflateRawSync = inflate;
+  }
+});
+
+test("a period laid out before a UTC midnight or a month end is stale after it: today, the open block and a week's blocks; a closed month isn't", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const before = at('2026-12-07T23:59:59Z');
+  const p = plan(before);
+  const iso = (x: { t0: number; t1: number | null }) => `${new Date(x.t0).toISOString().slice(0, 10)}..${x.t1 === null ? 'now' : new Date(x.t1).toISOString().slice(0, 10)}`;
+  const after = at('2026-12-08T00:00:01Z');
+  assert.deepEqual(p.filter((x) => !stillPlanned(x, after)).map(iso), ['2026-12-01..2026-12-07', '2026-12-07..now']);
+  assert.ok(p.every((x) => stillPlanned(x, before)));
+  // A month end: every block of November and today merge into the month.
+  const nov = plan(at('2026-11-30T23:59:59Z'));
+  const dec = at('2026-12-01T00:00:01Z');
+  assert.deepEqual(nov.filter((x) => !stillPlanned(x, dec)).map(iso), ['2026-11-01..2026-11-08', '2026-11-08..2026-11-15', '2026-11-15..2026-11-22', '2026-11-22..2026-11-29', '2026-11-29..2026-11-30', '2026-11-30..now']);
+  assert.ok(stillPlanned({ t0: at('2026-10-01T00:00:00Z'), t1: at('2026-11-01T00:00:00Z') }, dec), 'a closed month stays');
+});
+
+test("tb archive build's exit code: 1 when it failed, or built nothing and gave a period up; 0 otherwise", () => {
+  const built = { t0: 0, t1: 1, threads: 1 } as PeriodBuilt;
+  const empty = { ...built, empty: true } as PeriodBuilt;
+  const gaveUp = [{ t0: 1, t1: 2, why: 'changed' }];
+  assert.equal(buildExit({ failed: 'x' }), 1);
+  assert.equal(buildExit({ buildSeq: 0, periods: [], gaveUp }), 1);
+  assert.equal(buildExit({ buildSeq: 1, periods: [empty], gaveUp }), 1);
+  assert.equal(buildExit({ buildSeq: 1, periods: [built], gaveUp }), 0);
+  assert.equal(buildExit({ buildSeq: 1, periods: [empty] }), 0);
+  assert.equal(buildExit({ buildSeq: 0, periods: [] }), 0);
+});
+
+test("a row whose text runs past the length recorded for it throws, allocating nothing for it", () => {
+  const { threadsDir, index, catchUp } = open();
+  new Thread(threadsDir, A).add(NOW - 10 * 86_400_000, user('plain words '.repeat(2000)));
+  catchUp(A);
+  const row = index.db.prepare('SELECT id, len FROM rows WHERE z IS NOT NULL ORDER BY len DESC LIMIT 1').get() as { id: number; len: number };
+  assert.ok(index.rowText(row.id)!.raw.length > 10_000);
+  const sizes: number[] = [];
+  const inflate = zlib.inflateRawSync;
+  zlib.inflateRawSync = ((buf: zlib.InputType, o?: zlib.ZlibOptions) => (sizes.push(o?.maxOutputLength ?? Infinity), inflate(buf, o))) as typeof zlib.inflateRawSync;
+  try {
+    index.db.prepare('UPDATE rows SET len = 100 WHERE id = ?').run(row.id);
+    assert.throws(() => index.rowText(row.id), /runs past the 100 characters recorded for it/);
+    assert.ok(sizes.every((n) => n <= 364), `at most 3 bytes a character: ${sizes}`);
   } finally {
     zlib.inflateRawSync = inflate;
   }

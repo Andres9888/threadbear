@@ -1410,7 +1410,7 @@ export class ArchiveIndex {
    * each period, its threads with what Convex holds of each and its num;
    * then `buildSeq` goes up. `{ wait }`: held for that long yet.
    */
-  buildSnapshot(periods: Period[]): BuildSnapshot | { wait: number } {
+  buildSnapshot(periods: Period[], leaveOut: ReadonlySet<string> = new Set()): BuildSnapshot | { wait: number } {
     const held = this.holdLeft();
     if (held !== undefined) return { wait: held };
     this.forgetGone();
@@ -1434,6 +1434,9 @@ export class ArchiveIndex {
           // `redo` or `again` the upload hasn't dropped yet): what Convex
           // holds of it isn't what the index holds now (rule (b)).
           if (!wholeFile(t.size) || t.redo !== null || t.again) continue;
+          // Something still to read for it, in the worker or the main
+          // thread (the rule's (d), archive-build.ts): left out, as above.
+          if (leaveOut.has(t.id)) continue;
           threads.push({ n, id: t.id, from: firstOwnSeq(t.moved_in), through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });
@@ -1893,7 +1896,18 @@ function nextLineEnd(fd: number, from: number, to: number): number {
  * (its length as kept, in UTF-16 units) sizes the output, where zlib's
  * 16 KiB pieces, joined at the end, each a malloc of its own, left a
  * build of a big month holding about 30 MiB more of the process (A4).
+ * Never more than the row can hold (3 bytes a unit) or INFLATE_MAX, and
+ * never a piece over INFLATE_PIECE: a row whose text runs past what's
+ * recorded (a corrupt row) throws, and allocates nothing for it.
  */
+const INFLATE_PIECE = 1 << 20;
+const INFLATE_MAX = 512 << 20;
 function inflateText(z: Uint8Array, len: number): string {
-  return zlib.inflateRawSync(z, { chunkSize: Math.max(1024, len + 64) }).toString('utf8');
+  const max = Math.min(INFLATE_MAX, Math.max(0, len) * 3 + 64);
+  try {
+    return zlib.inflateRawSync(z, { chunkSize: Math.min(INFLATE_PIECE, Math.max(1024, len + 64)), maxOutputLength: max }).toString('utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new Error(`a row's text runs past the ${len} characters recorded for it`);
+    throw e;
+  }
 }
