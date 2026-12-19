@@ -3363,7 +3363,7 @@ thread a question, steer it, answer the ones that need you, start new
 ones, and see how they're all getting on.
 
 The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
-(when enabled) and **Projects**, with a big **New** in the middle. With Tasks
+(when enabled) and **Projects**, with a round **New** beside it. With Tasks
 on, **New** asks whether you want a new thread or a new task. It hides while you search.
 In the sample app, **Settings** is where you can **Leave the demo**.
 
