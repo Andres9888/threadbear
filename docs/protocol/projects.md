@@ -558,7 +558,7 @@ restricted mutations until updated.
 A schedule sends a message at a set time, once (`at`) or over and over
 (`cron`), like Convex's scheduled functions and crons. It either sends to
 a thread that already exists or starts a new thread each time. They're
-kept in `schedules.json` in the data dir. With scheduleRunLog on, its
+kept in `schedules.json` in the data dir. Its
 top-level `history` holds recent outcomes by schedule id and creation time.
 Only `schedules.history` reads them for the desktop. They never go into the
 schedule records, sync writes or `schedules.updated`.

@@ -110,7 +110,6 @@ function idleThread(h: ReturnType<typeof makeHarness>) {
 
 test('schedule history keeps distinct outcomes across restarts, separate from the list', async () => {
   const h = makeHarness();
-  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { scheduleRunLog: true } }));
   const { sched } = setup(h);
   const sc = await sched.create({ text: 'Check', cron: '@daily', accountId: 'claude-3' });
   const history = (scheduler: Scheduler) => scheduleMethods(scheduler)['schedules.history']({ scheduleId: sc.id });
@@ -134,7 +133,6 @@ test('schedule history keeps distinct outcomes across restarts, separate from th
 
 test('schedule history retains the newest 100 observed results, and never follows a reused id', async () => {
   const h = makeHarness();
-  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { scheduleRunLog: true } }));
   const backend = fakeBackend(h.clock, [LAPTOP, MINI]);
   const sched = backendScheduler(h);
   try {

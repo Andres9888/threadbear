@@ -2019,8 +2019,8 @@ The Scheduled view lists them under Active, Paused and Done, with
 when each runs next. One that starts a new thread each time keeps the
 pool the composer was on when you made it, so each run starts on
 whichever of that pool's logins it would pick then. Its model and effort
-start as the composer's too. To change any of them, click it in the list:
-its editor's Model opens the same model picker as the message box, with
+start as the composer's too. To change them, click the schedule and open
+**Settings**. **Model** opens the same picker as the message box, with
 its pools, logins, models and effort. In a pool with logins of several
 kinds, each run starts on the kind you picked its model under. A schedule with a named pool and
 model falls back to another model in that pool when the selected one runs
@@ -2032,8 +2032,8 @@ folded one shows how many are under it. Its page
 says what's coming up next with a few numbers: how many are on, due in the
 next day, repeating, set by threads, paused, and how often they've run.
 
-With the **Schedule run log** experiment on, click a schedule to see the
-last 100 attempts this runner saw, newest first. Filter by **Sent**,
+On desktop, click a schedule to open its **Run log**. It shows the last
+100 attempts this runner saw, newest first. Filter by **Sent**,
 **Skipped** or **Failed**. **Sent** means the message reached a thread,
 which may still be working. Open it to see the result. **Details** shows
 the time and the reason a message didn't go out. The log starts with the

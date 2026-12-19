@@ -280,7 +280,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   reply reaches it, and when an email held it back there, from its
   runner's notes, read on from the last one seen), read from your Convex backend every 15 seconds
   while one is busy (every five minutes once it's quiet),
-  `schedules.json`, the schedules and, with Schedule run log on, up to 100
+  `schedules.json`, the schedules and up to 100
   recent outcomes per schedule seen here (times, results, thread ids and
   short reasons for skips or failures). This history stays on this Mac.
   Also `schedule-ceilings.json`, for each schedule here that sends to a thread,

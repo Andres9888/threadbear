@@ -11,7 +11,6 @@
 // its own file up once, keeps a live copy of the whole table (and a copy on
 // disk for when the backend can't be reached), and sends only its own,
 // each run taken with a claim first so it's sent once.
-import { experimentOn } from './experiments.ts';
 import { screensOn, withScreens } from './runner-screens.ts';
 import type { ScreenInfo } from './screen.ts';
 import { CheckRefused, type CheckCard } from './patch-trust.ts';
@@ -878,8 +877,7 @@ export class Scheduler {
   start(): void {
     if (this.refuse) return;
     const saved = readJsonSync<{ version?: number; schedules?: ScheduleRecord[]; history?: ScheduleHistory[] }>(this.file);
-    const logRuns = experimentOn(this.home, 'scheduleRunLog');
-    if (logRuns && Array.isArray(saved?.history)) {
+    if (Array.isArray(saved?.history)) {
       for (const entry of saved.history) {
         if (entry && Array.isArray(entry.runs)) {
           const runs = entry.runs.filter((r) => typeof r?.at === 'string' && typeof r.outcome === 'string').slice(0, MAX_HISTORY);
@@ -901,7 +899,7 @@ export class Scheduler {
         delete s.runRequestedAt;
       }
       this.setItem(s.id, s);
-      if (logRuns) this.rememberOutcome(s);
+      this.rememberOutcome(s);
       // The backend's copy from last time: one missing from its first
       // snapshot now was deleted while this runner was away.
       if (copy && this.syncOn) this.shown.add(s.id);
@@ -1248,7 +1246,6 @@ export class Scheduler {
 
   listHistory(id: string): Outcome[] {
     const rec = this.mustGet(id);
-    if (!experimentOn(this.home, 'scheduleRunLog')) return rec.lastRun ? [rec.lastRun] : [];
     return [...this.rememberOutcome(rec)];
   }
 
@@ -1735,7 +1732,7 @@ export class Scheduler {
     this.notMidCheck(rec);
     const res = await this.send(rec, true, this.keptFor(rec), undefined, by);
     if (res.outcome !== 'sent') {
-      if (experimentOn(this.home, 'scheduleRunLog')) this.changed();
+      this.changed();
       throw new RpcError(ErrorCode.other, res.note ?? "Couldn't run it.");
     }
     // A one-off run now has used its time: that slot isn't due again.
@@ -2681,12 +2678,9 @@ export class Scheduler {
     const stored = [...this.items.values()];
     const version = this.mode === 'backend' ? 2 : 1;
     try {
-      const enabled = experimentOn(this.home, 'scheduleRunLog');
-      if (enabled) {
-        for (const id of this.history.keys()) if (!this.items.has(id)) this.history.delete(id);
-        for (const rec of stored) this.rememberOutcome(rec);
-      } else this.history.clear();
-      const history = enabled ? [...this.history.values()] : undefined;
+      for (const id of this.history.keys()) if (!this.items.has(id)) this.history.delete(id);
+      for (const rec of stored) this.rememberOutcome(rec);
+      const history = [...this.history.values()];
       atomicWriteFileSync(this.file, `${JSON.stringify({ version, schedules: stored, history }, null, 2)}\n`);
       this.saveFailed = false;
     } catch (e) {
