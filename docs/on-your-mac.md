@@ -1687,21 +1687,20 @@ on that page (`desktop/gpui/src/agent_browser.rs`). Only the link goes there, an
 web address.
 
 When Google Chrome is your default browser and is running, a web link's
-right-click menu asks Chrome for its open windows (each one's id, whether
-it's incognito, and its title) by running `/usr/bin/osascript` with a
-fixed script, which macOS asks you to allow the first time
-(`desktop/gpui/src/open_gate.rs`, `chrome_window_listing`). With more than
-one window, it reads each profile's newest session file
-(`~/Library/Application Support/Google/Chrome/<profile>/Sessions/Session_*`)
-for the window ids in it, to put each window under its profile's name, and
-keeps nothing else from it; the profiles' names come from Chrome's
-`Local State` (`~/Library/Application Support/Google/Chrome/Local State`).
-Choosing a window runs a second fixed script with the link and the
-window's id as its arguments, opening the link as a new tab there, only
-ever for a web address and only while Chrome is running. If Chrome can't
-be asked (you haven't allowed it yet, or said no), the menu reads `Local State` for the
-profiles with a window open, their names and account pictures, and offers
-"Open in Chrome: <profile>" instead. Choosing one runs
+right-click menu asks BrowserBear, over that same socket, for Chrome's
+open windows in the profiles it's in: each window's profile name and
+email, and its tabs' titles, addresses and icons (from Chrome's own icon
+cache, through BrowserBear's extension). It waits a quarter of a second at
+most, and keeps nothing once the menu closes
+(`desktop/gpui/src/agent_browser.rs`, `chrome_windows`). With more than
+one window, the menu lists them. Choosing one asks BrowserBear to open the
+link as a new tab in that window and bring it forward, only ever for a web
+address; if it can't, the link goes to your default browser. Threadbear
+doesn't read Chrome's own files for this: macOS keeps other apps out of
+them. Without BrowserBear, the menu reads Chrome's `Local State`
+(`~/Library/Application Support/Google/Chrome/Local State`) where the
+system allows it, for the profiles with a window open, their names and
+account pictures, and offers "Open in Chrome: <profile>" instead. Choosing one runs
 `/usr/bin/open -na "Google Chrome" --args --profile-directory=<profile> <link>`,
 only ever for a web address. Nothing else of Chrome's is read.
 
