@@ -1164,7 +1164,7 @@ mod tests {
             ),
             window("Alex", 3, many),
         ]);
-        let offer = ChromeOffer::new(true, Some(list.clone()), Vec::new);
+        let offer = ChromeOffer::new(true, Some(list), Vec::new);
         let menu = web_link_menu(Some("Google Chrome"), &offer, WebLinkAction::Browser);
         assert_eq!(
             titles(menu.clone()),
@@ -1243,7 +1243,7 @@ mod tests {
             ChromeOffer::new(true, None, || profiles()[..1].to_vec()),
             ChromeOffer::Nothing
         );
-        let mut two = one.clone();
+        let mut two = one;
         two.windows.push(window("Work", 2, vec![]));
         assert_eq!(
             ChromeOffer::new(false, Some(two), profiles),
