@@ -364,6 +364,40 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   assert.equal((await call({ edit: [{ task: before.id, type: 'question', answer: 'Yes, in 1.1', state: 'done' }] })).isError, undefined);
 });
 
+// Task numbers are per project. 19 Dec 2026: a thread in no project listed
+// Unfiled, the librarian put it in Threadbear, and its update_tasks of #4
+// with no project changed Threadbear's #4, a done task, instead.
+test('a bare #number is refused when the default project moved since the thread listed tasks', async () => {
+  const store = new ProjectTaskStore({ home: tmpDir(), on: () => true, workspace: () => true, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => true, publish: () => {} });
+  let me: Record<string, unknown> = { projects: [] };
+  const control = { get: () => Promise.resolve(me) } as unknown as Parameters<typeof buildThreadbearTools>[0];
+  const projects = { find: (q: string) => Promise.resolve(q === 'p_tb' || q === 'Threadbear' ? { id: 'p_tb', title: 'Threadbear' } : undefined) } as unknown as Parameters<typeof buildThreadbearTools>[4];
+  const tools = buildThreadbearTools(control, 'mover', Date.now, undefined, projects, undefined, { tasks: () => taskRouter(store, () => undefined, { draining: () => false }) });
+  const call = (name: string, input: Record<string, unknown>) => (tools.find((t) => t.name === name) as unknown as { handler(p: Record<string, unknown>, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }).handler(input, {});
+  const errand = store.create({ title: 'Fix the bike brakes', by: 'you', projectId: 'unfiled' });
+  const theirs = store.create({ title: 'Move the boards', by: 'you', projectId: 'p_tb', state: 'done' });
+  assert.equal(errand.number, theirs.number);
+  const ref = `#${errand.number}`;
+  // The header says which scope a list with no project is.
+  const listed = await call('list_tasks', {});
+  assert.match(listed.content[0].text, /^\(No project given and this thread is in none, so Unfiled\. #numbers are per project\.\)\nUnfiled's tasks:/);
+  me = { projects: [{ id: 'p_tb', title: 'Threadbear' }] };
+  const r = await call('update_tasks', { edit: [{ task: ref, due: '2026-12-20' }] });
+  assert.equal(r.isError, true, r.content[0].text);
+  assert.match(r.content[0].text, /ambiguous.*Unfiled's tasks.*uses Threadbear.*"Fix the bike brakes".*"Move the boards".*"unfiled" or "Threadbear"/s);
+  assert.equal(store.get(theirs.id)!.due, undefined);
+  assert.equal(store.get(errand.id)!.due, undefined);
+  // Naming the project works, and becomes where its numbers are read.
+  assert.equal((await call('update_tasks', { project: 'unfiled', edit: [{ task: ref, due: '2026-12-20' }] })).isError, undefined);
+  assert.equal(store.get(errand.id)!.due, '2026-12-20');
+  assert.equal((await call('update_tasks', { edit: [{ task: ref, due: '2026-12-21' }] })).isError, true);
+  // Ids are never ambiguous, and listing again moves the scope.
+  assert.equal((await call('update_tasks', { edit: [{ task: errand.id, due: '2026-12-22' }] })).isError, undefined);
+  assert.match((await call('list_tasks', {})).content[0].text, /^\(No project given, so this thread's project, Threadbear\./);
+  assert.equal((await call('update_tasks', { edit: [{ task: ref, comment: 'Checked' }] })).isError, undefined);
+  assert.equal(store.get(errand.id)!.due, '2026-12-22');
+});
+
 // The receipt is a desktop overlay, read from the same activity as the
 // task drawer. A comment from the user must not become an agent reply.
 test('the agent follows a standalone task and leaves an attributable update', async () => {

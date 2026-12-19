@@ -254,6 +254,21 @@ const ID_LIST_TIMEOUT_MS = 2000;
 // Other Macs' threads come from the backend, which can take longer.
 const ID_REMOTE_TIMEOUT_MS = 5000;
 
+// Where each thread last read tasks by #number: the scope of its last
+// list_tasks, or of an update_tasks that named its project. Numbers are per
+// project, so a bare #N must mean the same scope there as in update_tasks.
+// 19 Dec 2026: a thread listed Unfiled (it was in no project), the librarian
+// then put it in Threadbear, and its update_tasks of #4, #19 and #23 with no
+// project landed on Threadbear's done tasks. Kept here, not in the tools, as
+// a Codex thread's tools may be built again; the oldest go past the cap.
+const numbersReadIn = new Map<string, { id: string; title: string }>();
+const NUMBERS_READ_MAX = 500;
+function noteNumbersReadIn(threadId: string, scope: { id: string; title: string }): void {
+  numbersReadIn.delete(threadId);
+  numbersReadIn.set(threadId, { id: scope.id, title: scope.title });
+  if (numbersReadIn.size > NUMBERS_READ_MAX) numbersReadIn.delete(numbersReadIn.keys().next().value!);
+}
+
 // A promise that fails with `why` if it hasn't settled within `ms`. What it
 // waits on isn't stopped: a request to a runner stays pending until that
 // connection answers or closes (RunnerClient.call has no time limit).
@@ -2283,12 +2298,14 @@ export function buildThreadbearTools(
   // tool descriptions entirely on runners using only Project tasks.
   const workspaceFields = <T extends Record<string, z.ZodOptional<z.ZodTypeAny>>>(fields: T): T => workspace ? fields : {} as T;
   const belongs = (t: ProjectTask, id: string) => id === 'unfiled' ? !listMemberships(t).length : listMemberships(t).includes(id);
-  const taskProject = async (q: string | undefined): Promise<{ id: string; title: string }> => {
+  // With no project given, both task tools use the thread's own project,
+  // or Unfiled in none; byDefault says which, for list_tasks' header.
+  const taskProject = async (q: string | undefined): Promise<{ id: string; title: string; byDefault?: string }> => {
     if (workspace && q === 'unfiled') return { id: 'unfiled', title: 'Unfiled' };
     if (q) return project(q);
     const mine = (await control.get(selfId)).projects ?? [];
-    if (workspace && !mine.length) return { id: 'unfiled', title: 'Unfiled' };
-    if (mine.length === 1) return { id: mine[0].id, title: mine[0].title };
+    if (workspace && !mine.length) return { id: 'unfiled', title: 'Unfiled', byDefault: 'No project given and this thread is in none, so Unfiled.' };
+    if (mine.length === 1) return { id: mine[0].id, title: mine[0].title, byDefault: `No project given, so this thread's project, ${mine[0].title}.` };
     throw new Error(mine.length ? `This thread is in ${mine.length} projects (${mine.map((p) => p.title).join(', ')}): say which with project.` : 'This thread is in no project: join_project first, or say which with project.');
   };
   // What the user themselves said this turn (the message that opened it and
@@ -2361,7 +2378,9 @@ export function buildThreadbearTools(
                 ...(page?.items.slice(-25).map(i => i.createdAt + ' ' + i.by + ' ' + i.kind + ' ' + i.body) ?? [])].join('\n');
             }
             const p = await taskProject(q);
-            return taskLines(await taskStore.list({ projectId: p.id, all: all === true }), p.title, all === true, workspace);
+            noteNumbersReadIn(selfId, p);
+            const lines = taskLines(await taskStore.list({ projectId: p.id, all: all === true }), p.title, all === true, workspace);
+            return p.byDefault ? `(${p.byDefault} #numbers are per project.)\n${lines}` : lines;
           }),
         ),
         tool(
@@ -2380,6 +2399,22 @@ export function buildThreadbearTools(
           },
           handle(async ({ project: q, add, edit }) => {
             const p = await taskProject(q);
+            // A bare #N means the scope this thread last read numbers in, so
+            // one that has moved since is refused rather than guessed.
+            const read = numbersReadIn.get(selfId);
+            const bare = [...(edit ?? []).flatMap((e) => [e.task, e.parent]), ...(add ?? []).map((a) => a.parent)].find((r): r is string => typeof r === 'string' && /^#?\d+$/.test(r.trim()));
+            if (!q && bare && read && read.id !== p.id) {
+              const named = async (id: string) => (await taskStore.find(bare.trim(), id).catch(() => undefined))?.title;
+              const was = await named(read.id);
+              const now = await named(p.id);
+              const which = (s: { id: string; title: string }) => (s.id === 'unfiled' ? 'unfiled' : s.title);
+              throw new Error(
+                `${bare} is ambiguous: you last listed ${read.title}'s tasks, but with no project update_tasks uses ${p.title}. ` +
+                  `${read.title} ${bare} is ${was ? `"${was}"` : 'not there'}; ${p.title} ${bare} is ${now ? `"${now}"` : 'not there'}. ` +
+                  `Say project ("${which(read)}" or "${which(p)}"), or use task ids. Nothing was changed.`,
+              );
+            }
+            if (q) noteNumbersReadIn(selfId, p);
             const made: ProjectTask[] = [];
             const ref = async (r: string | null | undefined): Promise<string | null | undefined> => {
               if (r === undefined || r === null) return r;

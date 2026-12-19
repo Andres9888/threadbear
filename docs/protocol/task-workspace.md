@@ -216,6 +216,14 @@ add or edit and comment on edit in update_tasks. Edits link the current thread.
 update_tasks' `due` asks agents to set it when the user gives a deadline
 ("by Friday"), so the desktop Tasks badge counts it once it's due.
 
+With no project, both tools use the thread's project, or Unfiled when it's
+in none, and list_tasks' first line says so. Task numbers are per project,
+so update_tasks refuses a bare `#N` with no project when that default isn't
+where the thread last read numbers (its last list_tasks, or an update_tasks
+naming a project), naming the task under that number in each, and changes
+nothing. 19 Dec 2026: a thread listed Unfiled, the librarian put it in
+Threadbear, and its edits of #4, #19 and #23 landed on Threadbear's.
+
 The librarian skips unstarted Backlog and Up next tasks in stale cleanup.
 Its automatic closures have the librarian as author and include the reason
 as a comment. A task removed from its original project is never judged
