@@ -28,12 +28,12 @@ const FOOT = /\n\nVoice check: [^\n]*\nowner-said ([\w-]{1,80}) (\d{1,15}) (\d{1
 const BLOCK_HEAD = '\n\nIts check found this:';
 const CONTEXT = 'threadbear-owner-said-v2\n';
 // As many lines as a spoken request has, each no longer than one is.
-export const OWNER_SAID_MAX = 20;
-export const OWNER_SAID_CHARS = 400;
+const OWNER_SAID_MAX = 20;
+const OWNER_SAID_CHARS = 400;
 const META_BYTES = 64 * 1024;
 // A check's output waits for its run to be sent (a busy thread, a restart);
 // past this its words are an old request's, offered rather than added.
-export const OWNER_SAID_LIFE_MS = 60 * 60_000;
+const OWNER_SAID_LIFE_MS = 60 * 60_000;
 // The message's clock and the check's are the same Mac's, a moment apart.
 const CLOCK_SLOP_MS = 60_000;
 
