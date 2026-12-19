@@ -494,14 +494,14 @@ export class ArchiveIndex {
 
   // A change. FTS5's own rows can have ids past 2^53, and a statement's
   // last insert id would be read as a number, which throws.
-  private write(sql: string, ...params: (string | number | null | Uint8Array)[]): void {
+  private write(sql: string, ...params: (string | number | null | Uint8Array)[]): { changes: number | bigint } {
     let st = this.writes.get(sql);
     if (!st) {
       st = this.db.prepare(sql);
       st.setReadBigInts(true);
       this.writes.set(sql, st);
     }
-    st.run(...params);
+    return st.run(...params);
   }
 
   private row(id: string): ThreadRow | undefined {
@@ -1227,8 +1227,22 @@ export class ArchiveIndex {
    * further back, or read again once more).
    */
   clearRedo(id: string, redo: number | undefined, again = 0): void {
-    if (redo !== undefined) this.write('UPDATE threads SET redo = NULL WHERE id = ? AND redo >= ?', id, redo);
-    if (again) this.write('UPDATE threads SET again = 0 WHERE id = ? AND again = ?', id, again);
+    this.db.exec('BEGIN');
+    try {
+      let cleared = false;
+      if (redo !== undefined) cleared = Number(this.write('UPDATE threads SET redo = NULL WHERE id = ? AND redo >= ?', id, redo).changes) > 0;
+      if (again) cleared = Number(this.write('UPDATE threads SET again = 0 WHERE id = ? AND again = ?', id, again).changes) > 0 || cleared;
+      // Nothing owed any more: a build takes it again (buildSnapshot), so a
+      // period built while it was left out is touched, to be built again.
+      const t = cleared ? (this.read('SELECT t.n, t.sent, t.moved_in, t.redo, t.again, c.through FROM threads t JOIN confirmed c ON c.id = t.id WHERE t.id = ?').get(id) as { n: number; sent: number; moved_in: number; redo: number | null; again: number; through: number } | undefined) : undefined;
+      if (t && t.redo === null && !t.again) this.touchSeqs(t.n, firstOwnSeq(t.moved_in), Math.min(t.through, t.sent));
+      this.flushTouch();
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.touched.clear();
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   /**

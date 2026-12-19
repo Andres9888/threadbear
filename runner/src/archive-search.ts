@@ -33,17 +33,17 @@ import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
 import type { BuildResult, BuildStep } from './archive-build.ts';
+import { keepFolder } from './archive-keep.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
 
 export type ArchiveRequest = { id: number } & (
-  | { kind: 'init'; dbFile: string; threadsDir: string }
+  | { kind: 'init'; dbFile: string; threadsDir: string; exclude?: string[] }
   | { kind: 'values'; values: string[] }
   | { kind: 'threads'; threads: { id: string; cuts: Cut[] }[]; hold?: string[] }
   | { kind: 'update'; threads: { id: string; cuts: Cut[] }[] }
   | { kind: 'drop'; threadId: string }
   | { kind: 'exclude'; threadId: string }
-  | { kind: 'excluded' }
   | { kind: 'catchUp'; threadId: string; cuts: Cut[]; maxMs: number }
   | { kind: 'search'; options: SearchOptions }
   | { kind: 'range'; threadId: string; fromSeq: number; toSeq: number; maxChars: number; charOffset: number }
@@ -151,8 +151,8 @@ class Side {
     this.onLost = onLost;
   }
 
-  /** Starts it: loaded, `first` posted (its secret values), then `init` answered. Throws when it didn't, or was stopped meanwhile. */
-  async start(first: Ask[], init: Ask): Promise<void> {
+  /** Starts it: loaded, `first` posted (its secret values), then `init` answered (its answer returned). Throws when it didn't, or was stopped meanwhile. */
+  async start<T = unknown>(first: Ask[], init: Ask): Promise<T> {
     // Box mode's gate (spawn-gate.ts) holds the main thread's processes
     // only: main.ts makes no index there, and no worker starts past it.
     if (spawnGateInstalled()) throw new Error(BOX_REFUSED);
@@ -197,7 +197,7 @@ class Side {
       });
       still();
       for (const a of first) worker.postMessage({ ...a, id: 0 });
-      await this.send(init, 60_000);
+      const got = await this.send<T>(init, 60_000);
       still();
       this.ready = true;
       this.failures = 0;
@@ -205,11 +205,15 @@ class Side {
       // What was posted while it started (newer values, an exclude, a
       // drop): after `first` and init, in order, so nothing older wins.
       for (const a of this.early.splice(0)) worker.postMessage({ ...a, id: 0 });
+      return got;
     } catch (e) {
-      this.early.length = 0;
       // Stopped on purpose isn't a failure, and leaves the next start alone.
       if (!this.stopped.has(worker)) this.failed((e as Error).message);
-      if (this.worker === worker) this.worker = undefined;
+      // Only this start's: a stop meanwhile may have let another begin.
+      if (this.worker === worker) {
+        this.early.length = 0;
+        this.worker = undefined;
+      }
       await worker.terminate().catch(() => undefined);
       throw e;
     }
@@ -830,7 +834,12 @@ export class ArchiveSearch implements ArchiveToolControl {
         if (this.closed || !this.on() || !this.writing) return;
         fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
         this.valuesKey = '';
-        await this.index.start([values()], init);
+        // Every thread the main thread holds private goes with init, and the
+        // worker records each (its excluded table) before it answers: one
+        // excluded while no worker ran, or whose exclude was lost with a
+        // start that failed, is out of the index (and dropped from Convex)
+        // before anything can read it. Its answer is the worker's whole list.
+        const had = await this.index.start<string[]>([values()], { ...init, exclude: [...this.excluded] });
         // The values now, whatever was sent while it started: valuesKey
         // names only a set this worker has had since it was ready.
         this.valuesKey = '';
@@ -838,7 +847,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         // A worker started again, its database maybe made again: the
         // uploader's marks are read again and given to it before more goes.
         this.uploader?.forgetMarks();
-        this.excluded = new Set([...this.excluded, ...(await this.index.call<string[]>({ kind: 'excluded' }, 30_000))]);
+        this.excluded = new Set([...this.excluded, ...had]);
       } finally {
         // Not started (or stopped meanwhile): the lock waits for the next try, not held through the backoff.
         if (!this.index.ready) this.unlock();
@@ -848,10 +857,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     }
     if (!this.query.ready && Date.now() >= this.query.retryAt && (this.index.ready || !this.writing)) {
       if (this.closed || !this.on()) return;
-      await this.query.start([values()], init);
+      const had = await this.query.start<string[]>([values()], init);
       this.valuesKey = '';
       this.sendValues();
-      if (!this.writing) this.excluded = new Set([...this.excluded, ...(await this.query.call<string[]>({ kind: 'excluded' }, 30_000))]);
+      if (!this.writing) this.excluded = new Set([...this.excluded, ...had]);
     }
   }
 
@@ -1063,18 +1072,6 @@ function privateDir(dir: string, isPrivateFolder: (cwd: string) => boolean, main
     // Not a repo, or not there now: the folder itself.
   }
   return main !== dir && isFolderPrivate(main, isPrivateFolder);
-}
-
-/**
- * A `--keep` folder, looked at before a build starts: made 0700 if new; one
- * that isn't a folder, can't be made, or (where there are modes) others can
- * open is refused, saying why.
- */
-function keepFolder(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.statSync(dir);
-  if (!st.isDirectory()) throw new Error(`${dir} isn't a folder`);
-  if (process.platform !== 'win32' && st.mode & 0o077) throw new Error(`${dir} can be opened by others (mode ${(st.mode & 0o777).toString(8)}); make it 0700 first`);
 }
 
 /**

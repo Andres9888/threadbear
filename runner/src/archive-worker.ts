@@ -161,7 +161,10 @@ function open(req: Extract<ArchiveRequest, { kind: 'init' }>): void {
 function answer(req: ArchiveRequest): unknown {
   if (req.kind === 'init') {
     open(req);
-    return undefined;
+    // The main thread's private threads, recorded before anything else is
+    // answered (archive-search.ts begin()); the whole list back.
+    if (role === 'index') for (const id of req.exclude ?? []) index!.exclude(id);
+    return index!.excludedIds();
   }
   if (req.kind === 'values') {
     known ??= new KnownValues({ env: {}, folders: false });
@@ -210,8 +213,6 @@ function answer(req: ArchiveRequest): unknown {
       looks.stop(req.threadId);
       statusDue = true;
       return undefined;
-    case 'excluded':
-      return index.excludedIds();
     case 'search':
       return index.search(req.options);
     case 'range':

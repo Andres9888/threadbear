@@ -1021,7 +1021,9 @@ stops offering Agent Archive's thread search.
      updates the main thread hasn't posted to the worker yet (the upload
      has the same exposure); and `sendValues` may start a look at the
      folders it doesn't wait for, when the sweep crosses the refresh time
-     (as the uploader does); a
+     (as the uploader does); and one `valuesKey` stands for what both
+     workers were sent (they never differ for long, as each start sends
+     the values again); a key per worker would make the rule local; a
      planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is
      also to build; the uploader now waits on the index taking each of

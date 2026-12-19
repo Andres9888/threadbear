@@ -956,6 +956,86 @@ test('a value learned while the index worker boots reaches it: the upload and a 
   }
 });
 
+// A thread made private while the index worker is down (its exclude goes
+// nowhere), or while it starts and the start fails (its exclude held, then
+// dropped): the next worker records it before it answers anything.
+for (const when of ['down', 'a start that fails'] as const) {
+  test(`a thread made private while the index worker is ${when} is out of it once it starts: its rows, a build at once, and Convex`, async () => {
+    const home = tmpDir();
+    const threadsDir = path.join(home, 'threads');
+    new Thread(threadsDir, A).add(user('alpha words'), turnEnd);
+    new Thread(threadsDir, B).add(user('bravo words'), turnEnd);
+    const known = new KnownValues({ env: {}, folders: false });
+    const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+    const be = new FakeBackend();
+    const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) };
+    const privateNow = new Set<string>();
+    const s = new ArchiveSearch({
+      home,
+      log: nullLogger,
+      on: () => true,
+      known,
+      scrub: (t) => t,
+      threads: () => [...recs.values()],
+      thread: (id) => recs.get(id),
+      isPrivate: (id) => privateNow.has(id),
+      ids: () => [...recs.keys()],
+      text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+      limits: { tickMs: 3_600_000 },
+    });
+    type Side = { ready: boolean; start: (first: unknown[], init: unknown) => Promise<unknown>; stop: (why: string) => Promise<void>; call: <T>(ask: unknown, ms: number) => Promise<T> };
+    const inner = s as unknown as { index: Side; exclude: (id: string) => void; ensure: () => Promise<void> };
+    try {
+      s.start();
+      await until(async () => {
+        await s.uploadNow();
+        return (be.stored.get(A)?.throughSeq ?? -1) >= 1 && (be.stored.get(B)?.throughSeq ?? -1) >= 1;
+      }, 'uploaded');
+      await inner.index.stop('a test');
+      const start = inner.index.start.bind(inner.index);
+      let starts = 0;
+      let built: Promise<BuildResult> | undefined;
+      const keep = path.join(tmpDir(), 'kept');
+      inner.index.start = (first, init) => {
+        const p = start(first, init);
+        if (starts++ === 0 && when === 'a start that fails') {
+          privateNow.add(B);
+          inner.exclude(B);
+          void inner.index.stop('stopped while it started');
+          return p;
+        }
+        // A build the moment it's ready, before anything else the start does.
+        return p.then((r) => ((built = s.build({ keep })), r));
+      };
+      if (when === 'down') {
+        privateNow.add(B);
+        inner.exclude(B);
+      }
+      await until(async () => {
+        await inner.ensure();
+        return inner.index.ready;
+      }, 'started again');
+      assert.equal(starts, when === 'down' ? 1 : 2);
+      const r = await built!;
+      assert.ok('periods' in r, JSON.stringify(r));
+      const p = r.periods.find((x) => !x.empty)!;
+      const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
+      assert.deepEqual([...((await seg.lookup('bravo'))?.hi ?? [])], [], 'the build holds nothing of it');
+      assert.deepEqual([...((await seg.lookup('alpha'))?.hi ?? [])], [1]);
+      const st = await inner.index.call<{ threads: { id: string }[]; excluded: string[] }>({ kind: 'uploadState' }, 30_000);
+      assert.ok(st.excluded.includes(B), "in the worker's excluded table");
+      assert.ok(!st.threads.some((t) => t.id === B), 'its rows gone');
+      await until(async () => {
+        await s.uploadNow();
+        return !be.stored.has(B) && be.texts(B).size === 0;
+      }, 'its text dropped from Convex');
+      assert.ok(be.stored.has(A));
+    } finally {
+      await s.close();
+    }
+  });
+}
+
 // The end of a build: the look at the folders that's due is waited for, and
 // only then the private sweep and the values sent, in that order.
 for (const what of ['a thread made private while the values settle', 'a look at the folders due at the end, finding a new value'] as const) {

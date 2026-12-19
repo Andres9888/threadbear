@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isLeftOutNote, type ArchiveIndex, type BuildSnapshot, type Hole } from './archive-index.ts';
 import type { Period } from './archive-periods.ts';
+import { keepFolder } from './archive-keep.ts';
 import { PART_BYTES } from './archive-segment.ts';
 import { SegmentWriter, type SegmentStats } from './archive-segment-build.ts';
 import { SCRUB_RULES_VERSION } from './redaction.ts';
@@ -274,15 +275,15 @@ function inHole(holes: Hole[], seq: number): boolean {
   return holes.some((h) => h.from <= seq && seq <= h.to);
 }
 
-// Each file of `from` into `to` (looked at by keepFolder in archive-search.ts
-// before the build started), renamed, or across volumes written to a new
+// Each file of `from` into `to` (looked at by keepFolder before the build
+// started, and again now), renamed, or across volumes written to a new
 // file made 0600 from the start and the old one removed. True, or what went
 // wrong, with every file already moved taken out again so no part of a set
 // is left.
 function moveAll(from: string, to: string): true | string {
   const moved: string[] = [];
   try {
-    fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+    keepFolder(to);
     for (const f of fs.readdirSync(from)) {
       const src = path.join(from, f);
       const dest = path.join(to, f);

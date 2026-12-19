@@ -577,6 +577,35 @@ test('a thread with something owed to Convex (a rewind not dropped yet, a file r
   }
 });
 
+test('once the upload has done what was owed (redo, again), the days of all a build may take of the thread are touched, so a period built without it is built again', () => {
+  const o = busy();
+  o.t.add(OCT, { type: 'thread.rewound', fromSeq: 39, toSeq: 40 });
+  o.catchUp(A);
+  const st = o.index.uploadState().find((x) => x.id === A)!;
+  assert.ok(st.redo !== undefined);
+  clean(o.index);
+  o.index.clearRedo(A, st.redo);
+  assert.deepEqual(dirty(o.index), ['2026-10-01', '2026-11-01'], 'seqs 1 to 38 still there, 31 on in November');
+  clean(o.index);
+  o.index.clearRedo(A, st.redo);
+  assert.deepEqual(dirty(o.index), [], 'nothing cleared: nothing touched');
+});
+
+test('a --keep folder loosened during the build is refused as the files go in', () => {
+  const o = busy();
+  const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));
+  assert.ok(!('wait' in snap));
+  for (const p of snap.periods) for (const x of p.threads) x.num = 1;
+  const b = new SegmentBuild(o.index, snap, { dir: buildDir(o.dbFile), runnerId: 'r' });
+  while (!b.step(1000));
+  const loose = path.join(tmpDir(), 'loose');
+  fs.mkdirSync(loose);
+  fs.chmodSync(loose, 0o755);
+  const f = b.finish(loose);
+  assert.ok('failed' in f && /opened by others/.test(f.failed), JSON.stringify(f));
+  assert.deepEqual(fs.readdirSync(loose), []);
+});
+
 test('a newer move-in note touches the days of what Convex holds that is now before it, so a period built before is built again', () => {
   const o = busy();
   clean(o.index);
