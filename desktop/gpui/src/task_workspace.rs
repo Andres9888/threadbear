@@ -1548,8 +1548,11 @@ impl Threadbear {
         // The task's chip, not a copy of its words (Mike, 19 Dec): the
         // agent reads the rest, comments included, with list_tasks.
         self.start_thread_about(String::new(), window, cx);
-        let chip =
-            threadbear_core::inline_chips::task_reference(&task.id, task.number, &task.title) + " ";
+        let chip = threadbear_core::inline_chips::task_reference(
+            &task.id,
+            task.number.into(),
+            &task.title,
+        ) + " ";
         composer.update(cx, |c, cx| {
             c.insert_pieces(
                 threadbear_core::inline_chips::draft_pieces(&chip, 0),
