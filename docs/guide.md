@@ -1679,9 +1679,22 @@ the top, not into a second row.
 ## Tasks
 
 With the Tasks experiment on, choose **Tasks** on the left to see work
-across projects in one list, the task added last at the top. Filter by
-project, tag or **No project** on the left; the numbers beside the bear
-count what that filter shows. In the desktop list, one, two or three bars
+across projects in one list, the task added last at the top. Under **All
+tasks** on the left are your views, then your projects; the numbers beside
+the bear count what the one you picked shows.
+
+A view is a list you make by saying what it shows. Click **New view**, say
+or type something like "high priority with no due date" and press Return.
+Its conditions come up as chips above the matching tasks: click **is** to
+make it **is not**, click the values to pick others, × to take one away,
+or **＋** to add one. Name it and press **Save**. A line in amber says what
+couldn't be used. Right-click a view to rename it, change what it shows,
+duplicate or delete it, and drag views up or down to reorder them. While
+a view is open, the sort and grouping you pick are its own. You start with
+**Needs you**, **Pressing**, **Up next**, **Backlog**, **No project** and
+one view for each tag; change or delete them as you like. A view that asks
+for done tasks, or for tasks agents added, shows them whatever the filter
+menu says. In the desktop list, one, two or three bars
 beside the status circle mean low, medium or high priority. A red **!**
 means urgent. A blank space means no priority. Tags, the project and any
 due date sit to the right of the title or below it in a narrow pane.
@@ -1693,7 +1706,7 @@ overdue, due today or urgent. It's red when any are overdue, amber
 otherwise, and its tooltip gives the split. Right-click the button to choose what
 counts: overdue, due today, urgent, needs you or all open. Click a rule's
 coloured dot to make it grey, amber or red. **Show the tasks the badge counts**
-opens them in Tasks, also under **Pressing** on the left. The blue dot
+opens them in Tasks, in your **Pressing** view. The blue dot
 still means a task is ready for you; beside a number it moves to the
 button's lower corner as a star. The choice is kept on that computer.
 

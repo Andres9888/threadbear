@@ -2632,6 +2632,7 @@ async function dispatch(client, method, p) {
     case 'tasks.create':
     case 'tasks.update':
     case 'tasks.delete':
+    case 'tasks.parseView':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return taskRequest(method, p);
     // The Connectors gateway (docs/protocol/panels.md, "Connectors"): a made-up
@@ -4669,6 +4670,28 @@ function listTaskActivity(p) {
   return { items: items.filter((item) => p.taskId ? item.taskId === p.taskId : item.threadId === p.threadId) };
 }
 
+// tasks.parseView (docs/protocol/task-workspace.md, "Saved views (desktop)"):
+// a few fixed sentences in place of the runner's model, so specs know what
+// comes back. Anything else reads as nothing, with the reason the runner
+// gives then.
+const PARSED_VIEWS = {
+  'high priority with no due date': { view: { name: 'High, no date', filter: { all: [
+    { field: 'priority', op: 'is', values: ['high'] },
+    { field: 'due', op: 'is', values: ['none'] },
+  ] } }, unused: [] },
+  'backlog chores due by friday': { view: { name: 'Backlog chores', filter: { all: [
+    { field: 'list', op: 'is', values: ['Backlog'] },
+    { field: 'kind', op: 'is', values: ['chore'] },
+  ] } }, unused: ['due by friday'] },
+  'everything by project': { view: { name: 'By project', filter: { all: [] }, group: 'project' }, unused: [] },
+};
+function parseView(text) {
+  const said = typeof text === 'string' ? text.trim() : '';
+  if (!said || said.length > 500) throw rpcError(-32602, 'Say what the view shows, in 1 to 500 characters.');
+  const known = PARSED_VIEWS[said.toLowerCase().replace(/[.!?]+$/, '')];
+  return known ? structuredClone(known) : { unused: [], reason: 'Nothing in that could be read as a filter.' };
+}
+
 let projectTasks;
 function demoTasks() {
   const t = (n, title, state, extra = {}) => ({
@@ -4726,6 +4749,10 @@ function taskRequest(method, p) {
   }
   const workspace = process.env.TB_MOCK_TASK_WORKSPACE === '1';
   if (method === 'tasks.list') return { on: true, workspace, tasks: tasksOf(p.projectId) };
+  if (method === 'tasks.parseView') {
+    if (!workspace) throw rpcError(-32601, 'Unknown method tasks.parseView');
+    return parseView(p.text);
+  }
   // Gone for good, with everything under it (project-tasks-store.ts remove).
   if (method === 'tasks.delete') {
     const top = projectTasks.find((x) => x.id === p.taskId);

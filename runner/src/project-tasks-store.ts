@@ -6,6 +6,7 @@
 // sent to Convex in the background (`pending`), so the app and agents never
 // wait on the network.
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
+import { VIEW_TEXT_MAX, type ParseViewResult } from './task-views.ts';
 import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -1296,9 +1297,17 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
 // autoFill: fills in a task's fields left on automatic (`autoFields`, or
 // the older `autoTitle` for its title alone) in the background
 // (task-autofill.ts); the reply doesn't wait for it. Without one, the
-// store's (setAutoFill).
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+// store's (setAutoFill). parseView: reads a saved view's sentence with the
+// model (task-views.ts); without one, tasks.parseView says there's no model.
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: (text: string) => Promise<ParseViewResult> } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
+    // docs/protocol/task-workspace.md, "Saved views (desktop)". Changes nothing.
+    'tasks.parseView': async (p) => {
+      if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.parseView');
+      if (typeof p.text !== 'string' || !p.text.trim() || p.text.length > VIEW_TEXT_MAX) throw bad(`text must be 1 to ${VIEW_TEXT_MAX} characters.`);
+      if (!opts.parseView) return { unused: [], reason: 'No model is set up on this runner to read that.' };
+      return opts.parseView(p.text.trim());
+    },
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
       return store.on() ? { on: true, ...(store.workspace()?{workspace:true}:{}), tasks: store.list({ projectId, all: p.all === true }).map(t => store.forDisplay(t)) } : { on: false, tasks: [] };

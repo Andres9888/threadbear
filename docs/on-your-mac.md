@@ -125,7 +125,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   2026: the Mac app moves it to the Trash to take the name, unless it's
   running, when it waits for a later restart. Beside the Swift app,
   `./threadbear setup` installs the Mac app under its old name, and it
-  renames itself the same way. The GPUI app keeps its window and panel layout in `desktop-settings.json` and
+  renames itself the same way. The GPUI app keeps its window and panel layout (and the Tasks page's saved views) in `desktop-settings.json` and
   `gpui-prefs.json` in the data folder, what a click on a link in a reply
   does (its menu's Default) and the kinds of file you said always open in their app in `desktop-links.json` there, the side pane's
   folded headings in `desktop-highlights.json`, and how it shows files and
@@ -1230,6 +1230,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   (`runner/src/task-autofill.ts`). One saved in the iPhone's New task box
   does the same once the runner hears it from Convex, if it was saved in
   the last week; `tasks.json` remembers which it has done (`autoFillHeard`).
+  Making a view on the Tasks page sends the sentence you said once, with
+  your projects, tags, list names and a few task titles for each tag
+  (`tasks.parseView`); the app then filters by itself, with no model.
   It also asks for a few search words for each thread, and threads from
   before that get them in batches of 15 (title, first message and last
   reply), every 2 minutes until each has some, once.

@@ -98,7 +98,7 @@ function alwaysDueOn(d: TaskFillDeps, task: ProjectTask, fields: readonly AutoFi
 
 // One line per tag, with up to TAG_EXAMPLES titles of tasks that have it.
 const TAG_EXAMPLES = 3;
-function tagLines(tags: string[], examples: Record<string, string[]>): string[] {
+export function tagLines(tags: string[], examples: Record<string, string[]>): string[] {
   if (!tags.length) return [];
   if (!tags.some((t) => examples[t]?.length)) return ['Existing tags: ' + tags.join(', ')];
   return [

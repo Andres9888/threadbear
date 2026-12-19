@@ -63,6 +63,8 @@ pub(crate) enum TaskMenuAction {
     GroupTasks(threadbear_core::task_view::TaskGroup),
     LayTasksOut(threadbear_core::task_calendar::TaskLayout),
     ToggleShown(crate::task_workspace::Shown),
+    /// A saved view's menu, or a chip of the draft (task_views.rs).
+    View(crate::task_views::ViewAction),
     ToggleProject {
         project_id: String,
         task_id: String,
@@ -305,6 +307,9 @@ impl Threadbear {
                             &updated,
                             &optimistic,
                         );
+                        if this.tasks.workspace {
+                            this.make_starter_views_once(cx);
+                        }
                     }
                     Err(_) => {
                         if updated.is_empty() {
@@ -1210,16 +1215,9 @@ impl Threadbear {
                 self.save_settings_soon(cx);
                 cx.notify();
             }
-            TaskMenuAction::SortTasks(sort) => {
-                self.settings.saved.task_sort = Some(sort);
-                self.save_settings_soon(cx);
-                cx.notify();
-            }
-            TaskMenuAction::GroupTasks(group) => {
-                self.settings.saved.task_group = Some(group);
-                self.save_settings_soon(cx);
-                cx.notify();
-            }
+            TaskMenuAction::SortTasks(sort) => self.choose_task_order(Some(sort), None, cx),
+            TaskMenuAction::GroupTasks(group) => self.choose_task_order(None, Some(group), cx),
+            TaskMenuAction::View(action) => self.run_view_action(action, window, cx),
             TaskMenuAction::LayTasksOut(layout) => {
                 self.settings.saved.task_layout = Some(layout);
                 self.save_settings_soon(cx);

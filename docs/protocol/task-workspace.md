@@ -304,3 +304,80 @@ the card is open.
 For an existing task agents link to it and record outcomes in its history.
 New subtasks are for milestones and research under a task the user has.
 Keep routine steps and current Needs you requests in the thread.
+
+## Saved views (desktop)
+
+The Tasks page's left bar holds views the user makes: a name and a filter,
+optionally a sort and grouping of its own. All tasks is fixed at the top and
+is not a view. A view is made by saying what to show ("high priority with no
+due date"); the runner's model turns the sentence into the filter once
+(`tasks.parseView`), and the app filters the list itself from then on, with
+no model. Projects stay a section of their own below the views. There is no
+Tags section: a tag is shown by a view.
+
+```ts
+type TaskView = {
+  id: string;             // "v_" and 6 to 20 of a-z0-9, made by the app
+  name: string;           // 1 to 40 characters
+  prompt?: string;        // the sentence it was made from, up to 500
+  builtin?: 'pressing';   // matches what the Tasks badge counts; filter unused
+  filter: { all: Clause[] };            // every clause holds; up to 12
+  sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
+  group?: 'none' | 'status' | 'project' | 'priority';
+};
+type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
+```
+
+A clause with `is` holds when the task matches any of its values, one with
+`isNot` when it matches none. Text values compare without case.
+
+| field | values | matches |
+|---|---|---|
+| `status` | `todo`, `doing`, `needsYou`, `waiting`, `done`, `dropped` | the status the list shows, worked out from its threads |
+| `list` | a list's name (`Backlog`, `Up next`, `Ideas`, or the user's own), `none` | the task's list |
+| `priority` | `urgent`, `high`, `medium`, `low`, `none` | |
+| `due` | `overdue`, `today`, `tomorrow`, `thisWeek`, `next7Days`, `thisMonth`, `any`, `none` | the due day on this machine's clock: `overdue` is before today, `thisWeek` Monday to Sunday of this week, `next7Days` today and the six days after, `any` has a date, `none` has none |
+| `project` | a project id, `none` | any of the task's projects; `none` is in no project |
+| `tag` | a tag, `none` | |
+| `kind` | `feature`, `bug`, `chore`, `none` | |
+| `owner` | `you`, `agent`, `none` | |
+| `addedBy` | `you`, `agent`, `librarian` | a task with no `by` is the user's |
+| `threads` | `any`, `none` | whether a thread is linked |
+| `title` | text | the title contains it |
+| `added`, `changed` | `today`, `last7Days`, `last30Days` | when it was added, or last changed |
+
+A clause whose field or op a reader doesn't know is kept as it is when the
+view is saved and ignored when matching; an unknown value matches nothing.
+The filter menu's switches still apply to a view, with two exceptions so a
+view never comes up empty by a switch: done and dropped tasks show in a view
+whose `status` clause with `is` names `done` or `dropped`, and tasks an agent
+or the librarian added show in one whose `addedBy` clause with `is` names
+them. A view's `sort` and `group` are used while it is open, and changing
+either from the list's menus saves it on that view; All tasks and the
+project rows keep the app's own.
+
+Until the user changes them the views are the starters, made once the first
+task list has arrived: Needs you (`status is needsYou`), Pressing
+(`builtin`), Up next (`status is todo`, `list is Up next`), Backlog (`status
+is todo`, `list is Backlog`), No project (`project is none`), and one view
+per tag on an open task (`tag is <tag>`). Each is an ordinary view: it can be
+renamed, changed, reordered or deleted. Up to 50 views.
+
+| Request | Params | Result |
+|---|---|---|
+| `tasks.parseView` | `{ text: string }` (1 to 500 characters) | `{ view?: { name, filter, sort?, group? }, unused: string[], reason?: string }` |
+
+`tasks.parseView` asks the runner's model (as the New task box's fields are
+filled, runner/src/task-autofill.ts) to read the sentence, given the
+projects, the tags and list names in use and a few task titles for each tag.
+Every clause is checked against the table: one with an unknown field or op is
+dropped, values not allowed for its field are dropped, a project value must
+be a live project's id, and a clause left with no values is dropped. `name`
+is a few words for the left bar. `unused` are the parts of the sentence no
+clause covers, in the user's words, for the app to show ("Couldn't use:
+…"). `view` is left out, with `reason` in plain words, when no model can
+be reached, its answer can't be read, or nothing in it holds up (no clause,
+sort or grouping left); the app then lets the user add
+conditions by hand. It changes nothing on the runner, starts no thread and
+is refused with `-32602` for empty or overlong text. With the taskWorkspace
+experiment off it answers `-32601`.

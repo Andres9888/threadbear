@@ -12,6 +12,7 @@ import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
 import { taskBadge, dueDay } from '../../src/task-badge.ts';
+import { buildViewSystem, listViewLists, parseView, readViewAnswer, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -1302,4 +1303,118 @@ test('the Tasks badge counts overdue, due-today and urgent open tasks once each,
   // A time is the local day it falls on.
   const at = new Date(2026, 11, 24, 23, 30);
   assert.equal(dueDay(at.toISOString()), '2026-12-24');
+});
+
+// docs/protocol/task-workspace.md, "Saved views (desktop)": tasks.parseView.
+test("a saved view's sentence becomes a filter the model can't stretch past the contract", async () => {
+  const ctx = {
+    projects: [{ id: 'p1', title: 'Threadbear' }, { id: 'p2', title: 'Garden' }],
+    lists: listViewLists(['Backlog', 'errands', undefined, 'Errands']),
+    tags: ['weekend', 'video'],
+    tagExamples: { weekend: ['Put up the pegboard wall'] },
+  };
+  assert.deepEqual(ctx.lists, ['Backlog', 'Up next', 'Ideas', 'errands'], 'the standard lists and the user\'s own, once each');
+  let answer: string | undefined;
+  const calls: { system?: string; prompt: string; strong?: boolean }[] = [];
+  const deps: ViewParseDeps = {
+    generate: async (p) => (calls.push(p), answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' }),
+    log: nullLogger,
+    context: () => ctx,
+  };
+
+  // A good answer, fenced, comes back as it was.
+  answer = '```json\n{"name":"Urgent, no due date","filter":{"all":[{"field":"priority","op":"is","values":["urgent","high"]},{"field":"due","op":"is","values":["none"]}]},"sort":"priority","group":null,"unused":[]}\n```';
+  assert.deepEqual(await parseView(deps, 'hi priority no do date'), {
+    view: { name: 'Urgent, no due date', filter: { all: [{ field: 'priority', op: 'is', values: ['urgent', 'high'] }, { field: 'due', op: 'is', values: ['none'] }] }, sort: 'priority' },
+    unused: [],
+  });
+  assert.equal(calls[0].strong, true, 'Opus reads it, as the New task box is filled');
+  assert.match(calls[0].prompt, /hi priority no do date/);
+  assert.match(calls[0].system ?? '', /^p1: Threadbear$/m);
+  assert.match(calls[0].system ?? '', /^Lists: Backlog, Up next, Ideas, errands$/m);
+  assert.match(calls[0].system ?? '', /- weekend: "Put up the pegboard wall"/);
+  assert.match(calls[0].system ?? '', /- video$/m);
+  assert.equal(buildViewSystem(ctx), calls[0].system);
+
+  // Unknown fields and ops, bad values and unknown ids are dropped; a
+  // clause left with nothing goes; names and lists are matched without case.
+  answer = JSON.stringify({
+    name: '"Bugs in Threadbear."',
+    filter: { all: [
+      { field: 'colour', op: 'is', values: ['red'] },
+      { field: 'kind', op: 'contains', values: ['bug'] },
+      { field: 'kind', op: 'is', values: ['bug', 'bugs', 7] },
+      { field: 'project', op: 'is', values: ['p1', 'p9', 'Threadbear'] },
+      { field: 'project', op: 'isNot', values: ['nope'] },
+      { field: 'list', op: 'isNot', values: ['backlog', 'Someday'] },
+      { field: 'tag', op: 'is', values: ['#Weekend', 'made-up'] },
+      { field: 'due', op: 'is', values: ['2026-12-20'] },
+      { field: 'title', op: 'is', values: ['x'.repeat(201)] },
+      { field: 'status', op: 'is', values: 'done' },
+      'not a clause',
+    ] },
+    sort: 'size',
+    group: 'project',
+    extra: true,
+    unused: ['sorted by size', '', 3, 'sorted by size', ...Array.from({ length: 12 }, (_, i) => `part ${i} ${'y'.repeat(200)}`)],
+  });
+  const got = await parseView(deps, 'bugs in thread bare');
+  assert.deepEqual(got.view, {
+    name: 'Bugs in Threadbear',
+    filter: { all: [
+      { field: 'kind', op: 'is', values: ['bug'] },
+      { field: 'project', op: 'is', values: ['p1'] },
+      { field: 'list', op: 'isNot', values: ['Backlog'] },
+      { field: 'tag', op: 'is', values: ['weekend'] },
+    ] },
+    group: 'project',
+  });
+  assert.equal(got.unused[0], 'sorted by size', 'unused passed on, once each');
+  assert.equal(got.unused.length, 8, 'and capped');
+  assert.ok(got.unused.every((u) => u.length <= 120));
+  assert.equal(got.reason, undefined);
+
+  // Over the caps: 12 clauses of 20 values, a 40-character name cut at a word.
+  answer = JSON.stringify({ name: 'A very long name for a view that keeps going on and on', filter: { all: Array.from({ length: 15 }, () => ({ field: 'title', op: 'is', values: Array.from({ length: 25 }, (_, i) => `w${i}`) })) } });
+  const capped = (await parseView(deps, 'lots')).view!;
+  assert.equal(capped.filter.all.length, 12);
+  assert.equal(capped.filter.all[0].values.length, 20);
+  assert.equal(capped.name, 'A very long name for a view that keeps');
+  assert.deepEqual((await parseView(deps, 'lots')).unused, [], 'no unused key reads as none');
+
+  // A name it can't use is made from the sentence.
+  answer = '{"name":7,"filter":{"all":[{"field":"due","op":"is","values":["overdue"]}]}}';
+  assert.equal((await parseView(deps, 'overdue stuff')).view?.name, 'Overdue stuff');
+
+  // Nothing usable: no view, a reason, and what it couldn't use.
+  answer = '{"name":"Cats","filter":{"all":[{"field":"tag","op":"is","values":["cats"]}]},"unused":["about cats"]}';
+  assert.deepEqual(await parseView(deps, 'about cats'), { unused: ['about cats'], reason: 'Nothing in that could be made into a filter.' });
+
+  // An unreadable reply, a model out of room, and no model at all.
+  answer = 'Sure! Here is your view: high priority';
+  assert.deepEqual(await parseView(deps, 'high priority'), { unused: [], reason: "The model's answer couldn't be read." });
+  answer = '[1, 2]';
+  assert.equal((await parseView(deps, 'high priority')).view, undefined);
+  answer = undefined;
+  const out = await parseView(deps, 'high priority');
+  assert.equal(out.view, undefined);
+  assert.match(out.reason ?? '', /no room/);
+  assert.deepEqual(await parseView({ ...deps, generate: undefined }, 'high priority'), { unused: [], reason: 'No model is set up on this runner to read that.' });
+  assert.equal(readViewAnswer({ filter: { all: [] }, group: 'status' }, 'by status', ctx).view?.group, 'status', 'a grouping alone is a view');
+});
+
+test('tasks.parseView refuses empty or overlong text, says when there is no model, and is unknown with Tasks off', async () => {
+  const { store } = make({ workspace: true });
+  const seen: string[] = [];
+  const rpc = taskMethods(store, { parseView: async (text) => (seen.push(text), { view: { name: 'High', filter: { all: [{ field: 'priority', op: 'is' as const, values: ['high'] }] } }, unused: [] }) });
+  assert.deepEqual(await rpc['tasks.parseView']({ text: '  high priority ' }), { view: { name: 'High', filter: { all: [{ field: 'priority', op: 'is', values: ['high'] }] } }, unused: [] });
+  assert.deepEqual(seen, ['high priority']);
+  for (const text of ['', '   ', 'x'.repeat(501), 7, undefined]) {
+    await assert.rejects(async () => rpc['tasks.parseView']({ text }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.badParams);
+  }
+  assert.equal(store.list().length, 0, 'it changes nothing');
+  assert.deepEqual(await taskMethods(store)['tasks.parseView']({ text: 'high' }), { unused: [], reason: 'No model is set up on this runner to read that.' });
+  for (const off of [make({ workspace: false }).store, make({ on: false, workspace: true }).store]) {
+    await assert.rejects(async () => taskMethods(off, { parseView: async () => ({ unused: [] }) })['tasks.parseView']({ text: 'high' }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.methodNotFound);
+  }
 });

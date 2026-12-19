@@ -63,6 +63,7 @@ import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
+import { listViewLists, parseView } from './task-views.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
@@ -2011,7 +2012,26 @@ async function main(): Promise<void> {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
-    ...taskMethods(taskStore),
+    ...taskMethods(taskStore, {
+      // A saved view's sentence, read by the model (task-views.ts). A
+      // project in a private folder, and its tasks' titles, stay out of it.
+      parseView: (text) => {
+        const isPrivate = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
+        return parseView({
+          generate: (p) => models.generate(p),
+          log,
+          context: () => {
+            const tasks = taskStore.list({ all: true });
+            return {
+              projects: projects.list().filter((p) => !isPrivate(p.id)).map((p) => ({ id: p.id, title: p.title })),
+              lists: listViewLists(tasks.map((t) => t.list)),
+              tags: [...new Set(tasks.flatMap((t) => t.tags ?? []))].slice(0, 60),
+              tagExamples: tagExamples(tasks, (t) => [t.projectId, ...(t.projectIds ?? [])].some(isPrivate)),
+            };
+          },
+        }, text);
+      },
+    }),
     ...livePageMethods(livePages, livePagesOn),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
