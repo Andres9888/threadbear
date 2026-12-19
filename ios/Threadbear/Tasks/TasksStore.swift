@@ -134,9 +134,15 @@ final class TasksStore {
     func findTask(_ id: String) -> PhoneTask? { tasksById[id] }
 
     func listSubtasks(of task: PhoneTask) -> [PhoneTask] {
-        all.map(\.task)
-            .filter { $0.parentId == task.id && $0.projectId == task.projectId && (showClosed || $0.state != .dropped) }
-            .sorted { $0.order != $1.order ? $0.order < $1.order : $0.number < $1.number }
+        let showClosed = showClosed
+        let subtasks: [PhoneTask] = all.map(\.task).filter { (child: PhoneTask) -> Bool in
+            guard child.parentId == task.id, child.projectId == task.projectId else { return false }
+            return showClosed || child.state != .dropped
+        }
+        return subtasks.sorted { (a: PhoneTask, b: PhoneTask) -> Bool in
+            if a.order != b.order { return a.order < b.order }
+            return a.number < b.number
+        }
     }
 
     func getStatus(_ task: PhoneTask) -> TaskStatus {

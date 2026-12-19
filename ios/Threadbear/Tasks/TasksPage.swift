@@ -46,7 +46,13 @@ struct TasksPage: View {
         )
     }
 
+    // The modifiers are split over three pieces: as one chain the newest Xcode 26
+    // gives up type-checking it ("unable to type-check this expression in reasonable time").
     var body: some View {
+        following(sheets(page))
+    }
+
+    private var page: some View {
         VStack(spacing: 0) {
             header
             if searching {
@@ -72,6 +78,10 @@ struct TasksPage: View {
             }
         }
         .overlay(alignment: .bottom) { editNote }
+    }
+
+    private func sheets(_ content: some View) -> some View {
+        content
         .sheet(isPresented: $newTaskShown) { NewTaskSheet(runnerId: runner?.id) }
         .sheet(item: $openTaskId) { open in
             TaskDetailSheet(store: store, actions: actions, shownId: open.id)
@@ -89,6 +99,10 @@ struct TasksPage: View {
                             presenting: moreTarget) { task in
             moreItems(task)
         }
+    }
+
+    private func following(_ content: some View) -> some View {
+        content
         .task(id: runner?.id) {
             guard let id = runner?.id, let backend = model.backend else { return }
             await store.follow(backend, runnerId: id)
@@ -96,7 +110,9 @@ struct TasksPage: View {
         .onChange(of: threadLive, initial: true) { _, live in store.threadLive = live }
         .onChange(of: projectNames, initial: true) { _, names in store.projects = names }
         .onChange(of: canEdit, initial: true) { _, can in store.canEdit = can }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { store.today = TaskDay(date: .now) } }
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase == .active { store.today = TaskDay(date: .now) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             store.today = TaskDay(date: .now)
         }
