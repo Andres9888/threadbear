@@ -11,11 +11,15 @@ import kotlinx.serialization.json.JsonObject
 // the box it opens into: a kind (its icon and colour), a bold headline, a
 // few quieter words, the whole sentence and the facts behind it. Mike picked
 // the look on 18 Dec 2026 (the Mac's rows/note.rs and core's note_view.rs);
-// the wait line between turns and a schedule's folded message are pills too.
+// the wait line between turns and a schedule's message are pills too.
 
 /** What kind of thing a note says happened, which picks its icon and colour. */
 enum class NoteKind {
-    HIBERNATE, WAKE, LATER, ARCHIVE, INBOX, SCHEDULE, LOGIN, FOLDER, OUTSIDE, LIFTED, SAVED, OTHER;
+    HIBERNATE, WAKE, LATER, ARCHIVE, INBOX, SCHEDULE, LOGIN, FOLDER, OUTSIDE, LIFTED, SAVED,
+
+    /** A schedule's message to the thread, not a change to the thread. */
+    MESSAGE,
+    OTHER;
 
     companion object {
         /** The backend's word for it; one this app doesn't know yet is OTHER. */
@@ -136,13 +140,20 @@ data class NoteView(
         }
 
         /**
-         * A schedule's message, folded, as a pill: the calendar, the
-         * schedule's name and what its check found (or the brief's first
-         * sentence). Tapping it opens the whole message, so it has no box.
+         * A schedule's message to the thread, as a note's pill but blue with
+         * an envelope, saying what it is: "Scheduled message", then the
+         * schedule's name, or what its check found when it found something.
+         * It opens into the same box as a note, with the message in it and,
+         * under that, the schedule and when it runs (the Mac's
+         * `schedule_view`). Mike picked option A of review 8e97aa7f on 19 Dec
+         * 2026: closed, the old calendar pill read like a change to the
+         * thread, and opened it was the old message card.
          */
-        fun schedule(title: String, gist: String): NoteView {
+        fun schedule(title: String, whenText: String, found: String?): NoteView {
             val name = title.trim().ifEmpty { "Untitled" }
-            return make(NoteKind.SCHEDULE, false, clip(name, HEADLINE_CHARS), gist, "").let { it.copy(full = it.pillText) }
+            val detail = found?.trim()?.ifEmpty { null } ?: name
+            val facts = listOf(NoteFact("Schedule", name), NoteFact("Runs", whenText.trim()))
+            return make(NoteKind.MESSAGE, false, "Scheduled message", detail, "", facts)
         }
 
         private fun isWarning(line: String) = warnings.any { line.startsWith(it) }

@@ -107,14 +107,30 @@ class NotesTest {
         assertFalse(quiet.opens)
     }
 
-    @Test fun aSchedulesFoldedMessageIsACalendarPill() {
-        val v = NoteView.schedule("Watch the docs PR until it merges or someone comments on it", "PR #65178 changed: OPEN")
-        assertEquals(NoteKind.SCHEDULE, v.kind)
-        assertEquals("Watch the docs PR until it merges…", v.headline)
-        assertEquals("PR #65178 changed: OPEN", v.detail)
-        assertFalse(v.opens, "the whole message opens, not a box")
-        assertEquals("Untitled", NoteView.schedule(" ", "").headline)
-        assertNull(NoteView.schedule("T", "").detail)
+    @Test fun aSchedulesMessageSaysWhatItIs() {
+        val v = NoteView.schedule("Check librarian icon sweep", "Once, Fri 18 Dec at 18:47", null)
+        assertEquals(NoteKind.MESSAGE, v.kind)
+        assertFalse(v.warning)
+        assertEquals("Scheduled message", v.headline)
+        assertEquals("Check librarian icon sweep", v.detail)
+        assertTrue(v.opens, "it opens into a note's box")
+        assertEquals(
+            listOf(NoteFact("Schedule", "Check librarian icon sweep"), NoteFact("Runs", "Once, Fri 18 Dec at 18:47")),
+            v.facts,
+        )
+        // What its check found says more than the name, run to run.
+        val found = NoteView.schedule("Email doorbell", "", "2 new replies from Seth")
+        assertEquals("2 new replies from Seth", found.detail)
+        assertEquals(listOf(NoteFact("Schedule", "Email doorbell")), found.facts, "no Runs when it has no time")
+        assertEquals("Email doorbell", NoteView.schedule("Email doorbell", "", " ").detail, "a blank find is no find")
+        val untitled = NoteView.schedule(" ", "", null)
+        assertEquals("Untitled", untitled.detail)
+        assertEquals(listOf(NoteFact("Schedule", "Untitled")), untitled.facts)
+        assertEquals("Scheduled message Untitled", untitled.pillText)
+        val long = NoteView.schedule("Watch the docs PR until it merges or someone comments on it and then tell me", "Every hour", null)
+        assertTrue(long.detail!!.endsWith("…"), "the pill's words are cut")
+        assertEquals("Watch the docs PR until it merges or someone comments on it and then tell me", long.facts.first().value, "the box has it whole")
+        assertEquals(NoteKind.MESSAGE, NoteKind.of("message"))
     }
 
     @Test fun thePillsTimeSaysTheDayOnlyWhenItIsntToday() {
