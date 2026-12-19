@@ -11,12 +11,15 @@
 import { gapParts, type TurnGap } from './turns.ts';
 
 const NOTE_KINDS = ['hibernate', 'wake', 'later', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'lifted', 'saved', 'other'] as const;
-export type NoteKind = (typeof NOTE_KINDS)[number];
+// 'message' is a schedule's message to the thread (scheduleView), drawn here
+// from the message itself: no note row carries it, so a card that says it
+// draws as "other" like any kind this page doesn't know.
+export type NoteKind = (typeof NOTE_KINDS)[number] | 'message';
 type NoteFact = { label: string; value: string };
 
 // As the backend sends it on a note row. A kind this page doesn't know yet
 // draws as "other".
-export type NoteCard = { kind: NoteKind; warning?: boolean; headline: string; detail?: string; facts?: NoteFact[] };
+export type NoteCard = { kind: (typeof NOTE_KINDS)[number]; warning?: boolean; headline: string; detail?: string; facts?: NoteFact[] };
 
 export type NoteView = {
   kind: NoteKind;
@@ -46,7 +49,7 @@ export function noteView(text: string, card?: NoteCard): NoteView {
   const warns = WARNINGS.some((w) => line.replace(/’/g, "'").startsWith(w));
   const headline = card?.headline?.trim();
   if (card && headline) {
-    const known = NOTE_KINDS.includes(card.kind) ? card.kind : 'other';
+    const known = (NOTE_KINDS as readonly string[]).includes(card.kind) ? card.kind : 'other';
     // The runner sends a lifted hold as 'outside' too; it gets an open lock.
     const kind = known === 'outside' && headline === 'Hold lifted' ? 'lifted' : known;
     const detail = card.detail?.trim() ? clip(card.detail, DETAIL_CHARS) : undefined;
@@ -86,10 +89,21 @@ export function gapView(gap: TurnGap): NoteView {
   return { kind: 'later', warning: false, headline: time, detail, full: cause ? `${cause}.` : time, facts, opens: facts.length > 0 || cut };
 }
 
-// A schedule's folded message as a pill: its title, then the folded words.
-// It has no box: a click opens the whole message.
-export function scheduleTitle(title: string): string {
-  return title.trim() ? clip(title, HEADLINE_CHARS) : 'Scheduled';
+// A schedule's message to the thread, as a pill like a note's but blue with
+// an envelope, saying what it is: "Scheduled message", then the schedule's
+// name, or what its check found when it found something. It opens into the
+// same box as a note, the message in it as a reply's words (note-pill.tsx
+// `NoteRow`'s body), then the schedule and when it runs. Mike picked this,
+// option A of review 8e97aa7f, on 19 Dec 2026: closed, the old pill read
+// like a change to the thread, and opened it was the old message card. The
+// Mac's copy is note_view.rs `schedule_view`. `full` is the message's words,
+// for the pill's tooltip; the box draws them as Markdown instead.
+export function scheduleView(title: string, when: string, found: string | undefined, full: string): NoteView {
+  const name = title.trim() || 'Untitled';
+  const detail = clip(found?.trim() || name, DETAIL_CHARS);
+  const facts = [{ label: 'Schedule', value: name }];
+  if (when.trim()) facts.push({ label: 'Runs', value: when.trim() });
+  return { kind: 'message', warning: false, headline: 'Scheduled message', detail, full, facts, opens: true };
 }
 
 // The time on a pill: "9:02 am" today, "Thu 9:02 am" this week, "12 Dec"

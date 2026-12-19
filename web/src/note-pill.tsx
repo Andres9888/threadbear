@@ -4,8 +4,10 @@
 // and the time. Clicked, the line bends down round a box under the pill
 // holding the whole sentence and what it names side by side. It springs open
 // with a little overshoot and the icon gives a small rock (a shake for a
-// warning); with reduced motion it just opens. What a note says comes from
-// note-card.ts; the look and motion are in styles.css under "Notes".
+// warning); with reduced motion it just opens. A schedule's message to the
+// thread is one too, its box holding the message as a reply's words. What a
+// note says comes from note-card.ts; the look and motion are in styles.css
+// under "Notes".
 import { useId, useState, type ReactNode } from 'react';
 import type { NoteKind, NoteView } from './note-card';
 import * as Icon from './icons';
@@ -22,6 +24,7 @@ const ICONS: Record<NoteKind, () => ReactNode> = {
   outside: Icon.ShieldAlert,
   lifted: Icon.LockOpen,
   saved: Icon.Bookmark,
+  message: Icon.Envelope,
   other: Icon.Info,
 };
 
@@ -51,9 +54,12 @@ function rowClass(view: Pick<NoteView, 'kind' | 'warning'>, open = false): strin
 }
 
 // A note, or the wait between two turns: the pill, and the box it opens into
-// when that shows more than the pill.
-export function NoteRow({ view, time }: { view: NoteView; time?: string }) {
+// when that shows more than the pill. body: what the box holds in place of
+// the note's sentence (a schedule's message, as a reply's words), drawn only
+// once the box has been opened, so a closed pill lays out no Markdown.
+export function NoteRow({ view, time, body }: { view: NoteView; time?: string; body?: () => ReactNode }) {
   const [open, setOpen] = useState(false);
+  const [seen, setSeen] = useState(false);
   const boxId = useId();
   const shown = view.opens && open;
   return (
@@ -68,7 +74,10 @@ export function NoteRow({ view, time }: { view: NoteView; time?: string }) {
               aria-controls={boxId}
               aria-label={spoken(view, time)}
               title={shown ? 'Hide the details' : 'Show the details'}
-              onClick={() => setOpen((was) => !was)}
+              onClick={() => {
+                setSeen(true);
+                setOpen((was) => !was);
+              }}
             >
               <PillWords view={view} time={time} chevron />
             </button>
@@ -82,7 +91,7 @@ export function NoteRow({ view, time }: { view: NoteView; time?: string }) {
           <div className="note-body" id={boxId} aria-hidden={!shown}>
             <div>
               <div className="note-in">
-                <p className="note-full">{view.full}</p>
+                {body ? <div className="note-msg">{seen ? body() : null}</div> : <p className="note-full">{view.full}</p>}
                 {view.facts.length ? (
                   <dl className="note-facts">
                     {view.facts.map((f, i) => (
@@ -97,24 +106,6 @@ export function NoteRow({ view, time }: { view: NoteView; time?: string }) {
             </div>
           </div>
         ) : null}
-      </div>
-    </div>
-  );
-}
-
-// A schedule's folded message as a pill on the line: its title, the folded
-// words and the time. It has no box of its own: a click opens the whole
-// message in its place.
-export function SchedulePill({ title, gist, time, onOpen }: { title: string; gist: string; time?: string; onOpen: () => void }) {
-  const view = { kind: 'schedule', warning: false, headline: title, detail: gist || undefined } as const;
-  return (
-    <div className={rowClass(view)}>
-      <div className="note-seam">
-        <div className="note-lg">
-          <button type="button" className="note-pill" aria-label={`${spoken(view, time)}. Show the whole message`} title="Show the whole message" onClick={onOpen}>
-            <PillWords view={view} time={time} chevron />
-          </button>
-        </div>
       </div>
     </div>
   );

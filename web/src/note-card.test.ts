@@ -1,7 +1,7 @@
 // node --test web/src/note-card.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clip, gapView, noteTime, noteView, scheduleTitle } from './note-card.ts';
+import { clip, gapView, noteTime, noteView, scheduleView } from './note-card.ts';
 
 test('a note with a card draws what the runner read', () => {
   const v = noteView('Hibernating until the "Stanley interview recording ready" check fires, or 11:37 am at the latest.', {
@@ -95,8 +95,6 @@ test("a pill's time", () => {
 test('titles and details clip on a word', () => {
   assert.equal(clip('Short.', 36), 'Short');
   assert.equal(clip('Watch the docs PR for the Convex components launch', 36), 'Watch the docs PR for the Convex…');
-  assert.equal(scheduleTitle(''), 'Scheduled');
-  assert.equal(scheduleTitle('Email doorbell'), 'Email doorbell');
 });
 
 // Option A of the icon set (Mike, 19 Dec 2026): a lifted hold gets its own kind,
@@ -104,4 +102,31 @@ test('titles and details clip on a word', () => {
 test('a lifted hold is its own kind', () => {
   assert.equal(noteView("You've written here, so its agent is back.", { kind: 'outside', headline: 'Hold lifted' }).kind, 'lifted');
   assert.equal(noteView('An email started this, so it is read-only.', { kind: 'outside', headline: 'Held after an email' }).kind, 'outside');
+});
+
+// Option A of review 8e97aa7f (Mike, 19 Dec 2026), the Mac's
+// note_view.rs `a_schedules_message_says_what_it_is`.
+test("a schedule's message says what it is", () => {
+  const v = scheduleView('Check librarian icon sweep', 'Once, Fri 18 Dec at 18:47', undefined, 'Look at the sweep.');
+  assert.equal(v.kind, 'message');
+  assert.equal(v.headline, 'Scheduled message');
+  assert.equal(v.detail, 'Check librarian icon sweep');
+  assert.ok(v.opens);
+  assert.deepEqual(v.facts, [
+    { label: 'Schedule', value: 'Check librarian icon sweep' },
+    { label: 'Runs', value: 'Once, Fri 18 Dec at 18:47' },
+  ]);
+
+  const found = scheduleView('Email doorbell', ' ', '2 new replies from Seth', '');
+  assert.equal(found.detail, '2 new replies from Seth', 'what its check found says more than the name, run to run');
+  assert.deepEqual(found.facts, [{ label: 'Schedule', value: 'Email doorbell' }], 'no Runs when the header has no time');
+  assert.ok(found.opens, 'its box holds the message even with nothing more to say');
+
+  const untitled = scheduleView(' ', '', undefined, 'Hi.');
+  assert.equal(untitled.detail, 'Untitled');
+  assert.deepEqual(untitled.facts, [{ label: 'Schedule', value: 'Untitled' }]);
+  assert.ok(scheduleView('T', '', 'x'.repeat(80), '').detail!.endsWith('…'), 'a long find is cut on the pill');
+
+  // The runner never sends this kind, so a card saying it draws as "other".
+  assert.equal(noteView('Hi.', { kind: 'message' as never, headline: 'Scheduled message' }).kind, 'other');
 });

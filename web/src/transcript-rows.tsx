@@ -12,7 +12,7 @@ import { go } from './route';
 import { ReviewRow } from './review-row';
 import type { LabReviewLedger } from './lab-review';
 import { duration, startsTurn, type Item } from './turns';
-import { gapView, noteTime, noteView } from './note-card';
+import { gapView, noteTime, noteView, scheduleView } from './note-card';
 import { NoteRow } from './note-pill';
 import { mapTurnAnchorIds, mapTurnMeta } from './transcript-meta';
 import * as Icon from './icons';
@@ -118,12 +118,36 @@ export function TranscriptRows({
 
     const rowPics = inWorked && showWorkPictures && turnMeta.surfacedSeqs.has(m.seq) ? [] : (after.get(m.seq) ?? []);
     const folded = m.seq === openingSeq ? undefined : foldedMessage(m);
-    if (!inWorked && folded && !opened.has(m.seq)) {
+    // A schedule's message is a note's pill, opening into its box with the
+    // message in it as a reply's words, the schedule and when it runs (Mike,
+    // 19 Dec 2026, option A of review 8e97aa7f; the Mac's rows/note.rs
+    // `schedule_message_pill`). It had opened into the card below.
+    if (!inWorked && folded?.kind === 'schedule') {
+      const words = folded.body.trim();
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
           <div id={anchorId} data-seq={m.seq}>
-            <FoldedLine folded={folded} onOpen={() => toggleOpen(m.seq)} fullId={resolveThreadId ?? (() => undefined)} at={m.at} />
+            <NoteRow
+              view={scheduleView(folded.title, folded.when, folded.found, words)}
+              time={noteTime(m.at)}
+              body={() => (
+                <>
+                  {words ? <MessageText text={words} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} /> : null}
+                  <Pictures items={rowPics} />
+                </>
+              )}
+            />
+          </div>
+        </Fragment>
+      );
+    }
+    if (!inWorked && folded?.kind === 'agent' && !opened.has(m.seq)) {
+      return (
+        <Fragment key={m.seq}>
+          {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
+          <div id={anchorId} data-seq={m.seq}>
+            <FoldedLine folded={folded} onOpen={() => toggleOpen(m.seq)} fullId={resolveThreadId ?? (() => undefined)} />
           </div>
         </Fragment>
       );
@@ -131,25 +155,18 @@ export function TranscriptRows({
 
     const foldBack = !inWorked && folded ? () => toggleOpen(m.seq) : undefined;
 
-    // A schedule's message: Desktop left-aligned card with clock icon.
+    // A schedule's message that doesn't fold (the one a thread opens with,
+    // or one inside a turn's work): Desktop left-aligned card with clock icon.
     const card = scheduleCard(m);
     if (card) {
       return (
         <Fragment key={m.seq}>
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
           <div id={anchorId} className="msg msg-card" data-seq={m.seq}>
-            {foldBack ? (
-              <button type="button" className="msg-card-head fold-back" onClick={foldBack} title="Fold to one line">
-                <Icon.Clock />
-                <span>{card.label}</span>
-                <Icon.ChevronDown />
-              </button>
-            ) : (
-              <div className="msg-card-head">
-                <Icon.Clock />
-                <span>{card.label}</span>
-              </div>
-            )}
+            <div className="msg-card-head">
+              <Icon.Clock />
+              <span>{card.label}</span>
+            </div>
             {card.body ? <MessageText text={card.body} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} /> : null}
             <Pictures items={rowPics} />
           </div>

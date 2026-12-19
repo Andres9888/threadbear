@@ -528,15 +528,16 @@ a.thread-chip:hover { text-decoration: underline; }
 /* Desktop footer row: 11px faint, height 27px */
 .meta { height: 27px; display: flex; align-items: center; font-size: 11px; color: var(--faint); }
 /* "5 min later · Codex answered": a thin rule with the wait in the middle. */
-/* Notes: Threadbear's own notes, the wait between turns and a schedule's folded
-   message, each a pill on a hairline across the column (note-pill.tsx, the
+/* Notes: Threadbear's own notes, the wait between turns and a schedule's
+   message to the thread, each a pill on a hairline across the column (note-pill.tsx, the
    Mac's rows/note.rs). An opening one's line bends down round a box tinted by
    its kind, the pill sitting on its top edge. Pill 26px high, box radius 14. */
 .note-row { --tint: var(--note-other); padding: 21px 0 15px; transition: padding-bottom 0.35s cubic-bezier(0.34, 1.4, 0.64, 1); }
 .note-row.open { padding-bottom: 19px; }
 .note-row.k-hibernate, .note-row.k-schedule { --tint: var(--note-hibernate); }
 .note-row.k-wake { --tint: var(--note-wake); }
-.note-row.k-inbox { --tint: var(--note-inbox); }
+/* A schedule's message, blue as the inbox (Mike, 19 Dec 2026, review 8e97aa7f). */
+.note-row.k-inbox, .note-row.k-message { --tint: var(--note-inbox); }
 .note-row.k-login { --tint: var(--note-login); }
 .note-row.k-folder { --tint: var(--note-folder); }
 .note-row.k-outside, .note-row.k-lifted { --tint: var(--note-outside); }
@@ -575,6 +576,8 @@ button.note-pill:hover { background: var(--fill); }
 .note-row.open .note-in > :nth-child(1) { transition-delay: 0.08s; }
 .note-row.open .note-in > :nth-child(2) { transition-delay: 0.16s; }
 .note-full { margin: 0; font-size: 12.5px; line-height: 19px; color: color-mix(in srgb, var(--text) 80%, transparent); overflow-wrap: anywhere; }
+/* A schedule's message in its box: the message as a reply's words. */
+.note-msg { color: var(--text); }
 .note-facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 10px 0 0; }
 .note-fact { min-width: 0; max-width: 280px; }
 .note-fact dt { font-size: 10.5px; line-height: 15px; color: var(--faint); }

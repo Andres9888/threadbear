@@ -410,6 +410,14 @@ export const ShieldAlert = () => (
     <path d="M12 8v4M12 16h.01" />
   </svg>
 );
+// Lucide's mail: a schedule's message to the thread (note-card.ts
+// `scheduleView`), the Mac's envelope.
+export const Envelope = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <rect width="20" height="16" x="2" y="4" rx="2" />
+    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+  </svg>
+);
 // Lucide's lock-open: that hold was lifted.
 export const LockOpen = () => (
   <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>

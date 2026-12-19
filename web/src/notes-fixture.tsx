@@ -1,5 +1,5 @@
-// Threadbear's notes, the wait between turns and a schedule's folded message
-// on sample rows with no backend (web/notes-fixture.html), drawn by the real
+// Threadbear's notes, the wait between turns and schedules' messages (one
+// whose check found something, one without) on sample rows with no backend (web/notes-fixture.html), drawn by the real
 // transcript (transcript-rows.tsx), for checking them beside the mockup
 // (~/dev/me/misc/notes-mockups/l3-facts-row.html). ?dark=1 for the dark look,
 // ?open=1 to start with every note open. Dev only.
@@ -98,6 +98,13 @@ const schedule = row({
   text: '[Scheduled: "Watch the Convex docs PR", Every 30 minutes]\nLook again.\n\nIts check found this:\n\n```\nPR #65178 changed: OPEN\t2\t2\t893d05f92c81ec8bd996c5aa\n```',
 });
 
+const brief = row({
+  role: 'user',
+  origin: 'schedule',
+  at: today(11, 20),
+  text: '[Scheduled: "Check librarian icon sweep", Once, Fri 18 Dec at 18:47]\nLook at the **librarian** icon sweep and say which icons changed:\n\n- the toolbar set\n- the `note` pills',
+});
+
 const items: Item<PageMessage>[] = [
   { kind: 'message', m: reply },
   ...notes.map((m) => ({ kind: 'note' as const, m })),
@@ -120,8 +127,9 @@ const items: Item<PageMessage>[] = [
   { kind: 'note', m: plain },
   { kind: 'note', m: warning },
   { kind: 'message', m: schedule },
+  { kind: 'message', m: brief },
 ];
-const messages = [reply, ...notes, archive, fallback, plain, warning, schedule];
+const messages = [reply, ...notes, archive, fallback, plain, warning, schedule, brief];
 
 // Once, though StrictMode runs the effect twice.
 let opened = false;
