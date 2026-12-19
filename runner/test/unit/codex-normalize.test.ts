@@ -181,6 +181,20 @@ test('commentary still streams while a Codex tool is open', () => {
   assert.deepEqual(deltas(outs).map(d => d.text), ['Checking']);
 });
 
+test('a tool finishing during a held answer never streams just its tail', () => {
+  const n = new CodexNormalizer(env().ctx);
+  const tool = { type: 'dynamicToolCall', id: 'lookup', namespace: 'directory', tool: 'find' };
+  const outs = [
+    ...n.handle('item/started', { item: tool }),
+    ...n.handle('item/agentMessage/delta', { itemId: 'draft', delta: 'Draft' }),
+    ...n.handle('item/completed', { item: { ...tool, success: true, contentItems: [] } }),
+    ...n.handle('item/agentMessage/delta', { itemId: 'draft', delta: ' for approval' }),
+    ...n.handle('item/completed', { item: { type: 'agentMessage', id: 'draft', phase: 'final_answer', text: 'Draft for approval' } }),
+  ];
+  assert.deepEqual(deltas(outs), []);
+  assert.equal(events(outs).at(-1)?.text, 'Draft for approval');
+});
+
 test('a real tool completion after a Codex answer keeps its place', () => {
   const n = new CodexNormalizer(env().ctx);
   const tool = { type: 'dynamicToolCall', id: 'lookup', namespace: 'directory', tool: 'find' };

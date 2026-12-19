@@ -115,7 +115,7 @@ type OpenTool = {
 };
 
 // Streamed text with no completed item yet.
-type OpenText = { type: 'assistant.text' | 'reasoning'; text: string; parts: number; commentary?: true };
+type OpenText = { type: 'assistant.text' | 'reasoning'; text: string; parts: number; holdDeltas?: boolean };
 
 type Totals = {
   totalTokens: number;
@@ -499,7 +499,10 @@ export class CodexNormalizer {
     this.texts.set(itemId, t);
     // The live app fixes a row's position on its first delta. Keep text
     // local while an unfinished tool could still need a synthetic result.
-    if (type === 'assistant.text' && !t.commentary && this.hasUnfinishedTool()) return;
+    // Decide once per item, so a tool finishing mid-sentence can't leave
+    // the live app showing only the second half of a message.
+    t.holdDeltas ??= type === 'assistant.text' && this.hasUnfinishedTool();
+    if (t.holdDeltas) return;
     out.push({ kind: 'delta', delta: { type: type === 'assistant.text' ? 'assistant.text.delta' : 'reasoning.delta', itemId, text } });
   }
 
@@ -535,7 +538,7 @@ export class CodexNormalizer {
     };
     switch (type) {
       case 'agentMessage':
-        if (item.phase === 'commentary' && !this.texts.has(id)) this.texts.set(id, { type: 'assistant.text', text: '', parts: 0, commentary: true });
+        if (item.phase === 'commentary' && !this.texts.has(id)) this.texts.set(id, { type: 'assistant.text', text: '', parts: 0, holdDeltas: false });
         break;
       case 'reasoning':
         // Text comes through deltas and the completed item. Reasoning shows
