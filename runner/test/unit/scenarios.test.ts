@@ -9,6 +9,8 @@
 // A new feature that changes what a thread shows gets a scenario here. The
 // agent building it writes it; it runs in the quick check in a second or two.
 import { test } from 'node:test';
+import { CodexNormalizer } from '../../src/adapters/codex/normalize.ts';
+import { fileContext } from '../../src/adapters/context.ts';
 import { ProjectTaskStore } from '../../src/project-tasks-store.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { taskRouter } from '../../src/handover.ts';
@@ -66,6 +68,31 @@ for (const s of SCENARIOS) {
     }
   });
 }
+
+test('a draft sent before the Codex card retry stays after the last tool result on the relay', async () => {
+  const dir = tmpDir('tb-draft-');
+  const n = new CodexNormalizer(fileContext(dir, dir, dir));
+  const { views, relayEvents } = await threeWays(p => {
+    n.startingTurn('message');
+    const items = [
+      ...n.handle('turn/started', { turn: { id: 'u1' } }),
+      ...n.handle('item/started', { item: { type: 'dynamicToolCall', id: 'lookup', namespace: 'directory', tool: 'find' } }),
+      ...n.handle('item/completed', { item: { type: 'agentMessage', id: 'draft', phase: 'final_answer', text: 'Draft for approval' } }),
+      ...n.handle('turn/completed', { turn: { id: 'u1', status: 'completed' } }),
+    ];
+    for (const item of items) if (item.kind !== 'result') p.output(item);
+    p.output({ kind: 'endTurnNudge' });
+    p.say('Restoring the card.');
+    p.endTurn({ needs: 'you', asks: [{ question: 'Send the draft?' }] });
+  });
+  for (const view of Object.values(views)) {
+    assert.equal(view.needs, 'you');
+    assert.equal(view.messages.filter(m => m.text === 'Draft for approval').length, 1);
+  }
+  const cleanup = relayEvents.find(e => e.type === 'tool.result');
+  const draft = relayEvents.find(e => e.type === 'assistant.text' && e.text === 'Draft for approval');
+  assert.ok(cleanup && draft && cleanup.seq < draft.seq);
+});
 
 test('a missing login reaches the phone and the remote failed turn, other errors stay local', async () => {
   const { views, relayEvents } = await threeWays(async (p) => {

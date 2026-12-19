@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from './fakes.ts';
 import { call, load, memoryBackend } from './convex-memory.ts';
+import type { AdapterOutput } from '../../src/adapters/types.ts';
 import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -60,6 +61,7 @@ export type Play = {
   read(): void;
   /** The agent writes text. */
   say(text: string): void;
+  output(item: AdapterOutput): void;
   watchEmail(): void;
   /** The agent proposes a standing rule (propose_rule), which the runner
    * puts on the card the turn ends with as an Add or Skip ask (rule-cards.ts). */
@@ -257,6 +259,7 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         };
         h.runner.noteRuleProposal(thread.id, { id });
       },
+      output: (item) => s.out(item),
       say: (text) => s.text(`m${++n}`, text),
       proposePlan: (text) => {
         lastPlan = `p${++n}`;
