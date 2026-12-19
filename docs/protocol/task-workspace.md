@@ -117,9 +117,10 @@ file each time. For a listed schedule:
   most 64 KB (never a link, pipe or folder), and removes it however the
   run ends. Whether the schedule is listed is read as the check starts;
 - the runner puts them under the check's output, after its closing fence,
-  as `owner-said <schedule id> <ms> <HMAC-SHA256 hex> <JSON array>`, signed
-  with the runner's token over the id, the time, a hash of that check
-  output and the array. Only the message travels (a handover, the
+  as `owner-said <schedule id> <ms> <output length> <HMAC-SHA256 hex> <JSON
+  array>`, signed with the runner's token over the id, the time, a hash of
+  that check output (the `length` characters above the line) and the
+  array. Only the message travels (a handover, the
   backend's copy, what a check kept), so the line is signed, and since any
   agent can read and copy a real one it counts only where the runner put
   it: as the last line of that schedule's message, under the output it
@@ -142,7 +143,9 @@ belongs to the check: the runner vouches only that the listed schedule's
 check said so. The list names a schedule, not what its check runs: a check
 changed under a listed id (approved as any check is, on a card or from a
 Full thread) is vouched for too, so take an id off the list before handing
-its check to something else.
+its check to something else. The token is this runner's: a message moved
+to another runner with its thread carries a line that runner can't verify,
+so its words are offered in `next` there.
 
 ## Closing an agent's subtask
 

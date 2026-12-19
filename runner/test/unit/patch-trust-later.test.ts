@@ -19,7 +19,7 @@ import { claudeCommands } from '../../src/claude-trust.ts';
 import { Scheduler, scheduleMethods } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
 import { HELD_EXTRA, HELD_SKIP, checkOutcome, runCheck, type CheckResult } from '../../src/schedule-check.ts';
-import { ownerSaidExtra, ownerVoiceSchedule, readOwnerSaid, withoutOwnerSaid } from '../../src/owner-said.ts';
+import { ownerSaidExtra, ownerVoiceSchedule, readOwnerSaid, sameOwnerSaid, withoutOwnerSaid } from '../../src/owner-said.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 
 const MIN = 60_000;
@@ -1022,6 +1022,10 @@ test("runCheck hands on the words its check says the user said, and only that ru
     assert.deepEqual(await run(`${make}; echo heard`), { ok: true, output: 'heard' }, make);
     assert.deepEqual(left(), [], make);
   }
+  // A folder with things in it is left where it is, not walked through.
+  assert.deepEqual(await run('mkdir "$THREADBEAR_CHECK_META"; touch "$THREADBEAR_CHECK_META/x"; echo heard'), { ok: true, output: 'heard' });
+  assert.equal(left().length, 1);
+  fs.rmSync(path.join(dir, 'schedule-checks', left()[0]), { recursive: true });
   // Far more words than a request has: the first few, not all of them.
   const many = await run(`node -e 'require("fs").writeFileSync(process.env.THREADBEAR_CHECK_META, JSON.stringify({ownerSaid: Array.from({length: 500}, (_, i) => "word " + i)}))'; echo heard`);
   assert.equal(many.ok && many.ownerSaid?.length, 20);
@@ -1034,7 +1038,7 @@ test("a check's words go under its output on a signed line that only counts ther
   const at = Date.parse('2026-12-19T00:35:00Z');
   const out = checkOutcome({ ok: true, output: 'heard', ownerSaid: ['plant the lettuce'] }, (words, block) => ownerSaidExtra('s', words, block, at, sign));
   assert.ok('extra' in out);
-  assert.match(out.extra, /^\n\nIts check found this:\n\n```\nheard\n```\n\nVoice check: [^\n]*\nowner-said s \d+ [0-9a-f]{64} \["plant the lettuce"\]$/);
+  assert.match(out.extra, /^\n\nIts check found this:\n\n```\nheard\n```\n\nVoice check: [^\n]*\nowner-said s \d+ \d+ [0-9a-f]{64} \["plant the lettuce"\]$/);
   assert.deepEqual(readOwnerSaid(`[Scheduled]\n\nLook.${out.extra}`, 's', at + 1000, sign), ['plant the lettuce']);
   assert.equal(withoutOwnerSaid(out.extra), '\n\nIts check found this:\n\n```\nheard\n```');
   assert.deepEqual(readOwnerSaid(`${out.extra}\n`, 's', at + 1000, sign), [], 'not the last line');
@@ -1044,6 +1048,17 @@ test("a check's words go under its output on a signed line that only counts ther
   assert.deepEqual(readOwnerSaid(out.extra.replace(String(at), String(at + 5)), 's', at + 1000, sign), [], 'another time');
   assert.deepEqual(readOwnerSaid(out.extra, 's', at + 61 * 60_000, sign), [], 'an old one');
   assert.deepEqual(readOwnerSaid(out.extra, 's', Number.NaN, sign), []);
+  // A transcript that holds the output's own heading is still that output.
+  const tricky = checkOutcome({ ok: true, output: 'talk\n\nIts check found this: nothing\nmore', ownerSaid: ['plant the lettuce'] }, (words, block) => ownerSaidExtra('s', words, block, at, sign));
+  assert.ok('extra' in tricky);
+  assert.deepEqual(readOwnerSaid(`Look.${tricky.extra}`, 's', at, sign), ['plant the lettuce']);
+  assert.deepEqual(readOwnerSaid(out.extra.replace(/(owner-said s \d+ )\d+/, '$17'), 's', at, sign), [], 'another length');
+  // Two runs that found and heard the same differ only in when and the signature.
+  const later = checkOutcome({ ok: true, output: 'heard', ownerSaid: ['plant the lettuce'] }, (words, block) => ownerSaidExtra('s', words, block, at + 300_000, sign));
+  assert.ok('extra' in later && later.extra !== out.extra);
+  assert.equal(sameOwnerSaid(later.extra), sameOwnerSaid(out.extra));
+  assert.notEqual(sameOwnerSaid(out.extra), sameOwnerSaid(out.extra.replace('lettuce', 'money')));
+  assert.equal(sameOwnerSaid('plain'), 'plain');
   // No signer, a failed check or nothing said: the output as it always was.
   assert.deepEqual(checkOutcome({ ok: true, output: 'heard', ownerSaid: ['plant the lettuce'] }), { extra: '\n\nIts check found this:\n\n```\nheard\n```' });
   assert.equal(ownerSaidExtra('s', ['', '  '], '\n\nIts check found this:\n\n```\nheard\n```', at, sign), '');

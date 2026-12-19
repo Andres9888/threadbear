@@ -1,4 +1,5 @@
 import type { SpareWeek } from './spare-week.ts';
+import { sameOwnerSaid } from './owner-said.ts';
 import type { SharedPools } from './shared-pools.ts';
 import { HELD_EXTRA } from './schedule-check.ts';
 // The thread manager: owns threads, turns, the event log, approvals, idle
@@ -7061,7 +7062,7 @@ export class Runner {
       // queued one copy per tick, each delivered as its own turn (ae88bd2c,
       // 20 Nov): the same words twice say nothing new, so the newest stays.
       if (q.preserveSchedule ?? hasCheckOutput(q.text)) {
-        const same = `${q.scheduleId}\n${q.text}`;
+        const same = `${q.scheduleId}\n${sameOwnerSaid(q.text)}`;
         if (seenText.has(same)) superseded.add(q);
         seenText.add(same);
         continue;

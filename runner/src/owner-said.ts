@@ -23,7 +23,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 
 const HEAD = "Voice check: the schedule's check matched these words to the user's own voice, so update_tasks' asked may quote them:";
-const FOOT = /\n\nVoice check: [^\n]*\nowner-said ([\w-]{1,80}) (\d{1,15}) ([0-9a-f]{64}) (\[[^\n]*\])$/;
+// id, when signed (ms), the length of the check output above it, the MAC, the words.
+const FOOT = /\n\nVoice check: [^\n]*\nowner-said ([\w-]{1,80}) (\d{1,15}) (\d{1,7}) ([0-9a-f]{64}) (\[[^\n]*\])$/;
 const BLOCK_HEAD = '\n\nIts check found this:';
 const CONTEXT = 'threadbear-owner-said-v2\n';
 // As many lines as a spoken request has, each no longer than one is.
@@ -68,6 +69,8 @@ export function takeOwnerSaid(file: string): string[] {
   let words: string[] = [];
   let fd: number | undefined;
   try {
+    // Windows has no O_NOFOLLOW, so a link is looked for first there.
+    if (fs.constants.O_NOFOLLOW === undefined && !fs.lstatSync(file).isFile()) throw new Error('not a plain file');
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     const st = fs.fstatSync(fd);
     if (st.isFile() && st.size <= META_BYTES) {
@@ -84,11 +87,17 @@ export function takeOwnerSaid(file: string): string[] {
   return words;
 }
 
+// Never a walk through whatever a check put there: a folder with things in
+// it is left, at a path of this run's own that nothing reads again.
 export function clearOwnerSaid(file: string): void {
   try {
-    fs.rmSync(file, { force: true, recursive: true });
+    fs.unlinkSync(file);
   } catch {
-    // A path of this run's own: nothing else reads it.
+    try {
+      fs.rmdirSync(file);
+    } catch {
+      // Not there, or a folder that isn't empty.
+    }
   }
 }
 
@@ -101,7 +110,7 @@ export function ownerSaidExtra(scheduleId: string, words: string[], block: strin
   const said = clean(words);
   if (!said.length || !block.startsWith(BLOCK_HEAD)) return '';
   const json = JSON.stringify(said);
-  return `\n\n${HEAD}\nowner-said ${scheduleId} ${at} ${mac(sign, scheduleId, at, block, json)} ${json}`;
+  return `\n\n${HEAD}\nowner-said ${scheduleId} ${at} ${block.length} ${mac(sign, scheduleId, at, block, json)} ${json}`;
 }
 
 // A scheduled message's check output without the signed line under it, for
@@ -109,6 +118,14 @@ export function ownerSaidExtra(scheduleId: string, words: string[], block: strin
 export function withoutOwnerSaid(text: string): string {
   const m = FOOT.exec(text);
   return m ? text.slice(0, m.index) : text;
+}
+
+// The message without when its line was signed and the signature, which
+// differ on every run: two runs that found and heard the same are the same
+// news to a busy thread's queue (runner.ts, prepareQueue).
+export function sameOwnerSaid(text: string): string {
+  const m = FOOT.exec(text);
+  return m ? `${text.slice(0, m.index)}\n${m[5]}` : text;
 }
 
 // The words the runner signed for this schedule at the end of its message
@@ -119,13 +136,15 @@ export function readOwnerSaid(text: string, scheduleId: string, ts: number, sign
   if (!m || m[1] !== scheduleId) return [];
   const at = Number(m[2]);
   if (!Number.isFinite(ts) || ts < at - CLOCK_SLOP_MS || ts > at + OWNER_SAID_LIFE_MS) return [];
-  const from = text.lastIndexOf(BLOCK_HEAD, m.index);
-  if (from < 0) return [];
-  const want = Buffer.from(mac(sign, scheduleId, at, text.slice(from, m.index), m[4]), 'utf8');
-  const got = Buffer.from(m[3], 'utf8');
+  // The output is found by its signed length, not by looking for its
+  // heading, which a transcript in it could hold too.
+  const block = text.slice(Math.max(0, m.index - Number(m[3])), m.index);
+  if (block.length !== Number(m[3]) || !block.startsWith(BLOCK_HEAD)) return [];
+  const want = Buffer.from(mac(sign, scheduleId, at, block, m[5]), 'utf8');
+  const got = Buffer.from(m[4], 'utf8');
   if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return [];
   try {
-    return clean(JSON.parse(m[4]));
+    return clean(JSON.parse(m[5]));
   } catch {
     return [];
   }

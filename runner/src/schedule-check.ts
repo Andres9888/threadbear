@@ -406,6 +406,8 @@ export function runCheck(p: { command: string; cwd: string; home: string; schedu
     let timer = arm(limit);
     child.on('error', (e) => finish({ ok: false, output: clip(out, cutFront), why: e.message }));
     child.on('close', (code, signal) => {
+      // One that timed out may have written its file since it was cleared.
+      if (meta && done) clearOwnerSaid(meta);
       if (code === 0) {
         // Not once it has timed out: that run is over, and so is its file.
         const ownerSaid = meta && !done ? takeOwnerSaid(meta) : [];
