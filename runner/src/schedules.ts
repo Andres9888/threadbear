@@ -2047,7 +2047,7 @@ export class Scheduler {
       if (live.at === slot) this.finish(live);
       return;
     }
-    if (live.nextRunAt === slot && !manual) this.plan(live);
+    if (live.nextRunAt === slot && !manual) this.planAfterRun(live);
   }
 
   // The backend's version of tick: the same runs, each taken with a claim
@@ -2149,7 +2149,7 @@ export class Scheduler {
               return;
             }
             if (rec.at) this.finish(rec);
-            else this.plan(rec);
+            else this.planAfterRun(rec);
             await this.recordRun(rec, res.outcome === 'sent', undefined, slot);
             this.changed();
           }).catch((e) => this.log.warn('could not finish a scheduled send to the old runner', { scheduleId: rec.id, error: String(e) }))
@@ -2162,7 +2162,7 @@ export class Scheduler {
           continue;
         }
         if (rec.at) this.finish(rec);
-        else this.plan(rec);
+        else this.planAfterRun(rec);
         await this.recordRun(rec, res.outcome === 'sent', undefined, slot);
       }
       this.changed();
@@ -2646,12 +2646,17 @@ export class Scheduler {
       rec.nextRunAt = rec.at;
       return;
     }
-    // Edits validate the rule up front, but a synced row can come back
-    // redacted. Record the run already due without scheduling another.
+    const nextMs = nextRun(parseCron(rec.cron ?? ''), this.clock.now(), rec.timezone ?? this.zone());
+    if (nextMs !== undefined) rec.nextRunAt = new Date(nextMs).toISOString();
+  }
+
+  // A synced repeat rule or time zone can come back redacted. Only
+  // tolerate that after a run, so an edit or resume still reports it.
+  private planAfterRun(rec: ScheduleRecord): void {
     try {
-      const nextMs = nextRun(parseCron(rec.cron ?? ''), this.clock.now(), rec.timezone ?? this.zone());
-      if (nextMs !== undefined) rec.nextRunAt = new Date(nextMs).toISOString();
+      this.plan(rec);
     } catch {
+      // plan cleared nextRunAt. The run can now be recorded once.
       this.log.warn('Cannot schedule another run until the repeat rule or time zone is corrected', { scheduleId: rec.id });
     }
   }
