@@ -74,7 +74,7 @@ export type ArchiveReply =
   | { id: number; ok: false; error: string }
   | { ready: true }
   | { status: ArchiveStats }
-  | { log: string; threadId?: string; tries?: number };
+  | { log: string; threadId?: string; tries?: number; error?: string };
 type Ask = ArchiveRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never;
 
 // What it needs to know of a thread: this runner's own (or one a draining
@@ -817,7 +817,7 @@ export class ArchiveSearch implements ArchiveToolControl {
 
   private fromIndex(m: ArchiveReply): void {
     if ('status' in m) this.stats = m.status;
-    else if ('log' in m) this.deps.log.warn(m.log, { ...(m.threadId ? { threadId: m.threadId } : {}), ...(m.tries ? { tries: m.tries } : {}) });
+    else if ('log' in m) this.deps.log.warn(m.log, { ...(m.threadId ? { threadId: m.threadId } : {}), ...(m.tries ? { tries: m.tries } : {}), ...(m.error ? { error: m.error } : {}) });
     else if ('id' in m && !m.ok) this.deps.log.warn('thread index refused a change', { error: m.error });
   }
 
@@ -1057,9 +1057,14 @@ export class ArchiveSearch implements ArchiveToolControl {
       const looked = new Map(list.map((t) => [t.id, t.cwd]));
       const fresh = this.newestFirst(this.all());
       // Gone since the first look (private, moved away, deleted): excluded
-      // or dropped before the list that leaves it out goes.
+      // or dropped before the list that leaves it out goes. And one made
+      // private before it (after the sweep looked at it), in neither list:
+      // excluded too, as the next sweep would, never left for the list to
+      // drop (its exclude would then find no row, and not say Convex may
+      // hold it).
       const listed = new Set(fresh.map((t) => t.id));
       this.dropGone(list.filter((t) => !listed.has(t.id)).map((t) => t.id));
+      if (this.deps.isPrivate) for (const id of this.deps.ids?.() ?? []) if (!listed.has(id) && !this.excluded.has(id) && this.deps.isPrivate(id) === true) this.exclude(id);
       const hold = fresh
         .filter((t) => {
           if (looked.get(t.id) === t.cwd) return !this.readable(t);
@@ -1341,6 +1346,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     let maxChars = RANGE_CHARS;
     let answer: RangeAnswer;
     for (;;) {
+      // Gone or private by now, whichever way it got here (the look timed
+      // out, its folder unread, made private during the catch-up): as if
+      // it were never here, not the rows still indexed.
+      if (!this.meta(threadId) || this.deps.isPrivate?.(threadId) === true) throw new Error(NOT_HERE);
       answer = await this.query.call<RangeAnswer>({ kind: 'range', threadId: t.id, fromSeq, toSeq, maxChars, charOffset: Math.max(0, Math.floor(args.charOffset ?? 0)) }, this.searchMs + this.stuckMs);
       const first = answer.events[0]?.text;
       if (!first || maxChars < 1000 || this.deps.scrub(first).length <= MAX_ANSWER - 1000) break;

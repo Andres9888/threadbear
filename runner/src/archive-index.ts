@@ -593,6 +593,11 @@ export class ArchiveIndex {
   cleanForEnd(id: string, cuts: string): boolean {
     const r = this.read('SELECT cuts, ino, size, mtime, redo, again FROM threads WHERE id = ?').get(id) as { cuts: string; ino: string | null; size: number; mtime: number; redo: number | null; again: number } | undefined;
     if (!r || !wholeFile(r.size) || r.redo !== null || r.again || (r.cuts || '[]') !== cuts) return false;
+    return this.asRead(id, r);
+  }
+
+  // Its file as it was read: there, and the size, inode and mtime recorded.
+  private asRead(id: string, r: { ino: string | null; size: number; mtime: number }): boolean {
     let st: fs.Stats;
     try {
       st = fs.statSync(this.file(id));
@@ -1471,7 +1476,7 @@ export class ArchiveIndex {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
         for (const n of ns) {
-          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
+          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.ino, t.mtime, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; ino: string | null; mtime: number; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
           // Nothing Convex holds of it (or more than this index ever built): nothing to index.
           const through = Math.min(t?.through ?? -1, t?.sent ?? -1);
           if (!t || through < 0) continue;
@@ -1484,6 +1489,10 @@ export class ArchiveIndex {
           // Something still to read for it, in the worker or the main
           // thread (the rule's (d), archive-build.ts): left out, as above.
           if (leaveOut.has(t.id)) continue;
+          // Its file not as read (more written, replaced, gone): the end's
+          // check would leave it out and cost the period a try, so it's
+          // left out now. Only the file: the end checks the cuts.
+          if (!this.asRead(t.id, t)) continue;
           threads.push({ n, id: t.id, from: firstOwnSeq(t.moved_in), through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });

@@ -699,6 +699,13 @@ test("a thread's file gone: a part-read one's read fails; a whole one with a cut
     try {
       assert.throws(() => index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }]), /EACCES/);
       assert.equal(rows(), had - 2, 'the added cut applied first');
+      // Tried again, still unreadable: nothing applied twice.
+      const x = index as unknown as { removals: number };
+      const [redo, removals] = [stateOf(index, A)!.redo, x.removals];
+      assert.throws(() => index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }]), /EACCES/);
+      assert.deepEqual([stateOf(index, A)!.redo, x.removals, rows()], [redo, removals, had - 2]);
+      fs.chmodSync(t.file, 0o644);
+      assert.ok(index.catchUp(A, [{ from: 3, to: 3 }, { from: 5, to: 5 }], 60_000).done, 'readable again: read');
     } finally {
       fs.chmodSync(t.file, 0o644);
     }
@@ -4799,6 +4806,11 @@ for (const row of ['no row', 'a row'] as const) {
           return st.failed === 1 && st.pending === 1;
         }, 'failed, nothing else queued');
         assert.deepEqual(warns.filter((w) => w.threadId === target).map((w) => w.tries), [1], 'tried once: its retry is due later');
+        // Readable again: read_thread reads it, and it's out of `failed`.
+        fs.chmodSync(file, 0o644);
+        assert.ok((await c.inner.index.call<{ done: boolean }>({ kind: 'catchUp', threadId: target, cuts: [], maxMs: 5000 }, 10_000)).done);
+        await idle(c);
+        assert.equal((await c.inner.index.call<{ failed: number }>({ kind: 'status' }, 10_000)).failed, 0);
       } finally {
         if (file) fs.chmodSync(file, 0o644);
         await c.s.close();
@@ -4864,6 +4876,149 @@ test("a failed thread whose cuts change is tried again now, its tries kept; once
     await until(() => rowCuts(c.home, A) === JSON.stringify([{ from: 1, to: 1 }, ...CUT]), 'the cut in');
   } finally {
     c.unmark('throw');
+    await c.s.close();
+  }
+});
+
+// ---- A6: what A5's reviews left, and fewer wasted build tries
+
+for (const how of ["the folders' look timed out", 'made private during the catch-up'] as const) {
+  test(`read_thread of a thread made private as it waits (${how}) answers as for a thread it never had`, async () => {
+    const c = await twoUploaded();
+    try {
+      if (how === "the folders' look timed out") {
+        const settled = c.known.settled.bind(c.known);
+        let reading = false;
+        c.known.settled = async (ms) => {
+          if (!reading) return settled(ms);
+          reading = false;
+          c.privateNow.add(A);
+          return false;
+        };
+        reading = true;
+      } else c.before.set('catchUp', () => c.privateNow.add(A));
+      await assert.rejects(c.s.range(A, { fromSeq: 1 }), /isn't one this computer's index has/);
+    } finally {
+      await c.s.close();
+    }
+  });
+}
+
+type Warned = { m: string; threadId?: string; tries?: number; error?: string };
+function failWarns(): { warns: Warned[]; log: typeof nullLogger } {
+  const warns: Warned[] = [];
+  return { warns, log: { ...nullLogger, warn: (m: string, x?: Omit<Warned, 'm'>) => void (m.startsWith('indexing a thread failed') && warns.push({ m, ...x })) } };
+}
+
+test("a failed thread whose new cut comes in reconcile's list first, then the same cut in an update, is tried again now", async () => {
+  const { warns, log } = failWarns();
+  const c = await twoUploaded({ log });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    c.mark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => warns.length === 1, 'failed once');
+    side.post({ kind: 'threads', threads: [{ id: A, cuts: CUT }, { id: B, cuts: [] }] });
+    side.post({ kind: 'update', threads: [{ id: A, cuts: CUT }] });
+    await until(() => warns.length === 2, 'tried again for the cut, not after the backoff');
+    assert.deepEqual(warns.map((w) => w.tries), [1, 2]);
+  } finally {
+    c.unmark('throw');
+    await c.s.close();
+  }
+});
+
+test('a failed thread sent the same cuts again waits out its backoff', async () => {
+  const { warns, log } = failWarns();
+  const c = await twoUploaded({ log });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    c.mark('throw');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    await until(() => warns.length === 1, 'failed once');
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }] });
+    // Two rounds of B read after it: a retry made due would have gone by then.
+    for (const word of ['more bravo', 'still more bravo']) {
+      c.b.add(agent(word));
+      side.post({ kind: 'update', threads: [{ id: B, cuts: [] }] });
+      await until(() => rowSize(c.home, B) === fs.statSync(c.b.file).size, 'B read');
+    }
+    assert.equal(warns.length, 1, 'not tried again early');
+  } finally {
+    c.unmark('throw');
+    await c.s.close();
+  }
+});
+
+test('threads failing the same way are warned in the same words, each id and full error alongside', unopenable, async () => {
+  const { warns, log } = failWarns();
+  const c = await twoUploaded({ log });
+  const side = c.inner.index as unknown as { post: (ask: unknown) => void };
+  try {
+    await idle(c);
+    for (const t of [c.a, c.b]) {
+      t.add(agent('more words'));
+      fs.chmodSync(t.file, 0o000);
+    }
+    side.post({ kind: 'update', threads: [{ id: A, cuts: [] }, { id: B, cuts: [] }] });
+    await until(() => warns.length === 2, 'both failed');
+    assert.equal(warns[0]!.m, warns[1]!.m);
+    assert.ok(!warns[0]!.m.includes(A) && !warns[0]!.m.includes('/'), warns[0]!.m);
+    assert.deepEqual(new Set(warns.map((w) => w.threadId)), new Set([A, B]));
+    assert.ok(warns.every((w) => w.error?.includes(w.threadId!)), 'the full error, its path, alongside');
+  } finally {
+    for (const t of [c.a, c.b]) fs.chmodSync(t.file, 0o644);
+    await c.s.close();
+  }
+});
+
+test("a thread made private after the sweep looked at it but before reconcile's first look is excluded (Convex's copy to be taken out), not dropped by the list", async () => {
+  const c = await twoUploaded();
+  const posted = postsOf(c);
+  const x = c.inner as unknown as { reconcile: () => Promise<void>; sweepPrivate: () => Promise<void> };
+  try {
+    const sweep = x.sweepPrivate.bind(c.inner);
+    x.sweepPrivate = async () => {
+      await sweep();
+      c.privateNow.add(A);
+    };
+    await x.reconcile();
+    const kinds = posted.map((p) => (p.threadId === A ? `${p.kind} A` : p.kind));
+    assert.ok(kinds.includes('exclude A') && kinds.indexOf('exclude A') < kinds.indexOf('threads'), kinds.join());
+    const st = await c.inner.index.call<{ excluded: string[]; uncleared: string[] }>({ kind: 'uploadState' }, 10_000);
+    assert.ok(st.excluded.includes(A) && st.uncleared.includes(A));
+  } finally {
+    await c.s.close();
+  }
+});
+
+test('a flush excludes a thread private now even while its record is still returned', async () => {
+  const c = await twoUploaded();
+  const posted = postsOf(c);
+  try {
+    c.privateNow.add(A);
+    heardA(c);
+    await c.inner.flush();
+    assert.ok(posted.some((p) => p.kind === 'exclude' && p.threadId === A));
+    assert.ok(!posted.some((p) => p.kind === 'update' && p.threads!.some((t) => t.id === A)), 'never posted to be read');
+  } finally {
+    await c.s.close();
+  }
+});
+
+test("a thread with unread bytes in its file as the period starts is left out at the snapshot: built on the first try", async () => {
+  const c = await twoUploaded();
+  try {
+    await idle(c);
+    // Written, not heard and not read.
+    c.a.add(agent('more alpha'));
+    const r = await c.s.build({ keep: c.keep });
+    assert.ok('periods' in r && r.total!.retried === 0, JSON.stringify(r));
+    assert.deepEqual(await wordIn(c.keep, r, 'alpha'), []);
+    assert.deepEqual(await wordIn(c.keep, r, 'bravo'), [2]);
+  } finally {
     await c.s.close();
   }
 });

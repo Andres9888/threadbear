@@ -1148,10 +1148,44 @@ stops offering Agent Archive's thread search.
        and the thread's own events file holds the value as written. The
        only trace is that a search for the exact value finds the thread
        (its text masked).
+   - A6, what A5's reviews left:
+     - read_thread checks the thread is still here and not private just
+       before each read of its rows, whichever way it got there (the
+       folders' look timed out, its folder unread, made private during
+       the catch-up), and answers as for a thread it never had.
+     - A failed thread whose cuts change in reconcile's list is due at
+       once, as one changed by an update is (not a held one; the same
+       cuts again change nothing).
+     - A thread whose read fails is warned in words that are the same for
+       every thread failing the same way (the errno, or the message with
+       its paths taken out), the thread and the full error alongside, so
+       a burst (EMFILE across hundreds of threads) is one message to the
+       log's and Sentry's limits.
+     - A thread made private after the sweep looked at it but before
+       reconcile's first look is in neither of its lists: reconcile now
+       excludes any of the runner's threads not listed that's private
+       now, before the list goes, as the next sweep would. Before, the
+       list dropped its row, and the sweep's exclude then found no row
+       and didn't say Convex may hold its text. It's the sweep's own
+       exclude, earlier: a thread never indexed still records nothing
+       Convex is asked about.
+     - The snapshot also leaves out a thread whose file isn't as read
+       (more written, replaced, gone), the file part of the end's check:
+       the end would leave it out and cost the period a try. The end's
+       check is unchanged. Left-out threads aren't counted in a build's
+       result (none are), so these aren't either. On a copy of the real
+       index (4,578 threads, 1.8 GB) with this Mac nearly idle (one
+       events file written in the hour), every period built on its first
+       try with and without it (about 195 s for all six periods; the
+       biggest, 8 December's week, 771 threads, 56-58 s; November, 116
+       threads, 23-27 s), so the saving there was nil; it counts when
+       threads are written faster than the worker reads them.
    - Open for piece B (from A5): each thread left out costs a full
-     rebuild of its period, to settle before builds are scheduled; and
-     read_thread of a thread moved to another folder during its wait
-     shows the rows already indexed, without the new folder's catch-up.
+     rebuild of its period, to settle before builds are scheduled (A6
+     moves the file check to the snapshot; a thread written during the
+     build still costs a try); and read_thread of a thread moved to
+     another folder during its wait shows the rows already indexed,
+     without the new folder's catch-up.
    - Open for piece B (from A4's review): `live` isn't in the snapshot's
      leave-out set (buildSettle waits for it, and the end leaves out one
      still live); an event written after the end's post is in the segment

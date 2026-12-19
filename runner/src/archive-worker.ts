@@ -155,14 +155,29 @@ function fail(id: string, e: unknown): void {
   const was = failed.get(id);
   const tries = (was?.tries ?? 0) + 1;
   const error = e instanceof Error ? e.message : String(e);
+  // Said the same for every thread failing the same way (an open's
+  // message names its file): its errno, or the message without paths.
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  const said = typeof code === 'string' ? code : error.replace(/(?<=^|[\s'"(])(?:[A-Za-z]:)?[\\/][^\s'",)]+/g, '<path>');
   failed.set(id, { tries, due: Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1)), error });
   live.delete(id);
   backfill = backfill.filter((b) => b !== id);
   // A parked look on it waits no more: it's looked at again once it's read whole.
   looks.stop(id);
   // The same words each try, so the log's and Sentry's like-message limits hold; the count goes alongside.
-  post({ log: `indexing a thread failed: ${error}`, threadId: id, tries });
+  post({ log: `indexing a thread failed: ${said}`, threadId: id, tries, error });
   statusDue = true;
+}
+
+// A thread's newest cuts. A failed one whose cuts change is due now (`due`,
+// unless it's held), so a cut isn't left out for the backoff: its tries
+// stay, and so does the longer wait after its next failure; the same cuts
+// again change nothing, so a thread failing for good can't be made to spin.
+function setCuts(id: string, cuts: Cut[], due: boolean): void {
+  const was = cutsById.get(id);
+  cutsById.set(id, cuts);
+  const f = failed.get(id);
+  if (f && due && (!was || JSON.stringify(was) !== JSON.stringify(cuts))) f.due = 0;
 }
 
 const NO_CUTS: Cut[] = [];
@@ -258,7 +273,7 @@ function answer(req: ArchiveRequest): unknown {
       // Held ones (their folder's secrets not read yet) stay, but wait.
       const keep = new Set(req.threads.map((t) => t.id));
       const hold = new Set(req.hold ?? []);
-      for (const t of req.threads) cutsById.set(t.id, t.cuts);
+      for (const t of req.threads) setCuts(t.id, t.cuts, !hold.has(t.id));
       for (const id of index.ids()) {
         if (keep.has(id)) continue;
         index.drop(id);
@@ -272,14 +287,9 @@ function answer(req: ArchiveRequest): unknown {
     }
     case 'update':
       for (const t of req.threads) {
-        const was = cutsById.get(t.id);
-        cutsById.set(t.id, t.cuts);
-        // A failed one waits its turn to be tried again, unless its cuts
-        // changed: due now, so a cut isn't left out for the backoff (its
-        // tries stay, and so does the longer wait after its next failure).
-        const f = failed.get(t.id);
-        if (!f) live.add(t.id);
-        else if (!was || JSON.stringify(was) !== JSON.stringify(t.cuts)) f.due = 0;
+        setCuts(t.id, t.cuts, true);
+        // A failed one waits its turn to be tried again (setCuts).
+        if (!failed.has(t.id)) live.add(t.id);
       }
       statusDue = true;
       return undefined;
