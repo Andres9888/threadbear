@@ -971,7 +971,8 @@ stops offering Agent Archive's thread search.
        a segment holds only text this runner scrubbed and uploaded itself
        (from the first seq it may send, past a move-in note, as the
        upload goes by, and only of a thread whose whole file the index
-       has read, as the upload waits for), that Convex still holds as far as it knows when
+       has read, as the upload waits for, with nothing owed to Convex: no
+       `redo` or `again` the upload hasn't dropped yet), that Convex still holds as far as it knows when
        the build ends (up to the mark, in no hole, mixed ones included),
        checked against every value known and the private set as the main
        thread knows them when the build ends. One check holds it:
@@ -1016,7 +1017,11 @@ stops offering Agent Archive's thread search.
      518 MiB of the worker's memory (most of it inflating text and V8's
      headroom; the writer's own is under 100 MiB), over the 300 MB aimed
      at, fine for a trial build by hand but to bring down before builds
-     run on their own; a
+     run on their own; the end's fresh look doesn't flush withhold and cut
+     updates the main thread hasn't posted to the worker yet (the upload
+     has the same exposure); and `sendValues` may start a look at the
+     folders it doesn't wait for, when the sweep crosses the refresh time
+     (as the uploader does); a
      planned period with no live segment that matches it (a layout
      changed at a midnight or a month end, nothing touched since) is
      also to build; the uploader now waits on the index taking each of

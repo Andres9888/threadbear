@@ -274,8 +274,8 @@ function inHole(holes: Hole[], seq: number): boolean {
   return holes.some((h) => h.from <= seq && seq <= h.to);
 }
 
-// Each file of `from` into `to` (made 0700 if new; one already there that
-// others can open is refused), renamed, or across volumes written to a new
+// Each file of `from` into `to` (looked at by keepFolder in archive-search.ts
+// before the build started), renamed, or across volumes written to a new
 // file made 0600 from the start and the old one removed. True, or what went
 // wrong, with every file already moved taken out again so no part of a set
 // is left.
@@ -283,9 +283,6 @@ function moveAll(from: string, to: string): true | string {
   const moved: string[] = [];
   try {
     fs.mkdirSync(to, { recursive: true, mode: 0o700 });
-    const st = fs.statSync(to);
-    if (!st.isDirectory()) throw new Error(`${to} isn't a folder`);
-    if (st.mode & 0o077) throw new Error(`${to} can be opened by others (mode ${(st.mode & 0o777).toString(8)}); make it 0700 first`);
     for (const f of fs.readdirSync(from)) {
       const src = path.join(from, f);
       const dest = path.join(to, f);

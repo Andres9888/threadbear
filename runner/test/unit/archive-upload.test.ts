@@ -821,12 +821,25 @@ test("tb archive build masks with the values the main thread knows and leaves ou
   });
   const words = async (r: BuildResult, keep: string, ...ws: string[]) => {
     assert.ok('periods' in r, JSON.stringify(r));
-    const p = r.periods.find((x) => !x.empty)!;
-    const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
+    const p = r.periods.find((x) => !x.empty);
+    const seg = p && (await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end)))));
     const out: Record<string, number[]> = {};
-    for (const w of ws) out[w] = [...((await seg.lookup(w))?.hi ?? [])];
+    for (const w of ws) out[w] = [...((await seg?.lookup(w))?.hi ?? [])];
     return out;
   };
+  // A value Convex's copy of A holds: A is in no segment until the upload
+  // has dropped that copy (a redo owed), and masked after.
+  const maybeA = (hits: Record<string, number[]>) => {
+    assert.ok(hits.alpha!.length === 0 || hits.alpha![0] === 1, JSON.stringify(hits));
+    delete hits.alpha;
+    return hits;
+  };
+  const settled = (...vs: string[]) =>
+    until(async () => {
+      await s.uploadNow();
+      const t1 = be.texts(A).get(1);
+      return t1 !== undefined && vs.every((v) => !t1.includes(v));
+    }, 'sent again masked');
   try {
     s.start();
     await until(async () => {
@@ -837,6 +850,9 @@ test("tb archive build masks with the values the main thread knows and leaves ou
     known.adopt([V1]);
     looks = 0;
     let keep = path.join(tmpDir(), 'one');
+    assert.deepEqual(maybeA(await words(await s.build({ keep }), keep, 'alpha', V1.toLowerCase(), V2.toLowerCase(), 'bravo')), { [V1.toLowerCase()]: [], [V2.toLowerCase()]: [], bravo: [2] });
+    await settled(V1);
+    keep = path.join(tmpDir(), 'one again');
     assert.deepEqual(await words(await s.build({ keep }), keep, 'alpha', V1.toLowerCase(), V2.toLowerCase(), 'bravo'), { alpha: [1], [V1.toLowerCase()]: [], [V2.toLowerCase()]: [1], bravo: [2] });
     // Learned after the last slice, and B made private then: that build is thrown away, and the next one has neither.
     atEnd = () => {
@@ -846,6 +862,9 @@ test("tb archive build masks with the values the main thread knows and leaves ou
     };
     looks = 0;
     keep = path.join(tmpDir(), 'two');
+    assert.deepEqual(maybeA(await words(await s.build({ keep }), keep, 'alpha', V2.toLowerCase(), 'bravo')), { [V2.toLowerCase()]: [], bravo: [] });
+    await settled(V1, V2);
+    keep = path.join(tmpDir(), 'two again');
     assert.deepEqual(await words(await s.build({ keep }), keep, 'alpha', V2.toLowerCase(), 'bravo'), { alpha: [1], [V2.toLowerCase()]: [], bravo: [] });
     // One at a time.
     ta.add(user('charlie'), turnEnd);
@@ -871,6 +890,67 @@ test("tb archive build masks with the values the main thread knows and leaves ou
     failNums = false;
     const after = await s.build();
     assert.ok('periods' in after, JSON.stringify(after));
+  } finally {
+    await s.close();
+  }
+});
+
+test('a value learned while the index worker boots reaches it: the upload and a build mask it', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  const V = 'Vq4hN6wP3xK8tM2rL9zB';
+  new Thread(threadsDir, A).add(user(`alpha ${V} words`), agent('noted'), turnEnd);
+  const known = new KnownValues({ env: {}, folders: false });
+  const recs = new Map<string, IndexedThread>([[A, meta(A)]]);
+  const be = new FakeBackend();
+  const api: ArchiveTextBackend = { ...be.api, runnerId: 'laptop000001', nums: async (ids) => ids.map((threadId) => ({ threadId, num: 1 })) };
+  const s = new ArchiveSearch({
+    home,
+    log: nullLogger,
+    on: () => true,
+    known,
+    scrub: (t) => t,
+    threads: () => [...recs.values()],
+    thread: (id) => recs.get(id),
+    isPrivate: () => false,
+    ids: () => [A],
+    text: { backend: () => api, sha256: (x) => crypto.createHash('sha256').update(x).digest('hex') },
+    limits: { tickMs: 3_600_000 },
+  });
+  // The index worker made, not ready yet: a value learned and sent then (the 5 s timer, a search).
+  const inner = s as unknown as { index: { start: (first: unknown[], init: unknown) => Promise<void> }; sendValues: () => void };
+  const start = inner.index.start.bind(inner.index);
+  let booted = 0;
+  inner.index.start = (first, init) => {
+    const p = start(first, init);
+    if (!booted++) {
+      known.adopt([V]);
+      inner.sendValues();
+    }
+    return p;
+  };
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 2;
+    }, 'uploaded');
+    assert.equal(booted, 1);
+    const sent = be.texts(A).get(1)!;
+    assert.ok(sent.includes('alpha') && !sent.includes(V), 'the upload masks it');
+    const keep = path.join(tmpDir(), 'kept');
+    const r = await s.build({ keep });
+    assert.ok('periods' in r, JSON.stringify(r));
+    const p = r.periods.find((x) => !x.empty)!;
+    const seg = await SegmentReader.open(partsReader(async (part, start, end) => new Uint8Array(fs.readFileSync(path.join(keep, `${p.t0}.${part}`)).subarray(start, end))));
+    assert.deepEqual([...((await seg.lookup('alpha'))?.hi ?? [])], [1]);
+    assert.equal(await seg.lookup(V.toLowerCase()), undefined, 'the build masks it');
+    // A --keep folder others can open: refused before anything is built.
+    const loose = path.join(tmpDir(), 'loose');
+    fs.mkdirSync(loose);
+    fs.chmodSync(loose, 0o755);
+    await assert.rejects(s.build({ keep: loose }), /opened by others/);
+    assert.deepEqual(fs.readdirSync(loose), []);
   } finally {
     await s.close();
   }
@@ -938,7 +1018,8 @@ for (const what of ['a thread made private while the values settle', 'a look at 
       const hi = async (w: string) => [...((await seg.lookup(w))?.hi ?? [])];
       if (what === 'a thread made private while the values settle') assert.deepEqual(await hi('bravo'), [], 'private by the end');
       else assert.deepEqual(await hi(V3.toLowerCase()), [], 'learned by the end');
-      assert.deepEqual(await hi('alpha'), [1]);
+      // A value learned that Convex's copy of A holds: A waits for the upload's redo.
+      if (what === 'a thread made private while the values settle') assert.deepEqual(await hi('alpha'), [1]);
     } finally {
       await s.close();
     }

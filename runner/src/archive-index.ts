@@ -657,7 +657,8 @@ export class ArchiveIndex {
           if (e.type === 'thread.rewound') {
             if (isNum(e.fromSeq)) state.rewound.push({ from: seqFrom(e.fromSeq), to: e.toSeq });
           } else {
-            if (movedInNote(e)) state.movedIn = e.seq;
+            // As the main loop below has it: a seq of its own, and never lower.
+            if (movedInNote(e) && typeof e.seq === 'number' && e.seq >= 0) state.movedIn = Math.max(state.movedIn, e.seq);
             state.builder.see(e);
           }
         }, over);
@@ -698,7 +699,7 @@ export class ArchiveIndex {
             this.redoFrom = Math.min(this.redoFrom, from);
             return;
           }
-          if (movedInNote(e)) state.movedIn = e.seq;
+          if (movedInNote(e)) state.movedIn = Math.max(state.movedIn, e.seq);
           for (const doc of state.builder.see(e)) {
             if (cutOut(doc.seq)) continue;
             this.put(id, base, doc);
@@ -719,10 +720,15 @@ export class ArchiveIndex {
         // its note, which is looked at for this runner's values (`cov` 0).
         const theirs = state.movedIn - 1;
         // A newer move-in note (moved away and back): less of it is this
-        // runner's own, so a build under way may hold what it no longer may.
-        if (state.movedIn > r.moved_in) this.removals++;
+        // runner's own, so a build under way may hold what it no longer may,
+        // and a period built before holds it too: the days of what Convex
+        // holds that's now before the note are touched, to be built again.
+        if (state.movedIn > r.moved_in) {
+          this.removals++;
+          this.touchSeqs(r.n, firstOwnSeq(r.moved_in), Math.min(this.through, state.movedIn - 1));
+        }
         this.write(
-          'UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?), settled = ?, moved_in = ?, redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
+          'UPDATE threads SET cov = CASE WHEN ? > sent THEN 0 ELSE cov END, sent = max(sent, ?), settled = ?, moved_in = max(moved_in, ?), redo = CASE WHEN ? IS NULL THEN redo ELSE min(coalesce(redo, ?), ?) END, seq = ?, offset = ?, cuts = ?, first_ts = coalesce(first_ts, ?), last_ts = coalesce(?, last_ts), ino = ?, mark = ?, size = ?, mtime = ? WHERE n = ?',
           theirs,
           theirs,
           settled,
@@ -1378,14 +1384,16 @@ export class ArchiveIndex {
         const ns = (this.read('SELECT DISTINCT id >> 32 AS n FROM rows WHERE ts >= ? AND ts < ?').all(p.t0 === 0 ? -Number.MAX_SAFE_INTEGER : p.t0, p.t1 ?? Number.MAX_SAFE_INTEGER) as { n: number }[]).map((r) => r.n);
         const threads: BuildThread[] = [];
         for (const n of ns) {
-          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; through: number | null; holes: string | null; num: number | null } | undefined;
+          const t = this.read('SELECT t.id, t.sent, t.moved_in, t.size, t.redo, t.again, c.through, c.holes, m.num FROM threads t LEFT JOIN confirmed c ON c.id = t.id LEFT JOIN nums m ON m.id = t.id WHERE t.n = ?').get(n) as { id: string; sent: number; moved_in: number; size: number; redo: number | null; again: number; through: number | null; holes: string | null; num: number | null } | undefined;
           // Nothing Convex holds of it (or more than this index ever built): nothing to index.
           const through = Math.min(t?.through ?? -1, t?.sent ?? -1);
           if (!t || through < 0) continue;
           // Part read: its move-in note may be further on, and so may a
           // rewind, cut or withhold of rows already in. Left out, as the
-          // upload leaves it.
-          if (!wholeFile(t.size)) continue;
+          // upload leaves it. And one with something owed to Convex (a
+          // `redo` or `again` the upload hasn't dropped yet): what Convex
+          // holds of it isn't what the index holds now (rule (b)).
+          if (!wholeFile(t.size) || t.redo !== null || t.again) continue;
           threads.push({ n, id: t.id, from: firstOwnSeq(t.moved_in), through, holes: t.holes ? (JSON.parse(t.holes) as Hole[]) : [], ...(t.num !== null ? { num: t.num } : {}) });
         }
         snap.periods.push({ ...p, threads });

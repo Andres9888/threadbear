@@ -552,6 +552,55 @@ test('a newer move-in note on a whole thread (moved away and back) between two s
   assert.ok('aborted' in r, JSON.stringify(r));
 });
 
+test('a thread with something owed to Convex (a rewind not dropped yet, a file read again) is in no segment until the upload has done it', async () => {
+  for (const what of ['redo', 'again'] as const) {
+    const o = busy();
+    new Thread(o.threadsDir, B).add(OCT, user('other words'));
+    o.catchUp(B);
+    held(o.index, [{ id: B, through: 1, rev: 1 }]);
+    if (what === 'redo') {
+      o.t.add(OCT, { type: 'thread.rewound', fromSeq: 39, toSeq: 40 });
+      o.catchUp(A);
+    } else {
+      fs.writeFileSync(o.t.file, '');
+      o.t.seq = 0;
+      o.t.add(OCT, ...Array.from({ length: 30 }, (_, i) => user(`plain words again ${i}`)));
+      o.catchUp(A);
+    }
+    const st = o.index.uploadState().find((x) => x.id === A)!;
+    assert.ok(what === 'redo' ? st.redo !== undefined : st.again, what);
+    const { r, keep } = build(o.index, o.dbFile);
+    const seg = await reader(keep, OCT);
+    assert.deepEqual(await hits(seg, 'plain'), [], `${what}: its words`);
+    assert.deepEqual(await hits(seg, 'other'), ['2:1'], `${what}: the other`);
+    assert.equal(periodsOf(r)[0]!.threads, 1, `${what}: threads`);
+  }
+});
+
+test('a newer move-in note touches the days of what Convex holds that is now before it, so a period built before is built again', () => {
+  const o = busy();
+  clean(o.index);
+  o.t.add(Date.UTC(2026, 11, 1), { type: 'system.note', text: 'Moved from the laptop' });
+  o.catchUp(A);
+  assert.ok(dirty(o.index).includes('2026-10-01'), JSON.stringify(dirty(o.index)));
+});
+
+test('the move-in note never moves back: a lower seq after it, or the state read again, leaves it where it was', () => {
+  const o = open();
+  const t = new Thread(o.threadsDir, A);
+  t.add(OCT, user('one'), user('two'), { type: 'system.note', text: 'Moved from the laptop' });
+  fs.appendFileSync(t.file, JSON.stringify({ seq: 2, ts: new Date(OCT).toISOString(), type: 'system.note', text: 'Moved from the desktop' }) + '\n');
+  o.catchUp(A);
+  const movedIn = () => o.index.uploadState().find((x) => x.id === A)!.movedIn;
+  assert.equal(movedIn(), 3);
+  // Its state forgotten, read again from the start up to where it was.
+  (o.index as unknown as { states: Map<string, unknown> }).states.clear();
+  t.seq = 3;
+  t.add(OCT, user('three'));
+  o.catchUp(A);
+  assert.equal(movedIn(), 3);
+});
+
 test("only an answer about this runner's own mark changes what the index holds Convex has: a stale or mid-move one without rev leaves the mark and its holes", () => {
   const o = open();
   new Thread(o.threadsDir, A).add(OCT, ...Array.from({ length: 10 }, (_, i) => user(`w ${i}`)));
@@ -623,11 +672,8 @@ test('kept segments are 0600 in a 0700 folder; a move that fails leaves none of 
   assert.ok(!fs.existsSync(buildDir(o.dbFile)));
 });
 
-test('--keep: a folder others can open is refused; across volumes each file is made 0600 from the start and the build folder emptied', (t) => {
+test('--keep across volumes: each file is made 0600 from the start and the build folder emptied', (t) => {
   const o = busy();
-  const loose = path.join(tmpDir(), 'loose');
-  fs.mkdirSync(loose, { mode: 0o755 });
-  fs.chmodSync(loose, 0o755);
   const run = () => {
     const snap = o.index.buildSnapshot(o.index.dirtyPeriods(NOW));
     assert.ok(!('wait' in snap));
@@ -636,9 +682,6 @@ test('--keep: a folder others can open is refused; across volumes each file is m
     while (!b.step(1000));
     return b;
   };
-  const f = run().finish(loose);
-  assert.ok('failed' in f && /opened by others/.test(f.failed), JSON.stringify(f));
-  assert.deepEqual(fs.readdirSync(loose), []);
   // Another volume: rename can't, so each file is written anew. Every file
   // seen as it's first there is 0600, even from a looser one in the build folder.
   const b = run();

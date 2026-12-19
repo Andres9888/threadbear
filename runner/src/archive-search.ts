@@ -135,6 +135,8 @@ class Side {
   retryAt = 0;
   error?: string;
   private stopped = new WeakSet<Worker>();
+  // What was posted while the worker started, posted once it's ready (post).
+  private early: Ask[] = [];
   private calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private nextId = 1;
   private role: 'index' | 'query';
@@ -158,6 +160,7 @@ class Side {
     worker.unref();
     this.worker = worker;
     this.ready = false;
+    this.early.length = 0;
     // stop() (switched off, a handover, closing) may come at any await below.
     const still = () => {
       if (this.worker !== worker) throw new Error('stopped while starting');
@@ -193,13 +196,17 @@ class Side {
         });
       });
       still();
-      for (const a of first) this.post(a);
+      for (const a of first) worker.postMessage({ ...a, id: 0 });
       await this.send(init, 60_000);
       still();
       this.ready = true;
       this.failures = 0;
       this.error = undefined;
+      // What was posted while it started (newer values, an exclude, a
+      // drop): after `first` and init, in order, so nothing older wins.
+      for (const a of this.early.splice(0)) worker.postMessage({ ...a, id: 0 });
     } catch (e) {
+      this.early.length = 0;
       // Stopped on purpose isn't a failure, and leaves the next start alone.
       if (!this.stopped.has(worker)) this.failed((e as Error).message);
       if (this.worker === worker) this.worker = undefined;
@@ -217,6 +224,7 @@ class Side {
   private lost(worker: Worker, why: string): void {
     if (this.worker !== worker) return;
     this.worker = undefined;
+    this.early.length = 0;
     const was = this.ready;
     this.ready = false;
     for (const c of this.calls.values()) {
@@ -230,8 +238,12 @@ class Side {
     }
   }
 
+  // Posted to a worker that's ready; one still starting gets it once it is
+  // (early), never before its first values and init.
   post(ask: Ask): void {
-    this.worker?.postMessage({ ...ask, id: 0 });
+    if (!this.worker) return;
+    if (this.ready) this.worker.postMessage({ ...ask, id: 0 });
+    else this.early.push(ask);
   }
 
   // A call before it's ready (init) or after.
@@ -265,6 +277,7 @@ class Side {
     if (!w) return;
     this.stopped.add(w);
     this.worker = undefined;
+    this.early.length = 0;
     for (const c of this.calls.values()) {
       clearTimeout(c.timer);
       c.reject(new Error(`The thread index stopped (${why}).`));
@@ -413,6 +426,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!this.writing || !this.index.ready) throw new Error("the thread index isn't running here (thread search is off, or another runner writes it)");
     if (!backend || backend === 'tooOld' || !backend.nums) throw new Error(SEGMENTS_TOO_OLD);
     if (this.buildingNow) throw new Error('a build is already running');
+    // Before anything is built: a folder it can't keep the files in is said now.
+    if (o.keep) keepFolder(o.keep);
     this.buildingNow = true;
     try {
       let last: BuildResult = { aborted: 'not started' };
@@ -816,6 +831,10 @@ export class ArchiveSearch implements ArchiveToolControl {
         fs.mkdirSync(path.dirname(this.dbFile), { recursive: true });
         this.valuesKey = '';
         await this.index.start([values()], init);
+        // The values now, whatever was sent while it started: valuesKey
+        // names only a set this worker has had since it was ready.
+        this.valuesKey = '';
+        this.sendValues();
         // A worker started again, its database maybe made again: the
         // uploader's marks are read again and given to it before more goes.
         this.uploader?.forgetMarks();
@@ -1044,6 +1063,18 @@ function privateDir(dir: string, isPrivateFolder: (cwd: string) => boolean, main
     // Not a repo, or not there now: the folder itself.
   }
   return main !== dir && isFolderPrivate(main, isPrivateFolder);
+}
+
+/**
+ * A `--keep` folder, looked at before a build starts: made 0700 if new; one
+ * that isn't a folder, can't be made, or (where there are modes) others can
+ * open is refused, saying why.
+ */
+function keepFolder(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.statSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} isn't a folder`);
+  if (process.platform !== 'win32' && st.mode & 0o077) throw new Error(`${dir} can be opened by others (mode ${(st.mode & 0o777).toString(8)}); make it 0700 first`);
 }
 
 /**
