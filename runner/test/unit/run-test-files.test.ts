@@ -56,6 +56,7 @@ test('Mac workers use the selected Apple Git directly and leave custom Git first
 });
 
 test('Mac workers skip a Git installation under a temporary directory', { skip: process.platform !== 'darwin' }, (t) => {
+  if (spawnSync('/usr/bin/xcrun', ['--find', 'git']).status !== 0) return t.skip('no Apple Git for the fallback');
   const f = files(t, { paths: `fs.writeFileSync('paths', process.env.PATH);
 return import('node:child_process').then(({ execFileSync }) => execFileSync('git', ['--version']));` });
   // Simulate xcrun selecting a developer directory that strict PATH checks reject.

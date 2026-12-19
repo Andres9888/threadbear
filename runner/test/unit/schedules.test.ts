@@ -1371,6 +1371,7 @@ for (const field of ['cron', 'timezone'] as const) {
     assert.ok(b.rows.get(second.id)?.lastRun);
     assert.ok(b.rows.get(second.id)?.nextRunAt);
     await assert.rejects(sched.update({ scheduleId: first.id, cron: 'bad' }), /5 fields/);
+    await assert.rejects(sched.update({ scheduleId: first.id, timezone: 'Mars/Olympus' }), /Unknown time zone/);
     await sched.update({ scheduleId: first.id, cron: '@daily', timezone: 'UTC' });
     assert.ok(b.rows.get(first.id)?.nextRunAt);
   });
