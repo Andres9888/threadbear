@@ -46,7 +46,12 @@ const WRITE_BYTES = 1 << 20;
 // `empty`: no words in the period to build from: no segment written.
 export type PeriodBuilt = SegmentStats & { t0: number; t1: number | null; threads: number; noNum: number; masked: number; stamped: number; parts: number; ms: number; empty?: true };
 type Out = { part: number; fd: number; inPart: number; buf: Uint8Array; used: number; g: Generator<void, { stats: SegmentStats }> };
-export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string } | { aborted: string } | { failed: string };
+// A build's result: of one period from the worker (buildEnd, with the most
+// the worker's heap and buffers held, `heapPeak`), or of every period from
+// archive-search.ts build(), with those it gave up on after BUILD_TRIES
+// (`gaveUp`) and its totals.
+type BuildTotal = { built: number; empty: number; retried: number; aborted: number; ms: number; heapPeak: number };
+export type BuildResult = { buildSeq: number; periods: PeriodBuilt[]; kept?: string; heapPeak?: number; gaveUp?: { t0: number; t1: number | null; why: string }[]; total?: BuildTotal } | { aborted: string } | { failed: string };
 // What step() says: more to do (undefined), every period written and the
 // final check still to come (finish), or how it ended.
 export type BuildStep = undefined | { ready: true } | { aborted: string } | { failed: string };
@@ -318,9 +323,10 @@ export function formatBuild(r: BuildResult): string {
   if ('failed' in r) return `archive build: failed, ${r.failed}`;
   const day = (t: number) => new Date(t).toISOString().slice(0, 10);
   const mib = (n: number) => `${(n / 1024 ** 2).toFixed(2)} MiB`;
+  const spanOf = (p: { t0: number; t1: number | null }) => (p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`);
   const lines = [`archive build ${r.buildSeq}: ${r.periods.length} period${r.periods.length === 1 ? '' : 's'}, nothing uploaded (piece B)${r.kept ? `, files kept in ${r.kept}` : ''}`];
   for (const p of r.periods) {
-    const span = p.t0 === 0 ? `undated..${day(p.t1!)}` : `${day(p.t0)}..${p.t1 === null ? 'now' : day(p.t1)}`;
+    const span = spanOf(p);
     if (p.empty) {
       lines.push(`  ${span}: empty (${p.threads} threads${p.noNum ? `, ${p.noNum} with no number yet` : ''}, no words to index), no segment`);
       continue;
@@ -331,5 +337,9 @@ export function formatBuild(r: BuildResult): string {
       `    ${p.masked} rows masked (${p.stamped} found clean), ${p.ms} ms`,
     );
   }
+  for (const g of r.gaveUp ?? []) lines.push(`  ${spanOf(g)}: not built, ${g.why} (tried three times; the next build tries again)`);
+  const t = r.total;
+  // The worker shares the runner's process, so its own RSS can't be read: its heap and buffers are.
+  if (t) lines.push(`total: ${t.built} built, ${t.empty} empty, ${t.aborted} not built, ${t.retried} built again, ${(t.ms / 1000).toFixed(1)} s, the index worker's heap and buffers at most ${mib(t.heapPeak)}`);
   return lines.join('\n');
 }

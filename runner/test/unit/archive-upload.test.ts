@@ -1256,6 +1256,56 @@ test("a withhold the main thread has heard of but not yet sent on (FLUSH_MS) is 
   }
 });
 
+// ---- A4 part 2: a build fit to run unattended
+
+test('tb archive build: each period is its own build, its slices in calls that each answer in time; what changes under one period costs only that period; the total line', async () => {
+  const home = tmpDir();
+  const threadsDir = path.join(home, 'threads');
+  new Thread(threadsDir, A).add({ ...user('october words'), ts: '2026-10-15T12:00:00Z' }, { ...turnEnd, ts: '2026-10-15T12:01:00Z' });
+  new Thread(threadsDir, B).add(user('december words'), turnEnd);
+  const recs = new Map<string, IndexedThread>([[A, meta(A)], [B, meta(B)]]);
+  const be = new FakeBackend();
+  const privateNow = new Set<string>();
+  const { s, inner, known } = sideWith(home, recs, be, privateNow, { limits: { buildAnswerMs: 0, buildSliceMs: 0 } });
+  try {
+    s.start();
+    await until(async () => {
+      await s.uploadNow();
+      return (be.stored.get(A)?.throughSeq ?? -1) >= 2 && (be.stored.get(B)?.throughSeq ?? -1) >= 2;
+    }, 'uploaded');
+    const kinds: string[] = [];
+    const call = inner.index.call.bind(inner.index);
+    inner.index.call = (ask, ms) => (kinds.push((ask as { kind: string }).kind), call(ask, ms));
+    // B made private as the second period ends (each try looks twice): that period is built again, the first kept.
+    const settled = known.settled.bind(known);
+    let looks = 0;
+    known.settled = async (ms) => {
+      if (kinds.includes('buildPlan') && ++looks === 4) privateNow.add(B);
+      return settled(ms);
+    };
+    const keep = path.join(tmpDir(), 'kept');
+    const r = await s.build({ keep });
+    assert.ok('periods' in r && r.total, JSON.stringify(r));
+    const count = (k: string) => kinds.filter((x) => x === k).length;
+    assert.equal(count('buildPlan'), 1);
+    assert.equal(count('buildStart'), 3, 'one a period, and the second again');
+    assert.equal(count('buildEnd'), 3);
+    assert.ok(count('buildMore') >= 3, `${count('buildMore')} calls that went on`);
+    assert.deepEqual(
+      r.periods.map((p) => [Boolean(p.empty), p.threads]),
+      [
+        [false, 1],
+        [true, 0],
+      ],
+    );
+    assert.deepEqual({ ...r.total, ms: 0, heapPeak: 0 }, { built: 1, empty: 1, retried: 1, aborted: 0, ms: 0, heapPeak: 0 });
+    assert.ok(r.total.heapPeak > 1 << 20 && r.total.ms > 0);
+    assert.match(formatBuild(r), /^total: 1 built, 1 empty, 0 not built, 1 built again, \d+\.\d s, the index worker's heap and buffers at most \d+\.\d\d MiB$/m);
+  } finally {
+    await s.close();
+  }
+});
+
 // The end of a build: the look at the folders that's due is waited for, and
 // only then the private sweep and the values sent, in that order.
 for (const what of ['a thread made private while the values settle', 'a look at the folders due at the end, finding a new value'] as const) {

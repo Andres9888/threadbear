@@ -32,7 +32,7 @@ import { isPrivate } from './models/index.ts';
 import type { StartedByLink } from './memory-vault.ts';
 import { ArchiveUploader, formatArchiveUpload, type ArchiveTextBackend, type BuiltChunk, type UploadStatus } from './archive-upload.ts';
 import type { Confirm, Refusal, UploadState } from './archive-index.ts';
-import type { BuildResult, BuildStep } from './archive-build.ts';
+import type { BuildResult, BuildStep, PeriodBuilt } from './archive-build.ts';
 import { keepFolder } from './archive-keep.ts';
 
 export const ARCHIVE_SEARCH_EXPERIMENT = 'archiveSearch';
@@ -55,8 +55,10 @@ export type ArchiveRequest = { id: number } & (
   | { kind: 'cleared'; threadId: string }
   | { kind: 'sent'; marks: [string, number][]; doubt?: boolean }
   | { kind: 'confirm'; marks: Confirm[]; stretch?: { id: string; from: number; to: number }; complete?: boolean }
-  | { kind: 'buildStart'; at?: number }
-  | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string }
+  | { kind: 'buildPlan'; at?: number }
+  | { kind: 'buildStart'; at: number }
+  | { kind: 'buildRun'; nums: { threadId: string; num: number }[]; runnerId: string; answerMs?: number; sliceMs?: number }
+  | { kind: 'buildMore' }
   | { kind: 'buildEnd'; keep?: string }
   | { kind: 'buildCancel' }
   | { kind: 'chunk'; threadId: string; from: number; to: number; maxChars: number; maxBlock: number; maxFile: number; maxEvent: number }
@@ -99,9 +101,11 @@ const VALUES_MS = 5000;
 // as stuck and started again.
 const SEARCH_MS = 4000;
 const STUCK_MS = 10_000;
-// A segment build (`tb archive build`): its longest wait, threads a call of
-// archive:nums, and builds started again when the values change under one.
-const BUILD_MS = 30 * 60_000;
+// A segment build (`tb archive build`): the longest a call of a period's
+// slices waits (the worker answers each within 20 s, or says it's going on,
+// so only a stuck worker passes this), threads a call of archive:nums, and
+// builds of a period started again when the values change under one.
+const RUN_CALL_MS = 5 * 60_000;
 const NUMS_A_CALL = 200;
 const BUILD_TRIES = 3;
 const SEGMENTS_TOO_OLD = 'the Convex backend is older than API 154 (it deploys with the next update)';
@@ -342,7 +346,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     script?: URL;
     now?: () => number;
     // Tests' shorter waits.
-    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number };
+    limits?: { searchMs?: number; stuckMs?: number; tickMs?: number; excludeMs?: number; buildAnswerMs?: number; buildSliceMs?: number };
     // The archive's text to Convex (archive-upload.ts, stage 2): the backend
     // as sync has it, and a file's sha256. None: nothing uploads.
     text?: { backend: () => ArchiveTextBackend | 'tooOld' | undefined; sha256: (bytes: Uint8Array) => string; limits?: ConstructorParameters<typeof ArchiveUploader>[0]['limits'] };
@@ -436,13 +440,10 @@ export class ArchiveSearch implements ArchiveToolControl {
   /**
    * A build of index segments into temporary files (archive-build.ts;
    * `tb archive build`): every dirty period, or the one holding `at` (ms
-   * since 1970). Piece B uploads them; until then each is thrown away (or
-   * kept in `keep`) and its days stay dirty. One at a time, from its
-   * snapshot to its end. Waits out the hold at a start. Before the
-   * snapshot and again before the end, the values known now go to the
-   * worker and every thread is looked at for being private (fresh: the
-   * rule's (c), archive-build.ts); anything changed under it, it's built
-   * again from a new snapshot, up to BUILD_TRIES times.
+   * since 1970), laid out as now. Piece B uploads them; until then each is
+   * thrown away (or kept in `keep`) and its days stay dirty. One build at a
+   * time; each period its own build from its own snapshot to its own end
+   * (buildPeriod), so a time limit or a change under it costs one period.
    */
   async build(o: { at?: number; keep?: string } = {}): Promise<BuildResult> {
     const backend = this.deps.text?.backend();
@@ -452,41 +453,89 @@ export class ArchiveSearch implements ArchiveToolControl {
     // Before anything is built: a folder it can't keep the files in is said now.
     if (o.keep) keepFolder(o.keep);
     this.buildingNow = true;
+    const began = Date.now();
     try {
-      let last: BuildResult = { aborted: 'not started' };
-      for (let tries = 0; tries < BUILD_TRIES; tries++) {
-        let started = false;
-        try {
-          await this.freshForBuild();
-          type Start = { wait: number } | { buildSeq: number; periods: number; needNums: string[] };
-          let start: Start;
-          for (;;) {
-            start = await this.index.call<Start>({ kind: 'buildStart', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
-            if (!('wait' in start)) break;
-            const wait = start.wait;
-            await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
-          }
-          started = true;
-          // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
-          const nums: { threadId: string; num: number }[] = [];
-          for (let i = 0; i < start.needNums.length; i += NUMS_A_CALL) nums.push(...(await backend.nums(start.needNums.slice(i, i + NUMS_A_CALL))));
-          const ran = await this.index.call<BuildStep>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '' }, BUILD_MS);
-          if (ran && 'ready' in ran) {
-            // The end: fresh values and the private sweep again, then the worker's last check.
-            await this.freshForBuild();
-            last = await this.index.call<BuildResult>({ kind: 'buildEnd', ...(o.keep ? { keep: o.keep } : {}) }, 5 * 60_000);
-          } else last = ran ?? { failed: 'no answer' };
-          started = false;
-          if (!('aborted' in last)) return last;
-        } finally {
-          // Failed or timed out between the snapshot and the end: the worker forgets it (and its files).
-          if (started) await this.index.call<void>({ kind: 'buildCancel' }, 30_000).catch(() => undefined);
+      // Step 1: the periods, laid out now.
+      const plan = await this.index.call<{ t0: number; t1: number | null }[]>({ kind: 'buildPlan', ...(o.at !== undefined ? { at: o.at } : {}) }, 60_000);
+      const periods: PeriodBuilt[] = [];
+      const gaveUp: { t0: number; t1: number | null; why: string }[] = [];
+      let buildSeq = 0;
+      let retried = 0;
+      let heapPeak = 0;
+      let kept: string | undefined;
+      for (const p of plan) {
+        const { result, tries } = await this.buildPeriod(backend as ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> }, p.t0, o.keep);
+        retried += tries - 1;
+        if ('failed' in result) return { failed: periods.length ? `${result.failed} (after ${periods.length} periods built)` : result.failed };
+        if ('aborted' in result) {
+          gaveUp.push({ ...p, why: result.aborted });
+          continue;
         }
+        periods.push(...result.periods);
+        buildSeq = result.buildSeq;
+        heapPeak = Math.max(heapPeak, result.heapPeak ?? 0);
+        kept = result.kept ?? kept;
       }
-      return last;
+      const empty = periods.filter((p) => p.empty).length;
+      return {
+        buildSeq,
+        periods,
+        ...(kept ? { kept } : {}),
+        ...(gaveUp.length ? { gaveUp } : {}),
+        total: { built: periods.length - empty, empty, retried, aborted: gaveUp.length, ms: Date.now() - began, heapPeak },
+      };
     } finally {
       this.buildingNow = false;
     }
+  }
+
+  /**
+   * One period's build, the one holding `at` as laid out now: from its
+   * snapshot to its end. Waits out the hold at a start. Before the
+   * snapshot and again before the end, the values known now go to the
+   * worker and every thread is looked at for being private (fresh: the
+   * rule's (c), archive-build.ts); anything changed under it, it's built
+   * again from a new snapshot, up to BUILD_TRIES times. Its slices run in
+   * calls that each answer within RUN_CALL_MS or say it's going on
+   * (archive-worker.ts), so a call's time limit ends only a stuck worker.
+   */
+  private async buildPeriod(backend: ArchiveTextBackend & { nums: NonNullable<ArchiveTextBackend['nums']> }, at: number, keep: string | undefined): Promise<{ result: BuildResult; tries: number }> {
+    let last: BuildResult = { aborted: 'not started' };
+    let tries = 0;
+    while (tries < BUILD_TRIES) {
+      tries++;
+      let started = false;
+      try {
+        await this.freshForBuild();
+        type Start = { wait: number } | { buildSeq: number; periods: number; needNums: string[] };
+        let start: Start;
+        for (;;) {
+          start = await this.index.call<Start>({ kind: 'buildStart', at }, 60_000);
+          if (!('wait' in start)) break;
+          const wait = start.wait;
+          await new Promise((r) => setTimeout(r, Math.min(wait + 100, 5_000)));
+        }
+        started = true;
+        // Step 4: a number for every thread to build that has none (archive:nums answers only those with a mark of this runner's).
+        const nums: { threadId: string; num: number }[] = [];
+        for (let i = 0; i < start.needNums.length; i += NUMS_A_CALL) nums.push(...(await backend.nums(start.needNums.slice(i, i + NUMS_A_CALL))));
+        type Run = BuildStep | { going: true };
+        const { buildAnswerMs: answerMs, buildSliceMs: sliceMs } = this.deps.limits ?? {};
+        let ran = await this.index.call<Run>({ kind: 'buildRun', nums, runnerId: backend.runnerId ?? '', ...(answerMs !== undefined ? { answerMs } : {}), ...(sliceMs !== undefined ? { sliceMs } : {}) }, RUN_CALL_MS);
+        while (ran && 'going' in ran) ran = await this.index.call<Run>({ kind: 'buildMore' }, RUN_CALL_MS);
+        if (ran && 'ready' in ran) {
+          // The end: fresh values and the private sweep again, then the worker's last check.
+          await this.freshForBuild();
+          last = await this.index.call<BuildResult>({ kind: 'buildEnd', ...(keep ? { keep } : {}) }, 5 * 60_000);
+        } else last = ran ?? { failed: 'no answer' };
+        started = false;
+        if (!('aborted' in last)) return { result: last, tries };
+      } finally {
+        // Failed or timed out between the snapshot and the end: the worker forgets it (and its files).
+        if (started) await this.index.call<void>({ kind: 'buildCancel' }, 30_000).catch(() => undefined);
+      }
+    }
+    return { result: last, tries };
   }
 
   // The values and the private set as fresh as the uploader's when it

@@ -21,7 +21,7 @@ import { Looks } from './archive-looks.ts';
 import { KnownValues } from './secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from './redaction.ts';
 import { packFiles } from './archive-format.ts';
-import { buildDir, SegmentBuild, type BuildResult } from './archive-build.ts';
+import { buildDir, SegmentBuild, type BuildResult, type BuildStep } from './archive-build.ts';
 import { plan, periodOf, type Period } from './archive-periods.ts';
 import type { ArchiveReply, ArchiveRequest } from './archive-search.ts';
 
@@ -50,13 +50,24 @@ let liveTurns = 0;
 let epochs = new Map<string, number>();
 // The newest epoch of a value the scrub masked since the index last asked (maskedBy).
 let maskedSince = 0;
-// A build of index segments (archive-build.ts), one at a time from its
-// snapshot (buildStart) to its end: its slices once the runner has its nums
-// (buildRun, answered when every period is written: `id`), then the last
-// check once the runner has sent its values and swept for private threads
-// (buildEnd, `ready`). buildCancel, or the index opening again, ends one.
+// A build of index segments (archive-build.ts), one period at a time
+// (archive-search.ts build()) from its snapshot (buildStart) to its end:
+// its slices once the runner has its nums (buildRun, then buildMore, each
+// answered when it's written, when it ended, or after RUN_CALL_MS with
+// `going`, so a call's time limit only ever ends a worker that has
+// stopped getting on), then the last check once the runner has sent its
+// values and swept for private threads (buildEnd, `ready`). buildCancel,
+// or the index opening again, ends one. `stopped`: how it ended between two
+// calls, for the next. `heapPeak`: the most this worker's heap and buffers
+// held over its slices.
 let snapshot: BuildSnapshot | undefined;
-let building: { build: SegmentBuild; id?: number; ready?: boolean } | undefined;
+let building: { build: SegmentBuild; id?: number; since: number; answerMs: number; sliceMs: number; ready?: boolean; stopped?: BuildStep } | undefined;
+const RUN_CALL_MS = 20_000;
+let heapPeak = 0;
+function noteHeap(): void {
+  const m = process.memoryUsage();
+  heapPeak = Math.max(heapPeak, m.heapTotal + m.external);
+}
 
 // The values of each epoch and before, as a matcher of their own (maskedEpoch).
 const upTo = new Map<number, KnownValues>();
@@ -260,16 +271,21 @@ function answer(req: ArchiveRequest): unknown {
       for (const [id, through] of req.marks) index.noteSent(id, through, req.doubt);
       looks.changed();
       return undefined;
+    case 'buildPlan':
+      // Step 1: every dirty period, or the one holding `at`, as laid out now:
+      // only ever periods of plan(now), whatever the layout was when their days were touched.
+      return req.at !== undefined ? [periodOf(plan(Date.now()), req.at)] : index.dirtyPeriods(Date.now());
     case 'buildStart': {
-      // Steps 1 and 2: every dirty period, or the one holding `at`, as laid out now.
+      // Step 2 for one period: the one holding `at` as laid out now.
       if (building || snapshot) throw new Error('a build is already running');
       // Before the values arrive every row would look clean of them: nothing is built.
       if (!known) throw new Error('no secret values yet');
-      // Only ever periods of plan(now), whatever the layout was when their days were touched.
-      const periods: Period[] = req.at !== undefined ? [periodOf(plan(Date.now()), req.at)] : index.dirtyPeriods(Date.now());
+      const periods: Period[] = [periodOf(plan(Date.now()), req.at)];
       const s = index.buildSnapshot(periods);
       if ('wait' in s) return s;
       snapshot = s;
+      heapPeak = 0;
+      noteHeap();
       return { buildSeq: s.buildSeq, periods: s.periods.length, needNums: [...new Set(s.periods.flatMap((p) => p.threads.filter((t) => t.num === undefined).map((t) => t.id)))] };
     }
     case 'buildRun': {
@@ -278,8 +294,21 @@ function answer(req: ArchiveRequest): unknown {
       index.noteNums(req.nums);
       const nums = new Map(req.nums.map((x) => [x.threadId, x.num]));
       for (const p of snapshot.periods) for (const t of p.threads) t.num ??= nums.get(t.id);
-      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId }), id: req.id };
+      building = { build: new SegmentBuild(index, snapshot, { dir: buildDir(dbFile!), runnerId: req.runnerId }), id: req.id, since: Date.now(), answerMs: req.answerMs ?? RUN_CALL_MS, sliceMs: req.sliceMs ?? SLICE_MS };
       snapshot = undefined;
+      return LATER;
+    }
+    case 'buildMore': {
+      // The same build going on: how it ended since the last call, or answered as buildRun is.
+      if (!building) throw new Error('no build to run');
+      if (building.stopped) {
+        const r = building.stopped;
+        building = undefined;
+        return r;
+      }
+      if (building.ready) return { ready: true } satisfies BuildStep;
+      building.id = req.id;
+      building.since = Date.now();
       return LATER;
     }
     case 'buildEnd': {
@@ -300,7 +329,9 @@ function answer(req: ArchiveRequest): unknown {
           return { aborted: 'a thread it may hold could not be read to its end' } satisfies BuildResult;
         }
       }
-      return b.finish(req.keep);
+      const r = b.finish(req.keep);
+      noteHeap();
+      return 'periods' in r ? { ...r, heapPeak } : r;
     }
     case 'buildCancel':
       stopBuild('cancelled');
@@ -368,7 +399,7 @@ async function pump(): Promise<void> {
     const now = Date.now();
     for (const [id, f] of failed) if (f.due <= now && !live.has(id)) live.set(id, f.cuts);
     const scanning = index && known ? looks.due() : false;
-    if (!index || !known || excluding.length || (!urgent.length && !live.size && !backfill.length && !scanning && !(building && !building.ready))) {
+    if (!index || !known || excluding.length || (!urgent.length && !live.size && !backfill.length && !scanning && !(building && !building.ready && !building.stopped))) {
       // Woken for a thread due to be tried again, or a parked look due to go on.
       const nextDue = Math.min(...[...failed.values()].map((f) => f.due), looks.nextAt() ?? Infinity);
       await Promise.race([new Promise<void>((r) => (wake = r)), ...(Number.isFinite(nextDue) ? [sleep(Math.max(10, nextDue - Date.now()))] : [])]);
@@ -425,14 +456,19 @@ async function pump(): Promise<void> {
       continue;
     }
     // A build (tb archive build), before the backfill: a slice, then as long asleep as it worked.
-    if (building && !building.ready) {
+    if (building && !building.ready && !building.stopped) {
       const b = building;
-      const r = b.build.step(SLICE_MS);
+      const r = b.build.step(b.sliceMs);
+      noteHeap();
       if (r) {
         if ('ready' in r) b.ready = true;
-        else building = undefined;
-        post({ id: b.id!, ok: true, value: r });
+        else b.stopped = r;
+      }
+      // Answered when it's written or ended, or that it's going on after RUN_CALL_MS.
+      if (b.id !== undefined && (r || Date.now() - b.since >= b.answerMs)) {
+        post({ id: b.id, ok: true, value: r ?? { going: true } });
         b.id = undefined;
+        if (r && !('ready' in r)) building = undefined;
       }
       if (live.size) await yieldNow();
       else await sleep(Math.max(5, Date.now() - started));

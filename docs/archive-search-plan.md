@@ -1007,13 +1007,29 @@ stops offering Agent Archive's thread search.
        characters of its words, a few thousand terms or a megabyte of
        the segment written out), so it can run over: on a copy of the
        real index the longest was 84 ms against 50.
+   - A4, fit to run unattended (nothing uploaded or scheduled yet):
+     - Making a thread private (`exclude`) is one transaction, and a
+       thread already out is a no-op; a ready index worker that can't
+       record one ends (lost), so the next one's start records it before
+       anything reads the thread. A start records its exclusions a part
+       per call (`init`, then `initMore`, about 10 s each), so a long list
+       never runs into one call's time limit; nothing is indexed meanwhile.
+     - Each worker remembers the values it was sent (`valuesKey`), and a
+       build's last check first flushes withholds and cuts heard but not
+       yet sent.
+     - One period per build: each its own snapshot, nums, slices, fresh
+       checks and end, its own three tries, and the one-at-a-time guard
+       around them all. A period changed under it three times is left
+       out (`gaveUp`) and the rest go on. Its slices run in calls that
+       answer after 20 s at most (`going`), so the 5-minute call limit
+       only ends a stuck worker, never one that's working. Live threads
+       still come before every slice, so one waits at most a slice (50
+       ms, longer by the piece of work it's in) plus a period's snapshot
+       or end. `tb archive build` ends with a total line.
    - Open for piece B (from A3's review): a build "ends" as the main
      thread's last look at the values and private threads starts, so
      piece B checks the worker's mark (`buildMark`) once more just before
-     it uploads a segment, and throws it away if it changed; a first build
-     of every period at half the worker's time can pass the 30-minute
-     `BUILD_MS`, and piece B schedules builds, so it splits them or waits
-     longer; a build of a month as big as the real November peaks at about
+     it uploads a segment, and throws it away if it changed; a build of a month as big as the real November peaks at about
      518 MiB of the worker's memory (most of it inflating text and V8's
      headroom; the writer's own is under 100 MiB), over the 300 MB aimed
      at, fine for a trial build by hand but to bring down before builds

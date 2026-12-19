@@ -1183,7 +1183,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   `archive-search/build/`, prints each one's sizes and timings, never its
   text, and deletes the files, or moves them to `--keep`. Nothing builds
   one on its own and nothing of it is uploaded yet; a period with no
-  words writes none and says it's empty, and one build runs at a time.
+  words writes none and says it's empty, and one build runs at a time,
+  a period at a time; it ends with a total line (periods built, empty,
+  not built, built again, the time, and the worker's memory at most).
   Against an older backend `tb status` says none is built.
 - **Recipes** (`runner/src/recipes.ts`): every 30 seconds the
   runner reads the recipes that come with Threadbear (`runner/src/recipes/`)
