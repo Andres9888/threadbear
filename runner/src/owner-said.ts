@@ -11,22 +11,37 @@
 // the backend's copy, what a check kept across a restart): a schedule's own
 // words, a transcript the check printed, or another thread's message can
 // hold a line that looks the same, and none of them has the runner's token.
-// The list is the user's alone, in runner.json: no tool or request sets it.
+// A real line is there for any agent to read and copy, so it only counts
+// where the runner put it: at the very end of that schedule's message,
+// under the same check output it was signed with, in a message logged
+// within OWNER_SAID_LIFE_MS of the check (the two reviews of 19 Dec 2026:
+// yesterday's line pasted into today's output or the schedule's words
+// counted). The list is the user's alone, in runner.json: no tool or
+// request sets it.
 import crypto from 'node:crypto';
 import path from 'node:path';
-import fs from './trusted-fs.ts';
+import fs from 'node:fs';
 
 const HEAD = "Voice check: the schedule's check matched these words to the user's own voice, so update_tasks' asked may quote them:";
-const LINE = /^owner-said ([\w-]{1,80}) ([0-9a-f]{64}) (\[.*\])$/;
-const CONTEXT = 'threadbear-owner-said-v1\n';
+const FOOT = /\n\nVoice check: [^\n]*\nowner-said ([\w-]{1,80}) (\d{1,15}) ([0-9a-f]{64}) (\[[^\n]*\])$/;
+const BLOCK_HEAD = '\n\nIts check found this:';
+const CONTEXT = 'threadbear-owner-said-v2\n';
 // As many lines as a spoken request has, each no longer than one is.
 export const OWNER_SAID_MAX = 20;
 export const OWNER_SAID_CHARS = 400;
+const META_BYTES = 64 * 1024;
+// A check's output waits for its run to be sent (a busy thread, a restart);
+// past this its words are an old request's, offered rather than added.
+export const OWNER_SAID_LIFE_MS = 60 * 60_000;
+// The message's clock and the check's are the same Mac's, a moment apart.
+const CLOCK_SLOP_MS = 60_000;
 
 export type Sign = (text: string) => string;
 
+// One per run: a run that timed out, or another runner's, can't leave
+// words where this run reads them.
 export function checkMetaFile(home: string, scheduleId: string): string {
-  return path.join(home, 'schedule-checks', `${scheduleId}.meta.json`);
+  return path.join(home, 'schedule-checks', `${scheduleId}.${crypto.randomBytes(8).toString('hex')}.meta.json`);
 }
 
 export function ownerVoiceSchedule(json: { ownerVoiceSchedules?: unknown } | undefined, scheduleId: string): boolean {
@@ -37,58 +52,81 @@ export function ownerVoiceSchedule(json: { ownerVoiceSchedules?: unknown } | und
 // One line each, so words with a newline in can't start a line of their own.
 function clean(words: unknown): string[] {
   if (!Array.isArray(words)) return [];
-  return words
-    .flatMap((w) => (typeof w === 'string' ? [w.replace(/\s+/g, ' ').trim().slice(0, OWNER_SAID_CHARS)] : []))
-    .filter(Boolean)
-    .slice(0, OWNER_SAID_MAX);
+  const out: string[] = [];
+  for (const w of words.slice(0, OWNER_SAID_MAX * 4)) {
+    const s = typeof w === 'string' ? w.replace(/\s+/g, ' ').trim().slice(0, OWNER_SAID_CHARS) : '';
+    if (s) out.push(s);
+    if (out.length === OWNER_SAID_MAX) break;
+  }
+  return out;
 }
 
-// What the check left in its meta file, which is then removed: each run's
-// words are that run's only.
-export function takeOwnerSaid(home: string, scheduleId: string): string[] {
-  const file = checkMetaFile(home, scheduleId);
+// What the check left in its meta file, which is then removed. Only a small
+// plain file is read: the check chose what's at that path, and a pipe, a
+// link or something huge there must not hold up or fill the runner.
+export function takeOwnerSaid(file: string): string[] {
   let words: string[] = [];
+  let fd: number | undefined;
   try {
-    words = clean((JSON.parse(fs.readFileSync(file, 'utf8')) as { ownerSaid?: unknown } | null)?.ownerSaid);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const st = fs.fstatSync(fd);
+    if (st.isFile() && st.size <= META_BYTES) {
+      const buf = Buffer.alloc(st.size);
+      const n = fs.readSync(fd, buf, 0, st.size, 0);
+      words = clean((JSON.parse(buf.subarray(0, n).toString('utf8')) as { ownerSaid?: unknown } | null)?.ownerSaid);
+    }
   } catch {
-    // None written, or not JSON: nothing said.
+    // None written, not a plain file, or not JSON: nothing said.
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  clearOwnerSaid(home, scheduleId);
+  clearOwnerSaid(file);
   return words;
 }
 
-export function clearOwnerSaid(home: string, scheduleId: string): void {
+export function clearOwnerSaid(file: string): void {
   try {
-    fs.rmSync(checkMetaFile(home, scheduleId), { force: true });
+    fs.rmSync(file, { force: true, recursive: true });
   } catch {
-    // Read again next time, when it's overwritten or still stale: takeOwnerSaid clears first.
+    // A path of this run's own: nothing else reads it.
   }
 }
 
-const mac = (sign: Sign, scheduleId: string, json: string) => sign(`${CONTEXT}${scheduleId}\n${json}`);
+const mac = (sign: Sign, scheduleId: string, at: number, block: string, json: string) =>
+  sign(`${CONTEXT}${scheduleId}\n${at}\n${crypto.createHash('sha256').update(block, 'utf8').digest('hex')}\n${json}`);
 
-// What goes under the check's output, or nothing when there's nothing said.
-export function ownerSaidExtra(scheduleId: string, words: string[], sign: Sign): string {
+// What goes under the check's output `block` (checkOutcome's, from "Its
+// check found this:" to its closing fence), or nothing when nothing was said.
+export function ownerSaidExtra(scheduleId: string, words: string[], block: string, at: number, sign: Sign): string {
   const said = clean(words);
-  if (!said.length) return '';
+  if (!said.length || !block.startsWith(BLOCK_HEAD)) return '';
   const json = JSON.stringify(said);
-  return `\n\n${HEAD}\nowner-said ${scheduleId} ${mac(sign, scheduleId, json)} ${json}`;
+  return `\n\n${HEAD}\nowner-said ${scheduleId} ${at} ${mac(sign, scheduleId, at, block, json)} ${json}`;
 }
 
-// The words on the lines the runner signed for this schedule in a message.
-export function readOwnerSaid(text: string, scheduleId: string, sign: Sign): string[] {
-  const out: string[] = [];
-  for (const line of text.split('\n')) {
-    const m = LINE.exec(line);
-    if (!m || m[1] !== scheduleId) continue;
-    const want = Buffer.from(mac(sign, scheduleId, m[3]), 'utf8');
-    const got = Buffer.from(m[2], 'utf8');
-    if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) continue;
-    try {
-      out.push(...clean(JSON.parse(m[3])));
-    } catch {
-      // Signed, so it parses; anything else isn't the runner's.
-    }
+// A scheduled message's check output without the signed line under it, for
+// what asks whether it ends in a check's output.
+export function withoutOwnerSaid(text: string): string {
+  const m = FOOT.exec(text);
+  return m ? text.slice(0, m.index) : text;
+}
+
+// The words the runner signed for this schedule at the end of its message
+// `text`, logged at `ts` (ms): none unless the line is the message's last,
+// sits under the check output it was signed with, and isn't an old one.
+export function readOwnerSaid(text: string, scheduleId: string, ts: number, sign: Sign): string[] {
+  const m = FOOT.exec(text);
+  if (!m || m[1] !== scheduleId) return [];
+  const at = Number(m[2]);
+  if (!Number.isFinite(ts) || ts < at - CLOCK_SLOP_MS || ts > at + OWNER_SAID_LIFE_MS) return [];
+  const from = text.lastIndexOf(BLOCK_HEAD, m.index);
+  if (from < 0) return [];
+  const want = Buffer.from(mac(sign, scheduleId, at, text.slice(from, m.index), m[4]), 'utf8');
+  const got = Buffer.from(m[3], 'utf8');
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return [];
+  try {
+    return clean(JSON.parse(m[4]));
+  } catch {
+    return [];
   }
-  return out;
 }

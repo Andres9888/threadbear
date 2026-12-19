@@ -1033,10 +1033,10 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   state file (and a note that a held check was told about, `<id>.held`) in `schedule-checks/` in Threadbear's data folder, and
   beside it what the check last printed (`<id>.<hash>.kept.json`, readable
   only by you) until a run carrying it has been sent, and, while a check
-  runs, which runner process is running it (`<id>.running.json`). A check
-  may leave words you said aloud in `<id>.meta.json` there, which the
-  runner reads and removes as the check ends (used only for a schedule in
-  `runner.json`'s `ownerVoiceSchedules`).
+  runs, which runner process is running it (`<id>.running.json`). The check
+  of a schedule in `runner.json`'s `ownerVoiceSchedules` may leave words
+  you said aloud in `<id>.<random>.meta.json` there, which the runner
+  reads and removes as the check ends.
 - **Keeping the Mac awake** (`runner/src/keep-awake.ts`, on unless
   Settings > General > Sleep or `"keepAwake": false` in `runner.json`
   turns it off): while a thread is working and for 3

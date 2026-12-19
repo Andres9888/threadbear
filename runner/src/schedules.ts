@@ -14,6 +14,7 @@
 import { screensOn, withScreens } from './runner-screens.ts';
 import type { ScreenInfo } from './screen.ts';
 import { CheckRefused, type CheckCard } from './patch-trust.ts';
+import { withoutOwnerSaid } from './owner-said.ts';
 import { type KeptCheck, CHECK_TIMEOUT_MS, checkLimitMs, checkOutcome, checkRunningElsewhere, checksRunningElsewhere, clearCheckRunning, dropKeptCheck, HELD_EXTRA, HELD_SKIP, heldToldAbout, keepCheck, markCheckRunning, MAX_CHECK_CHARS, MAX_CHECK_TIMEOUT_SECS, noteHeldTold, readKeptCheck, runCheck, type CheckResult } from './schedule-check.ts';
 import { forbiddenText } from './sync.ts';
 import fs from 'node:fs';
@@ -320,8 +321,8 @@ export class Scheduler {
   private activatingLoaded = false;
   // Schedule checks (schedule-check.ts).
   private home: string;
-  private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
-  private ownerSaid?: (scheduleId: string, words: string[]) => string;
+  private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number; ownerVoice?: boolean }) => Promise<CheckResult>;
+  private ownerVoice?: { listed(scheduleId: string): boolean; line(scheduleId: string, words: string[], block: string, at: number): string };
   // Local runs waiting on their check or send, so a tick doesn't start another.
   private checking = new Set<string>();
   private sending = new Set<string>();
@@ -379,10 +380,11 @@ export class Scheduler {
     outsideElsewhere?: (threadId: string) => string | undefined;
     self?: SelfRunner;
     syncOn?: boolean;
-    runCheck?: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
-    // The signed line for words a vouched schedule's check matched to the
-    // user's voice, '' for any other schedule (owner-said.ts).
-    ownerSaid?: (scheduleId: string, words: string[]) => string;
+    runCheck?: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number; ownerVoice?: boolean }) => Promise<CheckResult>;
+    // Schedules the user listed as hearing their own voice (owner-said.ts):
+    // whether this is one, and the signed line for the words its check
+    // matched, to go under that check's output `block`.
+    ownerVoice?: { listed(scheduleId: string): boolean; line(scheduleId: string, words: string[], block: string, at: number): string };
     // Box mode (box-mode.ts): this runner keeps no schedules at all. Every
     // way in that would make, change or run one throws this, and nothing
     // here ever arms a timer, runs a check or touches schedules.json.
@@ -398,7 +400,7 @@ export class Scheduler {
     this.runner = deps.runner;
     this.home = deps.home;
     this.check = deps.runCheck ?? runCheck;
-    this.ownerSaid = deps.ownerSaid;
+    this.ownerVoice = deps.ownerVoice;
     this.self = deps.self ?? { id: 'runner', name: 'this Mac' };
     this.syncOn = deps.syncOn ?? false;
     this.elsewhere = deps.elsewhere ?? (() => false);
@@ -2309,10 +2311,13 @@ export class Scheduler {
     } catch {
       // It still runs; another process just can't see it is.
     }
-    const run = this.check({ command, cwd, home: this.home, scheduleId: id, timeoutMs })
+    // Listed now, as the check begins: one added to the list while it runs
+    // isn't vouched for until its next run.
+    const ownerVoice = this.ownerVoice?.listed(id) === true;
+    const run = this.check({ command, cwd, home: this.home, scheduleId: id, timeoutMs, ...(ownerVoice ? { ownerVoice } : {}) })
       .catch((e: unknown) => ({ ok: false as const, output: '', why: String(e) }))
       .then((r) => {
-        const out = checkOutcome(r, this.ownerSaid && ((words) => this.ownerSaid!(id, words)));
+        const out = checkOutcome(r, ownerVoice ? (words, block) => this.ownerVoice!.line(id, words, block, this.clock.now()) : undefined);
         // Deleted meanwhile: nothing to send it with.
         const now = this.items.get(id);
         if (!now) return 'later' as const;
@@ -2488,7 +2493,7 @@ export class Scheduler {
     const at = this.iso();
     // Only the generated suffix carries new check data, never quoted text
     // in the reminder body. Held notices are delivered only once as well.
-    const preserve = Boolean(checked && 'extra' in checked && (checked.held || checked.extra.endsWith('\n```')));
+    const preserve = Boolean(checked && 'extra' in checked && (checked.held || withoutOwnerSaid(checked.extra).endsWith('\n```')));
     const text = `[Scheduled: "${rec.title}", ${this.whenText(rec)}]\n\n${rec.text}${checked && 'extra' in checked ? checked.extra : ''}`;
     const record = (outcome: 'sent' | 'skipped' | 'failed', threadId?: string, note?: string) => {
       rec.lastRun = { at, outcome, ...(threadId ? { threadId } : {}), ...(note ? { note } : {}) };

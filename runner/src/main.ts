@@ -721,7 +721,7 @@ async function main(): Promise<void> {
   };
   const taskControl = taskRouter(taskStore, () => primaryLink, {
     draining: () => draining,
-    ownerSaid: (text, scheduleId) => (ownerVoice(scheduleId) ? readOwnerSaid(text, scheduleId, signOwnerSaid) : undefined),
+    ownerSaid: (text, scheduleId, ts) => (ownerVoice(scheduleId) ? readOwnerSaid(text, scheduleId, ts, signOwnerSaid) : undefined),
   });
   // Presence as the Convex mirror last checked it, for the line a phone
   // message gets (Runner.forAgent). Only phone messages read it, and they
@@ -1001,7 +1001,7 @@ async function main(): Promise<void> {
   });
   let screenRpc: ScreenRpc | undefined;
   scheduler = new Scheduler({
-    ownerSaid: (scheduleId, words) => (ownerVoice(scheduleId) ? ownerSaidExtra(scheduleId, words, signOwnerSaid) : ''),
+    ownerVoice: { listed: ownerVoice, line: (scheduleId, words, block, at) => ownerSaidExtra(scheduleId, words, block, at, signOwnerSaid) },
     runner,
     home: cfg.home,
     clock: realClock,

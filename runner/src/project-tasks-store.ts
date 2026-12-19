@@ -1327,10 +1327,11 @@ export type TaskControl = {
   find(ref: string, projectId?: string): Promise<ProjectTask | undefined>;
   create(p: NewTask): Promise<ProjectTask>;
   update(id: string, e: TaskEdit): Promise<ProjectTask>;
-  // The words a scheduled message carries that its schedule's check matched
-  // to the user's voice, only for a schedule the user vouched for
-  // (owner-said.ts); `undefined` when that schedule isn't one.
-  ownerSaid?(text: string, scheduleId: string): string[] | undefined;
+  // The words a scheduled message (its text, and when it was logged in ms)
+  // carries that its schedule's check matched to the user's voice, only for
+  // a schedule the user vouched for (owner-said.ts); `undefined` when that
+  // schedule isn't one.
+  ownerSaid?(text: string, scheduleId: string, ts: number): string[] | undefined;
 };
 
 const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;

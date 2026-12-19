@@ -109,29 +109,40 @@ schedule ids whose check hears the user's own voice. It is the user's to
 write: no tool, request or setting changes it, and it is read from the
 file each time. For a listed schedule:
 
-- its check may write `{"ownerSaid": ["..."]}` to the file
-  `THREADBEAR_CHECK_META` names (`<home>/schedule-checks/<id>.meta.json`):
-  the words it matched to the user's voice, at most 20 strings of 400
-  characters. The runner removes the file before each run and after
-  reading it, and reads it only when the check exits 0;
+- its check is given `THREADBEAR_CHECK_META`, a path of that run's own
+  (`<home>/schedule-checks/<id>.<random>.meta.json`), and may write
+  `{"ownerSaid": ["..."]}` there: the words it matched to the user's voice
+  (the first 20 strings, 400 characters each). The runner reads it only
+  when the check exits 0 before its time is up, only as a plain file of at
+  most 64 KB (never a link, pipe or folder), and removes it however the
+  run ends. Whether the schedule is listed is read as the check starts;
 - the runner puts them under the check's output, after its closing fence,
-  as `owner-said <schedule id> <HMAC-SHA256 hex> <JSON array>`, signed with
-  the runner's token over the id and the array. Only the message travels (a
-  handover, the backend's copy, what a check kept), so the line is signed:
-  a schedule's own words, what a check prints and another thread's message
-  can hold a look-alike, without the token;
+  as `owner-said <schedule id> <ms> <HMAC-SHA256 hex> <JSON array>`, signed
+  with the runner's token over the id, the time, a hash of that check
+  output and the array. Only the message travels (a handover, the
+  backend's copy, what a check kept), so the line is signed, and since any
+  agent can read and copy a real one it counts only where the runner put
+  it: as the last line of that schedule's message, under the output it
+  was signed with, in a message logged within an hour of the check. An
+  older one (a run that waited behind a busy thread) is offered in `next`
+  like any other;
 - `asked` may quote those words in the turn that message starts or joins,
-  and nothing else in the message. A signature that doesn't verify, another
-  schedule's id, or a line in a message that isn't that schedule's counts
-  for nothing;
-- a thread that schedule started counts what the user types in it, whichever
-  threads made or changed the schedule. Outside content that reached the
-  thread itself (`outsideAt`) still leaves it with nobody's words, typed
-  or said. Memory's own taint (`threadTaint`) is unchanged.
+  and nothing else in the message. A line anywhere else (the schedule's
+  own words, what the check printed, a typed or agent's message, another
+  schedule's) counts for nothing;
+- a thread that schedule started (`ThreadSummary.schedule.id`, set when the
+  thread is made) counts what the user types in it, whichever threads made
+  or changed the schedule. Outside content that reached the thread itself
+  (`outsideAt`, which a schedule made by a thread still held back passes
+  on) leaves it with nobody's words, typed or said. Memory's own taint
+  (`threadTaint`) is unchanged.
 
-Any other schedule's check gets the variable too, and what it writes is
-dropped. How sure the voice match is belongs to the check: the runner
-vouches only that the listed schedule's check said so.
+No other schedule's check gets the variable. How sure the voice match is
+belongs to the check: the runner vouches only that the listed schedule's
+check said so. The list names a schedule, not what its check runs: a check
+changed under a listed id (approved as any check is, on a card or from a
+Full thread) is vouched for too, so take an id off the list before handing
+its check to something else.
 
 ## Closing an agent's subtask
 

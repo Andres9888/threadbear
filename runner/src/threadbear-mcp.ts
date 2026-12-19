@@ -2330,8 +2330,10 @@ export function buildThreadbearTools(
       if (me.outsideAt !== undefined) return [];
       const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
       const opener = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message') : undefined;
-      const voice = (e: PersistedEvent | undefined): string[] | undefined => (e?.type === 'user.message' && e.origin === 'schedule' && e.scheduleId ? taskStore?.ownerSaid?.(e.text, e.scheduleId) : undefined);
-      const vouched = me.startedBy?.kind === 'schedule' && voice(opener) !== undefined;
+      const voice = (e: PersistedEvent): string[] | undefined => (e.type === 'user.message' && e.origin === 'schedule' && e.scheduleId ? taskStore?.ownerSaid?.(e.text, e.scheduleId, Date.parse(e.ts)) : undefined);
+      // The schedule that made the thread, as the runner recorded it then:
+      // never one read off a message, which a later reminder's could be.
+      const vouched = me.startedBy?.kind === 'schedule' && me.schedule !== undefined && taskStore?.ownerSaid?.('', me.schedule.id, 0) !== undefined;
       // A starter that can't be read (another machine's, or deleted) only
       // costs the brief, below.
       if (!vouched && (await threadTaint(me.startedBy, async (id) => control.get(id))) === 'outside') return [];
