@@ -841,9 +841,9 @@ packages_ready() {
 if ! packages_ready "$ROOT/runner"; then
   step "runner packages" "$ROOT/runner" npm ci --no-audit --no-fund
 fi
-# The runner's tests load convex/server and the state machines library from
-# the root's packages (test/helpers/convex-memory.ts), --runner too.
-if [ "$RUNNER_ONLY" = 1 ] && ! packages_ready "$ROOT"; then
+# Runner tests import Convex code, so even the runner typecheck needs
+# the root packages on a fresh checkout.
+if ! packages_ready "$ROOT"; then
   step "convex packages" "$ROOT" npm ci --no-audit --no-fund
 fi
 step "runner typecheck" "$ROOT/runner" npm run typecheck
@@ -852,9 +852,6 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   # parse. A quote slip in a tool went unnoticed until it was next run (2 Nov).
   step "mock runner parse" "$ROOT" bash -c 'for f in mock-runner/*.mjs; do node --check "$f" || exit 1; done'
   # The Convex functions (convex/), against the generated types in git.
-  if ! packages_ready "$ROOT"; then
-    step "convex packages" "$ROOT" npm ci --no-audit --no-fund
-  fi
   step "convex typecheck" "$ROOT" npm run convex:typecheck
   step "web typecheck" "$ROOT" npm run web:typecheck
   step "web tests" "$ROOT" npm run web:test
