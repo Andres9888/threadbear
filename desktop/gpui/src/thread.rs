@@ -2549,9 +2549,10 @@ impl ThreadPane {
                     if message.folds() && self.feed.model().opening_message() != Some(row.id.as_str()) {
                         out["expanded"] = json!(self.row_open(row));
                         out["gist"] = json!(message.gist());
-                        // A schedule's is a pill (rows/note.rs, schedule_pill_row).
+                        // A schedule's is a pill (rows/note.rs, schedule_message_row).
                         if let Some(h) = message.scheduled_header() {
-                            out["note"] = json!({ "kind": "Schedule", "warning": false, "pill": threadbear_core::reducer::schedule_view(&h.title, &message.gist()).pill_text(), "facts": [] });
+                            let v = threadbear_core::reducer::schedule_view(&h.title, &h.when_text, message.check_found().as_deref());
+                            out["note"] = json!({ "kind": "Message", "warning": false, "pill": v.pill_text(), "facts": v.facts.iter().map(|f| json!([f.label, f.value])).collect::<Vec<_>>() });
                         }
                     }
                 }

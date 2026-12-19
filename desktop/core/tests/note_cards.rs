@@ -27,6 +27,7 @@ fn kind(k: NoteKind) -> &'static str {
         | NoteKind::Model
         | NoteKind::Session
         | NoteKind::Network
+        | NoteKind::Message
         | NoteKind::Other => "other",
     }
 }

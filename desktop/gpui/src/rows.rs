@@ -383,6 +383,10 @@ impl ThreadPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A schedule's message is a note's pill and box, open or not.
+        if message.scheduled_header().is_some() && self.message_folds(row, message) {
+            return self.schedule_message_pill(ix, row, message, cx);
+        }
         if self.message_folds(row, message) && !self.row_open(row) {
             return self.folded_message_row(ix, row, message, cx);
         }
@@ -793,24 +797,7 @@ impl ThreadPane {
             }
             _ => title,
         };
-        // Its pictures as a reply's: another Mac's thread draws none from
-        // this Mac, and only picture files are drawn (`markdown::pictures`).
-        let body = markdown::pictures(body.trim(), self.summary.runner_id.is_none()).into_owned();
-        let body = self.with_thread_chips(body, cx);
-        let body = self.with_link_marks(body, cx);
-        let doc =
-            (!body.is_empty()).then(|| self.markdown_state(&format!("agent-{ix}"), &body, cx));
-        let text_style = self.reading_style(cx);
-        // Its links' own menus and cards, as a reply's (reply_links.rs).
-        let text = doc.map(|doc| {
-            let text = self
-                .linked_text(&doc, &format!("agent-{ix}"), cx)
-                .selectable(true)
-                .style(text_style)
-                .shared_code_block_highlighter(code_blocks(cx));
-            let text = crate::shell_blocks::with_header(text, &body, &self.summary.id);
-            crate::reply_links::link_aware(text, ix, row, &self.summary.id, cx)
-        });
+        let text = self.message_text(ix, row, body, cx);
         let card = v_flex()
             .p(px(CARD_PAD))
             .rounded(px(BUBBLE_RADIUS))
@@ -820,14 +807,7 @@ impl ThreadPane {
             // 8 under the line when words follow it, as its paragraph spacing
             // is on the Mac: TextKit leaves a last paragraph's off.
             .child(div().when(text.is_some(), |d| d.mb(px(8.))).child(title))
-            .when_some(text, |d, text| {
-                d.child(
-                    div()
-                        .text_size(px(size::BODY))
-                        .line_height(px(size::BODY_LINE))
-                        .child(text),
-                )
-            });
+            .when_some(text, |d, text| d.child(text));
         h_flex()
             .w_full()
             .px(px(SIDE_INSET))
@@ -841,6 +821,42 @@ impl ThreadPane {
                     .child(card),
             )
             .into_any_element()
+    }
+
+    /// A message's words as a reply's: its pictures, thread chips, link
+    /// marks and links' own menus. None when it has none.
+    pub(crate) fn message_text(
+        &mut self,
+        ix: usize,
+        row: &Row,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // Its pictures as a reply's: another Mac's thread draws none from
+        // this Mac, and only picture files are drawn (`markdown::pictures`).
+        let body = markdown::pictures(body.trim(), self.summary.runner_id.is_none()).into_owned();
+        let body = self.with_thread_chips(body, cx);
+        let body = self.with_link_marks(body, cx);
+        if body.is_empty() {
+            return None;
+        }
+        let doc = self.markdown_state(&format!("agent-{ix}"), &body, cx);
+        let text_style = self.reading_style(cx);
+        // Its links' own menus and cards, as a reply's (reply_links.rs).
+        let text = self
+            .linked_text(&doc, &format!("agent-{ix}"), cx)
+            .selectable(true)
+            .style(text_style)
+            .shared_code_block_highlighter(code_blocks(cx));
+        let text = crate::shell_blocks::with_header(text, &body, &self.summary.id);
+        let text = crate::reply_links::link_aware(text, ix, row, &self.summary.id, cx);
+        Some(
+            div()
+                .text_size(px(size::BODY))
+                .line_height(px(size::BODY_LINE))
+                .child(text)
+                .into_any_element(),
+        )
     }
 
     /// A row's markdown, its links going to `link_clicked` (and from there

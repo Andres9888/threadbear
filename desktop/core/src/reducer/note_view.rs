@@ -34,6 +34,8 @@ pub enum NoteKind {
     Network,
     Outside,
     Saved,
+    /// A schedule's message to the thread, not a change to the thread.
+    Message,
     Other,
 }
 
@@ -211,25 +213,37 @@ pub fn gap_view(gap: &super::TurnGap) -> NoteView {
     v
 }
 
-/// A schedule's message, folded, as a pill like a note's: the calendar, the
-/// schedule's name and what its check found (or the brief's first
-/// sentence). Clicking it opens the whole message, so it has no box of its
-/// own (Mike, 18 Dec 2026: the old grey line looked out of place beside the
-/// pills).
-pub fn schedule_view(title: &str, gist: &str) -> NoteView {
+/// A schedule's message to the thread, as a pill like a note's but blue
+/// with an envelope, saying what it is: "Scheduled message", then the
+/// schedule's name, or what its check found when it found something. It
+/// opens into the same box as a note, the message in it (Mike, 19 Dec 2026,
+/// option A of review 8e97aa7f: opened, it had been the old message card,
+/// and closed it read like a change to the thread, even as the Librarian
+/// talking).
+pub fn schedule_view(title: &str, when: &str, found: Option<&str>) -> NoteView {
     let title = if title.trim().is_empty() {
         "Untitled"
     } else {
-        title
+        title.trim()
     };
+    let detail = found.filter(|f| !f.trim().is_empty()).unwrap_or(title);
     let mut v = view(
-        NoteKind::Schedule,
+        NoteKind::Message,
         NoteTone::Info,
-        &clip(title, HEADLINE_CHARS),
-        Some(gist.to_owned()),
+        "Scheduled message",
+        Some(detail.to_owned()),
         "",
     );
-    v.full = v.pill_text();
+    v.facts.push(NoteFact {
+        label: "Schedule".into(),
+        value: title.to_owned(),
+    });
+    if !when.trim().is_empty() {
+        v.facts.push(NoteFact {
+            label: "Runs".into(),
+            value: when.trim().to_owned(),
+        });
+    }
     v
 }
 
@@ -1045,6 +1059,34 @@ mod tests {
                 ("Asked by", "the agent"),
                 ("The agent said", "wait for the recording"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_schedules_message_says_what_it_is() {
+        let v = schedule_view(
+            "Check librarian icon sweep",
+            "Once, Fri 18 Dec at 18:47",
+            None,
+        );
+        assert_eq!(v.kind, NoteKind::Message);
+        assert_eq!(v.headline, "Scheduled message");
+        assert_eq!(v.detail.as_deref(), Some("Check librarian icon sweep"));
+        assert!(v.opens());
+        assert_eq!(
+            facts(&v),
+            vec![
+                ("Schedule", "Check librarian icon sweep"),
+                ("Runs", "Once, Fri 18 Dec at 18:47")
+            ]
+        );
+        // What its check found says more than the name, run to run.
+        let v = schedule_view("Email doorbell", "", Some("2 new replies from Seth"));
+        assert_eq!(v.detail.as_deref(), Some("2 new replies from Seth"));
+        assert_eq!(facts(&v), vec![("Schedule", "Email doorbell")]);
+        assert_eq!(
+            schedule_view(" ", "", None).detail.as_deref(),
+            Some("Untitled")
         );
     }
 
