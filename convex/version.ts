@@ -733,4 +733,9 @@
 //    it. sync:putProjectTasks takes `autoFill` too, so an older runner that
 //    sends the row back as it heard it isn't refused. A phone sends the new
 //    arguments only to a backend of 153 or later.
+// Note: since 19 Dec 2026, with no bump as nothing new is asked for: the
+// runner screens experiment (132, 133) is taken out. sync:heartbeat still
+// takes `screen` but drops it (a row's old one goes with its next
+// heartbeat); sync:runnersList and sync:otherRunnersList no longer return
+// it; relay:queueCommand refuses `screen.set` and `screen.token` calls.
 export const API_VERSION = 153;

@@ -531,17 +531,6 @@ impl Threadbear {
         ));
         pages.push(entry(Page::Usage, "Usage", None));
         pages.push(entry(Page::Updates, "Updates", None));
-        // Each runner's screen, where it has one: a hand-written address, or
-        // its own shared screen, up (experiment runnerScreens).
-        for r in &self.remote.all_runners {
-            if threadbear_core::runners::has_screen(r) {
-                pages.push(entry(
-                    Page::Screen(r.id.clone()),
-                    &format!("{}'s screen", r.name),
-                    None,
-                ));
-            }
-        }
         pages
     }
 
@@ -658,7 +647,6 @@ impl Threadbear {
             }
             Page::Usage => return self.show_activity_panel(shell::USAGE, cx),
             Page::Updates => return self.show_activity_panel(shell::UPDATES, cx),
-            Page::Screen(id) => return self.open_runner_screen(&id, cx),
         };
         self.run_command(command, window, cx);
     }

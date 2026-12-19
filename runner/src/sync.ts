@@ -32,7 +32,6 @@ import { ConvexClient } from 'convex/browser';
 import { UNREAD_DECLARATION, mayDropTables, parseArtifactTables, type ArtifactTableSpec } from './artifact-tables.ts';
 import { phonePicture } from './project-icons.ts';
 import { RunnerStats, type MachineStats } from './runner-stats.ts';
-import { screenInfoOf, type ScreenInfo } from './screen.ts';
 import { draftFromPhone, mergePhoneMarks, phoneReview, reviewStills } from './phone-reviews.ts';
 import type { HostedPage } from './live-pages-store.ts';
 import { imagesInEvent, PAGE_TYPE, pastedImagesInEvent, readReplyImage, readShareImage, readShareMedia, replyImagesInEvent, type ReplyImage, type ShareImage } from './share-images.ts';
@@ -285,13 +284,6 @@ export const MOBILE_PICKER_API_VERSION = 107;
 export const LIVE_REQUEST_API_VERSION = 108;
 // A logins call older than this is refused (the clocks' drift included).
 const SHARE_STALE_MS = 5 * 60_000;
-// Runner screens (experiment runnerScreens, screen.ts): the heartbeat's
-// `screen`, and the screen.set and screen.token calls.
-export const SCREEN_API_VERSION = 132;
-// The heartbeat's screen carries the port it's served on (screen.ts).
-export const SCREEN_PORT_API_VERSION = 133;
-// A screen call older than this is refused, like a logins one.
-const SCREEN_STALE_MS = 5 * 60_000;
 // From this one sync:removeThreads takes the runner's id and leaves a row
 // that's another runner's alone (a thread moved away), whatever the key.
 export const REMOVE_OWN_ROWS_API_VERSION = 92;
@@ -975,13 +967,6 @@ export type CommandHost = {
   // is refused). Never on a box.
   loginsSealKey?: () => string;
   loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>;
-  // Settings > Runners' Screen switch and open button on the main Mac, for
-  // this runner (screen.ts): its new state, and its password sealed to the
-  // main Mac's key with where the screen is. Absent where there's no screen.
-  // A screen.set older than the newest applied (sentAt, its createdAt)
-  // changes nothing (screen.ts).
-  screenSet?: (on: boolean, sentAt: number) => Promise<unknown>;
-  screenToken?: (key: string) => unknown;
   // The phone's Reviews sheet (API 86).
   listReviews?: (threadId: string) => unknown;
   getReview?: (threadId: string, reviewId: string) => unknown;
@@ -1051,9 +1036,6 @@ export type SyncDeps = {
     on?(): boolean;
     setClosing(threadId: string, taskId: string, on: boolean): void;
   };
-  // This Mac's own screen (screen.ts), for the heartbeat; undefined where
-  // there can't be one.
-  screen?: () => ScreenInfo | undefined;
   // Called when a sync flush fails because of a transport/network error, so
   // the runner knows connectivity was disrupted.
   onNetworkError?: () => void;
@@ -5898,7 +5880,6 @@ export class ConvexSync {
         this.sentBadge = JSON.stringify(badge ?? null);
         return badge ? { taskBadge: badge } : {};
       })(),
-      ...this.screenField(),
       ...followProblem,
       ...updateFailed,
       // A box's machine (boxes.ts exchange's machineId): a box's backend is
@@ -5965,29 +5946,6 @@ export class ConvexSync {
       this.scheduleFlush();
     }
     this.heartbeatTimer = this.deps.clock.setTimeout(() => this.heartbeat(), HEARTBEAT_MS);
-  }
-
-  // This Mac's screen for the heartbeat, its message through the scrubber.
-  private screenField(): { screen?: ScreenInfo } {
-    if ((this.backendApiVersion ?? 0) < SCREEN_API_VERSION || this.deps.box) return {};
-    let screen: ScreenInfo | undefined;
-    try {
-      screen = this.deps.screen?.();
-    } catch (e) {
-      this.deps.log.debug('screen state unreadable', { error: String(e) });
-      return {};
-    }
-    if (!screen) return {};
-    const { port, ...rest } = screen;
-    const sent = (this.backendApiVersion ?? 0) >= SCREEN_PORT_API_VERSION && port !== undefined ? { ...rest, port } : rest;
-    return { screen: sent.message ? { ...sent, message: this.scrubber.safeText(sent.message).slice(0, 200) } : sent };
-  }
-
-  /** A heartbeat now, as something it carries has changed (screen.ts). */
-  beatNow(): void {
-    if (!this.running || this.superseded || !this.backendHeard) return;
-    this.heartbeatTimer?.cancel();
-    this.heartbeat();
   }
 
   // Box mode: the box key was turned down, which only happens once a newer
@@ -6292,12 +6250,11 @@ export class ConvexSync {
         if (this.deps.key?.startsWith('tbr_')) return [];
         const rows = await call('query', 'sync:runnersList', {});
         return Array.isArray(rows)
-          ? (rows as { runnerId: string; name: string; lastSeenAt: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: unknown }[]).map((r) => ({
+          ? (rows as { runnerId: string; name: string; lastSeenAt: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean }[]).map((r) => ({
               id: r.runnerId,
               name: r.name,
               lastSeenAt: r.lastSeenAt,
               ...(r.icon ? { icon: r.icon } : {}),
-              ...(screenInfoOf(r.screen) ? { screen: screenInfoOf(r.screen) } : {}),
               ...(r.version ? { version: r.version } : {}),
               ...(r.release ? { release: r.release } : {}),
               ...(r.startedAt ? { startedAt: r.startedAt } : {}),
@@ -6966,22 +6923,6 @@ export class ConvexSync {
           if (!host.loginsShare) throw new Error("This runner can't take another Mac's logins.");
           if (!Array.isArray(params.logins)) throw new Error('Which logins?');
           return { result: await host.loginsShare(params.logins as { email: unknown; box: unknown }[], c.createdAt) };
-        }
-        // Settings > Runners' Screen switch and open button on the main Mac
-        // (screen.ts): only a command the owner key queued (from: "mac"),
-        // and only fresh, as an old "on" could start a screen switched off
-        // since. The password goes sealed to the key it gave, never clear.
-        if (a.method === 'screen.set' || a.method === 'screen.token') {
-          if (a.from !== 'mac') throw new Error("Only the main Mac changes or opens this runner's screen.");
-          if (this.deps.clock.now() - c.createdAt > SCREEN_STALE_MS) throw new Error('That was sent a while ago; ask again.');
-          if (a.method === 'screen.set') {
-            if (!host.screenSet) throw new Error("This runner can't share its screen.");
-            if (typeof params.on !== 'boolean') throw new Error('on: true or false');
-            return { result: { screen: await host.screenSet(params.on, c.createdAt) } };
-          }
-          if (!host.screenToken) throw new Error("This runner can't share its screen.");
-          if (typeof params.key !== 'string') throw new Error('Which key?');
-          return { result: host.screenToken(params.key) };
         }
         if (a.method === 'accounts.yearToken') {
           if (!host.yearToken) throw new Error("This runner can't make tokens from another Mac.");

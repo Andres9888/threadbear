@@ -265,10 +265,6 @@ test("a Full access thread can't make a year-long token, here or on another runn
     await assert.rejects(c.call('runners.shareLogins', { runnerId: 'cb921b2447ea', on: true }), /user's to do/);
     // Nor choose which computers get this Mac's memory (memory-access.ts).
     await assert.rejects(c.call('runners.setMemoryAccess', { runnerId: 'cb921b2447ea', on: true }), /user's to do/);
-    // Nor switch on, open or approve a runner's screen (screen.ts).
-    for (const [method, params] of [['screen.set', { runnerId: 'cb921b2447ea', on: true }], ['screen.open', { runnerId: 'cb921b2447ea' }], ['screen.approve', { runnerId: 'cb921b2447ea' }]] as const) {
-      await assert.rejects(c.call(method, params), /user's to switch on and open/, method);
-    }
     c.close();
   } finally {
     await server.close();

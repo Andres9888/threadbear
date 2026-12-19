@@ -47,9 +47,6 @@ pub enum Page {
     Settings(Option<String>),
     Usage,
     Updates,
-    /// A runner's screen (experiment runnerScreens), by the runner's id:
-    /// opens its address in the browser.
-    Screen(String),
 }
 
 impl Page {
@@ -66,7 +63,6 @@ impl Page {
             Page::Settings(Some(tab)) => format!("settings.{tab}"),
             Page::Usage => "usage".into(),
             Page::Updates => "updates".into(),
-            Page::Screen(id) => format!("screen.{id}"),
         }
     }
 
@@ -82,7 +78,6 @@ impl Page {
             Page::Settings(_) => "gearshape",
             Page::Usage => "gauge.with.dots.needle.33percent",
             Page::Updates => "arrow.down.circle",
-            Page::Screen(_) => "display",
         }
     }
 }
@@ -385,13 +380,9 @@ impl Catalog {
             .iter()
             .find(|p| p.page == Page::Settings(None))
             .and_then(|p| p.shortcut.clone());
-        // A runner's screen is found by typing, not listed under Go to.
         let mut page_items: Vec<(Item, bool)> = pages
             .into_iter()
-            .map(|p| {
-                let go_to = !matches!(p.page, Page::Screen(_));
-                (page_item(&p.page, p.title, p.shortcut), go_to)
-            })
+            .map(|p| (page_item(&p.page, p.title, p.shortcut), true))
             .collect();
         // Settings' sections too, under App only: "Settings › Keyboard".
         for (name, title) in settings_tabs {
@@ -602,10 +593,7 @@ fn page_item(page: &Page, title: String, shortcut: Option<String>) -> Item {
         key: page_key(page),
         kind: Kind::App,
         title,
-        detail: shortcut.unwrap_or_else(|| match page {
-            Page::Screen(_) => "opens in your browser".to_owned(),
-            _ => String::new(),
-        }),
+        detail: shortcut.unwrap_or_default(),
         badge: None,
         symbol: page.symbol(),
         target: Target::Page(page.clone()),
@@ -1116,28 +1104,6 @@ mod tests {
             titles(&c.groups("phone", &[])[0]),
             ["Settings › Phone & browser"]
         );
-    }
-
-    #[test]
-    fn a_runners_screen_is_found_by_typing_and_not_listed_under_go_to() {
-        let mut with_screen = pages();
-        with_screen.push(PageEntry {
-            page: Page::Screen("r-bruce".into()),
-            title: "bruce's screen".into(),
-            shortcut: None,
-        });
-        let c = Catalog::new([], &[], with_screen, &tabs(), &Utc::now());
-        let go_to = c.groups("", &[]);
-        assert!(!titles(go_to.last().unwrap()).contains(&"bruce's screen"));
-        let groups = c.groups("screen", &[]);
-        assert_eq!(groups[0].title, "App");
-        assert_eq!(groups[0].items[0].title, "bruce's screen");
-        assert_eq!(groups[0].items[0].detail, "opens in your browser");
-        assert_eq!(
-            groups[0].items[0].target,
-            Target::Page(Page::Screen("r-bruce".into()))
-        );
-        assert_eq!(titles(&c.groups("bruce", &[])[0]), ["bruce's screen"]);
     }
 
     #[test]

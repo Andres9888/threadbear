@@ -18,8 +18,6 @@ import { dropScheduled, scheduleRouter, scheduledSendMethods, sendScheduled } fr
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
-import { handWrittenScreen, screenUrl } from '../../src/runner-screens.ts';
-import type { ScreenInfo } from '../../src/screen.ts';
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -1215,7 +1213,7 @@ test('agents schedule messages to their own thread by default', async () => {
 
 // The backend's schedules table as convex/sync.ts keeps it: a row per
 // schedule, claims that lapse, and every change sent to each subscriber.
-function fakeBackend(clock: { now(): number }, runners: { id: string; name: string; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: ScreenInfo }[] = []) {
+function fakeBackend(clock: { now(): number }, runners: { id: string; name: string; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean }[] = []) {
   const rows = new Map<string, StoredSchedule & { claim?: { holder: string; until: number } }>();
   const subs = new Set<(rows: StoredSchedule[]) => void>();
   const calls: string[] = [];
@@ -1929,73 +1927,6 @@ test('runners.list gives each runner\'s version, start and whether it\'s updatin
   assert.equal(other!.startedAt, '2026-11-05T01:00:00.000Z');
   assert.equal(other!.draining, true);
   laptop.stop();
-});
-
-// Runner screens, step 2 (screen.ts): each runner's own screen, this Mac's
-// from its manager and another's from its heartbeat (or a fresher answer).
-test("runners.list carries each runner's own screen, only with runnerScreens on", async () => {
-  const h = makeHarness();
-  const mini = { ...MINI, screen: { state: 'needs-permission' as const, needs: ['screen' as const], host: 'mac-mini.example.ts.net' } };
-  const b = fakeBackend(h.clock, [LAPTOP, mini]);
-  const home = path.join(h.home, 'laptop');
-  fs.mkdirSync(home, { recursive: true });
-  const seen: string[] = [];
-  const laptop = new Scheduler({
-    runner: h.runner,
-    home,
-    clock: h.clock,
-    log: nullLogger,
-    zone: () => 'UTC',
-    self: LAPTOP,
-    syncOn: true,
-    screens: {
-      self: () => ({ state: 'on', host: 'laptop.example.ts.net' }),
-      other: (id, sent) => {
-        seen.push(id);
-        return sent;
-      },
-    },
-  });
-  laptop.start();
-  await laptop.attach(b.for('laptop', LAPTOP.id));
-  assert.deepEqual((await laptop.runners()).map((r) => r.screen), [undefined, undefined], 'off: none');
-  assert.deepEqual(seen, []);
-  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { runnerScreens: true } }));
-  const [self, other] = await laptop.runners();
-  assert.deepEqual(self!.screen, { state: 'on', host: 'laptop.example.ts.net' });
-  assert.deepEqual(other!.screen, { state: 'needs-permission', needs: ['screen'], host: 'mac-mini.example.ts.net' });
-  assert.deepEqual(seen, [MINI.id]);
-  laptop.stop();
-});
-
-test('runners.list gives a runner the screen address runner.json lists for it, only with runnerScreens on', async () => {
-  const h = makeHarness();
-  const b = fakeBackend(h.clock, [LAPTOP, MINI]);
-  const home = path.join(h.home, 'laptop');
-  const laptop = backendScheduler(h, LAPTOP, home);
-  await laptop.attach(b.for('laptop', LAPTOP.id));
-  const screens = { 'MAC-MINI': 'https://mac-mini.example.ts.net:6901/?token=abc', [LAPTOP.id]: 'javascript:alert(1)' };
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ screens }));
-  assert.deepEqual((await laptop.runners()).map((r) => r.screenUrl), [undefined, undefined], 'off: nothing passed on');
-  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ screens, experiments: { runnerScreens: true } }));
-  const [self, other] = await laptop.runners();
-  // Without its sign-in: any thread may read runners.list. screen.open gives it whole.
-  assert.equal(other!.screenUrl, 'https://mac-mini.example.ts.net:6901/', 'by name, any case');
-  assert.equal(self!.screenUrl, undefined, 'only a web address is passed on');
-  assert.equal(handWrittenScreen(home, { id: MINI.id, name: 'mac-mini' }), 'https://mac-mini.example.ts.net:6901/?token=abc');
-  assert.equal(handWrittenScreen(home, { id: 'r-other', name: '' }), undefined);
-  laptop.stop();
-});
-
-test('a runner screen address is https, or http on this Mac only', () => {
-  assert.equal(screenUrl('https://tinker.example.ts.net:6901/'), 'https://tinker.example.ts.net:6901/');
-  assert.equal(screenUrl('http://localhost:6901/?token=1'), 'http://localhost:6901/?token=1');
-  assert.equal(screenUrl('http://127.0.0.1:6901/'), 'http://127.0.0.1:6901/');
-  assert.equal(screenUrl('http://tinker.local:6901/'), undefined);
-  assert.equal(screenUrl('https://user:pw@tinker.example/'), undefined);
-  assert.equal(screenUrl('file:///etc/passwd'), undefined);
-  assert.equal(screenUrl(42), undefined);
 });
 
 test('a schedule made for another runner runs there, with that runner\'s folder', async () => {
