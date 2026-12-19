@@ -2790,23 +2790,52 @@ code, run things and build a rough version to test its idea. None of them
 sees the others' answers or hears which way the thread's own agent leans.
 Each has up to 20 minutes and must come back with a design, the strongest
 rival to it, one claim that would sink it if false, and how to check that
-claim. Then a fresh chair, which sees the answers as A, B and C without
-the models' names, picks one design to build on. It doesn't count votes or
-blend them, and it keeps what the others disagreed with.
+claim.
 
-While this goes on the thread sits under Running, with the seats' threads
-listed under it. Open one to watch it work. When the chair is done the
-thread comes back to your inbox with **Council's answer**: the decision,
-what decided it, what is worth taking from the others, the dissent and
-the open questions, then who sat and a link to each seat's thread. The
+Then what they said is tested before anyone picks:
+
+1. **Fresh eyes.** A model with no tools, which has seen only the
+   question and the answers, says what they all take for granted and
+   what none of them proposed.
+2. **One measurement.** A chair picks the cheapest thing to measure that
+   would change the decision, and writes down what result would favour
+   which answer before anything runs. The model that proposed it writes
+   a script, and a model from another lab runs it in a fresh copy of the
+   folder. What it printed is kept as Evidence 1.
+3. **They attack each other's answers.** Each model reads the others as
+   A, B and C, with the evidence and the fresh-eyes note, says where the
+   strongest rival is wrong, and either holds its position or changes
+   it. One that changes has to say which evidence moved it. If one of
+   them names a new check worth running, there is a second measurement
+   and one more round, and that is the most there can be.
+
+Last, a fresh chair, which sees the answers by letter without the models'
+names, picks one design to build on. It doesn't count votes or blend
+them. It says which evidence decided it, marks each thing it leans on as
+measured, checked by itself or argument only, and keeps what the others
+still disagree with.
+
+While this goes on the thread sits under Running, with the threads that
+are working listed under it and a note in the chat for each stage
+("Council · measuring", "Council · round 2"). Open one to watch it work.
+When the chair is done the thread comes back to your inbox with
+**Council's answer**: the decision, what decided it, what is worth taking
+from the others, the dissent and the open questions. Under that is who
+sat and whether each held or changed its position, each piece of
+evidence with what it measured, the pass mark set beforehand and what
+the script printed, the fresh-eyes note, and a link to each thread. The
 thread's own agent takes no part. It is told the answer with your next
 message, so "go with it" is enough to carry on.
 
-- **Stopping.** `/council stop`, or Stop on the thread, ends it and puts
-  the seats' threads away. So does archiving or deleting the thread.
-- **Writing to the thread meanwhile.** Your message goes to the thread's
-  own agent as usual and the council carries on. Its answer arrives after
-  whatever the thread is doing.
+- **Stopping.** `/council stop`, or Stop on the thread, ends it at any
+  stage and puts its threads away. So does archiving or deleting the
+  thread.
+- **Writing to the thread meanwhile.** Your message is kept as a fact
+  for the council: the models read it at their next round and the chair
+  after them, and a note says so. It doesn't go to the thread's own
+  agent, and it gives nobody more time. Use it for something they
+  couldn't know ("it has to run on Node 22"). Once the chair is
+  deciding, a message goes to the thread's agent as usual.
 - **Who sits.** One model per lab, on a login of yours with room: the
   models under Big or risky changes in Settings › Code review first, then
   your other labs. With logins on only two labs you get a council of two,
@@ -2814,27 +2843,44 @@ message, so "go with it" is enough to carry on.
   only if you name it. To pick the seats or the chair yourself, add
   `councilSeats` (a list) or `councilChair` to `runner.json`, each entry
   like `{ "provider": "codex", "model": "gpt-6.2-astra", "effort": "high" }`.
-  Without `councilChair`, a Claude login chairs on its usual model.
+  Without `councilChair`, a Claude login chairs on its usual model. If a
+  seat's login runs out of room early on, the next lab that isn't
+  sitting takes its place with the time that is left.
 - **What a seat may do.** What the thread itself may, and no more: a
   thread on Ask gets seats that ask (their approval cards are in their own
   threads). Seats work in copies, so nothing they change touches your
   folder, and `tb land` refuses to run for them. A folder that isn't a git
   repo can't be copied, so there the seats read it where it is and are
-  told to change nothing. A folder a pool is kept for only gets seats on
-  that pool's logins.
+  told to change nothing, and nothing is measured. A folder a pool is
+  kept for only gets seats on that pool's logins.
+- **If nothing can be measured.** The chair may find nothing worth
+  measuring, the script may not arrive in time, or the model running it
+  may fail to. The council carries on without it and the answer says
+  what wasn't run and why. Only output the runner read from the script
+  itself counts as evidence, never a model's account of it. The
+  fresh-eyes check is skipped in a private folder and in one a pool is
+  kept for, and the answer says that too.
 - **If it runs short.** A seat whose answer leaves a part out is asked
   once more. One that still does, or that runs out of time, is left out of
   the chair's reading, and the answer says so. With one answer left there
   is nothing to choose between, so you get that answer as it came, under
   "The council ran short".
-- **What it costs.** Three models working for up to 20 minutes and a
-  chair, each on its own login's limits, and a few CLIs running at once on
-  your Mac. One council runs per thread at a time.
+- **How long it takes.** A small question took about 10 minutes when tried.
+  The limits are 20 minutes for the first answers, 5 to pick a
+  measurement, 10 to write its script, 10 to run it, 15 for each round of
+  attacks and 10 for the chair, with an hour in all before the chair
+  starts. A stage that runs out of time is left behind and the rest
+  carries on.
+- **What it costs.** Three models working through two or three rounds, a
+  chair asked twice and a few shorter jobs, each on its own login's
+  limits, and a few CLIs running at once on your Mac. One council runs
+  per thread at a time.
 
 The copies are kept while the thread is open, so a seat's thread still
 opens on what it built, and deleted when you archive the thread or ask it
-another question. A council carries on when the runner restarts for an
-update.
+another question. The scripts and their output are kept with the answer
+whatever happens to the copies. A council carries on when the runner
+restarts for an update.
 
 ## Standing instructions
 <!-- slug: instructions -->

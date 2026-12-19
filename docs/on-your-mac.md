@@ -423,17 +423,29 @@ same checks as waiting for a thread. The first match stops the remaining checks.
 
 - **Council (an experiment, off by default)**
   `/council <question>` in a thread starts up to three more threads, one per
-  lab on your own logins, and then one more for the chair. Each seat works
+  lab on your own logins, then a short chair thread to pick a measurement, a
+  thread to run it, and a chair thread to decide. Each seat works
   in its own copy of the thread's folder, `folder-copies/<id>` in the runner
   data folder with a `<id>.json` beside it: a git clone that shares the
   folder's objects, has no remote, and holds the work in progress as it
   stood (files git ignores, like `.env` and `node_modules`, stay behind).
   Each seat's lab sees the question and whatever its agent reads there, as
-  it would for any thread on that login. A folder that can't be copied (not a git repo, say) is read where
+  it would for any thread on that login, and from the second round the
+  other seats' answers too. A folder that can't be copied (not a git repo, say) is read where
   it is. Seats get the access the thread has and no more, and `tb land`
-  refuses to run from a copy or for a council's thread. The runner sets a
-  timer of 20 minutes for the seats and 10 for the chair, and stops them
-  when it runs out. The copies stay until the thread is archived, deleted or
+  refuses to run from a copy or for a council's thread.
+  A measurement gets one more copy. The runner writes the script a seat
+  wrote into it as `council-evidence-1.sh`, a seat on another lab's login
+  runs it there with the access the thread has, and the runner reads
+  `council-evidence-1.out` back. The script and up to 6,000
+  characters of its output are kept in the asking thread's record.
+  The fresh-eyes check is one call with no tools on the login that does the
+  runner's small jobs (titles and the like): that lab sees the question and
+  the seats' answers. It isn't made in a private folder or one a pool is
+  kept for.
+  The runner sets a timer for each stage (20 minutes for the seats, 10 for
+  the chair, an hour in all before the chair) and stops whatever is still
+  working when it runs out. The copies stay until the thread is archived, deleted or
   asks again, or go at once when a council is stopped or gives no answer.
   Each time the runner starts it deletes any copy older than six hours that
   no open thread's council lists.

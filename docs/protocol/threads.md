@@ -298,36 +298,53 @@ few seconds it takes to copy the thread's folder for each seat: a
 round 1: ..."), then `turn.completed`. Nothing goes to the thread's own
 agent.
 
-- **The seats and the chair are threads.** Each is an ordinary thread
-  with `startedBy: { kind: 'thread', label: 'Council', threadId: <the
-  asking thread> }`, titled `Council · seat A · <lab>` or `Council ·
-  chair`, so a client lists them under the thread that asked as it does
-  any thread another started. A seat's folder is its own copy of the
-  asking thread's folder (`<data dir>/folder-copies/<id>`); the chair's is
-  the asking thread's.
+- **Everyone working is a thread.** Each is an ordinary thread with
+  `startedBy: { kind: 'thread', label: 'Council', threadId: <the asking
+  thread> }`, so a client lists them under the thread that asked as it
+  does any thread another started. Their titles are `Council · seat A ·
+  <lab>`, `Council · chair · the measurement` (the chair session that
+  picks what to measure), `Council · Evidence 1 · run by seat A` (the
+  thread that runs a measurement) and `Council · chair`. A seat's folder
+  is its own copy of the asking thread's folder (`<data
+  dir>/folder-copies/<id>`), a measurement's thread has a fresh copy,
+  and both chairs' is the asking thread's. A seat's thread takes more
+  than one message: the script it is asked to write and each attack
+  round arrive as `user.message`s with `origin: 'runner'`.
 - **The asking thread waits under Running.** It is snoozed with one
-  `waitingOn` entry per working seat (then one for the chair), each
+  `waitingOn` entry per thread the current stage is waiting for, each
   marked `council: true`, so `waitState` is `onThreads`. Unlike other
-  waits, a seat finishing wakes nobody: the runner reads the seats'
-  replies itself. A `system.note` says when the chair starts ("Council ·
-  the chair is deciding: ...").
+  waits, one of them finishing wakes nobody: the runner reads the
+  replies itself. A `system.note` opens each stage, and its text starts
+  with the stage's name: "Council · picking a measurement: ...",
+  "Council · measuring: ..." (once for the script, once for the run),
+  "Council · round 2: ..." (and "round 3"), "Council · the chair is
+  deciding: ...". A stage that was skipped or ran out of time says so
+  in the next stage's note.
+- **A message from the user meanwhile is a fact.** Until the chair is
+  deciding, `threads.send` to the asking thread is answered by the
+  runner: `user.message`, `turn.started`, a `system.note` ("Council ·
+  round 1: your message is a fact for the council, ..."), and
+  `turn.completed`. No CLI turn runs, the thread goes back to its wait,
+  and the text reaches the seats in their next round's message. Once
+  the chair is deciding, a message starts an ordinary turn there with a
+  `system.note` that the council is still going, and the answer's turn
+  follows whatever the thread is doing when it arrives.
 - **The answer is a turn the runner writes.** When the council ends, the
   thread gets `user.message` with `origin: 'runner'` and `wakeReason: 'The
   council answered'` (text "The council has answered.", "The council ran
   short." or "The council gave no answer."), then `turn.started`, one
   `assistant.text` with `final: true` holding the answer as markdown (it
   opens `## Council's answer`, `## The council ran short` or `## The
-  council gave no answer`, and links each seat's thread as
-  `thread:<id>`), and `turn.completed` (outcome `completed`). No CLI turn
-  runs. The thread is marked unread. A client that shows a wake reason
-  for a runner's message needs nothing new.
+  council gave no answer`, links each thread as `thread:<id>`, and
+  carries each measurement's output in a fenced block under `**Evidence
+  N**`), and `turn.completed` (outcome `completed`). No CLI turn runs.
+  The thread is marked unread. A client that shows a wake reason for a
+  runner's message needs nothing new.
 - **Stopping.** `/council stop`, `threads.interrupt` on the asking thread
-  while it has no turn, archiving it or deleting it all end the council:
-  a `system.note` "The council stopped: ..." and the thread leaves its
-  wait. The seats' turns are interrupted and their threads archived.
-- A message the user sends the asking thread meanwhile starts an ordinary
-  turn there, with a `system.note` that the council is still going; the
-  answer's turn follows whatever the thread is doing when it arrives.
+  while it has no turn, archiving it or deleting it all end the council
+  at any stage: a `system.note` "The council stopped: ..." and the
+  thread leaves its wait. Its threads' turns are interrupted and the
+  threads archived.
 
 ## Context breakdown
 
