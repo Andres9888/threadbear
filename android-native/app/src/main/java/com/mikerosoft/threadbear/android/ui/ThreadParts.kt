@@ -143,7 +143,9 @@ fun MessageView(m: PhoneMessage, pinned: List<MessageImage> = emptyList()) {
 @Composable
 fun LoginNoteView(m: PhoneMessage) {
     val view = remember(m) { NoteView.of(m) }
-    NoteLine(view, m.at, "note-${m.seq}")
+    val actions = LocalNoteActions.current
+    val buttons = actions?.buttons?.invoke(m, view).orEmpty()
+    NoteLine(view, m.at, "note-${m.seq}", buttons = buttons, press = { actions?.press?.invoke(it) })
 }
 
 /**

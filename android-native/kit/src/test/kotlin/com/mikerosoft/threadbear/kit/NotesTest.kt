@@ -143,4 +143,53 @@ class NotesTest {
         assertEquals("2 Dec", NoteTime.label(Instant.parse("2026-12-02T01:00:00Z"), now, zone))
         assertEquals("2 Dec 2025", NoteTime.label(Instant.parse("2025-12-02T01:00:00Z"), now, zone))
     }
+
+    private fun note(seq: Int, text: String, kind: String, headline: String, warning: Boolean = false) = row(
+        """{"seq":$seq,"role":"note","text":"$text","at":"2026-11-03T03:00:00.000Z",
+           "noteCard":{"kind":"$kind","warning":$warning,"headline":"$headline","facts":[{"label":"At the latest","value":"11:37 am"}]}}""",
+    )
+
+    private fun buttons(m: PhoneMessage, t: PhoneThread, all: List<PhoneMessage> = listOf(m), api: Int = BackendApi.SHOULD_HAVE_SHOWN) =
+        NoteButton.of(NoteView.of(m), m.seq, t, NoteButton.lastSleepNote(all), api, NOW)
+
+    @Test fun wakeNowShowsOnTheLatestSleepNoteWhileTheThreadSleeps() {
+        val sleeping = note(4, "Hibernating until 11:37 am.", "hibernate", "Hibernating")
+        val asleep = thread("a", 1, snoozed = true)
+        assertEquals(listOf(NoteButton.WAKE_NOW), buttons(sleeping, asleep))
+        assertEquals(listOf(NoteButton.WAKE_NOW), buttons(sleeping, asleep.copy(snoozedUntil = null, snoozedUntilRestart = true)), "until the Mac restarts")
+        val schedule = note(5, "Hibernating until the check fires.", "schedule", "Waiting on a check")
+        assertEquals(listOf(NoteButton.WAKE_NOW), buttons(schedule, asleep), "a schedule's note too")
+
+        assertEquals(emptyList(), buttons(sleeping, thread("a", 1)), "awake")
+        assertEquals(emptyList(), buttons(sleeping, asleep.copy(snoozedUntil = NOW.minusSeconds(60))), "its time has passed")
+        val woke = msg(9, Role.NOTE, "Woke for mail.", 1.0)
+        assertEquals(emptyList(), buttons(sleeping, asleep, listOf(sleeping, woke)), "a later wake note overtakes it")
+        val again = note(10, "Hibernating until 2 pm.", "hibernate", "Hibernating")
+        assertEquals(emptyList(), buttons(sleeping, asleep, listOf(sleeping, again)), "and a later hibernate note")
+        assertEquals(listOf(NoteButton.WAKE_NOW), buttons(again, asleep, listOf(sleeping, again)), "the newest keeps it")
+        assertEquals(listOf(NoteButton.WAKE_NOW), buttons(sleeping, asleep, listOf(sleeping, msg(11, Role.ASSISTANT, "Woke up and found nothing", 2.0))), "a reply isn't a note")
+
+        val warned = note(6, "Couldn't hibernate: no schedule.", "hibernate", "Couldn't hibernate", warning = true)
+        assertEquals(emptyList(), buttons(warned, asleep), "not on a warning")
+        val archived = note(7, "Archived.", "archive", "Archived")
+        assertEquals(emptyList(), buttons(archived, asleep), "not on another kind")
+        val bare = row("""{"seq":8,"role":"note","text":"Hibernating.","at":"2026-11-03T03:00:00.000Z","noteCard":{"kind":"hibernate","headline":"Hibernating"}}""")
+        assertFalse(NoteView.of(bare).opens)
+        assertEquals(emptyList(), buttons(bare, asleep), "a note with no box has nowhere for it")
+    }
+
+    @Test fun shouldHaveShownMeShowsOnQuietInboxsArchiveNoteFromApi156() {
+        val quiet = note(4, "Archived by Quiet inbox: it finished with nothing for you.", "archive", "Archived by Quiet inbox")
+        val archived = thread("a", 1).copy(archivedAt = NOW.minusSeconds(60))
+        assertEquals(listOf(NoteButton.SHOULD_HAVE_SHOWN), buttons(quiet, archived))
+        assertEquals(emptyList(), buttons(quiet, archived, api = BackendApi.SHOULD_HAVE_SHOWN - 1), "an older backend")
+        assertEquals(emptyList(), buttons(quiet, thread("a", 1)), "already back")
+        val byHand = note(5, "Archived.", "archive", "Archived")
+        assertEquals(emptyList(), buttons(byHand, archived), "archived by hand")
+        assertEquals(
+            """{"unarchive":true,"verdict":"shouldHaveShown"}""",
+            NoteButton.SHOULD_HAVE_SHOWN.change.json.toString(),
+        )
+        assertEquals("""{"wake":true}""", NoteButton.WAKE_NOW.change.json.toString())
+    }
 }

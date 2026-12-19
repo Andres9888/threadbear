@@ -172,6 +172,53 @@ data class NoteView(
     }
 }
 
+/**
+ * A button bottom right in a note's opened box, for what can be done about
+ * it from the phone (the Mac's `note_buttons`). The Mac's others (Show
+ * schedules, Open Usage, Open Patches, Show in Finder) go to screens this
+ * app doesn't have.
+ */
+enum class NoteButton(val label: String, val change: ThreadChange) {
+    /** Bring a hibernating thread back to the inbox now. */
+    WAKE_NOW("Wake now", ThreadChange.Wake),
+    /** Bring back a thread Quiet inbox archived, and teach it to show ones like it (API 156). */
+    SHOULD_HAVE_SHOWN("Should've shown me", ThreadChange.UnarchiveWithVerdict(UnarchiveVerdict.SHOULD_HAVE_SHOWN));
+
+    companion object {
+        /** A note saying the thread went to sleep or woke, as the Mac reads it from the sentence. */
+        fun isSleepNote(m: PhoneMessage): Boolean = m.role == Role.NOTE && m.text.trimStart().let { t ->
+            t.startsWith("Hibernat") || t.startsWith("Moved to Hibernating") || t.startsWith("Woke") || t.startsWith("Woken")
+        }
+
+        /** The newest hibernate or wake note's seq: one before it has been overtaken. */
+        fun lastSleepNote(messages: List<PhoneMessage>): Int? = messages.filter(::isSleepNote).maxOfOrNull { it.seq }
+
+        /**
+         * What a note's box offers, given the thread as this phone shows it
+         * (a change tapped here counts at once, so its button goes):
+         * Wake now on a hibernate or schedule note that isn't a warning,
+         * while the thread sleeps, with no later hibernate or wake note;
+         * Should've shown me on a Quiet inbox archive note while the thread
+         * is archived, from backend API 156. Only a note that opens has a box.
+         */
+        fun of(view: NoteView, seq: Int, thread: PhoneThread, lastSleepNote: Int?, apiVersion: Int, now: Instant): List<NoteButton> {
+            if (!view.opens) return emptyList()
+            val buttons = mutableListOf<NoteButton>()
+            val asleep = thread.snoozedUntilRestart == true || thread.snoozedUntil?.isAfter(now) == true
+            val overtaken = lastSleepNote != null && lastSleepNote > seq
+            if ((view.kind == NoteKind.HIBERNATE || view.kind == NoteKind.SCHEDULE) && !view.warning && asleep && !overtaken) {
+                buttons += WAKE_NOW
+            }
+            if (view.kind == NoteKind.ARCHIVE && "Quiet inbox" in view.headline && thread.archivedAt != null &&
+                apiVersion >= BackendApi.SHOULD_HAVE_SHOWN
+            ) {
+                buttons += SHOULD_HAVE_SHOWN
+            }
+            return buttons
+        }
+    }
+}
+
 /** The time on a note's pill: "9:02 am" today, "Thu 9:02 am" this week, "12 Dec" before that (the Mac's `note_time`). */
 object NoteTime {
     fun label(at: Instant, now: Instant, zone: ZoneId = ZoneId.systemDefault(), clock24: Boolean = false): String {
