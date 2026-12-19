@@ -13,6 +13,7 @@ import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import { ownerSaidExtra, ownerVoiceSchedule, readOwnerSaid } from './owner-said.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -708,7 +709,20 @@ async function main(): Promise<void> {
     },
   };
   // What the task tools drive: the new runner's tasks once this one hands over.
-  const taskControl = taskRouter(taskStore, () => primaryLink, { draining: () => draining });
+  // Words said aloud count only from a schedule runner.json lists now, on a
+  // line this runner signed (owner-said.ts).
+  const signOwnerSaid = (text: string) => crypto.createHmac('sha256', token).update(text, 'utf8').digest('hex');
+  const ownerVoice = (scheduleId: string) => {
+    try {
+      return ownerVoiceSchedule(readRunnerJson(cfg.home), scheduleId);
+    } catch {
+      return false;
+    }
+  };
+  const taskControl = taskRouter(taskStore, () => primaryLink, {
+    draining: () => draining,
+    ownerSaid: (text, scheduleId) => (ownerVoice(scheduleId) ? readOwnerSaid(text, scheduleId, signOwnerSaid) : undefined),
+  });
   // Presence as the Convex mirror last checked it, for the line a phone
   // message gets (Runner.forAgent). Only phone messages read it, and they
   // only come through that mirror.
@@ -987,6 +1001,7 @@ async function main(): Promise<void> {
   });
   let screenRpc: ScreenRpc | undefined;
   scheduler = new Scheduler({
+    ownerSaid: (scheduleId, words) => (ownerVoice(scheduleId) ? ownerSaidExtra(scheduleId, words, signOwnerSaid) : ''),
     runner,
     home: cfg.home,
     clock: realClock,

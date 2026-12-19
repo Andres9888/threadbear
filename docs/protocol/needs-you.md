@@ -479,8 +479,9 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   now), in the schedule's folder (a thread schedule's thread's folder),
   in its own process group, for at most 60 seconds (or the schedule's
   `checkTimeoutSecs`, a whole number from 1 to 300), with
-  `THREADBEAR_SCHEDULE_ID` and `THREADBEAR_CHECK_STATE` (a file of its
-  own under `<home>/schedule-checks/`) set. Exit 0 with nothing printed:
+  `THREADBEAR_SCHEDULE_ID`, `THREADBEAR_CHECK_STATE` (a file of its
+  own under `<home>/schedule-checks/`) and `THREADBEAR_CHECK_META` (words
+  the user said aloud, [task-workspace.md](task-workspace.md#said-aloud)) set. Exit 0 with nothing printed:
   the run is skipped (`lastRun: { outcome: "skipped", note: "Its check
   found nothing new." }`, `runs` unchanged) and its next time planned.
   Exit 0 with output: the run goes ahead with "Its check found this:"

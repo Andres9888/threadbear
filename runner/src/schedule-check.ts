@@ -31,6 +31,7 @@ import { safeStart, safeStartOfPartial } from './safe-cut.ts';
 import { DIRECT_SHELL_BUILTINS, executableAliasProblem, resolveProgramOnPath, sanitizeExecutionEnv } from './script-trust.ts';
 import { startupEnv } from './startup-env.ts';
 import { plainShell } from './system-tools.ts';
+import { checkMetaFile, clearOwnerSaid, takeOwnerSaid } from './owner-said.ts';
 
 // How long a check may run unless its schedule says (checkTimeoutSecs),
 // and the most it can say: a Slack read through `codex exec` took 77 s by
@@ -41,7 +42,8 @@ export const MAX_CHECK_TIMEOUT_SECS = 300;
 const CHECK_OUTPUT_CHARS = 8000;
 export const MAX_CHECK_CHARS = 2000;
 
-export type CheckResult = { ok: true; output: string } | { ok: false; output: string; why: string };
+// `ownerSaid`: what it left in THREADBEAR_CHECK_META (owner-said.ts).
+export type CheckResult = { ok: true; output: string; ownerSaid?: string[] } | { ok: false; output: string; why: string };
 
 export function checkStateFile(home: string, scheduleId: string): string {
   return path.join(home, 'schedule-checks', `${scheduleId}.state`);
@@ -291,6 +293,7 @@ export function prepareCheckSpawn(p: {
     ...(sanitized as NodeJS.ProcessEnv),
     THREADBEAR_SCHEDULE_ID: p.scheduleId,
     THREADBEAR_CHECK_STATE: state,
+    THREADBEAR_CHECK_META: checkMetaFile(p.home, p.scheduleId),
   };
   if (!IS_WINDOWS) {
     const entries = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
@@ -342,6 +345,8 @@ export function runCheck(p: { command: string; cwd: string; home: string; schedu
   }
   const prepared = prepareCheckSpawn(p);
   if ('refused' in prepared) return Promise.resolve({ ok: false, output: '', why: prepared.refused });
+  // An earlier run's words (one stopped before they were read) aren't this run's.
+  clearOwnerSaid(p.home, p.scheduleId);
   return new Promise((resolve) => {
     let out = '';
     let done = false;
@@ -395,7 +400,10 @@ export function runCheck(p: { command: string; cwd: string; home: string; schedu
     let timer = arm(limit);
     child.on('error', (e) => finish({ ok: false, output: clip(out, cutFront), why: e.message }));
     child.on('close', (code, signal) => {
-      if (code === 0) finish({ ok: true, output: clip(out, cutFront) });
+      if (code === 0) {
+        const ownerSaid = takeOwnerSaid(p.home, p.scheduleId);
+        finish({ ok: true, output: clip(out, cutFront), ...(ownerSaid.length ? { ownerSaid } : {}) });
+      }
       else finish({ ok: false, output: clip(out, cutFront), why: signal ? `it was stopped by ${signal}` : `it exited with ${code}` });
     });
   });
@@ -414,9 +422,11 @@ function clip(s: string, cutFront: boolean): string {
 }
 
 // What goes under the scheduled message, or that the run is skipped.
-export function checkOutcome(r: CheckResult): { skip: string } | { extra: string } {
+// `said`: the signed line for words the check matched to the user's voice
+// (owner-said.ts), for a schedule the user vouched for; '' for any other.
+export function checkOutcome(r: CheckResult, said?: (words: string[]) => string): { skip: string } | { extra: string } {
   if (r.ok && !r.output) return { skip: 'Its check found nothing new.' };
   const block = r.output ? `\n\n\`\`\`\n${r.output.replaceAll('```', "'''")}\n\`\`\`` : '';
-  if (r.ok) return { extra: `\n\nIts check found this:${block}` };
+  if (r.ok) return { extra: `\n\nIts check found this:${block}${r.ownerSaid?.length && said ? said(r.ownerSaid) : ''}` };
   return { extra: `\n\nIts check failed (${r.why}), so this run went ahead anyway. If it keeps failing, fix the check with update_schedule.${block}` };
 }

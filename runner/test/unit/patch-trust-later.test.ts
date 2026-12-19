@@ -18,7 +18,8 @@ import { followOptions as scanOptions, MAX_PACKAGE_JSON_BYTES, scriptScan } from
 import { claudeCommands } from '../../src/claude-trust.ts';
 import { Scheduler, scheduleMethods } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
-import { HELD_EXTRA, HELD_SKIP, runCheck, type CheckResult } from '../../src/schedule-check.ts';
+import { HELD_EXTRA, HELD_SKIP, checkOutcome, runCheck, type CheckResult } from '../../src/schedule-check.ts';
+import { checkMetaFile, ownerSaidExtra, readOwnerSaid } from '../../src/owner-said.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 
 const MIN = 60_000;
@@ -989,6 +990,28 @@ test('runCheck still runs what it is given, as the gate is the scheduler\'s', as
   const dir = fs.realpathSync(tmpDir());
   const r = await runCheck({ command: 'echo hi', cwd: dir, home: dir, scheduleId: 's' });
   assert.deepEqual(r, { ok: true, output: 'hi' });
+});
+
+// Said aloud (owner-said.ts): the words a check leaves in the file
+// THREADBEAR_CHECK_META names come back beside what it printed, once. A
+// failed check's don't, nor ones an earlier run left behind.
+test("runCheck hands on the words its check says the user said, and only that run's", async () => {
+  const dir = fs.realpathSync(tmpDir());
+  const write = `printf '%s' '{"ownerSaid":["plant the  lettuce\\ntoday", 7, ""]}' > "$THREADBEAR_CHECK_META"`;
+  assert.deepEqual(await runCheck({ command: `${write}; echo heard`, cwd: dir, home: dir, scheduleId: 's' }), { ok: true, output: 'heard', ownerSaid: ['plant the lettuce today'] });
+  assert.equal(fs.existsSync(checkMetaFile(dir, 's')), false, 'taken, not left for the next run');
+  assert.deepEqual(await runCheck({ command: 'echo heard', cwd: dir, home: dir, scheduleId: 's' }), { ok: true, output: 'heard' });
+  const failed = await runCheck({ command: `${write}; exit 3`, cwd: dir, home: dir, scheduleId: 's' });
+  assert.equal(failed.ok, false);
+  assert.equal('ownerSaid' in failed, false);
+  assert.deepEqual(await runCheck({ command: 'echo heard', cwd: dir, home: dir, scheduleId: 's' }), { ok: true, output: 'heard' }, "the failed run's words aren't the next one's");
+  // Under the output, on a line of the runner's, only where the caller says so.
+  const sign = (t: string) => `${'0'.repeat(63)}${t.length % 10}`;
+  const out = checkOutcome({ ok: true, output: 'heard', ownerSaid: ['plant the lettuce'] }, (words) => ownerSaidExtra('s', words, sign));
+  assert.ok('extra' in out);
+  assert.match(out.extra, /```\n\nVoice check: .*\nowner-said s 0{63}\d \["plant the lettuce"\]$/);
+  assert.deepEqual(readOwnerSaid(out.extra, 's', sign), ['plant the lettuce']);
+  assert.deepEqual(checkOutcome({ ok: true, output: 'heard', ownerSaid: ['plant the lettuce'] }), { extra: '\n\nIts check found this:\n\n```\nheard\n```' });
 });
 
 // Daybreak 153 (21 Nov 2026): a check that writes a file and then runs it.

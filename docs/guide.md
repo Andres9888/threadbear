@@ -1778,7 +1778,11 @@ without naming has its pill on a line under the reply. The thread header
 shows outstanding work.
 
 The top level of the list is yours. An agent adds a task there only when
-you ask it to in that message ("track this", "add a task for..."). Anything
+you ask it to in that message ("track this", "add a task for..."). If you
+have a schedule that listens for your voice (a pendant's wake word, say),
+list its id under `ownerVoiceSchedules` in `runner.json`: what its check
+says you said aloud then counts as asking, and so does what you type in
+the threads it starts. Anything
 else it thinks is worth keeping it suggests as a follow-up on the Done
 card, under **Or carry on**. Every follow-up has **Save as task** beside it
 on a local desktop thread: edit the title, priority, projects and tags,

@@ -321,6 +321,7 @@ export class Scheduler {
   // Schedule checks (schedule-check.ts).
   private home: string;
   private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
+  private ownerSaid?: (scheduleId: string, words: string[]) => string;
   // Local runs waiting on their check or send, so a tick doesn't start another.
   private checking = new Set<string>();
   private sending = new Set<string>();
@@ -379,6 +380,9 @@ export class Scheduler {
     self?: SelfRunner;
     syncOn?: boolean;
     runCheck?: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
+    // The signed line for words a vouched schedule's check matched to the
+    // user's voice, '' for any other schedule (owner-said.ts).
+    ownerSaid?: (scheduleId: string, words: string[]) => string;
     // Box mode (box-mode.ts): this runner keeps no schedules at all. Every
     // way in that would make, change or run one throws this, and nothing
     // here ever arms a timer, runs a check or touches schedules.json.
@@ -394,6 +398,7 @@ export class Scheduler {
     this.runner = deps.runner;
     this.home = deps.home;
     this.check = deps.runCheck ?? runCheck;
+    this.ownerSaid = deps.ownerSaid;
     this.self = deps.self ?? { id: 'runner', name: 'this Mac' };
     this.syncOn = deps.syncOn ?? false;
     this.elsewhere = deps.elsewhere ?? (() => false);
@@ -2307,7 +2312,7 @@ export class Scheduler {
     const run = this.check({ command, cwd, home: this.home, scheduleId: id, timeoutMs })
       .catch((e: unknown) => ({ ok: false as const, output: '', why: String(e) }))
       .then((r) => {
-        const out = checkOutcome(r);
+        const out = checkOutcome(r, this.ownerSaid && ((words) => this.ownerSaid!(id, words)));
         // Deleted meanwhile: nothing to send it with.
         const now = this.items.get(id);
         if (!now) return 'later' as const;

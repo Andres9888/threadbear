@@ -232,6 +232,10 @@ export type RunnerJson = {
   // Main checkouts whose main tb land pushes to origin after landing,
   // folding GitHub's in first when it has moved (follow-origin.ts).
   pushAfterLanding?: string[];
+  // Schedules (by id) whose check hears the user's own voice: the words it
+  // says he said count as his for update_tasks' asked (owner-said.ts). His
+  // alone to list: read from the file each time, set by no tool or request.
+  ownerVoiceSchedules?: string[];
   // The ssh host that ./check.sh sends the repo's checks to, so suites and
   // the app's test windows stay off this Mac (scripts/check-remote.sh), or
   // checkHosts, several tried in order, which wins (a check.sh from before

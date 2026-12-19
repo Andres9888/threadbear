@@ -83,7 +83,7 @@ a reason when:
   or reached, nor the brief of a thread the user didn't start. Otherwise
   the agent offers the task in `next`, where Save as task adds it with one
   click. The quote slows an agent down, it doesn't prove what the user
-  meant.
+  meant. Said aloud counts too: see below.
 - an edit drops a task the same call adds a subtask under.
 - an agent adds a subtask without details. Details say in a line why the
   subtask matters to its parent.
@@ -99,6 +99,39 @@ The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
 task the user added themselves and every top-level task, whoever added
 it: those close only by the user or with their thread. An agent's own check-back is a schedule.
+
+## Said aloud
+
+`runner/src/owner-said.ts` (19 Dec 2026: Mike asked his pendant for a task
+and the thread its watcher started could add none, though he then typed
+the request there himself). runner.json's `ownerVoiceSchedules` lists
+schedule ids whose check hears the user's own voice. It is the user's to
+write: no tool, request or setting changes it, and it is read from the
+file each time. For a listed schedule:
+
+- its check may write `{"ownerSaid": ["..."]}` to the file
+  `THREADBEAR_CHECK_META` names (`<home>/schedule-checks/<id>.meta.json`):
+  the words it matched to the user's voice, at most 20 strings of 400
+  characters. The runner removes the file before each run and after
+  reading it, and reads it only when the check exits 0;
+- the runner puts them under the check's output, after its closing fence,
+  as `owner-said <schedule id> <HMAC-SHA256 hex> <JSON array>`, signed with
+  the runner's token over the id and the array. Only the message travels (a
+  handover, the backend's copy, what a check kept), so the line is signed:
+  a schedule's own words, what a check prints and another thread's message
+  can hold a look-alike, without the token;
+- `asked` may quote those words in the turn that message starts or joins,
+  and nothing else in the message. A signature that doesn't verify, another
+  schedule's id, or a line in a message that isn't that schedule's counts
+  for nothing;
+- a thread that schedule started counts what the user types in it, whichever
+  threads made or changed the schedule. Outside content that reached the
+  thread itself (`outsideAt`) still leaves it with nobody's words, typed
+  or said. Memory's own taint (`threadTaint`) is unchanged.
+
+Any other schedule's check gets the variable too, and what it writes is
+dropped. How sure the voice match is belongs to the check: the runner
+vouches only that the listed schedule's check said so.
 
 ## Closing an agent's subtask
 

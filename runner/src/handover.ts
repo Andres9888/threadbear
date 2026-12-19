@@ -1406,7 +1406,7 @@ export function projectRouter(
 // What the task tools drive. Tasks belong to the primary too (it follows
 // Convex and owns tasks.json), so once this runner is draining its tools
 // read and change them there (drain.tasks), like projectRouter.
-export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined, opts: { draining: () => boolean }): TaskControl {
+export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined, opts: { draining: () => boolean; ownerSaid?: TaskControl['ownerSaid'] }): TaskControl {
   const via = async <K extends DrainTaskOp>(op: K, args: Parameters<ProjectTaskStore[K]>): Promise<ReturnType<ProjectTaskStore[K]>> => {
     const here = () => (local[op] as (...a: unknown[]) => ReturnType<ProjectTaskStore[K]>).apply(local, args);
     const read = op === 'list' || op === 'find';
@@ -1437,5 +1437,6 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     find: async (ref, projectId) => (await via('find', projectId === undefined ? [ref] : [ref, projectId])) ?? undefined,
     create: (p) => via('create', [p]),
     update: (id, e) => via('update', [id, e]),
+    ...(opts.ownerSaid ? { ownerSaid: opts.ownerSaid } : {}),
   };
 }

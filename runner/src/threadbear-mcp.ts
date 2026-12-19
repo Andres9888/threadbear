@@ -2316,13 +2316,25 @@ export function buildThreadbearTools(
   // than the user. Read back to turn.started itself: turnEvents stops at a
   // queued part's reset, which is past a message steered into the turn.
   // Unreadable events read as nothing said.
+  //
+  // Said aloud counts too (owner-said.ts): the words a scheduled message
+  // carries on a line the runner signed, from a schedule the user listed
+  // as hearing their own voice, never the rest of that message. A thread
+  // such a schedule started isn't one "outside text started" just for how
+  // the schedule came to be made (the thread that made it, and theirs), so
+  // what the user types there counts as well; outside content that reached
+  // the thread itself still leaves it with nobody's words.
   const saidThisTurn = async (): Promise<string[]> => {
     try {
       const me = await control.get(selfId);
+      if (me.outsideAt !== undefined) return [];
+      const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
+      const opener = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message') : undefined;
+      const voice = (e: PersistedEvent | undefined): string[] | undefined => (e?.type === 'user.message' && e.origin === 'schedule' && e.scheduleId ? taskStore?.ownerSaid?.(e.text, e.scheduleId) : undefined);
+      const vouched = me.startedBy?.kind === 'schedule' && voice(opener) !== undefined;
       // A starter that can't be read (another machine's, or deleted) only
       // costs the brief, below.
-      if ((await threadTaint(me.startedBy, async (id) => control.get(id), me)) === 'outside') return [];
-      const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
+      if (!vouched && (await threadTaint(me.startedBy, async (id) => control.get(id))) === 'outside') return [];
       const all: PersistedEvent[] = [];
       let before: number | undefined;
       for (let pages = 0; pages < 20; pages++) {
@@ -2337,8 +2349,8 @@ export function buildThreadbearTools(
       // The opening message comes just before its turn.started, which may
       // be the first event of the page.
       const opening = (from === 0 && all[0].seq > 1 ? (await read(all[0].seq, 10)).events : all.slice(Math.max(0, from - 10), from)).filter((e) => e.turnId === turnId);
-      const brief = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message')?.seq : undefined;
-      return [...opening, ...all.slice(from)].flatMap((e) => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : []));
+      const brief = opener?.seq;
+      return [...opening, ...all.slice(from)].flatMap((e) => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : (voice(e) ?? [])));
     } catch {
       return [];
     }
