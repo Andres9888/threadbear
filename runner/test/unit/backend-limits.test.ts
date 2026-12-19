@@ -2306,6 +2306,9 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
   assert.equal(row!.by, 'you');
   assert.equal(row!.state, 'todo');
   assert.equal(row!.details, 'semi-skimmed');
+  // The runner's model fills in the rest, but never a project, and a
+  // short title is kept as said.
+  assert.deepEqual(row!.autoFill, ['list', 'priority', 'tags', 'due', 'kind']);
 
   // Wrong key, no title, a body too big, a title too long: nothing written.
   const before = snapshot(s);
@@ -2336,6 +2339,7 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
   assert.equal(longTitle, 'I need to remember to book the van for the market stall on Saturday so we can…');
   const longRow = (s.rows('projectTasks') as Record<string, unknown>[]).find((t) => t.title === longTitle)!;
   assert.equal(longRow.details, said);
+  assert.deepEqual(longRow.autoFill, ['title', 'list', 'priority', 'tags', 'due', 'kind'], 'a title cut short gets a new one');
   const both = phone.fitTitle as (t: string, d?: string) => { title: string; details?: string };
   assert.deepEqual(both('x'.repeat(100), ' notes '), { title: 'x'.repeat(79) + '…', details: 'x'.repeat(100) + '\n\nnotes' });
   assert.deepEqual(both('Short one', 'notes'), { title: 'Short one', details: 'notes' });

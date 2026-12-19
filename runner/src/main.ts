@@ -2009,6 +2009,7 @@ async function main(): Promise<void> {
         return cwd !== undefined && models.isPrivateFolder(cwd);
       }),
       cwd: (t) => projects.find(t.projectId)?.folders[0],
+      alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
     }, task, fields)
       .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })));
   const methods = {

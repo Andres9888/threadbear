@@ -1748,7 +1748,17 @@ SHA-256 in hex) and `TASK_CAPTURE_RUNNER` (your runner's id) on your Convex
 deployment, then have the shortcut POST `{"title": "..."}` to
 `https://<your deployment>.convex.site/tasks/add` with the header
 `Authorization: Bearer <key>`. Each one lands unfiled in Backlog, even
-while your Macs sleep. Set a new hash to turn an old key off.
+while your Macs sleep, and when your Mac next hears of it Opus fills in
+its list, priority, tags, due date and kind as the New task box does (a
+new title only for a long one cut short). Set a new hash to turn an old
+key off.
+
+With `"tasks": { "alwaysDue": true }` in runner.json, every unfiled task
+saved with its due date on automatic (from the box or a shortcut) gets a
+date even when your words name none: the soonest sensible day (today or
+tomorrow for a quick message or call, the coming weekend for chores and
+errands), or the coming weekend if the model can't say (Saturday, or Sunday
+when it's Saturday). Ideas stay undated.
 
 Open a task to read its changes and comments together. On desktop, each
 entry shows how long ago it happened. Hover over the time for the exact

@@ -412,7 +412,19 @@ It sets the ones the words give a reason for with `by:
 "librarian"`: a list only Up next or Ideas, a due date not in the past,
 projects it knows, at most three short tags. A field changed meanwhile
 stays. No pool, no room, an unreadable answer or a private folder leaves
-the task as saved. An older runner ignores `autoFields`.
+the task as saved. A title that isn't being rewritten is read with the
+details. An older runner ignores `autoFields`.
+
+With runner.json's `tasks.alwaysDue` (off unless `true`; Mike's runners
+set it), an unfiled task with `due` asked for and none set always gets a
+date: the model is told to give the day the words name, else the soonest
+sensible one (today or tomorrow for a quick message, call or reply, the
+coming weekend for chores, errands and jobs at home), null only for an
+idea. When it gives none, or the model fails or answers unreadably, the
+runner sets the coming weekend in local time (`weekendDue`: Monday to
+Friday the Saturday, Saturday the Sunday, Sunday the next Saturday). Not
+for a task on Ideas or being put there, one the model files in a project,
+one closed meanwhile, or one whose due date was set meanwhile.
 
 The phone's New task box asks the same through Convex (`phone:createTask`'s
 `autoFields`, API 153, below): the row carries them as `autoFill`
@@ -507,7 +519,10 @@ title or details (text only, checked as `phone:createTask` checks them),
 fields are ignored. A title past 80 characters (a dictated one) becomes
 its first words and an ellipsis, with the whole of it at the top of the
 details, as the New task box does. The task is unfiled, in Backlog, as Mike's (`by:
-"you"`), and the runner takes it as it takes a phone's. The key counts
+"you"`), and the runner takes it as it takes a phone's: the row's `autoFill`
+is `list`, `priority`, `tags`, `due` and `kind` (never `projects`, so it
+stays unfiled), with `title` first only when the title was cut, so the
+model fills those in (above). The key counts
 against limits of its own the size of a sign-in's (keyed by the start of
 its hash, so a new key starts afresh), and the deployment's
 `TASK_ADD_LIMITS` beside the phones'.

@@ -317,6 +317,10 @@ export type RunnerJson = {
   // Recipes (recipes.ts): where the user's own recipes
   // and set-up recipes' working files go. Default ~/ThreadbearThreads/recipes.
   recipes?: { folder?: string };
+  // Tasks (task-autofill.ts): alwaysDue: true gives every personal (unfiled)
+  // task saved with its due date on automatic a date, the words' or the
+  // coming weekend, except ideas. Off unless true; Mike's runners set it.
+  tasks?: { alwaysDue?: boolean };
 };
 
 // What defaults.permissionMode may be. Not Plan first: that waits for Mike

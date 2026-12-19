@@ -10,7 +10,7 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
-import { fillTask, tagExamples } from '../../src/task-autofill.ts';
+import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
 import { taskBadge, dueDay } from '../../src/task-badge.ts';
 
 // docs/protocol/projects.md, "Tasks".
@@ -904,6 +904,114 @@ test("the small model learns a tag from the tasks that have it, never from a pri
   const { task: plain } = rpc['tasks.create']({ title: 'Rough', details: 'clean out the garage', autoFields: ['tags'] }) as { task: ProjectTask };
   await fillTask({ ...deps, tagExamples: undefined }, plain, ['tags']);
   assert.match(systems[1], /Existing tags: weekend, uploads, video/);
+});
+
+// task-autofill.ts, weekendDue: a personal task's date when nothing names one.
+test('the fallback due date is the coming weekend, in local time', () => {
+  const on = (day: string) => weekendDue(Date.parse(`${day}T12:00:00`));
+  for (const day of ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18']) assert.equal(on(day), '2026-12-19', `${day} (Mon to Fri) is the Saturday`);
+  assert.equal(on('2026-12-19'), '2026-12-20', 'Saturday is the Sunday');
+  assert.equal(on('2026-12-20'), '2026-12-26', 'Sunday is the next Saturday');
+  assert.equal(on('2026-12-31'), '2027-01-02', 'across a year');
+  assert.equal(weekendDue(Date.parse('2026-12-18T23:59:00')), '2026-12-19', 'late in the day is still that day');
+  assert.equal(weekendDue(Date.parse('2026-12-19T00:01:00')), '2026-12-20');
+});
+
+// runner.json tasks.alwaysDue: every personal task saved with due on
+// automatic gets a date, except an idea (Mike, 19 Dec 2026).
+test('with alwaysDue, a personal task always gets a due date, but not an idea, and the model failing still gives one', async () => {
+  const { store } = make({ workspace: true });
+  const rpc = taskMethods(store, { autoFill: () => {} });
+  const add = (title: string, extra: Record<string, unknown> = {}) => (rpc['tasks.create']({ title, autoFields: ['list', 'tags', 'due'], ...extra }) as { task: ProjectTask }).task;
+  let answer: string | Error | undefined = '{"list":null,"tags":[],"due":null}';
+  let on = true;
+  const systems: string[] = [];
+  const prompts: string[] = [];
+  const deps = {
+    generate: async (p: { prompt: string; system?: string }) => {
+      systems.push(p.system ?? '');
+      prompts.push(p.prompt);
+      if (answer instanceof Error) throw answer;
+      return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' };
+    },
+    find: (id: string) => store.get(id),
+    update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    markAutoFilled: (id: string, f: Parameters<typeof store.markAutoFilled>[1]) => store.markAutoFilled(id, f),
+    log: nullLogger,
+    // A Friday.
+    now: () => Date.parse('2026-12-18T12:00:00'),
+    projects: () => [],
+    tags: () => [],
+    alwaysDue: () => on,
+  };
+  const due = (t: ProjectTask) => store.get(t.id)!.due;
+
+  // No date in the words: the model is told to give one, and its none
+  // becomes the coming Saturday, shown as automatic.
+  const chore = add('Clean the gutters');
+  assert.deepEqual(await fillTask(deps, chore, ['list', 'tags', 'due']), ['due']);
+  assert.match(systems.at(-1)!, /due: always a date/);
+  assert.match(systems.at(-1)!, /Never guess, except for due/);
+  assert.equal(due(chore), '2026-12-19');
+  assert.deepEqual((store.forDisplay(store.get(chore.id)!) as { autoFilled?: string[] }).autoFilled, ['due']);
+
+  // The model's own date wins.
+  const reply = add('Reply to Sam');
+  answer = '{"due":"2026-12-18"}';
+  assert.deepEqual(await fillTask(deps, reply, ['list', 'tags', 'due']), ['due']);
+  assert.equal(due(reply), '2026-12-18');
+
+  // A title the model doesn't rewrite is read with the details.
+  const both = add('Call the plumber', { details: 'about the leak under the sink' });
+  await fillTask(deps, both, ['list', 'tags', 'due']);
+  assert.match(prompts.at(-1)!, /Call the plumber\n\nabout the leak/);
+
+  // An idea stays undated: put on Ideas by the model, or there already.
+  answer = '{"list":"Ideas","due":null}';
+  const idea = add('Maybe learn the banjo');
+  assert.deepEqual(await fillTask(deps, idea, ['list', 'tags', 'due']), ['list']);
+  assert.equal(store.get(idea.id)!.list, 'Ideas');
+  assert.equal(due(idea), undefined);
+  answer = '{"due":null}';
+  const parked = add('A shed with a green roof', { list: 'Ideas' });
+  assert.equal(await fillTask(deps, parked, ['tags', 'due']), undefined);
+  assert.equal(due(parked), undefined);
+
+  // The model out of room, unreadable, or throwing: still the fallback.
+  for (const failure of [undefined, 'Sure! Saturday sounds good.', new Error('cli crashed')]) {
+    answer = failure;
+    const t = add('Take the bins out');
+    assert.deepEqual(await fillTask(deps, t, ['list', 'tags', 'due']), ['due'], String(failure));
+    assert.equal(due(t), '2026-12-19');
+  }
+  // A day that doesn't exist is no date: the fallback.
+  answer = '{"due":"2026-02-30"}';
+  const odd = add('Fix the fence');
+  await fillTask(deps, odd, ['due']);
+  assert.equal(due(odd), '2026-12-19');
+
+  // A date set meanwhile stays, and so does one set when it was saved.
+  answer = '{"due":null}';
+  const mine = add('Book the van');
+  store.update(mine.id, { due: '2027-01-05', by: 'you' });
+  assert.equal(await fillTask(deps, mine, ['list', 'tags', 'due']), undefined);
+  assert.equal(due(mine), '2027-01-05');
+  const picked = add('Pay the window cleaner', { due: '2026-12-22', autoFields: ['list', 'tags'] });
+  assert.equal(await fillTask(deps, picked, ['list', 'tags']), undefined);
+  assert.equal(due(picked), '2026-12-22');
+
+  // A project's task, or the setting off, keeps the plain rule: no date
+  // unless the words name one, and a failed model changes nothing.
+  const work = add('Tidy the uploader logs', { projectId: 'p1' });
+  assert.equal(await fillTask(deps, work, ['list', 'tags', 'due']), undefined);
+  assert.doesNotMatch(systems.at(-1)!, /always a date/);
+  assert.equal(due(work), undefined);
+  on = false;
+  const off = add('Mow the lawn');
+  assert.equal(await fillTask(deps, off, ['list', 'tags', 'due']), undefined);
+  assert.equal(due(off), undefined);
+  answer = new Error('cli crashed');
+  await assert.rejects(fillTask(deps, add('Wash the car'), ['due']), /cli crashed/, 'with nothing to fall back on, a throw goes to main.ts as before');
 });
 
 test('activity uploads with the change once, even across an offline restart', async () => {

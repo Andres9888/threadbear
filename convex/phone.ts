@@ -1000,6 +1000,9 @@ export const createTask = mutation({
   },
 });
 
+// What a shortcut's task leaves to the runner's model, besides a title.
+const CAPTURE_AUTO_FIELDS = ['list', 'priority', 'tags', 'due', 'kind'];
+
 // A task one of Mike's own shortcuts adds (POST /tasks/add, taskCapture.ts),
 // once its key has been checked: always unfiled, in Backlog, as Mike's. Its
 // adds count against the key's own limits (`keyId`, from its hash, so a new
@@ -1011,7 +1014,13 @@ export const captureTask = internalMutation({
   returns: projectTask,
   handler: async (ctx, { runnerId, keyId, title, details }) => {
     const limits = [...TASK_ADD_LIMITS.signIn.map((l) => ({ key: `taskCapture:${l.windowMs}:${keyId}`, max: l.max, windowMs: l.windowMs })), ...limitKeys('task', null, TASK_ADD_LIMITS)];
-    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], ...fitTitle(title, details) });
+    const fitted = fitTitle(title, details);
+    // The runner's model fills the rest in, as for the New task box
+    // (task-autofill.ts), but never a project: a shortcut's task stays
+    // unfiled. A new title only for one cut short here, whose details then
+    // hold all of it; a short one is Mike's own words.
+    const autoFields = [...(fitted.title !== title ? ['title'] : []), ...CAPTURE_AUTO_FIELDS];
+    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], ...fitted, autoFields });
   },
 });
 
