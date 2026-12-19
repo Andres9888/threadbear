@@ -764,49 +764,13 @@ impl Threadbear {
             ));
         }
         if self.projects_supported && shows(self, LeftButton::Librarian, cx) {
-            let proposals = self.memory_vault.proposal_count();
-            let mut button = view_button(
+            let button = view_button(
                 "rail-librarian",
                 "books.vertical",
                 "Librarian",
                 mode == SidebarMode::Librarian,
             );
-            button.tip = if proposals > 0 {
-                format!(
-                    "Librarian · {} waiting for your approval",
-                    if proposals == 1 {
-                        "1 rule change".to_owned()
-                    } else {
-                        format!("{proposals} rule changes")
-                    }
-                )
-            } else {
-                self.shortcut_tip("Librarian", ShortcutCommand::ShowLibrarian)
-            };
-            button.hint = self.shortcut_display(ShortcutCommand::ShowLibrarian);
-            // The look under way and the ones waiting (`pendingCount`); the
-            // blue dot instead while a Memory Vault rule change needs your OK.
-            button.badge = self.librarian.status.as_ref().map(|s| s.pending_count());
-            button.dot = proposals > 0;
-            let el = rail_button(
-                button,
-                |this, window, cx| {
-                    this.unfold_threads(cx);
-                    this.set_mode(SidebarMode::Librarian, cx);
-                    this.load_memory_vault(cx);
-                    // Its page takes the thread's place, and the list the
-                    // keyboard, so Esc there goes back to the Inbox.
-                    window.focus(&this.sidebar.focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                },
-                cx,
-            );
-            views.push(self.with_left_bar_menu(
-                el,
-                "rail-librarian-wrap",
-                Some(LeftButton::Librarian),
-                cx,
-            ));
+            views.push(self.librarian_view(button, cx));
         }
         // Recipes (recipes.rs): how many are on, plus a blue star when any
         // recipe needs attention (e.g. updated habit wording to approve).
@@ -892,6 +856,42 @@ impl Threadbear {
             ));
         }
         views
+    }
+
+    /// The Librarian's button, with its right-click menu.
+    fn librarian_view(&mut self, mut button: RailButton, cx: &mut Context<Self>) -> AnyElement {
+        let proposals = self.memory_vault.proposal_count();
+        button.tip = if proposals > 0 {
+            format!(
+                "Librarian · {} waiting for your approval",
+                if proposals == 1 {
+                    "1 rule change".to_owned()
+                } else {
+                    format!("{proposals} rule changes")
+                }
+            )
+        } else {
+            self.shortcut_tip("Librarian", ShortcutCommand::ShowLibrarian)
+        };
+        button.hint = self.shortcut_display(ShortcutCommand::ShowLibrarian);
+        // The look under way and the ones waiting (`pendingCount`); the
+        // blue dot instead while a Memory Vault rule change needs your OK.
+        button.badge = self.librarian.status.as_ref().map(|s| s.pending_count());
+        button.dot = proposals > 0;
+        let el = rail_button(
+            button,
+            |this, window, cx| {
+                this.unfold_threads(cx);
+                this.set_mode(SidebarMode::Librarian, cx);
+                this.load_memory_vault(cx);
+                // Its page takes the thread's place, and the list the
+                // keyboard, so Esc there goes back to the Inbox.
+                window.focus(&this.sidebar.focus, cx);
+                crate::web_panels::keyboard_to_app(window);
+            },
+            cx,
+        );
+        self.with_left_bar_menu(el, "rail-librarian-wrap", Some(LeftButton::Librarian), cx)
     }
 
     /// Updates at the foot (activity_panels.rs), with its dot: the accent
