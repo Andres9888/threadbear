@@ -1796,7 +1796,9 @@ it to Backlog, its history links back to the thread, and the row then says
 research as subtasks, each with a line on why. When an agent
 finishes a task you added, or any top-level task, it doesn't close it: the
 Done card lists it under **Tasks** as **Close #N**, already ticked, and it
-closes when you archive the thread. Untick it to keep it open. The iPhone
+closes when you archive the thread. Untick it to keep it open. Ask the
+agent to close a task ("tick those off") and it closes it there and then,
+with no wait for the archive. The iPhone
 app and the website show the same **Tasks** strip on a Done card and their
 ticks do the same, so you can untick a close on your phone before you
 archive there. They can't add a task that

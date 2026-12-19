@@ -153,6 +153,9 @@ export type TaskEdit = WorkspaceFields & {
   addThread?: string;
   removeThread?: string;
   beforeId?: string | null;
+  // The user asked this turn for the agent to close it (update_tasks'
+  // asked, found in their words): done closes it at once, not with the thread.
+  userAsked?: boolean;
 };
 
 // Longer than a model call can take (models/index.ts waits 60 s for one).
@@ -371,7 +374,8 @@ export class ProjectTaskStore {
 
   // The top level of the list is the user's, and so is anything they added:
   // an agent that finishes one doesn't close it. It closes when the user
-  // archives the thread that finished it, where the done card shows it ticked.
+  // archives the thread that finished it, where the done card shows it ticked,
+  // or at once when they asked the agent to close it (update's userAsked).
   private closesWithThread(task: ProjectTask): boolean {
     return this.workspace() && task.type === 'task' && !isClosed(task) && (task.by === 'you' || !task.parentId);
   }
@@ -607,7 +611,8 @@ export class ProjectTaskStore {
     if (!old) throw bad(`No task ${id}.`);
     // An agent's done on one of the user's tasks waits for the user: the
     // rest of the edit goes through, and the task closes with the thread.
-    const withThread = e.state === 'done' && e.by === 'agent' && e.addThread && this.closesWithThread(old) ? e.addThread : undefined;
+    // Unless they asked for it closed, which is them closing it.
+    const withThread = e.state === 'done' && e.by === 'agent' && !e.userAsked && e.addThread && this.closesWithThread(old) ? e.addThread : undefined;
     if (withThread) e = { ...e, state: undefined };
     if (e.rev !== undefined && e.rev !== old.rev) throw new RpcError(ErrorCode.other, `Task #${old.number} changed meanwhile. Load it again.`);
     const task: ProjectTask = structuredClone(old);

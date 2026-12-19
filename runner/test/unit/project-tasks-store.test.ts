@@ -1104,6 +1104,16 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });
   assert.deepEqual(store.pendingCloses('th2'), []);
+  // Asked by the user to close it, the agent's done is done: nothing waits
+  // on the thread, whether or not one was waiting already.
+  const errand = store.create({ projectId: 'p1', title: 'Go into Jaycar', by: 'you' });
+  assert.equal(store.update(errand.id, { state: 'done', by: 'agent', addThread: 'th3', userAsked: true }).state, 'done');
+  const box = store.create({ projectId: 'p1', title: 'Collect the box', by: 'you' });
+  done(box.id, 'th3');
+  assert.equal(store.waitingWhy('th3'), 'A task of his closes when he archives this.');
+  assert.equal(store.update(box.id, { state: 'done', by: 'agent', addThread: 'th3', userAsked: true }).state, 'done');
+  assert.equal(store.waitingWhy('th3'), undefined);
+  assert.equal(store.doneTasks('th3'), undefined);
   const plain = make({}).store;
   const t = plain.create({ projectId: 'p1', title: 'Old way', by: 'you' });
   assert.equal(plain.update(t.id, { state: 'done', addThread: 'th1' }).state, 'done');

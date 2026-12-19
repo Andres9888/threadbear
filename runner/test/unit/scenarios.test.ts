@@ -471,6 +471,19 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [mine.id]);
   assert.deepEqual(store.closeWith('source').map((t) => [t.id, t.state]), [[mine.id, 'done']]);
   assert.equal(store.create({ title: 'Logged by hand', by: 'you', projectId: 'unfiled', state: 'done' }).state, 'done');
+  // Asked this turn to close it, the agent closes it there and then, with
+  // their words in asked. Without them it's told how; with words they
+  // didn't say it waits as before.
+  const errand = store.create({ title: 'Go into Jaycar', by: 'you', projectId: 'unfiled' });
+  log = [{ seq: 1, turnId: 'e', type: 'user.message', text: "Okay, I've gone and done all those things. You can tick them all off now." }, { seq: 2, turnId: 'e', type: 'turn.started' }];
+  assert.match((await call({ edit: [{ task: errand.id, state: 'done' }] })).content[0].text, /closes when they archive this thread.*with their words in asked/);
+  assert.match((await call({ edit: [{ task: errand.id, state: 'done', asked: 'please mark the Jaycar one finished' }] })).content[0].text, /closes when they archive this thread.*asked isn't in what they said/);
+  assert.equal(store.get(errand.id)!.state, 'todo');
+  assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [errand.id]);
+  assert.match((await call({ edit: [{ task: errand.id, state: 'done', asked: 'You can tick them all off now' }] })).content[0].text, /: done$/);
+  assert.equal(store.get(errand.id)!.state, 'done');
+  assert.deepEqual(store.pendingCloses('source'), []);
+  assert.equal(store.waitingWhy('source'), undefined);
   // A question from before the rule can still be answered and closed.
   const before = store.create({ title: 'Ship the popup in 1.1?', type: 'question', by: 'librarian', projectId: 'unfiled' });
   assert.equal((await call({ edit: [{ task: before.id, type: 'question', answer: 'Yes, in 1.1', state: 'done' }] })).isError, undefined);

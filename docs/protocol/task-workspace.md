@@ -190,6 +190,13 @@ and the runner notes that the task closes with that thread. The tool's
 answer says so, for the agent to pass on. A subtask an agent added closes
 at once, as before, and so does anything the user or the librarian closes.
 
+When the user asked for it closed ("tick those off"), the agent closes it
+at once: the edit carries `asked`, the user's own words this turn, checked
+as a new top-level task's are (Who adds what). Words that aren't in what
+they said this turn leave the task waiting on the thread as above, and the
+tool's answer says which it was. From 19 Dec 2026; before it even a task
+the user asked to have ticked off waited for the archive.
+
 The note is local to the runner, like a ready hint: kept beside the task in
 tasks.json and sent as `closing: { threadId, on }` on that task in
 `tasks.list` and `tasks.updated`, never through Convex. The desktop draws
