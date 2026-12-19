@@ -330,8 +330,11 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       councilAnswered: (verdict) => {
         const st = h.runner.threads.get(thread.id)!;
         const at = new Date(h.clock.now()).toISOString();
-        const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: `seat-${letter}`, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
-        st.rec.council = { id: 'c1', question: 'Where should the index live?', startedAt: at, endedAt: at, deadline: at, phase: 'answered', seats: [seat('A', 'Codex'), seat('B', 'Grok')], chair: { who: 'Claude', threadId: 'chair', state: 'answered', answer: verdict } };
+        // The seats' and the chair's threads stand in as this one: the card's
+        // buttons are offered only when every thread of the council had at
+        // least this thread's access (one that isn't here counts as none).
+        const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: thread.id, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
+        st.rec.council = { id: 'c1', question: 'Where should the index live?', startedAt: at, endedAt: at, deadline: at, phase: 'answered', seats: [seat('A', 'Codex'), seat('B', 'Grok')], chair: { who: 'Claude', threadId: thread.id, state: 'answered', answer: verdict } };
         h.runner.deliverCouncil(st);
       },
       queuedReminder: (text, scheduleId) => {

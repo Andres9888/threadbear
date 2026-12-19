@@ -2817,36 +2817,59 @@ Then what they said is tested before anyone picks:
 2. **One measurement.** A chair picks the cheapest thing to measure that
    would change the decision, and writes down what result would favour
    which answer before anything runs. The model that proposed it writes
-   a script, and a model from another lab runs it in a fresh copy of the
-   folder. What it printed is kept as Evidence 1.
+   a script (often with its first answer, which saves a wait), and a
+   model from another lab runs it in a fresh copy of the folder. What it
+   printed is kept as Evidence 1.
 3. **They attack each other's answers.** Each model reads the others as
    A, B and C, with the evidence and the fresh-eyes note, says where the
    strongest rival is wrong, and either holds its position or changes
-   it. One that changes has to say which evidence moved it. If one of
+   it. One that changes has to say what moved it, and the answer repeats
+   that in its own words. If one of
    them names a new check worth running, there is a second measurement
    and one more round, and that is the most there can be.
 
 Last, a fresh chair, which sees the answers by letter without the models'
 names, picks one design to build on. It doesn't count votes or blend
 them. It says which evidence decided it, marks each thing it leans on as
-measured, checked by itself or argument only, and keeps what the others
-still disagree with.
+measured, checked by the chair, claimed by a seat or argument only, and
+keeps what the others still disagree with.
 
 While this goes on the thread sits under Running, with the threads that
 are working listed under it and a note in the chat for each stage
 ("Council · measuring", "Council · round 2"). Open one to watch it work.
-When the chair is done the thread comes back to your inbox with
-**Council's answer**: the decision, what decided it, what is worth taking
-from the others, the dissent and the open questions. Under that is who
-sat and whether each held or changed its position, each piece of
-evidence with what it measured, the pass mark set beforehand and what
-the script printed, the fresh-eyes note, and a link to each thread. The
-thread's own agent takes no part. It is told the answer with your next
-message, so "go with it" is enough to carry on.
+On the Mac two buttons sit over the message box meanwhile, **Finish now**
+and **Stop council**.
 
-- **Stopping.** `/council stop`, or Stop on the thread, ends it at any
-  stage and puts its threads away. So does archiving or deleting the
-  thread.
+When the chair is done the thread comes to Needs you with **Council's
+answer**: the decision, what decided it, what is worth taking from the
+others, the dissent and the open questions. Under that is one line for
+the whole run ("Council worked for 9 minutes: 2 models, 2 rounds, 1
+measurement"), then who sat under each letter with a link to its thread
+and whether it held or changed its position. The longer part is one
+click away in the line of work above the answer: each piece of evidence
+with what it measured, the pass mark set beforehand and what the script
+printed, and the fresh-eyes note. The phone and the website fold it the
+same way.
+
+The thread's own agent takes no part, and is told the answer with your
+next message. The card under the answer has a button for each thing it
+can do next:
+
+- **Write the plan.** It writes a plan to build the design the chair
+  picked, says where it would depart from it, and builds nothing yet.
+- **Test the disputed point.** It runs the first check under the
+  answer's open questions and reports what it shows.
+
+Or write your own question or instruction on the card, as on any other.
+
+- **Finishing early.** Finish now, or `/council finish`, stops the models
+  where they are and has the chair decide on what there is. A model that
+  had a whole answer written keeps it, and the answer says which stages
+  were left out. With only one answer in, you get that answer as it
+  came. Once the chair is deciding there is nothing left to cut short.
+- **Stopping.** Stop council, `/council stop`, or Stop on the thread
+  ends it at any stage with no answer and puts its threads away. So does
+  archiving or deleting the thread.
 - **Writing to the thread meanwhile.** Your message is kept as a fact
   for the council: the models read it at their next round and the chair
   after them, and a note says so. It doesn't go to the thread's own
@@ -2891,7 +2914,9 @@ message, so "go with it" is enough to carry on.
 - **What it costs.** Three models working through two or three rounds, a
   chair asked twice and a few shorter jobs, each on its own login's
   limits, and a few CLIs running at once on your Mac. One council runs
-  per thread at a time.
+  per thread at a time. Where a model's CLI reports what a turn would
+  cost at API prices, the answer's one line adds the rough total. A
+  login on a plan pays none of it.
 
 The copies are kept while the thread is open, so a seat's thread still
 opens on what it built, and deleted when you archive the thread or ask it

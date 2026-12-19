@@ -6,8 +6,9 @@
 // mark, the seat that proposed it writes the script and a seat on another
 // lab runs it in a fresh copy, the seats read each other by letter with
 // that evidence, and a chair picks one design. The asking thread sits under
-// Running, waiting on whichever of those threads is working, and ends with
-// "Council's answer" as a message the runner writes.
+// Running, waiting on whichever of those threads is working, with two chips
+// over its message box (Finish now, Stop council), and ends with "Council's
+// answer" as a reply the runner writes and a card under it.
 // council.ts has the record, the briefs and the rules; this file starts and
 // stops threads and moves the record along.
 //
@@ -33,7 +34,7 @@ import path from 'node:path';
 import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { TimerHandle } from '../clock.ts';
-import type { Account, TurnOutcome } from '../protocol.ts';
+import type { Account, Action, TurnOutcome } from '../protocol.ts';
 import { LIMITS, sentByAgent } from '../protocol.ts';
 import type { QueuedSend, ThreadRecord } from '../store.ts';
 import { experimentOn } from '../experiments.ts';
@@ -47,12 +48,13 @@ import { fromMike, oneLine } from './messages.ts';
 import { heldMode } from './outside.ts';
 import { keptForPool, labOfModel, paidPerToken, reviewMode, reviewPicker } from './lab-review.ts';
 import {
-  COUNCIL_ANSWER_CHARS, COUNCIL_ANSWER_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
+  COUNCIL_ANSWER_CHARS, COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
   COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM,
-  addCouncilFact, attackBrief, beginAttack, beginEvidence, chairBrief, closeCouncilWork, councilAnswer, councilNotice, councilRunning, councilStatus, councilTakesFacts, councilThreads,
+  addCouncilFact, attackBrief, beginAttack, beginEvidence, chairBrief, closeCouncilWork, councilActions, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilTakesFacts,
+  councilThreads, councilTookMs, councilWorked, cutOffWhy, finishCouncilEarly,
   bestReply, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, joinNames, measureBrief, moveCouncil, nextCouncilStep, noteAsked, parseCouncilCommand, pickBrief, pickSeats, scriptBrief,
   seatBrief, seatLetter, seatName, settleGone, settleReply,
-  type CouncilChair, type CouncilEvidence, type CouncilFreshEyes, type CouncilRecord, type CouncilSeat, type CouncilSeatPick, type CouncilStep, type CouncilWorker,
+  type CouncilChair, type CouncilCost, type CouncilEvidence, type CouncilFreshEyes, type CouncilRecord, type CouncilSeat, type CouncilSeatPick, type CouncilStep, type CouncilWorker,
 } from '../council.ts';
 
 // What the runner keeps in memory for a council going on here: the timer
@@ -153,6 +155,19 @@ export const councilPart = {
       else say('No council is running in this thread.');
       return done();
     }
+    if (cmd.kind === 'finish') {
+      const c = rec.council;
+      if (!c || !councilRunning(c)) say('No council is running in this thread.');
+      else if (!finishCouncilEarly(c, this.isoNow())) say(`${councilStatus(c)}, and its answer arrives here when it's done. /council stop ends it with no answer.`);
+      else say(`Council · finishing early: whatever is still working is stopped where it is, and a chair decides on what there is. It has up to ${Math.round(COUNCIL_CHAIR_MS / 60_000)} minutes.`);
+      // The turn's end has the council look again (councilTurnEnded), which
+      // stops what is working and starts the chair. The thread then waits
+      // on it, as it did on the seats.
+      done();
+      this.parkOnCouncil(st);
+      queueMicrotask(() => this.reconcileCouncilSafely(rec.id));
+      return true;
+    }
     const refusal = this.councilRefusal(st);
     if (refusal) {
       say(refusal);
@@ -243,7 +258,7 @@ export const councilPart = {
     this.log.info('council started', { threadId: rec.id, council: c.id, seats: c.seats.map((s) => s.threadId) });
     // A seat may have ended while the others were being started.
     queueMicrotask(() => this.reconcileCouncilSafely(rec.id));
-    return `${councilStatus(c)}: ${joinNames(c.seats.map((s) => s.who))} are working on it alone, ${where}. They have up to ${Math.round(COUNCIL_ROUND_MS / 60_000)} minutes. Then one measurement is run, they read each other's answers, and a fresh chair picks one design. Their threads are listed under this one. A message you write here meanwhile goes to them as a fact, not to this thread's agent. /council stop ends it.`;
+    return `${councilStatus(c)}: ${joinNames(c.seats.map((s) => s.who))} are working on it alone, ${where}. They have up to ${Math.round(COUNCIL_ROUND_MS / 60_000)} minutes. Then one measurement is run, they read each other's answers, and a fresh chair picks one design. Their threads are listed under this one. A message you write here meanwhile goes to them as a fact, not to this thread's agent. Finish now (/council finish) has the chair decide on what there is so far, and Stop council (/council stop) ends it with no answer.`;
   },
 
   // One seat: a thread of its own on `pick`'s login, in its copy (or the
@@ -468,7 +483,7 @@ export const councilPart = {
           if (!step.threadIds.includes(w.threadId)) continue;
           // What a seat had written so far counts if it is a whole answer.
           const reply = w.kind === 'seat' || w.kind === 'attack' ? bestReply(w.kind, this.councilTexts(w.threadId, w.since)) : undefined;
-          settleGone(c, w, 'it ran out of time', { reply, ...(w.kind === 'measure' ? { output: this.councilOutput(c) } : {}) });
+          settleGone(c, w, cutOffWhy(c), { reply, ...(w.kind === 'measure' ? { output: this.councilOutput(c) } : {}) });
           this.stopCouncilThread(w.threadId);
         }
         this.markDirty(st);
@@ -519,6 +534,11 @@ export const councilPart = {
       const runBy = c.seats.find((s) => s.letter === e.runBy);
       moveCouncil(c, 'script', this.isoNow());
       this.setCouncilDeadline(st, COUNCIL_SCRIPT_MS);
+      // Its seat wrote the script with its answer: nobody to wait for.
+      if (e.state === 'ready') {
+        say(`${councilStatus(c)}: the chair picked one thing to measure. ${by?.who ?? `Seat ${e.by}`} proposed it and wrote its script with its answer, so ${runBy?.who ?? `seat ${e.runBy}`} runs it now in a fresh copy of this folder.`);
+        return true;
+      }
       if (!by || !this.askCouncilThread(st, { kind: 'script', threadId: by.threadId, who: by.who }, scriptBrief(e, mins(COUNCIL_MEASURE_MS)), 'The council picked its measurement')) {
         Object.assign(e, { state: 'unrun', why: `seat ${e.by} couldn't be asked for its script` });
         return true;
@@ -593,7 +613,7 @@ export const councilPart = {
     if (!run || run.starting) return;
     run.starting = true;
     const root = folderCopiesRoot(this.cfg.home);
-    const still = () => !st.rt.deleted && rec.council === c && c.phase === 'script' && e.state === 'ready';
+    const still = () => !st.rt.deleted && rec.council === c && c.phase === 'script' && e.state === 'ready' && !c.finished;
     let made: FolderCopyResult | undefined;
     try {
       made = await createFolderCopy({ root, source: rec.cwd, owner: rec.id });
@@ -783,7 +803,7 @@ export const councilPart = {
     void (async () => {
       try {
         made = seat.copyId === undefined && !c.seats.some((s) => s.copyId) ? { kind: 'none', reason: 'not-a-repo', detail: '' } : await createFolderCopy({ root, source: rec.cwd, owner: rec.id });
-        if (st.rt.deleted || rec.council !== c || c.phase !== 'round1') return;
+        if (st.rt.deleted || rec.council !== c || c.phase !== 'round1' || c.finished) return;
         const parked = this.parkedOnCouncil(rec);
         const put = this.startCouncilSeat(st, next, seatLetter(c.seats.length), made, Math.max(1, Math.round((Date.parse(c.deadline) - this.clock.now()) / 60_000)));
         c.seats.push(put);
@@ -948,16 +968,38 @@ export const councilPart = {
     c.delivered = true;
     this.markDirty(st);
     try {
-      this.sendTo(st, c.phase === 'answered' ? 'The council has answered.' : c.phase === 'short' ? 'The council ran short.' : 'The council gave no answer.', [], { origin: 'runner', queue: true, wakeReason: COUNCIL_ANSWER_REASON });
+      // Two turns, one behind the other. The first holds what the council
+      // did, which is long. The second is the answer, written as that
+      // turn's summary, so an app that folds finished work shows the answer
+      // and its card with the first turn inside the line of work above
+      // them (docs/protocol/needs-you.md, "The summary"). What starts the
+      // answer's turn is the run in one line.
+      if (c.phase !== 'failed' && councilDetails(c)) this.sendTo(st, 'What the council did, before its answer.', [], { origin: 'runner', queue: true, wakeReason: COUNCIL_WORK_REASON });
+      this.sendTo(st, c.phase === 'failed' ? 'The council gave no answer.' : councilWorked(c, this.councilCost(c)), [], { origin: 'runner', queue: true, wakeReason: COUNCIL_ANSWER_REASON });
     } catch (e) {
       delete c.delivered;
       this.log.warn("couldn't deliver a council's answer", { threadId: rec.id, error: e instanceof Error ? e.message : String(e) });
     }
   },
 
-  // Whether a queued message is the runner's own for a council's answer.
+  // The chips over the asking thread's message box while its council runs
+  // (worktrees.ts, actionsOf): Finish now and Stop council.
+  councilChips(this: Runner, rec: ThreadRecord): Action[] {
+    return rec.council && councilRunning(rec.council) && !rec.archivedAt ? councilActions(rec.council) : [];
+  },
+
+  // What the council's threads cost, as their CLIs said (rec.costUsd): the
+  // ones that are still here, and only some CLIs say.
+  councilCost(this: Runner, c: CouncilRecord): CouncilCost {
+    const ids = councilThreads(c);
+    const costs = ids.map((id) => this.threads.get(id)?.rec.costUsd).filter((x): x is number => typeof x === 'number' && x > 0);
+    return { usd: costs.reduce((a, b) => a + b, 0), said: costs.length, threads: ids.length };
+  },
+
+  // Whether a queued message is the runner's own for a council's answer,
+  // or for its work just before it.
   isCouncilAnswer(this: Runner, msg: Pick<QueuedSend, 'origin' | 'wakeReason'>): boolean {
-    return msg.origin === 'runner' && msg.wakeReason === COUNCIL_ANSWER_REASON;
+    return msg.origin === 'runner' && (msg.wakeReason === COUNCIL_ANSWER_REASON || msg.wakeReason === COUNCIL_WORK_REASON);
   },
 
   // The turn that message starts: the runner writes the answer as the
@@ -966,24 +1008,42 @@ export const councilPart = {
   // thread of the council's had less access than this thread has now: then
   // it's the user's to read and pass on, as any thread's words are
   // (hibernation.ts, mayHear).
-  councilAnswerTurn(this: Runner, st: ThreadState): true {
+  councilAnswerTurn(this: Runner, st: ThreadState, msg: Pick<QueuedSend, 'wakeReason'>): true {
     const { rec, rt } = st;
     const turn = rt.turn!;
     turn.local = true;
     const c = rec.council;
+    if (msg.wakeReason === COUNCIL_WORK_REASON) {
+      // The long part, as a turn of its own just before the answer's.
+      const details = c && !councilRunning(c) && c.phase !== 'stopped' ? councilDetails(c) : undefined;
+      if (details) this.emit(st, { type: 'assistant.text', itemId: crypto.randomUUID(), text: details, final: true }, turn.turnId);
+      this.markDirty(st);
+      this.completeTurn(st, { outcome: 'completed', durationMs: 0 });
+      return true;
+    }
     if (c && !councilRunning(c) && c.phase !== 'stopped') {
-      const answer = councilAnswer(c);
+      const answer = councilAnswer(c, this.councilCost(c));
+      const details = councilDetails(c);
       const from = [...c.seats.filter((s) => s.state === 'answered').map((s) => s.threadId), ...(c.chair?.state === 'answered' ? [c.chair.threadId] : []), ...(c.evidence ?? []).flatMap((e) => (e.state === 'done' && e.threadId ? [e.threadId] : []))];
       const me = this.authorityNow(rec.id);
       const tellAgent = c.phase !== 'failed' && from.every((id) => this.mayTellOf(me, id) && !this.threads.get(id)?.rec.outside);
       const held = c.phase !== 'failed' && !tellAgent ? "\n\nThis thread's agent hasn't been told: a seat had less access than this thread has now. Paste in what you want it to use." : '';
-      this.emit(st, { type: 'assistant.text', itemId: crypto.randomUUID(), text: `${answer}${held}`, final: true }, turn.turnId);
+      // As this turn's summary: the one reply of the stretch back to the
+      // user's /council, wherever a summary is read (the preview, a
+      // notification, the phone, read_thread).
+      this.emit(st, { type: 'assistant.text', itemId: crypto.randomUUID(), text: `${answer}${held}`, final: true, summary: true }, turn.turnId);
       rec.preview = oneLine(answer.replace(/^#+\s*/, ''), LIMITS.previewChars);
       if (tellAgent) {
-        const notice = councilNotice(c, answer);
+        const notice = councilNotice(c, answer, details);
         rec.agentNotice = rec.agentNotice ? `${rec.agentNotice}\n\n${notice}` : notice;
       }
+      // The user's to act on: the card under the answer, in Needs you.
+      turn.localCard = councilCard(c, tellAgent);
       rec.forceUnread = true;
+      // This turn is as long as the council was: its length is what an
+      // app's "Worked for 9m" over the answer adds up (completeTurn
+      // measures from startedAt).
+      turn.startedAt = this.clock.now() - councilTookMs(c);
     }
     this.markDirty(st);
     this.completeTurn(st, { outcome: 'completed', durationMs: 0 });

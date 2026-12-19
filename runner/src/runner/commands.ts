@@ -36,7 +36,7 @@ export const commandsPart = {
   runLocalCommand(this: Runner, st: ThreadState, msg: QueuedSend): boolean | Promise<boolean> {
     // The runner's own message for a council's answer: it writes the
     // answer as this turn's reply (runner/council.ts).
-    if (this.isCouncilAnswer(msg)) return this.councilAnswerTurn(st);
+    if (this.isCouncilAnswer(msg)) return this.councilAnswerTurn(st, msg);
     // The user's words while a council works are a fact for it, not a
     // message for this thread's agent (runner/council.ts).
     if (this.councilTakesMessage(st, msg)) return this.councilFactTurn(st, msg);

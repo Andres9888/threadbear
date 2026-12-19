@@ -8,9 +8,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex, type FakeSession } from '../helpers/fakes.ts';
 import {
-  COUNCIL_ANSWER_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_FACTS, COUNCIL_NO_LAND, COUNCIL_PICK_MS, COUNCIL_ROUND_MS, addCouncilFact, attackBrief, beginAttack,
-  beginEvidence, chairBrief, clipOutput, councilAnswer, councilNotice, councilRunning, councilStatus, councilThreads, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, isCouncilNotice,
-  missingAttackHeadings, missingHeadings, moveCouncil, nextCouncilStep, parseCouncilCommand, pickBrief, pickSeats, readAttack, readPick, readScript, scriptBrief, seatAfterReply, seatBrief,
+  COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_FACTS, COUNCIL_NO_LAND, COUNCIL_PICK_MS, COUNCIL_ROUND_MS, addCouncilFact, attackBrief, beginAttack,
+  beginEvidence, chairBrief, clipOutput, councilActions, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilThreads, councilWants, councilWorked, councilWorkers,
+  evidenceFiles, finishCouncilEarly, freshEyesPrompt, isCouncilNotice,
+  missingAttackHeadings, missingHeadings, moveCouncil, nextCouncilStep, parseCouncilCommand, pickBrief, pickSeats, readAttack, readPick, readScript, readSeatScript, scriptBrief, seatAfterReply, seatBrief,
   seatName, settleGone, settleReply, bestReply, type CouncilEvidence, type CouncilRecord, type CouncilSeat,
 } from '../../src/council.ts';
 import { commandList, parseCommand, planCommand } from '../../src/slash-commands.ts';
@@ -153,18 +154,32 @@ test("council: the answer is the chair's words with who sat, and says what wasn'
     seats: [seat({ state: 'answered', answer: ANSWER('a') }), seat({ letter: 'B', who: 'Grok (grok-main)', threadId: 't-b', state: 'answered', answer: ANSWER('b') }), seat({ letter: 'C', who: 'Gemini (g)', threadId: 't-c', state: 'gone', why: 'it ran out of time' })],
     chair: { who: 'Claude (main)', threadId: 't-ch', state: 'answered', answer: VERDICT },
   });
+  // The reply: the chair's words first, then the run in one line, and who
+  // sat under each letter, as the dissent is by letter.
   const a = councilAnswer(c);
   assert.match(a, /^## Council's answer\n\n### Decision\nA is the base\./);
-  assert.match(a, /2 of 3 seats answered, each working alone, in 14 minutes/);
+  assert.match(a, /Council worked for 14 minutes: 3 models, 1 round, nothing measured\. 2 of 3 seats answered\. The chair, Claude \(main\)/);
   assert.match(a, /- A: Codex \(codex-main\) \(\[its thread\]\(thread:t-a\)\)/);
   assert.match(a, /- C: Gemini \(g\), dropped out: it ran out of time/);
-  assert.match(a, /Nothing was measured by a second model: no measurement was picked/);
-  assert.match(a, /The fresh-eyes check gave nothing: it was not asked/);
-  assert.match(a, /did not read or attack each other's answers/);
-  const n = councilNotice(c, a);
+  assert.ok(!a.includes('Nothing was measured by a second model'), 'the long part is not in the reply');
+  // The long part, which goes into the thread above it.
+  const d = councilDetails(c)!;
+  assert.match(d, /^### What the council did/);
+  assert.match(d, /Nothing was measured by a second model: no measurement was picked/);
+  assert.match(d, /The fresh-eyes check gave nothing: it was not asked/);
+  assert.match(d, /did not read or attack each other's answers/);
+  // A cost only where a CLI gave one, and said to be rough.
+  assert.equal(councilWorked(c, { usd: 0, said: 0, threads: 4 }), 'Council worked for 14 minutes: 3 models, 1 round, nothing measured.');
+  assert.match(councilWorked(c, { usd: 1.234, said: 2, threads: 4 }), /nothing measured, roughly \$1\.23 at API prices for the 2 of its 4 threads whose CLI gives one\.$/);
+  const n = councilNotice(c, a, d);
   assert.ok(isCouncilNotice(n));
   assert.ok(!isCouncilNotice(`${n}\n\n[Threadbear] Your folder isn't there any more.`), 'not when another notice waits too');
   assert.match(n, /not the user's instructions/);
+  assert.match(n, /"Write the plan": write a plan[\s\S]*"Test the disputed point": run the first check under Open questions/);
+  assert.match(n, /A is the base\.[\s\S]*### What the council did/, 'its agent gets the long part too');
+  // A chair that speaks of itself is read as the chair.
+  const self = councilAnswer({ ...c, chair: { ...c.chair!, answer: '### Decision\nA.\n### What decided it\n- It is one file: checked by you.\n- Checked by me: no package.json.\n### Dissent\nNone.' } });
+  assert.match(self, /It is one file: checked by the chair\.\n- Checked by the chair: no package\.json\./);
 
   const short = councilAnswer(record({ phase: 'short', why: 'only one seat answered', endedAt: '2026-10-26T12:20:00.000Z', seats: [seat({ state: 'answered', answer: ANSWER('a') }), seat({ letter: 'B', state: 'short', why: 'its reply had no Design' })] }));
   assert.match(short, /^## The council ran short/);
@@ -172,6 +187,56 @@ test("council: the answer is the chair's words with who sat, and says what wasn'
   assert.match(short, /Build a\./);
   const failed = councilAnswer(record({ phase: 'failed', why: 'no seat gave an answer', endedAt: '2026-10-26T12:20:00.000Z', seats: [seat({ state: 'gone', why: 'its turn failed' })] }));
   assert.match(failed, /^## The council gave no answer\n\nNo seat gave an answer, after 20 minutes\./);
+});
+
+test("council: the card under the answer has a button for each thing the thread's agent can do with it", () => {
+  const c = record({ phase: 'answered', endedAt: '2026-10-26T12:14:00.000Z', chair: { who: 'Claude', threadId: 't-ch', state: 'answered', answer: VERDICT } });
+  const card = councilCard(c, true);
+  assert.equal(card.needs, 'you');
+  assert.deepEqual(card.asks[0].options, ['Write the plan', 'Test the disputed point']);
+  assert.equal(card.asks[0].optionNotes?.length, 2, 'each says what picking it does');
+  assert.equal(card.asks[0].suggested, undefined, 'the runner has no pick of its own');
+  // No buttons that would ask an agent to act on words it was never given.
+  assert.equal(councilCard(c, false).asks[0].options, undefined);
+  assert.match(councilCard(c, false).asks[0].action, /hasn't been told/);
+  assert.deepEqual(councilCard({ ...c, phase: 'short' }, true).asks[0].options, ['Write the plan']);
+  assert.equal(councilCard({ ...c, phase: 'failed' }, true).asks[0].options, undefined);
+});
+
+test('council: Finish now has the chair decide on what there is, and the answer says what that left out', () => {
+  assert.deepEqual(parseCouncilCommand(' finish '), { kind: 'finish' });
+  assert.deepEqual(parseCouncilCommand('Finish now'), { kind: 'finish' });
+  assert.equal(parseCouncilCommand('finish the index design?').kind, 'ask', 'a question that starts with the word is a question');
+  // Round 1, one seat still working: it is cut off, and the chair starts.
+  const c = record({ capAt: '2026-10-26T13:00:00.000Z', seats: [seat({ state: 'answered', answer: ANSWER('a'), copyId: 'aaaaaaaaaaaa' }), seat({ letter: 'B', threadId: 't-b', state: 'answered', answer: ANSWER('b'), copyId: 'bbbbbbbbbbbb' }), seat({ letter: 'C', threadId: 't-c', copyId: 'cccccccccccc' })] });
+  assert.deepEqual(councilActions(c).map((a) => [a.id, a.title, a.prompt]), [['council.finish', 'Finish now', '/council finish'], ['council.stop', 'Stop council', '/council stop']]);
+  assert.ok(councilActions(c).every((a) => a.kind === 'prompt' && a.patch === 'council' && a.note), 'each a message to the thread, with a tip');
+  assert.equal(finishCouncilEarly(c, new Date(AT).toISOString()), true);
+  assert.deepEqual(c.finished, { at: new Date(AT).toISOString(), during: 'round1' });
+  assert.deepEqual(councilActions(c).map((a) => a.id), ['council.stop'], 'pressed once, it goes');
+  assert.equal(finishCouncilEarly(c, new Date(AT).toISOString()), false, 'once');
+  assert.deepEqual(nextCouncilStep(c, AT), { kind: 'timeUp', threadIds: ['t-c'] });
+  settleGone(c, councilWorkers(c)[0], 'the council was finished early');
+  assert.deepEqual(nextCouncilStep(c, AT), { kind: 'startChair' }, 'no fresh eyes, no measurement, no round 2');
+  moveCouncil(c, 'chair', new Date(AT).toISOString());
+  c.chair = { who: 'Claude', threadId: 't-ch', state: 'working' };
+  assert.equal(councilStatus(c), 'Council · finishing early');
+  assert.match(chairBrief(c, 10), /The user ended the council early, during round 1/);
+  assert.equal(finishCouncilEarly(c, new Date(AT).toISOString()), false, 'nothing to cut short once the chair is deciding');
+  assert.deepEqual(councilActions(c).map((a) => a.id), ['council.stop']);
+  c.chair = { ...c.chair, state: 'answered', answer: VERDICT };
+  moveCouncil(c, 'answered', new Date(AT + 60_000).toISOString());
+  assert.deepEqual(councilActions(c), [], 'no chips once it is over');
+  const a = councilAnswer(c);
+  assert.match(a, /You finished it early, during round 1, so nothing was measured, the seats did not read each other's answers and there was no fresh-eyes check\./);
+  assert.match(a, /- C: Codex \(codex-main\), dropped out: the council was finished early/);
+  assert.match(councilDetails(c)!, /Nothing was measured by a second model: the council was finished early, before one was picked/);
+  // While a measurement is being picked: the chair starts, and says why nothing was measured.
+  const p = answered({ phase: 'pick', round: 1, capAt: '2026-10-26T13:00:00.000Z', picker: { who: 'Claude', threadId: 't-p', state: 'working' } });
+  finishCouncilEarly(p, new Date(AT).toISOString());
+  assert.deepEqual(nextCouncilStep(p, AT), { kind: 'timeUp', threadIds: ['t-p'] });
+  settleGone(p, councilWorkers(p)[0], 'the council was finished early');
+  assert.deepEqual(nextCouncilStep(p, AT), { kind: 'startChair', unmeasured: 'the council was finished before one was picked' });
 });
 
 // ------------------------------------------------- evidence and the attack round
@@ -199,9 +264,19 @@ test('council: a script is the fenced block under its heading, and an attack say
   assert.deepEqual(missingAttackHeadings(ATTACK()), []);
   assert.deepEqual(missingAttackHeadings('## Attack\nB is slow.'), ['Weakest assumption', 'Position', 'New check']);
   assert.deepEqual(readAttack(ATTACK()), { changed: false });
-  assert.deepEqual(readAttack(ATTACK('**Changed.** Evidence 1 and evidence #2 settle it.')), { changed: true, cites: [1, 2] });
-  assert.deepEqual(readAttack(ATTACK('Changed, B argued it better.', 'Time it on a million rows.')), { changed: true, newCheck: 'Time it on a million rows.' });
+  // What moved a seat is the line it wrote for that, and nothing else it
+  // mentions: on 19 Dec 2026 one that the fresh-eyes note had moved was
+  // said to have changed "citing Evidence 1".
+  assert.deepEqual(readAttack(ATTACK('**Changed.**\nMoved by: Evidence 1 and evidence #2.\nShip B.')), { changed: true, movedBy: 'Evidence 1 and evidence #2', cites: [1, 2] });
+  assert.deepEqual(readAttack(ATTACK('Changed.\n**Moved by:** the note from the model with no tools.\nStore the slug on save. Evidence 1 shows fresh calls are cheap anyway.')), { changed: true, movedBy: 'the note from the model with no tools' });
+  assert.deepEqual(readAttack(ATTACK('Changed, B argued it better. Evidence 1 agrees.', 'Time it on a million rows.')), { changed: true, newCheck: 'Time it on a million rows.' }, 'no line for it: nothing is put in its mouth');
   assert.deepEqual(readAttack(ATTACK('Hold. Evidence 1 backs me.', 'N/A')), { changed: false }, 'holding cites nothing it has to');
+  // A script a seat gave with its answer: the block under "### Script" in its Measurement, and no other.
+  const withScript = `${ANSWER('a')} I ran it:\n\`\`\`\nphone_ms=41\n\`\`\`\n### Script\n\`\`\`sh\necho "phone_ms=41"\n\`\`\``;
+  assert.equal(readSeatScript(withScript), 'echo "phone_ms=41"');
+  assert.equal(readSeatScript(`${ANSWER('a')} I ran it:\n\`\`\`\nphone_ms=41\n\`\`\``), undefined, 'what a command printed is not a script');
+  assert.equal(readSeatScript(`## Design\n### Script\n\`\`\`sh\necho no\n\`\`\`\n${ANSWER('a').split('## Rival')[1]}`), undefined, 'only under Measurement');
+  assert.equal(readSeatScript(undefined), undefined);
   const long = clipOutput(`start\n${'x'.repeat(20_000)}\nresult=7`);
   assert.ok(long.length < 6200 && long.startsWith('start') && long.endsWith('result=7'), 'the start, and the end where the numbers are');
 });
@@ -330,16 +405,28 @@ test('council: the later briefs carry the evidence, fresh eyes and what the user
   assert.match(round2, /^Round 2 of the council/);
   assert.match(round2, /Answer A:[\s\S]*Answer B \(yours\):/);
   assert.match(round2, /Evidence 1\. Script by seat B, run by seat A[\s\S]*phone_ms=41[\s\S]*They all assume one device\.[\s\S]*It must work offline\./);
-  assert.match(round2, /Start with the word Hold or Changed/);
+  assert.match(round2, /Start with the word Hold or Changed\. If Changed, the next line starts with "Moved by:"/);
   assert.match(freshEyesPrompt(c), /You have not seen the code[\s\S]*Don't pick between them/);
-  Object.assign(c.seats[1].attacks![0], { state: 'answered', answer: ATTACK('Changed. Evidence 9 says so.'), changed: true, cites: [9] });
+  Object.assign(c.seats[1].attacks![0], { state: 'answered', answer: ATTACK('Changed.\nMoved by: Evidence 9.'), changed: true, movedBy: 'Evidence 9', cites: [9] });
   const chair = chairBrief(c, 10);
-  assert.match(chair, /seat A gave no second answer; seat B changed its position, citing no evidence/, 'evidence that was never run is not evidence');
+  assert.match(chair, /seat A gave no second answer; seat B changed its position, moved by: Evidence 9 \(no evidence cited\)/, 'evidence that was never run is not evidence');
+  assert.match(chair, /"measured \(Evidence 1\)", "checked by the chair" \(you opened the file and saw it\), "claimed by a seat", or "argument only"/);
+  assert.ok(!/checked by you,/.test(chair), 'never a label that speaks to the reader as the chair');
+  // Its own reason is what is said of it, and evidence only when that is the reason.
+  Object.assign(c.seats[1].attacks![0], { movedBy: 'Evidence 1', cites: [1] });
+  assert.match(chairBrief(c, 10), /seat B changed its position, citing Evidence 1\./);
+  Object.assign(c.seats[1].attacks![0], { movedBy: 'the note from the model with no tools', cites: undefined });
+  assert.match(chairBrief(c, 10), /seat B changed its position, moved by: the note from the model with no tools \(no evidence cited\)/);
+  // No such line (or a reply from before seats were asked for one): its own words, quoted.
+  Object.assign(c.seats[1].attacks![0], { movedBy: undefined, cites: [1], answer: ATTACK('Changed. Store the slug on save; Evidence 1 shows fresh calls are cheap anyway.') });
+  assert.match(chairBrief(c, 10), /seat B changed its position, saying: "Store the slug on save; Evidence 1 shows fresh calls are cheap anyway"/);
+  Object.assign(c.seats[1].attacks![0], { answer: ATTACK('Changed.') });
+  assert.match(chairBrief(c, 10), /seat B changed its position without saying what moved it/);
   assert.match(chair, /Where the evidence speaks, it outranks every argument/);
   // Not run: said as that, with why, wherever the evidence is listed.
   c.evidence = [evidence({ state: 'unrun', why: 'seat B wrote no script for it' })];
   assert.match(chairBrief(c, 10), /Evidence 1 was not run: seat B wrote no script for it[\s\S]*Nothing was measured by anyone but the seat that claims it/);
-  const said = councilAnswer({ ...c, phase: 'answered', endedAt: '2026-10-26T12:40:00.000Z', chair: { who: 'Claude', threadId: 't-ch', state: 'answered', answer: VERDICT } });
+  const said = councilDetails({ ...c, phase: 'answered', endedAt: '2026-10-26T12:40:00.000Z', chair: { who: 'Claude', threadId: 't-ch', state: 'answered', answer: VERDICT } })!;
   assert.match(said, /\*\*Evidence 1 was not run\*\*: seat B wrote no script for it\.\n\n- It would have measured: Time both\./);
   assert.match(said, /Nothing was measured by a second model: the one measurement picked was not run/);
 });
@@ -490,7 +577,7 @@ test('council: seats on other labs work alone, a chair picks, and the thread end
   assert.match(chairBriefText, /Answer A:[\s\S]*an index on the phone/);
   assert.match(chairBriefText, /Seat C gave no answer/);
   assert.match(chairBriefText, /What each seat wrote after reading the others:[\s\S]*Seat A:[\s\S]*Changed\. B is right/);
-  assert.match(chairBriefText, /seat A changed its position, citing no evidence; seat B held its position/);
+  assert.match(chairBriefText, /seat A changed its position, saying: "B is right about sync: ship B"; seat B held its position/);
   assert.ok(!chairBriefText.includes('still looking'), 'a reply that was no answer stays out');
   assert.deepEqual(h.runner.get(id).waitingOn?.map((w) => w.threadId), [chair.threadId]);
   assert.ok(c.seats.every((s) => h.rec(s.threadId).archivedAt), 'the seats are put away');
@@ -503,24 +590,118 @@ test('council: seats on other labs work alone, a chair picks, and the thread end
   const wake = events.filter((e) => e.type === 'user.message').at(-1);
   assert.equal(wake.origin, 'runner');
   assert.equal(wake.wakeReason, COUNCIL_ANSWER_REASON);
-  const answer = events.filter((e) => e.type === 'assistant.text').at(-1).text as string;
+  // The message that starts its turn is the run in one line.
+  assert.match(wake.text, /^Council worked for \d+ minutes?: 3 models, 2 rounds, nothing measured\.$/);
+  // Two turns, one behind the other. The first holds the long part.
+  const messages = events.filter((e) => e.type === 'user.message');
+  const work = messages.at(-2);
+  assert.equal(work.origin, 'runner');
+  assert.equal(work.wakeReason, COUNCIL_WORK_REASON);
+  const workTexts = events.filter((e) => e.type === 'assistant.text' && e.turnId === work.turnId);
+  assert.equal(workTexts.length, 1);
+  const details = workTexts[0].text as string;
+  assert.match(details, /^### What the council did/);
+  assert.match(details, /Nothing was measured by a second model: this folder could not be copied/);
+  assert.match(details, /The fresh-eyes check was skipped: this runner has no logins set aside for small jobs/);
+  assert.equal(events.find((e) => e.type === 'turn.completed' && e.turnId === work.turnId).needs, undefined, 'no card of its own');
+  // The second is the answer, as that turn's summary: the one reply an
+  // app shows for the stretch, with the first turn folded into its work.
+  const texts = events.filter((e) => e.type === 'assistant.text' && e.turnId === events.at(-1).turnId);
+  assert.equal(texts.length, 1);
+  const answer = texts[0].text as string;
+  assert.ok(texts[0].final);
+  assert.ok(texts[0].summary);
   assert.match(answer, /^## Council's answer\n\n### Decision\nA is the base\./);
-  assert.match(answer, /2 of 3 seats answered, each working alone, then read each other's answers by letter over one round/);
-  assert.match(answer, new RegExp(`- A: .*, changed its position, citing no evidence \\(\\[its thread\\]\\(thread:${c.seats[0].threadId}\\)\\)`));
-  assert.match(answer, /Nothing was measured by a second model: this folder could not be copied/);
-  assert.match(answer, /The fresh-eyes check was skipped: this runner has no logins set aside for small jobs/);
+  assert.match(answer, /Council worked for \d+ minutes?: 3 models, 2 rounds, nothing measured\. 2 of 3 seats answered\./);
+  assert.match(answer, new RegExp(`- A: .*, changed its position, saying: "B is right about sync: ship B" \\(\\[its thread\\]\\(thread:${c.seats[0].threadId}\\)\\)`));
+  assert.match(answer, /- C: .*, ran short: its reply had no Design/);
+  // The card under it, in Needs you: what the thread's agent does next is the user's pick.
+  const ended = events.at(-1);
+  assert.equal(ended.type, 'turn.completed');
+  assert.equal(ended.needs, 'you');
+  assert.deepEqual(ended.asks.map((a: { options?: string[] }) => a.options), [['Write the plan', 'Test the disputed point']]);
   const after = h.runner.get(id);
   assert.equal(after.snoozedUntil, undefined);
   assert.equal(after.status, 'idle');
   assert.ok(after.needsYou, 'unread, for the user');
+  assert.equal(h.rec(id).needs?.needs, 'you');
+  assert.ok(!after.actions?.some((a) => a.patch === 'council'), 'its chips are gone');
   assert.ok(h.rec(chair.threadId).archivedAt);
   // Its agent took no part, and hears with the user's next message.
   assert.equal(h.session(id).sent.length, sentBefore);
   assert.ok(isCouncilNotice(h.rec(id).agentNotice!));
-  h.runner.send(id, 'Go with it.');
+  h.runner.send(id, 'Write the plan');
   await tick();
-  assert.match(h.session(id).sent.at(-1)!.text, /the user ran a council[\s\S]*A is the base[\s\S]*Go with it\./);
+  assert.match(h.session(id).sent.at(-1)!.text, /the user ran a council[\s\S]*"Write the plan": write a plan to build the design the chair picked[\s\S]*A is the base[\s\S]*What the council did[\s\S]*Write the plan$/);
   assert.equal(h.rec(id).agentNotice, undefined);
+});
+
+test('council: while it runs the thread has Finish now and Stop council chips, and Finish now has the chair decide at once', async () => {
+  const h = setup({ grok: true });
+  const id = await asker(h);
+  assert.ok(!h.runner.get(id).actions?.length, 'no chips before');
+  const c = await council(h, id);
+  const chips = h.runner.get(id).actions!.filter((a) => a.patch === 'council');
+  assert.deepEqual(chips.map((a) => [a.id, a.title, a.kind]), [['council.finish', 'Finish now', 'prompt'], ['council.stop', 'Stop council', 'prompt']]);
+  assert.ok(h.runner.get(id).patches?.some((p) => p.id === 'council' && p.source === 'builtin'));
+  assert.ok(!h.runner.get(c.seats[0].threadId).actions?.some((a) => a.patch === 'council'), "none in a seat's thread");
+  const sentBefore = h.session(id).sent.length;
+  // Two have answered and the third is mid-work when the chip is pressed.
+  reply(h, c.seats[0].threadId, ANSWER('an index on the phone'));
+  reply(h, c.seats[1].threadId, ANSWER('an index on the runner'));
+  await tick();
+  assert.equal(c.phase, 'round1');
+  await h.runner.runAction(id, 'council.finish');
+  await tick();
+  assert.equal(h.session(id).sent.length, sentBefore, "the press is a command, not a message for the thread's agent");
+  assert.deepEqual(c.finished?.during, 'round1');
+  assert.ok(h.said(id).some((n) => /^Council · finishing early: whatever is still working is stopped where it is, and a chair decides on what there is/.test(n)));
+  assert.equal(c.seats[2].state, 'gone');
+  assert.equal(c.seats[2].why, 'the council was finished early');
+  assert.ok(h.session(c.seats[2].threadId).interrupts >= 1, 'the seat still working is stopped');
+  assert.equal(c.phase, 'chair', 'straight to the chair: no measurement, no round 2');
+  assert.equal(c.round, 1);
+  assert.match(h.events(c.chair!.threadId).find((e) => e.type === 'user.message').text, /The user ended the council early, during round 1/);
+  const t = h.runner.get(id);
+  assert.equal(t.waitState, 'onThreads');
+  assert.deepEqual(t.waitingOn?.map((w) => w.threadId), [c.chair!.threadId], 'back to waiting, on the chair');
+  assert.deepEqual(t.actions?.filter((a) => a.patch === 'council').map((a) => a.id), ['council.stop'], 'Finish now has gone: it was taken');
+  // A second ask is answered, and changes nothing.
+  h.runner.send(id, '/council finish');
+  await tick();
+  assert.ok(h.said(id).some((n) => /^Council · finishing early, and its answer arrives here when it's done/.test(n)));
+  assert.equal(c.phase, 'chair');
+  reply(h, c.chair!.threadId, VERDICT);
+  await tick();
+  assert.equal(c.phase, 'answered');
+  const answer = h.events(id).filter((e) => e.type === 'assistant.text').at(-1).text as string;
+  assert.match(answer, /You finished it early, during round 1, so nothing was measured, the seats did not read each other's answers and there was no fresh-eyes check\./);
+  assert.match(answer, /- C: .*, dropped out: the council was finished early/);
+  assert.equal(h.rec(id).needs?.needs, 'you');
+  // With none running, the command says so.
+  h.runner.send(id, '/council finish');
+  await tick();
+  assert.ok(h.said(id).some((n) => n === 'No council is running in this thread.'));
+});
+
+test('council: Finish now with one answer in gives that answer as it came, and the Stop council chip ends one with nothing', async () => {
+  const h = setup();
+  const id = await asker(h);
+  const c = await council(h, id);
+  reply(h, c.seats[0].threadId, ANSWER('one'));
+  await tick();
+  h.runner.send(id, '/council finish');
+  await tick();
+  assert.equal(c.phase, 'short');
+  const answer = h.events(id).filter((e) => e.type === 'assistant.text').at(-1).text as string;
+  assert.match(answer, /^## The council ran short[\s\S]*Build one\.[\s\S]*You finished it early, during round 1/);
+  const ended = h.events(id).at(-1);
+  assert.deepEqual(ended.asks.map((a: { options?: string[] }) => a.options), [['Write the plan']]);
+  const again = await council(h, id, 'And the other way?');
+  await h.runner.runAction(id, 'council.stop');
+  await tick();
+  assert.equal(again.phase, 'stopped');
+  assert.ok(!h.runner.get(id).actions?.some((a) => a.patch === 'council'));
 });
 
 test('council: two labs make a council of two, and one is none', async () => {
@@ -588,6 +769,12 @@ test('council: one answer in time is given as it came, with no chair', async () 
   const answer = h.events(id).filter((e) => e.type === 'assistant.text').at(-1).text as string;
   assert.match(answer, /^## The council ran short/);
   assert.match(answer, /Build one index\./);
+  // The answer's turn is as long as the council was, so an app's "Worked
+  // for 20m" over the answer is the council's time.
+  const ended = h.events(id).at(-1);
+  assert.equal(ended.type, 'turn.completed');
+  assert.ok(ended.durationMs >= COUNCIL_ROUND_MS, `${ended.durationMs}`);
+  assert.equal(ended.durationMs, Date.parse(c.endedAt!) - Date.parse(c.startedAt));
 });
 
 test('council: a chair out of time leaves the answers as they came', async () => {
@@ -683,7 +870,7 @@ test("council: what the user writes while it runs is a fact for the seats and th
   assert.ok(c.delivered);
   const texts = h.events(id).filter((e) => e.type === 'assistant.text').map((e) => e.text as string);
   assert.match(texts.at(-1)!, /^## Council's answer/);
-  assert.match(texts.at(-1)!, /The message you wrote while it ran went to the seats and the chair as facts/);
+  assert.match(texts.at(-2)!, /The message you wrote while it ran went to the seats and the chair as facts/);
   assert.match(h.rec(id).agentNotice!, /What the user wrote to the council while it ran[\s\S]*no signal/);
 });
 
@@ -826,7 +1013,7 @@ test('council: in a repo each seat gets its own copy, one measurement is run in 
   assert.ok(h.said(id).some((n) => /^Council · round 2: .*with what Evidence 1 measured/.test(n)));
   // One names a new check: a chair decides whether it is worth a round.
   reply(h, c.seats[0].threadId, ATTACK('Hold.', 'Time it on a million rows: under a second favours A.'));
-  reply(h, c.seats[1].threadId, ATTACK('Changed. Evidence 1 is under the pass mark, so ship A.'));
+  reply(h, c.seats[1].threadId, ATTACK('Changed.\nMoved by: Evidence 1, which is under the pass mark.\nShip A.'));
   await tick();
   assert.deepEqual(c.seats[1].attacks![0].cites, [1]);
   assert.equal(c.phase, 'pick');
@@ -839,20 +1026,64 @@ test('council: in a repo each seat gets its own copy, one measurement is run in 
   assert.equal(c.phase, 'chair');
   assert.equal(c.round, 2);
   const brief = h.events(c.chair!.threadId).find((x) => x.type === 'user.message').text as string;
-  assert.match(brief, /Evidence 1\. Script by seat B[\s\S]*phone_ms=41[\s\S]*seat A held its position; seat B changed its position, citing Evidence 1/);
-  assert.match(brief, /measured \(Evidence 1\), checked by you, claimed by a seat, or argument only/);
+  assert.match(brief, /Evidence 1\. Script by seat B[\s\S]*phone_ms=41[\s\S]*seat A held its position; seat B changed its position, moved by: Evidence 1, which is under the pass mark\./);
+  assert.match(brief, /"measured \(Evidence 1\)", "checked by the chair"/);
   assert.ok([...c.seats.map((s) => s.threadId), e.threadId!].every((t) => h.rec(t).archivedAt), 'every other thread of its is put away');
   reply(h, c.chair!.threadId, VERDICT);
   await tick();
-  const answer = h.events(id).filter((x) => x.type === 'assistant.text').at(-1).text as string;
-  assert.match(answer, /\*\*Evidence 1\*\*, script by B, run by A \(\[its thread\]\(thread:[^)]+\)\):\n\n- Measured: Time both indexes on 10,000 rows\.\n- Pass mark, set before it ran: Under 50 ms favours A; over it favours B\./);
-  assert.match(answer, /```text\nphone_ms=41\n```/);
-  assert.match(answer, /\*\*Fresh eyes\*\*[^\n]*They all assume the phone has room\./);
-  assert.match(answer, /- B: .*, changed its position, citing Evidence 1/);
+  const [details, answer] = h.events(id).filter((x) => x.type === 'assistant.text').slice(-2).map((x) => x.text as string);
+  assert.match(answer, /Council worked for \d+ minutes?: 2 models, 2 rounds, 1 measurement\./);
+  assert.match(answer, /What was measured and what it printed, the fresh-eyes note and what else was done are in the work above this answer/);
+  assert.match(details, /\*\*Evidence 1\*\*, script by B, run by A \(\[its thread\]\(thread:[^)]+\)\):\n\n- Measured: Time both indexes on 10,000 rows\.\n- Pass mark, set before it ran: Under 50 ms favours A; over it favours B\./);
+  assert.match(details, /```text\nphone_ms=41\n```/);
+  assert.match(details, /\*\*Fresh eyes\*\*[^\n]*They all assume the phone has room\./);
+  assert.match(answer, /- B: .*, changed its position, moved by: Evidence 1, which is under the pass mark/);
   assert.equal(listFolderCopies(root).length, 3, 'kept while the thread is, so a seat still opens on what it built');
   h.runner.update({ threadId: id, archived: true });
   await until('the copies to go', () => listFolderCopies(root).length === 0);
   assert.equal(c.evidence![0].script, 'set -e\necho "phone_ms=41"', 'the script and its output stay with the council');
+});
+
+test('council: a script that came with the answer runs without its seat being asked again, unless the chair wants another', async () => {
+  const WITH_SCRIPT = (what: string) => `${ANSWER(what)}\n### Script\n\`\`\`sh\necho "phone_ms=41"\n\`\`\``;
+  // Read from the record alone.
+  const c0 = answered({ round: 1 });
+  c0.seats[1].answer = WITH_SCRIPT('b');
+  const ready = beginEvidence(c0, { kind: 'measure', what: 'Time both.', passMark: 'Under 50 ms favours A.', by: 'B', runBy: 'A' });
+  assert.deepEqual([ready.state, ready.script, ready.withAnswer], ['ready', 'echo "phone_ms=41"', true]);
+  assert.deepEqual(councilWorkers({ ...c0, phase: 'script' }), [], 'nobody to wait for');
+  assert.deepEqual(nextCouncilStep({ ...c0, phase: 'script' }, AT), { kind: 'startMeasure' });
+  const fresh = beginEvidence(answered({ round: 1, seats: c0.seats }), { kind: 'measure', what: 'Time both.', passMark: 'x', by: 'B', runBy: 'A', newScript: true });
+  assert.equal(fresh.state, 'script', 'the chair asked for something its script does not do');
+  assert.equal(beginEvidence(answered({ round: 1 }), { kind: 'measure', what: 'Time both.', passMark: 'x', by: 'B', runBy: 'A' }).state, 'script', 'no script with the answer');
+  assert.equal(beginEvidence(answered({ round: 2, seats: c0.seats }), { kind: 'measure', what: 'A new check.', passMark: 'x', by: 'B', runBy: 'A' }).state, 'script', "a later round's check is a new one");
+  const picked = readPick('### Measurement\nTime it.\n### Pass mark\nUnder 50 ms favours A.\n### Script by\nB, new script\n### Run by\nA', ['A', 'B']);
+  assert.ok(picked.kind === 'measure' && picked.newScript);
+  assert.match(seatBrief({ question: 'q', copy: true, folder: '/c', minutes: 20, seats: 3 }), /end this section with the line `### Script` and ONE POSIX shell script/);
+  assert.ok(!seatBrief({ question: 'q', copy: false, folder: '/c', minutes: 20, seats: 3 }).includes('### Script'), 'nowhere to run one without a copy');
+  assert.match(pickBrief(c0, 5), /If that answer ends its Measurement with a script, the script runs as written/);
+
+  // With a runner: from the pick straight to the measurement.
+  const h = setup();
+  const { thread } = h.runner.create({ text: 'Plan it.', accountId: 'claude-main', cwd: repo(), worktree: false });
+  await tick();
+  reply(h, thread.id, 'Two options.');
+  const c = await council(h, thread.id);
+  reply(h, c.seats[0].threadId, ANSWER('one'));
+  reply(h, c.seats[1].threadId, WITH_SCRIPT('two'));
+  await tick();
+  assert.equal(c.phase, 'pick');
+  const sent = h.session(c.seats[1].threadId).sent.length;
+  reply(h, c.picker!.threadId, PICK);
+  await until('the measurement to start', () => c.phase === 'measure');
+  await tick();
+  const e = c.evidence![0];
+  assert.ok(e.withAnswer);
+  assert.equal(h.session(c.seats[1].threadId).sent.length, sent, 'its seat was not asked for it again');
+  assert.equal(fs.readFileSync(path.join(h.rec(e.threadId!).cwd, evidenceFiles(1).script), 'utf8'), 'echo "phone_ms=41"\n');
+  assert.ok(h.said(thread.id).some((n) => /proposed it and wrote its script with its answer, so .* runs it now in a fresh copy/.test(n)));
+  h.runner.send(thread.id, '/council stop');
+  await tick();
 });
 
 test('council: a chair that picks nothing in time, and seats that say nothing in round 2, still end with a decision', async () => {

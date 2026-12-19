@@ -445,7 +445,7 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   kept for.
   The runner sets a timer for each stage (20 minutes for the seats, 10 for
   the chair, an hour in all before the chair) and stops whatever is still
-  working when it runs out. The copies stay until the thread is archived, deleted or
+  working when it runs out, or when you press Finish now. The copies stay until the thread is archived, deleted or
   asks again, or go at once when a council is stopped or gives no answer.
   Each time the runner starts it deletes any copy older than six hours that
   no open thread's council lists.

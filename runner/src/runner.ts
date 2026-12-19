@@ -187,6 +187,7 @@ import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { councilPart, type CouncilPart, type CouncilRun } from './runner/council.ts';
+import { COUNCIL_PATCH } from './council.ts';
 import { LAB_REVIEW_ROUNDS, isReviewReminder, applyAnswers, fixedSinceLastRound, labReviewPart, ledgerCard, openFindings, parseVerdict, type LabReviewPart } from './runner/lab-review.ts';
 import { looseEndsPart, WAITING_TO_LAND_RECHECK_MS, type LooseEndsPart } from './runner/loose-ends.ts';
 import { quietInboxPart, type QuietInboxPart } from './runner/quiet-inbox.ts';
@@ -371,6 +372,10 @@ export type Turn = {
   // A slash command the runner answered itself (runner/commands.ts): no
   // CLI turn, and settings it changed apply from the next one.
   local?: boolean;
+  // The card such a turn ends with, when the runner has one of its own to
+  // give (a council's answer, runner/council.ts): with no agent in the
+  // turn there is no end_turn to read it from.
+  localCard?: Needs;
   // Started by a slash command the CLI runs. Its output (/cost's table,
   // /model's usage line) isn't a reply asking anything: without an
   // end_turn the turn leaves no card.
@@ -4765,7 +4770,7 @@ export class Runner {
       rec.needs?.needs === 'nothing' && rec.needs.seq === rec.lastTurnCompletedSeq && rec.needs.next?.length
         ? { next: rec.needs.next, ...(rec.needs.nextPick ? { nextPick: rec.needs.nextPick } : {}), ...(rec.needs.nextSuggested !== undefined ? { nextSuggested: rec.needs.nextSuggested } : {}) }
         : undefined;
-    const agentSaid = outcome === 'completed' ? turnNeeds(turn) : undefined;
+    const agentSaid = outcome === 'completed' ? (turn.local && turn.localCard ? { ...turn.localCard, from: 'tool' as const } : turnNeeds(turn)) : undefined;
     // The rules it proposed this turn, as asks the runner writes (rule-cards.ts).
     const rules = outcome === 'completed' && !turn.local ? this.withRuleAsks(st, turn, agentSaid) : undefined;
     const said = rules?.said ?? agentSaid;
@@ -7397,7 +7402,8 @@ export class Runner {
     // loads rt.patches, and once loaded patchSet() handles refreshes as usual.
     const set = (opts?.loadPatches ?? (!rec.archivedAt || Boolean(rt.patches))) ? this.patchSet(st) : EMPTY_PATCH_SET;
     const actions = this.actionsOf(st, set);
-    const patches = this.worktreeAction(rec) ? [...set.patches, { id: 'worktree', source: 'builtin' as const }] : set.patches;
+    const builtins = [...(this.worktreeAction(rec) ? ['worktree'] : []), ...(actions.some((a) => a.patch === COUNCIL_PATCH) ? [COUNCIL_PATCH] : [])];
+    const patches = builtins.length ? [...set.patches, ...builtins.map((id) => ({ id, source: 'builtin' as const }))] : set.patches;
     if (set.panels.length) s.panels = withThreadId(set.panels, rec.id);
     if (actions.length) s.actions = actions;
     if (set.hooks.length) s.hooks = set.hooks;
