@@ -1417,6 +1417,10 @@ of its own and the main panel comes to the front on a new thread, the
 cursor in its message box. Click a tab to go back to its thread, or drag it
 out to put it beside the others.
 
+Right-click a tab and choose Close Other Tabs to keep that tab and close
+its neighbours, or Close All Tabs to clear the group. Both leave pinned
+panels and the main thread open. You can still close a pinned panel with its ×.
+
 A patch's panel follows the thread you pick, and steps aside for a thread
 that doesn't have it. To keep one in view while you work in another
 thread (one project's Convex dashboard while you're in another project's

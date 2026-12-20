@@ -351,6 +351,10 @@ impl DockContent for Panels {
         panel != MAIN
     }
 
+    fn is_pinned(&self, panel: &str) -> bool {
+        crate::pinned_panels::pinned(panel).is_some()
+    }
+
     fn available(&self, panel: &str, cx: &App) -> bool {
         let Some(app) = self.app.upgrade() else {
             return true;
