@@ -112,7 +112,8 @@ test("the browser's clock matches by its local day", () => {
   const nowMs = Date.parse('2026-12-16T12:00:00Z');
   const clock = getViewClock(nowMs);
   assert.equal(clock.nowMs, nowMs);
-  assert.equal(clock.offsetMinutes, -new Date(nowMs).getTimezoneOffset());
+  // `|| 0` because a machine on UTC gives -0 here, which strictEqual tells from 0.
+  assert.equal(clock.offsetMinutes, -new Date(nowMs).getTimezoneOffset() || 0);
   const due = (d: string) => ({ id: 't', number: 1, type: 'task', title: 'x', state: 'todo', projectId: 'unfiled', threadIds: [], order: 1, rev: 1, due: d }) as ProjectTask;
   const today = readTaskViews([{ id: 'v_today', name: 'Today', filter: { all: [{ field: 'due', op: 'is', values: ['today'] }] } }])[0];
   const local = new Date(nowMs + clock.offsetMinutes * 60_000).toISOString().slice(0, 10);
