@@ -1790,7 +1790,8 @@ when it's Saturday). Ideas stay undated.
 Open a task to read its changes and comments together. On desktop, each
 entry shows how long ago it happened. Hover over the time for the exact
 date and time. Status changes show the icon for the new status. A comment stays on
-the task without waking a thread. On desktop, a task an agent names in a reply
+the task without waking a thread. Return posts it, as in the message box;
+Shift-Return starts a new line. On desktop, a task an agent names in a reply
 (#12) is a pill with its status and the first words of its title, so it
 isn't taken for a pull request. Click it to open the task or drag it into
 the message box to reference it where you drop it. A task the reply changed
