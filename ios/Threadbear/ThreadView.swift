@@ -431,6 +431,16 @@ struct ThreadView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollPosition($scrollPosition)
+            #if DEBUG
+            // -ThreadbearScrollTop (debug builds): the parity run's second
+            // look (scripts/parity/ios-shots.sh), for words a tall reply and
+            // its card pushed off the top of the screen.
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-ThreadbearScrollTop") else { return }
+                try? await Task.sleep(for: .seconds(5))
+                scrollPosition.scrollTo(edge: .top)
+            }
+            #endif
             .onScrollPhaseChange { _, phase in
                 scrolling = phase.isScrolling
                 guard !scrolling else { return }
