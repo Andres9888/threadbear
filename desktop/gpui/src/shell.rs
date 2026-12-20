@@ -495,6 +495,7 @@ actions!(
         HibernateEvening,
         HibernateTomorrow,
         HibernateMonday,
+        HibernateCustom,
         HibernateRestart,
         QuitApp,
         HideApp,
@@ -686,6 +687,7 @@ commands!(
     (HibernateEvening, HibernateEvening, None),
     (HibernateTomorrow, HibernateTomorrow, None),
     (HibernateMonday, HibernateMonday, None),
+    (HibernateCustom, HibernateCustom, None),
     (HibernateRestart, HibernateRestart, None),
     (Quit, QuitApp, None),
     (Hide, HideApp, None),
@@ -1342,6 +1344,7 @@ impl Threadbear {
             Command::HibernateEvening => self.hibernate_open("evening", window, cx),
             Command::HibernateTomorrow => self.hibernate_open("tomorrow", window, cx),
             Command::HibernateMonday => self.hibernate_open("monday", window, cx),
+            Command::HibernateCustom => self.hibernate_open("custom", window, cx),
             Command::HibernateRestart => {
                 if let Some(id) = self.command_thread(window, cx) {
                     self.snooze_until_restart(id, window, cx);
@@ -1390,9 +1393,7 @@ impl Threadbear {
         let Some(id) = self.command_thread(window, cx) else {
             return;
         };
-        let until =
-            threadbear_core::sidebar::snooze_date(preset, &threadbear_core::sidebar::local_now());
-        self.snooze_row(id, until, false, window, cx);
+        self.hibernate_preset(id, preset, false, window, cx);
     }
 
     /// A thread named from outside the list: the Inbox view, with its section
@@ -2400,8 +2401,10 @@ impl Threadbear {
     }
 
     fn hibernate_menu_items(&self) -> Vec<MenuEntry> {
-        let presets =
-            threadbear_core::sidebar::snooze_presets(&threadbear_core::sidebar::local_now());
+        let presets = threadbear_core::sidebar::snooze_presets(
+            &threadbear_core::sidebar::local_now(),
+            self.settings.saved.last_hibernate_at_ms,
+        );
         let mut items: Vec<MenuEntry> = presets
             .iter()
             .filter_map(|p| {
@@ -2410,9 +2413,10 @@ impl Threadbear {
                     "evening" => Command::HibernateEvening,
                     "tomorrow" => Command::HibernateTomorrow,
                     "monday" => Command::HibernateMonday,
+                    "custom" => Command::HibernateCustom,
                     _ => return None,
                 };
-                Some(MenuEntry::item(p.title, command))
+                Some(MenuEntry::item(&p.title, command))
             })
             .collect();
         // Only while a runner restart is waiting, as the Swift menu has it.
