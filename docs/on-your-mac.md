@@ -1236,7 +1236,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   the last week; `tasks.json` remembers which it has done (`autoFillHeard`).
   Making a view on the Tasks page sends the sentence you said once, with
   your projects, tags, list names and a few task titles for each tag
-  (`tasks.parseView`); the app then filters by itself, with no model.
+  (`tasks.parseView`); the app then filters by itself, with no model,
+  including conditions joined by "or".
   It also asks for a few search words for each thread, and threads from
   before that get them in batches of 15 (title, first message and last
   reply), every 2 minutes until each has some, once.

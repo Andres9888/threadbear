@@ -242,6 +242,27 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Open task Make uploads resume after a crash"
 
   @projects.tasks @task-workspace
+  Scenario: Conditions joined by "or" show tasks matching either, and a plain chip narrows them
+    When I click "Tasks" in the activity bar
+    And I press the control "Make a view by saying what it shows"
+    And I type "in the backlog or due today" where the cursor is
+    And I press Return
+    Then the thread has 1 task control named "A task shows when any of these holds"
+    And the thread has 1 task control named "Remove List is Backlog"
+    And the thread has 1 task control named "Remove Due date is Today"
+    When I press the control "Save this view"
+    Then the thread has 1 task control named "Show In the backlog or due today in Tasks"
+    And the thread has 1 task control named "Open task Relay keys"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    And the thread has 0 task controls named "Open task Retry with backoff"
+    When I right-click the view "In the backlog or due today" in Tasks and choose "Change what it shows…"
+    And I press the control "Add a condition"
+    And I choose "Priority > Low" in the menu
+    Then the thread has 1 task control named "A task shows when any of these holds"
+    And the thread has 0 task controls named "Open task Relay keys"
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+
+  @projects.tasks @task-workspace
   Scenario: A starter view I delete stays deleted after a restart
     When I click "Tasks" in the activity bar
     Then the thread has 1 task control named "Show Up next in Tasks"

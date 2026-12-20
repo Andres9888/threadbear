@@ -348,15 +348,22 @@ type TaskView = {
   name: string;           // 1 to 40 characters
   prompt?: string;        // the sentence it was made from, up to 500
   builtin?: 'pressing';   // matches what the Tasks badge counts; filter unused
-  filter: { all: Clause[] };            // every clause holds; up to 12
+  filter: { all: (Clause | Group)[] };  // every entry holds; up to 12
   sort?: 'added' | 'oldest' | 'changed' | 'priority' | 'due';
   group?: 'none' | 'status' | 'project' | 'priority';
 };
 type Clause = { field: Field; op: 'is' | 'isNot'; values: string[] };  // 1 to 20 values, each up to 200
+type Group = { any: Clause[] };        // holds when one of its 2 to 6 clauses does
 ```
 
 A clause with `is` holds when the task matches any of its values, one with
 `isNot` when it matches none. Text values compare without case.
+
+A group joins clauses on different fields with "or": "due today or overdue,
+or urgent" is `all: [{ any: [due is [overdue, today], priority is [urgent]] }]`,
+and "only the weekend ones" adds `tag is [weekend]` beside it. Groups don't
+nest. The 12 counts entries of `all`, a group as one. A group of one clause
+is saved as that clause, and an empty one is dropped.
 
 | field | values | matches |
 |---|---|---|
@@ -375,11 +382,13 @@ A clause with `is` holds when the task matches any of its values, one with
 
 A clause whose field or op a reader doesn't know is kept as it is when the
 view is saved and ignored when matching; an unknown value matches nothing.
+In a group such a clause is kept too and never holds, and a group whose
+clauses are all unknown is ignored, as an unknown clause is.
 The filter menu's switches still apply to a view, with two exceptions so a
 view never comes up empty by a switch: done and dropped tasks show in a view
 whose `status` clause with `is` names `done` or `dropped`, and tasks an agent
 or the librarian added show in one whose `addedBy` clause with `is` names
-them. A view's `sort` and `group` are used while it is open, and changing
+them, a clause in a group as well. A view's `sort` and `group` are used while it is open, and changing
 either from the list's menus saves it on that view; All tasks and the
 project rows keep the app's own.
 
@@ -402,7 +411,10 @@ filled, runner/src/task-autofill.ts) to read the sentence, given the
 projects, the tags and list names in use and a few task titles for each tag.
 Every clause is checked against the table: one with an unknown field or op is
 dropped, values not allowed for its field are dropped, a project value must
-be a live project's id, and a clause left with no values is dropped. `name`
+be a live project's id, and a clause left with no values is dropped; a group
+is kept to 6 clauses that hold up, and one left with a single clause becomes
+it. "Or" between conditions on different fields makes a group; "or" between
+values of one field stays one clause; the rest is joined by "and". `name`
 is a few words for the left bar. `unused` are the parts of the sentence no
 clause covers, in the user's words, for the app to show ("Couldn't use:
 …"). `view` is left out, with `reason` in plain words, when no model can

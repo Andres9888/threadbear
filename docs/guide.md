@@ -1698,7 +1698,9 @@ A view is a list you make by saying what it shows. Click **New view**, say
 or type something like "high priority with no due date" and press Return.
 Its conditions come up as chips above the matching tasks: click **is** to
 make it **is not**, click the values to pick others, × to take one away,
-or **＋** to add one. Name it and press **Save**. A line in amber says what
+or **＋** to add one. "Due today or urgent" makes two chips in one outline
+joined by **or**: a task shows if either holds. **Or…** on a chip's menu adds
+another choice beside it. Name it and press **Save**. A line in amber says what
 couldn't be used. Right-click a view to rename it, change what it shows,
 duplicate or delete it, and drag views up or down to reorder them. While
 a view is open, the sort and grouping you pick are its own. You start with

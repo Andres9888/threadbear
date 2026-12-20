@@ -1466,7 +1466,8 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   answer = JSON.stringify({ name: 'A very long name for a view that keeps going on and on', filter: { all: Array.from({ length: 15 }, () => ({ field: 'title', op: 'is', values: Array.from({ length: 25 }, (_, i) => `w${i}`) })) } });
   const capped = (await parseView(deps, 'lots')).view!;
   assert.equal(capped.filter.all.length, 12);
-  assert.equal(capped.filter.all[0].values.length, 20);
+  const first = capped.filter.all[0];
+  assert.equal('values' in first ? first.values.length : 0, 20);
   assert.equal(capped.name, 'A very long name for a view that keeps');
   assert.deepEqual((await parseView(deps, 'lots')).unused, [], 'no unused key reads as none');
 
@@ -1489,6 +1490,33 @@ test("a saved view's sentence becomes a filter the model can't stretch past the 
   assert.match(out.reason ?? '', /no room/);
   assert.deepEqual(await parseView({ ...deps, generate: undefined }, 'high priority'), { unused: [], reason: 'No model is set up on this runner to read that.' });
   assert.equal(readViewAnswer({ filter: { all: [] }, group: 'status' }, 'by status', ctx).view?.group, 'status', 'a grouping alone is a view');
+});
+
+test('"or" between fields reads as a group inside all, checked like any clause, and a malformed group comes to what holds up', () => {
+  const ctx = { projects: [{ id: 'p1', title: 'Threadbear' }], lists: listViewLists([]), tags: ['weekend'] };
+  const due = { field: 'due', op: 'is', values: ['overdue', 'today'] };
+  const urgent = { field: 'priority', op: 'is', values: ['urgent'] };
+  const weekend = { field: 'tag', op: 'is', values: ['weekend'] };
+  const said = 'urgent tasks, so things due today or overdue or with the urgent priority flag';
+  assert.match(buildViewSystem(ctx), /"or" between conditions on different fields makes one group/);
+  assert.deepEqual(readViewAnswer({ name: 'Urgent', filter: { all: [{ any: [due, urgent] }] }, unused: [] }, said, ctx), {
+    view: { name: 'Urgent', filter: { all: [{ any: [due, urgent] }] } },
+    unused: [],
+  });
+  // A group beside a plain clause: (overdue or urgent) and weekend.
+  assert.deepEqual(readViewAnswer({ name: 'W', filter: { all: [{ any: [due, urgent] }, weekend] } }, 'overdue or urgent, but only weekend ones', ctx).view?.filter, { all: [{ any: [due, urgent] }, weekend] });
+  // Its clauses are checked as plain ones are, and a group keeps 6.
+  const bad = { field: 'colour', op: 'is', values: ['red'] };
+  const checked = readViewAnswer({ name: 'U', filter: { all: [{ any: [bad, { ...urgent, values: ['urgent', 'critical'] }, due, ...Array.from({ length: 8 }, () => weekend)] }] } }, said, ctx).view?.filter.all[0];
+  assert.ok(checked && 'any' in checked);
+  assert.deepEqual(checked.any.slice(0, 2), [urgent, due]);
+  assert.equal(checked.any.length, 6);
+  // One clause left is that clause; none, or not a list, is nothing; a group in a group doesn't hold up.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ any: [urgent, { field: 'due', op: 'is', values: ['someday'] }] }, { any: 'x' }, { any: [{ any: [due, urgent] }] }, weekend] } }, said, ctx).view?.filter, { all: [urgent, weekend] });
+  // A whole filter of {"any": [...]} is read as that one group.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [due, urgent] } }, said, ctx).view?.filter, { all: [{ any: [due, urgent] }] });
+  // Nothing usable: no view.
+  assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ any: ['x', { field: 'tag', op: 'is', values: ['cats'] }] }] }, unused: ['cats'] }, said, ctx), { unused: ['cats'], reason: 'Nothing in that could be made into a filter.' });
 });
 
 test('tasks.parseView refuses empty or overlong text, says when there is no model, and is unknown with Tasks off', async () => {

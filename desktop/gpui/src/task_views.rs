@@ -18,7 +18,7 @@ use threadbear_core::project_tasks::{ProjectTask, Status};
 use threadbear_core::task_badge::Rules;
 use threadbear_core::task_view::Show;
 use threadbear_core::task_views::{
-    self as views, Clock, Condition, Field, Op, ParsedView, TaskView, ViewFilter,
+    self as views, At, Clause, Clock, Condition, Field, Op, ParsedView, TaskView, ViewFilter,
 };
 
 /// What the page is filtered by, resolved: a view (or the draft being
@@ -149,12 +149,14 @@ pub(crate) enum ViewAction {
     Change(String),
     Duplicate(String),
     Delete(String),
-    FlipOp(usize),
+    FlipOp(At),
     /// A value ticked on a chip's menu, and where that menu was, to open it
     /// again there.
-    ToggleValue(usize, String, Point<Pixels>),
-    RemoveClause(usize),
+    ToggleValue(At, String, Point<Pixels>),
+    RemoveClause(At),
     AddClause(Field, String),
+    /// A chip's Or…: another condition either of which will do.
+    AddChoice(At, Field, String),
 }
 
 /// A view row picked up to move it.
@@ -658,7 +660,7 @@ impl Threadbear {
     /// the last value went and took its condition with it.
     fn reopen_value_menu(
         &mut self,
-        at: usize,
+        at: At,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -693,13 +695,29 @@ impl Threadbear {
             ViewAction::Delete(id) => self.delete_view(&id, cx),
             ViewAction::FlipOp(at) => self.change_draft(cx, |f| f.flip_op(at)),
             ViewAction::ToggleValue(at, value, position) => {
+                let count = |this: &Self| {
+                    this.tasks
+                        .page
+                        .edit
+                        .find_draft()
+                        .map(|d| d.filter.conditions().count())
+                };
+                let before = count(self);
                 self.change_draft(cx, |f| f.toggle_value(at, &value));
-                self.reopen_value_menu(at, position, window, cx);
+                // A condition gone moves the others along: no menu then.
+                if count(self) == before {
+                    self.reopen_value_menu(at, position, window, cx);
+                }
             }
             ViewAction::RemoveClause(at) => self.change_draft(cx, |f| f.remove(at)),
             ViewAction::AddClause(field, value) => {
                 self.change_draft(cx, |f| {
                     f.add(field, &value);
+                });
+            }
+            ViewAction::AddChoice(at, field, value) => {
+                self.change_draft(cx, |f| {
+                    f.add_choice(at, field, &value);
                 });
             }
         }
@@ -991,7 +1009,7 @@ impl Threadbear {
             .join(", ")
     }
 
-    fn value_menu(&self, at: usize, c: &Condition, position: Point<Pixels>) -> Vec<MenuRow> {
+    fn value_menu(&self, at: At, c: &Condition, position: Point<Pixels>) -> Vec<MenuRow> {
         let mut values = self.list_field_values(c.field);
         for v in &c.values {
             if !values.contains(v) {
@@ -1011,10 +1029,44 @@ impl Threadbear {
                 )
                 .checked(ticked)
             })
+            .chain(
+                self.has_room_for_choice(at)
+                    .then(|| {
+                        vec![
+                            MenuRow::separator(),
+                            MenuRow::submenu(
+                                "Or…",
+                                "plus",
+                                self.add_condition_menu(|field, v| {
+                                    ViewAction::AddChoice(at, field, v)
+                                }),
+                            ),
+                        ]
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .collect()
     }
 
-    fn add_condition_menu(&self) -> Vec<MenuRow> {
+    /// Whether the draft's group at `at` (or its plain chip) can take
+    /// another choice.
+    fn has_room_for_choice(&self, at: At) -> bool {
+        match self
+            .tasks
+            .page
+            .edit
+            .find_draft()
+            .and_then(|d| d.filter.all.get(at.entry))
+        {
+            Some(Clause::Group(g)) => g.any.len() < views::GROUP_MAX,
+            Some(Clause::Known(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// The fields, each with its values: ＋'s menu, and a chip's Or….
+    fn add_condition_menu(&self, act: impl Fn(Field, String) -> ViewAction) -> Vec<MenuRow> {
         Field::PICKABLE
             .into_iter()
             .map(|field| {
@@ -1025,9 +1077,7 @@ impl Threadbear {
                         MenuRow::item(
                             self.describe_value(field, &v),
                             field.symbol(),
-                            MenuAction::ProjectTask(TaskMenuAction::View(ViewAction::AddClause(
-                                field, v,
-                            ))),
+                            MenuAction::ProjectTask(TaskMenuAction::View(act(field, v))),
                         )
                     })
                     .collect();
@@ -1050,12 +1100,11 @@ impl Threadbear {
             .child(text)
     }
 
-    fn render_condition_chip(
-        &self,
-        at: usize,
-        c: &Condition,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_condition_chip(&self, at: At, c: &Condition, cx: &mut Context<Self>) -> AnyElement {
+        let at_id = match at.choice {
+            Some(choice) => format!("{}-{choice}", at.entry),
+            None => at.entry.to_string(),
+        };
         let values = self.describe_values(c);
         let (op_word, other) = match (c.field, c.op) {
             (Field::Title, Op::Is) => ("contains", "doesn't contain"),
@@ -1067,20 +1116,34 @@ impl Threadbear {
         let secondary = style::secondary_text(cx);
         let label = c.field.label();
         let field = self
-            .chip_part(format!("view-chip-{at}-field"), label.to_owned(), true, cx)
+            .chip_part(
+                format!("view-chip-{at_id}-field"),
+                label.to_owned(),
+                true,
+                cx,
+            )
             .text_color(secondary);
         let op = tipped(
-            self.chip_part(format!("view-chip-{at}-op"), op_word.to_owned(), false, cx)
-                .text_color(secondary)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover)),
+            self.chip_part(
+                format!("view-chip-{at_id}-op"),
+                op_word.to_owned(),
+                false,
+                cx,
+            )
+            .text_color(secondary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover)),
             format!("{label} {op_word}: make it {other}"),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.run_view_action(ViewAction::FlipOp(at), window, cx);
         }));
-        let value_part =
-            self.chip_part(format!("view-chip-{at}-values"), values.clone(), false, cx);
+        let value_part = self.chip_part(
+            format!("view-chip-{at_id}-values"),
+            values.clone(),
+            false,
+            cx,
+        );
         // Title text comes from the sentence only.
         let value = if c.field == Field::Title {
             value_part.into_any_element()
@@ -1097,10 +1160,15 @@ impl Threadbear {
             .into_any_element()
         };
         let remove = tipped(
-            self.chip_part(format!("view-chip-{at}-remove"), "×".to_owned(), false, cx)
-                .text_color(secondary)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover)),
+            self.chip_part(
+                format!("view-chip-{at_id}-remove"),
+                "×".to_owned(),
+                false,
+                cx,
+            )
+            .text_color(secondary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover)),
             format!("Remove {label} {op_word} {values}"),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1119,6 +1187,43 @@ impl Threadbear {
             .child(value)
             .child(remove)
             .into_any_element()
+    }
+
+    /// An "or" group: its chips in one outline, a dim "or" between them.
+    fn render_or_group(
+        &self,
+        entry: usize,
+        filter: &ViewFilter,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut group = h_flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .p(px(3.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(style::hairline(cx));
+        let chips = filter.conditions().filter(|(at, _)| at.entry == entry);
+        for (n, (at, c)) in chips.enumerate() {
+            if n > 0 {
+                group = group.child(
+                    crate::highlights::tipped_as(
+                        div()
+                            .id(SharedString::from(format!("view-chip-{entry}-or-{n}")))
+                            .px(px(2.))
+                            .text_size(px(style::size::DETAIL))
+                            .text_color(style::secondary_text(cx)),
+                        "A task shows when any of these holds",
+                        Role::GenericContainer,
+                    )
+                    .child("or"),
+                );
+            }
+            group = group.child(self.render_condition_chip(at, c, cx));
+        }
+        group.into_any_element()
     }
 
     /// The draft at the top of the main pane: its title and count, its
@@ -1142,10 +1247,18 @@ impl Threadbear {
             .and_then(|id| self.find_task_view(id))
             .map_or_else(|| "New view".to_owned(), |v| v.name.clone());
         let mut chips = h_flex().w_full().flex_wrap().gap(px(6.));
-        for (at, c) in draft.view.filter.conditions() {
-            chips = chips.child(self.render_condition_chip(at, c, cx));
+        for (entry, clause) in draft.view.filter.all.iter().enumerate() {
+            match clause {
+                Clause::Known(c) => {
+                    chips = chips.child(self.render_condition_chip(At::plain(entry), c, cx));
+                }
+                Clause::Group(_) => {
+                    chips = chips.child(self.render_or_group(entry, &draft.view.filter, cx));
+                }
+                Clause::Unknown(_) => {}
+            }
         }
-        let menu = self.add_condition_menu();
+        let menu = self.add_condition_menu(ViewAction::AddClause);
         let hover = style::hover_fill(cx);
         let can_add = draft.view.filter.all.len() < views::CLAUSES_MAX;
         let add_chip = tipped(

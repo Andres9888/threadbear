@@ -4691,10 +4691,34 @@ const PARSED_VIEWS = {
   ] } }, unused: ['due by friday'] },
   'everything by project': { view: { name: 'By project', filter: { all: [] }, group: 'project' }, unused: [] },
 };
+// Parts a sentence joined by " or " can be made of, for an or-group.
+const VIEW_PARTS = {
+  'in the backlog': { field: 'list', value: 'Backlog' },
+  'due today': { field: 'due', value: 'today' },
+  'overdue': { field: 'due', value: 'overdue' },
+  'urgent': { field: 'priority', value: 'urgent' },
+  'high priority': { field: 'priority', value: 'high' },
+};
+// "in the backlog or due today": parts on one field are one clause, and
+// two fields or more make a group, `{ any: [...] }`. Null when a part
+// isn't known.
+function parseOrView(said) {
+  const parts = said.split(' or ').map((p) => VIEW_PARTS[p.trim()]);
+  if (parts.length < 2 || parts.some((p) => !p)) return null;
+  const clauses = [];
+  for (const { field, value } of parts) {
+    const same = clauses.find((c) => c.field === field);
+    if (same) same.values.push(value);
+    else clauses.push({ field, op: 'is', values: [value] });
+  }
+  const filter = { all: clauses.length > 1 ? [{ any: clauses }] : clauses };
+  return { view: { name: said.charAt(0).toUpperCase() + said.slice(1), filter }, unused: [] };
+}
 function parseView(text) {
   const said = typeof text === 'string' ? text.trim() : '';
   if (!said || said.length > 500) throw rpcError(-32602, 'Say what the view shows, in 1 to 500 characters.');
-  const known = PARSED_VIEWS[said.toLowerCase().replace(/[.!?]+$/, '')];
+  const key = said.toLowerCase().replace(/[.!?]+$/, '');
+  const known = PARSED_VIEWS[key] ?? parseOrView(key);
   return known ? structuredClone(known) : { unused: [], reason: 'Nothing in that could be read as a filter.' };
 }
 
