@@ -3,6 +3,7 @@
 //! and the Edit menu's Transformations. The Mac's spell checker
 //! (`gpui/src/text_services.rs`) finds the words; this decides what's done
 //! with what it found, so it's tested without a Mac.
+use std::cmp::Reverse;
 use std::ops::Range;
 
 /// What the spell checker found, by kind (NSTextCheckingType).
@@ -126,16 +127,24 @@ pub fn substitutions(found: &[Found], caret: usize, typed: char) -> Vec<Substitu
             })
         })
         .collect();
-    // A replacement and a correction of the same word: the replacement, as
-    // the Mac does it.
-    out.sort_by(|a, b| {
-        b.range
-            .start
-            .cmp(&a.range.start)
-            .then((b.kind == Kind::Replacement).cmp(&(a.kind == Kind::Replacement)))
-    });
-    out.dedup_by(|later, earlier| later.range == earlier.range);
-    out
+    // Overlapping ones can't all be made (the second would be made at a
+    // range the first has moved), so one stays: a replacement over a
+    // correction, as the Mac does it, otherwise the wider (a several-word
+    // replacement over a correction of its last word), otherwise the first
+    // the checker gave. Ones that only touch (a dash ending where a quote
+    // was just typed) don't overlap, so both stay.
+    out.sort_by_key(|s| (s.kind != Kind::Replacement, Reverse(s.range.len())));
+    let mut kept: Vec<Substitution> = Vec::with_capacity(out.len());
+    for s in out {
+        if kept
+            .iter()
+            .all(|k| k.range.end <= s.range.start || s.range.end <= k.range.start)
+        {
+            kept.push(s);
+        }
+    }
+    kept.sort_by_key(|s| Reverse(s.range.start));
+    kept
 }
 
 /// Where each of `subs` (as `substitutions` gives them, last first) ends up
@@ -603,6 +612,59 @@ mod tests {
         // Whichever order the checker gave them in.
         let f = [f[1].clone(), f[0].clone()];
         assert_eq!(substitutions(&f, 4, ' ')[0].kind, Kind::Replacement);
+    }
+
+    #[test]
+    fn overlapping_substitutions_keep_one() {
+        let made = |text: &str, f: &[Found], caret: usize| {
+            let mut out = text.to_owned();
+            for s in substitutions(f, caret, ' ') {
+                out.replace_range(s.range, &s.with);
+            }
+            out
+        };
+        // "ab " typed: two corrections ending at "ab"'s end. The wider.
+        let f = [
+            found(1..2, Kind::Correction, Some("yy")),
+            found(0..2, Kind::Correction, Some("xy")),
+        ];
+        assert_eq!(subs(&f, 3, ' '), vec![(0..2, "xy".to_owned())]);
+        assert_eq!(made("ab ", &f, 3), "xy ");
+        // A several-word replacement and a correction of its last word.
+        let f = [
+            found(3..5, Kind::Correction, Some("by")),
+            found(0..5, Kind::Replacement, Some("bye bye")),
+        ];
+        assert_eq!(made("bb bt ", &f, 6), "bye bye ");
+        // A replacement wins even where the correction's wider.
+        let f = [
+            found(0..5, Kind::Correction, Some("tree")),
+            found(3..5, Kind::Replacement, Some("three")),
+        ];
+        assert_eq!(subs(&f, 6, ' '), vec![(3..5, "three".to_owned())]);
+        // A tie, the same word: the replacement, in either order.
+        for f in [
+            [
+                found(0..3, Kind::Correction, Some("omg")),
+                found(0..3, Kind::Replacement, Some("on my way")),
+            ],
+            [
+                found(0..3, Kind::Replacement, Some("on my way")),
+                found(0..3, Kind::Correction, Some("omg")),
+            ],
+        ] {
+            assert_eq!(made("omw ", &f, 4), "on my way ");
+        }
+        // Ones that don't overlap all stay, last first: "a--" with a quote
+        // typed after it.
+        let f = [
+            found(1..3, Kind::Dash, Some("—")),
+            found(3..4, Kind::Quote, Some("“")),
+        ];
+        assert_eq!(
+            subs(&f, 4, '"'),
+            vec![(3..4, "“".to_owned()), (1..3, "—".to_owned())]
+        );
     }
 
     #[test]
@@ -1224,21 +1286,12 @@ mod tests {
             fn ranges_after_says_where_they_land((text, subs) in apart()) {
                 made(&text, &subs)?;
             }
-        }
-
-        proptest! {
-            #![proptest_config(config())]
 
             /// Overlapping substitutions can't all land: the second is made
-            /// at a range the first has moved. `dedup_by` drops only equal
-            /// ranges, so two that end at the word's end but start apart
-            /// both stay: in "ab " (caret 3, a space typed), a correction
-            /// of 1..2 to "yy" and one of 0..2 to "xy" make "xyy ". Only
-            /// if the Mac's checker can hand back such a pair (a
-            /// several-word text replacement and a correction of its last
-            /// word, say), which isn't known.
+            /// at a range the first has moved (in "ab ", a correction of
+            /// 1..2 to "yy" and one of 0..2 to "xy" made "xyy "). So
+            /// `substitutions` keeps one of any that overlap.
             #[test]
-            #[ignore = "substitutions keeps overlapping ranges that end together; whether the Mac's checker gives such pairs is unknown"]
             fn substitutions_never_overlap((_text, caret, typed, found) in typed_case()) {
                 let subs = substitutions(&found, caret, typed);
                 prop_assert!(disjoint(&subs), "{subs:?}");
