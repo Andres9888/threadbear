@@ -13,7 +13,7 @@ import { RunnerClient } from '../../src/client.ts';
 import { readRunnerJson, readToken, writeRunnerJson } from '../../src/config.ts';
 import { nullLogger } from '../../src/log.ts';
 import { runnerArchive } from '../../src/archive-access.ts';
-import { threadKey } from '../../src/rpc-auth.ts';
+import { RunnerNotProvedError, threadKey } from '../../src/rpc-auth.ts';
 import { GATED_READS, CallerGate } from '../../src/rpc-gate.ts';
 import { Scheduler, scheduleMethods } from '../../src/schedules.ts';
 import type { PermissionMode } from '../../src/protocol.ts';
@@ -1249,7 +1249,8 @@ test("tb runner's check: can't tell is refused, a thread needs its own runner to
     // couldn't finish) is no answer, even from a terminal by its parents: an
     // orphaned tb has none (Gemini's review).
     const busy = Object.assign(new Error('Unexpected server response: 503'), { code: undefined });
-    const quick = { ...terminal, retryMs: 3000, sleep: async () => {} };
+    let clock = 0;
+    const quick = { ...terminal, retryMs: 3000, now: () => clock, sleep: async (ms: number) => void (clock += ms) };
     assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => { throw busy; } })) ?? '', /didn't answer/);
     const dropped = { call: async () => { throw new Error("connection closed (4503): the runner couldn't tell which process this is; try again"); }, close: () => {} } as unknown as RunnerClient;
     assert.match((await ownerOnly(cfg, {}, { ...quick, connect: async () => dropped })) ?? '', /didn't answer/);
@@ -1260,6 +1261,15 @@ test("tb runner's check: can't tell is refused, a thread needs its own runner to
     assert.equal(tries, 3);
     tries = 0;
     assert.equal(await ownerOnly(cfg, {}, { ...quick, connect: async () => { if (++tries < 2) throw busy; return answers; } }), undefined);
+    for (const code of ['ECONNRESET', 'EPIPE']) {
+      tries = 0;
+      assert.equal(await ownerOnly(cfg, {}, { ...quick, connect: async () => { if (++tries < 2) throw Object.assign(new Error(code), { code }); return answers; } }), undefined, code);
+    }
+    const waits: number[] = [];
+    const start = clock;
+    assert.match((await ownerOnly(cfg, {}, { ...quick, retryMs: 12_000, connect: async (_u, _t, o) => { waits.push(o.authTimeoutMs!); clock += o.authTimeoutMs!; throw new RunnerNotProvedError('late', { timedOut: true }); } })) ?? '', /didn't answer/);
+    assert.deepEqual(waits, [5000, 5000, 1250]);
+    assert.equal(clock - start, 12_000);
     // A refusal that isn't a hiccup isn't asked twice.
     tries = 0;
     const refused = { call: async () => { tries++; throw new Error('connection closed (4403): caller does not match its process'); }, close: () => {} } as unknown as RunnerClient;
