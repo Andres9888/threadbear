@@ -1686,6 +1686,69 @@ mod tests {
         assert_eq!(views[2].id, "v_own0000");
     }
 
+    /// The cases the iPhone and the website run too
+    /// (shared/cases/task-views.json), so the three copies can't drift.
+    #[test]
+    fn shared_cases_match() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/cases/task-views.json"
+        );
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rules = Rules::default();
+        let mut wrong: Vec<String> = Vec::new();
+        let mut ran = 0;
+        for case in file["cases"].as_array().unwrap() {
+            if case["differs"].get("desktop").is_some() {
+                continue;
+            }
+            ran += 1;
+            let name = case["name"].as_str().unwrap();
+            let Some(view) = crate::wire::read::<TaskView>(case["view"].clone()) else {
+                wrong.push(format!("{name}: the view didn't read"));
+                continue;
+            };
+            if case.get("task").is_none() {
+                let got = json!({
+                    "showsClosed": view.shows_closed(),
+                    "showsAgentAdded": view.shows_agent_added(),
+                });
+                if got != case["expect"] {
+                    wrong.push(format!("{name}: got {got}"));
+                }
+                continue;
+            }
+            let Some(task) = decode_list(&json!([case["task"]])).pop() else {
+                wrong.push(format!("{name}: the task didn't read"));
+                continue;
+            };
+            let status = match case["status"].as_str().unwrap() {
+                "needsYou" => Status::NeedsYou,
+                "doing" => Status::Doing,
+                "waiting" => Status::Waiting,
+                "todo" => Status::Todo,
+                "done" => Status::Done,
+                "dropped" => Status::Dropped,
+                other => panic!("{name}: unknown status {other}"),
+            };
+            let now = chrono::DateTime::parse_from_rfc3339(case["now"].as_str().unwrap()).unwrap();
+            let clock = Clock {
+                now_ms: now.timestamp_millis(),
+                zone: *now.offset(),
+            };
+            let got = view.matches(&task, status, &clock, &rules);
+            if Some(got) != case["expect"].as_bool() {
+                wrong.push(format!("{name}: got {got}"));
+            }
+        }
+        assert!(ran > 200, "only {ran} cases ran");
+        assert!(
+            wrong.is_empty(),
+            "{} of {ran} wrong: {wrong:#?}",
+            wrong.len()
+        );
+    }
+
     #[test]
     fn pressing_follows_the_badge_rules() {
         let views = starter_views([]);
