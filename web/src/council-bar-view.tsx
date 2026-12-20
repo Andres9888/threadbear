@@ -27,20 +27,20 @@ export function CouncilStageBar({ token, threadId, bar }: { token: string; threa
             {i > 0 ? <span className={`council-line ${mark === 'ahead' ? '' : 'lit'}`} /> : null}
             <span className={`council-step ${mark}`}>
               <span className="council-dot" />
-              {stageLabel(bar, i)}
+              <span className="council-label">{stageLabel(bar, i)}</span>
             </span>
           </Fragment>
         ))}
       </div>
-      <div className="council-meta">
-        <div className="council-who">
+      <div className="council-who">
           {bar.models.map((model, i) => (
             <span key={i} className="council-model">
               <span className={`council-mark ${model.active ? 'run' : model.out ? 'off' : 'ok'}`} />
               {model.status}
             </span>
           ))}
-        </div>
+      </div>
+      <div className="council-meta">
         <span className="council-when">{pendingWords(bar, standing) ?? soFar(bar, now)}</span>
         {bar.canFinish || standing === 'finish' ? (
           <button type="button" className="btn council-btn" disabled={locked} title={FINISH_TIP} aria-label={FINISH_TIP} onClick={() => press('finish')}>

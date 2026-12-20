@@ -74,9 +74,9 @@ impl Composer {
                 steps = steps.child(
                     div()
                         .flex_1()
-                        .min_w(px(20.))
+                        .min_w(px(6.))
                         .h(px(2.))
-                        .mx(px(10.))
+                        .mx(px(6.))
                         .bg(if lit { green } else { hairline }),
                 );
             }
@@ -86,14 +86,16 @@ impl Composer {
                 StageMark::Ahead => (None, tertiary, tertiary),
             };
             let dot = div()
+                .flex_none()
                 .size(px(10.))
                 .rounded_full()
                 .border_2()
                 .border_color(edge)
                 .when_some(fill, |d, f| d.bg(f));
             steps = steps.child(
+                // A narrow window shortens the labels rather than run off the edge.
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
                     .gap(px(6.))
                     .items_center()
                     .text_color(text)
@@ -101,13 +103,13 @@ impl Composer {
                         s.font_weight(FontWeight::SEMIBOLD)
                     })
                     .child(dot)
-                    .child(bar.label(i)),
+                    .child(div().min_w_0().truncate().child(bar.label(i))),
             );
         }
 
+        // The model lines wrap onto more lines, never under the buttons.
         let models = h_flex()
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .flex_wrap()
             .gap_x(px(14.))
             .gap_y(px(4.))
@@ -120,6 +122,7 @@ impl Composer {
                     green
                 };
                 h_flex()
+                    .flex_none()
                     .gap(px(6.))
                     .items_center()
                     .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
@@ -170,13 +173,14 @@ impl Composer {
                 .role(Role::Group)
                 .aria_label("Council progress")
                 .child(steps)
+                .child(models)
+                // The minutes on the left and the buttons on the right, a row of their own.
                 .child(
                     h_flex()
                         .w_full()
-                        .gap(px(12.))
+                        .gap(px(8.))
                         .items_center()
-                        .child(models)
-                        .child(div().flex_none().text_color(tertiary).child(when))
+                        .child(div().flex_1().min_w_0().text_color(tertiary).child(when))
                         .children(finish)
                         .child(stop),
                 )
