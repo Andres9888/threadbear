@@ -385,9 +385,15 @@ agent.
   agent: <why>" (or "... agent on its own: <why>"), then the note naming
   who sits, and the tool's result tells the agent to end its turn. When
   that turn ends the thread waits as it does after `/council`. The
-  runner reads the user's own messages of that turn from the thread's
-  events: if one names a council (the word, `/council` partway through a
-  message, the chip's message below), the council is the user's.
+  runner reads what the user said last from the thread's events: their
+  latest message and any others of its turn, since the thread's previous
+  "Council · starting" note (or since it began), so a turn the agent's
+  own work started (a move's `then`, a wake-up) still counts the user's
+  request before it. Messages from the agent or another thread
+  (`sentByAgent`), and the runner's and schedules' (`origin`, save a
+  schedule's line in the user's own voice), are never the user's. If one of theirs names a council (the word, `/council`
+  partway through a message, the chip's message below), the council is
+  the user's.
   Otherwise it is the agent's own, and the runner allows one of those
   between two of the user's messages (`runner.json` `councilOwnLimit`
   raises it), refusing the next with words for the agent to pass on.

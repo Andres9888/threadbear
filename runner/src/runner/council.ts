@@ -51,7 +51,7 @@ import { keptForPool, labOfModel, paidPerToken, reviewMode, reviewPicker } from 
 import {
   COUNCIL_ANSWER_CHARS, COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_EXPERIMENT, COUNCIL_FACTS, COUNCIL_LABEL, COUNCIL_MEASURE_MS, COUNCIL_PICK_MS,
   COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM, COUNCIL_ASKED_REASON, COUNCIL_OWN_LIMIT,
-  askedNotice, askedQuestion, askedStarted, councilAskAction, ownCouncilRefusal,
+  askedNotice, askedQuestion, askedStarted, COUNCIL_STARTING, councilAskAction, ownCouncilRefusal,
   addCouncilFact, attackBrief, beginAttack, beginEvidence, chairBrief, closeCouncilWork, councilActions, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilTakesFacts,
   councilThreads, councilTookMs, councilWorked, cutOffWhy, finishCouncilEarly,
   bestReply, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, joinNames, measureBrief, moveCouncil, nextCouncilStep, noteAsked, parseCouncilCommand, pickBrief, pickSeats, scriptBrief,
@@ -188,7 +188,7 @@ export const councilPart = {
       say(`A council needs logins with room on at least two labs, and this folder has ${candidates.length ? `only ${candidates[0].lab}` : 'none'}. Usage shows each login's limits.`);
       return done();
     }
-    say('Council · starting: each seat gets its own copy of this folder.');
+    say(`${COUNCIL_STARTING}: each seat gets its own copy of this folder.`);
     const started = this.clock.now();
     return this.startCouncil(st, cmd.question, candidates).then(
       (note) => {
@@ -224,8 +224,9 @@ export const councilPart = {
   // ask_council: the thread's own agent puts a question to a council, in
   // the turn it is running. The same run /council starts, with the same
   // refusals, seats and limits. `userAsked`: the user named a council in
-  // what they said this turn, which the tool reads from the thread's
-  // events, so it is theirs. Otherwise it is the agent's own, and those
+  // what they said last (their latest message, since the thread's previous
+  // council), which the tool reads from the thread's events, so it is
+  // theirs. Otherwise it is the agent's own, and those
   // are counted on the record since the user's last message
   // (rec.councilOwn) and refused past ownLimit. Resolves to what the agent
   // is told. When its turn ends the thread waits on the council
@@ -251,7 +252,7 @@ export const councilPart = {
     const candidates = this.councilCandidates(rec);
     if (candidates.length < 2) refuse(`Not started: a council needs logins with room on at least two labs, and this folder has ${candidates.length ? `only ${candidates[0].lab}` : 'none'}. Tell the user; Usage shows each login's limits.`);
     const why = oneLine(ask.why, 300);
-    this.emit(st, { type: 'system.note', text: `Council · starting, asked by this thread's agent${own ? ' on its own' : ''}: ${why} Each seat gets its own copy of this folder.` }, turn!.turnId);
+    this.emit(st, { type: 'system.note', text: `${COUNCIL_STARTING}, asked by this thread's agent${own ? ' on its own' : ''}: ${why} Each seat gets its own copy of this folder.` }, turn!.turnId);
     if (own) rec.councilOwn = (rec.councilOwn ?? 0) + 1;
     this.markDirty(st);
     let note: string;

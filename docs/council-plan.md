@@ -120,10 +120,18 @@ later that day.
   message from the runner hands the agent the answer and starts its
   turn. Claude Code shows a deferred tool by name only, so a line in the
   tool server's instructions says when to call it.
-- **Whose council it is, and the agent's cap.** The runner reads the
-  user's own messages of the turn from the thread's events. If one names
-  a council (the word, `/council` partway through a message, the chip's
-  message), it is the user's and always allowed. Otherwise it is the
+- **Whose council it is, and the agent's cap.** The runner reads what
+  the user said last from the thread's events: their latest message, and
+  any others of that message's turn, since the thread's previous council
+  started (or since it began). If one names a council (the word,
+  `/council` partway through a message, the chip's message), it is the
+  user's and always allowed. Not only this turn's: the agent's work for
+  what the user asked can run on into a turn of its own (its move's
+  `then`, a wake-up from its own job), which holds only its words. On
+  20 Dec Mike asked to "get back to the council", the agent moved the
+  thread and asked in the turn its `then` started, and the council was
+  counted as its own. A message from the agent or another thread, and
+  the runner's wake-ups, are never the user's. Otherwise it is the
   agent's own, counted on the thread's record since the user's last
   message, and refused past one (`runner.json` `councilOwnLimit`), with
   words the agent can pass on. Nothing the agent passes to the tool
@@ -302,8 +310,8 @@ Where it departs from the plan below, and why:
   on, and an agent that was only asked to ask ends its turn with the
   choice.
 - **Whose council it is comes from one word.** The runner counts a
-  council as the user's when their message this turn has the word
-  "council" in it. It can't read intent, and an agent can't write the
+  council as the user's when their latest message (since the thread's
+  previous council) has the word "council" in it. It can't read intent, and an agent can't write the
   user's messages, so that is the line the cap stands on. A user who
   mentions a council in passing lets the agent start one that turn.
 - **The chip shows only on a card with a choice**, not in every thread.

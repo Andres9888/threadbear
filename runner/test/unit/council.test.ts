@@ -1402,6 +1402,49 @@ test("council: an agent's own council is one between the user's messages, and th
   assert.ok((await rt.call('ask_council', { question: 'Which design is better, e or f?', why: 'Three.' })).failed);
 });
 
+// 20 Dec 2026: Mike asked to "get back to the council", the agent moved the
+// thread with a `then`, and called ask_council in the turn that message
+// started. That turn held only the agent's own words, so the council was
+// counted as the agent's and used up its one.
+test("council: the user's latest message names a council, and the agent asks in a later turn of its own: still the user's", async () => {
+  const h = setup({ grok: true });
+  const id = await asker(h);
+  h.runner.send(id, 'Can you get back to the council and make sure they thought about forks?');
+  await tick();
+  reply(h, id, 'Moving to the repo first.');
+  await tick();
+  h.runner.send(id, '[Sent by the agent before moving to /tmp/repo]\n\nPut the forks question to the council with ask_council.');
+  await tick();
+  const started = await (await tools(h, id)).call('ask_council', { question: 'Does the design hold up for forks of the repo?', why: 'The user asked for the council.' });
+  assert.ok(!started.failed, started.text);
+  assert.deepEqual(h.rec(id).council!.by, { why: 'The user asked for the council.' }, "the user's own");
+  assert.equal(h.rec(id).councilOwn, undefined);
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+  reply(h, id, 'Done.');
+  await tick();
+  // The council it named has been: a later one in a turn of the agent's own is its own.
+  h.runner.send(id, '[Sent by the agent before moving to /tmp/other]\n\nCarry on.');
+  await tick();
+  const later = await (await tools(h, id)).call('ask_council', { question: 'Which cache is better for forks, c or d?', why: 'Costly to reverse.' });
+  assert.ok(!later.failed, later.text);
+  assert.equal(h.rec(id).council!.by?.own, true);
+  h.runner.stopCouncil(h.runner.threads.get(id)!, 'test');
+
+  // The agent's own message naming a council, with no word of the user's: its own.
+  const o = setup({ grok: true });
+  const oid = await asker(o);
+  o.runner.send(oid, 'Which design is better, a or b?');
+  await tick();
+  reply(o, oid, 'Moving to the repo first.');
+  await tick();
+  o.runner.send(oid, '[Sent by the agent before moving to /tmp/repo]\n\nAsk the council which design is better.');
+  await tick();
+  const own = await (await tools(o, oid)).call('ask_council', { question: 'Which design is better, a or b?', why: 'Costly to reverse.' });
+  assert.ok(!own.failed, own.text);
+  assert.deepEqual(o.rec(oid).council!.by, { why: 'Costly to reverse.', own: true });
+  assert.equal(o.rec(oid).councilOwn, 1);
+});
+
 test('council: ask_council is offered only while the experiment is on, and the chip shows on a card with a choice', async () => {
   const off = setup({ on: false });
   const offId = await asker(off);

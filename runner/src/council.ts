@@ -1313,12 +1313,17 @@ export function councilActions(c: CouncilRecord | undefined): Action[] {
 // user's messages. runner.json `councilOwnLimit` raises it: only the user
 // can, as an agent that could would have no limit.
 export const COUNCIL_OWN_LIMIT = 1;
+// How the note a council starting puts in its thread begins, /council's
+// and ask_council's: where what the user said last starts again.
+export const COUNCIL_STARTING = 'Council · starting';
 export const COUNCIL_ASK_FACTS = 8;
 
-// Whether the user asked for a council in what they said this turn: the
-// word itself, anywhere ("ask the council", "/council" partway through a
-// message, the chip's own message). Read from the thread's events by the
-// runner, never from what the agent passes.
+// Whether the user asked for a council in what they said last (saidLast in
+// threadbear-mcp.ts: their latest message and its turn's others, since the
+// thread's previous council): the word itself, anywhere ("ask the
+// council", "/council" partway through a message, the chip's own message).
+// Read from the thread's events by the runner, never from what the agent
+// passes.
 export function userAskedForCouncil(said: readonly string[]): boolean {
   return said.some((s) => /\bcouncil\b/i.test(s));
 }

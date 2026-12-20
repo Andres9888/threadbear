@@ -32,7 +32,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { COUNCIL_ASK_FACTS, userAskedForCouncil } from './council.ts';
+import { COUNCIL_ASK_FACTS, COUNCIL_STARTING, userAskedForCouncil } from './council.ts';
 import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged,  unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
@@ -2342,17 +2342,9 @@ export function buildThreadbearTools(
   // the thread itself still leaves it with nobody's words.
   const saidThisTurn = async (): Promise<string[]> => {
     try {
-      const me = await control.get(selfId);
-      if (me.outsideAt !== undefined) return [];
-      const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
-      const opener = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message') : undefined;
-      const voice = (e: PersistedEvent): string[] | undefined => (e.type === 'user.message' && e.origin === 'schedule' && e.scheduleId ? taskStore?.ownerSaid?.(e.text, e.scheduleId, Date.parse(e.ts)) : undefined);
-      // The schedule that made the thread, as the runner recorded it then:
-      // never one read off a message, which a later reminder's could be.
-      const vouched = me.startedBy?.kind === 'schedule' && me.schedule !== undefined && taskStore?.ownerSaid?.('', me.schedule.id, 0) !== undefined;
-      // A starter that can't be read (another machine's, or deleted) only
-      // costs the brief, below.
-      if (!vouched && (await threadTaint(me.startedBy, async (id) => control.get(id))) === 'outside') return [];
+      const said = await usersWords();
+      if (!said) return [];
+      const { read, words } = said;
       const all: PersistedEvent[] = [];
       let before: number | undefined;
       for (let pages = 0; pages < 20; pages++) {
@@ -2367,11 +2359,58 @@ export function buildThreadbearTools(
       // The opening message comes just before its turn.started, which may
       // be the first event of the page.
       const opening = (from === 0 && all[0].seq > 1 ? (await read(all[0].seq, 10)).events : all.slice(Math.max(0, from - 10), from)).filter((e) => e.turnId === turnId);
-      const brief = opener?.seq;
-      return [...opening, ...all.slice(from)].flatMap((e) => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : (voice(e) ?? [])));
+      return [...opening, ...all.slice(from)].flatMap(words);
     } catch {
       return [];
     }
+  };
+  // What the user said last, for ask_council: their latest message and any
+  // others of its turn, since the thread's previous council started (or
+  // since it began). Not just this turn's: the agent's work for what they
+  // asked can run on into a turn of its own (its move's `then`, a wake-up
+  // from its own job), and that turn holds only its words (20 Dec 2026).
+  // The same words as saidThisTurn's, so never the agent's own, another
+  // thread's or the runner's.
+  const saidLast = async (): Promise<string[]> => {
+    try {
+      const said = await usersWords();
+      if (!said) return [];
+      const { read, words } = said;
+      const all: PersistedEvent[] = [];
+      let before: number | undefined;
+      let from = -1;
+      for (let pages = 0; pages < 20; pages++) {
+        const page = await read(before, 500);
+        all.unshift(...page.events);
+        from = all.findLastIndex((e) => e.type === 'system.note' && e.text.startsWith(COUNCIL_STARTING));
+        if (from >= 0 || !page.events.length || page.firstSeq <= 1) break;
+        before = page.firstSeq;
+      }
+      const since = all.slice(from + 1).filter((e) => words(e).length);
+      const last = since.at(-1);
+      if (!last) return [];
+      return since.filter((e) => e === last || (last.turnId !== undefined && e.turnId === last.turnId)).flatMap(words);
+    } catch {
+      return [];
+    }
+  };
+  // How saidThisTurn and saidLast read the thread: undefined when nothing
+  // in it can be the user's.
+  const usersWords = async () => {
+    const me = await control.get(selfId);
+    if (me.outsideAt !== undefined) return undefined;
+    const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
+    const opener = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message') : undefined;
+    const voice = (e: PersistedEvent): string[] | undefined => (e.type === 'user.message' && e.origin === 'schedule' && e.scheduleId ? taskStore?.ownerSaid?.(e.text, e.scheduleId, Date.parse(e.ts)) : undefined);
+    // The schedule that made the thread, as the runner recorded it then:
+    // never one read off a message, which a later reminder's could be.
+    const vouched = me.startedBy?.kind === 'schedule' && me.schedule !== undefined && taskStore?.ownerSaid?.('', me.schedule.id, 0) !== undefined;
+    // A starter that can't be read (another machine's, or deleted) only
+    // costs the brief, below.
+    if (!vouched && (await threadTaint(me.startedBy, async (id) => control.get(id))) === 'outside') return undefined;
+    const brief = opener?.seq;
+    const words = (e: PersistedEvent): string[] => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : (voice(e) ?? []));
+    return { read, words };
   };
   // Tasks aren't questions on the Tasks page
   // (docs/protocol/task-workspace.md, "Who adds what").
@@ -2655,7 +2694,7 @@ export function buildThreadbearTools(
               why: z.string().min(5).max(300).describe('One line, shown in the thread: why this goes to a council.'),
             },
             handle(async ({ question, facts, why }) => {
-              const userAsked = userAskedForCouncil(await saidThisTurn());
+              const userAsked = userAskedForCouncil(await saidLast());
               return control.askCouncil!(selfId, { question, ...(facts?.length ? { facts } : {}), why, userAsked });
             }),
           ),
