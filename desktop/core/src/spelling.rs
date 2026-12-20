@@ -104,11 +104,45 @@ pub struct Substitution {
 
 /// The substitutions to make now that `typed` was typed just before `caret`:
 /// a correction or replacement of the word right before it, a dash made of
-/// what's right before it, or the quote just typed. Last first, so applying
-/// them in order keeps the earlier ranges right.
-pub fn substitutions(found: &[Found], caret: usize, typed: char) -> Vec<Substitution> {
-    let before = caret - typed.len_utf8();
-    let mut out: Vec<Substitution> = found
+/// what's right before it, or the quote just typed, none touching `skip`
+/// (pictures' chips, links' addresses). Last first, so applying them in
+/// order keeps the earlier ranges right.
+pub fn substitutions(
+    found: &[Found],
+    caret: usize,
+    typed: char,
+    skip: &[Range<usize>],
+) -> Vec<Substitution> {
+    let mut out: Vec<Substitution> = candidates(found, caret, typed)
+        .into_iter()
+        .filter(|s| !skip.iter().any(|k| overlaps(k, &s.range)))
+        .collect();
+    // Overlapping ones can't all be made (the second would be made at a
+    // range the first has moved), so one stays: a replacement over anything
+    // else (the user's own text replacement is the most deliberate; the Mac
+    // picks it over a correction too), otherwise the wider (a correction of
+    // a whole word over one of its end), otherwise the first the checker
+    // gave. Ones that only touch (a dash ending where a quote was just
+    // typed) don't overlap, so both stay. What `skip` rules out goes first,
+    // so it never pushes out one that could have been made.
+    out.sort_by_key(|s| (s.kind != Kind::Replacement, Reverse(s.range.len())));
+    let mut kept: Vec<Substitution> = Vec::with_capacity(out.len());
+    for s in out {
+        if !kept.iter().any(|k| overlaps(&k.range, &s.range)) {
+            kept.push(s);
+        }
+    }
+    kept.sort_by_key(|s| Reverse(s.range.start));
+    kept
+}
+
+/// What in `found` fits `typed` just before `caret`, overlapping or not.
+/// Nothing if `caret` can't be just after `typed`.
+fn candidates(found: &[Found], caret: usize, typed: char) -> Vec<Substitution> {
+    let Some(before) = caret.checked_sub(typed.len_utf8()) else {
+        return Vec::new();
+    };
+    found
         .iter()
         .filter_map(|f| {
             let with = f.replacement.clone()?;
@@ -126,25 +160,11 @@ pub fn substitutions(found: &[Found], caret: usize, typed: char) -> Vec<Substitu
                 kind: f.kind,
             })
         })
-        .collect();
-    // Overlapping ones can't all be made (the second would be made at a
-    // range the first has moved), so one stays: a replacement over a
-    // correction, as the Mac does it, otherwise the wider (a several-word
-    // replacement over a correction of its last word), otherwise the first
-    // the checker gave. Ones that only touch (a dash ending where a quote
-    // was just typed) don't overlap, so both stay.
-    out.sort_by_key(|s| (s.kind != Kind::Replacement, Reverse(s.range.len())));
-    let mut kept: Vec<Substitution> = Vec::with_capacity(out.len());
-    for s in out {
-        if kept
-            .iter()
-            .all(|k| k.range.end <= s.range.start || s.range.end <= k.range.start)
-        {
-            kept.push(s);
-        }
-    }
-    kept.sort_by_key(|s| Reverse(s.range.start));
-    kept
+        .collect()
+}
+
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
 }
 
 /// Where each of `subs` (as `substitutions` gives them, last first) ends up
@@ -541,7 +561,7 @@ mod tests {
     }
 
     fn subs(found: &[Found], caret: usize, typed: char) -> Vec<(Range<usize>, String)> {
-        substitutions(found, caret, typed)
+        substitutions(found, caret, typed, &[])
             .into_iter()
             .map(|s| (s.range, s.with))
             .collect()
@@ -607,18 +627,18 @@ mod tests {
             found(0..3, Kind::Replacement, Some("on my way")),
             found(0..3, Kind::Correction, Some("omg")),
         ];
-        assert_eq!(substitutions(&f, 4, ' ').len(), 1);
-        assert_eq!(substitutions(&f, 4, ' ')[0].kind, Kind::Replacement);
+        assert_eq!(substitutions(&f, 4, ' ', &[]).len(), 1);
+        assert_eq!(substitutions(&f, 4, ' ', &[])[0].kind, Kind::Replacement);
         // Whichever order the checker gave them in.
         let f = [f[1].clone(), f[0].clone()];
-        assert_eq!(substitutions(&f, 4, ' ')[0].kind, Kind::Replacement);
+        assert_eq!(substitutions(&f, 4, ' ', &[])[0].kind, Kind::Replacement);
     }
 
     #[test]
     fn overlapping_substitutions_keep_one() {
         let made = |text: &str, f: &[Found], caret: usize| {
             let mut out = text.to_owned();
-            for s in substitutions(f, caret, ' ') {
+            for s in substitutions(f, caret, ' ', &[]) {
                 out.replace_range(s.range, &s.with);
             }
             out
@@ -665,6 +685,58 @@ mod tests {
             subs(&f, 4, '"'),
             vec![(3..4, "“".to_owned()), (1..3, "—".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_replacement_beats_a_wider_dash() {
+        let f = [
+            found(0..5, Kind::Dash, Some("—")),
+            found(3..5, Kind::Replacement, Some("zz")),
+        ];
+        assert_eq!(subs(&f, 6, ' '), vec![(3..5, "zz".to_owned())]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "one link's address or chip, as the composer passes them"
+    )]
+    fn chips_and_links_are_ruled_out_before_overlaps() {
+        // "[x](a) teh ": a replacement reaching into the link's address
+        // can't be made, so it doesn't push out the correction of "teh".
+        let f = [
+            found(4..10, Kind::Replacement, Some("zzz")),
+            found(7..10, Kind::Correction, Some("the")),
+        ];
+        let links = link_targets("[x](a) teh ");
+        assert_eq!(links, vec![4..5]);
+        assert_eq!(
+            substitutions(&f, 11, ' ', &links)
+                .into_iter()
+                .map(|s| (s.range, s.with))
+                .collect::<Vec<_>>(),
+            vec![(7..10, "the".to_owned())]
+        );
+        // "\u{fffc}teh ", a picture's chip at 0..3: the wider correction
+        // takes in the chip, the one of "teh" alone stays.
+        let f = [
+            found(0..6, Kind::Correction, Some("xthe")),
+            found(3..6, Kind::Correction, Some("the")),
+        ];
+        assert_eq!(
+            substitutions(&f, 7, ' ', &[0..3])
+                .into_iter()
+                .map(|s| (s.range, s.with))
+                .collect::<Vec<_>>(),
+            vec![(3..6, "the".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_caret_before_the_typed_character_finds_nothing() {
+        let f = [found(0..1, Kind::Quote, Some("“"))];
+        assert_eq!(substitutions(&f, 0, '"', &[]), vec![]);
+        assert_eq!(substitutions(&f, 2, '€', &[]), vec![]);
     }
 
     #[test]
@@ -1259,7 +1331,7 @@ mod tests {
                 let mut old = text.clone();
                 old.replace_range(before..caret, "");
                 prop_assert_eq!(typed_boundary(&old, &text, caret), Some(typed));
-                let subs = substitutions(&found, caret, typed);
+                let subs = substitutions(&found, caret, typed, &[]);
                 for s in &subs {
                     prop_assert!(s.range.start < s.range.end);
                     prop_assert!(s.range.end == before || s.range.end == caret, "{:?}", s.range);
@@ -1290,11 +1362,35 @@ mod tests {
             /// Overlapping substitutions can't all land: the second is made
             /// at a range the first has moved (in "ab ", a correction of
             /// 1..2 to "yy" and one of 0..2 to "xy" made "xyy "). So
-            /// `substitutions` keeps one of any that overlap.
+            /// `substitutions` keeps one of any that overlap, none touching
+            /// a chip or link (`skip`), and drops one that fits only for
+            /// touching a chip or one it kept.
             #[test]
-            fn substitutions_never_overlap((_text, caret, typed, found) in typed_case()) {
-                let subs = substitutions(&found, caret, typed);
+            fn substitutions_never_overlap(
+                (text, caret, typed, found) in typed_case(),
+                cuts in prop::collection::vec((any::<Index>(), any::<Index>()), 0..3),
+            ) {
+                let bounds = boundaries(&text);
+                let skip: Vec<Range<usize>> = cuts
+                    .into_iter()
+                    .map(|(a, b)| {
+                        let (a, b) = (bounds[a.index(bounds.len())], bounds[b.index(bounds.len())]);
+                        a.min(b)..a.max(b)
+                    })
+                    .collect();
+                let subs = substitutions(&found, caret, typed, &skip);
                 prop_assert!(disjoint(&subs), "{subs:?}");
+                for s in &subs {
+                    prop_assert!(!skip.iter().any(|k| overlaps(k, &s.range)), "{s:?} {skip:?}");
+                }
+                for c in candidates(&found, caret, typed) {
+                    prop_assert!(
+                        subs.contains(&c)
+                            || skip.iter().any(|k| overlaps(k, &c.range))
+                            || subs.iter().any(|k| overlaps(&k.range, &c.range)),
+                        "{c:?} dropped for nothing: {subs:?} {skip:?}"
+                    );
+                }
             }
         }
     }
