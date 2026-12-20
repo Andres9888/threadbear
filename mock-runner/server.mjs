@@ -885,6 +885,12 @@ function addLivePagesList() {
   livePages.set(pageSource('/Users/alex/Desktop/launch-party.html'), { title: 'Launch party invite', threads: [], url: 'https://pages.example.test/a/q2launch', visibility: 'public', hasTables: true, opens: 0, at: minutes(60 * 24 * 9) });
 }
 if (process.env.TB_MOCK_PAGES_LIST) addLivePagesList();
+// demo_live_page's reply shows its page, so the list has it under the reply's
+// title, as the runner records a page an agent shows (runner/src/live-pages-store.ts).
+if (process.env.TB_MOCK_LIVE_PAGES) {
+  const page = process.env.TB_MOCK_LIVE_PAGES;
+  livePages.set(pageSource(page), { title: 'Garden lights', path: page, threads: ['demo_live_page'], shownByAgent: true, opens: 0, at: Date.now() - 5 * 60_000 });
+}
 
 // `LivePage[]`, newest first: each page's threads and their projects are
 // looked up as the list is read, as the runner's are.
