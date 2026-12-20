@@ -437,8 +437,12 @@ struct ThreadView: View {
             // its card pushed off the top of the screen.
             .task {
                 guard ProcessInfo.processInfo.arguments.contains("-ThreadbearScrollTop") else { return }
-                try? await Task.sleep(for: .seconds(5))
-                scrollPosition.scrollTo(edge: .top)
+                // Again each second: a page of history landing late
+                // scrolls back to the newest (the onChange below).
+                for _ in 0..<30 {
+                    try? await Task.sleep(for: .seconds(1))
+                    scrollPosition.scrollTo(edge: .top)
+                }
             }
             #endif
             .onScrollPhaseChange { _, phase in

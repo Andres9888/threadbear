@@ -72,11 +72,14 @@ for id in $(python3 -c 'import json,sys; [print(t["threadId"]) for t in json.loa
     sleep 10
     if xcrun simctl io "$SIM" screenshot "$OUT/iphone-$i-top.png" >/dev/null 2>&1; then
       "$OCR" "$OUT/iphone-$i-top.png" > "$OUT/iphone-$i-top.txt" 2>/dev/null || true
-      cat "$OUT/iphone-$i.txt" "$OUT/iphone-$i-top.txt" > "$OUT/iphone-$i-both.txt"
+      # The first picture may never have come: a missing file isn't the end of the run.
+      cat "$OUT/iphone-$i.txt" "$OUT/iphone-$i-top.txt" > "$OUT/iphone-$i-both.txt" 2>/dev/null || true
       missing=$(node "$ROOT/scripts/parity/words.mjs" "$OUT/iphone-$i-both.txt" "$SEED" "$i") || true
+      top=",\"top\":\"iphone-$i-top.png\""
     fi
   fi
-  results+=("{\"file\":\"iphone-$i.png\",\"missing\":$missing}")
+  results+=("{\"file\":\"iphone-$i.png\",\"missing\":$missing${top:-}}")
+  top=
   echo "$OUT/iphone-$i.png $missing"
 done
 (IFS=,; echo "[${results[*]}]") > "$OUT/ios.json"
