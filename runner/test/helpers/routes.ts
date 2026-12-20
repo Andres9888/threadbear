@@ -349,11 +349,17 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         const at = new Date(h.clock.now()).toISOString();
         const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: thread.id, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
         st.rec.council = {
-          id: 'c1', question: 'Where should the index live?', startedAt: at, deadline: at, phase: 'measure', round: 1,
+          // Still measuring when the apps look: a deadline a day off, and a
+          // measurement thread that isn't here, so the runner waits on it
+          // rather than moving on to the attacks (it did, in the 21 Dec
+          // parity run, with the deadline already passed and nothing running).
+          id: 'c1', question: 'Where should the index live?', startedAt: at, deadline: new Date(h.clock.now() + 86_400_000).toISOString(), phase: 'measure', round: 1,
           seats: [seat('A', 'Codex'), seat('B', 'Grok')],
-          evidence: [{ n: 1, round: 2, what: 'Time the phone index', passMark: 'Under 50 ms', by: 'A', runBy: 'B', state: 'measuring' }],
+          evidence: [{ n: 1, round: 2, what: 'Time the phone index', passMark: 'Under 50 ms', by: 'A', runBy: 'B', state: 'measuring', threadId: 'measuring-elsewhere' }],
         };
         h.runner.markDirty(st);
+        // The runner has its say, as the parity run's does: it must still be measuring.
+        h.runner.reconcileCouncil(st);
       },
       queuedReminder: (text, scheduleId) => {
         h.runner.send(thread.id, text, [], { origin: 'schedule', scheduleId, queue: true });
