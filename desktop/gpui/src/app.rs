@@ -2920,6 +2920,8 @@ impl Threadbear {
             // The box and its card locked while the thread moves, with what
             // the box says in place of its words.
             out["moving"] = json!(composer.moving_line(cx));
+            // A running council's stage bar over the box (council_bar.rs).
+            out["councilBar"] = composer.council_bar_dump(cx);
             // The refusal offer the box has over it (RefusalOffer), as its
             // button reads.
             let refused = composer.thread_id.is_some()

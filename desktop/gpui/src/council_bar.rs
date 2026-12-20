@@ -45,6 +45,30 @@ fn standing(thread: &str, bar: &CouncilProgress) -> Option<CouncilPress> {
 }
 
 impl Composer {
+    /// The bar's words for the automation dump (`composer.councilBar`): its
+    /// stage labels, the one it's at, each model's line, the minutes or the
+    /// press it waits on, and its buttons. Null with no council running.
+    #[cfg(feature = "automation")]
+    pub(crate) fn council_bar_dump(&self, cx: &App) -> serde_json::Value {
+        let Some(bar) = self.pane().and_then(|p| p.read(cx).summary.council.clone()) else {
+            return serde_json::Value::Null;
+        };
+        let pressed = self.thread_id.as_deref().and_then(|t| standing(t, &bar));
+        let marks = bar.marks();
+        let mut buttons = Vec::new();
+        if bar.finish_button(pressed).is_some() {
+            buttons.push("Finish now");
+        }
+        buttons.push("Stop");
+        serde_json::json!({
+            "stages": (0..STAGES.len()).map(|i| bar.label(i)).collect::<Vec<_>>(),
+            "now": marks.iter().position(|m| *m == StageMark::Now).map(|i| bar.label(i)),
+            "models": bar.models.iter().map(|m| m.status.clone()).collect::<Vec<_>>(),
+            "when": bar.pending_words(pressed).map(str::to_owned).unwrap_or_else(|| bar.so_far(crate::now_ms())),
+            "buttons": buttons,
+        })
+    }
+
     pub(crate) fn render_council_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let thread = self.thread_id.clone()?;
         let pane = self.pane()?;
