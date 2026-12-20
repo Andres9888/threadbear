@@ -1589,6 +1589,11 @@ impl Threadbear {
     /// then, off opens it again. Shown at once, and put back if the runner
     /// refuses.
     pub(crate) fn set_task_closing(&mut self, task_id: &str, on: bool, cx: &mut Context<Self>) {
+        // One tick at a time: a second click while the first is on its way
+        // would be put back the wrong way round if both were refused.
+        if self.tasks.closing_going.contains(task_id) {
+            return;
+        }
         let was = self
             .tasks
             .by_project
@@ -1600,6 +1605,7 @@ impl Threadbear {
         if was != Some(!on) {
             return;
         }
+        self.tasks.closing_going.insert(task_id.to_owned());
         let going = crate::call_action(
             self.client.clone(),
             "tasks.update",
@@ -1610,6 +1616,7 @@ impl Threadbear {
         cx.spawn(async move |this, cx| {
             let result = going.await;
             this.update(cx, |this, cx| {
+                this.tasks.closing_going.remove(&id);
                 match result {
                     Ok(value) => {
                         if let Ok(task) =

@@ -193,7 +193,9 @@ and the runner notes that the task waits on that thread's Done card. The
 tool's answer says so, for the agent to pass on. A subtask an agent added
 closes at once, as before, and so does anything the user or the librarian
 closes. An agent's `dropped` on such a task leaves its state alone too, with
-no note: dropping it is the user's, and the answer says that.
+no note: dropping it is the user's, and the answer says that. So does its
+`dropped` on any task with an open task the user added beneath it, which
+the drop would take with it.
 
 When the user asked for it closed or dropped ("tick those off"), the agent
 does it at once: the edit carries `asked`, the user's own words this turn,
@@ -212,10 +214,13 @@ state it had), so the row stays, ticked ("Closed"). `closing: false` on a
 ticked row puts the task back in that state and the row back to unticked;
 either call on a row already that way changes nothing.
 
-Any other state set on the task, by anyone, drops the note and so the row.
-When the user archives the thread the runner drops its notes and closes
-nothing: a task they didn't tick stays open. An archive by an agent, a
-schedule or Quiet inbox leaves the notes.
+Any other state set on the task, by anyone, drops the note and so the row
+(an agent's `done` on one already ticked leaves it). When the user archives
+or deletes the thread the runner drops its notes and closes nothing: a task
+they didn't tick stays open. An archive by an agent, a schedule or Quiet
+inbox leaves the notes. A tick that reaches the runner after the archive
+took its row (they ticked, then archived at once) still closes the task;
+the desktop sends one tick per task at a time.
 
 While an unticked task waits on a finished thread, Quiet inbox keeps the
 thread in the inbox by rule ("A task of his is finished here, for him to

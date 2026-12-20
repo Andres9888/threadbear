@@ -6251,6 +6251,8 @@ export class Runner {
     rt.deleted = true;
     const trashed = this.worktreeOp(st, { kind: 'trash' }).out.trashAction!;
     this.threads.delete(threadId);
+    // Its done card went with it, so nothing waits on that card any more.
+    this.forgetTaskRowsWith?.(threadId);
     this.abandonPendingReview(st, 'the thread it was reviewing was deleted', { parentAccess });
     this.councilThreadDeleted(st);
     this.waitedOnDeleted(threadId);

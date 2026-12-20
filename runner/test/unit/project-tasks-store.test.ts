@@ -1150,7 +1150,10 @@ test("an agent's done on the user's task waits on the thread's done card for the
   // An untick of one already unticked changes nothing, and a task that
   // isn't on a card has no row to tick.
   assert.deepEqual(tick(asked.id, false).closing, { threadId: 'th1', on: false });
-  assert.throws(() => rpc['tasks.update']({ taskId: sub.id, closing: true }), /isn't waiting on a thread's done card/);
+  assert.throws(() => rpc['tasks.update']({ taskId: sub.id, closing: false }), /isn't waiting on a thread's done card/);
+  // An agent saying done again on one they ticked leaves the row, ticked.
+  done(mine.id);
+  assert.deepEqual(closing(mine.id), { threadId: 'th1', on: true, was: 'doing' });
   // Back to work, said by anyone, takes it off the card, even when the
   // task itself doesn't change. So does opening a ticked one again elsewhere.
   store.update(own.id, { state: 'todo', by: 'agent', addThread: 'th1' });
@@ -1169,6 +1172,12 @@ test("an agent's done on the user's task waits on the thread's done card for the
   assert.equal(closing(mine.id, again), undefined);
   assert.equal(again.waitingWhy('th1'), undefined);
   assert.equal(again.doneTasks('th1'), undefined);
+  // A tick that reaches the runner after the archive took the row (they
+  // ticked, then archived at once) still closes the task; an untick has
+  // nothing to open again.
+  assert.equal(again.setClosing(asked.id, true, 'th1').state, 'done');
+  assert.equal(closing(asked.id, again), undefined);
+  assert.throws(() => again.setClosing(asked.id, false, 'th1'), /isn't waiting on a thread's done card/);
   // The user closing it themselves settles it too.
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });
@@ -1193,7 +1202,18 @@ test("an agent's done on the user's task waits on the thread's done card for the
   assert.deepEqual([kept.state, kept.priority, store.get(part.id)!.state], ['todo', 'low', 'todo']);
   assert.equal(store.doneTasks('th3'), undefined);
   assert.equal(store.update(part.id, { state: 'dropped', by: 'agent', addThread: 'th3' }).state, 'dropped');
+  // Nor its own subtask with one of theirs beneath it, which would go too.
+  const stage = store.create({ projectId: 'p1', title: 'Order the parts', parentId: bike.id, by: 'agent', threadId: 'th3' });
+  const theirs = store.create({ projectId: 'p1', title: 'Ask Josh which pads', parentId: stage.id, by: 'you' });
+  assert.equal(store.update(stage.id, { state: 'dropped', by: 'agent', addThread: 'th3' }).state, 'todo');
+  assert.equal(store.get(theirs.id)!.state, 'todo');
   assert.equal(store.update(bike.id, { state: 'dropped', by: 'agent', addThread: 'th3', userAsked: true }).state, 'dropped');
+  assert.equal(store.get(theirs.id)!.state, 'dropped');
+  // An edit the store refuses leaves the row as it was.
+  const big = store.create({ projectId: 'p1', title: 'Write it up', by: 'you' });
+  done(big.id, 'th4');
+  assert.throws(() => store.update(big.id, { state: 'doing', by: 'you', details: 'x'.repeat(200_000) }));
+  assert.deepEqual(closing(big.id), { threadId: 'th4', on: false });
   // A tick saved before 20 Dec 2026 meant "closes when they archive": on a
   // task still open it is an unticked row again.
   const old = make({ workspace: true });
@@ -1204,6 +1224,12 @@ test("an agent's done on the user's task waits on the thread's done card for the
   saved.closing[0][1].on = true;
   fs.writeFileSync(file, JSON.stringify(saved));
   assert.deepEqual(closing(early.id, make({ workspace: true, home: old.home }).store), { threadId: 'th9', on: false });
+  // A kept thread's edit during a handover (drain.tasks) carries the old
+  // runner's check of their words.
+  const drain = drainTaskMethods(store)['drain.tasks'];
+  const handed = store.create({ projectId: 'p1', title: 'Hand it over', by: 'you' });
+  assert.equal((drain({ op: 'update', args: [handed.id, { state: 'done' }] }) as { result: ProjectTask }).result.state, 'todo');
+  assert.equal((drain({ op: 'update', args: [handed.id, { state: 'done', userAsked: true }] }) as { result: ProjectTask }).result.state, 'done');
   // With Tasks off done is done.
   const plain = make({}).store;
   const t = plain.create({ projectId: 'p1', title: 'Old way', by: 'you' });

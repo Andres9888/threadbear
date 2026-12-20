@@ -146,6 +146,9 @@ pub(crate) struct TasksState {
     // Secondary project views never duplicate the authoritative storage groups.
     pub(crate) memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
     pub(crate) by_project: HashMap<String, Vec<ProjectTask>>,
+    /// Tasks whose Done card tick is on its way to the runner: a second
+    /// click waits for it (`set_task_closing`).
+    pub(crate) closing_going: HashSet<String>,
     /// Each project's new-task field, made the first time its page draws.
     pub(crate) adding: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Projects whose Done group is open on the page.

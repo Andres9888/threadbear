@@ -2561,7 +2561,7 @@ export function buildThreadbearTools(
               const how = given(e.asked) ? "asked isn't in what they said this turn." : `If they asked this turn to ${e.state === 'done' ? 'close' : 'drop'} it, edit it again with their words in asked and it happens now.`;
               if (!theirs) lines.push(`#${t.number} ${t.title}: ${t.state}`);
               else if (e.state === 'done') lines.push(`#${t.number} ${t.title}: it's the user's task, so it stays open until they tick it on this thread's done card. Tell them in your reply. ${how}`);
-              else lines.push(`#${t.number} ${t.title}: it's the user's task, so dropping it is theirs. Not dropped. ${how}`);
+              else lines.push(`#${t.number} ${t.title}: it, or a subtask under it, is the user's, so dropping it is theirs. Not dropped. ${how}`);
             }
             return lines.join('\n') || 'Nothing to change.';
           }),

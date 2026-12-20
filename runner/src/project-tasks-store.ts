@@ -259,12 +259,14 @@ export class ProjectTaskStore {
     for (const [id, rev] of saved?.autoFillHeard ?? []) if (this.items.has(id)) this.fillsHeard.set(id, typeof rev === 'number' ? rev : null);
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
     // A tick saved before 20 Dec 2026 meant "closes on archive", on a task
-    // still open: that one waits for a tick again.
+    // still open: that one waits for a tick again. One saved since (it has
+    // `was`) on a task that isn't done was overtaken elsewhere, and goes.
     for (const [id, c] of saved?.closing ?? []) {
       const t = this.items.get(id);
       if (!t || typeof c?.threadId !== 'string') continue;
       const on = c.on === true && t.state === 'done';
-      if (on || !isClosed(t)) this.closing.set(id, { threadId: c.threadId, on, ...(on && isOpenState(c.was) ? { was: c.was } : {}) });
+      const overtaken = c.on === true && !on && c.was !== undefined;
+      if (on || (!isClosed(t) && !overtaken)) this.closing.set(id, { threadId: c.threadId, on, ...(on && isOpenState(c.was) ? { was: c.was } : {}) });
     }
     for (const [id, fields] of saved?.autoFilled ?? []) {
       const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (TASK_AUTO_FIELDS as readonly string[]).includes(f)) : [];
@@ -448,6 +450,9 @@ export class ProjectTaskStore {
   setClosing(id: string, on: boolean, threadId?: string): ProjectTask {
     const t = this.items.get(id);
     const c = t && this.closingNote(t);
+    // The row went first (they archived the thread with the tick still on
+    // its way, 20 Dec 2026): the tick is theirs all the same, so it closes.
+    if (t && !c && on) return isClosed(t) ? t : this.update(id, { state: 'done', by: 'you' });
     if (!t || !c || (threadId !== undefined && c.threadId !== threadId)) throw bad("That task isn't waiting on a thread's done card.");
     if (c.on === on) return t;
     return on
@@ -581,7 +586,7 @@ export class ProjectTaskStore {
   // task's words, so the agent is told which task to read.
   threadBrief(threadId: string, text = ''): string | undefined {
     const open = this.list().filter((t) => !isClosed(t) && t.threadIds.includes(threadId));
-    const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closing.has(t.id) ? "finished, the user's to tick off" : t.state) + ')');
+    const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closingNote(t) ? "finished, the user's to tick off" : t.state) + ')');
     const named = [...new Set([...text.matchAll(/\(task:(t_[A-Za-z0-9]{10})\)/g)].map((m) => m[1]))]
       .map((id) => this.items.get(id))
       .filter((t): t is ProjectTask => !!t && !t.threadIds.includes(threadId))
@@ -671,7 +676,10 @@ export class ProjectTaskStore {
     // rest of the edit goes through, and the task waits on the thread's done
     // card. Its dropped doesn't happen at all. Unless they asked for it,
     // which is them doing it.
-    const theirs = e.by === 'agent' && !e.userAsked && (e.state === 'done' || e.state === 'dropped') && this.isUsersToClose(old);
+    // Dropping drops what's under it, so one with a task of theirs beneath
+    // it is theirs to drop too.
+    const theirs = e.by === 'agent' && !e.userAsked && (e.state === 'done' || e.state === 'dropped')
+      && (this.isUsersToClose(old) || (e.state === 'dropped' && this.descendants(id).some((t) => this.isUsersToClose(t))));
     const withThread = theirs && e.state === 'done' && e.addThread ? e.addThread : undefined;
     if (theirs) e = { ...e, state: undefined };
     if (e.rev !== undefined && e.rev !== old.rev) throw new RpcError(ErrorCode.other, `Task #${old.number} changed meanwhile. Load it again.`);
@@ -715,16 +723,30 @@ export class ProjectTaskStore {
     }
     this.check(task);
     // Any other state anyone sets settles it: closed, or back to work.
-    let noted = Boolean(withThread);
+    let noted = false;
     if (e.by !== 'librarian') noted = this.forgetAutoFields(id, editedFields(e)) || noted;
-    if (withThread) this.closing.set(id, { threadId: withThread, on: false });
-    else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
-    if (note) {
-      this.closing.set(id, note);
-      noted = true;
-    }
+    // The notes this edit leaves, written only once it holds up (the checks
+    // below can refuse it). A ticked row stays while its task is still done.
+    const setNotes = (): boolean => {
+      let set = false;
+      if (withThread) {
+        this.closing.set(id, { threadId: withThread, on: false });
+        set = true;
+      } else if (e.state) {
+        for (const t of changes) {
+          const c = this.closing.get(t.id);
+          if (c && !(c.on && t.state === 'done')) set = this.closing.delete(t.id) || set;
+        }
+      }
+      if (note) {
+        this.closing.set(id, note);
+        set = true;
+      }
+      return set;
+    };
     if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
       // Only the note changed: nothing for Convex, but the card should know.
+      noted = setNotes() || noted;
       if (noted) {
         this.save();
         this.publish([old.projectId]);
@@ -737,6 +759,7 @@ export class ProjectTaskStore {
     // subtask gains closedAt): one Convex refuses holds up every later write.
     for (const t of changes) this.check(t);
     this.checkRoom(changes);
+    setNotes();
     for (const t of changes) {
       const before = this.items.get(t.id)!;
       if (this.workspace()) {
@@ -872,6 +895,7 @@ export class ProjectTaskStore {
             // base, a rev of this copy, could match Convex's and overwrite
             // it), as a flush's conflict takes Convex's copy too.
             this.pending.delete(r.id);
+            if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
             projects.add(r.conflict.projectId);
             if (this.activityQueue.has(r.id)) this.pending.set(r.id,r.conflict.rev);
@@ -1033,6 +1057,8 @@ export class ProjectTaskStore {
           if (this.activityQueue.has(r.id)) this.pending.set(r.id, r.conflict?.rev ?? r.rev);
           if (r.conflict) {
             this.deps.log.warn('project tasks: changed elsewhere meanwhile; kept that change', { id: r.id });
+            // Its state as Convex has it settles a note, as any change heard does.
+            if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
             projects.add(r.conflict.projectId);
           } else if (r.rev !== undefined && now) {
@@ -1441,7 +1467,9 @@ export function drainTaskMethods(store: ProjectTaskStore): Record<string, (p: Re
         case 'update': {
           const id = str((p.args as unknown[])[0], 'id');
           if (!id) throw bad('id is needed.');
-          return { result: store.update(id, {...taskEdit(arg(1)),by:'agent'}) };
+          // userAsked is the old runner's own check of the user's words
+          // (threadbear-mcp.ts), which taskEdit doesn't read.
+          return { result: store.update(id, {...taskEdit(arg(1)),by:'agent',...((arg(1) as { userAsked?: unknown }).userAsked === true ? { userAsked: true } : {})}) };
         }
       }
     },
