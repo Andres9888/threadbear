@@ -330,6 +330,8 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
     /// Its last turn couldn't reach the API (the internet went); it carries
     /// on by itself once the runner can (backend API 34).
     public var waitingForNetwork: PhoneWaitingForNetwork?
+    /// A running council's stage bar (backend API 157), gone once it ends.
+    public var council: PhoneCouncil?
     /// The thread's patch link buttons (backend API 28): pages the phone
     /// opens itself, as the Mac's url chips do there.
     public var links: [PhoneLink]?

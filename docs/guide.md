@@ -2920,10 +2920,12 @@ measured, checked by the chair, claimed by a seat or argument only, and
 keeps what the others still disagree with.
 
 While this goes on the thread sits under Running, with the threads that
-are working listed under it and a note in the chat for each stage
-("Council · measuring", "Council · round 2"). Open one to watch it work.
-On the Mac two buttons sit over the message box meanwhile, **Finish now**
-and **Stop council**.
+are working listed under it. Open one to watch it work. Over the message
+box is a stage bar, on the Mac, the iPhone, Android and the website: four
+dots for **Alone**, **Measuring**, **Attacks** and **Chair** with the one
+it's at lit, a line for what each model is doing ("Grok running Evidence
+1"), how many minutes so far, and two buttons, **Finish now** and
+**Stop**.
 
 When the chair is done the thread comes to Needs you with **Council's
 answer**: the decision, what decided it, what is worth taking from the
@@ -2961,7 +2963,7 @@ Or write your own question or instruction on the card, as on any other.
   had a whole answer written keeps it, and the answer says which stages
   were left out. With only one answer in, you get that answer as it
   came. Once the chair is deciding there is nothing left to cut short.
-- **Stopping.** Stop council, `/council stop`, or Stop on the thread
+- **Stopping.** Stop on the stage bar, `/council stop`, or Stop on the thread
   ends it at any stage with no answer and puts its threads away. So does
   archiving or deleting the thread.
 - **Writing to the thread meanwhile.** Your message is kept as a fact

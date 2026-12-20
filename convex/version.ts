@@ -763,4 +763,11 @@
 //    writes the wrong hide down, as the Mac's does. relay:queueCommand
 //    passes it on an unarchive too. An app sends it only to a backend of
 //    156 or later; a runner from before brings the thread back without it.
-export const API_VERSION = 156;
+// 157: thread rows can carry `council` ({ stage, startedAt, round?,
+//    finishing?, canFinish?, models: [{ name, status, active? }] }): a
+//    council under way in the thread, for the stage bar the phone and the
+//    website draw, with Finish now and Stop on it (they send `/council
+//    finish` and `/council stop` as a typed message). Absent once it ends.
+//    A runner sends it only to a backend of 157 or later; an older app
+//    ignores it.
+export const API_VERSION = 157;

@@ -412,6 +412,9 @@ struct ThreadView: View {
                         }
                         .transition(Juice.cardGoes)
                     }
+                    if let council = thread.council, thread.archivedAt == nil {
+                        CouncilBarView(council: council) { await sendCouncil($0, to: thread) }
+                    }
                     if let note = sentNote {
                         Text(note).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -899,6 +902,22 @@ struct ThreadView: View {
             return true
         } catch is CancellationError {
             return false
+        } catch {
+            guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
+            model.report(error)
+            return false
+        }
+    }
+
+    /// Finish now or Stop on the council's stage bar: its message, as typing it would send.
+    private func sendCouncil(_ press: PhoneCouncil.Press, to thread: PhoneThread) async -> Bool {
+        let pairingEpoch = model.currentPairingEpoch
+        guard let backend = model.liveBackend(forPairing: pairingEpoch) else { return false }
+        do {
+            let id = try await backend.send(threadId: thread.threadId, text: press.command)
+            guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
+            sent = (id, nil)
+            return true
         } catch {
             guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
             model.report(error)

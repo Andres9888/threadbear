@@ -55,6 +55,7 @@ mod composer_spelling;
 mod composer_url;
 mod confetti;
 mod connectors_panel;
+mod council_bar;
 mod crash_reporting;
 mod deep_links;
 mod ding;
