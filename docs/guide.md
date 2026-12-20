@@ -201,7 +201,7 @@ out, as they're often the answer. When the agent carries on by itself
 after that (to check its change once the app restarts, say), the
 follow-up joins the same line, so there's still one reply to read. When
 it picks up again because a sub-agent or a background job finished, a
-pill with a sun between its messages says how long it waited and what
+pill with a clock between its messages says how long it waited and what
 finished ("6 min later · Mine the repo finished"), or what Threadbear told
 it when its own message started the turn ("5 min later · Codex answered");
 on the desktop, click it to see everything that finished.
@@ -230,7 +230,8 @@ the line opens into a box with the whole sentence, what it names (when,
 who asked, which login) and buttons for what you can do about it now, such
 as Wake now while the thread is still asleep or Should've shown me while
 Quiet inbox still has it archived. The iPhone and Android apps and the
-website draw the same pills and boxes. On the website a box has Wake now,
+website draw the same pills and boxes, except that on the phones a pill
+that opens leaves its time out, to fit more words, and shows it in the box. On the website a box has Wake now,
 Should've shown me, Show schedules (on a schedule's note or message) and Open
 Usage (on a login's note) too, and on the iPhone and Android Wake now and
 Should've shown me. They show only the notes that sync (a login or folder move, a saved message,
