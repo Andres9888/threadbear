@@ -406,8 +406,17 @@ Where they're kept: the Mac app's `desktop-settings.json` (`taskViews`, with
 `taskViewStarters`), and, when the runner is connected to a backend of API
 158 or later, the user's synced preferences, `userPrefs.taskViews`
 (docs/protocol/connection.md, `userPrefs.get`), the one list for every
-device. The phones and the website read that same field; only the Mac
-makes starters, and `taskViewStarters` stays on each Mac.
+device. The phones and the website read that same field and never write
+it; only the Mac makes starters, and `taskViewStarters` stays on each Mac.
+With the field present (an empty list too), the iPhone's chips are All,
+then each view in the list's order, then Project, and the website's filter
+offers All tasks, each view, then the projects, in place of their own fixed
+entries (No project, the tags, the iPhone's Needs you to No project chips);
+with no field they stay as they were. A view's `sort` and `group`, and the
+two switch exceptions above, apply there as on the Mac. A remembered choice
+is a view's `id`: one that has gone falls back to All, as does a fixed entry
+the list replaced, but for the iPhone's Pressing, which becomes the view
+with `builtin: 'pressing'` when there is one.
 
 - The whole list is one value: every change on the Mac saves all of it
   (`userPrefs.set`), and the newest revision wins. One that comes in from

@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { ProjectTask, Status } from './project-tasks.ts';
-import { matchesView, readTaskViews, showsAgentAdded, showsClosed, type ViewClock } from './task-views.ts';
+import { applySavedView, findSavedView, getViewChoice, getViewClock, matchesView, readTaskViews, resolveFilter, showsAgentAdded, showsClosed, type ViewClock } from './task-views.ts';
+import { VIEW_DEFAULT } from './task-view.ts';
 
 type Case = {
   name: string;
@@ -70,4 +71,50 @@ test('a list drops only the views it cannot read, and keeps what it does not kno
   });
   assert.deepEqual(views[2].filter, { all: [] });
   assert.deepEqual(readTaskViews({ views: [] }), []);
+});
+
+const SYNCED = readTaskViews([
+  { id: 'v_pressing', name: 'Pressing', builtin: 'pressing', filter: { all: [] } },
+  { id: 'v_done', name: 'Done lately', sort: 'changed', group: 'project', filter: { all: [{ field: 'status', op: 'is', values: ['done'] }] } },
+  { id: 'v_agents', name: 'From agents', filter: { all: [{ any: [{ field: 'addedBy', op: 'is', values: ['agent'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }] } },
+]);
+
+test('with a synced list, its views replace No project and the tags; a view that goes falls back to All tasks', () => {
+  assert.equal(getViewChoice(SYNCED[1]), 'view:v_done');
+  assert.equal(resolveFilter('view:v_done', SYNCED), 'view:v_done');
+  assert.equal(findSavedView('view:v_done', SYNCED)?.name, 'Done lately');
+  assert.equal(resolveFilter('view:v_gone', SYNCED), '', 'a view deleted on the Mac');
+  assert.equal(findSavedView('view:v_gone', SYNCED), undefined);
+  assert.equal(resolveFilter('unfiled', SYNCED), '');
+  assert.equal(resolveFilter('tag:garden', SYNCED), '');
+  assert.equal(resolveFilter('p_app', SYNCED), 'p_app', 'projects stay');
+  assert.equal(resolveFilter('', SYNCED), '');
+  assert.equal(resolveFilter('unfiled', []), '', 'an empty synced list still replaces them');
+});
+
+test('with no synced list the select is as before, and a remembered view is All tasks', () => {
+  for (const f of ['', 'unfiled', 'tag:garden', 'p_app']) assert.equal(resolveFilter(f, undefined), f);
+  assert.equal(resolveFilter('view:v_done', undefined), '');
+  assert.equal(findSavedView('view:v_done', undefined), undefined);
+  assert.equal(findSavedView('p_app', SYNCED), undefined);
+});
+
+test("a saved view's sort, grouping and asks for done or agents' tasks hold while it is open", () => {
+  const mine = { sort: 'due' as const, group: 'status' as const, show: { closed: false, subtaskRows: true, agentAdded: false } };
+  assert.equal(applySavedView(mine, undefined), mine);
+  assert.deepEqual(applySavedView(mine, SYNCED[0]), mine, 'Pressing has none of its own');
+  assert.deepEqual(applySavedView(mine, SYNCED[1]), { sort: 'changed', group: 'project', show: { closed: true, subtaskRows: true, agentAdded: false } });
+  assert.deepEqual(applySavedView(mine, SYNCED[2]), { sort: 'due', group: 'status', show: { closed: false, subtaskRows: true, agentAdded: true } });
+  assert.deepEqual(applySavedView({ ...VIEW_DEFAULT, show: { ...VIEW_DEFAULT.show, closed: true } }, SYNCED[2]).show.closed, true, 'a switch already on stays on');
+});
+
+test("the browser's clock matches by its local day", () => {
+  const nowMs = Date.parse('2026-12-16T12:00:00Z');
+  const clock = getViewClock(nowMs);
+  assert.equal(clock.nowMs, nowMs);
+  assert.equal(clock.offsetMinutes, -new Date(nowMs).getTimezoneOffset());
+  const due = (d: string) => ({ id: 't', number: 1, type: 'task', title: 'x', state: 'todo', projectId: 'unfiled', threadIds: [], order: 1, rev: 1, due: d }) as ProjectTask;
+  const today = readTaskViews([{ id: 'v_today', name: 'Today', filter: { all: [{ field: 'due', op: 'is', values: ['today'] }] } }])[0];
+  const local = new Date(nowMs + clock.offsetMinutes * 60_000).toISOString().slice(0, 10);
+  assert.equal(matchesView(today, due(local), 'todo', clock), true);
 });

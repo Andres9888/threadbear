@@ -9,7 +9,7 @@
 // know, and a clause or group inside a group. A value it doesn't know
 // matches nothing. No React here, so the tests run it bare.
 import type { ProjectTask, Status } from './project-tasks.ts';
-import { GROUPS, SORTS, type TaskGroup, type TaskSort } from './task-view.ts';
+import { GROUPS, SORTS, type TaskGroup, type TaskSort, type View } from './task-view.ts';
 
 const FIELDS = ['status', 'list', 'priority', 'due', 'project', 'tag', 'kind', 'owner', 'addedBy', 'threads', 'title', 'added', 'changed'] as const;
 type ViewField = (typeof FIELDS)[number];
@@ -239,3 +239,40 @@ export const showsClosed = (view: TaskView) => asksFor(view, 'status', ['done', 
 
 // Tasks an agent or the librarian added show in a view that asks for them.
 export const showsAgentAdded = (view: TaskView) => asksFor(view, 'addedBy', ['agent', 'librarian']);
+
+// The browser's clock for matching: now, and the local offset from UTC then.
+export function getViewClock(nowMs: number): ViewClock {
+  return { nowMs, offsetMinutes: -new Date(nowMs).getTimezoneOffset() || 0 };
+}
+
+// The website's filter select (task-workspace.tsx): '' is All tasks, a
+// project's id, 'unfiled' (No project), 'tag:<tag>', and a saved view by id.
+// `views` is the synced list, undefined when there is none; with one, its
+// views take the place of No project and the tags, as on the Mac.
+const VIEW_CHOICE = 'view:';
+
+export const getViewChoice = (view: TaskView) => VIEW_CHOICE + view.id;
+
+export function findSavedView(filter: string, views: TaskView[] | undefined): TaskView | undefined {
+  return filter.startsWith(VIEW_CHOICE) ? views?.find((v) => getViewChoice(v) === filter) : undefined;
+}
+
+// What a choice comes to with this list: a view that has gone, or an entry
+// the list replaced, is All tasks.
+export function resolveFilter(filter: string, views: TaskView[] | undefined): string {
+  if (filter.startsWith(VIEW_CHOICE)) return findSavedView(filter, views) ? filter : '';
+  if (views && (filter === 'unfiled' || filter.startsWith('tag:'))) return '';
+  return filter;
+}
+
+// The list's sort, grouping and switches while a saved view is open: its own
+// sort and grouping when it has them, and done, dropped or agents' tasks
+// shown when it asks for them, whatever the switches say.
+export function applySavedView(view: View, saved: TaskView | undefined): View {
+  if (!saved) return view;
+  return {
+    sort: saved.sort ?? view.sort,
+    group: saved.group ?? view.group,
+    show: { ...view.show, closed: view.show.closed || showsClosed(saved), agentAdded: view.show.agentAdded || showsAgentAdded(saved) },
+  };
+}

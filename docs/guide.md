@@ -1888,7 +1888,15 @@ On the iPhone, Tasks is a page of its own. The chips under its title are the
 Mac's views, each with its count of open tasks: **All**, **Needs you**,
 **Pressing** (the same tasks the Tasks button's number counts), **Up next**,
 **Backlog**, **No project**, then **Project**, which lists your projects to
-pick one. The search button looks through titles, details and tags. The bar
+pick one. Once your Mac keeps its views in Convex, the chips are **All**,
+then your saved views in the Mac's order, then **Project**, and the
+website's filter menu lists **All tasks**, your saved views, then your
+projects. You make and change views on the Mac; the phone and the website
+show them. A view's own sort and grouping hold while it's picked, and one
+that asks for done tasks, or tasks agents added, shows them whatever the
+filter menu says. The phone and the website only have open tasks and ones
+finished lately, so a view of done tasks shows the recent ones. The search
+button looks through titles, details and tags. The bar
 at the bottom switches between three layouts, and the phone remembers the
 one you last used and the chip you picked:
 
