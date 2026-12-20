@@ -951,4 +951,298 @@ mod tests {
             assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
         }
     }
+
+    /// Random-input checks of the promises the offset helpers make (proved
+    /// in Rattle for rewritten copies; these hold the shipped ones to them).
+    /// The text mixes 1- to 4-byte characters, some sharing a first byte (€
+    /// and ’) or a last one (ì and €), so a byte compare stops mid-character:
+    /// a mark's offset landing mid-character once crashed the app
+    /// (bf52195f7).
+    mod properties {
+        use super::super::*;
+        use proptest::prelude::*;
+        use proptest::sample::{select, Index};
+
+        const TEXT: &str = "[a-zéì€’😀 '_.,\n]{0,40}";
+        const SHORT: &str = "[a-zéì€’😀 '_.,\n]{0,8}";
+        const WITH: &str = "[a-zé—“”’]{0,6}";
+        /// What `typed_boundary` takes as ending a word, 1 to 3 bytes.
+        const TYPED: &[char] = &[
+            ' ', '\n', '.', ',', '!', '?', ';', ':', ')', '"', '\'', '-', '\u{a0}', '\u{3000}',
+        ];
+        const KINDS: &[Kind] = &[
+            Kind::Spelling,
+            Kind::Grammar,
+            Kind::Correction,
+            Kind::Replacement,
+            Kind::Quote,
+            Kind::Dash,
+        ];
+
+        /// A failure is shrunk and printed; nothing is written beside the
+        /// source (a check host's copy would only lose it).
+        fn config() -> ProptestConfig {
+            ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        /// Every char boundary of `text`, its end included.
+        fn boundaries(text: &str) -> Vec<usize> {
+            text.char_indices()
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect()
+        }
+
+        /// The last char boundary at or before `byte`.
+        fn floor(text: &str, byte: usize) -> usize {
+            boundaries(text)
+                .into_iter()
+                .filter(|&b| b <= byte)
+                .max()
+                .unwrap_or(0)
+        }
+
+        fn utf16_len(text: &str) -> usize {
+            text.encode_utf16().count()
+        }
+
+        fn in_word(c: char) -> bool {
+            c.is_alphanumeric() || matches!(c, '\'' | '’' | '_')
+        }
+
+        /// Offsets in and past any text of `TEXT`, and the far end.
+        fn offset() -> impl Strategy<Value = usize> {
+            prop_oneof![4 => 0usize..200, 1 => any::<usize>()]
+        }
+
+        /// An edit's before and after: unrelated, or the same at both ends.
+        fn edit() -> impl Strategy<Value = (String, String)> {
+            prop_oneof![
+                (TEXT, TEXT),
+                (SHORT, TEXT, TEXT, SHORT)
+                    .prop_map(|(p, a, b, s)| (format!("{p}{a}{s}"), format!("{p}{b}{s}"))),
+            ]
+        }
+
+        /// The composer's case: `typed` (a word's end) typed just before
+        /// `caret`, and what the spell checker might hand back for the text
+        /// up to it, on char boundaries (byte_of_utf16 gives it them). Most
+        /// end at the word just ended or the character just typed, as the
+        /// ones that fit do.
+        fn typed_case() -> impl Strategy<Value = (String, usize, char, Vec<Found>)> {
+            let pick = (
+                0u8..3,
+                any::<Index>(),
+                any::<Index>(),
+                select(KINDS),
+                prop::option::of(WITH),
+            );
+            (TEXT, select(TYPED), TEXT, prop::collection::vec(pick, 0..6)).prop_map(
+                |(before, typed, after, picks)| {
+                    let text = format!("{before}{typed}{after}");
+                    let caret = before.len() + typed.len_utf8();
+                    let bounds = boundaries(&text[..caret]);
+                    let found = picks
+                        .into_iter()
+                        .map(|(end, e, s, kind, replacement)| {
+                            let end = match end {
+                                0 => before.len(),
+                                1 => caret,
+                                _ => bounds[e.index(bounds.len())],
+                            };
+                            let starts: Vec<usize> =
+                                bounds.iter().copied().filter(|&b| b <= end).collect();
+                            Found {
+                                range: starts[s.index(starts.len())]..end,
+                                kind,
+                                replacement,
+                            }
+                        })
+                        .collect();
+                    (text, caret, typed, found)
+                },
+            )
+        }
+
+        /// Substitutions that don't overlap, last first, as `substitutions`
+        /// gives them: consecutive cuts of the text, touching or not.
+        fn apart() -> impl Strategy<Value = (String, Vec<Substitution>)> {
+            let pick = (any::<Index>(), select(KINDS), WITH);
+            (TEXT, prop::collection::vec(pick, 0..8), 1usize..3).prop_map(
+                |(text, picks, stride)| {
+                    let bounds = boundaries(&text);
+                    let mut cuts: Vec<usize> = picks
+                        .iter()
+                        .map(|(i, _, _)| bounds[i.index(bounds.len())])
+                        .collect();
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                    let mut subs: Vec<Substitution> = cuts
+                        .windows(2)
+                        .step_by(stride)
+                        .zip(picks)
+                        .map(|(cut, (_, kind, with))| Substitution {
+                            range: cut[0]..cut[1],
+                            with,
+                            kind,
+                        })
+                        .collect();
+                    subs.reverse();
+                    (text, subs)
+                },
+            )
+        }
+
+        fn disjoint(subs: &[Substitution]) -> bool {
+            subs.iter().enumerate().all(|(i, a)| {
+                subs[i + 1..]
+                    .iter()
+                    .all(|b| a.range.end <= b.range.start || b.range.end <= a.range.start)
+            })
+        }
+
+        /// `subs` made in order, as the composer makes them, each range on
+        /// char boundaries of the text as it is by then; and each one's
+        /// `with` where `ranges_after` says it landed. The text it made.
+        fn made(text: &str, subs: &[Substitution]) -> Result<String, TestCaseError> {
+            let mut out = text.to_owned();
+            for s in subs {
+                prop_assert!(
+                    out.is_char_boundary(s.range.start) && out.is_char_boundary(s.range.end),
+                    "{:?} cuts {:?}",
+                    s.range,
+                    out
+                );
+                out.replace_range(s.range.clone(), &s.with);
+            }
+            let landed = ranges_after(subs);
+            prop_assert_eq!(landed.len(), subs.len());
+            for (s, at) in subs.iter().zip(landed) {
+                prop_assert_eq!(out.get(at), Some(s.with.as_str()));
+            }
+            Ok(out)
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            /// `changed` names one stretch that really turns `old` into
+            /// `new`, on char boundaries of both, from the first character
+            /// that differs.
+            #[test]
+            fn changed_describes_the_edit((old, new) in edit()) {
+                let (p, oe, ne) = changed(&old, &new);
+                prop_assert!(p <= oe && oe <= old.len(), "{p} {oe} {}", old.len());
+                prop_assert!(p <= ne && ne <= new.len(), "{p} {ne} {}", new.len());
+                for (text, at) in [(&old, p), (&old, oe), (&new, p), (&new, ne)] {
+                    prop_assert!(text.is_char_boundary(at), "{at} in {text:?}");
+                }
+                prop_assert_eq!(&old[..p], &new[..p]);
+                prop_assert_eq!(&old[oe..], &new[ne..]);
+                prop_assert_eq!(format!("{}{}{}", &old[..p], &new[p..ne], &old[oe..]), new.as_str());
+                prop_assert!(
+                    old[p..].chars().next().is_none() || old[p..].chars().next() != new[p..].chars().next()
+                );
+            }
+
+            /// Any byte offset, past the end or mid-character, counts the
+            /// UTF-16 units of the text up to the character it's in.
+            #[test]
+            fn utf16_of_byte_counts_to_the_boundary_at_or_before(text in TEXT, byte in offset()) {
+                prop_assert_eq!(utf16_of_byte(&text, byte), utf16_len(&text[..floor(&text, byte)]));
+            }
+
+            /// A UTF-16 offset (a surrogate pair's middle, or past the end
+            /// too) is the first char boundary that reaches it, or the end.
+            #[test]
+            fn byte_of_utf16_is_the_first_boundary_reaching_it(text in TEXT, units in offset()) {
+                let at = byte_of_utf16(&text, units);
+                prop_assert!(at <= text.len() && text.is_char_boundary(at), "{at} in {text:?}");
+                prop_assert!(at == text.len() || utf16_len(&text[..at]) >= units);
+                for b in boundaries(&text).into_iter().filter(|&b| b < at) {
+                    prop_assert!(utf16_len(&text[..b]) < units, "{b} already reaches {units}");
+                }
+            }
+
+            /// Out to UTF-16 and back lands on the boundary at or before.
+            #[test]
+            fn utf16_offsets_round_trip(text in TEXT, byte in offset()) {
+                prop_assert_eq!(byte_of_utf16(&text, utf16_of_byte(&text, byte)), floor(&text, byte));
+            }
+
+            /// Any offset gives the whole word touching the character it's
+            /// in (or an empty range there), on char boundaries.
+            #[test]
+            fn word_at_is_the_word_at_the_offset(text in TEXT, at in offset()) {
+                let r = word_at(&text, at);
+                let f = floor(&text, at);
+                prop_assert!(r.start <= f && f <= r.end && r.end <= text.len(), "{r:?} {f}");
+                prop_assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+                prop_assert!(text[r.clone()].chars().all(in_word));
+                prop_assert!(!text[..r.start].chars().next_back().is_some_and(in_word));
+                prop_assert!(!text[r.end..].chars().next().is_some_and(in_word));
+            }
+
+            /// With `typed` just before `caret` (the one caller's
+            /// precondition, `typed_boundary`), `substitutions` takes only
+            /// what fits, last first; made in order, each lands where
+            /// `ranges_after` says, and the caret the composer works out
+            /// keeps the text after it.
+            #[test]
+            fn substitutions_fit_and_land((text, caret, typed, found) in typed_case()) {
+                let before = caret - typed.len_utf8();
+                let mut old = text.clone();
+                old.replace_range(before..caret, "");
+                prop_assert_eq!(typed_boundary(&old, &text, caret), Some(typed));
+                let subs = substitutions(&found, caret, typed);
+                for s in &subs {
+                    prop_assert!(s.range.start < s.range.end);
+                    prop_assert!(s.range.end == before || s.range.end == caret, "{:?}", s.range);
+                    prop_assert!(!matches!(s.kind, Kind::Spelling | Kind::Grammar));
+                    prop_assert!(found.iter().any(|f| f.range == s.range
+                        && f.kind == s.kind
+                        && f.replacement.as_deref() == Some(s.with.as_str())));
+                }
+                prop_assert!(subs.windows(2).all(|w| w[0].range.start >= w[1].range.start));
+                if disjoint(&subs) {
+                    let out = made(&text, &subs)?;
+                    let shift: isize = subs
+                        .iter()
+                        .map(|s| s.with.len() as isize - s.range.len() as isize)
+                        .sum();
+                    let caret_after = (caret as isize + shift).max(0) as usize;
+                    prop_assert_eq!(out.get(caret_after..), Some(&text[caret..]));
+                }
+            }
+
+            /// Any substitutions that don't overlap, last first, land where
+            /// `ranges_after` says once made in order.
+            #[test]
+            fn ranges_after_says_where_they_land((text, subs) in apart()) {
+                made(&text, &subs)?;
+            }
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            /// Overlapping substitutions can't all land: the second is made
+            /// at a range the first has moved. `dedup_by` drops only equal
+            /// ranges, so two that end at the word's end but start apart
+            /// both stay: in "ab " (caret 3, a space typed), a correction
+            /// of 1..2 to "yy" and one of 0..2 to "xy" make "xyy ". Only
+            /// if the Mac's checker can hand back such a pair (a
+            /// several-word text replacement and a correction of its last
+            /// word, say), which isn't known.
+            #[test]
+            #[ignore = "substitutions keeps overlapping ranges that end together; whether the Mac's checker gives such pairs is unknown"]
+            fn substitutions_never_overlap((_text, caret, typed, found) in typed_case()) {
+                let subs = substitutions(&found, caret, typed);
+                prop_assert!(disjoint(&subs), "{subs:?}");
+            }
+        }
+    }
 }
