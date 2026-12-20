@@ -61,6 +61,9 @@ pub struct Saved {
     /// `task_views.rs`'s `list_task_views` and `write_task_views` touch it.
     #[serde(deserialize_with = "threadbear_core::task_views::read_list")]
     pub task_views: Option<Vec<threadbear_core::task_views::TaskView>>,
+    /// `taskViewStarters`: the starter views have been made, so deleting
+    /// them all doesn't bring them back.
+    pub task_view_starters: Option<bool>,
     pub task_project_filter: Option<crate::task_workspace::ProjectFilter>,
     /// The Tasks page's sort. None is newest added first.
     pub task_sort: Option<threadbear_core::task_view::TaskSort>,

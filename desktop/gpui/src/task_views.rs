@@ -220,15 +220,29 @@ impl Threadbear {
     }
 
     /// The starters, once, when the first task list has come (so the tag
-    /// views have their tags). After that the list is the user's.
+    /// views have their tags). After that the list is the user's. A list
+    /// from before the mark was kept gets them if it never had them
+    /// (`has_had_starters`), ahead of the views he made.
     pub(crate) fn make_starter_views_once(&mut self, cx: &mut Context<Self>) {
-        if self.settings.saved.task_views.is_some() {
+        if self.settings.saved.task_view_starters == Some(true) {
+            return;
+        }
+        self.settings.saved.task_view_starters = Some(true);
+        if self.settings.saved.task_views.is_some()
+            && views::has_had_starters(self.list_task_views())
+        {
+            self.save_settings_soon(cx);
             return;
         }
         let tasks: Vec<&ProjectTask> = self.tasks.by_project.values().flatten().collect();
         let tags = views::list_open_tags(&tasks);
-        let starters = views::starter_views(tags.iter().map(String::as_str));
-        self.write_task_views(|list| *list = starters, cx);
+        self.write_task_views(
+            |list| {
+                let own = std::mem::take(list);
+                *list = views::starters_before(own, tags.iter().map(String::as_str));
+            },
+            cx,
+        );
     }
 
     /// What the list is filtered by now: the draft while one is open, else

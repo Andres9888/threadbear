@@ -696,6 +696,35 @@ pub fn starter_views<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<TaskVie
     views
 }
 
+/// Whether a saved list has had its starters. A list saved before the
+/// `taskViewStarters` mark was kept can only be judged by what's in it: a
+/// starter (even renamed or re-described) keeps its fixed id, and a tag's
+/// view or a copy of one has no sentence, where a view the user made
+/// always has. So a list of nothing but views made from sentences never
+/// got them (an update dropped the starters as it took over, and a view
+/// made before the next task list then stood in for the whole list).
+pub fn has_had_starters(list: &[TaskView]) -> bool {
+    let fixed = starters_with_icons();
+    list.iter()
+        .any(|v| v.prompt.is_none() || fixed.iter().any(|(s, _)| s.id == v.id))
+}
+
+/// The starters put before the views the user already made, which all
+/// stay: it's the starters that give way at the limit.
+pub fn starters_before<'a>(
+    own: Vec<TaskView>,
+    tags: impl IntoIterator<Item = &'a str>,
+) -> Vec<TaskView> {
+    let room = VIEWS_MAX.saturating_sub(own.len());
+    let mut views: Vec<TaskView> = starter_views(tags)
+        .into_iter()
+        .filter(|s| !own.iter().any(|v| v.id == s.id))
+        .take(room)
+        .collect();
+    views.extend(own);
+    views
+}
+
 /// The tags the starters make views for: those on open tasks.
 pub fn list_open_tags(tasks: &[&ProjectTask]) -> Vec<String> {
     tasks
@@ -1290,6 +1319,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_list_of_only_his_own_views_is_owed_the_starters() {
+        let mut own = starter("v_jr5zvu6c7", "Due Now", vec![is(Field::Due, "today")]);
+        own.prompt = Some("due today or overdue".into());
+        assert!(!has_had_starters(std::slice::from_ref(&own)));
+        assert!(!has_had_starters(&[]));
+
+        let views = starters_before(vec![own.clone()], ["video"]);
+        let names: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Needs you",
+                "Pressing",
+                "Up next",
+                "Backlog",
+                "No project",
+                "video",
+                "Due Now"
+            ]
+        );
+        assert!(has_had_starters(&views), "and only once");
+
+        // A starter he re-described has a sentence but keeps its id, and a
+        // tag's view has no sentence: either says the starters were made.
+        let mut redescribed = starter_views([]).remove(0);
+        redescribed.prompt = Some("questions for me".into());
+        assert!(has_had_starters(&[redescribed, own.clone()]));
+        let tag = starter_views(["video"]).pop().unwrap();
+        assert!(has_had_starters(&[tag, own.clone()]));
+
+        // His own views all stay at the limit; the starters give way.
+        let full: Vec<TaskView> = (0..VIEWS_MAX - 2)
+            .map(|n| {
+                let mut v = own.clone();
+                v.id = format!("v_own{n:04}");
+                v
+            })
+            .collect();
+        let views = starters_before(full, ["video"]);
+        assert_eq!(views.len(), VIEWS_MAX);
+        assert_eq!(views[1].name, "Pressing");
+        assert_eq!(views[2].id, "v_own0000");
     }
 
     #[test]

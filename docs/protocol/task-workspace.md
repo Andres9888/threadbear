@@ -361,7 +361,10 @@ task list has arrived: Needs you (`status is needsYou`), Pressing
 (`builtin`), Up next (`status is todo`, `list is Up next`), Backlog (`status
 is todo`, `list is Backlog`), No project (`project is none`), and one view
 per tag on an open task (`tag is <tag>`). Each is an ordinary view: it can be
-renamed, changed, reordered or deleted. Up to 50 views.
+renamed, changed, reordered or deleted. Up to 50 views. `taskViewStarters`
+beside `taskViews` records that they were made, so deleting them all doesn't
+bring them back; a list saved without that mark which holds only views made
+from sentences never got its starters, and gets them ahead of those views.
 
 | Request | Params | Result |
 |---|---|---|
