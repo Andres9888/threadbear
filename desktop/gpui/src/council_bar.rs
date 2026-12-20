@@ -155,6 +155,7 @@ impl Composer {
 
         Some(
             v_flex()
+                .id("council-bar")
                 .flex_none()
                 .w_full()
                 .mb(px(8.))
