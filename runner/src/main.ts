@@ -2014,7 +2014,7 @@ async function main(): Promise<void> {
     ...taskMethods(taskStore, {
       // A saved view's sentence, read by the model (task-views.ts). A
       // project in a private folder, and its tasks' titles, stay out of it.
-      parseView: (text) => {
+      parseView: (text, current) => {
         const isPrivate = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
         return parseView({
           generate: (p) => models.generate(p),
@@ -2028,7 +2028,7 @@ async function main(): Promise<void> {
               tagExamples: tagExamples(tasks, (t) => [t.projectId, ...(t.projectIds ?? [])].some(isPrivate)),
             };
           },
-        }, text);
+        }, text, current);
       },
     }),
     ...livePageMethods(livePages, livePagesOn),

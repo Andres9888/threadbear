@@ -47,8 +47,9 @@ type ViewGroup = (typeof VIEW_GROUPS)[number];
 type ViewClause = { field: string; op: (typeof VIEW_OPS)[number]; values: string[] };
 // An entry of `all`: a clause, or a group that holds when one of its 2 to 6 clauses does.
 type ViewEntry = ViewClause | { any: ViewClause[] };
-type ParsedView = { name: string; filter: { all: ViewEntry[] }; sort?: ViewSort; group?: ViewGroup };
-export type ParseViewResult = { view?: ParsedView; unused: string[]; reason?: string };
+export type ParsedView = { name: string; filter: { all: ViewEntry[] }; sort?: ViewSort; group?: ViewGroup };
+// changed: true on every answer to a request that carried `current`.
+export type ParseViewResult = { view?: ParsedView; unused: string[]; reason?: string; changed?: true };
 
 // What the model is told about this runner's tasks, and what its answer is
 // checked against.
@@ -113,11 +114,25 @@ const RULES = [
   `At most ${CLAUSES_MAX} clauses, ${VALUES_MAX} values each.`,
 ];
 
+// Added after RULES when the request carries the open view (`current`).
+const CHANGE_RULES = [
+  'This time they are changing a view they already have. You are given that view as JSON and what they said. Reply with the whole view after the change, in the same JSON shape, with "sort" and "group" as the view has them unless they change those.',
+  'Anything they didn\'t ask about stays exactly as it was: the same entries, values and order.',
+  '- "also X", "and X too", "or X" adds a choice: another value when X is the same field and op as a clause already there, else a group {"any": [...]} joining the matching clause with the new one. Now due is [overdue, today]; "also anything urgent" makes all: [{"any": [due is [overdue, today], priority is [urgent]]}]. Now due is [overdue]; "also due today" makes due is [overdue, today].',
+  '- "only X", "not X", "but no X" adds a clause that must also hold: "not in the backlog" adds list isNot [Backlog]; "only ones with no due date" adds due is [none].',
+  '- "drop X", "without the X part", "forget X" takes out that clause or that value, or that clause from its group. Now due is [overdue, today]; "drop today" makes due is [overdue].',
+  '- "sort by X", "group by X" set sort or group and leave the filter alone. "don\'t group it" is group "none"; "no particular order" is sort null.',
+  '- The name stays exactly as it is unless they ask to rename it ("call it X", "rename to X").',
+  '- Only when they plainly start over ("start again: X", "instead just show X") may the filter be replaced.',
+  '- If nothing they said can be applied, reply with the view exactly as it was and every part in unused.',
+];
+
 // The model's instructions, with this runner's projects, lists and tags.
-export function buildViewSystem(ctx: ViewContext): string {
+// changing: the request carries the open view, so the change rules follow.
+export function buildViewSystem(ctx: ViewContext, changing = false): string {
   const projects = ctx.projects.length ? ['Projects (id: name):', ...ctx.projects.map((p) => `${p.id}: ${p.title}`)] : ['Projects: none.'];
   const tags = ctx.tags.length ? tagLines(ctx.tags, ctx.tagExamples ?? {}) : ['Tags: none.'];
-  return [...RULES, '', ...projects, `Lists: ${ctx.lists.join(', ')}`, ...tags].join('\n');
+  return [...RULES, ...(changing ? ['', ...CHANGE_RULES] : []), '', ...projects, `Lists: ${ctx.lists.join(', ')}`, ...tags].join('\n');
 }
 
 // The JSON object in a reply, fenced or not.
@@ -207,9 +222,62 @@ function readEntry(raw: unknown, ctx: ViewContext, projectIds: ReadonlySet<strin
   return any.length > 1 ? { any } : any[0];
 }
 
+const sameValues = (a: string[], b: unknown) => Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+const sameClause = (a: ViewClause, b: unknown) => isRecord(b) && a.field === b.field && a.op === b.op && sameValues(a.values, b.values);
+
+// tasks.parseView's `current`: the open view as the app holds it. Read with
+// the same reader and limits as a view the model writes, but nothing may be
+// dropped or changed by it: anything off is an error, never a guess. A
+// project, list or tag it names is taken as it is, as one the runner no
+// longer has in use may still be on a saved view. A string is the error.
+export function readCurrentView(raw: unknown): ParsedView | string {
+  if (!isRecord(raw)) return 'current must be a view: { name, filter, sort?, group? }.';
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  if (!name || name.length > NAME_MAX) return `current.name must be 1 to ${NAME_MAX} characters.`;
+  const all = isRecord(raw.filter) ? raw.filter.all : undefined;
+  if (!Array.isArray(all) || all.length > CLAUSES_MAX) return `current.filter.all must be a list of up to ${CLAUSES_MAX} entries.`;
+  // The project, list and tag values it names, as known ones.
+  const clauses = all.flatMap((e: unknown) => (isRecord(e) && Array.isArray(e.any) ? (e.any as unknown[]) : [e])).filter(isRecord);
+  const named = (field: string) => clauses.filter((c) => c.field === field).flatMap((c) => (Array.isArray(c.values) ? c.values : [])).filter((v): v is string => typeof v === 'string');
+  const ctx: ViewContext = { projects: [], lists: named('list'), tags: named('tag') };
+  const projectIds = new Set(named('project'));
+  const entries: ViewEntry[] = [];
+  for (const [i, e] of all.entries()) {
+    // Read back the same, or it was off: a bad field, op or value, a
+    // repeated value, over 20 values, or a group not of 2 to 6 clauses.
+    const read = readEntry(e, ctx, projectIds);
+    const holds = read && ('any' in read
+      ? isRecord(e) && Array.isArray(e.any) && e.any.length === read.any.length && read.any.every((c, j) => sameClause(c, (e.any as unknown[])[j]))
+      : sameClause(read, e));
+    if (!read || !holds) return `current.filter.all[${i}] is not a clause or group a view can hold.`;
+    entries.push(read);
+  }
+  if (raw.sort != null && !(VIEW_SORTS as readonly unknown[]).includes(raw.sort)) return `current.sort must be one of ${VIEW_SORTS.join(', ')}.`;
+  if (raw.group != null && !(VIEW_GROUPS as readonly unknown[]).includes(raw.group)) return `current.group must be one of ${VIEW_GROUPS.join(', ')}.`;
+  return { name, filter: { all: entries }, ...(raw.sort != null ? { sort: raw.sort as ViewSort } : {}), ...(raw.group != null ? { group: raw.group as ViewGroup } : {}) };
+}
+
+// Two views the same to the app: no group is the same as group none.
+function sameView(a: ParsedView, b: ParsedView): boolean {
+  const key = (v: ParsedView) => JSON.stringify([v.name, v.filter.all, v.sort ?? null, v.group && v.group !== 'none' ? v.group : null]);
+  return key(a) === key(b);
+}
+
+// The values `current` names, added to what the model's answer is checked
+// against, so a part of the view nobody asked about isn't dropped.
+function widenContext(ctx: ViewContext, current: ParsedView): ViewContext {
+  const values = (field: string) => current.filter.all.flatMap((e) => ('any' in e ? e.any : [e])).filter((c) => c.field === field).flatMap((c) => c.values).filter((v) => v !== 'none');
+  const projects = [...ctx.projects, ...values('project').filter((id) => !ctx.projects.some((p) => p.id === id)).map((id) => ({ id, title: id }))];
+  const lists = [...ctx.lists, ...values('list').filter((l) => !ctx.lists.some((o) => o.toLowerCase() === l.toLowerCase()))];
+  const tags = [...ctx.tags, ...values('tag').filter((t) => !ctx.tags.some((o) => o.toLowerCase() === t.toLowerCase()))];
+  return { ...ctx, projects: [...new Map(projects.map((p) => [p.id, p])).values()], lists: [...new Set(lists)], tags: [...new Set(tags)] };
+}
+
 // The model's answer, checked field by field against the contract: only
-// what holds up is kept.
-export function readViewAnswer(got: Record<string, unknown>, text: string, ctx: ViewContext): ParseViewResult {
+// what holds up is kept. With `current` it is the whole view after the
+// change: the name stays unless a new one is given, an empty filter is a
+// view (every condition taken out), and the same view back is not read.
+export function readViewAnswer(got: Record<string, unknown>, text: string, ctx: ViewContext, current?: ParsedView): ParseViewResult {
   const projectIds = new Set(ctx.projects.map((p) => p.id));
   const filter = isRecord(got.filter) ? got.filter : {};
   // A whole filter given as {"any": [...]} is that one group.
@@ -218,6 +286,13 @@ export function readViewAnswer(got: Record<string, unknown>, text: string, ctx: 
   const sort = (VIEW_SORTS as readonly unknown[]).includes(got.sort) ? (got.sort as ViewSort) : undefined;
   const group = (VIEW_GROUPS as readonly unknown[]).includes(got.group) ? (got.group as ViewGroup) : undefined;
   const unused = readUnused(got.unused);
+  if (current) {
+    if (!isRecord(got.filter) || (entries.length && !clauses.length)) return { unused, reason: "Nothing in that could be made into a filter.", changed: true };
+    const said = typeof got.name === 'string' ? got.name.trim() : '';
+    const view: ParsedView = { name: said === current.name ? current.name : (readName(got.name) ?? current.name), filter: { all: clauses }, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
+    if (sameView(view, current)) return { unused, reason: "That didn't change anything in this view.", changed: true };
+    return { view, unused, changed: true };
+  }
   if (!clauses.length && !sort && (!group || group === 'none')) return { unused, reason: "Nothing in that could be made into a filter." };
   const view: ParsedView = { name: readName(got.name) ?? nameFromText(text), filter: { all: clauses }, ...(sort ? { sort } : {}), ...(group ? { group } : {}) };
   return { view, unused };
@@ -233,29 +308,34 @@ const FAILURES: Record<ModelFailure, string> = {
 };
 
 // tasks.parseView's answer for a sentence already checked for length.
-export async function parseView(d: ViewParseDeps, text: string): Promise<ParseViewResult> {
-  if (!d.generate) return { unused: [], reason: FAILURES.off };
-  const ctx = d.context();
+// current: the open view (readCurrentView), to change rather than make anew.
+export async function parseView(d: ViewParseDeps, text: string, current?: ParsedView): Promise<ParseViewResult> {
+  const fail = (reason: string): ParseViewResult => ({ unused: [], reason, ...(current ? { changed: true as const } : {}) });
+  if (!d.generate) return fail(FAILURES.off);
+  const ctx = current ? widenContext(d.context(), current) : d.context();
+  const said = `They said: ${text.slice(0, VIEW_TEXT_MAX)}`;
   let res: ModelResult<string>;
   try {
     // waiting: the user is looking at the box until it answers.
-    res = await d.generate({ feature: 'task-views', strong: true, waiting: true, system: buildViewSystem(ctx), prompt: `They said: ${text.slice(0, VIEW_TEXT_MAX)}`, maxTokens: 600 });
+    res = current
+      ? await d.generate({ feature: 'task-views', strong: true, waiting: true, system: buildViewSystem(ctx, true), prompt: `The view now:\n${JSON.stringify(current)}\n\n${said}`, maxTokens: 1000 })
+      : await d.generate({ feature: 'task-views', strong: true, waiting: true, system: buildViewSystem(ctx), prompt: said, maxTokens: 600 });
   } catch (err) {
     d.log.warn('task view not read', { reason: 'threw', error: String(err) });
-    return { unused: [], reason: FAILURES.provider };
+    return fail(FAILURES.provider);
   }
   if (!res.ok) {
     d.log.info('task view not read', { reason: res.reason });
-    return { unused: [], reason: FAILURES[res.reason] ?? FAILURES.provider };
+    return fail(FAILURES[res.reason] ?? FAILURES.provider);
   }
   const got = parseObject(res.value);
   if (!got) {
     d.log.info('task view not read', { reason: 'unreadable' });
-    return { unused: [], reason: "The model's answer couldn't be read." };
+    return fail("The model's answer couldn't be read.");
   }
-  const out = readViewAnswer(got, text, ctx);
+  const out = readViewAnswer(got, text, ctx, current);
   // What it answered beside what was kept, so a dropped clause shows.
-  d.log.info('task view read', { answered: got.filter ?? null, kept: out.view?.filter.all.length ?? 0, sort: out.view?.sort, group: out.view?.group, unused: out.unused.length });
+  d.log.info('task view read', { answered: got.filter ?? null, kept: out.view?.filter.all.length ?? 0, sort: out.view?.sort, group: out.view?.group, unused: out.unused.length, ...(current ? { changing: true } : {}) });
   return out;
 }
 

@@ -12,7 +12,7 @@ import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
 import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
 import { taskBadge, dueDay } from '../../src/task-badge.ts';
-import { buildViewSystem, listViewLists, parseView, readViewAnswer, type ViewParseDeps } from '../../src/task-views.ts';
+import { buildViewSystem, listViewLists, parseView, readCurrentView, readViewAnswer, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -1517,6 +1517,101 @@ test('"or" between fields reads as a group inside all, checked like any clause, 
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { any: [due, urgent] } }, said, ctx).view?.filter, { all: [{ any: [due, urgent] }] });
   // Nothing usable: no view.
   assert.deepEqual(readViewAnswer({ name: 'U', filter: { all: [{ any: ['x', { field: 'tag', op: 'is', values: ['cats'] }] }] }, unused: ['cats'] }, said, ctx), { unused: ['cats'], reason: 'Nothing in that could be made into a filter.' });
+});
+
+test('with `current` the model changes the open view: it sees the view, keeps the name, and every reply says changed', async () => {
+  const ctx = { projects: [{ id: 'p1', title: 'Threadbear' }], lists: listViewLists([]), tags: ['weekend'] };
+  let answer: string | undefined;
+  const calls: { system?: string; prompt: string }[] = [];
+  const deps: ViewParseDeps = {
+    generate: async (p) => (calls.push(p), answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' }),
+    log: nullLogger,
+    context: () => ctx,
+  };
+  const due = { field: 'due', op: 'is' as const, values: ['overdue', 'today'] };
+  const urgent = { field: 'priority', op: 'is' as const, values: ['urgent'] };
+  // A tag no task has any more still stays on the view.
+  const old = { field: 'tag', op: 'is' as const, values: ['someday'] };
+  const current = { name: 'Due soon', filter: { all: [due, old] }, sort: 'due' as const };
+
+  // "also anything urgent": an or-group, checked like any clause; the name and sort stay.
+  answer = JSON.stringify({ name: 'Due soon', filter: { all: [{ any: [due, urgent] }, old] }, sort: 'due', group: null, unused: [] });
+  assert.deepEqual(await parseView(deps, 'also anything urgent', current), {
+    view: { name: 'Due soon', filter: { all: [{ any: [due, urgent] }, old] }, sort: 'due' },
+    unused: [],
+    changed: true,
+  });
+  assert.match(calls[0].prompt, /also anything urgent/);
+  assert.ok(calls[0].prompt.includes(JSON.stringify(current)), 'the view goes to the model as JSON in its own shape');
+  assert.match(calls[0].system ?? '', /"also X"/);
+  assert.equal(calls[0].system, buildViewSystem({ ...ctx, tags: ['weekend', 'someday'] }, true));
+
+  // No name, or one it can't use, keeps the view's; asking for one renames it.
+  answer = JSON.stringify({ filter: { all: [due] } });
+  assert.equal((await parseView(deps, 'drop the someday part', current)).view?.name, 'Due soon');
+  answer = JSON.stringify({ name: 'Overdue or today', filter: { all: [due, old] }, sort: 'due' });
+  assert.equal((await parseView(deps, 'call it overdue or today', current)).view?.name, 'Overdue or today');
+
+  // Every condition taken out is still a view.
+  answer = JSON.stringify({ name: 'Due soon', filter: { all: [] }, sort: 'due' });
+  assert.deepEqual((await parseView(deps, 'drop all of it', current)).view?.filter, { all: [] });
+
+  // The same view back (group none is no group) is not read.
+  answer = JSON.stringify({ name: 'Due soon', filter: { all: [due, old] }, sort: 'due', group: 'none', unused: ['purple ones'] });
+  assert.deepEqual(await parseView(deps, 'only purple ones', current), { unused: ['purple ones'], reason: "That didn't change anything in this view.", changed: true });
+
+  // Not read for any other reason still says changed.
+  answer = JSON.stringify({ name: 'Due soon', filter: { all: [{ field: 'colour', op: 'is', values: ['red'] }] } });
+  assert.deepEqual(await parseView(deps, 'red ones', current), { unused: [], reason: 'Nothing in that could be made into a filter.', changed: true });
+  answer = 'no idea';
+  assert.equal((await parseView(deps, 'x', current)).changed, true);
+  answer = undefined;
+  assert.equal((await parseView(deps, 'x', current)).changed, true);
+  assert.deepEqual(await parseView({ ...deps, generate: undefined }, 'x', current), { unused: [], reason: 'No model is set up on this runner to read that.', changed: true });
+
+  // Without current, no changed and the prompt as before.
+  answer = JSON.stringify({ name: 'Urgent', filter: { all: [urgent] } });
+  const before = calls.length;
+  assert.deepEqual(await parseView(deps, 'urgent'), { view: { name: 'Urgent', filter: { all: [urgent] } }, unused: [] });
+  assert.equal(calls[before].prompt, 'They said: urgent');
+  assert.equal(calls[before].system, buildViewSystem(ctx));
+  assert.doesNotMatch(calls[before].system ?? '', /"also X"/);
+});
+
+test('`current` is read as strictly as a view the model writes: anything off is an error', async () => {
+  const due = { field: 'due', op: 'is', values: ['overdue'] };
+  const urgent = { field: 'priority', op: 'is', values: ['urgent'] };
+  assert.deepEqual(readCurrentView({ name: ' Mine ', filter: { all: [{ any: [due, urgent] }, { field: 'project', op: 'isNot', values: ['p9'] }] }, group: 'none', extra: 1 }), {
+    name: 'Mine', filter: { all: [{ any: [due, urgent] }, { field: 'project', op: 'isNot', values: ['p9'] }] }, group: 'none',
+  });
+  assert.deepEqual(readCurrentView({ name: 'Empty', filter: { all: [] }, sort: null }), { name: 'Empty', filter: { all: [] } });
+  for (const bad of [
+    undefined, 'view', [],
+    { filter: { all: [] } },
+    { name: 'x'.repeat(41), filter: { all: [] } },
+    { name: 'A', filter: {} },
+    { name: 'A', filter: { all: Array.from({ length: 13 }, () => due) } },
+    { name: 'A', filter: { all: [{ field: 'colour', op: 'is', values: ['red'] }] } },
+    { name: 'A', filter: { all: [{ field: 'due', op: 'contains', values: ['today'] }] } },
+    { name: 'A', filter: { all: [{ field: 'due', op: 'is', values: ['someday'] }] } },
+    { name: 'A', filter: { all: [{ field: 'due', op: 'is', values: ['today', 'today'] }] } },
+    { name: 'A', filter: { all: [{ field: 'title', op: 'is', values: Array.from({ length: 21 }, (_, i) => `w${i}`) }] } },
+    { name: 'A', filter: { all: [{ any: [due] }] } },
+    { name: 'A', filter: { all: [{ any: Array.from({ length: 7 }, () => due) }] } },
+    { name: 'A', filter: { all: [{ any: [due, { any: [due, urgent] }] }] } },
+    { name: 'A', filter: { all: [] }, sort: 'size' },
+    { name: 'A', filter: { all: [] }, group: 'tag' },
+  ]) assert.equal(typeof readCurrentView(bad), 'string', JSON.stringify(bad));
+
+  const { store } = make({ workspace: true });
+  const seen: unknown[] = [];
+  const rpc = taskMethods(store, { parseView: async (_text, current) => (seen.push(current), { unused: [], reason: 'no', ...(current ? { changed: true as const } : {}) }) });
+  await assert.rejects(async () => rpc['tasks.parseView']({ text: 'also urgent', current: { name: 'A', filter: { all: [{ field: 'due', op: 'is', values: ['someday'] }] } } }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.badParams);
+  assert.deepEqual(seen, [], 'a bad view never reaches the model');
+  assert.deepEqual(await rpc['tasks.parseView']({ text: 'also urgent', current: { name: 'A', filter: { all: [due] } } }), { unused: [], reason: 'no', changed: true });
+  assert.deepEqual(await rpc['tasks.parseView']({ text: 'urgent', current: null }), { unused: [], reason: 'no' });
+  assert.deepEqual(seen, [{ name: 'A', filter: { all: [due] } }, undefined]);
+  assert.deepEqual(await taskMethods(store)['tasks.parseView']({ text: 'x', current: { name: 'A', filter: { all: [] } } }), { unused: [], reason: 'No model is set up on this runner to read that.', changed: true });
 });
 
 test('tasks.parseView refuses empty or overlong text, says when there is no model, and is unknown with Tasks off', async () => {

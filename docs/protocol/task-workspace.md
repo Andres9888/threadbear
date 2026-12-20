@@ -465,7 +465,7 @@ with `builtin: 'pressing'` when there is one.
 
 | Request | Params | Result |
 |---|---|---|
-| `tasks.parseView` | `{ text: string }` (1 to 500 characters) | `{ view?: { name, filter, sort?, group? }, unused: string[], reason?: string }` |
+| `tasks.parseView` | `{ text: string, current?: { name, filter, sort?, group? } }` (text 1 to 500 characters) | `{ view?: { name, filter, sort?, group? }, unused: string[], reason?: string, changed?: true }` |
 
 `tasks.parseView` asks the runner's model (as the New task box's fields are
 filled, runner/src/task-autofill.ts) to read the sentence, given the
@@ -484,3 +484,18 @@ sort or grouping left); the app then lets the user add
 conditions by hand. It changes nothing on the runner, starts no thread and
 is refused with `-32602` for empty or overlong text. With the taskWorkspace
 experiment off it answers `-32601`.
+
+With `current`, the open view (unknown clauses left out by the app), the
+sentence changes that view rather than making one: the model is given the
+view as JSON and returns the whole view after the change. "Also X" adds a
+choice (another value, or a group with the matching clause), "only X" and
+"not X" add a clause, "drop X" takes one out, "sort by" and "group by" set
+those, and the name stays unless the sentence renames it. A project, list
+or tag `current` names is kept even if no longer in use. `current` is
+checked against the table and limits above and refused with `-32602` if
+anything in it is off (a value, a repeat, a group not of 2 to 6), never
+trimmed. The answer is checked as above; an empty filter is a view here.
+`view` is left out, with `reason`, when nothing holds up or the view comes
+back as it was. Every reply to a request with `current` has `changed:
+true`, read or not; a reply without it is from a runner before this, and
+the app must not use its view.

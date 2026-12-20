@@ -6,7 +6,7 @@
 // sent to Convex in the background (`pending`), so the app and agents never
 // wait on the network.
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
-import { VIEW_TEXT_MAX, type ParseViewResult } from './task-views.ts';
+import { readCurrentView, VIEW_TEXT_MAX, type ParsedView, type ParseViewResult } from './task-views.ts';
 import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -1360,15 +1360,19 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
 // the older `autoTitle` for its title alone) in the background
 // (task-autofill.ts); the reply doesn't wait for it. Without one, the
 // store's (setAutoFill). parseView: reads a saved view's sentence with the
-// model (task-views.ts); without one, tasks.parseView says there's no model.
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: (text: string) => Promise<ParseViewResult> } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+// model (task-views.ts), with the open view when it's being changed; without
+// one, tasks.parseView says there's no model.
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: (text: string, current?: ParsedView) => Promise<ParseViewResult> } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
     // docs/protocol/task-workspace.md, "Saved views (desktop)". Changes nothing.
     'tasks.parseView': async (p) => {
       if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.parseView');
       if (typeof p.text !== 'string' || !p.text.trim() || p.text.length > VIEW_TEXT_MAX) throw bad(`text must be 1 to ${VIEW_TEXT_MAX} characters.`);
-      if (!opts.parseView) return { unused: [], reason: 'No model is set up on this runner to read that.' };
-      return opts.parseView(p.text.trim());
+      // current: the open view to change. A bad one is refused, never guessed at.
+      const current = p.current == null ? undefined : readCurrentView(p.current);
+      if (typeof current === 'string') throw bad(current);
+      if (!opts.parseView) return { unused: [], reason: 'No model is set up on this runner to read that.', ...(current ? { changed: true } : {}) };
+      return current ? opts.parseView(p.text.trim(), current) : opts.parseView(p.text.trim());
     },
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
