@@ -370,9 +370,11 @@ impl Threadbear {
             &|view| view_counts.get(&view.id).copied().unwrap_or_default(),
             cx,
         );
+        // A new view's draft is what the page shows: its row is the one picked.
+        let new_draft = self.tasks.page.edit.is_drafting_new_view();
         let counted_row = |filter: Filter, icon: &'static str, total: usize| {
             let label = filter.label(self);
-            let active = filter == self.tasks.page.filter;
+            let active = !new_draft && filter == self.tasks.page.filter;
             let icon = if let Filter::Project(id) = &filter {
                 crate::projects::project_icon(self.project(id), &label, 14., cx)
             } else {

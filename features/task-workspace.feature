@@ -209,15 +209,28 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Open task Relay keys"
 
   @projects.tasks @task-workspace
-  Scenario: A sentence it can't read opens an empty draft that says why
+  Scenario: A sentence it can't read keeps the box up and says why
     When I click "Tasks" in the activity bar
     And I press the control "Make a view by saying what it shows"
     And I type "the ones that feel heavy" where the cursor is
     And I press Return
+    Then the thread has 1 task control named "Nothing in that could be read as a filter."
+    And the thread has 0 task controls named "Add a condition to save it"
+    When I press the control "Make the view by picking its filters yourself"
     Then the thread has 1 task control named "Add a condition to save it"
-    And the thread has 1 task control named "Nothing in that could be read as a filter."
     When I press the control "Don't save this view"
     Then the thread has 1 task control named "Make a view by saying what it shows"
+
+  @projects.tasks @task-workspace
+  Scenario: An example sentence makes a view, and it can be said again
+    When I click "Tasks" in the activity bar
+    And I press the control "Make a view by saying what it shows"
+    And I press the control "Make a view from “high priority with no due date”"
+    Then the thread has 1 task control named "Save this view"
+    And the thread has 1 task control named "Open task Make uploads resume after a crash"
+    When I press the control "Change what you said this view shows"
+    And I press the control "Don't make this view"
+    Then the thread has 1 task control named "Save this view"
 
   @projects.tasks @task-workspace
   Scenario: Correct a chip before saving a view

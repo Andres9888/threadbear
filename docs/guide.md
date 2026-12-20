@@ -1694,13 +1694,17 @@ across projects in one list, the task added last at the top. Under **All
 tasks** on the left are your views, then your projects; the numbers beside
 the bear count what the one you picked shows.
 
-A view is a list you make by saying what it shows. Click **New view**, say
-or type something like "high priority with no due date" and press Return.
-Its conditions come up as chips above the matching tasks: click **is** to
+A view is a list you make by saying what it shows. Click **New view** and
+a box comes up: say or type, in your own words, something like "high
+priority with no due date" and press Return (or click one of the examples
+under the box). If nothing in it could be read, the box stays up and says
+why, so you can say it differently or **Pick filters by hand**. Otherwise
+its conditions come up as chips above the matching tasks: click **is** to
 make it **is not**, click the values to pick others, × to take one away,
 or **＋** to add one. "Due today or urgent" makes two chips in one outline
 joined by **or**: a task shows if either holds. **Or…** on a chip's menu adds
-another choice beside it. Name it and press **Save**. A line in amber says what
+another choice beside it. **Say it differently** brings the box back with
+what you said. Name it and press **Save**. A line in amber says what
 couldn't be used. Right-click a view to rename it, change what it shows,
 duplicate or delete it, and drag views up or down to reorder them. While
 a view is open, the sort and grouping you pick are its own. You start with

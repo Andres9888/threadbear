@@ -2,15 +2,16 @@
 //! (docs/protocol/task-workspace.md, "Saved views (desktop)"): their rows in
 //! the left bar, making one by saying what to show (`tasks.parseView`), the
 //! draft's chips, and where the list is kept. The views and their matching
-//! are `threadbear_core::task_views`.
+//! are `threadbear_core::task_views`. The dialog a sentence is said into is
+//! task_view_dialog.rs.
 use crate::app::Threadbear;
 use crate::highlights::tipped;
 use crate::project_tasks::TaskMenuAction;
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use crate::task_workspace::Filter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
@@ -63,11 +64,17 @@ impl Lens {
     }
 }
 
-/// The box a sentence is said into: in place of "New view" (`target`
-/// None), or of the view whose filter is being changed.
+/// The sentence a view is made from, said in the New view dialog
+/// (task_view_dialog.rs): for a new view (`target` None), or for the view
+/// whose filter is being changed. Kept while the draft is up, so saying it
+/// again opens the dialog with it.
 pub(crate) struct SentenceBox {
-    target: Option<String>,
-    input: Entity<InputState>,
+    pub(crate) target: Option<String>,
+    pub(crate) input: Entity<TextareaState>,
+    /// Why the last sentence made no view, under the box in the dialog.
+    pub(crate) note: Option<String>,
+    /// The dialog's layer while it's up, so only it is closed.
+    pub(crate) dialog: Option<usize>,
     _sub: Subscription,
 }
 
@@ -81,23 +88,29 @@ pub(crate) struct Draft {
 }
 
 /// Making, changing or renaming a view. Every move between these is one of
-/// `Threadbear`'s methods below (`start_new_view`, `send_view_sentence`,
-/// `land_parsed_view`, `save_view_draft`, `cancel_view_edit`,
-/// `start_renaming_view`, `commit_view_rename`), nowhere else.
+/// `Threadbear`'s methods below (`start_new_view`, `say_view_again`,
+/// `send_view_sentence`, `land_parsed_view`, `close_view_dialog`,
+/// `save_view_draft`, `cancel_view_edit`, `start_renaming_view`,
+/// `commit_view_rename`), nowhere else. The dialog is up in `Typing` and
+/// `Parsing` and in no other.
 #[derive(Default)]
 pub(crate) enum ViewEdit {
     #[default]
     Idle,
-    /// The sentence box is open and focused.
-    Typing(SentenceBox),
-    /// Sent to the runner: the box is disabled with a spinner. A draft
-    /// already open (said again) stays up meanwhile.
+    /// The New view dialog is up with its box focused. A draft already
+    /// open (said again) stays behind it.
+    Typing {
+        sentence: SentenceBox,
+        draft: Option<Draft>,
+    },
+    /// Sent to the runner: the dialog's box is disabled with a spinner.
     Parsing {
         sentence: SentenceBox,
         request: u64,
         draft: Option<Draft>,
     },
-    /// The draft's chips, name, Save and Cancel are in the main pane.
+    /// The dialog is down; the draft's chips, name, Save and Cancel are in
+    /// the main pane.
     Drafting { sentence: SentenceBox, draft: Draft },
     /// A view's name, edited in its row.
     Renaming {
@@ -109,11 +122,18 @@ pub(crate) enum ViewEdit {
 
 impl ViewEdit {
     pub(crate) fn find_draft(&self) -> Option<&TaskView> {
+        self.find_draft_of().map(|draft| &draft.view)
+    }
+
+    fn find_draft_of(&self) -> Option<&Draft> {
         match self {
             Self::Drafting { draft, .. }
+            | Self::Typing {
+                draft: Some(draft), ..
+            }
             | Self::Parsing {
                 draft: Some(draft), ..
-            } => Some(&draft.view),
+            } => Some(draft),
             _ => None,
         }
     }
@@ -121,6 +141,9 @@ impl ViewEdit {
     fn find_draft_mut(&mut self) -> Option<&mut Draft> {
         match self {
             Self::Drafting { draft, .. }
+            | Self::Typing {
+                draft: Some(draft), ..
+            }
             | Self::Parsing {
                 draft: Some(draft), ..
             } => Some(draft),
@@ -130,14 +153,34 @@ impl ViewEdit {
 
     fn find_sentence(&self) -> Option<&SentenceBox> {
         match self {
-            Self::Typing(sentence)
+            Self::Typing { sentence, .. }
             | Self::Parsing { sentence, .. }
             | Self::Drafting { sentence, .. } => Some(sentence),
             _ => None,
         }
     }
 
-    fn is_parsing(&self) -> bool {
+    /// The sentence the dialog shows, while it's up.
+    pub(crate) fn find_dialog_sentence(&self) -> Option<&SentenceBox> {
+        match self {
+            Self::Typing { sentence, .. } | Self::Parsing { sentence, .. } => Some(sentence),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn find_dialog_sentence_mut(&mut self) -> Option<&mut SentenceBox> {
+        match self {
+            Self::Typing { sentence, .. } | Self::Parsing { sentence, .. } => Some(sentence),
+            _ => None,
+        }
+    }
+
+    /// A new view's draft is up (the dialog may be over it).
+    pub(crate) fn is_drafting_new_view(&self) -> bool {
+        self.find_draft().is_some() && self.find_sentence().is_some_and(|s| s.target.is_none())
+    }
+
+    pub(crate) fn is_parsing(&self) -> bool {
         matches!(self, Self::Parsing { .. })
     }
 }
@@ -192,6 +235,10 @@ impl Render for ViewGhost {
 }
 
 fn input_text(input: &Entity<InputState>, cx: &App) -> String {
+    input.read(cx).value().trim().to_owned()
+}
+
+fn sentence_text(input: &Entity<TextareaState>, cx: &App) -> String {
     input.read(cx).value().trim().to_owned()
 }
 
@@ -310,20 +357,23 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> SentenceBox {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Say what to show")
+            TextareaState::new(window, cx)
+                .auto_grow(2, 6)
+                .submit_on_enter(true)
+                .placeholder("e.g. overdue or due this week, not in the backlog")
                 .default_value(said.to_owned())
         });
+        // Shift-Return adds a line, and says so with a PressEnter too.
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
+            if let InputEvent::PressEnter { shift: false, .. } = ev {
                 this.send_view_sentence(window, cx);
             }
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
-        crate::web_panels::keyboard_to_app(window);
         SentenceBox {
             target,
             input,
+            note: None,
+            dialog: None,
             _sub: sub,
         }
     }
@@ -353,8 +403,18 @@ impl Threadbear {
         }
     }
 
-    /// "＋ New view": the row becomes a focused sentence box.
+    /// "＋ New view": the dialog comes up, its box focused.
     pub(crate) fn start_new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        // Its draft's up already: say it again rather than start over.
+        if let ViewEdit::Drafting { sentence, .. } = &self.tasks.page.edit {
+            if sentence.target.is_none() {
+                self.say_view_again(window, cx);
+                return;
+            }
+        }
         if self.list_task_views().len() >= views::VIEWS_MAX {
             self.show_error(
                 format!(
@@ -366,9 +426,96 @@ impl Threadbear {
             return;
         }
         let sentence = self.sentence_box(None, "", window, cx);
-        self.tasks.page.edit = ViewEdit::Typing(sentence);
+        self.tasks.page.edit = ViewEdit::Typing {
+            sentence,
+            draft: None,
+        };
         self.set_mode(crate::shell::SidebarMode::Tasks, cx);
+        self.open_view_dialog(window, cx);
         cx.notify();
+    }
+
+    /// "Say it differently" over a draft: the dialog again, with what was
+    /// said, the draft staying behind it.
+    pub(crate) fn say_view_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let ViewEdit::Drafting { sentence, draft } = std::mem::take(&mut self.tasks.page.edit)
+        else {
+            return;
+        };
+        self.tasks.page.edit = ViewEdit::Typing {
+            sentence,
+            draft: Some(draft),
+        };
+        self.open_view_dialog(window, cx);
+        cx.notify();
+    }
+
+    /// The dialog went down (Cancel, Escape, a press outside, or a view
+    /// made): back to the draft behind it, or to nothing. Once a view's
+    /// read the state's already Drafting, and this leaves it.
+    pub(crate) fn close_view_dialog(&mut self, cx: &mut Context<Self>) {
+        let (mut sentence, draft) = match std::mem::take(&mut self.tasks.page.edit) {
+            ViewEdit::Typing { sentence, draft }
+            | ViewEdit::Parsing {
+                sentence, draft, ..
+            } => (sentence, draft),
+            other => {
+                self.tasks.page.edit = other;
+                return;
+            }
+        };
+        sentence.dialog = None;
+        sentence.note = None;
+        self.tasks.page.edit = match draft {
+            Some(draft) => ViewEdit::Drafting { sentence, draft },
+            None => ViewEdit::Idle,
+        };
+        cx.notify();
+    }
+
+    /// "Pick filters by hand", when nothing could be read: an empty draft
+    /// to add conditions to, the dialog down.
+    pub(crate) fn draft_view_by_hand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mut sentence, draft) = match std::mem::take(&mut self.tasks.page.edit) {
+            ViewEdit::Typing { sentence, draft } => (sentence, draft),
+            other => {
+                self.tasks.page.edit = other;
+                return;
+            }
+        };
+        let dialog = sentence.dialog.take();
+        sentence.note = None;
+        let draft = match draft {
+            Some(draft) => draft,
+            None => {
+                let view = self.make_empty_view(sentence.target.as_deref());
+                self.draft_of(view, None, window, cx)
+            }
+        };
+        self.tasks.page.edit = ViewEdit::Drafting { sentence, draft };
+        self.close_view_dialog_layer(dialog, window, cx);
+        cx.notify();
+    }
+
+    /// The view a sentence fills in: the one being changed, or a new one.
+    fn make_empty_view(&mut self, target: Option<&str>) -> TaskView {
+        if let Some(view) = target.and_then(|id| self.find_task_view(id)) {
+            return view.clone();
+        }
+        let seed = self.new_view_seed();
+        TaskView {
+            id: views::new_view_id(seed, self.list_task_views()),
+            name: String::new(),
+            prompt: None,
+            builtin: None,
+            filter: ViewFilter::default(),
+            sort: None,
+            group: None,
+            extra: Default::default(),
+        }
     }
 
     /// "Change what it shows…": the same draft, for that view, with the
@@ -386,27 +533,25 @@ impl Threadbear {
         cx.notify();
     }
 
-    /// Return in the sentence box: asks the runner to read it.
-    fn send_view_sentence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (sentence, draft) = match std::mem::take(&mut self.tasks.page.edit) {
-            ViewEdit::Typing(sentence) => (sentence, None),
-            ViewEdit::Drafting { sentence, draft } => (sentence, Some(draft)),
+    /// Return in the dialog's box, Make view, or an example: asks the
+    /// runner to read it.
+    pub(crate) fn send_view_sentence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mut sentence, draft) = match std::mem::take(&mut self.tasks.page.edit) {
+            ViewEdit::Typing { sentence, draft } => (sentence, draft),
             other => {
                 self.tasks.page.edit = other;
                 return;
             }
         };
-        let said: String = input_text(&sentence.input, cx)
+        let said: String = sentence_text(&sentence.input, cx)
             .chars()
             .take(views::PROMPT_CHARS_MAX)
             .collect();
         if said.is_empty() {
-            self.tasks.page.edit = match draft {
-                Some(draft) => ViewEdit::Drafting { sentence, draft },
-                None => ViewEdit::Typing(sentence),
-            };
+            self.tasks.page.edit = ViewEdit::Typing { sentence, draft };
             return;
         }
+        sentence.note = None;
         self.tasks.page.next_parse += 1;
         let request = self.tasks.page.next_parse;
         self.tasks.page.edit = ViewEdit::Parsing {
@@ -426,10 +571,7 @@ impl Threadbear {
                 let parsed = match result {
                     Ok(value) => serde_json::from_value::<ParsedView>(value).unwrap_or_default(),
                     Err(error) => ParsedView {
-                        reason: Some(format!(
-                            "Couldn't read that: {}. Add conditions by hand.",
-                            error.message
-                        )),
+                        reason: Some(format!("Couldn't read that: {}.", error.message)),
                         ..ParsedView::default()
                     },
                 };
@@ -440,7 +582,8 @@ impl Threadbear {
         .detach();
     }
 
-    /// The runner's answer: the draft, with its chips, or none and why.
+    /// The runner's answer: the draft, with its chips, and the dialog down;
+    /// or nothing read, and the dialog stays up saying why.
     fn land_parsed_view(
         &mut self,
         request: u64,
@@ -453,48 +596,45 @@ impl Threadbear {
             return;
         }
         let ViewEdit::Parsing {
-            sentence, draft, ..
+            mut sentence,
+            draft,
+            ..
         } = std::mem::take(&mut self.tasks.page.edit)
         else {
             return;
         };
-        let target = sentence.target.clone();
-        let existing = target
-            .as_deref()
-            .and_then(|id| self.find_task_view(id))
-            .cloned();
-        let mut view = match (draft, existing) {
-            (Some(draft), _) => draft.view,
-            (None, Some(view)) => view,
-            (None, None) => {
-                let seed = self.new_view_seed();
-                TaskView {
-                    id: views::new_view_id(seed, self.list_task_views()),
-                    name: String::new(),
-                    prompt: None,
-                    builtin: None,
-                    filter: ViewFilter::default(),
-                    sort: None,
-                    group: None,
-                    extra: Default::default(),
-                }
-            }
-        };
         let note = parsed.note();
-        if let Some(read) = parsed.view {
-            view.filter = read.filter;
-            view.builtin = None;
-            view.sort = read.sort.or(view.sort);
-            view.group = read.group.or(view.group);
-            if let Some(name) = views::tidy_name(&read.name) {
-                view.name = name;
-            }
+        let Some(read) = parsed.view else {
+            sentence.note = note;
+            sentence.input.update(cx, |s, cx| s.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
+            self.tasks.page.edit = ViewEdit::Typing { sentence, draft };
+            cx.notify();
+            return;
+        };
+        let mut view = match draft {
+            Some(draft) => draft.view,
+            None => self.make_empty_view(sentence.target.as_deref()),
+        };
+        view.filter = read.filter;
+        view.builtin = None;
+        view.sort = read.sort.or(view.sort);
+        view.group = read.group.or(view.group);
+        if let Some(name) = views::tidy_name(&read.name) {
+            view.name = name;
         }
         view.prompt = Some(said.to_owned());
+        let dialog = sentence.dialog.take();
         let draft = self.draft_of(view, note, window, cx);
-        draft.name.update(cx, |s, cx| s.focus(window, cx));
-        crate::web_panels::keyboard_to_app(window);
         self.tasks.page.edit = ViewEdit::Drafting { sentence, draft };
+        self.close_view_dialog_layer(dialog, window, cx);
+        if let Some(draft) = self.tasks.page.edit.find_draft_of() {
+            let name = draft.name.clone();
+            window.defer(cx, move |window, cx| {
+                name.update(cx, |s, cx| s.focus(window, cx));
+                crate::web_panels::keyboard_to_app(window);
+            });
+        }
         cx.notify();
     }
 
@@ -792,41 +932,6 @@ impl Threadbear {
         rows
     }
 
-    /// The sentence box, in a row of the left bar.
-    fn render_sentence_row(&self, sentence: &SentenceBox, cx: &mut Context<Self>) -> AnyElement {
-        let parsing = self.tasks.page.edit.is_parsing();
-        let spinner = parsing.then(|| {
-            crate::spinner::Spinner::new()
-                .with_size(px(12.))
-                .color(style::quiet_text(cx))
-                .into_any_element()
-        });
-        tipped(
-            div()
-                .id("task-view-sentence")
-                .w_full()
-                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "escape" {
-                        this.cancel_view_edit(cx);
-                        cx.stop_propagation();
-                    }
-                })),
-            if parsing {
-                "Reading what you said"
-            } else {
-                "Say or type what to show, then press Return"
-            },
-        )
-        .child(match spinner {
-            Some(spinner) => Input::new(&sentence.input)
-                .small()
-                .disabled(true)
-                .suffix(spinner),
-            None => Input::new(&sentence.input).small(),
-        })
-        .into_any_element()
-    }
-
     /// The views' rows, in their order, each with its count, then New view.
     pub(crate) fn render_task_view_rows(
         &self,
@@ -834,16 +939,8 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let edit = &self.tasks.page.edit;
-        let sentence_for = |target: Option<&str>| {
-            edit.find_sentence()
-                .filter(|s| s.target.as_deref() == target)
-        };
         let mut rows = Vec::new();
         for view in self.list_task_views() {
-            if let Some(sentence) = sentence_for(Some(&view.id)) {
-                rows.push(self.render_sentence_row(sentence, cx));
-                continue;
-            }
             if let ViewEdit::Renaming { id, input, .. } = edit {
                 if id == &view.id {
                     rows.push(
@@ -867,16 +964,16 @@ impl Threadbear {
             }
             rows.push(self.render_view_row(view, count(view), cx));
         }
-        rows.push(match sentence_for(None) {
-            Some(sentence) => self.render_sentence_row(sentence, cx),
-            None => self.render_new_view_row(cx),
-        });
+        // A new view's draft is what the page shows, so its row is the one
+        // picked (its count is the draft's title's).
+        rows.push(self.render_new_view_row(edit.is_drafting_new_view(), cx));
         rows
     }
 
     fn render_view_row(&self, view: &TaskView, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let filter = Filter::View(view.id.clone());
-        let active = self.tasks.page.filter == filter;
+        let active =
+            !self.tasks.page.edit.is_drafting_new_view() && self.tasks.page.filter == filter;
         let symbol = view.symbol();
         let icon = crate::icons::symbol(symbol)
             .with_size(px(14.))
@@ -927,8 +1024,10 @@ impl Threadbear {
             .into_any_element()
     }
 
-    fn render_new_view_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// "＋ New view", picked while a new view's draft is up.
+    fn render_new_view_row(&self, drafting: bool, cx: &mut Context<Self>) -> AnyElement {
         let hover = style::hover_fill(cx);
+        let selected = style::sidebar_selected(cx);
         tipped(
             h_flex()
                 .id("task-view-new")
@@ -938,9 +1037,12 @@ impl Threadbear {
                 .px(px(8.))
                 .py(px(6.))
                 .text_size(px(style::size::SIDEBAR_TITLE))
-                .text_color(style::secondary_text(cx))
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover))
+                .when(drafting, |el| el.bg(selected))
+                .when(!drafting, |el| {
+                    el.text_color(style::secondary_text(cx))
+                        .hover(move |s| s.bg(hover))
+                })
                 .child(crate::icons::symbol("plus").with_size(px(14.)))
                 .child("New view"),
             "Make a view by saying what it shows",
@@ -1226,6 +1328,48 @@ impl Threadbear {
         group.into_any_element()
     }
 
+    /// What was said, and the dialog again to say it differently.
+    fn render_said_row(&self, sentence: &SentenceBox, cx: &mut Context<Self>) -> Div {
+        let hover = style::hover_fill(cx);
+        let said = sentence_text(&sentence.input, cx);
+        let say_again = tipped(
+            div()
+                .id("task-view-say-again")
+                .flex_none()
+                .rounded(px(6.))
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(style::size::DETAIL))
+                .text_color(style::link_text(cx))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(if said.is_empty() {
+                    "Say what it shows"
+                } else {
+                    "Say it differently"
+                }),
+            "Change what you said this view shows",
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.say_view_again(window, cx);
+        }));
+        h_flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(12.))
+            .when(!said.is_empty(), |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(style::size::DETAIL))
+                        .text_color(style::secondary_text(cx))
+                        .child(format!("\u{201c}{said}\u{201d}")),
+                )
+            })
+            .child(say_again)
+    }
+
     /// The draft at the top of the main pane: its title and count, its
     /// chips, a name, Save and Cancel, and what couldn't be used.
     pub(crate) fn render_view_draft(
@@ -1234,15 +1378,20 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let edit = &self.tasks.page.edit;
-        let (draft, target) = match edit {
+        let (draft, sentence) = match edit {
             ViewEdit::Drafting { sentence, draft }
+            | ViewEdit::Typing {
+                sentence,
+                draft: Some(draft),
+            }
             | ViewEdit::Parsing {
                 sentence,
                 draft: Some(draft),
                 ..
-            } => (draft, sentence.target.as_deref()),
+            } => (draft, sentence),
             _ => return None,
         };
+        let target = sentence.target.as_deref();
         let title = target
             .and_then(|id| self.find_task_view(id))
             .map_or_else(|| "New view".to_owned(), |v| v.name.clone());
@@ -1356,6 +1505,7 @@ impl Threadbear {
         )
         .child(Input::new(&draft.name).small());
         let tasks_word = if matching == 1 { "task" } else { "tasks" };
+        let said_row = self.render_said_row(sentence, cx);
         Some(
             v_flex()
                 .flex_none()
@@ -1383,6 +1533,7 @@ impl Threadbear {
                                 .child(format!("{matching} {tasks_word}")),
                         ),
                 )
+                .child(said_row)
                 .child(chips)
                 .when_some(draft.note.clone(), |el, note| {
                     el.child(
