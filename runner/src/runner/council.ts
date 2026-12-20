@@ -211,11 +211,13 @@ export const councilPart = {
   // Whether a thread's agent is offered ask_council as its session starts:
   // the experiment on, and not one of a council's own threads or a
   // reviewer. A seat's mark goes on just after its thread is made, so who
-  // started it is read as well.
+  // started it is read as well. A CLI started ahead of a new thread
+  // (warm-start.ts) asks before its thread exists: that is always one the
+  // app's new-thread page is making, never a seat, reviewer or sample.
   councilToolFor(this: Runner, threadId: string): boolean {
     if (!this.councilOn()) return false;
     const rec = this.threads.get(threadId)?.rec;
-    if (!rec) return false;
+    if (!rec) return threadId === this.startingSpareId;
     return !(rec.councilOf || rec.reviewOf || rec.sample || (rec.startedBy?.kind === 'thread' && rec.startedBy.label === COUNCIL_LABEL));
   },
 

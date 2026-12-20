@@ -1281,6 +1281,27 @@ async function tools(h: H, id: string) {
   return { names: list.map((t) => t.name), call };
 }
 
+// A thread typed on the new-thread page takes the CLI started ahead of it
+// (warm-start.ts), whose tools were asked for before the thread existed
+// (20 Dec 2026: "Ask the council whether ..." found no ask_council).
+test('council: a warm-started thread is offered ask_council, as its CLI starts before the thread exists', async () => {
+  const h = setup();
+  const work = tmpDir('tb-council-warm-');
+  const start = h.claude.start.bind(h.claude);
+  const offered: boolean[] = [];
+  h.claude.start = (opts, sink) => {
+    offered.push(h.runner.councilToolFor(opts.threadId));
+    return start(opts, sink);
+  };
+  const { warmId } = h.runner.warm({ cwd: work, accountId: 'claude-main', permissionMode: 'full' }, 1);
+  assert.ok(warmId);
+  const { thread } = h.runner.create({ text: 'Ask the council whether the index lives on the phone.', cwd: work, accountId: 'claude-main', permissionMode: 'full', warmId });
+  await tick();
+  assert.equal(thread.id, warmId);
+  assert.equal(h.claude.sessions.length, 1, 'the spare was taken');
+  assert.deepEqual(offered, [true]);
+});
+
 test('council: asked for in words, the agent starts one with ask_council, the thread waits, and the answer wakes it', async () => {
   const h = setup({ grok: true });
   const id = await asker(h);
