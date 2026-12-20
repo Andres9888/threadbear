@@ -132,17 +132,23 @@ export const projectTaskFields = {
 export const projectTask = v.object(projectTaskFields);
 
 export const taskBadgeValidator = v.object({ count: v.number(), tone: v.union(v.literal('amber'), v.literal('red')) });
+// API 158: the Mac's saved task views, the whole list. Each view is open
+// (`v.any()`): a view keeps keys, clauses and "or" groups a newer app wrote, so
+// saveUserPrefs checks only its shape and size (runner/src/task-view-limits.ts).
+const taskViewsPref = v.array(v.any());
 export const userPrefsPatch = v.object({
   recentSlash: v.optional(v.array(v.string())),
   lastPicker: v.optional(lastPickerPrefs),
   accent: v.optional(v.string()),
   dictationWords: v.optional(v.array(v.string())),
+  taskViews: v.optional(taskViewsPref),
 });
 export const userPrefsSnapshot = v.object({
   recentSlash: v.optional(v.array(v.string())),
   lastPicker: v.optional(lastPickerPrefs),
   accent: v.optional(v.string()),
   dictationWords: v.optional(v.array(v.string())),
+  taskViews: v.optional(taskViewsPref),
   revs: v.record(v.string(), v.number()),
 });
 // API 104: a Codex login's usage resets (with when they were read, so the
@@ -1760,12 +1766,14 @@ export const appSchema = defineSchema({
 
   // One row: cross-device user preferences synced across Mac, iPhone and
   // Android (API 118): recent slash commands, last-used new-thread picker
-  // choices, accent colour, and dictation custom words, with per-field `revs`.
+  // choices, accent colour, and dictation custom words, with per-field `revs`;
+  // from API 158 the Mac's saved task views too.
   userPrefs: defineTable({
     recentSlash: v.optional(v.array(v.string())),
     lastPicker: v.optional(lastPickerPrefs),
     accent: v.optional(v.string()),
     dictationWords: v.optional(v.array(v.string())),
+    taskViews: v.optional(taskViewsPref),
     revs: v.optional(v.record(v.string(), v.number())),
   }),
 

@@ -402,6 +402,38 @@ beside `taskViews` records that they were made, so deleting them all doesn't
 bring them back; a list saved without that mark which holds only views made
 from sentences never got its starters, and gets them ahead of those views.
 
+Where they're kept: the Mac app's `desktop-settings.json` (`taskViews`, with
+`taskViewStarters`), and, when the runner is connected to a backend of API
+158 or later, the user's synced preferences, `userPrefs.taskViews`
+(docs/protocol/connection.md, `userPrefs.get`), the one list for every
+device. The phones and the website read that same field; only the Mac
+makes starters, and `taskViewStarters` stays on each Mac.
+
+- The whole list is one value: every change on the Mac saves all of it
+  (`userPrefs.set`), and the newest revision wins. One that comes in from
+  another device replaces the Mac's list; a view that was open and has gone
+  leaves All tasks. A change the backend refuses goes back to the list before
+  it, with the error.
+- As with every `userPrefs` field, only the owner key writes: a Mac on
+  another runner adopts the list, and its own changes stay on it (the
+  runner answers `synced: false`) until the next list arrives.
+- The Mac makes no starters while it can't yet tell whether a synced list
+  exists: while `userPrefs.get` says `pending`, or hasn't answered, for up to
+  30 seconds. Then, with `taskViews` in the runner's `fields`, a synced list
+  is adopted (and counts as having had the starters); with none, the Mac's
+  own list, or the starters it makes, goes up with `onlyIfUnset`, so it never
+  replaces one another device saved first. The runner also seeds an existing
+  list from `desktop-settings.json` that way, once `taskViewStarters` is set
+  there: a list from before the starters is the app's to send, with them.
+  Without `taskViews` in `fields`
+  (sync off, an older runner or backend) the list stays on the Mac, as before.
+- Limits, checked by the backend and the runner (runner/src/task-view-limits.ts):
+  at most 50 views, each an object with an `id` and a `name` as above, at most
+  16 KB as JSON, and 256 KB for the list. A list over any of them is refused
+  whole with the reason, never trimmed. Nothing else in a view is checked, so
+  keys, clauses and groups a newer app writes (a view's `layout`, say) are
+  kept as they came.
+
 | Request | Params | Result |
 |---|---|---|
 | `tasks.parseView` | `{ text: string }` (1 to 500 characters) | `{ view?: { name, filter, sort?, group? }, unused: string[], reason?: string }` |

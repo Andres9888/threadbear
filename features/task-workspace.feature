@@ -289,6 +289,24 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Show Backlog in Tasks"
     And the thread has 0 task controls named "Show Up next in Tasks"
 
+  # Saved views follow the user through the synced preferences
+  # (userPrefs.taskViews): a newer list from another device replaces this
+  # Mac's, and the view that was open has gone, so All tasks shows.
+  @projects.tasks @task-workspace
+  Scenario: Views saved on another device replace mine
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Backlog in Tasks"
+    Then the thread has 0 task controls named "Open task Make uploads resume after a crash"
+    When another device saves the views "Bugs or urgent, Later"
+    Then the thread has 1 task control named "Show Bugs or urgent in Tasks"
+    And the thread has 1 task control named "Show Later in Tasks"
+    And the thread has 0 task controls named "Show Backlog in Tasks"
+    And the thread has 1 task control named "Open task Make uploads resume after a crash"
+    When the app is quit and opened again
+    And I click "Tasks" in the activity bar
+    Then the thread has 1 task control named "Show Bugs or urgent in Tasks"
+    And the thread has 0 task controls named "Show Up next in Tasks"
+
   @projects.tasks @task-workspace
   Scenario: A view keeps its own sort
     When I click "Tasks" in the activity bar

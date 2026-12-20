@@ -1709,7 +1709,10 @@ couldn't be used. Right-click a view to rename it, change what it shows,
 duplicate or delete it, and drag views up or down to reorder them. While
 a view is open, the sort and grouping you pick are its own. You start with
 **Needs you**, **Pressing**, **Up next**, **Backlog**, **No project** and
-one view for each tag; change or delete them as you like. A view that asks
+one view for each tag; change or delete them as you like. With Threadbear
+connected to Convex your views are kept there too, so your other Macs show
+the same list. Changes you make on your main Mac reach the others; one made
+on another Mac stays there until the next change comes. A view that asks
 for done tasks, or for tasks agents added, shows them whatever the filter
 menu says. In the desktop list, one, two or three bars
 beside the status circle mean low, medium or high priority. A red **!**

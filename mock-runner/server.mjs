@@ -289,6 +289,24 @@ function mockUsageStats(days) {
   }
   return { generatedAt: iso(), ready: true, tokens, limits, ...(spend.length ? { spend } : {}) };
 }
+// The user's synced preferences (userPrefs.*): off, as a runner without
+// Convex, until mock.userPrefs plays another device saving some, from when
+// this runner carries every field as one on a backend of API 158 does.
+let userPrefs = null;
+const userPrefsEnvelope = () => (userPrefs
+  ? { prefs: userPrefs, synced: true, fields: ['recentSlash', 'lastPicker', 'accent', 'dictationWords', 'taskViews'], pending: false }
+  : { prefs: null, synced: false, fields: [], pending: false });
+function saveUserPrefs(patch, onlyIfUnset) {
+  const next = { ...(userPrefs ?? {}), revs: { ...(userPrefs?.revs ?? {}) } };
+  for (const [k, v] of Object.entries(patch)) {
+    if (onlyIfUnset && next.revs[k] > 0) continue;
+    next[k] = v;
+    next.revs[k] = (next.revs[k] ?? 0) + 1;
+  }
+  userPrefs = next;
+  broadcast('userPrefs.updated', userPrefsEnvelope());
+  return userPrefsEnvelope();
+}
 // mock.accounts {old: true}: acts like a runner from before step 4, with
 // no Codex accounts, no usage, notes or plans on the rest, and no clis.*
 // requests.
@@ -2527,12 +2545,18 @@ async function dispatch(client, method, p) {
     }
     case 'userPrefs.get': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      return { prefs: null, synced: false };
+      return userPrefsEnvelope();
     }
     case 'userPrefs.set': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const patch = p.patch && typeof p.patch === 'object' && !Array.isArray(p.patch) ? p.patch : {};
-      return { prefs: { ...patch, revs: {} }, synced: false };
+      if (userPrefs) return saveUserPrefs(patch, p.onlyIfUnset === true);
+      return { prefs: { ...patch, revs: {} }, synced: false, fields: [], pending: false };
+    }
+    case 'mock.userPrefs': {
+      // Another device saving these fields ({ taskViews: [...] }, say).
+      const patch = p.patch && typeof p.patch === 'object' && !Array.isArray(p.patch) ? p.patch : {};
+      return saveUserPrefs(patch, false);
     }
     case 'runners.list':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);

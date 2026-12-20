@@ -588,7 +588,10 @@ impl Threadbear {
         // The first task list came while this app was waiting, so the
         // starter views it made went with the copy just replaced. Without
         // this they'd wait for the next whole list, and a view he made
-        // before then would leave him with no starters at all.
+        // before then would leave him with no starters at all. A synced
+        // list this app heard while waiting is newer than the outgoing
+        // app's copy, and stands in for the starters.
+        self.adopt_synced_task_views(cx);
         if self.tasks.workspace {
             self.make_starter_views_once(cx);
         }

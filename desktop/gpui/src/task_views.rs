@@ -1,8 +1,10 @@
 //! The Tasks page's saved views
 //! (docs/protocol/task-workspace.md, "Saved views (desktop)"): their rows in
 //! the left bar, making one by saying what to show (`tasks.parseView`), the
-//! draft's chips, and where the list is kept. The views and their matching
-//! are `threadbear_core::task_views`. The dialog a sentence is said into is
+//! draft's chips, and where the list is kept: in the settings file, and
+//! through the runner in the user's synced preferences (`userPrefs.taskViews`)
+//! when it carries them. The views and their matching are
+//! `threadbear_core::task_views`. The dialog a sentence is said into is
 //! task_view_dialog.rs.
 use crate::app::Threadbear;
 use crate::highlights::tipped;
@@ -21,6 +23,7 @@ use threadbear_core::task_view::Show;
 use threadbear_core::task_views::{
     self as views, At, Clause, Clock, Condition, Field, Op, ParsedView, TaskView, ViewFilter,
 };
+use threadbear_core::user_prefs::{TaskViewsSync, UserPrefsPatch};
 
 /// What the page is filtered by, resolved: a view (or the draft being
 /// made), What's pressing with its view deleted, a project, or nothing.
@@ -242,8 +245,11 @@ fn sentence_text(input: &Entity<TextareaState>, cx: &App) -> String {
     input.read(cx).value().trim().to_owned()
 }
 
-// The storage seam: the only two places `taskViews` is read or written, so
-// syncing it between devices later changes these and nothing else.
+// The storage seam: the only places `taskViews` is read or written. The
+// settings file keeps a copy, so the page opens at once and works offline;
+// when the runner carries the field (`TaskViewsSync::Synced`) every change
+// goes up whole through the userPrefs save queue, and a newer list from
+// another device replaces this one.
 impl Threadbear {
     pub(crate) fn list_task_views(&self) -> &[TaskView] {
         self.settings.saved.task_views.as_deref().unwrap_or(&[])
@@ -254,11 +260,68 @@ impl Threadbear {
         change: impl FnOnce(&mut Vec<TaskView>),
         cx: &mut Context<Self>,
     ) {
-        let mut list = self.list_task_views().to_vec();
+        let before = self.list_task_views().to_vec();
+        let mut list = before.clone();
         change(&mut list);
         list.truncate(views::VIEWS_MAX);
         self.settings.saved.task_views = Some(list);
         self.save_settings_soon(cx);
+        self.save_task_views_up(before, false, cx);
+        cx.notify();
+    }
+
+    /// The list as it is now, to the user's synced preferences, with what it
+    /// was before to go back to if that's refused. `only_if_unset` for the
+    /// starters, which never replace a list another device saved.
+    fn save_task_views_up(
+        &mut self,
+        before: Vec<TaskView>,
+        only_if_unset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.user_prefs_sync.task_views_sync() != TaskViewsSync::Synced {
+            return;
+        }
+        let patch = UserPrefsPatch {
+            task_views: Some(self.list_task_views().to_vec()),
+            ..Default::default()
+        };
+        let baseline = UserPrefsPatch {
+            task_views: Some(before),
+            ..Default::default()
+        };
+        if let Some(save) = self
+            .user_prefs_sync
+            .queue_save(patch, only_if_unset, baseline)
+        {
+            self.send_user_prefs_save(save, cx);
+        }
+    }
+
+    /// The backend's list as last heard, again: after an update's takeover
+    /// re-reads the settings file the outgoing app left.
+    pub(crate) fn adopt_synced_task_views(&mut self, cx: &mut Context<Self>) {
+        if self.user_prefs_sync.task_views_sync() != TaskViewsSync::Synced {
+            return;
+        }
+        if let Some(list) = self.user_prefs_sync.find_synced_task_views() {
+            let list = list.to_vec();
+            self.adopt_task_views(list, cx);
+        }
+    }
+
+    /// A list from the backend (another device's, or this one's put back
+    /// after a refused save) replaces this one. It counts as having had the
+    /// starters, and a view that was open and has gone leaves All tasks.
+    pub(crate) fn adopt_task_views(&mut self, list: Vec<TaskView>, cx: &mut Context<Self>) {
+        let saved = &mut self.settings.saved;
+        if saved.task_views.as_ref() == Some(&list) && saved.task_view_starters == Some(true) {
+            return;
+        }
+        saved.task_views = Some(list);
+        saved.task_view_starters = Some(true);
+        self.save_settings_soon(cx);
+        self.settle_task_filter();
         cx.notify();
     }
 }
@@ -271,9 +334,13 @@ impl Threadbear {
     /// The starters, once, when the first task list has come (so the tag
     /// views have their tags). After that the list is the user's. A list
     /// from before the mark was kept gets them if it never had them
-    /// (`has_had_starters`), ahead of the views he made.
+    /// (`has_had_starters`), ahead of the views he made. Not while the
+    /// runner may yet say there's a synced list: that one is adopted
+    /// instead (`apply_user_prefs_snapshot`).
     pub(crate) fn make_starter_views_once(&mut self, cx: &mut Context<Self>) {
-        if self.settings.saved.task_view_starters == Some(true) {
+        if self.settings.saved.task_view_starters == Some(true)
+            || self.user_prefs_sync.task_views_sync() == TaskViewsSync::Asking
+        {
             return;
         }
         self.settings.saved.task_view_starters = Some(true);
@@ -285,13 +352,14 @@ impl Threadbear {
         }
         let tasks: Vec<&ProjectTask> = self.tasks.by_project.values().flatten().collect();
         let tags = views::list_open_tags(&tasks);
-        self.write_task_views(
-            |list| {
-                let own = std::mem::take(list);
-                *list = views::starters_before(own, tags.iter().map(String::as_str));
-            },
-            cx,
-        );
+        let own = self.list_task_views().to_vec();
+        self.settings.saved.task_views = Some(views::starters_before(
+            own.clone(),
+            tags.iter().map(String::as_str),
+        ));
+        self.save_settings_soon(cx);
+        self.save_task_views_up(own, true, cx);
+        cx.notify();
     }
 
     /// What the list is filtered by now: the draft while one is open, else

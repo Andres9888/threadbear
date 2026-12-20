@@ -188,6 +188,21 @@ When('the agent there finishes my task {string}', async function (this: Threadbe
   await finishTurn(this, d.selection?.id, []);
 });
 
+// Another device saving the whole saved views list, as the user's synced
+// preferences carry it (mock-runner/server.mjs, mock.userPrefs). Each one
+// shows bugs or urgent tasks in an "or" group, and keeps a layout and a key
+// this version doesn't know, as a newer app might write them.
+When('another device saves the views {string}', async function (this: ThreadbearWorld, names: string) {
+  const taskViews = names.split(',').map((name, i) => ({
+    id: `v_synced${String(i).padStart(4, '0')}`,
+    name: name.trim(),
+    filter: { all: [{ any: [{ field: 'kind', op: 'is', values: ['bug'] }, { field: 'priority', op: 'is', values: ['urgent'] }] }] },
+    layout: 'board',
+    madeOn: 'phone',
+  }));
+  okValue(await this.app.do({ cmd: 'mock', method: 'userPrefs', params: { patch: { taskViews } } }));
+});
+
 // A task row's own right-click menu (task_row_menu.rs), through real events.
 async function rightClickTask(world: ThreadbearWorld, title: string, keep: boolean): Promise<string[]> {
   await world.until(`"${title}" in Tasks`, async () => {
