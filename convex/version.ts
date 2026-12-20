@@ -724,8 +724,8 @@
 // `rev`, `num` and `holes` in the archive's answers (only for the caller's
 // own mark, as `high` now is), and uploads and usage of kind `index`.
 // Runners of 152 ignore the new answer fields; the runner that first calls
-// nums or reads rev bumps this (to the next number past 153) and copes with
-// a backend without them.
+// nums or reads rev bumps this (154, below) and copes with a backend
+// without them.
 // 153: the phone's New task box. phone:createTask takes `autoFields` (any of
 //    title, list, priority, projects, tags, due, kind; anything else is
 //    badArgs) and the fields picked by hand, `list`, `priority`, `due`
@@ -736,4 +736,34 @@
 //    it. sync:putProjectTasks takes `autoFill` too, so an older runner that
 //    sends the row back as it heard it isn't refused. A phone sends the new
 //    arguments only to a backend of 153 or later.
-export const API_VERSION = 153;
+// Note: since 19 Dec 2026, with no bump as nothing new is asked for: the
+// runner screens experiment (132, 133) is taken out. sync:heartbeat still
+// takes `screen` but drops it (a row's old one goes with its next
+// heartbeat); sync:runnersList and sync:otherRunnersList no longer return
+// it; relay:queueCommand refuses `screen.set` and `screen.token` calls.
+// 154: the archive's stage 3 groundwork, numbered now that a runner relies
+//    on it (docs/archive-search-plan.md; in since piece A2, the note above).
+//    A runner calls archive:nums (its index segments' thread numbers) only
+//    from 154 (sync.ts ARCHIVE_NUMS_API_VERSION): against 153 or older it
+//    builds no segment and tb status says why; the answers' new fields it
+//    reads where they are and does without where they aren't. Older runners
+//    ignore them.
+// 155: phone:updateTask, the phone's Tasks screen changing a task: any of
+//    its state, list, priority, due date (YYYY-MM-DD), projects, tags, title
+//    and details from the rev it showed, written as the runner's
+//    tasks.update writes them (null clears; dropping drops the open tasks
+//    under it), each a history entry in the runner's words
+//    (runner/src/task-changes.ts). A field set there leaves the row's
+//    `autoFill`. Answers { rev }, the same rev for no change, or null when
+//    stale; counts against setTaskState's allowance. A runner that knows it
+//    stops showing a field changed elsewhere as automatic and lets a new
+//    state settle a closing note; an older one takes the row as it takes
+//    setTaskState's. A phone calls it only on a backend of 155 or later and
+//    keeps setTaskState for older ones.
+// 156: phone:update's unarchive takes `verdict: "shouldHaveShown"`, Quiet
+//    inbox's "Should've shown me" (the button on an archive note's box on
+//    the website and the phones): the runner brings the thread back and
+//    writes the wrong hide down, as the Mac's does. relay:queueCommand
+//    passes it on an unarchive too. An app sends it only to a backend of
+//    156 or later; a runner from before brings the thread back without it.
+export const API_VERSION = 156;

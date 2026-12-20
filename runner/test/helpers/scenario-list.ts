@@ -364,9 +364,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     // /council (experiment `council`): the runner writes the answer into
-    // the thread as a reply, in a turn of its own with no CLI.
-    name: "a council's answer arrives as a reply the runner wrote",
-    shows: ["Council's answer", 'Answer A is the base.'],
+    // the thread as a reply, in a turn of its own with no CLI, and ends
+    // that turn with a card of its own: what the thread's agent does with
+    // the answer is the user's pick.
+    name: "a council's answer arrives as a reply the runner wrote, with a card under it",
+    shows: ["Council's answer", 'Answer A is the base.', 'Write the plan', 'Test the disputed point'],
     play: (p) => {
       p.say('Two ways to do it.');
       p.endTurn({ needs: 'nothing' });

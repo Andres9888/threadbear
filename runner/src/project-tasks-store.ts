@@ -6,6 +6,7 @@
 // sent to Convex in the background (`pending`), so the app and agents never
 // wait on the network.
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
+import { VIEW_TEXT_MAX, type ParseViewResult } from './task-views.ts';
 import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -51,6 +52,20 @@ function editedFields(e: TaskEdit): AutoField[] {
   if (e.due !== undefined) out.push('due');
   if (e.kind !== undefined) out.push('kind');
   return out;
+}
+// Which of those fields differ between two copies of a task, compared as
+// fillTask compares them (task-autofill.ts).
+function changedAutoFields(a: ProjectTask, b: ProjectTask): AutoField[] {
+  const same: Record<AutoField, boolean> = {
+    title: a.title === b.title,
+    list: a.list === b.list,
+    priority: a.priority === b.priority,
+    projects: JSON.stringify(a.projectIds ?? []) === JSON.stringify(b.projectIds ?? []),
+    tags: JSON.stringify(a.tags ?? []) === JSON.stringify(b.tags ?? []),
+    due: a.due === b.due,
+    kind: a.kind === b.kind,
+  };
+  return TASK_AUTO_FIELDS.filter((f) => !same[f]);
 }
 // The ones waiting on a thread, as its done card shows them off this Mac
 // (the thread row's `doneTasks` in Convex, API 145;
@@ -153,6 +168,9 @@ export type TaskEdit = WorkspaceFields & {
   addThread?: string;
   removeThread?: string;
   beforeId?: string | null;
+  // The user asked this turn for the agent to close it (update_tasks'
+  // asked, found in their words): done closes it at once, not with the thread.
+  userAsked?: boolean;
 };
 
 // Longer than a model call can take (models/index.ts waits 60 s for one).
@@ -369,9 +387,28 @@ export class ProjectTaskStore {
     this.publish([this.items.get(id)!.projectId]);
   }
 
+  // Someone other than the small model changed these fields: they're theirs
+  // now, so no longer shown as automatic, and one changed while the model is
+  // still thinking stops waiting at once (fillTask leaves it as they set it).
+  // True when that changed what the task shows.
+  private forgetAutoFields(id: string, edited: readonly AutoField[]): boolean {
+    let noted = false;
+    for (const notes of [this.autoFilled, this.autoFilling]) {
+      const had = notes.get(id);
+      if (!had) continue;
+      const left = had.filter((f) => !edited.includes(f));
+      if (left.length === had.length) continue;
+      noted = true;
+      if (left.length) notes.set(id, left);
+      else notes.delete(id);
+    }
+    return noted;
+  }
+
   // The top level of the list is the user's, and so is anything they added:
   // an agent that finishes one doesn't close it. It closes when the user
-  // archives the thread that finished it, where the done card shows it ticked.
+  // archives the thread that finished it, where the done card shows it ticked,
+  // or at once when they asked the agent to close it (update's userAsked).
   private closesWithThread(task: ProjectTask): boolean {
     return this.workspace() && task.type === 'task' && !isClosed(task) && (task.by === 'you' || !task.parentId);
   }
@@ -516,12 +553,20 @@ export class ProjectTaskStore {
     if (fields.tags !== undefined) task.tags = [...new Set(fields.tags.map((s) => s.trim()).filter(Boolean))];
   }
 
-  threadBrief(threadId: string): string | undefined {
+  // `text` is the message the brief goes before: a task chip in it
+  // (`[#41 Title](task:t_…)`, docs/protocol/projects.md) stands for the
+  // task's words, so the agent is told which task to read.
+  threadBrief(threadId: string, text = ''): string | undefined {
     const open = this.list().filter((t) => !isClosed(t) && t.threadIds.includes(threadId));
     const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closing.get(t.id)?.on ? 'closes when the user archives its thread' : t.state) + ')');
-    const context = refs.length
+    const named = [...new Set([...text.matchAll(/\(task:(t_[A-Za-z0-9]{10})\)/g)].map((m) => m[1]))]
+      .map((id) => this.items.get(id))
+      .filter((t): t is ProjectTask => !!t && !t.threadIds.includes(threadId))
+      .slice(0, 10)
+      .map((t) => t.id + ' (#' + t.number + ', ' + t.state + ')');
+    const context = (refs.length
       ? 'Linked open tasks: ' + refs.join(', ') + '. A link never asks you to start work. '
-      : '';
+      : '') + (named.length ? 'Tasks named in this message: ' + named.join(', ') + '. Read each with list_tasks task. ' : '');
     return '[Threadbear] ' + context +
       'Check list_tasks for existing work. Keep its status and key decisions current with update_tasks. ' + TASK_GUIDANCE;
   }
@@ -599,7 +644,8 @@ export class ProjectTaskStore {
     if (!old) throw bad(`No task ${id}.`);
     // An agent's done on one of the user's tasks waits for the user: the
     // rest of the edit goes through, and the task closes with the thread.
-    const withThread = e.state === 'done' && e.by === 'agent' && e.addThread && this.closesWithThread(old) ? e.addThread : undefined;
+    // Unless they asked for it closed, which is them closing it.
+    const withThread = e.state === 'done' && e.by === 'agent' && !e.userAsked && e.addThread && this.closesWithThread(old) ? e.addThread : undefined;
     if (withThread) e = { ...e, state: undefined };
     if (e.rev !== undefined && e.rev !== old.rev) throw new RpcError(ErrorCode.other, `Task #${old.number} changed meanwhile. Load it again.`);
     const task: ProjectTask = structuredClone(old);
@@ -643,29 +689,7 @@ export class ProjectTaskStore {
     this.check(task);
     // Any other state anyone sets settles it: closed, or back to work.
     let noted = Boolean(withThread);
-    // Someone else changed a field the small model filled: it's theirs now.
-    const auto = this.autoFilled.get(id);
-    if (auto && e.by !== 'librarian') {
-      const edited = editedFields(e);
-      const left = auto.filter((f) => !edited.includes(f));
-      if (left.length !== auto.length) {
-        noted = true;
-        if (left.length) this.autoFilled.set(id, left);
-        else this.autoFilled.delete(id);
-      }
-    }
-    // One changed while the model is still thinking is theirs: it stops
-    // waiting at once (fillTask leaves it as they set it).
-    const filling = this.autoFilling.get(id);
-    if (filling && e.by !== 'librarian') {
-      const edited = editedFields(e);
-      const left = filling.filter((f) => !edited.includes(f));
-      if (left.length !== filling.length) {
-        noted = true;
-        if (left.length) this.autoFilling.set(id, left);
-        else this.autoFilling.delete(id);
-      }
-    }
+    if (e.by !== 'librarian') noted = this.forgetAutoFields(id, editedFields(e)) || noted;
     if (withThread) this.closing.set(id, { threadId: withThread, on: true });
     else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
     if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
@@ -887,11 +911,21 @@ export class ProjectTaskStore {
       if (!next.has(id) && this.pending.has(id)) next.set(id, local);
     }
     for (const [id, t] of next) if (JSON.stringify(this.items.get(id)) !== JSON.stringify(t)) projects.add(t.projectId);
+    // Changed elsewhere (the phone's phone:updateTask, API 155), as a change
+    // made here would leave it: a field set there is no longer automatic, and
+    // any new state settles a closing note.
+    let noted = false;
+    for (const [id, t] of next) {
+      const was = this.items.get(id);
+      if (!was || was === t) continue;
+      noted = this.forgetAutoFields(id, changedAutoFields(was, t)) || noted;
+      if (was.state !== t.state) noted = this.closing.delete(id) || noted;
+    }
     for (const [id, t] of this.items) if (!next.has(id)) projects.add(t.projectId);
     this.items = next;
     const dropping = [...this.fillsHeard.keys()].filter((id) => this.queueAutoFillDrop(id));
     if (projects.size) this.changed([...projects], false);
-    else if (started.length || dropping.length) this.save();
+    else if (started.length || dropping.length || noted) this.save();
     if (dropping.length) void Promise.resolve().then(() => this.flush());
     for (const { task, auto, filling } of started) this.startAutoFill(task, auto, filling);
   }
@@ -1263,9 +1297,17 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
 // autoFill: fills in a task's fields left on automatic (`autoFields`, or
 // the older `autoTitle` for its title alone) in the background
 // (task-autofill.ts); the reply doesn't wait for it. Without one, the
-// store's (setAutoFill).
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+// store's (setAutoFill). parseView: reads a saved view's sentence with the
+// model (task-views.ts); without one, tasks.parseView says there's no model.
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: (text: string) => Promise<ParseViewResult> } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
+    // docs/protocol/task-workspace.md, "Saved views (desktop)". Changes nothing.
+    'tasks.parseView': async (p) => {
+      if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.parseView');
+      if (typeof p.text !== 'string' || !p.text.trim() || p.text.length > VIEW_TEXT_MAX) throw bad(`text must be 1 to ${VIEW_TEXT_MAX} characters.`);
+      if (!opts.parseView) return { unused: [], reason: 'No model is set up on this runner to read that.' };
+      return opts.parseView(p.text.trim());
+    },
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
       return store.on() ? { on: true, ...(store.workspace()?{workspace:true}:{}), tasks: store.list({ projectId, all: p.all === true }).map(t => store.forDisplay(t)) } : { on: false, tasks: [] };
@@ -1319,6 +1361,11 @@ export type TaskControl = {
   find(ref: string, projectId?: string): Promise<ProjectTask | undefined>;
   create(p: NewTask): Promise<ProjectTask>;
   update(id: string, e: TaskEdit): Promise<ProjectTask>;
+  // The words a scheduled message (its text, and when it was logged in ms)
+  // carries that its schedule's check matched to the user's voice, only for
+  // a schedule the user vouched for (owner-said.ts); `undefined` when that
+  // schedule isn't one.
+  ownerSaid?(text: string, scheduleId: string, ts: number): string[] | undefined;
 };
 
 const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;

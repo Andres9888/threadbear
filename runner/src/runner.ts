@@ -1,4 +1,5 @@
 import type { SpareWeek } from './spare-week.ts';
+import { sameOwnerSaid } from './owner-said.ts';
 import type { SharedPools } from './shared-pools.ts';
 import { HELD_EXTRA } from './schedule-check.ts';
 // The thread manager: owns threads, turns, the event log, approvals, idle
@@ -187,6 +188,7 @@ import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { councilPart, type CouncilPart, type CouncilRun } from './runner/council.ts';
+import { COUNCIL_PATCH } from './council.ts';
 import { LAB_REVIEW_ROUNDS, isReviewReminder, applyAnswers, fixedSinceLastRound, labReviewPart, ledgerCard, openFindings, parseVerdict, type LabReviewPart } from './runner/lab-review.ts';
 import { looseEndsPart, WAITING_TO_LAND_RECHECK_MS, type LooseEndsPart } from './runner/loose-ends.ts';
 import { quietInboxPart, type QuietInboxPart } from './runner/quiet-inbox.ts';
@@ -371,6 +373,10 @@ export type Turn = {
   // A slash command the runner answered itself (runner/commands.ts): no
   // CLI turn, and settings it changed apply from the next one.
   local?: boolean;
+  // The card such a turn ends with, when the runner has one of its own to
+  // give (a council's answer, runner/council.ts): with no agent in the
+  // turn there is no end_turn to read it from.
+  localCard?: Needs;
   // Started by a slash command the CLI runs. Its output (/cost's table,
   // /model's usage line) isn't a reply asking anything: without an
   // end_turn the turn leaves no card.
@@ -689,14 +695,6 @@ export type Runtime = {
   claudeSkipped?: string;
   // True when `claudeSkipped` was a silent container skip (no note emitted).
   claudeSkippedSilent?: boolean;
-  // The live Claude session started without the folder's own settings,
-  // trusted as they are, as they run something by themselves and the
-  // thread isn't on Full access (Daybreak 253: a shell below Full could
-  // rewrite what a hook runs before the next message's look). Full access
-  // at a later message starts a CLI with them.
-  claudeHeld?: boolean;
-  // The live Claude session started on Full with them (projectCommandsLive).
-  claudeLive?: boolean;
   // A look at the folder's Claude Code settings on the trust worker for the
   // message at the front of the queue, before it starts a turn on the live
   // CLI (kickQueue). Taken before the turn exists, so the CLI's own turns
@@ -961,7 +959,7 @@ export type RunnerDeps = {
   // Projects (projects.ts): their folders' patches, the brief a session
   // starts with, and the summary's `projects`. Started by start().
   projects?: Projects;
-  taskNews?: (threadId: string) => string | undefined;
+  taskNews?: (threadId: string, text?: string) => string | undefined;
   /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
   /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
@@ -1122,7 +1120,7 @@ export class Runner {
   models?: Pick<Models, 'generate'> & { isPrivateFolder?(cwd: string): boolean };
   crossThreadOn?: () => boolean;
   projects?: Projects;
-  taskNews?: (threadId: string) => string | undefined;
+  taskNews?: (threadId: string, text?: string) => string | undefined;
   /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
   /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
@@ -3096,7 +3094,9 @@ export class Runner {
       delete rec.labReviews;
       delete rec.labReview;
       this.abandonPendingReview(st, 'the thread it was reviewing moved on');
-      // A council carries on, unlike a review (runner/council.ts).
+      // A council carries on, unlike a review (runner/council.ts). The
+      // user has had their say, so its agent may ask one on its own again.
+      delete rec.councilOwn;
       this.councilHeardUser(st);
     } else {
       // Preserve legacy waitingOn review entries before park() clears SLEEP_FIELDS.
@@ -3711,14 +3711,7 @@ export class Runner {
     else if (runningSession(rt) && rec.provider === 'claude') {
       const v = this.patchTrust.checkClaude(rec.cwd, claudeOptions(rec), lookFor(live && !('failed' in live) ? live : undefined, rec.cwd, claudeOptions(rec)));
       const silentNow = !v.trusted && v.reason === 'unchecked' && Boolean(v.silent);
-      // Or the thread moved into or out of Full access with settings that
-      // run something: they load only on Full (claudeHeld).
-      const loadNow = v.trusted && !(v.runs && claudeOptions(rec).grants);
-      // Or ones that run something came since a CLI started on Full without
-      // any (a pull, the agent's own edit): a fresh one holds its tools if
-      // the thread leaves Full mid-turn.
-      const unheld = loadNow && v.runs && !rt.claudeLive;
-      if (!(rt.claudeSkipped || rt.claudeHeld) !== loadNow || unheld || (rt.claudeSkippedSilent && !silentNow)) this.releaseSession(st);
+      if (Boolean(rt.claudeSkipped) === v.trusted || (rt.claudeSkippedSilent && !silentNow)) this.releaseSession(st);
     }
     // Never two live CLIs on one session: wait for a releasing one to exit.
     while (rt.closing) await rt.closing;
@@ -3885,7 +3878,7 @@ export class Runner {
     // Projects the session hasn't been told about: one it was put in while
     // live, or since it last ran. A fresh session got them as instructions.
     // Kept for the next message when this one is a command.
-    const tasks = !command && !rec.outside ? this.taskNews?.(rec.id) : undefined;
+    const tasks = !command && !rec.outside ? this.taskNews?.(rec.id, text) : undefined;
     if (tasks) text = tasks + '\n\n' + text;
     const news = command ? undefined : this.projectNews(rec);
     if (news) text = `${news}\n\n${text}`;
@@ -3987,7 +3980,7 @@ export class Runner {
   // What a thread's CLI starts with, for startSession and for a CLI started
   // ahead of a new thread (runner/warm-start.ts), which only fits it while
   // these come out the same.
-  sessionOptions(st: ThreadState, account: Account, looks: ClaudeLook[] | undefined, resume: boolean): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; claudeHeld: boolean; heldGrants: boolean } {
+  sessionOptions(st: ThreadState, account: Account, looks: ClaudeLook[] | undefined, resume: boolean): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; heldGrants: boolean } {
     const { rec } = st;
     // Read now, not from the patch list's cache: a pull just before this
     // message may have brought hooks.
@@ -3996,11 +3989,6 @@ export class Runner {
     if (retired) throw new Error(retired);
     const claude = rec.provider === 'claude' ? this.patchTrust.checkClaude(rec.cwd, claudeOptions(rec), lookFor(looks, rec.cwd, claudeOptions(rec))) : undefined;
     const claudeSkipped = claude && !claude.trusted ? claude.hash : undefined;
-    // Trusted settings that run something by themselves load only on Full
-    // access: below it the shell could change what a hook runs, and the
-    // hook would run that in this same session, before the next message's
-    // look (Daybreak 253). Started as an untrusted folder's are.
-    const claudeHeld = Boolean(claude?.trusted && claude.runs && claudeOptions(rec).grants);
     const heldGrants = Boolean(claude?.trusted && this.modeOf(rec) === 'full' && !this.patchTrust.checkClaude(rec.cwd, { grants: true }, lookFor(looks, rec.cwd, { grants: true })).trusted);
     const id = rec.id;
     const opts: StartSessionOptions = {
@@ -4021,10 +4009,7 @@ export class Runner {
       allowRules: rec.allowRules ?? [],
       env: threadEnv(rec.id, this.cfg.home, undefined, this.threadKey?.(rec.id)),
       ...this.briefFor(rec, resume, st.rt),
-      ...(claudeSkipped || claudeHeld ? { untrustedProjectSettings: claudeSettingsWithoutCommands(rec.cwd) } : {}),
-      // Loaded on Full: a mid-turn switch below it holds the tools that
-      // change things until the next message starts a CLI without them.
-      ...(claude?.trusted && claude.runs && !claudeHeld ? { projectCommandsLive: true } : {}),
+      ...(claudeSkipped ? { untrustedProjectSettings: claudeSettingsWithoutCommands(rec.cwd) } : {}),
       ...(this.followCheckout ? { followCheckout: this.followCheckout } : {}),
       // Read at each call, from the thread's folder then (the thread's own
       // record once there is one: a CLI started ahead of it was started
@@ -4032,7 +4017,7 @@ export class Runner {
       runsAsCode: (file) => this.writeRunsAsCode(this.threads.get(id)?.rec ?? rec, file),
       ...(heldGrants ? { heldGrants: true } : {}),
     };
-    return { opts, claude, claudeSkipped, claudeHeld, heldGrants };
+    return { opts, claude, claudeSkipped, heldGrants };
   }
 
   // Tracks when any thread's CLI is active below Full access so RunnerUpdater
@@ -4093,10 +4078,8 @@ export class Runner {
     rt.sessionAccountId = account.id;
     rt.sessionModel = undefined;
     rt.startVersion = this.cliList()?.find((c) => c.provider === rec.provider)?.installedVersion;
-    const { opts, claude, claudeSkipped, claudeHeld, heldGrants } = this.sessionOptions(st, account, looks, resume);
+    const { opts, claude, claudeSkipped, heldGrants } = this.sessionOptions(st, account, looks, resume);
     rt.claudeSkipped = claudeSkipped;
-    rt.claudeHeld = claudeHeld;
-    rt.claudeLive = Boolean(opts.projectCommandsLive);
     rt.claudeSkippedSilent = Boolean(claude && !claude.trusted && claude.reason === 'unchecked' && claude.silent);
     rt.claudeHeldGrants = heldGrants;
     // A CLI started ahead of this thread with these same options takes the
@@ -4110,7 +4093,6 @@ export class Runner {
     const send = session.send.bind(session);
     session.send = (input) => send(this.ownInput(st, input));
     if (claude && !claude.trusted && !(claude.reason === 'unchecked' && claude.silent)) this.noteClaudeSkipped(st, claude);
-    else if (claudeHeld) this.noteClaudeHeld(st);
     this.log.info('session started', { threadId: rec.id, resume, accountId: account.id, ...(rec.resumeAt ? { resumeAt: rec.resumeAt } : {}) });
     this.markDirty(st);
   }
@@ -4791,7 +4773,7 @@ export class Runner {
       rec.needs?.needs === 'nothing' && rec.needs.seq === rec.lastTurnCompletedSeq && rec.needs.next?.length
         ? { next: rec.needs.next, ...(rec.needs.nextPick ? { nextPick: rec.needs.nextPick } : {}), ...(rec.needs.nextSuggested !== undefined ? { nextSuggested: rec.needs.nextSuggested } : {}) }
         : undefined;
-    const agentSaid = outcome === 'completed' ? turnNeeds(turn) : undefined;
+    const agentSaid = outcome === 'completed' ? (turn.local && turn.localCard ? { ...turn.localCard, from: 'tool' as const } : turnNeeds(turn)) : undefined;
     // The rules it proposed this turn, as asks the runner writes (rule-cards.ts).
     const rules = outcome === 'completed' && !turn.local ? this.withRuleAsks(st, turn, agentSaid) : undefined;
     const said = rules?.said ?? agentSaid;
@@ -6042,10 +6024,6 @@ export class Runner {
         rt.session.askBeforeEveryTool?.();
         this.cli(st, { kind: 'leave' });
       }
-      // Out of Full with the folder's settings that run something loaded:
-      // its tools are held (onLiveProjectCommands), and nothing more goes
-      // to that CLI, a steered message included (Daybreak 253).
-      if (rt.session && rt.claudeLive && held !== 'full') this.cli(st, { kind: 'leave' });
       // A session on its way out (another login or folder in the same
       // call) still hears it: its turn runs on till the next message, and
       // on Full a Codex one answers its own approvals.
@@ -7086,7 +7064,7 @@ export class Runner {
       // queued one copy per tick, each delivered as its own turn (ae88bd2c,
       // 20 Nov): the same words twice say nothing new, so the newest stays.
       if (q.preserveSchedule ?? hasCheckOutput(q.text)) {
-        const same = `${q.scheduleId}\n${q.text}`;
+        const same = `${q.scheduleId}\n${sameOwnerSaid(q.text)}`;
         if (seenText.has(same)) superseded.add(q);
         seenText.add(same);
         continue;
@@ -7427,7 +7405,8 @@ export class Runner {
     // loads rt.patches, and once loaded patchSet() handles refreshes as usual.
     const set = (opts?.loadPatches ?? (!rec.archivedAt || Boolean(rt.patches))) ? this.patchSet(st) : EMPTY_PATCH_SET;
     const actions = this.actionsOf(st, set);
-    const patches = this.worktreeAction(rec) ? [...set.patches, { id: 'worktree', source: 'builtin' as const }] : set.patches;
+    const builtins = [...(this.worktreeAction(rec) ? ['worktree'] : []), ...(actions.some((a) => a.patch === COUNCIL_PATCH) ? [COUNCIL_PATCH] : [])];
+    const patches = builtins.length ? [...set.patches, ...builtins.map((id) => ({ id, source: 'builtin' as const }))] : set.patches;
     if (set.panels.length) s.panels = withThreadId(set.panels, rec.id);
     if (actions.length) s.actions = actions;
     if (set.hooks.length) s.hooks = set.hooks;

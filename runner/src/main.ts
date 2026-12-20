@@ -13,6 +13,7 @@ import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import { ownerSaidExtra, ownerVoiceSchedule, readOwnerSaid } from './owner-said.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -62,6 +63,7 @@ import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
 import { fillTask, tagExamples } from './task-autofill.ts';
+import { listViewLists, parseView } from './task-views.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
@@ -96,8 +98,6 @@ import { TokenTally } from './token-tally.ts';
 import { usageStatsMethods } from './usage-stats.ts';
 import { Relay } from './relay.ts';
 import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } from './login-share.ts';
-import { openScreenRecordingPane, ScreenManager, ScreenRpc } from './screen.ts';
-import { handWrittenScreen } from './runner-screens.ts';
 import { VirtualRunners } from './virtual-runners.ts';
 import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
@@ -113,7 +113,7 @@ import { SettingsService, modelMethods, settingsMethods } from './settings.ts';
 import { SelfProfiler, profileMethods, watchStalls } from './self-profile.ts';
 import { TrustOffThread } from './trust-off-thread.ts';
 import { InstructionsStore, instructionsMethods } from './instructions.ts';
-import { ConvexSync, convexPoster, convexUploader, defaultRunnerName, ensureRunnerId, keyRejected, readSyncKey, LIVE_REQUEST_API_VERSION, SHARE_LOGINS_API_VERSION, SCREEN_API_VERSION, MAX_STARRED_MODELS, validStarredModelKey, validateUserPrefsPatch } from './sync.ts';
+import { ConvexSync, convexPoster, convexUploader, defaultRunnerName, ensureRunnerId, keyRejected, readSyncKey, LIVE_REQUEST_API_VERSION, SHARE_LOGINS_API_VERSION, MAX_STARRED_MODELS, validStarredModelKey, validateUserPrefsPatch } from './sync.ts';
 import { BOX_NO_SCHEDULES, BoxFolderBroken, bootBox, readBoxSecrets, enterBoxEnv, markSetUp, prepareBoxFolder, readBoxBoot, repoFolderName, setBaseline, setGitCredentialHelper, setSaveHold, type ActionPost, type BoxSecrets } from './box-mode.ts';
 import { BoxProcesses } from './box-procs.ts';
 import { asSave, closeSpawns, installSpawnGate, openSpawns } from './spawn-gate.ts';
@@ -588,7 +588,7 @@ async function main(): Promise<void> {
     registry,
     log,
     mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, experimentOn(cfg.home, 'multiReview'), archiveTools),
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, experimentOn(cfg.home, 'multiReview'), archiveTools, runner.councilToolFor(threadId)),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -610,7 +610,7 @@ async function main(): Promise<void> {
   // What Codex and ACP agents get beside the tools: the rich blocks and
   // live pages.
   const richGuidance = () => `${RICH_BLOCKS_LINE} ${LIVE_PAGES_LINE} ${WEB_PAGES_LINE}`;
-  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl, multiReview: experimentOn(cfg.home, 'multiReview'), archive: archiveTools });
+  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl, multiReview: experimentOn(cfg.home, 'multiReview'), archive: archiveTools, council: runner.councilToolFor(threadId) });
   // One app-server per live Codex thread, each starting what E says is
   // current, with the same threadbear tools as dynamic tools.
   const codex = new CodexAdapter({
@@ -714,7 +714,20 @@ async function main(): Promise<void> {
     },
   };
   // What the task tools drive: the new runner's tasks once this one hands over.
-  const taskControl = taskRouter(taskStore, () => primaryLink, { draining: () => draining });
+  // Words said aloud count only from a schedule runner.json lists now, on a
+  // line this runner signed (owner-said.ts).
+  const signOwnerSaid = (text: string) => crypto.createHmac('sha256', token).update(text, 'utf8').digest('hex');
+  const ownerVoice = (scheduleId: string) => {
+    try {
+      return ownerVoiceSchedule(readRunnerJson(cfg.home), scheduleId);
+    } catch {
+      return false;
+    }
+  };
+  const taskControl = taskRouter(taskStore, () => primaryLink, {
+    draining: () => draining,
+    ownerSaid: (text, scheduleId, ts) => (ownerVoice(scheduleId) ? readOwnerSaid(text, scheduleId, ts, signOwnerSaid) : undefined),
+  });
   // Presence as the Convex mirror last checked it, for the line a phone
   // message gets (Runner.forAgent). Only phone messages read it, and they
   // only come through that mirror.
@@ -809,7 +822,7 @@ async function main(): Promise<void> {
         }),
     }),
     projects,
-    taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
+    taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
     taskWaitWhy: (threadId) => taskStore.waitingWhy(threadId),
     closeTasksWith: (threadId) => {
       try {
@@ -977,22 +990,8 @@ async function main(): Promise<void> {
   // The kind of Mac this is, for its icon in lists (machine.ts).
   const runnerIcon = cfg.sync.icon ?? (await machineIcon(paths.run(cfg.home)));
   bootStep('machine');
-  // This Mac's own screen (experiment runnerScreens, screen.ts): only the
-  // runner on the real data folder's, never a box's, a copy of the real
-  // data's or a dev runner's (the LaunchAgent, the app and the port are the
-  // Mac's, and the live runner's).
-  let screenChanged = (): void => {};
-  const screen = new ScreenManager({
-    home: cfg.home,
-    off: Boolean(box || copyOfReal) || cfg.home !== defaultHome(),
-    name: () => cfg.sync.name ?? defaultRunnerName(),
-    onChange: () => screenChanged(),
-    known: (value) => scrubber.known.add(value),
-    clock: realClock,
-    log,
-  });
-  let screenRpc: ScreenRpc | undefined;
   scheduler = new Scheduler({
+    ownerVoice: { listed: ownerVoice, line: (scheduleId, words, block, at) => ownerSaidExtra(scheduleId, words, block, at, signOwnerSaid) },
     runner,
     home: cfg.home,
     clock: realClock,
@@ -1012,7 +1011,6 @@ async function main(): Promise<void> {
     dropElsewhere: (id, scheduleId) => dropScheduled(runner, peers, id, scheduleId),
     moving: (id) => runner.threads.get(id)?.rt.moving?.state,
     self: { id: syncRunnerId, name: cfg.sync.name ?? defaultRunnerName(), icon: runnerIcon, version: RUNNER_VERSION, release: RELEASE.release, startedAt },
-    screens: { self: () => screen.info(), other: (id, sent, lastSeenAt) => (screenRpc ? screenRpc.other(id, sent, lastSeenAt) : sent) },
     syncOn: Boolean(cfg.sync.enabled && cfg.sync.url && readSyncKey(cfg.home)),
     // A box keeps none (decision 13): every way to make, change or run one is refused.
     ...(box ? { refuse: BOX_NO_SCHEDULES } : {}),
@@ -1407,8 +1405,6 @@ async function main(): Promise<void> {
       // logins sealed to this runner's secrets key, set up in accounts/.
       // A box's login is its cloud token, so not there.
       ...(box ? {} : { loginsSealKey: () => runner.secrets.publicKey(), loginsShare: (logins: { email: unknown; box: unknown }[], sentAt: number) => takeSharedLogins(logins, sentAt) }),
-      // The main Mac's Screen switch and open button for this Mac (screen.ts).
-      ...(screen.supported ? { screenSet: (on: boolean, sentAt: number) => screen.set(on, sentAt), screenToken: (key: string) => screen.token(key, syncRunnerId) } : {}),
       // A box's one thread, under its own id, in its clone, on its one login.
       ...(box
         ? {
@@ -1434,7 +1430,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), doneTasks: doneTaskCard, screen: () => screen.info() }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())), doneTasks: doneTaskCard }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {
@@ -2015,13 +2011,33 @@ async function main(): Promise<void> {
         return cwd !== undefined && models.isPrivateFolder(cwd);
       }),
       cwd: (t) => projects.find(t.projectId)?.folders[0],
+      alwaysDue: () => peekRunnerJson(cfg.home).tasks?.alwaysDue === true,
     }, task, fields)
       .catch((err: unknown) => log.warn('task fill failed', { taskId: task.id, error: String(err) })));
   const methods = {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
-    ...taskMethods(taskStore),
+    ...taskMethods(taskStore, {
+      // A saved view's sentence, read by the model (task-views.ts). A
+      // project in a private folder, and its tasks' titles, stay out of it.
+      parseView: (text) => {
+        const isPrivate = (projectId: string) => projects.find(projectId)?.folders.some((f) => models.isPrivateFolder(f)) === true;
+        return parseView({
+          generate: (p) => models.generate(p),
+          log,
+          context: () => {
+            const tasks = taskStore.list({ all: true });
+            return {
+              projects: projects.list().filter((p) => !isPrivate(p.id)).map((p) => ({ id: p.id, title: p.title })),
+              lists: listViewLists(tasks.map((t) => t.list)),
+              tags: [...new Set(tasks.flatMap((t) => t.tags ?? []))].slice(0, 60),
+              tagExamples: tagExamples(tasks, (t) => [t.projectId, ...(t.projectIds ?? [])].some(isPrivate)),
+            };
+          },
+        }, text);
+      },
+    }),
     ...livePageMethods(livePages, livePagesOn),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
@@ -2268,6 +2284,19 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
     }
   };
+  // tb archive build (docs/protocol/connection.md, "archive.build"): a trial
+  // build of the archive's index segments, its sizes and timings (API 154).
+  methods['archive.build'] = async (p) => {
+    const { at, keep } = (p ?? {}) as { at?: unknown; keep?: unknown };
+    if (at !== undefined && (typeof at !== 'number' || !Number.isFinite(at))) throw new RpcError(ErrorCode.badParams, 'at must be a time in ms');
+    if (keep !== undefined && (typeof keep !== 'string' || !path.isAbsolute(keep))) throw new RpcError(ErrorCode.badParams, 'keep must be an absolute folder');
+    if (!archiveSearch) throw new RpcError(ErrorCode.badParams, 'thread search is off on this runner');
+    try {
+      return { build: await archiveSearch.build({ ...(at !== undefined ? { at } : {}), ...(keep !== undefined ? { keep } : {}) }) };
+    } catch (e) {
+      throw new RpcError(ErrorCode.badParams, e instanceof Error ? e.message : String(e));
+    }
+  };
   // Mike's runner order (docs/protocol/runners.md, "Other runners' threads"): every
   // runner's id, this one's too. The answer comes back as remoteThreads.updated.
   methods['runners.setOrder'] = async (p) => {
@@ -2440,33 +2469,6 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
-  // Runner screens (experiment runnerScreens, screen.ts): the Runners
-  // panel's Screen switch, open and approve buttons, for this Mac or another.
-  screenRpc = new ScreenRpc({
-    home: cfg.home,
-    selfId: () => syncRunnerId,
-    manager: screen,
-    remoteBlocked: () => {
-      const src = sync.relaySource();
-      if (!src) return "Another runner's screen needs sync on.";
-      if (!sync.ownerKey()) return "Only the main Mac's runner reaches another runner's screen.";
-      if (src.apiVersion < SCREEN_API_VERSION) return `Another runner's screen needs backend API ${SCREEN_API_VERSION}; it's on ${src.apiVersion}. Deploy it from the main Mac.`;
-      return undefined;
-    },
-    relay: { set: (id, on) => relay.screenSet(id, on), token: (id, key) => relay.screenToken(id, key) },
-    runner: async (id) => (await scheduler.runners()).find((r) => r.id === id),
-    handWritten: (r) => handWrittenScreen(cfg.home, r),
-    peers: () => screen.tailnetPeers(),
-    sealKey: () => runner.secrets.publicKey(),
-    openBox: (sealed, info) => runner.secrets.openBytes(sealed, info),
-    known: (value) => scrubber.known.add(value),
-    startThread: (p) => startOwnThread(runner, p, undefined),
-    openSettings: () => openScreenRecordingPane(),
-    clock: realClock,
-    log,
-  });
-  Object.assign(methods, screenRpc.methods());
-  screenChanged = () => sync.beatNow();
   // Virtual runners from the Mac (virtual-runners.ts): a thread started on
   // one, and a login's cloud token for its boxes, on the main Mac's key.
   const virtualRunners = new VirtualRunners({
@@ -2936,7 +2938,6 @@ async function main(): Promise<void> {
     if (!box && !copyOfReal) recipes.start();
     vaultRules?.start();
     if (!copyOfReal) loginSharer.start();
-    screen.start();
     refreshNames();
     moves.start();
     void removeTempFilesAsync(paths.threads(cfg.home)).catch(() => {});
@@ -3036,7 +3037,6 @@ async function main(): Promise<void> {
     stopProving();
     clockJumps.stop();
     loginSharer.stop();
-    screen.stop();
     updater.stop();
     reinstaller.stop();
     upstream.stop();
@@ -3139,7 +3139,6 @@ async function main(): Promise<void> {
       clockJumps.stop();
       // The new runner sends shared logins from here on, from the same file.
       loginSharer.stop();
-      screen.stop();
       runner.onAccountsChanged = undefined;
       updater.stop();
       reinstaller.stop();

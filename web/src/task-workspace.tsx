@@ -15,6 +15,7 @@ import { MenuChoice, Pop } from './menu';
 import { useClock } from './clock';
 import { threadPath } from './route';
 import * as Icon from './icons';
+import { ActivityTimeline } from './task-activity-view';
 
 type Runner = { token: string; runnerId: string };
 type Projects = Map<string, string>;
@@ -389,14 +390,7 @@ function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task
       </header>
       {before ? <button title="Load older activity" disabled={!!busy} onClick={() => void load()}>{busy === 'loading' ? <span className="spinner" /> : 'Show older'}</button> : null}
       {!latest ? <span className="spinner" /> : null}
-      {items.filter((item) => !comments || item.kind === 'comment').map((item) => (
-        <article key={item.id} className={item.kind}>
-          <strong>{item.by === 'you' ? 'You' : item.by === 'agent' ? 'Agent' : 'Librarian'}</strong>
-          <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
-          {item.threadId ? <a href={threadPath(item.threadId)} title="Open the source thread"> ↗</a> : null}
-          <p>{item.body}</p>
-        </article>
-      ))}
+      <ActivityTimeline items={items.filter((item) => !comments || item.kind === 'comment')} />
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <textarea rows={3} maxLength={2000} disabled={busy === 'saving'} title="Leave a comment without starting a thread" aria-label="Comment" placeholder="Write a comment…" value={body} onChange={(e) => setBody(e.target.value)} />
         <button className="save-task" disabled={!body.trim() || !!busy} title="Add comment">{busy === 'saving' ? <span className="spinner" /> : 'Comment'}</button>
@@ -405,3 +399,4 @@ function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task
     </aside>
   );
 }
+

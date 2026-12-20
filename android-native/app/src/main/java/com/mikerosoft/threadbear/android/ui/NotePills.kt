@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -63,6 +65,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mikerosoft.threadbear.kit.NoteButton
 import com.mikerosoft.threadbear.kit.NoteKind
 import com.mikerosoft.threadbear.kit.NoteTime
 import com.mikerosoft.threadbear.kit.NoteView
@@ -79,7 +82,11 @@ import kotlin.math.sin
 // open with a little overshoot and the icon gives a small rock (a shake for a
 // warning); with the phone's animations off it snaps. Mike picked the look on
 // 18 Dec 2026 (the Mac's rows/note.rs; mockups in misc/notes-mockups). The
-// wait line between turns and a schedule's folded message are pills too.
+// wait line between turns and a schedule's message are pills too; a
+// schedule's opens into the same box with its message in it (Mike, option A
+// of review 8e97aa7f, 19 Dec 2026). What can be done about a note (Wake now,
+// Should've shown me) sits bottom right in its box, the layout Mike picked
+// ("L3").
 
 private val PILL_HEIGHT = 26.dp
 private val BOX_RADIUS = 14.dp
@@ -93,15 +100,17 @@ private fun noteTint(kind: NoteKind, warning: Boolean): Color {
     return when (kind) {
         NoteKind.HIBERNATE, NoteKind.SCHEDULE -> pick(0xFFA594FF, 0xFF6B5BD6)
         NoteKind.WAKE -> pick(0xFFFFD04D, 0xFFA57C00)
-        NoteKind.INBOX -> pick(0xFF64B5FF, 0xFF1F6FD1)
+        NoteKind.INBOX, NoteKind.MESSAGE -> pick(0xFF64B5FF, 0xFF1F6FD1)
         NoteKind.LOGIN -> pick(0xFF30D158, 0xFF248A3D)
         NoteKind.FOLDER -> pick(0xFF4CC9F0, 0xFF0B7FA3)
-        NoteKind.OUTSIDE -> pick(0xFFFFA36C, 0xFFB35A1F)
+        NoteKind.OUTSIDE, NoteKind.LIFTED -> pick(0xFFFFA36C, 0xFFB35A1F)
         NoteKind.LATER, NoteKind.ARCHIVE, NoteKind.SAVED, NoteKind.OTHER -> pick(0xFFA1A1A6, 0xFF6E6E73)
     }
 }
 
-private fun noteIcon(view: NoteView): ImageVector = if (view.warning) Line.Alert else when (view.kind) {
+// A warning keeps its own icon in amber; only one with nothing more specific
+// gets the triangle (as on the Mac).
+private fun noteIcon(view: NoteView): ImageVector = if (view.warning && view.kind == NoteKind.OTHER) Line.Alert else when (view.kind) {
     NoteKind.HIBERNATE -> Line.Moon
     NoteKind.SCHEDULE -> Line.Calendar
     NoteKind.WAKE -> Line.Sun
@@ -110,8 +119,10 @@ private fun noteIcon(view: NoteView): ImageVector = if (view.warning) Line.Alert
     NoteKind.INBOX -> Line.Inbox
     NoteKind.LOGIN -> Line.Key
     NoteKind.FOLDER -> Line.Folder
-    NoteKind.OUTSIDE -> Line.Mail
-    NoteKind.SAVED -> Line.Copy
+    NoteKind.OUTSIDE -> Line.ShieldAlert
+    NoteKind.LIFTED -> Line.LockOpen
+    NoteKind.SAVED -> Line.Bookmark
+    NoteKind.MESSAGE -> Line.Mail
     NoteKind.OTHER -> Line.Info
 }
 
@@ -123,11 +134,6 @@ private fun animationsOff(): Boolean {
 }
 
 /**
- * A note on its line. `key` keeps it open while it scrolls away. With
- * `openMessage` (a schedule's folded message) tapping it opens the whole
- * message instead of a box of its own.
- */
-/**
  * Every note that opens starts open: the parity run's emulator sets it
  * (MainActivity, `notesOpen`), so a note's whole sentence is on the screen
  * for its check to read, as the iPhone's `-ThreadbearNotesOpen` does.
@@ -136,9 +142,20 @@ object NotesStartOpen {
     @Volatile var on = false
 }
 
+/**
+ * A note on its line. `key` keeps it open while it scrolls away. `body`
+ * (a schedule's message, drawn as a reply's words) goes in the box in place
+ * of the note's plain sentence, above its facts, as the Mac's `note_box`
+ * does since 19 Dec 2026; it's only composed while the box is open.
+ * `buttons` go bottom right in the box, and `press` is what tapping one
+ * does (it doesn't fold the box).
+ */
 @Composable
-fun NoteLine(view: NoteView, at: Instant?, key: String, openMessage: (() -> Unit)? = null) {
-    val boxes = openMessage == null && view.opens
+fun NoteLine(
+    view: NoteView, at: Instant?, key: String, body: (@Composable () -> Unit)? = null,
+    buttons: List<NoteButton> = emptyList(), press: (NoteButton) -> Unit = {},
+) {
+    val boxes = view.opens
     var open by rememberSaveable(key) { mutableStateOf(NotesStartOpen.on) }
     val expanded = boxes && open
     val still = animationsOff()
@@ -153,11 +170,11 @@ fun NoteLine(view: NoteView, at: Instant?, key: String, openMessage: (() -> Unit
     val fill = tint.copy(alpha = 0.045f * settled)
     val context = LocalContext.current
     val time = at?.let { NoteTime.label(it, Instant.now(), clock24 = DateFormat.is24HourFormat(context)) }
-    val toggle: (() -> Unit)? = openMessage ?: if (boxes) ({ open = !open }) else null
+    val toggle: (() -> Unit)? = if (boxes) ({ open = !open }) else null
     val tap = when {
-        openMessage != null -> "Show the whole message"
-        boxes -> if (expanded) "Hide the details" else "Show the details"
-        else -> null
+        !boxes -> null
+        body != null -> if (expanded) "Hide the message" else "Show the message"
+        else -> if (expanded) "Hide the details" else "Show the details"
     }
     Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp + 6.dp * settled)) {
         // The box: the line across the column is its top edge, and its sides
@@ -166,7 +183,7 @@ fun NoteLine(view: NoteView, at: Instant?, key: String, openMessage: (() -> Unit
             Modifier.padding(top = PILL_HEIGHT / 2).fillMaxWidth().heightIn(min = 1.dp)
                 .drawBehind { drawFrame(edge, fill, settled, BOX_RADIUS.toPx()) },
         ) {
-            if (boxes && t > 0.001f) NoteBox(view, t, Modifier.revealed(t))
+            if (boxes && t > 0.001f) NoteBox(view, body, buttons, press, tint, t, Modifier.revealed(t))
         }
         BoxWithConstraints(Modifier.fillMaxWidth().height(PILL_HEIGHT), contentAlignment = Alignment.Center) {
             NotePill(view, time, tint, settled, toggle != null, tap, if (boxes) expanded else null, toggle, Modifier.widthIn(max = maxWidth * 0.9f))
@@ -258,32 +275,61 @@ private fun NotePill(
 }
 
 /**
- * What the opened box holds, left-aligned: the whole sentence, then what it
- * names side by side, wrapping. Fades in behind the spring (`shown`).
+ * What the opened box holds, left-aligned: the whole sentence (or a
+ * message's own words, `body`), then what it names side by side, wrapping,
+ * with the buttons bottom right. Fades in behind the spring (`shown`).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NoteBox(view: NoteView, shown: Float, modifier: Modifier) {
+private fun NoteBox(
+    view: NoteView, body: (@Composable () -> Unit)?, buttons: List<NoteButton>, press: (NoteButton) -> Unit, tint: Color,
+    shown: Float, modifier: Modifier,
+) {
     val words = (shown - 0.2f).coerceIn(0f, 0.8f) / 0.8f
     val below = (shown - 0.35f).coerceIn(0f, 0.65f) / 0.65f
     val secondary = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
     val faint = LocalSignals.current.faint
     Column(modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = PILL_HEIGHT / 2 + 10.dp, bottom = 14.dp)) {
-        Text(
-            view.full, Modifier.graphicsLayer { alpha = words; translationY = (words - 1f) * 4.dp.toPx() },
-            fontSize = 12.5.sp, lineHeight = 19.sp, color = secondary,
-        )
-        if (view.facts.isNotEmpty()) {
-            FlowRow(
-                Modifier.padding(top = 10.dp).graphicsLayer { alpha = below; translationY = (below - 1f) * 4.dp.toPx() },
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        val rise = Modifier.graphicsLayer { alpha = words; translationY = (words - 1f) * 4.dp.toPx() }
+        if (body != null) Box(rise.fillMaxWidth()) { body() }
+        else Text(view.full, rise, fontSize = 12.5.sp, lineHeight = 19.sp, color = secondary)
+        if (view.facts.isNotEmpty() || buttons.isNotEmpty()) {
+            Row(
+                Modifier.padding(top = 10.dp).fillMaxWidth().graphicsLayer { alpha = below; translationY = (below - 1f) * 4.dp.toPx() },
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                for (fact in view.facts) Column(Modifier.widthIn(max = 280.dp)) {
-                    Text(fact.label, fontSize = 10.5.sp, lineHeight = 14.sp, color = faint)
-                    Text(fact.value, fontSize = 12.sp, lineHeight = 17.sp, color = secondary)
+                FlowRow(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (fact in view.facts) Column(Modifier.widthIn(max = 280.dp)) {
+                        Text(fact.label, fontSize = 10.5.sp, lineHeight = 14.sp, color = faint)
+                        Text(fact.value, fontSize = 12.sp, lineHeight = 17.sp, color = secondary)
+                    }
+                }
+                if (buttons.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    buttons.forEachIndexed { i, button -> NoteBoxButton(button, first = i == 0, tint) { press(button) } }
                 }
             }
         }
+    }
+}
+
+/** One of a box's buttons: the first in the note's colour, the rest plain (the Mac's `note_box`). */
+@Composable
+private fun NoteBoxButton(button: NoteButton, first: Boolean, tint: Color, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(7.dp)
+    Box(
+        Modifier.clip(shape)
+            .background(if (first) tint.copy(alpha = 0.22f) else colors.onSurface.copy(alpha = 0.08f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = button.label }
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+    ) {
+        // Said once, as the button's description.
+        Text(button.label, Modifier.clearAndSetSemantics {}, fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurface.copy(alpha = 0.9f), maxLines = 1, softWrap = false)
     }
 }

@@ -16,7 +16,7 @@ Feature: Tasks across projects
   Scenario: An inline suggestion prepares a draft and does not send it
     When I open the thread "Compare SQLite and plain files for the runner"
     And I press the control "Prepare a draft for task #9"
-    Then the composer says "Message the tea room when on the bus"
+    Then the composer's chips are "task: #9 Message the tea room when on the bus"
     And the task "Message the tea room when on the bus" is todo with 0 linked threads
 
   @projects.tasks @task-workspace
@@ -108,8 +108,7 @@ Feature: Tasks across projects
     And I press the control "Show Up next in Tasks"
     Then the thread has 1 task control named "Open task Try out the new mailbox"
     When I press the control "Draft a thread for #1"
-    Then the composer says "Try out the new mailbox"
-    And the thread has 1 task control named "Remove this task from the draft"
+    Then the composer's chips are "task: #1 Try out the new mailbox"
     And the task "Try out the new mailbox" is todo with 0 linked threads
     When I press Return
     Then the task "Try out the new mailbox" is doing with 1 linked thread
@@ -153,10 +152,28 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Open task Decide on an offline format"
     When I press the control "Show Photo sync in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
-    When I press the control "Show Offline in Tasks"
-    Then the thread has 1 task control named "Open task Decide on an offline format"
     When I press the control "Show All tasks in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
+
+  # Picking another of the Tasks page's lists wasn't a step, so Back went
+  # straight past the page to wherever was before it (19 Dec).
+  @projects.tasks @task-workspace @nav.history @nav.sidebuttons
+  Scenario: The mouse's back and forward buttons step through the Tasks page's lists
+    Given I open the thread "Morning brief"
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Needs you in Tasks"
+    Then the thread has 0 task controls named "Open task Relay keys"
+    When I press the mouse's "back" button
+    Then the sidebar shows the "tasks" view
+    And the thread has 1 task control named "Open task Relay keys"
+    When I press the mouse's "back" button
+    Then the sidebar shows the "inbox" view
+    And the open thread is "Morning brief"
+    When I press the mouse's "forward" button
+    Then the sidebar shows the "tasks" view
+    And the thread has 1 task control named "Open task Relay keys"
+    When I press the mouse's "forward" button
+    Then the thread has 0 task controls named "Open task Relay keys"
 
   @projects.tasks @task-workspace
   Scenario: Order and narrow the list of projects without changing the selected task view
@@ -172,25 +189,81 @@ Feature: Tasks across projects
     And I choose "All projects" in the menu
     Then the thread has 1 task control named "Show Photo sync in Tasks"
 
+  # Saved views (docs/protocol/task-workspace.md, "Saved views (desktop)"):
+  # the mock reads a few fixed sentences (mock-runner/server.mjs, parseView).
   @projects.tasks @task-workspace
-  Scenario: Drag the Tags heading above Projects in the Tasks sidebar, and it stays there
+  Scenario: Say what a view shows, save it, and it's in the left bar
     When I click "Tasks" in the activity bar
-    And I press the control "New task from anywhere"
-    And I type "Pick a tag colour" where the cursor is
-    And I press the control "Add tags"
-    And I type "Design" where the cursor is
+    And I press the control "Make a view by saying what it shows"
+    And I type "high priority with no due date" where the cursor is
     And I press Return
-    And I press the control "Add tags"
+    Then the thread has 1 task control named "Save this view"
+    And the thread has 1 task control named "Open task Make uploads resume after a crash"
+    And the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Save this view"
+    Then the thread has 1 task control named "Show High, no date in Tasks"
+    And the thread has 0 task controls named "Save this view"
+    And the thread has 1 task control named "Open task Make uploads resume after a crash"
+    And the thread has 0 task controls named "Open task Relay keys"
+
+  @projects.tasks @task-workspace
+  Scenario: A sentence it can't read opens an empty draft that says why
+    When I click "Tasks" in the activity bar
+    And I press the control "Make a view by saying what it shows"
+    And I type "the ones that feel heavy" where the cursor is
     And I press Return
-    Then the task "Pick a tag colour" is todo with 0 linked threads
-    And the Tasks sidebar's "Projects" heading comes before "Tags"
-    When I start dragging the "Tags" heading to "Projects"
-    And I drop the dragged section heading
-    Then the Tasks sidebar's "Tags" heading comes before "Projects"
-    And the thread has 1 task control named "Show Design in Tasks"
+    Then the thread has 1 task control named "Add a condition to save it"
+    And the thread has 1 task control named "Nothing in that could be read as a filter."
+    When I press the control "Don't save this view"
+    Then the thread has 1 task control named "Make a view by saying what it shows"
+
+  @projects.tasks @task-workspace
+  Scenario: Correct a chip before saving a view
+    When I click "Tasks" in the activity bar
+    And I press the control "Make a view by saying what it shows"
+    And I type "high priority with no due date" where the cursor is
+    And I press Return
+    Then the thread has 1 task control named "Open task Make uploads resume after a crash"
+    When I press the control "Priority is: make it is not"
+    Then the thread has 0 task controls named "Open task Make uploads resume after a crash"
+    And the thread has 1 task control named "Open task Relay keys"
+    And the thread has 0 task controls named "Open task Compare SQLite and plain files"
+    When I press the control "Remove Due date is No date"
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
+    When I press the control "Choose which priority it shows"
+    And I choose "Urgent" in the menu
+    Then the menu lists "[x] High | [x] Urgent"
+    When I choose "Urgent" in the menu
+    Then the menu lists "[x] High | Urgent"
+    When I press the control "Save this view"
+    And I press the control "Show All tasks in Tasks"
+    And I press the control "Show High, no date in Tasks"
+    Then the thread has 1 task control named "Open task Relay keys"
+    And the thread has 0 task controls named "Open task Make uploads resume after a crash"
+
+  @projects.tasks @task-workspace
+  Scenario: A starter view I delete stays deleted after a restart
+    When I click "Tasks" in the activity bar
+    Then the thread has 1 task control named "Show Up next in Tasks"
+    When I right-click the view "Up next" in Tasks and choose "Delete"
+    Then the thread has 0 task controls named "Show Up next in Tasks"
     When the app is quit and opened again
     And I click "Tasks" in the activity bar
-    Then the Tasks sidebar's "Tags" heading comes before "Projects"
+    Then the thread has 1 task control named "Show Backlog in Tasks"
+    And the thread has 0 task controls named "Show Up next in Tasks"
+
+  @projects.tasks @task-workspace
+  Scenario: A view keeps its own sort
+    When I click "Tasks" in the activity bar
+    And I press the control "Show Pressing in Tasks"
+    Then the task "Compare SQLite and plain files" appears before "Retry with backoff" in Tasks
+    When I press the control "Sort tasks"
+    And I choose "Oldest added" in the menu
+    Then the task "Retry with backoff" appears before "Compare SQLite and plain files" in Tasks
+    When I press the control "Show All tasks in Tasks"
+    Then the task "Compare SQLite and plain files" appears before "Relay keys" in Tasks
+    When I press the control "Show Pressing in Tasks"
+    Then the task "Retry with backoff" appears before "Compare SQLite and plain files" in Tasks
 
   @projects.tasks @task-workspace
   Scenario: Save a suggested follow-up without sending or starting it

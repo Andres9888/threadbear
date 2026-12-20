@@ -7,7 +7,6 @@ use crate::app::Threadbear;
 use crate::highlights::tipped;
 use crate::icons;
 use crate::style::{self, px};
-use crate::task_workspace::Filter;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -118,7 +117,7 @@ impl Threadbear {
         )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.tasks.badge_popover = None;
-            this.tasks.page.filter = Filter::Pressing;
+            this.tasks.page.filter = this.pressing_filter();
             this.show_activity_page(crate::shell::SidebarMode::Tasks, window, cx);
         }));
         let (bg, border) = (cx.theme().popover, cx.theme().border);
@@ -155,7 +154,8 @@ impl Threadbear {
             )
             .child(list)
             .child(div().h(px(1.)).mx(px(8.)).bg(style::hairline(cx)))
-            .child(show);
+            .child(show)
+            .child(self.left_bar_popover_foot(threadbear_core::left_bar::Button::Tasks, cx));
         // Beside the button, its top level with the button's, kept in the
         // window.
         div()

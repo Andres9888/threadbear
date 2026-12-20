@@ -17,6 +17,7 @@ import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { commandStorageIds, countTasks, listTaskActivity, recordPhoneActivity, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, TASK_READ_BYTES, taskUsage } from './sync';
 import { webLinksOnly, docBytes, holdReviewNumbers, holdThreadTimes, isReadableTime } from './runnerAccess';
 import { HEADS_MARK } from './projectHeads';
+import { describeTaskChanges, listTaskChanges } from '../runner/src/task-changes';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_RUNNER, TASK_AUTO_FIELDS, TASK_DOC_MAX, TASK_NUMBER_MAX, TASK_TEXT_MAX, TASK_TITLE_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { notesOf } from './projectNotes';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
@@ -880,6 +881,153 @@ export const setTaskState = mutation({
   },
 });
 
+// Changes a task from the phone's Tasks screen (API 155): any of its state,
+// list, priority, due date, projects, tags, title and details, from the `rev`
+// the phone showed, written here as setTaskState is and made as the runner's
+// tasks.update makes it (project-tasks-store.ts update), so the row the
+// runner adopts is one it could have written: a null clears a field, a blank
+// list or details is none, closing sets closedAt and reopening takes it off,
+// dropping drops the open tasks under it, and its history says it in the
+// runner's words (task-changes.ts), one entry a task. A field picked here
+// leaves the row's `autoFill`, so the runner's model doesn't fill it over
+// Mike's choice. Projects and tags need Tasks on, as on the Mac. Answers the
+// new rev, the same rev when nothing changes (nothing written, nothing
+// counted), or null when the task changed elsewhere since.
+const taskPatch = v.object({
+  state: v.optional(v.union(v.literal('todo'), v.literal('doing'), v.literal('waiting'), v.literal('done'), v.literal('dropped'))),
+  list: v.optional(v.union(v.string(), v.null())),
+  priority: v.optional(v.union(v.literal('urgent'), v.literal('high'), v.literal('medium'), v.literal('low'), v.null())),
+  due: v.optional(v.union(v.string(), v.null())),
+  projectIds: v.optional(v.array(v.string())),
+  tags: v.optional(v.array(v.string())),
+  title: v.optional(v.string()),
+  details: v.optional(v.union(v.string(), v.null())),
+});
+type TaskPatch = Infer<typeof taskPatch>;
+type StoredTask = ReturnType<typeof storedTask>;
+
+export const updateTask = mutation({
+  args: { token: v.string(), runnerId: v.string(), taskId: v.string(), rev: v.number(), patch: taskPatch },
+  returns: v.union(v.object({ rev: v.number() }), v.null()),
+  handler: async (ctx, { token, runnerId, taskId, rev, patch }) => {
+    const me = await checkPhoneToken(ctx, token);
+    const row = await ctx.db.query('projectTasks').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', taskId)).unique();
+    if (!row) throw new ConvexError({ kind: 'notFound', message: 'That task is gone.' });
+    if (row.rev !== rev) return null;
+    const workspace = await hasTaskWorkspace(ctx, runnerId);
+    if ((patch.projectIds !== undefined || patch.tags !== undefined) && !workspace) throw new ConvexError({ kind: 'badArgs', message: 'Tasks is off on that runner.' });
+    const before = storedTask(row);
+    const now = new Date().toISOString();
+    const after = patchedTask(before, patch, now);
+    const problem = badProjectTask(after);
+    if (problem) throw new ConvexError({ kind: 'badArgs', message: problem });
+    for (const id of patch.projectIds !== undefined ? (after.projectIds ?? []) : []) {
+      const project = await ctx.db.query('projects').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', id)).unique();
+      if (!project) throw new ConvexError({ kind: 'notFound', message: 'That project is gone.' });
+    }
+    if (sameTask(after, before)) return { rev };
+    const changes: [Doc<'projectTasks'>, StoredTask][] = [[row, { ...after, updatedAt: now, rev: rev + 1 }]];
+    if (after.state === 'dropped' && before.state !== 'dropped') {
+      for (const kid of await listOpenDescendants(ctx, row)) changes.push([kid, { ...storedTask(kid), state: 'dropped', closedAt: now, updatedAt: now, rev: kid.rev + 1 }]);
+    }
+    for (const [, next] of changes.slice(1)) {
+      const late = badProjectTask(next);
+      if (late) throw new ConvexError({ kind: 'badArgs', message: `A task under it: ${late}` });
+    }
+    // History and its limits only with Tasks on, as setTaskState.
+    const limits = workspace ? limitKeys('taskState', me.id, SEND_LIMITS) : [];
+    if (workspace) await withinLimits(ctx, limits, 'Too many task changes');
+    let grew = 0;
+    for (const [was, next] of changes) {
+      const said = listTaskChanges(next, storedTask(was));
+      if (workspace && said.length) await recordPhoneActivity(ctx, runnerId, next.id, 'updated', describeTaskChanges(said));
+      grew += taskBytes(next) - taskBytes(storedTask(was));
+      await ctx.db.replace('projectTasks', was._id, { runnerId, ...next });
+    }
+    if (workspace) await countLimits(ctx, limits);
+    // Its runner's count of task bytes (sync.ts taskUsage) keeps up.
+    await countTasks(ctx, runnerId, 0, grew);
+    return { rev: rev + 1 };
+  },
+});
+
+// The task as tasks.update leaves it for the same fields (project-tasks-store.ts
+// update, applyOptional, applyWorkspaceFields), without its new rev and time.
+function patchedTask(task: StoredTask, patch: TaskPatch, now: string): StoredTask {
+  const out: StoredTask = { ...task };
+  const put = <K extends 'list' | 'priority' | 'due' | 'details'>(key: K, value: StoredTask[K] | undefined) => {
+    if (value === undefined) delete out[key];
+    else out[key] = value;
+  };
+  if (patch.title !== undefined) {
+    const title = patch.title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+    if (!title) throw new ConvexError({ kind: 'badArgs', message: 'A task needs a title.' });
+    if (title.length > TASK_TITLE_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the title to ${TASK_TITLE_MAX} characters or fewer.` });
+    out.title = title;
+  }
+  if (patch.details !== undefined) {
+    if (patch.details !== null && patch.details.length > TASK_TEXT_MAX) throw new ConvexError({ kind: 'badArgs', message: `Keep the details to ${TASK_TEXT_MAX.toLocaleString('en')} characters or fewer.` });
+    put('details', patch.details?.trim() ? patch.details : undefined);
+  }
+  if (patch.due !== undefined) {
+    if (patch.due !== null && badDue(patch.due)) throw new ConvexError({ kind: 'badArgs', message: 'due must be a date as YYYY-MM-DD.' });
+    put('due', patch.due ?? undefined);
+  }
+  if (patch.list !== undefined) put('list', patch.list?.replace(/\s+/g, ' ').trim() || undefined);
+  if (patch.priority !== undefined) put('priority', patch.priority ?? undefined);
+  if (patch.projectIds !== undefined) out.projectIds = [...new Set(patch.projectIds)];
+  if (patch.tags !== undefined) out.tags = [...new Set(patch.tags.map((tag) => tag.trim()).filter(Boolean))];
+  if (patch.state !== undefined && patch.state !== task.state) {
+    out.state = patch.state;
+    if (patch.state === 'done' || patch.state === 'dropped') out.closedAt = now;
+    else delete out.closedAt;
+  }
+  // What's picked by hand is Mike's: the runner's model leaves it.
+  const picked = new Set<string>([
+    ...(patch.title !== undefined ? ['title'] : []),
+    ...(patch.list !== undefined ? ['list'] : []),
+    ...(patch.priority !== undefined ? ['priority'] : []),
+    ...(patch.projectIds !== undefined ? ['projects'] : []),
+    ...(patch.tags !== undefined ? ['tags'] : []),
+    ...(patch.due !== undefined ? ['due'] : []),
+  ]);
+  if (task.autoFill) {
+    const left = task.autoFill.filter((f) => !picked.has(f));
+    if (left.length) out.autoFill = left;
+    else delete out.autoFill;
+  }
+  return out;
+}
+
+// Whether two tasks (or two of their fields) hold the same, whatever order their keys are in.
+function sameTask(a: unknown, b: unknown): boolean {
+  const sorted = (x: unknown): unknown => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([, v]) => v !== undefined).sort(([k], [l]) => (k < l ? -1 : 1)).map(([k, v]) => [k, sorted(v)])) : Array.isArray(x) ? x.map(sorted) : x);
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
+
+// The open tasks anywhere under one, through closed ones too, as the runner
+// finds them (project-tasks-store.ts descendants): a subtask is always in
+// its parent's project, so that project's tasks, read as addTask reads them.
+async function listOpenDescendants(ctx: QueryCtx, task: Doc<'projectTasks'>): Promise<Doc<'projectTasks'>[]> {
+  const { page: rows } = await takeBounded(
+    ctx.db.query('projectTasks').withIndex('by_runner_project_closedAt', (q) => q.eq('runnerId', task.runnerId).eq('projectId', task.projectId)),
+    PROJECT_TASKS_MAX * 8,
+    TASK_READ_BYTES,
+  );
+  const out: Doc<'projectTasks'>[] = [];
+  const seen = new Set([task.id]);
+  const walk = (parentId: string) => {
+    for (const t of rows) {
+      if (t.parentId !== parentId || seen.has(t.id)) continue;
+      seen.add(t.id);
+      if (t.state !== 'done' && t.state !== 'dropped') out.push(t);
+      walk(t.id);
+    }
+  };
+  walk(task.id);
+  return out;
+}
+
 // Tasks added by hand from a phone or browser (Daybreak 247's follow-up): a
 // stale or stolen sign-in could otherwise add rows without end, as a runner's
 // cap (MAX_TASKS_PER_RUNNER) never refused Mike's own. Now each add counts,
@@ -1000,6 +1148,9 @@ export const createTask = mutation({
   },
 });
 
+// What a shortcut's task leaves to the runner's model, besides a title.
+const CAPTURE_AUTO_FIELDS = ['list', 'priority', 'tags', 'due', 'kind'];
+
 // A task one of Mike's own shortcuts adds (POST /tasks/add, taskCapture.ts),
 // once its key has been checked: always unfiled, in Backlog, as Mike's. Its
 // adds count against the key's own limits (`keyId`, from its hash, so a new
@@ -1011,7 +1162,13 @@ export const captureTask = internalMutation({
   returns: projectTask,
   handler: async (ctx, { runnerId, keyId, title, details }) => {
     const limits = [...TASK_ADD_LIMITS.signIn.map((l) => ({ key: `taskCapture:${l.windowMs}:${keyId}`, max: l.max, windowMs: l.windowMs })), ...limitKeys('task', null, TASK_ADD_LIMITS)];
-    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], ...fitTitle(title, details) });
+    const fitted = fitTitle(title, details);
+    // The runner's model fills the rest in, as for the New task box
+    // (task-autofill.ts), but never a project: a shortcut's task stays
+    // unfiled. A new title only for one cut short here, whose details then
+    // hold all of it; a short one is Mike's own words.
+    const autoFields = [...(fitted.title !== title ? ['title'] : []), ...CAPTURE_AUTO_FIELDS];
+    return await addTask(ctx, limits, { runnerId, projectId: 'unfiled', projectIds: [], ...fitted, autoFields });
   },
 });
 
@@ -1485,7 +1642,9 @@ export const update = mutation({
       v.object({ wake: v.literal(true) }),
       // verdict (API 43): how it went, from the done card's Archive menu.
       v.object({ archive: v.literal(true), verdict: v.optional(v.union(v.literal('worked'), v.literal('didntWork'), v.literal('notNeeded'))) }),
-      v.object({ unarchive: v.literal(true) }),
+      // verdict (API 156): Quiet inbox's "Should've shown me", from a note's
+      // button: bring it back and say Quiet inbox shouldn't have hidden it.
+      v.object({ unarchive: v.literal(true), verdict: v.optional(v.literal('shouldHaveShown')) }),
       v.object({ markSeen: v.literal(true) }),
       v.object({ title: v.string() }),
       v.object({ star: v.boolean() }),

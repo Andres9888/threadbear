@@ -39,14 +39,16 @@ const DROP_ROWS = 200;
 
 // What an answer says of a mark beyond throughSeq and rules: its `high`
 // (152), and its `holes`, `rev` and the thread's `num` (stage 3), only
-// when the mark is the caller's. Mid-move it's still the other runner's:
+// when the mark is the caller's. `rev` and `holes` ([] for none) are always
+// there for the caller's own mark, so a runner tells "my mark" from "not
+// mine" by `rev` alone (ArchiveIndex.confirm goes by that). Mid-move it's still the other runner's:
 // none of that is the caller's to go by (its `high` would make the
 // caller take the other's stretch for a re-send).
 type MarkExtra = { high?: number; holes?: Doc<'archiveMarks'>['holes']; rev?: number; num?: number };
 async function markOut(ctx: QueryCtx | MutationCtx, mark: Doc<'archiveMarks'> | null, runnerId: string): Promise<MarkExtra> {
   if (!mark || mark.runnerId !== runnerId) return {};
   const num = await numOf(ctx, mark.threadId);
-  return { ...(mark.high !== undefined ? { high: mark.high } : {}), ...(mark.holes?.length ? { holes: mark.holes } : {}), rev: mark.rev ?? 0, ...(num !== undefined ? { num } : {}) };
+  return { ...(mark.high !== undefined ? { high: mark.high } : {}), holes: mark.holes ?? [], rev: mark.rev ?? 0, ...(num !== undefined ? { num } : {}) };
 }
 const holesOut = v.array(v.object({ from: v.number(), to: v.number(), mixed: v.optional(v.boolean()) }));
 const markExtra = { high: v.optional(v.number()), holes: v.optional(holesOut), rev: v.optional(v.number()), num: v.optional(v.number()) };
@@ -197,7 +199,7 @@ const fileArg = v.object({ storageId: v.id('_storage'), sha256: v.string() });
 const addAnswer = v.union(
   v.object({ ok: v.literal(true), throughSeq: v.number(), ...markExtra, usage: usageOut }),
   v.object({ closed: v.literal(true) }),
-  v.object({ stale: v.literal(true), throughSeq: v.number() }),
+  v.object({ stale: v.literal(true), throughSeq: v.number(), ...markExtra }),
   v.object({ refused: v.string() }),
   v.object({ notAllowed: v.literal(true) }),
   v.object({ over: v.literal(true) }),
@@ -226,6 +228,9 @@ export const addText = mutation({
     for (const f of a.files) {
       const u = await ctx.db.query('archiveUploads').withIndex('by_storageId', (q) => q.eq('storageId', f.storageId)).first();
       if (!u || u.runnerId !== a.runnerId || u.attachedAt || uploads.some((x) => x._id === u._id)) throw forbidden('name a file it didn\'t upload to the archive');
+      // Only text uploads are a stretch's files (an index ticket's part never
+      // is): refused before any exit below deletes it.
+      if ((u.kind ?? 'text') !== 'text') throw forbidden("name an index upload as a stretch's text");
       uploads.push(u);
     }
     const discard = async () => {
@@ -273,12 +278,12 @@ export const addText = mutation({
         : mark.throughSeq >= a.toSeq && (!before || before.toSeq < a.fromSeq);
       await discard();
       if (same) return { ok: true as const, throughSeq: mark.throughSeq, ...(await markOut(ctx, mark, a.runnerId)), usage: await usageOf(ctx, a.runnerId, charged) };
-      return { stale: true as const, throughSeq: mark.throughSeq };
+      return { stale: true as const, throughSeq: mark.throughSeq, ...(await markOut(ctx, mark, a.runnerId)) };
     }
     // Past the mark only by saying so; never over a file still there (a drop not finished).
     if ((a.fromSeq > expected && !a.gap) || (before && before.toSeq >= a.fromSeq)) {
       await discard();
-      return { stale: true as const, throughSeq: mark?.throughSeq ?? -1 };
+      return { stale: true as const, throughSeq: mark?.throughSeq ?? -1, ...(await markOut(ctx, mark, a.runnerId)) };
     }
     // Each file at its size as stored, never the runner's word, charged again for any difference.
     const sizes: number[] = [];
@@ -297,8 +302,6 @@ export const addText = mutation({
       for (const [i, u] of uploads.entries()) await discardTextUpload(ctx, { ...u, bytes: sizes[i] });
       return { over: true as const };
     }
-    // Only text uploads are a stretch's files (an index ticket's part never is).
-    if (uploads.some((u) => (u.kind ?? 'text') !== 'text')) throw forbidden("name an index upload as a stretch's text");
     const now = Date.now();
     // The deployment's next revision, on its rows and its mark (inv 1, 3):
     // the index learns from it what changed since it last looked. Every
@@ -317,7 +320,7 @@ export const addText = mutation({
     const high = uploads.length ? Math.max(prevHigh ?? -1, a.toSeq) : prevHigh;
     if (mark) await ctx.db.patch('archiveMarks', mark._id, { runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, holes, high, rev, updatedAt: now });
     else await ctx.db.insert('archiveMarks', { threadId: a.threadId, runnerId: a.runnerId, throughSeq: a.toSeq, rules: a.rules, ...(holes ? { holes } : {}), ...(high !== undefined ? { high } : {}), rev, updatedAt: now });
-    return { ok: true as const, throughSeq: a.toSeq, ...(high !== undefined ? { high } : {}), ...(holes?.length ? { holes } : {}), rev, num, usage: await usageOf(ctx, a.runnerId, charged) };
+    return { ok: true as const, throughSeq: a.toSeq, ...(high !== undefined ? { high } : {}), holes: holes ?? [], rev, num, usage: await usageOf(ctx, a.runnerId, charged) };
   },
 });
 
@@ -496,7 +499,7 @@ const limitsOut = v.object({ text: v.number(), isDefault: v.boolean(), textTotal
 
 async function limitsOf(ctx: QueryCtx | MutationCtx) {
   const row = await ctx.db.query('archiveSettings').first();
-  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: (await archiveTotal(ctx)).bytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
+  return { text: row?.textLimit ?? DEFAULT_TEXT_LIMIT, isDefault: !row, textTotal: (await archiveTotal(ctx)).textBytes, min: MIN_TEXT_LIMIT, max: MAX_TEXT_LIMIT };
 }
 
 /** The archive's limits (API 152), and how much text it holds: the owner's to see (`tb archive limits`). */

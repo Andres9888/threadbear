@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCREEN_API_VERSION, SCREEN_PORT_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, ruleAskSent, ASK_RULE_API_VERSION, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -843,14 +843,6 @@ function setupFull(opts: { cloudMachineId?: string; elsewhereThread?: (threadId:
         applied.push(`share ${logins.length}`);
         return opts.loginsShare ? opts.loginsShare(logins, sentAt) : { logins: [], removed: [] };
       },
-      screenSet: async (on, sentAt) => {
-        applied.push(`screenSet ${on} ${typeof sentAt}`);
-        return { state: on ? 'starting' : 'off' };
-      },
-      screenToken: (key) => {
-        applied.push(`screenToken ${key}`);
-        return { box: 'BOX', host: 'studio.example.ts.net', port: 6901 };
-      },
       getReview: (id, reviewId) => h.runner.getReview(id, reviewId),
       respondReview: (id, reviewId, revision, draft) => {
         applied.push(`respondReview ${id} ${reviewId}`);
@@ -1501,7 +1493,7 @@ test('commands: a known Opus can start while an iPhone create waits for OpenCode
   assert.equal(h.runner.list().length, 2);
 });
 
-test('an archive command an agent sent (by: "agent") says an agent archived it; one without, the user', async () => {
+test('an archive or unarchive command an agent sent (by: "agent") says an agent did it, and why; one without, the user', async () => {
   const { h, sync, push } = setupFull();
   sync.start();
   await sync.flushNow();
@@ -1521,6 +1513,37 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
   assert.equal(h.runner.get(a.id).archivedBy, 'agent');
   assert.notEqual(h.runner.get(b.id).archivedBy, 'agent');
   assert.ok(h.runner.get(b.id).archivedAt);
+  // An agent's unarchive says so too, with which thread did it.
+  push([{ commandId: 'ag3', kind: 'update', threadId: a.id, args: { unarchive: true, by: 'agent', why: 'from "Check-in"' }, createdAt: 3 }]);
+  await tick(10);
+  assert.equal(h.runner.get(a.id).archivedAt, undefined);
+  assert.match((h.runner.events(a.id, {}).events.filter((e) => e.type === 'system.note').at(-1) as { text: string }).text, /^Brought back from the archive by an agent on .+: from "Check-in"\.$/);
+});
+
+// 19 Dec 2026: "Should've shown me" on an archive note's box on the website
+// or a phone (backend API 156) is the Mac's, verdict and all.
+test("an unarchive command with Quiet inbox's shouldHaveShown verdict brings it back and says Quiet inbox shouldn't have hidden it", async () => {
+  const { h, sync, push, applied } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const s = session(h, t.id);
+  s.init();
+  s.result('completed');
+  await tick();
+  push([{ commandId: 'w1', kind: 'update', threadId: t.id, args: { archive: true }, createdAt: 1 }]);
+  await tick(10);
+  assert.ok(h.runner.get(t.id).archivedAt);
+  push([{ commandId: 'w2', kind: 'update', threadId: t.id, args: { unarchive: true, verdict: 'shouldHaveShown' }, createdAt: 2 }]);
+  await tick(10);
+  assert.ok(applied.includes(`update {"threadId":"${t.id}","archived":false,"verdict":"shouldHaveShown"}`), applied.join('\n'));
+  assert.equal(h.runner.get(t.id).archivedAt, undefined);
+  assert.match((h.runner.events(t.id, {}).events.filter((e) => e.type === 'system.note').at(-1) as { text: string }).text, /^Brought back from the archive by you on .+: Quiet inbox shouldn't have hidden it\.$/);
+  // An archive's verdict on an unarchive is no verdict at all.
+  push([{ commandId: 'w3', kind: 'update', threadId: t.id, args: { archive: true }, createdAt: 3 }]);
+  push([{ commandId: 'w4', kind: 'update', threadId: t.id, args: { unarchive: true, verdict: 'worked' }, createdAt: 4 }]);
+  await tick(10);
+  assert.ok(applied.includes(`update {"threadId":"${t.id}","archived":false}`), applied.join('\n'));
 });
 
 // 10 Dec 2026: a thread a held-back one on the main Mac started here
@@ -2688,58 +2711,6 @@ test('schedules: a backend of API 9 gets the scheduler attached, and schedules s
   f.h.clock.advance(SYNC_COALESCE_MS);
   await tick();
   assert.equal(f.calls.filter((c) => c.fn === 'sync:setSchedules').length, 0);
-  await f.sync.stop();
-});
-
-// Runner screens (screen.ts): only the main Mac's commands reach this
-// runner's screen, and only fresh.
-test("screen.set and screen.token calls: only the main Mac's reach them, and only fresh", async () => {
-  const { sync, push, applied, calls, h } = setupFull();
-  sync.start();
-  await sync.flushNow();
-  const now = h.clock.now();
-  const KEY = Buffer.alloc(32, 1).toString('base64');
-  push([{ commandId: 'v1', kind: 'call', args: { method: 'screen.set', params: { on: true }, from: 'mac' }, createdAt: now }]);
-  await tick(10);
-  push([{ commandId: 'v2', kind: 'call', args: { method: 'screen.token', params: { key: KEY }, from: 'mac' }, createdAt: now }]);
-  await tick(10);
-  push([{ commandId: 'v3', kind: 'call', args: { method: 'screen.set', params: { on: true } }, createdAt: now }]);
-  await tick(10);
-  push([{ commandId: 'v4', kind: 'call', args: { method: 'screen.token', params: { key: KEY } }, createdAt: now }]);
-  await tick(10);
-  push([{ commandId: 'v5', kind: 'call', args: { method: 'screen.set', params: { on: true }, from: 'mac' }, createdAt: now - 6 * 60_000 }]);
-  await tick(10);
-  assert.deepEqual(applied.filter((a) => a.startsWith('screen')), ['screenSet true number', `screenToken ${KEY}`]);
-  const done = (id: string) => calls.find((c) => c.fn === 'sync:finishCommand' && c.args.commandId === id)!;
-  assert.deepEqual(JSON.parse(String(done('v1').args.result)), { screen: { state: 'starting' } });
-  assert.deepEqual(JSON.parse(String(done('v2').args.result)), { box: 'BOX', host: 'studio.example.ts.net', port: 6901 });
-  for (const id of ['v3', 'v4']) {
-    assert.equal(done(id).args.ok, false);
-    assert.match(String(done(id).args.note), /Only the main Mac/);
-  }
-  assert.match(String(done('v5').args.note), /a while ago/);
-  await sync.stop();
-});
-
-test("the heartbeat carries this Mac's screen once the backend takes it", async () => {
-  let api = SCREEN_API_VERSION - 1;
-  const f = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: api } : null), extra: { screen: () => ({ state: 'failed', message: 'Tailscale isn\'t running on this Mac.', port: 6901 }) } });
-  f.sync.start();
-  await tick();
-  const beats = () => f.calls.filter((c) => c.fn === 'sync:heartbeat').map((c) => (c.args.runner as { screen?: unknown }).screen);
-  assert.deepEqual(beats(), [undefined], 'not to an older backend, whose validator would refuse it');
-  api = SCREEN_API_VERSION;
-  f.h.clock.advance(HEARTBEAT_MS);
-  await tick();
-  f.h.clock.advance(HEARTBEAT_MS);
-  await tick();
-  assert.deepEqual(beats().at(-1), { state: 'failed', message: "Tailscale isn't running on this Mac." }, 'no port to a backend before it takes one');
-  api = SCREEN_PORT_API_VERSION;
-  f.h.clock.advance(HEARTBEAT_MS);
-  await tick();
-  f.h.clock.advance(HEARTBEAT_MS);
-  await tick();
-  assert.deepEqual(beats().at(-1), { state: 'failed', message: "Tailscale isn't running on this Mac.", port: 6901 });
   await f.sync.stop();
 });
 

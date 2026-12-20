@@ -32,6 +32,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
+import { COUNCIL_ASK_FACTS, userAskedForCouncil } from './council.ts';
 import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged,  unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
@@ -65,6 +66,8 @@ import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, ref
 type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 export type ThreadControl = {
+  // ask_council (runner/council.ts): start a council for this thread's agent.
+  askCouncil?: (...args: Parameters<Runner['askCouncil']>) => ReturnType<Runner['askCouncil']>;
   eventWatchesEnabled?: Runner['eventWatchesEnabled'];
   hasStagedWatch?: Runner['hasStagedWatch'];
   stageEventWatch?: Runner['stageEventWatch'];
@@ -255,6 +258,21 @@ const ID_LIST_TIMEOUT_MS = 2000;
 // Other Macs' threads come from the backend, which can take longer.
 const ID_REMOTE_TIMEOUT_MS = 5000;
 
+// Where each thread last read tasks by #number: the scope of its last
+// list_tasks, or of an update_tasks that named its project. Numbers are per
+// project, so a bare #N must mean the same scope there as in update_tasks.
+// 19 Dec 2026: a thread listed Unfiled (it was in no project), the librarian
+// then put it in Threadbear, and its update_tasks of #4, #19 and #23 with no
+// project landed on Threadbear's done tasks. Kept here, not in the tools, as
+// a Codex thread's tools may be built again; the oldest go past the cap.
+const numbersReadIn = new Map<string, { id: string; title: string }>();
+const NUMBERS_READ_MAX = 500;
+function noteNumbersReadIn(threadId: string, scope: { id: string; title: string }): void {
+  numbersReadIn.delete(threadId);
+  numbersReadIn.set(threadId, { id: scope.id, title: scope.title });
+  if (numbersReadIn.size > NUMBERS_READ_MAX) numbersReadIn.delete(numbersReadIn.keys().next().value!);
+}
+
 // A promise that fails with `why` if it hasn't settled within `ms`. What it
 // waits on isn't stopped: a request to a runner stays pending until that
 // connection answers or closes (RunnerClient.call has no time limit).
@@ -315,6 +333,9 @@ export function buildThreadbearTools(
     // Project tasks (project-tasks-store.ts), offered while that experiment is on.
     tasks?: () => TaskControl | undefined;
     multiReview?: boolean;
+    // ask_council, while the council experiment is on and the thread isn't
+    // one of a council's own or a reviewer (Runner.councilToolFor).
+    council?: boolean;
     // The thread index (archive-search.ts), offered while archiveSearch is on.
     archive?: () => ArchiveToolControl | undefined;
   } = {},
@@ -845,6 +866,16 @@ export function buildThreadbearTools(
     throw new Error(`The user said no${a.message ? `: ${a.message.replace(/[.\s]+$/, '')}` : ''}. Nothing changed; ask them how to proceed.${a.reviewer ? ` ${a.reviewer}` : ''}`);
   };
   const threadName = (id: string, title: string): string => (id === selfId ? 'this thread' : `"${title}"`);
+  // The why for the note another thread gets when this one archives or
+  // unarchives it (place-notes.ts): which thread did it, then the agent's
+  // own reason. Mike, 19 Dec 2026: a check-in brought back a thread he'd
+  // archived and its note named no thread and gave no reason.
+  const archiveWhy = async (why: string | undefined): Promise<string> => {
+    const name = (await control.get(selfId)).title.replace(/\s+/g, ' ').trim();
+    const from = `from "${name.length > 60 ? `${name.slice(0, 59)}…` : name}"`;
+    const said = why?.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '').slice(0, 200);
+    return said ? `${from}: ${said}` : from;
+  };
   // A message to a thread with more access than the caller.
   // `seen`: the receiver's access as the caller already read it, so the card
   // shows the same look the message's ceiling is worked out from.
@@ -2305,12 +2336,14 @@ export function buildThreadbearTools(
   // tool descriptions entirely on runners using only Project tasks.
   const workspaceFields = <T extends Record<string, z.ZodOptional<z.ZodTypeAny>>>(fields: T): T => workspace ? fields : {} as T;
   const belongs = (t: ProjectTask, id: string) => id === 'unfiled' ? !listMemberships(t).length : listMemberships(t).includes(id);
-  const taskProject = async (q: string | undefined): Promise<{ id: string; title: string }> => {
+  // With no project given, both task tools use the thread's own project,
+  // or Unfiled in none; byDefault says which, for list_tasks' header.
+  const taskProject = async (q: string | undefined): Promise<{ id: string; title: string; byDefault?: string }> => {
     if (workspace && q === 'unfiled') return { id: 'unfiled', title: 'Unfiled' };
     if (q) return project(q);
     const mine = (await control.get(selfId)).projects ?? [];
-    if (workspace && !mine.length) return { id: 'unfiled', title: 'Unfiled' };
-    if (mine.length === 1) return { id: mine[0].id, title: mine[0].title };
+    if (workspace && !mine.length) return { id: 'unfiled', title: 'Unfiled', byDefault: 'No project given and this thread is in none, so Unfiled.' };
+    if (mine.length === 1) return { id: mine[0].id, title: mine[0].title, byDefault: `No project given, so this thread's project, ${mine[0].title}.` };
     throw new Error(mine.length ? `This thread is in ${mine.length} projects (${mine.map((p) => p.title).join(', ')}): say which with project.` : 'This thread is in no project: join_project first, or say which with project.');
   };
   // What the user themselves said this turn (the message that opened it and
@@ -2321,13 +2354,27 @@ export function buildThreadbearTools(
   // than the user. Read back to turn.started itself: turnEvents stops at a
   // queued part's reset, which is past a message steered into the turn.
   // Unreadable events read as nothing said.
+  //
+  // Said aloud counts too (owner-said.ts): the words a scheduled message
+  // carries on a line the runner signed, from a schedule the user listed
+  // as hearing their own voice, never the rest of that message. A thread
+  // such a schedule started isn't one "outside text started" just for how
+  // the schedule came to be made (the thread that made it, and theirs), so
+  // what the user types there counts as well; outside content that reached
+  // the thread itself still leaves it with nobody's words.
   const saidThisTurn = async (): Promise<string[]> => {
     try {
       const me = await control.get(selfId);
+      if (me.outsideAt !== undefined) return [];
+      const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
+      const opener = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message') : undefined;
+      const voice = (e: PersistedEvent): string[] | undefined => (e.type === 'user.message' && e.origin === 'schedule' && e.scheduleId ? taskStore?.ownerSaid?.(e.text, e.scheduleId, Date.parse(e.ts)) : undefined);
+      // The schedule that made the thread, as the runner recorded it then:
+      // never one read off a message, which a later reminder's could be.
+      const vouched = me.startedBy?.kind === 'schedule' && me.schedule !== undefined && taskStore?.ownerSaid?.('', me.schedule.id, 0) !== undefined;
       // A starter that can't be read (another machine's, or deleted) only
       // costs the brief, below.
-      if ((await threadTaint(me.startedBy, async (id) => control.get(id), me)) === 'outside') return [];
-      const read = async (beforeSeq: number | undefined, limit: number) => (await control.events(selfId, { beforeSeq, limit })) as { events: PersistedEvent[]; firstSeq: number };
+      if (!vouched && (await threadTaint(me.startedBy, async (id) => control.get(id))) === 'outside') return [];
       const all: PersistedEvent[] = [];
       let before: number | undefined;
       for (let pages = 0; pages < 20; pages++) {
@@ -2342,8 +2389,8 @@ export function buildThreadbearTools(
       // The opening message comes just before its turn.started, which may
       // be the first event of the page.
       const opening = (from === 0 && all[0].seq > 1 ? (await read(all[0].seq, 10)).events : all.slice(Math.max(0, from - 10), from)).filter((e) => e.turnId === turnId);
-      const brief = me.startedBy ? (await read(12, 12)).events.find((e) => e.type === 'user.message')?.seq : undefined;
-      return [...opening, ...all.slice(from)].flatMap((e) => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : []));
+      const brief = opener?.seq;
+      return [...opening, ...all.slice(from)].flatMap((e) => (e.type === 'user.message' && e.seq !== brief && !(e.origin && e.origin !== 'phone') && !e.notOwner && !sentByAgent(e.text) ? [e.text] : (voice(e) ?? [])));
     } catch {
       return [];
     }
@@ -2383,7 +2430,9 @@ export function buildThreadbearTools(
                 ...(page?.items.slice(-25).map(i => i.createdAt + ' ' + i.by + ' ' + i.kind + ' ' + i.body) ?? [])].join('\n');
             }
             const p = await taskProject(q);
-            return taskLines(await taskStore.list({ projectId: p.id, all: all === true }), p.title, all === true, workspace);
+            noteNumbersReadIn(selfId, p);
+            const lines = taskLines(await taskStore.list({ projectId: p.id, all: all === true }), p.title, all === true, workspace);
+            return p.byDefault ? `(${p.byDefault} #numbers are per project.)\n${lines}` : lines;
           }),
         ),
         tool(
@@ -2397,11 +2446,27 @@ export function buildThreadbearTools(
               .array(z.object({ title: z.string(), type: z.enum(TASK_TYPES).optional().describe('Default task.'), ...taskFields, ...workspaceFields({ state: z.string().optional().describe('todo, doing or waiting.'), asked: z.string().optional().describe("With no parent: the user's own words this turn asking to track it.") }) }))
               .optional(),
             edit: z
-              .array(z.object({ ...workspaceFields({ comment: z.string().optional() }), task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
+              .array(z.object({ ...workspaceFields({ comment: z.string().optional(), asked: z.string().optional().describe("With done on the user's task: their words this turn asking to close it.") }), task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
               .optional(),
           },
           handle(async ({ project: q, add, edit }) => {
             const p = await taskProject(q);
+            // A bare #N means the scope this thread last read numbers in, so
+            // one that has moved since is refused rather than guessed.
+            const read = numbersReadIn.get(selfId);
+            const bare = [...(edit ?? []).flatMap((e) => [e.task, e.parent]), ...(add ?? []).map((a) => a.parent)].find((r): r is string => typeof r === 'string' && /^#?\d+$/.test(r.trim()));
+            if (!q && bare && read && read.id !== p.id) {
+              const named = async (id: string) => (await taskStore.find(bare.trim(), id).catch(() => undefined))?.title;
+              const was = await named(read.id);
+              const now = await named(p.id);
+              const which = (s: { id: string; title: string }) => (s.id === 'unfiled' ? 'unfiled' : s.title);
+              throw new Error(
+                `${bare} is ambiguous: you last listed ${read.title}'s tasks, but with no project update_tasks uses ${p.title}. ` +
+                  `${read.title} ${bare} is ${was ? `"${was}"` : 'not there'}; ${p.title} ${bare} is ${now ? `"${now}"` : 'not there'}. ` +
+                  `Say project ("${which(read)}" or "${which(p)}"), or use task ids. Nothing was changed.`,
+              );
+            }
+            if (q) noteNumbersReadIn(selfId, p);
             const made: ProjectTask[] = [];
             const ref = async (r: string | null | undefined): Promise<string | null | undefined> => {
               if (r === undefined || r === null) return r;
@@ -2427,7 +2492,7 @@ export function buildThreadbearTools(
               if (Number(plus[1]) < 1 || Number(plus[1]) > upTo) throw new Error(`${what} ${r}: there's no task ${plus[1]} before it in this add. Nothing was changed.`);
               return undefined;
             };
-            const said = workspace && adds.some((a) => !given(a.parent)) ? await saidThisTurn() : [];
+            const said = workspace && (adds.some((a) => !given(a.parent)) || (edit ?? []).some((e) => e.state === 'done' && given(e.asked))) ? await saidThisTurn() : [];
             const parents = new Set<string>();
             for (const [i, a] of adds.entries()) {
               const parentId = given(a.parent) ? await named(a.parent, i, 'parent') : undefined;
@@ -2471,10 +2536,11 @@ export function buildThreadbearTools(
               const t = await taskStore.update(id, {
                 title: e.title, type: e.type, state: e.state, owner: ownerOf(e.owner), parentId: e.parent === undefined ? undefined : await ref(e.parent),
                 details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
-                ...(workspace ? { by: 'agent' as const, agent, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId } : e.state === 'doing' ? { addThread: selfId } : {}),
+                ...(workspace ? { by: 'agent' as const, agent, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId, userAsked: e.state === 'done' && quotesUser(e.asked, said) } : e.state === 'doing' ? { addThread: selfId } : {}),
               });
-              // The user's own task waits for them (project-tasks-store.ts, update).
-              lines.push(workspace && e.state === 'done' && t.state !== 'done' ? `#${t.number} ${t.title}: it's the user's task, so it closes when they archive this thread (ticked on the done card). Tell them in your reply.` : `#${t.number} ${t.title}: ${t.state}`);
+              // The user's own task waits for them, unless they asked for it
+              // closed (project-tasks-store.ts, update).
+              lines.push(workspace && e.state === 'done' && t.state !== 'done' ? `#${t.number} ${t.title}: it's the user's task, so it closes when they archive this thread (ticked on the done card). Tell them in your reply. ${given(e.asked) ? "asked isn't in what they said this turn." : 'If they asked this turn to close it, edit it again with their words in asked and it closes now.'}` : `#${t.number} ${t.title}: ${t.state}`);
             }
             return lines.join('\n') || 'Nothing to change.';
           }),
@@ -2595,6 +2661,24 @@ export function buildThreadbearTools(
     ...memoryTools,
     ...(projects ? taskTools : []),
     ...archiveTools,
+    // A council (experiments/council.md): the same run /council starts.
+    ...(opts.council && control.askCouncil
+      ? [
+          tool(
+            'ask_council',
+            'Puts one design question to a council: models from other labs each work on it alone in a copy of this folder, one claim is measured, they attack each other\'s answers, and a chair picks one design. Takes 5 to 20 minutes. Use it when the user asks for a council in words ("run a council on this", "ask the council", or /council written partway through a message). On your own, sparingly: only for a design decision that is costly to reverse and where you see real rival designs; the runner allows one of those between the user\'s messages. Then end your turn: you are woken with the answer.',
+            {
+              question: z.string().min(10).max(4000).describe('The question, neutrally worded, with the real options and constraints. Never which option you favour: seats must not be led.'),
+              facts: z.array(z.string().max(500)).max(COUNCIL_ASK_FACTS).optional().describe('Things you have checked that the seats need (measurements, file paths, constraints the user gave). Not opinions.'),
+              why: z.string().min(5).max(300).describe('One line, shown in the thread: why this goes to a council.'),
+            },
+            handle(async ({ question, facts, why }) => {
+              const userAsked = userAskedForCouncil(await saidThisTurn());
+              return control.askCouncil!(selfId, { question, ...(facts?.length ? { facts } : {}), why, userAsked });
+            }),
+          ),
+        ]
+      : []),
     tool(
       'list_threads',
       "Lists Threadbear threads, newest activity first: short id, title, status, folder, account; another runner's say which. By default the inbox; include snoozed and archived ones to see everything. With a query, searches titles and previews across all threads.",
@@ -2876,9 +2960,10 @@ export function buildThreadbearTools(
         pool: z.string().nullable().optional().describe('Pool id or title to put the thread in (it moves onto one of its logins from the next turn if its current one isn\'t in it), or null or "pin" to pin it to its current login.'),
         permissionMode: z.enum(['full', 'ask', 'auto']).optional(),
         snooze: z.string().optional().describe('Snooze until: 30m, 2h, 1d, tomorrow, an ISO time, "restart" (until the runner next starts), "release" (until it starts on a new release), or "off" to wake it.'),
-        archived: z.boolean().optional().describe('true to archive, false to bring back to the inbox.'),
+        archived: z.boolean().optional().describe("true to archive, false to bring back to the inbox: never one the user archived unless they ask now (an older brief doesn't count)."),
+        why: z.string().optional().describe('With archived: why, for its note.'),
       },
-      handle(async ({ threadId, id: alias, title, mikeAsked, model, effort, pool: p, permissionMode, snooze, archived }, extra) => {
+      handle(async ({ threadId, id: alias, title, mikeAsked, model, effort, pool: p, permissionMode, snooze, archived, why }, extra) => {
         const asked = threadId ?? alias;
         const hit = asked ? await find(asked) : { id: selfId };
         const remote = opts.remote?.();
@@ -2893,6 +2978,7 @@ export function buildThreadbearTools(
           if (archived !== undefined) {
             change.archived = archived;
             if (archived) change.archivedBy = 'agent';
+            change.why = await archiveWhy(why);
           }
           if (snooze !== undefined) {
             const word = snooze.trim().toLowerCase();
@@ -2926,6 +3012,7 @@ export function buildThreadbearTools(
         }
         if (archived !== undefined) upd.archived = archived;
         if (archived === true) upd.archivedBy = 'agent';
+        if (archived !== undefined && id !== selfId) upd.why = await archiveWhy(why);
         // Plan first ranks with Ask, but only Mike takes a thread out of it,
         // by approving the plan: not a card here, nor an Always allow saved
         // before (Daybreak 232). The runner checks again as it changes it.
@@ -3235,7 +3322,12 @@ export function patchesLine(guide = guidePath(), exists: (p: string) => boolean 
 // What a Claude session's threadbear server tells it, standing in every
 // turn's context. Measured by the context budget test with the tools
 // (test/unit/context-budget.test.ts), so growth is a choice.
-export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean }): string {
+// Claude Code lists a deferred tool by name only, so what sends an agent to
+// ask_council when the user asks for one in words is said here (while the
+// council experiment is on).
+const COUNCIL_LINE = 'When the user asks for a council on something ("run a council on this", "ask the council", /council partway through a message), call ask_council with the question, then end your turn.';
+
+export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean; council?: boolean }): string {
   const guide = guideLine();
   const patches = patchesLine();
   return (
@@ -3250,6 +3342,7 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
     `${LIVE_PAGES_LINE} ` +
     `${WEB_PAGES_LINE} ` +
     (o.projects ? `${FILING_PROJECTS} ` : '') +
+    (o.council ? `${COUNCIL_LINE} ` : '') +
     (o.one
       ? 'End every turn by calling end_turn, then writing your reply straight after it: the reply is the only text the user sees from the turn.'
       : o.bulletReplies
@@ -3258,13 +3351,13 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false, archive?: () => ArchiveToolControl | undefined): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
-    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects) }),
-    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview, archive }),
+    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council }),
+    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview, archive, council }),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));
   return server;

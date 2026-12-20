@@ -203,10 +203,6 @@ export class CallerGate {
     // where the user's rules and notes are copied: only the user's switch
     // in Settings > Runners, Full access or not.
     if (method === 'runners.setMemoryAccess') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers get this Mac's memory is the user's to do: Get this Mac's memory in the app's Settings > Runners.");
-    // A runner's screen (screen.ts) shows and drives that Mac, and its
-    // sign-in opens it: only the user's switch and buttons in the Runners
-    // panel, Full access or not.
-    if (method.startsWith('screen.')) throw new RpcError(ErrorCode.notAllowed, "A runner's screen is the user's to switch on and open, from the app's Settings > Runners.");
     // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
     // the user's click in the Memory panel, Full access or not.
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {

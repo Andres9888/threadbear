@@ -50,9 +50,11 @@ Built 28 Oct 2026 (thread 66935d23).
   Nov; `web/src/new-thread-choices.ts`, a port of the iPhone's
   `NewThreadChoices`) listing the models its runner has logins for. And a
   thread whose finished turns fold to "Worked for 4m 12s" and the reply
-  (`web/src/turns.ts`, a port of the iPhone's `Turns.fold`), a schedule's
-  or another thread's message folded to one line until it's clicked
-  (`web/src/folded-message.ts`, a port of the Mac's `UserMessage::gist`), with the
+  (`web/src/turns.ts`, a port of the iPhone's `Turns.fold`), another
+  thread's message folded to one line until it's clicked
+  (`web/src/folded-message.ts`, a port of the Mac's `UserMessage::gist`), a
+  schedule's message a blue "Scheduled message" pill that opens into a
+  note's box holding the message (`scheduleView` in `web/src/note-card.ts`), with the
   pending approval, the end_turn card of asks or the done card's
   follow-ups joined to the composer. Return sends; Shift-Return is a new
   line. The header's Share button and ... menu (Copy link, Star,
@@ -102,6 +104,14 @@ and title to Convex through the signed-in Convex CLI. Opening or editing the
 local file leaves the published version alone. Update keeps the link, and
 unpublish takes it down. The slug is the last part of the published URL.
 
+When you paste a public Live page link into chat, Threadbear offers the
+page title, a short description and a 1200 × 630 image. Give the page a
+`<title>` and a `<meta name="description">` to choose the wording. Open Graph
+tags take priority. Otherwise Threadbear looks for the first heading and a
+paragraph in the uploaded HTML. It never runs the page or reads its tables
+to make the card. Updates replace the card and making a page private takes
+it down. Chat apps may keep copies they already fetched.
+
 Hosted artifacts take one UTF-8 HTML file up to 10 MB, stored in Convex file
 storage (`_storage`). Opening a local HTML preview in the desktop app uploads
 it automatically as **Private** (viewable only when signed in to Threadbear in
@@ -120,6 +130,14 @@ and gate send `Cross-Origin-Opener-Policy: same-origin`, so a page opened from
 another site has no opener to post to.
 `runner/test/unit/artifact-sandbox-browser.test.ts` tries all of it in
 Chromium, WebKit and Firefox when playwright-core is around.
+The page cannot download directly. The iframe sandbox omits
+`allow-downloads`, while the response CSP keeps it for the outer viewer's
+**Save** button. The frame sends a blob and a suggested name for each local
+export. The viewer checks the size, file type and name before showing it in
+the bottom tray. Each file needs a separate click. These checks don't verify
+the contents. See `findDownloadName` in `convex/artifactPage.ts` for supported
+formats. The tray holds eight files up to 32 MiB each and 64 MiB in total.
+
 An external link appears in the viewer for a separate **Open link** click, so an
 app interaction cannot send the browser elsewhere by itself. A `#section` in
 the link scrolls the page there, and in-page `#links` move the address bar's

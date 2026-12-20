@@ -24,6 +24,7 @@ use std::f32::consts::PI;
 use std::rc::Rc;
 use threadbear_core::reducer::{
     gap_view, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row, RowContent, TurnGap,
+    UserMessage,
 };
 
 /// The pill's height; the line runs through its middle.
@@ -47,9 +48,12 @@ struct NoteButton {
     press: Press,
 }
 
-/// The icon a kind of note shows.
+/// The icon a kind of note shows. A warning keeps its own icon (the amber
+/// says it's a warning), so "Worktree setup failed" still shows the branch;
+/// only a warning with nothing more specific gets the triangle (Mike picked
+/// this set on 19 Dec 2026).
 fn symbol(view: &NoteView) -> &'static str {
-    if view.tone == NoteTone::Warning {
+    if view.tone == NoteTone::Warning && view.kind == NoteKind::Other {
         return "exclamationmark.triangle";
     }
     match view.kind {
@@ -63,12 +67,20 @@ fn symbol(view: &NoteView) -> &'static str {
         NoteKind::Folder => "folder",
         NoteKind::Worktree => "arrow.triangle.branch",
         NoteKind::Patch => "wrench.and.screwdriver",
-        NoteKind::Review => "checklist",
-        NoteKind::Model => "bolt",
+        NoteKind::Review => "checkmark.shield",
+        NoteKind::Model => "cpu",
         NoteKind::Session => "arrow.clockwise",
-        NoteKind::Network => "cloud.bolt",
-        NoteKind::Outside => "envelope",
-        NoteKind::Saved => "doc.on.doc",
+        NoteKind::Compact => "arrow.down.right.and.arrow.up.left",
+        NoteKind::Resume => "play",
+        NoteKind::Clear => "eraser",
+        NoteKind::NewSession => "plus.bubble",
+        NoteKind::Stopped => "stop.circle",
+        NoteKind::Instructions => "doc.badge.pencil",
+        NoteKind::Network => "wifi.slash",
+        NoteKind::Outside => "exclamationmark.shield",
+        NoteKind::Lifted => "lock.open",
+        NoteKind::Saved => "bookmark",
+        NoteKind::Message => "envelope",
         NoteKind::Other => "info.circle",
     }
 }
@@ -163,7 +175,7 @@ impl ThreadPane {
             }
             _ => {}
         }
-        if view.kind == NoteKind::Schedule {
+        if matches!(view.kind, NoteKind::Schedule | NoteKind::Message) {
             buttons.push(NoteButton {
                 label: "Show schedules",
                 tip: "Open the Scheduled list",
@@ -230,7 +242,7 @@ impl ThreadPane {
             note_time(row.at.as_deref()),
             row.content.note_tip().map(SharedString::from),
         );
-        self.pill_row(row, view, time, tip, buttons, None, cx)
+        self.pill_row(row, view, time, tip, buttons, None, None, cx)
     }
 
     /// `GapRowCell`, as a pill: how long the agent waited before it picked up
@@ -248,57 +260,34 @@ impl ThreadPane {
         let probe = Some(self.gap_probe(&row.id));
         #[cfg(not(feature = "automation"))]
         let probe = None;
-        self.pill_row(row, gap_view(gap), time, tip, vec![], probe, cx)
+        self.pill_row(row, gap_view(gap), time, tip, vec![], probe, None, cx)
     }
 
-    /// A schedule's message, folded: its pill on the line, which opens the
-    /// whole message in its place (`message_card`), as the old line did.
-    pub(crate) fn schedule_pill_row(
+    /// A schedule's message to the thread: a blue pill on the line that
+    /// opens into a note's box, the message in it as a reply's words.
+    pub(crate) fn schedule_message_pill(
         &mut self,
+        ix: usize,
         row: &Row,
-        title: &str,
-        gist: &str,
+        message: &UserMessage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let view = schedule_view(title, gist);
-        let paint = Paint::new(&view, cx);
-        let parts = PillParts {
-            row_id: row.id.clone(),
-            time: note_time(row.at.as_deref()),
-            tip: Some("Show the whole message".into()),
-            probe: None,
-            open: false,
-            toggle: Some({
-                let (pane, row) = (cx.entity().downgrade(), row.clone());
-                Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = pane.update(cx, |this, cx| this.toggle_row(&row, cx));
-                }) as Press
-            }),
+        let header = message.scheduled_header().unwrap_or_default();
+        let view = schedule_view(
+            &header.title,
+            &header.when_text,
+            message.check_found().as_deref(),
+        );
+        let buttons = self.note_buttons(ix, &view);
+        // Only an open box draws the message, so a closed pill doesn't lay
+        // out its markdown.
+        let body = if self.row_open(row) {
+            self.message_text(ix, row, &header.body, cx)
+        } else {
+            None
         };
-        let body = div()
-            .relative()
-            .w_full()
-            .pt(px(PILL_HEIGHT / 2.))
-            .pb(px(ROW_SPACE + PILL_HEIGHT / 2.))
-            .child(div().w_full().h(px(1.)).bg(paint.hairline))
-            .child(
-                h_flex()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(PILL_HEIGHT))
-                    .justify_center()
-                    .child(
-                        h_flex()
-                            .max_w(relative(0.9))
-                            .min_w_0()
-                            .rounded_full()
-                            .bg(paint.page)
-                            .child(note_pill(&view, &parts, &paint, 0.)),
-                    ),
-            );
-        row_wrap(row, div().pt(px(ROW_SPACE)).child(body))
+        let time = note_time(row.at.as_deref());
+        self.pill_row(row, view, time, None, buttons, None, body, cx)
     }
 
     /// The pill on its line, and the box it opens into.
@@ -314,6 +303,7 @@ impl ThreadPane {
         tip: Option<SharedString>,
         buttons: Vec<NoteButton>,
         probe: Option<Probe>,
+        body: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = Rc::new(view);
@@ -364,7 +354,14 @@ impl ThreadPane {
                             .w_full()
                             .overflow_hidden()
                             .h(gpui_kit::px(height.get() * shown))
-                            .child(note_box(&view, &buttons, &paint, shown, height.clone())),
+                            .child(note_box(
+                                &view,
+                                body,
+                                &buttons,
+                                &paint,
+                                shown,
+                                height.clone(),
+                            )),
                     );
                 }
                 // Closed, the pill hangs half its height below the line:
@@ -377,12 +374,15 @@ impl ThreadPane {
                     // The line across the column, drawn on its own as
                     // well: a frame with only a top border (closed, its
                     // sides at zero) drew no line at all on Tinker Desk.
+                    // It draws in from each end as the box's corners round,
+                    // or a straight stub pokes out past each curve (Mike,
+                    // 19 Dec 2026).
                     .child(
                         div()
                             .absolute()
                             .top(px(PILL_HEIGHT / 2.))
-                            .left_0()
-                            .right_0()
+                            .left(px(BOX_RADIUS * settled))
+                            .right(px(BOX_RADIUS * settled))
                             .h(px(1.))
                             .bg(mix(paint.hairline, paint.tint.opacity(0.32), settled)),
                     )
@@ -566,6 +566,7 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
 /// to fit.
 fn note_box(
     view: &NoteView,
+    body: Option<AnyElement>,
     buttons: &[NoteButton],
     paint: &Paint,
     shown: f32,
@@ -622,14 +623,16 @@ fn note_box(
         .pt(px(PILL_HEIGHT / 2. + 10.))
         .px(px(20.))
         .pb(px(14.))
-        .child(
-            div()
+        .child(match body {
+            // A message: its own words, as a reply's.
+            Some(body) => div().opacity(words).child(body),
+            None => div()
                 .opacity(words)
                 .text_size(px(size::LABEL))
                 .line_height(px(19.))
                 .text_color(paint.secondary)
                 .child(view.full.clone()),
-        )
+        })
         .when(has_below, |c| {
             c.child(
                 h_flex()

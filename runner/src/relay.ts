@@ -144,6 +144,10 @@ const SETTINGS_API = 77;
 // An effort change for a thread there (convex/relay.ts commandArgs,
 // convex/sync.ts finishCommand, version.ts 112).
 const EFFORT_API = 112;
+// From this one relay:queueCommand keeps an unarchive's `verdict:
+// "shouldHaveShown"` (Quiet inbox's "Should've shown me"); before it the
+// backend drops it, so it isn't sent, and the thread just comes back.
+const SHOULD_HAVE_SHOWN_API = 156;
 // Deleting an archived thread on a virtual runner (convex/boxes.ts
 // deleteThread, version.ts 119).
 const DELETE_BOX_THREAD_API = 119;
@@ -2162,7 +2166,9 @@ export class Relay {
         const changes: [Record<string, unknown>, Partial<RemoteThread>][] = [];
         if (typeof p.title === 'string') changes.push([{ title: p.title }, { title: p.title }]);
         if (typeof p.archived === 'boolean') {
-          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}) }, { archivedAt: now }] : [{ unarchive: true }, { archivedAt: undefined }]);
+          // `why` for the note it leaves there (from 19 Dec 2026; an older backend drops it).
+          const why = typeof p.why === 'string' && p.why ? { why: p.why } : {};
+          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}), ...why }, { archivedAt: now }] : [{ unarchive: true, ...(p.verdict === 'shouldHaveShown' && (this.src().apiVersion ?? 0) >= SHOULD_HAVE_SHOWN_API ? { verdict: 'shouldHaveShown' } : {}), ...why }, { archivedAt: undefined }]);
         }
         if (typeof p.starred === 'boolean') changes.push([{ star: p.starred }, { starredAt: p.starred ? (t?.starredAt ?? now) : undefined }]);
         if ('snoozedUntil' in p) {
@@ -2174,7 +2180,7 @@ export class Relay {
         // runner's threads.update takes them together. A folder, pool or mode
         // change still isn't possible this way.
         const settings = ['accountId', 'model', 'effort', 'carryOn'] as const;
-        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'unconfine']);
+        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'unconfine', 'why']);
         // The backend's snooze command has no "or if inbox empties" yet: the app offers it only for this Mac's threads.
         if (p.wakeOnEmptyInbox === true) this.unsupported(w, 'Waking it when the Inbox empties');
         if (Object.keys(p).some((k) => !known.has(k) && p[k] !== undefined)) this.unsupported(w, 'Changing its folder, pool or mode');
@@ -2786,22 +2792,6 @@ export class Relay {
     const key = (done.result as { key?: unknown } | undefined)?.key;
     if (typeof key !== 'string' || !key) throw new RpcError(ErrorCode.other, `${this.runnerName(runnerId)} didn't give a key to seal to.`);
     return key;
-  }
-
-  /**
-   * Runner screens (screen.ts): Settings > Runners' Screen switch for
-   * another runner, and its password sealed to this runner's key with
-   * where the screen is. Both are `call`s the backend lets only the owner
-   * key queue; the password never goes in the clear.
-   */
-  async screenSet(runnerId: string, on: boolean): Promise<unknown> {
-    const done = await this.command(runnerId, undefined, 'call', { method: 'screen.set', params: { on } }, { done: true, ms: CALL_MS });
-    return done.result;
-  }
-
-  async screenToken(runnerId: string, key: string): Promise<unknown> {
-    const done = await this.command(runnerId, undefined, 'call', { method: 'screen.token', params: { key } }, { done: true, ms: CALL_MS });
-    return done.result;
   }
 
   async shareLogins(runnerId: string, logins: { email: string; box: string }[]): Promise<unknown> {

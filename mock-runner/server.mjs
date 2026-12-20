@@ -494,19 +494,6 @@ let memoryRefuse = false;
 // mock.revokeMemoryRunner: its key was revoked elsewhere, so it has no switch
 // any more: it's no longer listed, and a set for it is refused.
 let memoryRevoked = false;
-// Experiment runnerScreens (RunnerInfo.screen): each runner's shared screen.
-// This Mac's is off; mac-mini's waits for macOS's permission (and keeps its
-// hand-written address, which wins: runners.list gives it without its
-// sign-in, screen.open whole). screen.set answers starting and stays
-// there until mock.screen moves it on, as Voxl's download takes a while.
-const runnerScreens = new Map([
-  ['runner_mock', { state: 'off' }],
-  ['runner_mini', { state: 'needs-permission', needs: ['screen', 'input'], host: 'mac-mini.example.ts.net' }],
-]);
-// mac-mini's hand-written screen address, as this Mac's runner.json has it.
-const MINI_SCREEN_URL = 'https://mac-mini.example.ts.net:6901/?token=handwritten';
-// The demo thread screen.approve answers as the one it started.
-const SCREEN_APPROVE_THREAD = 'demo_settings_tabs';
 let shareHold;
 // Files on mac-mini's Mac that its threads name (docs/protocol/runners.md, "Other
 // runners' threads"): the picture is a real PNG, the rest text. None of
@@ -562,7 +549,6 @@ if (process.env.TB_MOCK_LIVE_PAGES) addLivePageDemo(process.env.TB_MOCK_LIVE_PAG
 // TB_MOCK_NESTED, etc.
 function mockExperiments() {
   return [
-    'scheduleRunLog',
     // TB_MOCK_NESTED_OFF keeps its demo threads with the experiment off.
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
@@ -2547,43 +2533,10 @@ async function dispatch(client, method, p) {
           id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: r.self,
           ...(r.self
             ? { version: '0.1.0+20261105T064853Z-c4d90ca', release: '20261105T064853Z-c4d90ca', startedAt: iso(-16 * 60_000) }
-            : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000),
-              // Experiment runnerScreens: its screen's address, from runner.json.
-              ...(r.name === 'mac-mini' ? { screenUrl: MINI_SCREEN_URL.split('?')[0] } : {}) }),
-          ...(runnerScreens.has(r.id) ? { screen: runnerScreens.get(r.id) } : {}),
+            : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000) }),
         })).concat(MORE_RUNNERS.map((r) => ({ id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: false,
           version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-3 * 3_600_000) }))),
       };
-    // Experiment runnerScreens (docs/protocol/types.md RunnerInfo.screen).
-    case 'screen.set': {
-      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
-      if (typeof p.on !== 'boolean') throw rpcError(-32602, 'on must be true or false');
-      const screen = p.on ? { state: 'starting' } : { state: 'off' };
-      runnerScreens.set(p.runnerId, screen);
-      return { screen };
-    }
-    case 'screen.open': {
-      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      if (runners.find((r) => r.id === p.runnerId)?.name === 'mac-mini') return { url: MINI_SCREEN_URL };
-      const screen = runnerScreens.get(p.runnerId);
-      if (screen?.state !== 'on') throw rpcError(-32602, "That runner's screen isn't on.");
-      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
-      return { url: `https://${screen.host ?? `${name}.example.ts.net`}:6901/?token=mock-screen-password` };
-    }
-    case 'screen.approve': {
-      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
-      if (p.runnerId === SELF_RUNNER.id) return { opened: 'settings' };
-      return { threadId: SCREEN_APPROVE_THREAD };
-    }
-    case 'mock.screen': {
-      // A runner's screen as its next heartbeat would say: { runnerId, state, needs?, host? }.
-      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, `No screen for ${p.runnerId}`);
-      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
-      runnerScreens.set(p.runnerId, { state: p.state, ...(p.needs ? { needs: p.needs } : {}), host: p.host ?? `${name}.example.ts.net` });
-      return { ok: true };
-    }
     case 'runners.stats': {
       // Each runner's machine figures, a little different each ask.
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
@@ -2679,6 +2632,7 @@ async function dispatch(client, method, p) {
     case 'tasks.create':
     case 'tasks.update':
     case 'tasks.delete':
+    case 'tasks.parseView':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return taskRequest(method, p);
     // The Connectors gateway (docs/protocol/panels.md, "Connectors"): a made-up
@@ -4716,6 +4670,28 @@ function listTaskActivity(p) {
   return { items: items.filter((item) => p.taskId ? item.taskId === p.taskId : item.threadId === p.threadId) };
 }
 
+// tasks.parseView (docs/protocol/task-workspace.md, "Saved views (desktop)"):
+// a few fixed sentences in place of the runner's model, so specs know what
+// comes back. Anything else reads as nothing, with the reason the runner
+// gives then.
+const PARSED_VIEWS = {
+  'high priority with no due date': { view: { name: 'High, no date', filter: { all: [
+    { field: 'priority', op: 'is', values: ['high'] },
+    { field: 'due', op: 'is', values: ['none'] },
+  ] } }, unused: [] },
+  'backlog chores due by friday': { view: { name: 'Backlog chores', filter: { all: [
+    { field: 'list', op: 'is', values: ['Backlog'] },
+    { field: 'kind', op: 'is', values: ['chore'] },
+  ] } }, unused: ['due by friday'] },
+  'everything by project': { view: { name: 'By project', filter: { all: [] }, group: 'project' }, unused: [] },
+};
+function parseView(text) {
+  const said = typeof text === 'string' ? text.trim() : '';
+  if (!said || said.length > 500) throw rpcError(-32602, 'Say what the view shows, in 1 to 500 characters.');
+  const known = PARSED_VIEWS[said.toLowerCase().replace(/[.!?]+$/, '')];
+  return known ? structuredClone(known) : { unused: [], reason: 'Nothing in that could be read as a filter.' };
+}
+
 let projectTasks;
 function demoTasks() {
   const t = (n, title, state, extra = {}) => ({
@@ -4773,6 +4749,10 @@ function taskRequest(method, p) {
   }
   const workspace = process.env.TB_MOCK_TASK_WORKSPACE === '1';
   if (method === 'tasks.list') return { on: true, workspace, tasks: tasksOf(p.projectId) };
+  if (method === 'tasks.parseView') {
+    if (!workspace) throw rpcError(-32601, 'Unknown method tasks.parseView');
+    return parseView(p.text);
+  }
   // Gone for good, with everything under it (project-tasks-store.ts remove).
   if (method === 'tasks.delete') {
     const top = projectTasks.find((x) => x.id === p.taskId);

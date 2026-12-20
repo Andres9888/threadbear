@@ -18,7 +18,7 @@ fn kind(k: NoteKind) -> &'static str {
         NoteKind::Schedule => "schedule",
         NoteKind::Login => "login",
         NoteKind::Folder => "folder",
-        NoteKind::Outside => "outside",
+        NoteKind::Outside | NoteKind::Lifted => "outside",
         NoteKind::Saved => "saved",
         NoteKind::Later
         | NoteKind::Worktree
@@ -26,7 +26,14 @@ fn kind(k: NoteKind) -> &'static str {
         | NoteKind::Review
         | NoteKind::Model
         | NoteKind::Session
+        | NoteKind::Compact
+        | NoteKind::Resume
+        | NoteKind::Clear
+        | NoteKind::NewSession
+        | NoteKind::Stopped
+        | NoteKind::Instructions
         | NoteKind::Network
+        | NoteKind::Message
         | NoteKind::Other => "other",
     }
 }

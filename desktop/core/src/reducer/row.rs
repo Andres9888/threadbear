@@ -257,15 +257,17 @@ impl UserMessage {
             (None, Some(h)) => h.body,
             (None, None) => self.text.clone(),
         };
-        const FOUND: &str = "Its check found this:";
         if let Some(at) = body.rfind(FOUND) {
-            let found = crate::thread_find::markdown_words(&body[at + FOUND.len()..]);
-            if let Some(line) = found.lines().map(str::trim).find(|l| !l.is_empty()) {
-                return clip(&found_words(line));
-            }
-            return first_sentence(&body[..at]);
+            return check_found(&body[at..]).unwrap_or_else(|| first_sentence(&body[..at]));
         }
         first_sentence(&body)
+    }
+
+    /// What a schedule's check found, when it found something: the first
+    /// line after "Its check found this:", clipped as the gist is.
+    pub fn check_found(&self) -> Option<String> {
+        let body = self.scheduled_header()?.body;
+        check_found(&body[body.rfind(FOUND)?..])
     }
 
     /// Sent by another thread's agent, or by this thread's own agent as the
@@ -350,6 +352,15 @@ impl ScheduledHeader {
                 .unwrap_or_default(),
         })
     }
+}
+
+const FOUND: &str = "Its check found this:";
+
+/// The first line of words after `FOUND`, which `from` starts with.
+fn check_found(from: &str) -> Option<String> {
+    let found = crate::thread_find::markdown_words(&from[FOUND.len()..]);
+    let line = found.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(clip(&found_words(line)))
 }
 
 /// A folded message's first sentence: its first line of words, up to the

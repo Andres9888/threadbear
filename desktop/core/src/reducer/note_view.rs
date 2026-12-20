@@ -30,10 +30,28 @@ pub enum NoteKind {
     Patch,
     Review,
     Model,
+    /// The runner restarted, or any other session note without its own icon.
     Session,
+    /// "Compacted the conversation" (or couldn't).
+    Compact,
+    /// "Resumed session".
+    Resume,
+    /// "Cleared", or the thread's earlier messages are gone.
+    Clear,
+    /// A new session, picked or because the old one couldn't resume.
+    NewSession,
+    /// "Stopped background work".
+    Stopped,
+    /// The agent was told about a change to your standing instructions.
+    Instructions,
     Network,
+    /// Held read-only (or asking first) after an email or outside content.
     Outside,
+    /// That hold was lifted.
+    Lifted,
     Saved,
+    /// A schedule's message to the thread, not a change to the thread.
+    Message,
     Other,
 }
 
@@ -211,25 +229,37 @@ pub fn gap_view(gap: &super::TurnGap) -> NoteView {
     v
 }
 
-/// A schedule's message, folded, as a pill like a note's: the calendar, the
-/// schedule's name and what its check found (or the brief's first
-/// sentence). Clicking it opens the whole message, so it has no box of its
-/// own (Mike, 18 Dec 2026: the old grey line looked out of place beside the
-/// pills).
-pub fn schedule_view(title: &str, gist: &str) -> NoteView {
+/// A schedule's message to the thread, as a pill like a note's but blue
+/// with an envelope, saying what it is: "Scheduled message", then the
+/// schedule's name, or what its check found when it found something. It
+/// opens into the same box as a note, the message in it (Mike, 19 Dec 2026,
+/// option A of review 8e97aa7f: opened, it had been the old message card,
+/// and closed it read like a change to the thread, even as the Librarian
+/// talking).
+pub fn schedule_view(title: &str, when: &str, found: Option<&str>) -> NoteView {
     let title = if title.trim().is_empty() {
         "Untitled"
     } else {
-        title
+        title.trim()
     };
+    let detail = found.filter(|f| !f.trim().is_empty()).unwrap_or(title);
     let mut v = view(
-        NoteKind::Schedule,
+        NoteKind::Message,
         NoteTone::Info,
-        &clip(title, HEADLINE_CHARS),
-        Some(gist.to_owned()),
+        "Scheduled message",
+        Some(detail.to_owned()),
         "",
     );
-    v.full = v.pill_text();
+    v.facts.push(NoteFact {
+        label: "Schedule".into(),
+        value: title.to_owned(),
+    });
+    if !when.trim().is_empty() {
+        v.facts.push(NoteFact {
+            label: "Runs".into(),
+            value: when.trim().to_owned(),
+        });
+    }
     v
 }
 
@@ -840,49 +870,62 @@ fn model(t: &str) -> Option<NoteView> {
 
 fn session(t: &str) -> Option<NoteView> {
     use NoteKind::Session;
+    use NoteKind::{Clear, Compact, Instructions, NewSession, Resume, Stopped};
     use NoteTone::*;
-    let simple: &[(&str, &str, NoteTone)] = &[
+    // Each gets its own icon, not one shared arrow (Mike picked this on
+    // 19 Dec 2026).
+    let simple: &[(&str, &str, NoteKind, NoteTone)] = &[
         (
             "Compacted the conversation",
             "Compacted the conversation",
+            Compact,
             Info,
         ),
-        ("Resumed session", "Resumed session", Info),
-        ("Cleared the conversation", "Cleared", Info),
+        ("Resumed session", "Resumed session", Resume, Info),
+        ("Cleared the conversation", "Cleared", Clear, Info),
         (
             "Couldn't resume the earlier session",
             "New session",
+            NewSession,
             Warning,
         ),
         (
             "Couldn't compact the conversation",
             "Not compacted",
+            Compact,
             Warning,
         ),
-        ("Runner restarted", "Runner restarted", Info),
-        ("Stopped background work", "Stopped background work", Info),
+        ("Runner restarted", "Runner restarted", Session, Info),
+        (
+            "Stopped background work",
+            "Stopped background work",
+            Stopped,
+            Info,
+        ),
         (
             "This thread's earlier messages are gone",
             "Earlier messages gone",
+            Clear,
             Warning,
         ),
         (
             "Told this thread's agent about a change to your standing instructions",
             "Instructions changed",
+            Instructions,
             Info,
         ),
     ];
-    for (start, head, tone) in simple {
+    for (start, head, kind, tone) in simple {
         if let Some(rest) = t.strip_prefix(start) {
             let rest = rest.trim_start_matches([':', '.', ',']).trim();
             let detail = (!rest.is_empty() && rest.len() < 80).then(|| rest.to_owned());
-            return Some(view(Session, *tone, head, detail, t));
+            return Some(view(*kind, *tone, head, detail, t));
         }
     }
     if let Some(rest) = t.strip_prefix("Started a new session in ") {
         let (path, account) = rest.split_once(" on ").unwrap_or((rest, ""));
         let v = view(
-            Session,
+            NewSession,
             Info,
             "New session",
             Some(account.trim_end_matches('.').to_owned()),
@@ -942,7 +985,7 @@ fn outside(t: &str) -> Option<NoteView> {
         || t.starts_with("You switched to Full access, so ")
         || t.starts_with("You turned off holding threads after an email")
     {
-        return Some(view(Outside, Info, "Hold lifted", None, t));
+        return Some(view(NoteKind::Lifted, Info, "Hold lifted", None, t));
     }
     None
 }
@@ -1045,6 +1088,34 @@ mod tests {
                 ("Asked by", "the agent"),
                 ("The agent said", "wait for the recording"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_schedules_message_says_what_it_is() {
+        let v = schedule_view(
+            "Check librarian icon sweep",
+            "Once, Fri 18 Dec at 18:47",
+            None,
+        );
+        assert_eq!(v.kind, NoteKind::Message);
+        assert_eq!(v.headline, "Scheduled message");
+        assert_eq!(v.detail.as_deref(), Some("Check librarian icon sweep"));
+        assert!(v.opens());
+        assert_eq!(
+            facts(&v),
+            vec![
+                ("Schedule", "Check librarian icon sweep"),
+                ("Runs", "Once, Fri 18 Dec at 18:47")
+            ]
+        );
+        // What its check found says more than the name, run to run.
+        let v = schedule_view("Email doorbell", "", Some("2 new replies from Seth"));
+        assert_eq!(v.detail.as_deref(), Some("2 new replies from Seth"));
+        assert_eq!(facts(&v), vec![("Schedule", "Email doorbell")]);
+        assert_eq!(
+            schedule_view(" ", "", None).detail.as_deref(),
+            Some("Untitled")
         );
     }
 
@@ -1193,5 +1264,41 @@ mod tests {
         assert_eq!(v.facts.len(), 2);
         assert_eq!(v.facts[0].label, "Sub-agent");
         assert_eq!(v.facts[0].value, "Mine the repo");
+    }
+
+    // Option A of the icon set (Mike, 19 Dec 2026): each session note is its
+    // own kind, so its own icon, and a lifted hold isn't drawn as a hold.
+    #[test]
+    fn session_notes_and_a_lifted_hold_get_kinds_of_their_own() {
+        let kinds = [
+            ("Compacted the conversation.", NoteKind::Compact),
+            (
+                "Couldn't compact the conversation: too short.",
+                NoteKind::Compact,
+            ),
+            ("Resumed session.", NoteKind::Resume),
+            ("Cleared the conversation.", NoteKind::Clear),
+            (
+                "Couldn't resume the earlier session, so this is a new one.",
+                NoteKind::NewSession,
+            ),
+            (
+                "Started a new session in /Users/me/dev/app on Claude 2.",
+                NoteKind::NewSession,
+            ),
+            ("Runner restarted.", NoteKind::Session),
+            ("Stopped background work.", NoteKind::Stopped),
+            (
+                "You've written here, so its agent is back to full access.",
+                NoteKind::Lifted,
+            ),
+            (
+                "An email started this, so it is read-only until you write.",
+                NoteKind::Outside,
+            ),
+        ];
+        for (text, kind) in kinds {
+            assert_eq!(note_view(text).kind, kind, "{text}");
+        }
     }
 }

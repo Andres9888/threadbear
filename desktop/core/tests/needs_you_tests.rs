@@ -1751,3 +1751,116 @@ fn review_round_fallback_and_handled_limit_fold_cleanly() {
         "initial reply stays visible: {limit_ids:?}"
     );
 }
+
+// A council's answer (runner/src/runner/council.ts, councilAnswerTurn): a
+// turn the runner starts and answers itself, with two texts (what the
+// council did, then the answer) and the runner's own card. What it did, the
+// stage notes and the /council command's turn fold into one line of work;
+// the answer is the reply; the card under it is the open Needs you card.
+#[test]
+fn a_councils_answer_folds_what_it_did_into_the_work_and_ends_with_its_card() {
+    let asks = json!([{
+        "action": "What should this thread do with the council's answer?",
+        "options": ["Write the plan", "Test the disputed point"],
+        "optionNotes": ["It writes a plan.", "It runs the first check."]
+    }]);
+    let note = |seq: i64, words: &str, turn: Option<&str>| {
+        event_turn(seq, "system.note", json!({"text": words}), turn)
+    };
+    let mut model = from_events(vec![
+        event_turn(
+            1,
+            "user.message",
+            json!({"text": "/council where should the index live?", "images": []}),
+            Some("t1"),
+        ),
+        event_turn(2, "turn.started", json!({"turnId": "t1"}), Some("t1")),
+        note(
+            3,
+            "Council · round 1: Codex and Grok are working on it alone.",
+            Some("t1"),
+        ),
+        event_turn(
+            4,
+            "turn.completed",
+            json!({"turnId": "t1", "outcome": "completed", "durationMs": 4000}),
+            Some("t1"),
+        ),
+        note(5, "Council · measuring: Codex is running Evidence 1.", None),
+        note(
+            6,
+            "Council · the chair is deciding: Claude is picking one design.",
+            None,
+        ),
+        event_turn(
+            7,
+            "user.message",
+            json!({"text": "What the council did, before its answer.",
+                "images": [], "origin": "runner", "wakeReason": "The council's work"}),
+            Some("t2"),
+        ),
+        event_turn(8, "turn.started", json!({"turnId": "t2"}), Some("t2")),
+        event_turn(
+            9,
+            "assistant.text",
+            json!({"itemId": "did", "text": "### What the council did\n\n**Evidence 1**, script by B, run by A.\n\n```text\nregex_ns_per_call 292.4\none_pass_ns_per_call 191.4\n```", "final": true}),
+            Some("t2"),
+        ),
+        event_turn(
+            10,
+            "turn.completed",
+            json!({"turnId": "t2", "outcome": "completed", "durationMs": 0}),
+            Some("t2"),
+        ),
+        event_turn(
+            11,
+            "user.message",
+            json!({"text": "Council worked for 9 minutes: 2 models, 2 rounds, 1 measurement.",
+                "images": [], "origin": "runner", "wakeReason": "The council answered"}),
+            Some("t3"),
+        ),
+        event_turn(12, "turn.started", json!({"turnId": "t3"}), Some("t3")),
+        event_turn(
+            13,
+            "assistant.text",
+            json!({"itemId": "ans", "text": "## Council's answer\n\n### Decision\nAnswer A is the base.", "final": true, "summary": true}),
+            Some("t3"),
+        ),
+        needs_you(14, "t3", asks),
+    ]);
+    // Outside the line of work: his command, then the answer, then the
+    // card. The longer text of the turn before, what the council did, is
+    // not a second reply over the decision.
+    let top: Vec<String> = model
+        .rows()
+        .iter()
+        .filter(|r| !r.in_group)
+        .map(|r| r.id.clone())
+        .filter(|id| id.starts_with("u:") || id.starts_with("a:") || id.starts_with("ak:"))
+        .collect();
+    assert_eq!(
+        top,
+        ["u:1", "a:ans", "ak:14"],
+        "his command, the answer, the card: {:?}",
+        ids(&model)
+    );
+    let open = card(&model, "ak:14").expect("the runner's card");
+    assert!(open.is_open);
+    assert_eq!(
+        open.asks[0].options,
+        ["Write the plan", "Test the disputed point"]
+    );
+    // What the council did is one click away, inside the work.
+    let group = model
+        .rows()
+        .iter()
+        .find_map(|r| matches!(r.content, RowContent::Group(_)).then(|| r.id.clone()))
+        .expect("a Worked for … group");
+    model.set_expanded(&group, true);
+    let inside = ids(&model);
+    assert!(inside.iter().any(|id| id == "a:did"), "{inside:?}");
+    assert!(
+        model.row("a:did").is_some_and(|r| r.in_group),
+        "what the council did sits inside the work"
+    );
+}

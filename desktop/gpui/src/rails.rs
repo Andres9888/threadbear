@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 use threadbear_core::juice;
+use threadbear_core::left_bar::Button as LeftButton;
 use threadbear_core::shortcuts::ShortcutCommand;
 use threadbear_core::task_badge::Tone;
 use threadbear_core::updates::NextVersion;
@@ -626,14 +627,19 @@ impl Threadbear {
             })
     }
 
-    /// How many buttons the bar has just now, the views and the foot's.
-    fn activity_counts(&self) -> (usize, usize) {
-        let views = 2
-            + usize::from(self.schedules_supported)
-            + 2 * usize::from(self.projects_supported)
-            + usize::from(self.task_workspace_on())
-            + usize::from(self.live_pages.on);
-        let foot = 3 + usize::from(self.setup_shows_icon());
+    /// How many buttons the bar has just now, the views and the foot's:
+    /// those this window has and Mike's rules show (left_bar.rs). One that
+    /// turns up because it needs him can tip a short window's names away.
+    fn activity_counts(&self, cx: &App) -> (usize, usize) {
+        let shown = |buttons: &[LeftButton]| {
+            buttons
+                .iter()
+                .filter(|b| self.left_bar_offers(**b) && self.left_bar_shows(**b, cx))
+                .count()
+        };
+        // Threads, then Settings, always.
+        let views = 1 + shown(&LeftButton::ALL[..6]);
+        let foot = 1 + usize::from(self.setup_shows_icon()) + shown(&LeftButton::ALL[6..]);
         (views, foot)
     }
 
@@ -682,7 +688,7 @@ impl Threadbear {
         button.tip = self.shortcut_tip("Threads", ShortcutCommand::ShowInbox);
         button.hint = self.shortcut_display(ShortcutCommand::ShowInbox);
         button.badge = Some(inbox_count);
-        views.push(rail_button(
+        let threads = rail_button(
             button,
             |this, _, cx| {
                 let already_inbox = this.mode == SidebarMode::Inbox && !this.shows_home;
@@ -693,8 +699,10 @@ impl Threadbear {
                 }
             },
             cx,
-        ));
-        if self.task_workspace_on() {
+        );
+        views.push(self.with_left_bar_menu(threads, "rail-threads-wrap", None, cx));
+        let shows = |this: &Self, b: LeftButton, cx: &App| this.left_bar_shows(b, cx);
+        if self.task_workspace_on() && shows(self, LeftButton::Tasks, cx) {
             let mut button = view_button(
                 "rail-tasks",
                 "checklist",
@@ -712,7 +720,7 @@ impl Threadbear {
             );
             views.push(self.with_task_badge_popover(tasks, cx));
         }
-        if self.schedules_supported {
+        if self.schedules_supported && shows(self, LeftButton::Scheduled, cx) {
             let mut button = view_button(
                 "rail-scheduled",
                 "clock",
@@ -722,13 +730,19 @@ impl Threadbear {
             button.tip = self.shortcut_tip("Scheduled", ShortcutCommand::ShowScheduled);
             button.hint = self.shortcut_display(ShortcutCommand::ShowScheduled);
             button.badge = Some(self.scheduled.active_count());
-            views.push(rail_button(
+            let el = rail_button(
                 button,
                 |this, window, cx| this.show_activity_page(SidebarMode::Scheduled, window, cx),
                 cx,
+            );
+            views.push(self.with_left_bar_menu(
+                el,
+                "rail-scheduled-wrap",
+                Some(LeftButton::Scheduled),
+                cx,
             ));
         }
-        if self.projects_supported {
+        if self.projects_supported && shows(self, LeftButton::Projects, cx) {
             let mut button = view_button(
                 "rail-projects",
                 "square.stack.3d.up",
@@ -737,52 +751,30 @@ impl Threadbear {
             );
             button.tip = self.shortcut_tip("Projects", ShortcutCommand::ShowProjects);
             button.hint = self.shortcut_display(ShortcutCommand::ShowProjects);
-            views.push(rail_button(
+            let el = rail_button(
                 button,
                 |this, window, cx| this.show_activity_page(SidebarMode::Projects, window, cx),
                 cx,
+            );
+            views.push(self.with_left_bar_menu(
+                el,
+                "rail-projects-wrap",
+                Some(LeftButton::Projects),
+                cx,
             ));
-            let proposals = self.memory_vault.proposal_count();
-            let mut button = view_button(
+        }
+        if self.projects_supported && shows(self, LeftButton::Librarian, cx) {
+            let button = view_button(
                 "rail-librarian",
                 "books.vertical",
                 "Librarian",
                 mode == SidebarMode::Librarian,
             );
-            button.tip = if proposals > 0 {
-                format!(
-                    "Librarian · {} waiting for your approval",
-                    if proposals == 1 {
-                        "1 rule change".to_owned()
-                    } else {
-                        format!("{proposals} rule changes")
-                    }
-                )
-            } else {
-                self.shortcut_tip("Librarian", ShortcutCommand::ShowLibrarian)
-            };
-            button.hint = self.shortcut_display(ShortcutCommand::ShowLibrarian);
-            // The look under way and the ones waiting (`pendingCount`); the
-            // blue dot instead while a Memory Vault rule change needs your OK.
-            button.badge = self.librarian.status.as_ref().map(|s| s.pending_count());
-            button.dot = proposals > 0;
-            views.push(rail_button(
-                button,
-                |this, window, cx| {
-                    this.unfold_threads(cx);
-                    this.set_mode(SidebarMode::Librarian, cx);
-                    this.load_memory_vault(cx);
-                    // Its page takes the thread's place, and the list the
-                    // keyboard, so Esc there goes back to the Inbox.
-                    window.focus(&this.sidebar.focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                },
-                cx,
-            ));
+            views.push(self.librarian_view(button, cx));
         }
         // Recipes (recipes.rs): how many are on, plus a blue star when any
         // recipe needs attention (e.g. updated habit wording to approve).
-        {
+        if shows(self, LeftButton::Recipes, cx) {
             let attention = self
                 .recipes
                 .list
@@ -814,7 +806,7 @@ impl Threadbear {
                 .map(|l| threadbear_core::recipes::on_count(l))
                 .filter(|n| *n > 0);
             button.star = attention > 0;
-            views.push(rail_button(
+            let el = rail_button(
                 button,
                 |this, window, cx| {
                     this.unfold_threads(cx);
@@ -824,10 +816,16 @@ impl Threadbear {
                     crate::web_panels::keyboard_to_app(window);
                 },
                 cx,
+            );
+            views.push(self.with_left_bar_menu(
+                el,
+                "rail-recipes-wrap",
+                Some(LeftButton::Recipes),
+                cx,
             ));
         }
         // Live pages (live_pages_list.rs): how many pages are on the list.
-        if self.live_pages.on {
+        if self.live_pages.on && shows(self, LeftButton::LivePages, cx) {
             let mut button = view_button(
                 "rail-live-pages-page",
                 "macwindow",
@@ -840,7 +838,7 @@ impl Threadbear {
             );
             button.hint = self.shortcut_display(ShortcutCommand::ShowLivePages);
             button.badge = Some(self.live_pages.pages.len()).filter(|n| *n > 0);
-            views.push(rail_button(
+            let el = rail_button(
                 button,
                 |this, window, cx| {
                     this.unfold_threads(cx);
@@ -849,9 +847,51 @@ impl Threadbear {
                     crate::web_panels::keyboard_to_app(window);
                 },
                 cx,
+            );
+            views.push(self.with_left_bar_menu(
+                el,
+                "rail-live-pages-wrap",
+                Some(LeftButton::LivePages),
+                cx,
             ));
         }
         views
+    }
+
+    /// The Librarian's button, with its right-click menu.
+    fn librarian_view(&mut self, mut button: RailButton, cx: &mut Context<Self>) -> AnyElement {
+        let proposals = self.memory_vault.proposal_count();
+        button.tip = if proposals > 0 {
+            format!(
+                "Librarian · {} waiting for your approval",
+                if proposals == 1 {
+                    "1 rule change".to_owned()
+                } else {
+                    format!("{proposals} rule changes")
+                }
+            )
+        } else {
+            self.shortcut_tip("Librarian", ShortcutCommand::ShowLibrarian)
+        };
+        button.hint = self.shortcut_display(ShortcutCommand::ShowLibrarian);
+        // The look under way and the ones waiting (`pendingCount`); the
+        // blue dot instead while a Memory Vault rule change needs your OK.
+        button.badge = self.librarian.status.as_ref().map(|s| s.pending_count());
+        button.dot = proposals > 0;
+        let el = rail_button(
+            button,
+            |this, window, cx| {
+                this.unfold_threads(cx);
+                this.set_mode(SidebarMode::Librarian, cx);
+                this.load_memory_vault(cx);
+                // Its page takes the thread's place, and the list the
+                // keyboard, so Esc there goes back to the Inbox.
+                window.focus(&this.sidebar.focus, cx);
+                crate::web_panels::keyboard_to_app(window);
+            },
+            cx,
+        );
+        self.with_left_bar_menu(el, "rail-librarian-wrap", Some(LeftButton::Librarian), cx)
     }
 
     /// Updates at the foot (activity_panels.rs), with its dot: the accent
@@ -884,46 +924,56 @@ impl Threadbear {
                 cx,
             ));
         }
-        let mut button = RailButton::new(
-            "rail-updates",
-            "arrow.down.circle",
-            self.updates_tooltip(),
-            self.activity_panel_showing(shell::UPDATES, cx),
-        )
-        .named("Updates", names);
-        button.dot = self.updates_dot();
-        button.quiet_dot = self.updates_quiet_dot();
-        button.face = updates_face(self.next_version(), cx);
-        let updates = rail_button(
-            button,
-            |this, _, cx| this.toggle_under_threads(shell::UPDATES, cx),
-            cx,
-        );
-        // Right-click: the app's update in a popover (updates_panel.rs).
-        foot.push(self.with_update_popover(updates, window, cx));
+        if self.left_bar_shows(LeftButton::Updates, cx) {
+            let mut button = RailButton::new(
+                "rail-updates",
+                "arrow.down.circle",
+                self.updates_tooltip(),
+                self.activity_panel_showing(shell::UPDATES, cx),
+            )
+            .named("Updates", names);
+            button.dot = self.updates_dot();
+            button.quiet_dot = self.updates_quiet_dot();
+            button.face = updates_face(self.next_version(), cx);
+            let updates = rail_button(
+                button,
+                |this, _, cx| this.toggle_under_threads(shell::UPDATES, cx),
+                cx,
+            );
+            // Right-click: the app's update in a popover (updates_panel.rs).
+            foot.push(self.with_update_popover(updates, window, cx));
+        }
         // Usage follows the open thread provider's main logins (usage.rs).
         // The tooltip names backup capacity separately. Toggles its panel
         // under the threads, as VS Code's bar does its views.
-        let usage_shown = self.dock.read(cx).is_showing(shell::USAGE);
-        let (pot, tip) = self.honey_pot();
-        let mut button = RailButton::new(
-            "rail-usage",
-            "gauge.with.dots.needle.33percent",
-            "Usage",
-            usage_shown,
-        )
-        .named("Usage", names);
-        button.face = Some(pot);
-        button.tip = tip;
-        // A login signed out, or whose sign-in ends within days, or with a
-        // usage reset worth using: its row in the panel says which, with
-        // Sign in… or Use a reset (usage.rs).
-        button.dot = threadbear_core::usage::usage_dot(&self.logins.accounts, crate::now_ms());
-        foot.push(rail_button(
-            button,
-            |this, _, cx| this.toggle_under_threads(shell::USAGE, cx),
-            cx,
-        ));
+        if self.left_bar_shows(LeftButton::Usage, cx) {
+            let usage_shown = self.dock.read(cx).is_showing(shell::USAGE);
+            let (pot, tip) = self.honey_pot();
+            let mut button = RailButton::new(
+                "rail-usage",
+                "gauge.with.dots.needle.33percent",
+                "Usage",
+                usage_shown,
+            )
+            .named("Usage", names);
+            button.face = Some(pot);
+            button.tip = tip;
+            // A login signed out, or whose sign-in ends within days, or with a
+            // usage reset worth using: its row in the panel says which, with
+            // Sign in… or Use a reset (usage.rs).
+            button.dot = threadbear_core::usage::usage_dot(&self.logins.accounts, crate::now_ms());
+            let usage = rail_button(
+                button,
+                |this, _, cx| this.toggle_under_threads(shell::USAGE, cx),
+                cx,
+            );
+            foot.push(self.with_left_bar_menu(
+                usage,
+                "rail-usage-wrap",
+                Some(LeftButton::Usage),
+                cx,
+            ));
+        }
         // The gear has the accent dot while a Connectors service needs
         // signing in, says which under its name, and opens Settings there.
         let connectors_need = self.connectors_panel.sign_in.clone();
@@ -935,7 +985,7 @@ impl Threadbear {
         }
         button.dot = connectors_need.is_some();
         button.hint = self.shortcut_display(ShortcutCommand::Settings);
-        foot.push(rail_button(
+        let settings = rail_button(
             button,
             move |this, window, cx| {
                 if connectors_need.is_some() {
@@ -945,7 +995,8 @@ impl Threadbear {
                 }
             },
             cx,
-        ));
+        );
+        foot.push(self.with_left_bar_menu(settings, "rail-settings-wrap", None, cx));
         foot
     }
 
@@ -956,7 +1007,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // A name under each button, in a window tall enough for them all.
-        let (view_count, foot_count) = self.activity_counts();
+        let (view_count, foot_count) = self.activity_counts(cx);
         let height = f32::from(window.viewport_size().height);
         let names = names_fit(height, view_count, foot_count, style::zoomed);
         NAMES.with(|n| n.set(names));
@@ -964,11 +1015,23 @@ impl Threadbear {
         let foot = self.activity_foot(names, window, cx);
         let gap = if names { NAMED_GAP } else { GAP };
         let hairline = cx.theme().border;
+        let popover = self.render_left_bar_popover(cx);
         div()
+            .id("activity-bar")
             .relative()
             .flex_none()
             .w(px(BAR_WIDTH))
             .h_full()
+            // Right-click the bar between its buttons: Edit left bar, to
+            // bring back a button that's hidden (left_bar.rs).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_left_bar_popover(e.position, window, cx);
+                }),
+            )
+            .children(popover)
             // Starts under the title bar strip: the traffic lights are wider
             // than the bar, so a full-height line cut between the yellow and
             // green dots (ActivityBar).
@@ -1206,6 +1269,13 @@ impl Threadbear {
         activity.push(json!({ "title": "Updates", "dot": self.updates_dot(), "quietDot": self.updates_quiet_dot(), "nextVersion": format!("{:?}", self.next_version()).to_lowercase(), "active": self.activity_panel_showing(shell::UPDATES, cx) }));
         // The gear, whose dot is a Connectors service that needs signing in.
         activity.push(json!({ "title": "Settings", "dot": self.connectors_panel.sign_in.is_some(), "quietDot": false, "active": false }));
+        // Only the buttons Mike's rules show (left_bar.rs).
+        activity.retain(|b| {
+            LeftButton::ALL
+                .into_iter()
+                .find(|button| b["title"] == button.label())
+                .is_none_or(|button| self.left_bar_shows(button, cx))
+        });
         let mut right = vec![];
         if let Some(thread) = self.pane_thread() {
             let project_page = self.projects.open.is_some();

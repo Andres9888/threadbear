@@ -2,8 +2,10 @@ import SwiftUI
 import ThreadbearKit
 
 /// Inbox shortcuts open the existing sheets or push Settings. None stays
-/// selected. New sits raised in the middle (Mike picked B, review 5c1119ad,
-/// 19 Dec 2026): with Tasks on it's a menu of New thread and New task.
+/// selected. They share one glass bar on the left, and New is its own round
+/// button at the right, where Mail and Notes put compose (Mike picked A,
+/// review 34f32d25, 19 Dec 2026, over the raised New of the day before): with
+/// Tasks on it's a menu of New thread and New task.
 struct InboxActionBar: View {
     @Environment(AppModel.self) private var model
     let settings: () -> Void
@@ -12,36 +14,41 @@ struct InboxActionBar: View {
     let newThread: () -> Void
     let newTask: () -> Void
 
+    /// The bar and New are the same height, so they read as one row. The
+    /// Tasks page's bar (TasksThumbBar) is too.
+    static let height: CGFloat = 62
+
     var body: some View {
         let tasked = model.runners.filter { $0.taskWorkspace == true }
         let hasTasks = !tasked.isEmpty
         // Open tasks overdue, due today or urgent (API 148) on the runner the
-        // Tasks sheet opens on (ProjectSheet.swift): the main Mac, else the first.
+        // Tasks page opens on (Tasks/TasksPage.swift): the main Mac, else the first.
         let shown = tasked.first { $0.main == true } ?? tasked.first
         let pressing = shown?.taskBadge?.count ?? 0
         let late = shown?.taskBadge?.tone == "red"
         HStack(spacing: 0) {
+            // Each shortcut takes up to a third of the bar, so all three fill
+            // it and one or two leave a gap before New rather than stretching.
             HStack(spacing: 0) {
                 shortcut("Settings", symbol: "gearshape", action: settings)
                 if hasTasks {
                     shortcut("Tasks", symbol: "checklist", count: pressing, late: late, action: tasks)
                         .accessibilityHint("Your tasks, without starting a thread")
                 }
-            }
-            .frame(maxWidth: .infinity)
-            NewButton(hasTasks: hasTasks, newThread: newThread, newTask: newTask)
-                .padding(.horizontal, 6)
-            HStack(spacing: 0) {
                 if model.hasProjectTasks {
                     shortcut("Projects", symbol: "square.stack", action: projects)
                         .accessibilityHint("Each project's State and tasks")
                 }
             }
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 5)
+            .frame(height: Self.height)
+            .modifier(InboxBarBackground())
+            // The bar takes the width it wants before the gap gets any.
+            .layoutPriority(1)
+            Spacer(minLength: 10)
+            NewButton(hasTasks: hasTasks, newThread: newThread, newTask: newTask)
         }
         .frame(maxWidth: 380)
-        .padding(5)
-        .modifier(InboxBarBackground())
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
@@ -54,15 +61,24 @@ struct InboxActionBar: View {
                     .frame(height: 26)
                     .overlay(alignment: .topTrailing) {
                         // The Tasks count: red when a task is overdue, else amber.
+                        // It hangs off a point at the symbol's top right corner,
+                        // up and to the right, so it starts at the symbol's edge
+                        // and grows away from it and never covers it. At its own
+                        // size: the symbol's width cut "99+" short.
                         if count > 0 {
-                            Text(count > 99 ? "99+" : "\(count)")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(late ? Color.white : Color.black)
-                                .padding(.horizontal, 5)
-                                .frame(minWidth: 18, minHeight: 18)
-                                .background(late ? Color.red : Color.orange, in: Capsule())
-                                .offset(x: 10, y: -6)
+                            Color.clear
+                                .frame(width: 0, height: 0)
+                                .overlay(alignment: .bottomLeading) {
+                                    Text(count > 99 ? "99+" : "\(count)")
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(late ? Color.white : Color.black)
+                                        .padding(.horizontal, 5)
+                                        .frame(minWidth: 18, minHeight: 18)
+                                        .background(late ? Color.red : Color.orange, in: Capsule())
+                                        .fixedSize()
+                                        .offset(x: 1, y: 11)
+                                }
                                 .accessibilityHidden(true)
                         }
                     }
@@ -72,7 +88,7 @@ struct InboxActionBar: View {
                     .minimumScaleFactor(0.75)
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .frame(maxWidth: 100, minHeight: 52)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -82,7 +98,8 @@ struct InboxActionBar: View {
     }
 }
 
-private struct InboxBarBackground: ViewModifier {
+/// The bar's glass capsule, also under the Tasks page's layout switch.
+struct InboxBarBackground: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26, *) {
             content.glassEffect(.regular, in: Capsule())
@@ -150,9 +167,11 @@ struct InboxSearchField: View {
     }
 }
 
-/// The big New in the middle of the bar, standing up out of it. A menu of New
-/// thread and New task when this Mac has Tasks on, else New thread at once.
-private struct NewButton: View {
+/// New, beside the bar: a round button in the accent colour, the bar's height.
+/// A menu of New thread and New task when this Mac has Tasks on, else New
+/// thread at once. The glass goes on the menu or button itself, not inside its
+/// label, and nothing offsets it, so what's drawn is what takes the tap.
+struct NewButton: View {
     let hasTasks: Bool
     let newThread: () -> Void
     let newTask: () -> Void
@@ -163,35 +182,39 @@ private struct NewButton: View {
                 Menu {
                     Button("New thread", systemImage: "square.and.pencil", action: newThread)
                     Button("New task", systemImage: "checklist", action: newTask)
-                } label: { face }
+                } label: { Self.face }
                 .menuOrder(.fixed)
                 .accessibilityHint("Start a thread or save a task")
             } else {
-                Button(action: newThread) { face }
+                Button(action: newThread) { Self.face }
                     .accessibilityHint("Start a thread")
             }
         }
         .buttonStyle(.plain)
+        .modifier(NewButtonBackground())
         .accessibilityLabel("New")
         .accessibilityShowsLargeContentViewer { Label("New", systemImage: "plus") }
     }
 
-    private var face: some View {
-        VStack(spacing: 0) {
-            Image(systemName: "plus")
-                .font(.system(size: 24, weight: .semibold))
-            Text("New")
-                .font(.caption.weight(.bold))
+    /// The plus, the size of the bar; the Tasks page's New uses it too.
+    static var face: some View {
+        Image(systemName: "plus")
+            .font(.system(size: 26, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: InboxActionBar.height, height: InboxActionBar.height)
+            .contentShape(Circle())
+    }
+}
+
+/// The round accent glass under New, here and on the Tasks page.
+struct NewButtonBackground: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular.tint(Color.accentColor).interactive(), in: Circle())
+        } else {
+            content
+                .background(Color.accentColor, in: Circle())
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
         }
-        .foregroundStyle(.white)
-        .frame(width: 68, height: 68)
-        .background(Color.accentColor, in: Circle())
-        .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 4))
-        .shadow(color: Color.accentColor.opacity(0.45), radius: 10, y: 4)
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        // Stands up out of the bar, which keeps its own height.
-        .padding(.vertical, -14)
-        .offset(y: -12)
-        .contentShape(Circle())
     }
 }

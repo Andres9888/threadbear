@@ -10,8 +10,9 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
-import { fillTask, tagExamples } from '../../src/task-autofill.ts';
+import { fillTask, tagExamples, weekendDue } from '../../src/task-autofill.ts';
 import { taskBadge, dueDay } from '../../src/task-badge.ts';
+import { buildViewSystem, listViewLists, parseView, readViewAnswer, type ViewParseDeps } from '../../src/task-views.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -869,6 +870,52 @@ test('a task the phone saved with autoFields is filled in once, as tasks.create 
   again.store.stop();
 });
 
+// docs/protocol/task-workspace.md, "On the phone and the website": a task
+// the phone changed (phone:updateTask, API 155) is taken as it comes, and
+// what Mike picked there is his, as a change made here would leave it.
+test('a task the phone changed is taken as it comes: a field picked there stops being automatic, a new state settles its closing note', async () => {
+  const cx = fakeConvex({ apiVersion: 155 });
+  const { store, sent } = make({ workspace: true, source: () => cx.source });
+  store.start();
+  await settle();
+  let answer!: () => void;
+  const rpc = taskMethods(store, { autoFill: () => new Promise<void>((r) => { answer = r; }) });
+  type Shown = ProjectTask & { autoFilled?: string[]; autoFilling?: string[]; closing?: unknown };
+  const shown = (id: string) => store.forDisplay(store.get(id)!) as Shown;
+  const { task } = rpc['tasks.create']({ projectId: 'p1', title: 'Rough', details: 'call the bank by friday', autoFields: ['title', 'due', 'priority'] }) as { task: Shown };
+  store.markAutoFilled(task.id, ['tags', 'kind']);
+  // An agent finished it: it waits on the thread's archive.
+  store.update(task.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  await store.flush();
+  await settle();
+  assert.deepEqual(shown(task.id).closing, { threadId: 'th1', on: true });
+  const puts = cx.calls.length;
+
+  // The phone sets its status, priority and tags, as phone:updateTask writes the row.
+  const up = cx.rows.get(task.id)!;
+  cx.rows.set(task.id, { ...up, state: 'waiting', priority: 'low', tags: ['Money'], rev: up.rev + 1, updatedAt: new Date().toISOString() });
+  cx.notify();
+  await settle();
+  const now = store.get(task.id)!;
+  assert.deepEqual([now.state, now.priority, now.tags, now.rev], ['waiting', 'low', ['Money'], up.rev + 1]);
+  assert.deepEqual(shown(task.id).autoFilling, ['title', 'due'], 'the model stops waiting on the one Mike picked');
+  assert.deepEqual(shown(task.id).autoFilled, ['kind'], "tags are Mike's now");
+  assert.equal(shown(task.id).closing, undefined, 'a state set on the phone settles it');
+  assert.deepEqual(store.pendingCloses('th1'), []);
+  const update = sent.filter((n) => n.method === 'tasks.updated').at(-1)!.params as { tasks: Shown[] };
+  assert.equal(update.tasks.find((t) => t.id === task.id)?.state, 'waiting', 'the app hears it');
+  assert.equal(cx.calls.length, puts, 'nothing written back');
+
+  // The same row again changes nothing.
+  cx.notify();
+  await settle();
+  assert.deepEqual(shown(task.id).autoFilled, ['kind']);
+  answer();
+  await settle();
+  assert.equal(shown(task.id).autoFilling, undefined);
+  store.stop();
+});
+
 test("the small model learns a tag from the tasks that have it, never from a private folder's", async () => {
   const { store } = make({ workspace: true });
   const rpc = taskMethods(store, { autoFill: () => {} });
@@ -904,6 +951,114 @@ test("the small model learns a tag from the tasks that have it, never from a pri
   const { task: plain } = rpc['tasks.create']({ title: 'Rough', details: 'clean out the garage', autoFields: ['tags'] }) as { task: ProjectTask };
   await fillTask({ ...deps, tagExamples: undefined }, plain, ['tags']);
   assert.match(systems[1], /Existing tags: weekend, uploads, video/);
+});
+
+// task-autofill.ts, weekendDue: a personal task's date when nothing names one.
+test('the fallback due date is the coming weekend, in local time', () => {
+  const on = (day: string) => weekendDue(Date.parse(`${day}T12:00:00`));
+  for (const day of ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18']) assert.equal(on(day), '2026-12-19', `${day} (Mon to Fri) is the Saturday`);
+  assert.equal(on('2026-12-19'), '2026-12-20', 'Saturday is the Sunday');
+  assert.equal(on('2026-12-20'), '2026-12-26', 'Sunday is the next Saturday');
+  assert.equal(on('2026-12-31'), '2027-01-02', 'across a year');
+  assert.equal(weekendDue(Date.parse('2026-12-18T23:59:00')), '2026-12-19', 'late in the day is still that day');
+  assert.equal(weekendDue(Date.parse('2026-12-19T00:01:00')), '2026-12-20');
+});
+
+// runner.json tasks.alwaysDue: every personal task saved with due on
+// automatic gets a date, except an idea (Mike, 19 Dec 2026).
+test('with alwaysDue, a personal task always gets a due date, but not an idea, and the model failing still gives one', async () => {
+  const { store } = make({ workspace: true });
+  const rpc = taskMethods(store, { autoFill: () => {} });
+  const add = (title: string, extra: Record<string, unknown> = {}) => (rpc['tasks.create']({ title, autoFields: ['list', 'tags', 'due'], ...extra }) as { task: ProjectTask }).task;
+  let answer: string | Error | undefined = '{"list":null,"tags":[],"due":null}';
+  let on = true;
+  const systems: string[] = [];
+  const prompts: string[] = [];
+  const deps = {
+    generate: async (p: { prompt: string; system?: string }) => {
+      systems.push(p.system ?? '');
+      prompts.push(p.prompt);
+      if (answer instanceof Error) throw answer;
+      return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' };
+    },
+    find: (id: string) => store.get(id),
+    update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    markAutoFilled: (id: string, f: Parameters<typeof store.markAutoFilled>[1]) => store.markAutoFilled(id, f),
+    log: nullLogger,
+    // A Friday.
+    now: () => Date.parse('2026-12-18T12:00:00'),
+    projects: () => [],
+    tags: () => [],
+    alwaysDue: () => on,
+  };
+  const due = (t: ProjectTask) => store.get(t.id)!.due;
+
+  // No date in the words: the model is told to give one, and its none
+  // becomes the coming Saturday, shown as automatic.
+  const chore = add('Clean the gutters');
+  assert.deepEqual(await fillTask(deps, chore, ['list', 'tags', 'due']), ['due']);
+  assert.match(systems.at(-1)!, /due: always a date/);
+  assert.match(systems.at(-1)!, /Never guess, except for due/);
+  assert.equal(due(chore), '2026-12-19');
+  assert.deepEqual((store.forDisplay(store.get(chore.id)!) as { autoFilled?: string[] }).autoFilled, ['due']);
+
+  // The model's own date wins.
+  const reply = add('Reply to Sam');
+  answer = '{"due":"2026-12-18"}';
+  assert.deepEqual(await fillTask(deps, reply, ['list', 'tags', 'due']), ['due']);
+  assert.equal(due(reply), '2026-12-18');
+
+  // A title the model doesn't rewrite is read with the details.
+  const both = add('Call the plumber', { details: 'about the leak under the sink' });
+  await fillTask(deps, both, ['list', 'tags', 'due']);
+  assert.match(prompts.at(-1)!, /Call the plumber\n\nabout the leak/);
+
+  // An idea stays undated: put on Ideas by the model, or there already.
+  answer = '{"list":"Ideas","due":null}';
+  const idea = add('Maybe learn the banjo');
+  assert.deepEqual(await fillTask(deps, idea, ['list', 'tags', 'due']), ['list']);
+  assert.equal(store.get(idea.id)!.list, 'Ideas');
+  assert.equal(due(idea), undefined);
+  answer = '{"due":null}';
+  const parked = add('A shed with a green roof', { list: 'Ideas' });
+  assert.equal(await fillTask(deps, parked, ['tags', 'due']), undefined);
+  assert.equal(due(parked), undefined);
+
+  // The model out of room, unreadable, or throwing: still the fallback.
+  for (const failure of [undefined, 'Sure! Saturday sounds good.', new Error('cli crashed')]) {
+    answer = failure;
+    const t = add('Take the bins out');
+    assert.deepEqual(await fillTask(deps, t, ['list', 'tags', 'due']), ['due'], String(failure));
+    assert.equal(due(t), '2026-12-19');
+  }
+  // A day that doesn't exist is no date: the fallback.
+  answer = '{"due":"2026-02-30"}';
+  const odd = add('Fix the fence');
+  await fillTask(deps, odd, ['due']);
+  assert.equal(due(odd), '2026-12-19');
+
+  // A date set meanwhile stays, and so does one set when it was saved.
+  answer = '{"due":null}';
+  const mine = add('Book the van');
+  store.update(mine.id, { due: '2027-01-05', by: 'you' });
+  assert.equal(await fillTask(deps, mine, ['list', 'tags', 'due']), undefined);
+  assert.equal(due(mine), '2027-01-05');
+  const picked = add('Pay the window cleaner', { due: '2026-12-22', autoFields: ['list', 'tags'] });
+  assert.equal(await fillTask(deps, picked, ['list', 'tags']), undefined);
+  assert.equal(due(picked), '2026-12-22');
+
+  // A project's task, or the setting off, keeps the plain rule: no date
+  // unless the words name one, and a failed model changes nothing.
+  const work = add('Tidy the uploader logs', { projectId: 'p1' });
+  assert.equal(await fillTask(deps, work, ['list', 'tags', 'due']), undefined);
+  assert.doesNotMatch(systems.at(-1)!, /always a date/);
+  assert.equal(due(work), undefined);
+  on = false;
+  const off = add('Mow the lawn');
+  assert.equal(await fillTask(deps, off, ['list', 'tags', 'due']), undefined);
+  assert.equal(due(off), undefined);
+  answer = new Error('cli crashed');
+  await assert.rejects(fillTask(deps, add('Wash the car'), ['due']), /cli crashed/, 'with nothing to fall back on, a throw goes to main.ts as before');
 });
 
 test('activity uploads with the change once, even across an offline restart', async () => {
@@ -996,6 +1151,16 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });
   assert.deepEqual(store.pendingCloses('th2'), []);
+  // Asked by the user to close it, the agent's done is done: nothing waits
+  // on the thread, whether or not one was waiting already.
+  const errand = store.create({ projectId: 'p1', title: 'Go into Jaycar', by: 'you' });
+  assert.equal(store.update(errand.id, { state: 'done', by: 'agent', addThread: 'th3', userAsked: true }).state, 'done');
+  const box = store.create({ projectId: 'p1', title: 'Collect the box', by: 'you' });
+  done(box.id, 'th3');
+  assert.equal(store.waitingWhy('th3'), 'A task of his closes when he archives this.');
+  assert.equal(store.update(box.id, { state: 'done', by: 'agent', addThread: 'th3', userAsked: true }).state, 'done');
+  assert.equal(store.waitingWhy('th3'), undefined);
+  assert.equal(store.doneTasks('th3'), undefined);
   const plain = make({}).store;
   const t = plain.create({ projectId: 'p1', title: 'Old way', by: 'you' });
   assert.equal(plain.update(t.id, { state: 'done', addThread: 'th1' }).state, 'done');
@@ -1045,6 +1210,21 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');
   }
+});
+
+test("the Tasks brief names the tasks in the user's message, so a chip alone is enough to go on", () => {
+  const { store } = make({ workspace: true });
+  const task = store.create({ projectId: 'p1', title: 'Decide on hooks', by: 'you' });
+  const text = `[#${task.number} Decide on hooks](task:${task.id}) let's settle this, and [#9 Gone](task:t_0000000000)`;
+  const brief = store.threadBrief('new', text) ?? '';
+  assert.match(brief, new RegExp(`Tasks named in this message: ${task.id} \\(#${task.number}, todo\\)\\. Read each with list_tasks task\\.`));
+  assert.doesNotMatch(brief, /t_0000000000/);
+  // Once the thread is linked to it, it's named once, as linked.
+  store.update(task.id, { addThread: 'new' });
+  const linked = store.threadBrief('new', text) ?? '';
+  assert.equal(linked.split(task.id).length, 2);
+  assert.doesNotMatch(linked, /named in this message/);
+  assert.doesNotMatch(store.threadBrief('new') ?? '', /named in this message/);
 });
 
 test('deleting a task takes it and its subtasks out for good, here and in Convex, even offline across a restart', async () => {
@@ -1123,4 +1303,118 @@ test('the Tasks badge counts overdue, due-today and urgent open tasks once each,
   // A time is the local day it falls on.
   const at = new Date(2026, 11, 24, 23, 30);
   assert.equal(dueDay(at.toISOString()), '2026-12-24');
+});
+
+// docs/protocol/task-workspace.md, "Saved views (desktop)": tasks.parseView.
+test("a saved view's sentence becomes a filter the model can't stretch past the contract", async () => {
+  const ctx = {
+    projects: [{ id: 'p1', title: 'Threadbear' }, { id: 'p2', title: 'Garden' }],
+    lists: listViewLists(['Backlog', 'errands', undefined, 'Errands']),
+    tags: ['weekend', 'video'],
+    tagExamples: { weekend: ['Put up the pegboard wall'] },
+  };
+  assert.deepEqual(ctx.lists, ['Backlog', 'Up next', 'Ideas', 'errands'], 'the standard lists and the user\'s own, once each');
+  let answer: string | undefined;
+  const calls: { system?: string; prompt: string; strong?: boolean }[] = [];
+  const deps: ViewParseDeps = {
+    generate: async (p) => (calls.push(p), answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'opus' }),
+    log: nullLogger,
+    context: () => ctx,
+  };
+
+  // A good answer, fenced, comes back as it was.
+  answer = '```json\n{"name":"Urgent, no due date","filter":{"all":[{"field":"priority","op":"is","values":["urgent","high"]},{"field":"due","op":"is","values":["none"]}]},"sort":"priority","group":null,"unused":[]}\n```';
+  assert.deepEqual(await parseView(deps, 'hi priority no do date'), {
+    view: { name: 'Urgent, no due date', filter: { all: [{ field: 'priority', op: 'is', values: ['urgent', 'high'] }, { field: 'due', op: 'is', values: ['none'] }] }, sort: 'priority' },
+    unused: [],
+  });
+  assert.equal(calls[0].strong, true, 'Opus reads it, as the New task box is filled');
+  assert.match(calls[0].prompt, /hi priority no do date/);
+  assert.match(calls[0].system ?? '', /^p1: Threadbear$/m);
+  assert.match(calls[0].system ?? '', /^Lists: Backlog, Up next, Ideas, errands$/m);
+  assert.match(calls[0].system ?? '', /- weekend: "Put up the pegboard wall"/);
+  assert.match(calls[0].system ?? '', /- video$/m);
+  assert.equal(buildViewSystem(ctx), calls[0].system);
+
+  // Unknown fields and ops, bad values and unknown ids are dropped; a
+  // clause left with nothing goes; names and lists are matched without case.
+  answer = JSON.stringify({
+    name: '"Bugs in Threadbear."',
+    filter: { all: [
+      { field: 'colour', op: 'is', values: ['red'] },
+      { field: 'kind', op: 'contains', values: ['bug'] },
+      { field: 'kind', op: 'is', values: ['bug', 'bugs', 7] },
+      { field: 'project', op: 'is', values: ['p1', 'p9', 'Threadbear'] },
+      { field: 'project', op: 'isNot', values: ['nope'] },
+      { field: 'list', op: 'isNot', values: ['backlog', 'Someday'] },
+      { field: 'tag', op: 'is', values: ['#Weekend', 'made-up'] },
+      { field: 'due', op: 'is', values: ['2026-12-20'] },
+      { field: 'title', op: 'is', values: ['x'.repeat(201)] },
+      { field: 'status', op: 'is', values: 'done' },
+      'not a clause',
+    ] },
+    sort: 'size',
+    group: 'project',
+    extra: true,
+    unused: ['sorted by size', '', 3, 'sorted by size', ...Array.from({ length: 12 }, (_, i) => `part ${i} ${'y'.repeat(200)}`)],
+  });
+  const got = await parseView(deps, 'bugs in thread bare');
+  assert.deepEqual(got.view, {
+    name: 'Bugs in Threadbear',
+    filter: { all: [
+      { field: 'kind', op: 'is', values: ['bug'] },
+      { field: 'project', op: 'is', values: ['p1'] },
+      { field: 'list', op: 'isNot', values: ['Backlog'] },
+      { field: 'tag', op: 'is', values: ['weekend'] },
+    ] },
+    group: 'project',
+  });
+  assert.equal(got.unused[0], 'sorted by size', 'unused passed on, once each');
+  assert.equal(got.unused.length, 8, 'and capped');
+  assert.ok(got.unused.every((u) => u.length <= 120));
+  assert.equal(got.reason, undefined);
+
+  // Over the caps: 12 clauses of 20 values, a 40-character name cut at a word.
+  answer = JSON.stringify({ name: 'A very long name for a view that keeps going on and on', filter: { all: Array.from({ length: 15 }, () => ({ field: 'title', op: 'is', values: Array.from({ length: 25 }, (_, i) => `w${i}`) })) } });
+  const capped = (await parseView(deps, 'lots')).view!;
+  assert.equal(capped.filter.all.length, 12);
+  assert.equal(capped.filter.all[0].values.length, 20);
+  assert.equal(capped.name, 'A very long name for a view that keeps');
+  assert.deepEqual((await parseView(deps, 'lots')).unused, [], 'no unused key reads as none');
+
+  // A name it can't use is made from the sentence.
+  answer = '{"name":7,"filter":{"all":[{"field":"due","op":"is","values":["overdue"]}]}}';
+  assert.equal((await parseView(deps, 'overdue stuff')).view?.name, 'Overdue stuff');
+
+  // Nothing usable: no view, a reason, and what it couldn't use.
+  answer = '{"name":"Cats","filter":{"all":[{"field":"tag","op":"is","values":["cats"]}]},"unused":["about cats"]}';
+  assert.deepEqual(await parseView(deps, 'about cats'), { unused: ['about cats'], reason: 'Nothing in that could be made into a filter.' });
+
+  // An unreadable reply, a model out of room, and no model at all.
+  answer = 'Sure! Here is your view: high priority';
+  assert.deepEqual(await parseView(deps, 'high priority'), { unused: [], reason: "The model's answer couldn't be read." });
+  answer = '[1, 2]';
+  assert.equal((await parseView(deps, 'high priority')).view, undefined);
+  answer = undefined;
+  const out = await parseView(deps, 'high priority');
+  assert.equal(out.view, undefined);
+  assert.match(out.reason ?? '', /no room/);
+  assert.deepEqual(await parseView({ ...deps, generate: undefined }, 'high priority'), { unused: [], reason: 'No model is set up on this runner to read that.' });
+  assert.equal(readViewAnswer({ filter: { all: [] }, group: 'status' }, 'by status', ctx).view?.group, 'status', 'a grouping alone is a view');
+});
+
+test('tasks.parseView refuses empty or overlong text, says when there is no model, and is unknown with Tasks off', async () => {
+  const { store } = make({ workspace: true });
+  const seen: string[] = [];
+  const rpc = taskMethods(store, { parseView: async (text) => (seen.push(text), { view: { name: 'High', filter: { all: [{ field: 'priority', op: 'is' as const, values: ['high'] }] } }, unused: [] }) });
+  assert.deepEqual(await rpc['tasks.parseView']({ text: '  high priority ' }), { view: { name: 'High', filter: { all: [{ field: 'priority', op: 'is', values: ['high'] }] } }, unused: [] });
+  assert.deepEqual(seen, ['high priority']);
+  for (const text of ['', '   ', 'x'.repeat(501), 7, undefined]) {
+    await assert.rejects(async () => rpc['tasks.parseView']({ text }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.badParams);
+  }
+  assert.equal(store.list().length, 0, 'it changes nothing');
+  assert.deepEqual(await taskMethods(store)['tasks.parseView']({ text: 'high' }), { unused: [], reason: 'No model is set up on this runner to read that.' });
+  for (const off of [make({ workspace: false }).store, make({ on: false, workspace: true }).store]) {
+    await assert.rejects(async () => taskMethods(off, { parseView: async () => ({ unused: [] }) })['tasks.parseView']({ text: 'high' }), (e: unknown) => e instanceof RpcError && e.code === ErrorCode.methodNotFound);
+  }
 });

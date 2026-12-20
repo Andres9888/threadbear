@@ -308,6 +308,8 @@ pub struct Threadbear {
     /// connectors_panel.rs: the two were panels until 11 Dec 2026).
     pub(crate) runners_panel: crate::runners_panel::RunnersPanelState,
     pub(crate) updates_panel: crate::updates_panel::UpdatesPanelState,
+    /// The left bar's Edit left bar popover, while it's open (left_bar.rs).
+    pub(crate) left_bar: crate::left_bar::LeftBarState,
     pub(crate) connectors_panel: crate::connectors_panel::ConnectorsPanelState,
     /// Each thread's slash commands, for the composer's palette.
     pub(crate) slash: crate::slash_palette::SlashState,
@@ -773,6 +775,7 @@ impl Threadbear {
             remote: Default::default(),
             runners_panel: Default::default(),
             updates_panel: Default::default(),
+            left_bar: Default::default(),
             connectors_panel: Default::default(),
             slash: Default::default(),
             move_sheet: None,
@@ -3290,6 +3293,7 @@ impl Render for Threadbear {
         // below (a live page in the transcript drew over the viewer: Gemini's
         // review, 19 Nov).
         let tour = self.updates_panel.tour.is_open();
+        let intro = self.tour.tour.is_on() || self.hello.at.is_some();
         let pages = {
             let side = self.side.read(cx);
             crate::web_panels::sweeper(
@@ -3298,15 +3302,18 @@ impl Render for Threadbear {
                 self.share_popover.is_some()
                     || self.anything.is_some()
                     || side.viewer.is_open()
-                    || tour,
+                    || tour
+                    || intro,
             )
         };
         // Videos and PDFs in the system's views the same way (media_view.rs),
         // hidden under the picture viewer and the pane's own menus too.
         let media = {
             let side = self.side.read(cx);
-            let everything =
-                self.share_popover.is_some() || self.anything.is_some() || side.viewer.is_open();
+            let everything = self.share_popover.is_some()
+                || self.anything.is_some()
+                || side.viewer.is_open()
+                || intro;
             let menus = self
                 .open_menu_at()
                 .into_iter()

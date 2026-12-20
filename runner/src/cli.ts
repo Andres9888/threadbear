@@ -30,6 +30,7 @@ import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
 import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
+import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
 import { untrustedGit } from './safe-git.ts';
@@ -88,6 +89,9 @@ const OPTIONS = {
   last: { type: 'string' },
   tools: { type: 'boolean' },
   out: { type: 'string' },
+  // tb archive build
+  period: { type: 'string' },
+  keep: { type: 'string' },
   now: { type: 'boolean' },
   force: { type: 'boolean' },
   resume: { type: 'string' },
@@ -135,6 +139,10 @@ const HELP = `tb: talk to the Threadbear runner
   tb snooze <threadId> <ISO time or 30m, 2h, 1d, or restart>
   tb archive <threadId>      tb unarchive <threadId> [--wrong-hide]
   tb archive limits [<size>|default]  the archive's text limit in Convex (the main Mac's to set, e.g. 10G)
+  tb archive build [--period <date>] [--keep <dir>]
+                                  a trial build of the archive's index segments (every period with a change, or
+                                  the one holding the date): sizes and timings, never the text. Nothing is
+                                  uploaded; --keep keeps the files in that folder
   tb move <threadId> <folder>
   tb move <threadId> --to <runner> [--cwd DIR] [--account ID] [--preview]
                                   moves the thread whole to another of your machines
@@ -237,7 +245,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   approve: [],
   answer: [],
   snooze: [],
-  archive: [],
+  archive: ['period', 'keep'],
   unarchive: ['wrong-hide'],
   move: ['to', 'cwd', 'account', 'preview', 'json'],
   delete: [],
@@ -879,6 +887,15 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         console.log(formatArchiveLimits(r.limits));
         return 0;
       }
+      if (cmd === 'archive' && args[0] === 'build') {
+        const at = typeof f.period === 'string' ? Date.parse(f.period) : undefined;
+        if (args[1] !== undefined || (at !== undefined && !Number.isFinite(at))) throw new Error('usage: tb archive build [--period <date, e.g. 2026-11-03>] [--keep <dir>]');
+        const keep = typeof f.keep === 'string' ? path.resolve(f.keep) : undefined;
+        const r = await client.call<{ build: BuildResult }>('archive.build', { ...(at !== undefined ? { at } : {}), ...(keep ? { keep } : {}) });
+        console.log(formatBuild(r.build));
+        return buildExit(r.build);
+      }
+      if ((f.period !== undefined || f.keep !== undefined) && cmd === 'archive') throw new Error('--period and --keep go with tb archive build');
       const id = await resolveId(client, args[0]);
       if (cmd === 'archive') notSelf(id, STOPS_SELF);
       // Run from a thread (its agent), it's the agent archiving or bringing

@@ -173,6 +173,12 @@ public struct PhoneTaskActivity: Codable, Sendable, Identifiable {
     public var by: String
     public var body: String
     public var createdAt: String
+    /// The thread the change came from.
+    public var threadId: String?
+    /// The agent's provider and model, on an agent's change
+    /// (docs/protocol/task-workspace.md); none on older entries.
+    public var provider: String?
+    public var model: String?
 }
 
 public struct PhoneActivityPage: Codable, Sendable {

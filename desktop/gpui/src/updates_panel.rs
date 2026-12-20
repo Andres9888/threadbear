@@ -716,7 +716,8 @@ impl Threadbear {
                 cx.notify();
             }))
             .child(line)
-            .children(button.map(|b| h_flex().child(b)));
+            .children(button.map(|b| h_flex().child(b)))
+            .child(self.left_bar_popover_foot(threadbear_core::left_bar::Button::Updates, cx));
         // Beside the button, whatever its width (it has its name under it in
         // a tall enough window), its foot level with the button's, kept in
         // the window.

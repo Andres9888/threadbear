@@ -684,9 +684,12 @@ export const worktreesPart = {
     };
   },
 
+  // A thread's chips: its patches', its worktree's Land, and while a
+  // council it asked for runs, that council's two (runner/council.ts).
   actionsOf(this: Runner, st: ThreadState, set: PatchSet): Action[] {
     const land = this.worktreeAction(st.rec);
-    return land ? [...set.actions, land] : set.actions;
+    const council = this.councilChips(st);
+    return land || council.length ? [...set.actions, ...(land ? [land] : []), ...council] : set.actions;
   },
 
   // Commit-pinned landing requested by a thread below Full access (`tb land`

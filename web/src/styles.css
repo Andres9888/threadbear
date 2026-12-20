@@ -528,18 +528,19 @@ a.thread-chip:hover { text-decoration: underline; }
 /* Desktop footer row: 11px faint, height 27px */
 .meta { height: 27px; display: flex; align-items: center; font-size: 11px; color: var(--faint); }
 /* "5 min later · Codex answered": a thin rule with the wait in the middle. */
-/* Notes: Threadbear's own notes, the wait between turns and a schedule's folded
-   message, each a pill on a hairline across the column (note-pill.tsx, the
+/* Notes: Threadbear's own notes, the wait between turns and a schedule's
+   message to the thread, each a pill on a hairline across the column (note-pill.tsx, the
    Mac's rows/note.rs). An opening one's line bends down round a box tinted by
    its kind, the pill sitting on its top edge. Pill 26px high, box radius 14. */
 .note-row { --tint: var(--note-other); padding: 21px 0 15px; transition: padding-bottom 0.35s cubic-bezier(0.34, 1.4, 0.64, 1); }
 .note-row.open { padding-bottom: 19px; }
 .note-row.k-hibernate, .note-row.k-schedule { --tint: var(--note-hibernate); }
 .note-row.k-wake { --tint: var(--note-wake); }
-.note-row.k-inbox { --tint: var(--note-inbox); }
+/* A schedule's message, blue as the inbox (Mike, 19 Dec 2026, review 8e97aa7f). */
+.note-row.k-inbox, .note-row.k-message { --tint: var(--note-inbox); }
 .note-row.k-login { --tint: var(--note-login); }
 .note-row.k-folder { --tint: var(--note-folder); }
-.note-row.k-outside { --tint: var(--note-outside); }
+.note-row.k-outside, .note-row.k-lifted { --tint: var(--note-outside); }
 .note-row.warn { --tint: var(--note-warning); }
 .note-seam { position: relative; border: 1px solid transparent; border-top-color: var(--line); border-radius: 0; transition: border-color 0.35s, border-radius 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.35s; }
 .note-row.open .note-seam { border-color: color-mix(in srgb, var(--tint) 32%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--tint) 4.5%, transparent); }
@@ -575,7 +576,19 @@ button.note-pill:hover { background: var(--fill); }
 .note-row.open .note-in > :nth-child(1) { transition-delay: 0.08s; }
 .note-row.open .note-in > :nth-child(2) { transition-delay: 0.16s; }
 .note-full { margin: 0; font-size: 12.5px; line-height: 19px; color: color-mix(in srgb, var(--text) 80%, transparent); overflow-wrap: anywhere; }
-.note-facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 10px 0 0; }
+/* A schedule's message in its box: the message as a reply's words. */
+.note-msg { color: var(--text); }
+.note-below { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; margin-top: 10px; }
+.note-facts { flex: 1 1 200px; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; }
+/* What can be done about it now, bottom right (the Mac's note_box); the first
+   tinted. On a narrow screen they go under the facts, still on the right. */
+.note-acts { flex: none; margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.note-act { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 0; border-radius: 7px; background: var(--fill); font: inherit; font-size: 12px; line-height: 17px; color: var(--text); cursor: pointer; white-space: nowrap; }
+.note-act:first-child { background: color-mix(in srgb, var(--tint) 22%, transparent); }
+.note-act:hover:not(:disabled) { opacity: 0.85; }
+.note-act:disabled { cursor: default; opacity: 0.6; }
+.note-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.note-act .spinner { width: 10px; height: 10px; }
 .note-fact { min-width: 0; max-width: 280px; }
 .note-fact dt { font-size: 10.5px; line-height: 15px; color: var(--faint); }
 .note-fact dd { margin: 0; font-size: 12px; line-height: 17px; color: color-mix(in srgb, var(--text) 90%, transparent); overflow-wrap: anywhere; }
@@ -1107,10 +1120,31 @@ a.lab-review-head:hover { color: var(--muted); }
 .task-history header .muted { flex: 1; }
 .task-history h2 { margin: 10px 0; }
 .task-history .history-filter { border-top: 1px solid var(--line); margin: 20px 0 6px; padding: 14px 0; }
-.task-history article { border-left: 2px solid var(--line); margin-left: 5px; padding: 8px 12px; color: var(--muted); }
-.task-history time { margin-left: 8px; font-size: 11px; color: var(--muted); }
-.task-history .comment { border-color: var(--accent); background: var(--card-bg); color: var(--text); }
 .task-history p { margin: 5px 0 8px; white-space: pre-wrap; }
+/* The activity timeline, as the Mac's drawer: a mark on a rail, a sentence, the comment under it. */
+.activity-rail { list-style: none; margin: 6px 0 0; padding: 0; }
+.activity-turn { display: flex; gap: 9px; position: relative; padding-bottom: 14px; }
+.activity-turn:not(:last-child)::before { content: ''; position: absolute; left: 10px; top: 22px; bottom: 0; width: 1px; background: var(--line); }
+.activity-mark { flex: none; display: grid; place-items: center; width: 21px; height: 21px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); background: var(--fill); color: var(--muted); }
+.task-history .activity-mark svg { width: 11px; height: 11px; }
+.task-history .activity-turn.logo .activity-mark svg { width: 12px; height: 12px; color: var(--text); }
+.activity-mark .task-mark { width: 11px; height: 11px; box-sizing: border-box; }
+.activity-body { flex: 1; min-width: 0; padding-top: 1px; }
+.activity-head { display: flex; align-items: flex-start; gap: 6px; }
+.task-history .activity-words { flex: 1; min-width: 0; margin: 0; color: var(--muted); line-height: 1.5; white-space: normal; }
+.activity-words strong { color: var(--text); font-weight: 600; }
+.activity-words .faint { color: var(--faint); }
+.activity-value { padding: 0 6px; border-radius: 5px; color: var(--text); background: var(--fill); }
+.activity-value.blue { color: var(--accent); background: var(--accent-soft); }
+.activity-value.green { color: var(--added-text); background: var(--added-bg); }
+.activity-value.red { color: var(--removed-text); background: var(--removed-bg); }
+.activity-value.orange { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.activity-value.faint { color: var(--muted); }
+.activity-head a { flex: none; line-height: 1.5; }
+.task-history .activity-head time { flex: none; font-size: 12px; line-height: 1.5; color: var(--faint); font-variant-numeric: tabular-nums; }
+.activity-comment { margin-top: 6px; padding: 10px; border-radius: 10px; background: var(--hover); color: var(--text); }
+.task-history .activity-comment p { margin: 0; }
+.activity-comment a { display: inline-block; margin-top: 6px; font-size: 12px; }
 .task-history form { margin-top: 20px; text-align: right; }
 .task-history textarea { display: block; width: 100%; margin-bottom: 6px; resize: vertical; }
 @media (max-width: 760px) {

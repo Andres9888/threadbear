@@ -178,16 +178,9 @@ all meet. So:
   update to main (cut to fit from a runner key, dropped from a box's), which
   the main key reads the same way and fixes on the main Mac
   (docs/dev-tools.md).
-- Since API 132 it also takes `screen`, `{ state, needs?, message?, host? }`,
-  the runner's own screen (experiment runnerScreens, runner/src/screen.ts;
-  docs/protocol/types.md, `RunnerScreen`): a state it doesn't know drops the
-  whole field, `needs` keeps only `screen` and `input`, `message` is cut to
-  200 bytes, `host` kept only as a DNS name of at most 253 bytes and (from
-  API 133) `port` only as a whole number from 1 to 65535. Never
-  refused, like the rest of a runner key's heartbeat. `sync:runnersList` and
-  `sync:otherRunnersList` return it, and `relay:queueCommand` takes the
-  `screen.set` and `screen.token` calls (docs/protocol/runners.md, "A
-  runner's screen").
+- It also takes `screen` (API 132 and 133, the runner screens experiment,
+  taken out on 19 Dec 2026), so an older runner's heartbeat isn't refused,
+  and drops it: it isn't kept or listed any more.
 - `convex/version.ts` has `API_VERSION`, returned by `sync:heartbeat` and
   `phone:me`. Bump it when a client starts relying on something new, along
   with `BACKEND_API_VERSION` in `runner/src/sync.ts` (a unit test keeps them
@@ -406,7 +399,9 @@ phone names must be one that has heartbeated (or `"any"`), else
   once the runner has finished it.
 - `phone:update({ token, threadId, change })` where `change` is one of
   `{ snooze: { until?, untilRestart? } }`, `{ wake: true }`, `{ archive:
-  true }`, `{ unarchive: true }`, `{ markSeen: true }`, `{ title }`,
+  true }`, `{ unarchive: true, verdict? }` (API 156: `verdict:
+  "shouldHaveShown"`, Quiet inbox's "Should've shown me" from an archive
+  note's button), `{ markSeen: true }`, `{ title }`,
   `{ star }`, or (API 107) `{ accountId?, poolId?, provider?, model?,
   effort? }`.
 - `phone:setViewing({ token, apnsToken, threadId, open })` (no API number):

@@ -1235,6 +1235,22 @@ test("an agent's archive goes to that runner with by: agent", async () => {
   assert.deepEqual(q.args.args, { archive: true, by: 'agent' });
 });
 
+test("Should've shown me on another runner's thread goes with its verdict to a backend of 156, and without to an older one", async () => {
+  for (const [apiVersion, args] of [
+    [156, { unarchive: true, verdict: 'shouldHaveShown' }],
+    [155, { unarchive: true }],
+  ] as const) {
+    const h = harness({ apiVersion });
+    h.subscribed.add(T);
+    const done = h.relay.call(T, 'threads.update', { threadId: T, archived: false, verdict: 'shouldHaveShown' });
+    await new Promise((r) => setImmediate(r));
+    for (const s of h.subs.get('relay:commandState') ?? []) s.onUpdate({ state: 'done' });
+    await done;
+    const q = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
+    assert.deepEqual(q.args.args, args);
+  }
+});
+
 // Daybreak, 7 Nov 2026 ("Remote Plan first threads silently start with full
 // access"): Relay.create forwarded only ask, full and auto, so a Plan first
 // thread started on another Mac went with no mode and got full access.

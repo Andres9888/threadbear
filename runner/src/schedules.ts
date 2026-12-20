@@ -11,10 +11,8 @@
 // its own file up once, keeps a live copy of the whole table (and a copy on
 // disk for when the backend can't be reached), and sends only its own,
 // each run taken with a claim first so it's sent once.
-import { experimentOn } from './experiments.ts';
-import { screensOn, withScreens } from './runner-screens.ts';
-import type { ScreenInfo } from './screen.ts';
 import { CheckRefused, type CheckCard } from './patch-trust.ts';
+import { withoutOwnerSaid } from './owner-said.ts';
 import { type KeptCheck, CHECK_TIMEOUT_MS, checkLimitMs, checkOutcome, checkRunningElsewhere, checksRunningElsewhere, clearCheckRunning, dropKeptCheck, HELD_EXTRA, HELD_SKIP, heldToldAbout, keepCheck, markCheckRunning, MAX_CHECK_CHARS, MAX_CHECK_TIMEOUT_SECS, noteHeldTold, readKeptCheck, runCheck, type CheckResult } from './schedule-check.ts';
 import { forbiddenText } from './sync.ts';
 import fs from 'node:fs';
@@ -59,7 +57,7 @@ export type StoredSchedule = ScheduleRecord & { runnerId: string; whenText: stri
 // answers with (docs/protocol.md, RunnerInfo).
 // version, release, startedAt and draining are what each runner's heartbeat
 // last said (sync.ts), for the app's Settings > Runners.
-export type BackendRunner = { id: string; name: string; lastSeenAt?: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: ScreenInfo };
+export type BackendRunner = { id: string; name: string; lastSeenAt?: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean };
 export type RunnerInfo = {
   id: string;
   name: string;
@@ -71,10 +69,6 @@ export type RunnerInfo = {
   release?: string;
   startedAt?: string;
   draining?: boolean;
-  // Its screen's web address, from this runner's runner.json (runner-screens.ts).
-  screenUrl?: string;
-  // The screen Threadbear sets up on it (screen.ts), with runnerScreens on.
-  screen?: ScreenInfo;
 };
 // This runner, as runners.list has it first.
 type SelfRunner = { id: string; name: string; icon?: string; version?: string; release?: string; startedAt?: string };
@@ -277,7 +271,6 @@ export class Scheduler {
   private unlisten?: () => void;
   // This runner, as the backend knows it (sync.runnerId and its name).
   private self: SelfRunner;
-  private screens?: { self(): ScreenInfo | undefined; other(runnerId: string, sent: ScreenInfo | undefined, lastSeenAt?: number): ScreenInfo | undefined };
   // Whether this runner has a backend to attach to at all (sync is on).
   // Without one a backend copy on disk is taken back as the runner's own.
   private syncOn: boolean;
@@ -321,7 +314,8 @@ export class Scheduler {
   private activatingLoaded = false;
   // Schedule checks (schedule-check.ts).
   private home: string;
-  private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
+  private check: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number; ownerVoice?: boolean }) => Promise<CheckResult>;
+  private ownerVoice?: { listed(scheduleId: string): boolean; line(scheduleId: string, words: string[], block: string, at: number): string };
   // Local runs waiting on their check or send, so a tick doesn't start another.
   private checking = new Set<string>();
   private sending = new Set<string>();
@@ -379,22 +373,23 @@ export class Scheduler {
     outsideElsewhere?: (threadId: string) => string | undefined;
     self?: SelfRunner;
     syncOn?: boolean;
-    runCheck?: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number }) => Promise<CheckResult>;
+    runCheck?: (p: { command: string; cwd: string; home: string; scheduleId: string; timeoutMs?: number; ownerVoice?: boolean }) => Promise<CheckResult>;
+    // Schedules the user listed as hearing their own voice (owner-said.ts):
+    // whether this is one, and the signed line for the words its check
+    // matched, to go under that check's output `block`.
+    ownerVoice?: { listed(scheduleId: string): boolean; line(scheduleId: string, words: string[], block: string, at: number): string };
     // Box mode (box-mode.ts): this runner keeps no schedules at all. Every
     // way in that would make, change or run one throws this, and nothing
     // here ever arms a timer, runs a check or touches schedules.json.
     refuse?: string;
     // Where a move of the thread has got to (moves.ts MoveState), while it's moving from here.
     moving?: (threadId: string) => string | undefined;
-    // Runner screens (screen.ts): this Mac's, and another's as its
-    // heartbeat said it (or fresher), for runners.list.
-    screens?: { self(): ScreenInfo | undefined; other(runnerId: string, sent: ScreenInfo | undefined, lastSeenAt?: number): ScreenInfo | undefined };
   }) {
-    this.screens = deps.screens;
     this.refuse = deps.refuse;
     this.runner = deps.runner;
     this.home = deps.home;
     this.check = deps.runCheck ?? runCheck;
+    this.ownerVoice = deps.ownerVoice;
     this.self = deps.self ?? { id: 'runner', name: 'this Mac' };
     this.syncOn = deps.syncOn ?? false;
     this.elsewhere = deps.elsewhere ?? (() => false);
@@ -878,8 +873,7 @@ export class Scheduler {
   start(): void {
     if (this.refuse) return;
     const saved = readJsonSync<{ version?: number; schedules?: ScheduleRecord[]; history?: ScheduleHistory[] }>(this.file);
-    const logRuns = experimentOn(this.home, 'scheduleRunLog');
-    if (logRuns && Array.isArray(saved?.history)) {
+    if (Array.isArray(saved?.history)) {
       for (const entry of saved.history) {
         if (entry && Array.isArray(entry.runs)) {
           const runs = entry.runs.filter((r) => typeof r?.at === 'string' && typeof r.outcome === 'string').slice(0, MAX_HISTORY);
@@ -901,7 +895,7 @@ export class Scheduler {
         delete s.runRequestedAt;
       }
       this.setItem(s.id, s);
-      if (logRuns) this.rememberOutcome(s);
+      this.rememberOutcome(s);
       // The backend's copy from last time: one missing from its first
       // snapshot now was deleted while this runner was away.
       if (copy && this.syncOn) this.shown.add(s.id);
@@ -1120,11 +1114,8 @@ export class Scheduler {
   /** runners.list: this runner first, then the backend's others by name. */
   async runners(): Promise<RunnerInfo[]> {
     const { id, name, icon, version, release, startedAt } = this.self;
-    // A runner's screen only with the experiment on here (runner-screens.ts).
-    const screens = this.screens && screensOn(this.home) ? this.screens : undefined;
-    const myScreen = screens?.self();
-    const me: RunnerInfo = { id, name, ...(icon ? { icon } : {}), online: true, self: true, ...(version ? { version } : {}), ...(release ? { release } : {}), ...(startedAt ? { startedAt } : {}), ...(myScreen ? { screen: myScreen } : {}) };
-    if (!this.backend) return withScreens(this.home, [me]);
+    const me: RunnerInfo = { id, name, ...(icon ? { icon } : {}), online: true, self: true, ...(version ? { version } : {}), ...(release ? { release } : {}), ...(startedAt ? { startedAt } : {}) };
+    if (!this.backend) return [me];
     const now = this.clock.now();
     // Only the main key lists every runner (docs/protocol/keys.md, "Runner keys"):
     // on a runner key, this runner is the only one there is.
@@ -1132,30 +1123,26 @@ export class Scheduler {
     try {
       all = await this.backend.runners();
     } catch (e) {
-      if (forbiddenText(e)) return withScreens(this.home, [me]);
+      if (forbiddenText(e)) return [me];
       throw e;
     }
     for (const r of all) this.learn(r);
     const others = all
       .filter((r) => r.id !== this.self.id && r.lastSeenAt !== undefined && now - r.lastSeenAt < FORGET_MS)
-      .map((r) => {
-        const screen = screens?.other(r.id, r.screen, r.lastSeenAt);
-        return {
-          id: r.id,
-          name: r.name,
-          ...(r.icon ? { icon: r.icon } : {}),
-          online: r.lastSeenAt !== undefined && now - r.lastSeenAt < ONLINE_MS,
-          ...(r.lastSeenAt !== undefined ? { lastSeenAt: new Date(r.lastSeenAt).toISOString() } : {}),
-          self: false,
-          ...(r.version ? { version: r.version } : {}),
-          ...(r.release ? { release: r.release } : {}),
-          ...(r.startedAt ? { startedAt: r.startedAt } : {}),
-          ...(r.draining ? { draining: true } : {}),
-          ...(screen ? { screen } : {}),
-        };
-      })
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        ...(r.icon ? { icon: r.icon } : {}),
+        online: r.lastSeenAt !== undefined && now - r.lastSeenAt < ONLINE_MS,
+        ...(r.lastSeenAt !== undefined ? { lastSeenAt: new Date(r.lastSeenAt).toISOString() } : {}),
+        self: false,
+        ...(r.version ? { version: r.version } : {}),
+        ...(r.release ? { release: r.release } : {}),
+        ...(r.startedAt ? { startedAt: r.startedAt } : {}),
+        ...(r.draining ? { draining: true } : {}),
+      }))
       .sort((a, b) => a.name.localeCompare(b.name));
-    return withScreens(this.home, [me, ...others]);
+    return [me, ...others];
   }
 
   // An id or a name from runners.list, as an id.
@@ -1248,7 +1235,6 @@ export class Scheduler {
 
   listHistory(id: string): Outcome[] {
     const rec = this.mustGet(id);
-    if (!experimentOn(this.home, 'scheduleRunLog')) return rec.lastRun ? [rec.lastRun] : [];
     return [...this.rememberOutcome(rec)];
   }
 
@@ -1735,7 +1721,7 @@ export class Scheduler {
     this.notMidCheck(rec);
     const res = await this.send(rec, true, this.keptFor(rec), undefined, by);
     if (res.outcome !== 'sent') {
-      if (experimentOn(this.home, 'scheduleRunLog')) this.changed();
+      this.changed();
       throw new RpcError(ErrorCode.other, res.note ?? "Couldn't run it.");
     }
     // A one-off run now has used its time: that slot isn't due again.
@@ -2043,7 +2029,7 @@ export class Scheduler {
       if (live.at === slot) this.finish(live);
       return;
     }
-    if (live.nextRunAt === slot && !manual) this.plan(live);
+    if (live.nextRunAt === slot && !manual) this.planAfterRun(live);
   }
 
   // The backend's version of tick: the same runs, each taken with a claim
@@ -2145,7 +2131,7 @@ export class Scheduler {
               return;
             }
             if (rec.at) this.finish(rec);
-            else this.plan(rec);
+            else this.planAfterRun(rec);
             await this.recordRun(rec, res.outcome === 'sent', undefined, slot);
             this.changed();
           }).catch((e) => this.log.warn('could not finish a scheduled send to the old runner', { scheduleId: rec.id, error: String(e) }))
@@ -2158,7 +2144,7 @@ export class Scheduler {
           continue;
         }
         if (rec.at) this.finish(rec);
-        else this.plan(rec);
+        else this.planAfterRun(rec);
         await this.recordRun(rec, res.outcome === 'sent', undefined, slot);
       }
       this.changed();
@@ -2307,10 +2293,13 @@ export class Scheduler {
     } catch {
       // It still runs; another process just can't see it is.
     }
-    const run = this.check({ command, cwd, home: this.home, scheduleId: id, timeoutMs })
+    // Listed now, as the check begins: one added to the list while it runs
+    // isn't vouched for until its next run.
+    const ownerVoice = this.ownerVoice?.listed(id) === true;
+    const run = this.check({ command, cwd, home: this.home, scheduleId: id, timeoutMs, ...(ownerVoice ? { ownerVoice } : {}) })
       .catch((e: unknown) => ({ ok: false as const, output: '', why: String(e) }))
       .then((r) => {
-        const out = checkOutcome(r);
+        const out = checkOutcome(r, ownerVoice ? (words, block) => this.ownerVoice!.line(id, words, block, this.clock.now()) : undefined);
         // Deleted meanwhile: nothing to send it with.
         const now = this.items.get(id);
         if (!now) return 'later' as const;
@@ -2486,7 +2475,7 @@ export class Scheduler {
     const at = this.iso();
     // Only the generated suffix carries new check data, never quoted text
     // in the reminder body. Held notices are delivered only once as well.
-    const preserve = Boolean(checked && 'extra' in checked && (checked.held || checked.extra.endsWith('\n```')));
+    const preserve = Boolean(checked && 'extra' in checked && (checked.held || withoutOwnerSaid(checked.extra).endsWith('\n```')));
     const text = `[Scheduled: "${rec.title}", ${this.whenText(rec)}]\n\n${rec.text}${checked && 'extra' in checked ? checked.extra : ''}`;
     const record = (outcome: 'sent' | 'skipped' | 'failed', threadId?: string, note?: string) => {
       rec.lastRun = { at, outcome, ...(threadId ? { threadId } : {}), ...(note ? { note } : {}) };
@@ -2652,8 +2641,19 @@ export class Scheduler {
       rec.nextRunAt = rec.at;
       return;
     }
-    const t = nextRun(parseCron(rec.cron!), this.clock.now(), rec.timezone ?? this.zone());
-    if (t !== undefined) rec.nextRunAt = new Date(t).toISOString();
+    const nextMs = nextRun(parseCron(rec.cron ?? ''), this.clock.now(), rec.timezone ?? this.zone());
+    if (nextMs !== undefined) rec.nextRunAt = new Date(nextMs).toISOString();
+  }
+
+  // A synced repeat rule or time zone can come back redacted. Only
+  // tolerate that after a run, so an edit or resume still reports it.
+  private planAfterRun(rec: ScheduleRecord): void {
+    try {
+      this.plan(rec);
+    } catch {
+      // plan cleared nextRunAt. The run can now be recorded once.
+      this.log.warn('Cannot schedule another run until the repeat rule or time zone is corrected', { scheduleId: rec.id });
+    }
   }
 
   private finish(rec: ScheduleRecord): void {
@@ -2694,12 +2694,9 @@ export class Scheduler {
     const stored = [...this.items.values()];
     const version = this.mode === 'backend' ? 2 : 1;
     try {
-      const enabled = experimentOn(this.home, 'scheduleRunLog');
-      if (enabled) {
-        for (const id of this.history.keys()) if (!this.items.has(id)) this.history.delete(id);
-        for (const rec of stored) this.rememberOutcome(rec);
-      } else this.history.clear();
-      const history = enabled ? [...this.history.values()] : undefined;
+      for (const id of this.history.keys()) if (!this.items.has(id)) this.history.delete(id);
+      for (const rec of stored) this.rememberOutcome(rec);
+      const history = [...this.history.values()];
       atomicWriteFileSync(this.file, `${JSON.stringify({ version, schedules: stored, history }, null, 2)}\n`);
       this.saveFailed = false;
     } catch (e) {

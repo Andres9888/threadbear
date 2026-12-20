@@ -11,6 +11,13 @@ import Testing
         PhoneMessage(seq: 5, role: .note, text: text, noteCard: card, at: t0)
     }
 
+    @Test func aLiftedHoldIsItsOwnKind() {
+        let lifted = NotePill(note: note("You've written here, so its agent is back.", card: NoteCard(kind: "outside", headline: "Hold lifted")))
+        #expect(lifted.kind == .lifted)
+        let held = NotePill(note: note("An email started this, so it is read-only.", card: NoteCard(kind: "outside", headline: "Held after an email")))
+        #expect(held.kind == .outside)
+    }
+
     @Test func aRunnersCardSaysWhatThePillShows() throws {
         let card = NoteCard(kind: "hibernate", headline: "Hibernating", detail: "until 11:37 am",
                             facts: [NoteFact(label: "At the latest", value: "Fri 18 Dec, 11:37 am"), NoteFact(label: "Empty", value: " ")])
@@ -97,13 +104,48 @@ import Testing
         #expect(!woke.opens)
     }
 
-    @Test func aSchedulesFoldedMessageIsACalendarPill() {
-        let pill = NotePill(schedule: "Watch the docs PR for changes to the review state", gist: "PR #65178 changed: OPEN")
-        #expect(pill.kind == .schedule)
-        #expect(pill.headline == "Watch the docs PR for changes to…")
-        #expect(pill.detail == "PR #65178 changed: OPEN")
-        #expect(!pill.opens)
-        #expect(NotePill(schedule: " ", gist: "x").headline == "Untitled")
+    /// The Mac's `a_schedules_message_says_what_it_is`.
+    @Test func aSchedulesMessageSaysWhatItIs() {
+        let pill = NotePill(schedule: "Check librarian icon sweep", when: "Once, Fri 18 Dec at 18:47", found: nil, message: "\nLook at the sweep.\n")
+        #expect(pill.kind == .message)
+        #expect(pill.headline == "Scheduled message")
+        #expect(pill.detail == "Check librarian icon sweep")
+        #expect(pill.opens)
+        #expect(pill.full == "")
+        #expect(pill.message == "Look at the sweep.")
+        #expect(pill.facts == [NoteFact(label: "Schedule", value: "Check librarian icon sweep"),
+                               NoteFact(label: "Runs", value: "Once, Fri 18 Dec at 18:47")])
+        // What its check found says more than the name, run to run.
+        let found = NotePill(schedule: "Email doorbell", when: "", found: "2 new replies from Seth", message: "")
+        #expect(found.detail == "2 new replies from Seth")
+        #expect(found.facts == [NoteFact(label: "Schedule", value: "Email doorbell")])
+        #expect(NotePill(schedule: " ", when: "", found: nil, message: "").detail == "Untitled")
+        #expect(NotePill(schedule: "T", when: "", found: " ", message: "").detail == "T")
+        // A long name is cut on the pill, whole in the box.
+        let long = NotePill(schedule: "Watch the docs PR for changes to the review state and say when it merges", when: "", found: nil, message: "")
+        #expect(long.detail == "Watch the docs PR for changes to the review state and…")
+        #expect(long.facts.first?.value == "Watch the docs PR for changes to the review state and say when it merges")
+    }
+
+    @Test func aSchedulesMessageRowReadsItsHeader() {
+        let check = PhoneMessage(seq: 5, role: .user, text: "[Scheduled: \"Release build ready\", Every 5 minutes]\n\nCheck the release build.\n\nIts check found this:\n\n```\nBuild 1490 changed: PASSED\t2\t2\t893d05f9\n```", origin: "schedule", at: .now)
+        #expect(check.checkFound == "Build 1490 changed: PASSED")
+        let pill = NotePill(scheduled: check)
+        #expect(pill.detail == "Build 1490 changed: PASSED")
+        #expect(pill.facts == [NoteFact(label: "Schedule", value: "Release build ready"),
+                               NoteFact(label: "Runs", value: "Every 5 minutes")])
+        #expect(pill.message?.hasPrefix("Check the release build.") == true)
+        #expect(pill.message?.contains("[Scheduled:") == false)
+
+        let brief = PhoneMessage(seq: 5, role: .user, text: "[Scheduled: \"Nightly\", Every day at 8:00]\nLook at the build.", origin: "schedule", at: .now)
+        #expect(brief.checkFound == nil)
+        #expect(NotePill(scheduled: brief).detail == "Nightly")
+        // Mike's own words with "Its check found this:" in them aren't a schedule's.
+        #expect(PhoneMessage(seq: 5, role: .user, text: "[Scheduled: \"T\", Every hour]\nIts check found this: x", at: .now).checkFound == nil)
+
+        let bare = NotePill(scheduled: PhoneMessage(seq: 5, role: .user, text: "No header here.", origin: "schedule", at: .now))
+        #expect(bare.detail == "Untitled")
+        #expect(bare.message == "No header here.")
     }
 
     @Test func thePillsTimeIsShortForToday() {

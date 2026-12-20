@@ -932,8 +932,297 @@ stops offering Agent Archive's thread search.
      and `uploadedBy` on text files, `rev` on marks, and uploads of a kind
      (`text` or `index`) counted apart. Nothing new is called by a runner,
      so no version bump.
-   - The rest of piece A (the dirty periods, the segment format and
-     builder), then segments in Convex (API 153), then
+   - Open for piece B: index bytes count against the text limit and a
+     runner key's 300 MiB allowance (as designed), so once indexes exist
+     text is refused before `L`. And with the default now 450 MiB, the
+     free-plan sum (450 MiB of text, 1.1 `L` with the index, the re-send
+     margin, pictures and a move) doesn't hold while a replaced index set
+     and its replacement both exist: piece B decides the ceiling or the
+     order of deletes before it uploads an index.
+   - A3 (19 Dec, API 154): the rest of piece A, the runner's side up to
+     segments on disk. Built:
+     - The segment format (`archive-segment.ts`, writer in
+       `archive-segment-build.ts`) as outlined: 2 KiB dictionary slots
+       read as a 4 KiB window, tokens as FTS5's `unicode61` makes them
+       (a table generated from this SQLite, `archive-tokens.ts`; a test
+       holds it to FTS5 at every code point), cut at 64 characters and
+       128 bytes, a unix minute a posting (clamped into a u32, NaN
+       undated), 8 MiB parts (`PART_BYTES`) up to 256 MiB, up to 4
+       repacks with a new seed and then a failed build. The reader
+       refuses a bad front header, an oversized number or a term count
+       its bytes can't hold before it makes anything for it.
+     - In `index.db`: `ze` on each row (the epoch it's known clean of),
+       the `rows_ts` index, `confirmed` (what Convex says it holds of each
+       thread: through, high, rev, holes), `nums`, and `dirt` by UTC day.
+       Every cause touches its days in its own transaction: an insert at
+       or below the mark, a delete (a file read again, a rewind, a cut, a
+       withhold), a mark moving either way, holes changing, a rev the
+       index hadn't heard of, and an ok for a stretch. A period of
+       plan(now) is dirty when any of its days is, so a midnight or a
+       month end never leaves a period of an old layout to build. Only an
+       answer about this runner's own mark changes `confirmed` (Convex
+       always gives `rev` and `holes` for that, stale answers included,
+       and neither for another runner's); one that leaves out holes
+       leaves them as they were. An existing index opens without a
+       rebuild: the new column and tables are added, the `rows_ts` index
+       is built once at that open, and the first marks read marks every
+       day holding Convex's text dirty.
+     - The build (`archive-build.ts`) keeps one rule, written at its top:
+       a segment holds only text this runner scrubbed and uploaded itself
+       (from the first seq it may send, past a move-in note, as the
+       upload goes by, and only of a thread whose whole file the index
+       has read, as the upload waits for, with nothing owed to Convex: no
+       `redo` or `again` the upload hasn't dropped yet), that Convex still holds as far as it knows when
+       the build ends (up to the mark, in no hole, mixed ones included),
+       checked against every value known and the private set as the main
+       thread knows them when the build ends. One check holds it:
+       `buildMark()`, the values' epochs, the private set and a count of
+       every removal (a row deleted or put again, a newer move-in note,
+       Convex holding less),
+       taken at the snapshot and compared at every slice and at the end,
+       after the main thread has waited out a look at the folders that's
+       due, then swept for private threads and sent its values, in that
+       order, so a build is as fresh as the uploader is when it builds a
+       file. Anything changed aborts the build, which is run again (3
+       tries). Steps 1, 2, 4 and 5, in the index worker a 50 ms slice at
+       a time, one build at a time from its snapshot to its end, into
+       `archive-search/build/` (0700, files 0600), which goes when the
+       build ends however it ends and at the worker's start. A row not
+       known clean of every value known is masked as `chunk()` masks it
+       and, found clean, stamped at `buildGen`, never above. A thread
+       with no number yet is left out and counted; a period with no words
+       writes no segment.
+     - Thread numbers come from `archive:nums`, called only from API 154;
+       against 153 or older nothing is built and `tb status` says so.
+     - Only `tb archive build [--period <date>] [--keep <dir>]` and tests
+       start a build, and a finished build is thrown away with its days
+       still dirty: step 3 (Convex's live segments, `builtRev` is 0 until
+       then) and steps 6 and 7 (the upload, `putSegments`, clearing a
+       built period's days not touched since its snapshot) are piece B's.
+     - Found while building: the outline's "one-step probe" reads two
+       slots, so a term's entry is in its home slot or the next, and
+       the dictionary has one slot more than it hashes into so the last
+       home slot has a next; the dictionary needs no order, so nothing is
+       sorted. A slice stops after the piece of work it's in (a row, 64K
+       characters of its words, a few thousand terms or a megabyte of
+       the segment written out), so it can run over: on a copy of the
+       real index the longest was 84 ms against 50.
+   - A4, fit to run unattended (nothing uploaded or scheduled yet):
+     - Making a thread private (`exclude`) is one transaction, and a
+       thread already out is a no-op; a ready index worker that can't
+       record one ends (lost), so the next one's start records it before
+       anything reads the thread. A start records its exclusions a part
+       per call (`init`, then `initMore`, about 10 s each), so a long list
+       never runs into one call's time limit; nothing is indexed meanwhile.
+       One that fails at every start keeps the index down (failing closed):
+       `tb status` says so and which step, and the log says it once.
+     - Each worker remembers the values it was sent (`valuesKey`).
+     - The rule's (d): a thread is built only if nothing is pending for it
+       anywhere when its period's build ends, and the end CHECKS: it never
+       reads a thread or applies a cut (four rounds of an end that read
+       the files and applied the runner's cuts itself, around the main
+       thread's ordinary path, each found new ways for withheld, cut or
+       secret text to get in). The main thread's flushes go one at a time
+       (at most one waiting); one that throws puts back what it took and
+       fails that try, and one that keeps throwing is tried again at 2 s,
+       doubling to 60 s, and logged once a run of the same error. At the
+       snapshot a thread unsure (dirty, held, or taken by a flush under
+       way), failed, in the backfill or being read for read_thread is left
+       out. At the end: a flush; then `buildSettle`, answered once none of
+       the snapshot's threads is live or urgent (ordinary reading does the
+       work; not the backfill, which can sit behind older threads at half
+       speed) or after 10 s; then the private sweep, the values fresh, and,
+       with no wait between, the values, `unsure` and every thread's cuts
+       posted with buildEnd. No second flush: what's heard since stays
+       unsure. The worker, reading no file and writing nothing, takes a
+       snapshot thread as clean only if it's listed (one made private in
+       the sweep's yields, or moved away before its drop, isn't), not
+       unsure, in no queue (live, failed, backfill, urgent), read with the
+       listed cuts, read whole, owing Convex no redo or again (a look can
+       set a redo mid-build without moving buildMark), and its file is as
+       read: the same size, inode and mtime (`.delta`
+       events are never written to the file, and the rest are read as
+       they come, so a thread streaming tokens isn't unread). Any not
+       clean aborts the period, named, and its next tries leave it out;
+       such a try isn't one of the three a period gets when it changes
+       under it, but a period has eight tries at most. If all are clean,
+       finish checks buildMark. The cost is recall: a thread with an event
+       in the last moments before the check, or anything pending, is left
+       out of that period's segment for that build and is in the next. A
+       thread whose file can't be opened and whose cuts changed (since A5,
+       other than by one added) or that's part read fails its read in ordinary indexing too, rather than
+       saying it's done with them unapplied (a passing EMFILE or EACCES
+       mustn't clear a pending cut). Rejected: a read-only "peek" at a
+       thread's unread lines for anything that takes text back
+       (DocBuilder's retract needs the open tools' state, replayed from
+       byte 0). A thread streaming all through never stops
+       a build ending.
+     - One period per build: each its own snapshot, nums, slices, fresh
+       checks and end, its own three tries, and the one-at-a-time guard
+       around them all. The periods are laid out once and each built as
+       laid out: one gone from plan(now) by its turn (a midnight or a
+       month end) is skipped as stale. A period changed under it three
+       times is left out (`gaveUp`) and the rest go on; a later one
+       failing says which periods' files `--keep` holds, and a build that
+       built nothing and gave one up exits 1. Its calls, slices and end
+       alike, answer after 20 s at most (`going`), whatever the worker's
+       doing, so the 5-minute call limit only ends a stuck worker, never
+       one that's working. Live threads
+       still come before every slice, so one waits at most a slice (50
+       ms, longer by the piece of work it's in) plus a period's snapshot
+       or end. `tb archive build` ends with a total line.
+     - Memory: the workers' young generation is held to 12 MiB, and a
+       row's text is inflated in one piece of zlib's output. On a copy of
+       the real index (its biggest month, November: 118 threads, 87,000
+       rows, 14.3 million tokens), a build in a worker peaked at 380-391
+       MiB of the process against 517-524 before, in the same 8-10 s; a
+       bare process with the index open is about 109 MiB of that. What
+       holds the rest is V8's old generation (about 190 MiB committed for
+       60-80 MiB live: it grows ahead of the garbage text makes), the 32
+       MiB postings arena and the native code. Under 300 MB needs the old
+       generation capped (120 MiB gave 287 MiB), which could end a bigger
+       month's build out of memory, so it isn't: piece B plans for 450 MB
+       a build, and the total line's heap figure shows a month nearing it.
+       The young generation's cap costs ordinary work nothing: on the same
+       copy, catching up 60 threads (41,811 events) took 21.6-22.1 s with
+       it and 21.5-21.9 s without, peaking at 180-190 MiB against 231-341;
+       120 searches took 28.8-32.6 s against 30.1-34.5, at 200-203 MiB
+       against 245-250. A row's text is inflated to at most 3 bytes a
+       character of its recorded length (512 MiB at most).
+   - A5, cuts applied in the order they were made (a bug in ordinary
+     indexing, with or without a build):
+     - The main thread reads a thread's record again after its last wait
+       (`flushIds`, `reconcile` and `range` wait on the folders' secrets)
+       and posts those cuts, with no wait between the read and the post,
+       so a later message never carries older cuts. One gone meanwhile is
+       dropped (excluded if private); one moved to another folder is
+       marked again (`flushIds`), held (`reconcile`) or not caught up
+       (`range`), so its new folder's secrets are read first.
+     - The index worker keeps each thread's newest cuts (`cutsById`), set
+       by every message that carries them in the order they arrive, and
+       every read (live, backfill, a failed one's retry, read_thread's)
+       takes them from there; a read done clears the thread's queue
+       entries only if nothing's come since (`needs`). Reads are
+       synchronous, so the cuts a read used are always the newest when it
+       ends; the check is kept as a guard. Only a file that's gone (ENOENT)
+       lets a read say done without reading; one there but unreadable
+       (EACCES, EPERM: mode 000, root's after a sudo) or a passing EMFILE
+       fails, its added cuts applied first, and is tried again after the
+       backoff, so it never spins in `live` or blocks the backfill (before
+       A5 it was marked read). A read done that still needs more means
+       the file changed since. A failed thread whose cuts change is
+       due at once (its tries, and the longer wait after its next
+       failure, kept; the same cuts again change nothing). A thread dropped, excluded or
+       left off reconcile's list leaves no entry (live ones included,
+       which closes A4's open point), and a read_thread catch-up asked
+       for before its drop doesn't read it back in.
+     - A last line half written no longer leaves its thread out of a
+       build: the end compares the file with the size recorded when it
+       was read (as `needs` does), not the offset of the last whole line
+       (an accepted trade-off: that line's event isn't in the period
+       until it's whole and the period is built again).
+     - `flushIds` looks for threads gone again after its wait, so one
+       whose record is briefly missing then is dropped, losing what the
+       index knew of its upload (`sent`, `redo`, `again`, `cov`), though
+       nothing in Convex; no case that does it has been found.
+     - A thread made private during a wait is excluded (so Convex's copy
+       is taken out) before any message that leaves it out: `dropGone`
+       excludes anything private, and reconcile sends what's gone since
+       its first look through it before the list. read_thread of a thread
+       gone or private after its wait answers as for one it never had.
+       The end's `buildSettle` timer answers whatever the clock says.
+     - `buildSettle` has its own timer, so its limit holds while the pump
+       sleeps (30 s after a look that threw); the end's check or
+       `finish()` throwing still takes the build's temp files away; a
+       flush that throws re-arms the timer for threads heard while it ran.
+     - A thread whose file is gone and whose cuts were only added since
+       it was read whole has them applied to the rows it holds (dropped,
+       redone in Convex from the lowest); a cut taken back still needs
+       the file, so its read fails and is tried again.
+     - Left as it is: a thread already queued can be read past an event
+       quoting a value its folder's look hasn't sent yet, so the local
+       rows hold it unmasked until the thread is read again. Nothing
+       leaves the Mac or shows that way: uploads (`chunk`), builds (rows
+       older than the newest value are masked as they're read) and
+       answers (the main thread's scrub) mask with the values known then,
+       and the thread's own events file holds the value as written. The
+       only trace is that a search for the exact value finds the thread
+       (its text masked).
+   - A6, what A5's reviews left:
+     - read_thread checks the thread is still here and not private just
+       before each read of its rows, whichever way it got there (the
+       folders' look timed out, its folder unread, made private during
+       the catch-up), and answers as for a thread it never had.
+     - A failed thread whose cuts change in reconcile's list is due at
+       once, as one changed by an update is (not a held one; the same
+       cuts again change nothing).
+     - A thread whose read fails is warned in words that are the same for
+       every thread failing the same way (the errno, or the message with
+       its paths taken out), the thread and the full error alongside, so
+       a burst (EMFILE across hundreds of threads) is one message to the
+       log's and Sentry's limits.
+     - A thread made private after the sweep looked at it but before
+       reconcile's first look is in neither of its lists: reconcile now
+       excludes any of the runner's threads not listed that's private
+       now, before the list goes, as the next sweep would. Before, the
+       list dropped its row, and the sweep's exclude then found no row
+       and didn't say Convex may hold its text. It's the sweep's own
+       exclude, earlier: a thread never indexed still records nothing
+       Convex is asked about.
+     - The snapshot also leaves out a thread whose file isn't as read
+       (more written, replaced, gone), the file part of the end's check:
+       the end would leave it out and cost the period a try. The end's
+       check is unchanged. Left-out threads aren't counted in a build's
+       result (none are), so these aren't either. On a copy of the real
+       index (4,578 threads, 1.8 GB) with this Mac nearly idle (one
+       events file written in the hour), every period built on its first
+       try with and without it (about 195 s for all six periods; the
+       biggest, 8 December's week, 771 threads, 56-58 s; November, 116
+       threads, 23-27 s), so the saving there was nil; it counts when
+       threads are written faster than the worker reads them.
+   - Open for piece B (from A5): each thread left out costs a full
+     rebuild of its period, to settle before builds are scheduled (A6
+     moves the file check to the snapshot; a thread written during the
+     build still costs a try); and read_thread of a thread moved to
+     another folder during its wait shows the rows already indexed,
+     without the new folder's catch-up.
+   - Open for piece B (from A4's review): `live` isn't in the snapshot's
+     leave-out set (buildSettle waits for it, and the end leaves out one
+     still live); an event written after the end's post is in the segment
+     until the period's next build (its period is dirty again), the
+     upload's exposure, so piece B checks the worker's mark and runs the
+     end's check again just before it uploads; and the layout is checked at
+     each period's start only, so a build across a UTC midnight can make a
+     segment of the old layout, which piece B drops (anything not in
+     plan(now)).
+   - Open for piece B (from A4's third review): held threads now flush on
+     every thread.updated, and each such flush can wait up to 30 s while
+     a look at the folders runs; a draining runner's cuts still only in
+     its memory are invisible to the end during a handover, and one whose
+     `store.save` failed still notifies, so `keptRecord` reads its stale
+     thread.json.
+   - Open for piece B (from A3's review): a build "ends" as the main
+     thread's last look at the values and private threads starts, so
+     piece B checks the worker's mark (`buildMark`) once more just before
+     it uploads a segment, and throws it away if it changed; a build of a month as big as the real November peaks at about
+     385 MiB (A4, from 518), so plan for 450 MB; `sendValues` may start a look at the folders it
+     doesn't wait for, when the sweep crosses the refresh time (as the
+     uploader does); a planned period with no live segment that matches it (a layout
+     changed at a midnight or a month end, nothing touched since) is
+     also to build; the uploader now waits on the index taking each of
+     Convex's answers (`confirm`) before its own bookkeeping, and a
+     failed index call holds that up until the next look; and a piece
+     cut short in Convex (`TOO_BIG`, `CUT_SHORT`) is built from its whole
+     row text, so a segment finds words Convex's copy doesn't show (the
+     show step hides them).
+   - Open for stage 4 (from A3's review): only the runner that uploaded
+     a stretch (`uploadedBy`) can index it safely, as only it knew the
+     secret values it was scrubbed and masked with. So after a move, the
+     text before the move-in note is in no segment: the new runner never
+     builds from it, and the old one has given the thread up. Until
+     stage 4 handles it, it isn't findable through segments, and the
+     completeness line must say so.
+   - Next: segments in Convex (piece B, the open points above), then
      search on the Mac (API 154).
 4. **Other runners.** They publish (the ownership check, the caps,
    moves), and the owner can grant them search. After test 5. Whether a

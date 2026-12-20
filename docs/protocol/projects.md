@@ -321,7 +321,10 @@ backend before 122. The app only talks to its runner.
 An explicit task reference in a desktop message is ordinary Markdown text,
 `[#41 Short title](task:t_1234567890)`. The ID after `task:` is the task
 tool's full ID. Numbers alone can repeat across projects. Readers without
-task chips keep the words. A reference never changes the task.
+task chips keep the words. A reference never changes the task. The note
+before an agent's turn names the tasks its message references, by ID, for
+the agent to read with `list_tasks`; Draft a thread puts only the chip in
+the draft, not the task's words.
 
 ```ts
 type ProjectTask = {
@@ -412,7 +415,19 @@ It sets the ones the words give a reason for with `by:
 "librarian"`: a list only Up next or Ideas, a due date not in the past,
 projects it knows, at most three short tags. A field changed meanwhile
 stays. No pool, no room, an unreadable answer or a private folder leaves
-the task as saved. An older runner ignores `autoFields`.
+the task as saved. A title that isn't being rewritten is read with the
+details. An older runner ignores `autoFields`.
+
+With runner.json's `tasks.alwaysDue` (off unless `true`; Mike's runners
+set it), an unfiled task with `due` asked for and none set always gets a
+date: the model is told to give the day the words name, else the soonest
+sensible one (today or tomorrow for a quick message, call or reply, the
+coming weekend for chores, errands and jobs at home), null only for an
+idea. When it gives none, or the model fails or answers unreadably, the
+runner sets the coming weekend in local time (`weekendDue`: Monday to
+Friday the Saturday, Saturday the Sunday, Sunday the next Saturday). Not
+for a task on Ideas or being put there, one the model files in a project,
+one closed meanwhile, or one whose due date was set meanwhile.
 
 The phone's New task box asks the same through Convex (`phone:createTask`'s
 `autoFields`, API 153, below): the row carries them as `autoFill`
@@ -493,6 +508,29 @@ writes nothing, and anything refused is refused before the project's tasks
 are read. On the iPhone the list is a sheet: tap the project in a
 thread's title, or a project under Projects in the Inbox's top bar.
 
+The phone's Tasks screen changes the rest of a task the same way (API 155):
+`phone:updateTask { token, runnerId, taskId, rev, patch }`, where `patch`
+holds any of `state` (all five), `list`, `priority`, `due` (a real day as
+`YYYY-MM-DD`), `details` (each of these `null` to clear), `projectIds` and
+`tags` (`[]` for none) and `title`. A field left out stays as it is. It
+writes the row as `tasks.update` would have: the title cleaned the same way,
+a blank list or details is none, repeated projects and tags dropped, closing
+sets `closedAt` and reopening takes it off, and dropping a task drops the
+open tasks anywhere under it (each its own history entry). Each changed task
+gets one history entry, `by: "you"`, in the runner's words for the same
+change ("To do → Waiting · priority none → high", `runner/src/task-changes.ts`).
+A field the patch names leaves the row's `autoFill`, so the runner's model
+doesn't fill it over Mike's choice; the runner, hearing the row, stops showing
+a field changed there as automatic, and a new state settles a closing note
+(task-workspace.md, "Closing with the thread"). It answers `{ rev }`, the same
+`rev` when nothing would change (nothing written), or `null` when the task
+changed meanwhile, as `setTaskState`. A missing task is `notFound`, a missing
+project `notFound`, anything else wrong `badArgs`; `projectIds` and `tags`
+need Tasks on that runner. With Tasks on a change also counts against
+`setTaskState`'s allowance (200 every ten minutes a sign-in, `SEND_LIMITS`),
+"Too many task changes for now". A phone calls it only on a backend of 155
+or later; `setTaskState` stays for older phones.
+
 ### Adding tasks from a shortcut
 
 `POST /tasks/add` on the deployment's `.convex.site` adds a task from one of
@@ -507,7 +545,10 @@ title or details (text only, checked as `phone:createTask` checks them),
 fields are ignored. A title past 80 characters (a dictated one) becomes
 its first words and an ellipsis, with the whole of it at the top of the
 details, as the New task box does. The task is unfiled, in Backlog, as Mike's (`by:
-"you"`), and the runner takes it as it takes a phone's. The key counts
+"you"`), and the runner takes it as it takes a phone's: the row's `autoFill`
+is `list`, `priority`, `tags`, `due` and `kind` (never `projects`, so it
+stays unfiled), with `title` first only when the title was cut, so the
+model fills those in (above). The key counts
 against limits of its own the size of a sign-in's (keyed by the start of
 its hash, so a new key starts afresh), and the deployment's
 `TASK_ADD_LIMITS` beside the phones'.
@@ -540,7 +581,7 @@ restricted mutations until updated.
 A schedule sends a message at a set time, once (`at`) or over and over
 (`cron`), like Convex's scheduled functions and crons. It either sends to
 a thread that already exists or starts a new thread each time. They're
-kept in `schedules.json` in the data dir. With scheduleRunLog on, its
+kept in `schedules.json` in the data dir. Its
 top-level `history` holds recent outcomes by schedule id and creation time.
 Only `schedules.history` reads them for the desktop. They never go into the
 schedule records, sync writes or `schedules.updated`.

@@ -359,10 +359,9 @@ export const threadFields = {
 // (archived). A starred thread that's snoozed stays in "inbox", as Starred
 // is at the top of the phone's inbox.
 // A following runner's failed update to main, in its heartbeat (API 91).
-// A runner's own screen (API 132, experiment runnerScreens): state one of
-// off, starting, needs-permission, on, failed; needs of screen and input;
-// message at most 200 bytes; host a DNS name; port (API 133) 1 to 65535
-// (sync.ts screenOf checks them).
+// A runner's own screen (API 132, the runner screens experiment, taken
+// out on 19 Dec 2026): an older runner's heartbeat may still send it, and a
+// row may still hold one, so both still take it. Nothing reads it.
 export const screenKept = v.object({ state: v.string(), needs: v.optional(v.array(v.string())), message: v.optional(v.string()), host: v.optional(v.string()), port: v.optional(v.number()) });
 
 export const updateFailedValidator = v.object({
@@ -381,10 +380,15 @@ export const moveStates = ['asking', 'ready', 'packing', 'unpacking', 'claimed',
 // Named as well as the default, so the state machines (machines.ts) can be
 // defined against it.
 export const appSchema = defineSchema({
+  // Keep the PNG off the rows the Live pages list reads.
+  artifactCards: defineTable({ png: v.bytes() }),
+
   // One current version of each uploaded HTML artifact (API 109, file storage +
   // private/public visibility since API 110, optional component tables since API 121).
   // Legacy rows keep inline `html` and default to public; new rows store bytes in `_storage`.
   artifacts: defineTable({
+    previewId: v.optional(v.id('artifactCards')),
+    previewVersion: v.optional(v.number()),
     slug: v.string(),
     title: v.string(),
     html: v.optional(v.string()),
@@ -497,8 +501,8 @@ export const appSchema = defineSchema({
     // runner/src/fix-update.ts): the main Mac's runner starts the fix thread
     // there, rather than this runner asking it to on a card.
     updateFailed: v.optional(updateFailedValidator),
-    // Its own screen (API 132, experiment runnerScreens; runner/src/screen.ts),
-    // as its heartbeat last said, cut to fit (sync.ts screenOf).
+    // Its own screen, from the runner screens experiment (taken out): left on
+    // older rows until their runner's next heartbeat, which drops it.
     screen: v.optional(screenKept),
     taskWorkspace: v.optional(v.boolean()),
     // API 148: how many open tasks are overdue, due today or urgent, and red

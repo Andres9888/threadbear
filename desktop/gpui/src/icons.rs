@@ -173,7 +173,6 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "arrow.turn.down.right" => IconName::CornerDownRight,
         "plus" => IconName::Plus,
         "desktopcomputer" => IconName::Monitor,
-        "display" => IconName::ScreenShare,
         "macmini" => IconName::Server,
         // The symbols a runner can name for itself (`RunnerInfo.icon`).
         "laptopcomputer" => IconName::Laptop,
@@ -244,6 +243,14 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "lock.open" => return Some(Icon::default().data(LOCK_OPEN)),
         "envelope" => return Some(Icon::default().data(ENVELOPE)),
         "cpu" => IconName::Cpu,
+        "checkmark.shield" => IconName::ShieldCheck,
+        "exclamationmark.shield" => IconName::ShieldAlert,
+        "wifi.slash" => IconName::WifiOff,
+        "arrow.down.right.and.arrow.up.left" => IconName::FoldVertical,
+        "eraser" => IconName::Eraser,
+        "plus.bubble" => IconName::MessageSquarePlus,
+        "stop.circle" => IconName::CircleStop,
+        "doc.badge.pencil" => IconName::FilePen,
         // The trust chip over the composer, and the origin badges' marks.
         "lock.shield" | "lock.shield.fill" => IconName::ShieldLock,
         "shippingbox" | "shippingbox.fill" => IconName::Box,

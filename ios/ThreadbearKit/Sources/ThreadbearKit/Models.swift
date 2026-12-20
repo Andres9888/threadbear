@@ -1224,6 +1224,15 @@ public enum BackendCompatibility {
     /// `due` and `kind`: the New task box's chips, with the runner filling in
     /// the ones left on automatic.
     public static let taskAutoFillAPIVersion = 153
+    /// From 155 `phone:updateTask` changes a task's state, list, priority,
+    /// due date, projects, tags, title and details from the phone. Older
+    /// backends can only tick a task off or open it again (`phone:setTaskState`).
+    public static let taskEditAPIVersion = 155
+    /// From 156 phone:update's unarchive can carry the verdict
+    /// `shouldHaveShown` (Quiet inbox shouldn't have hidden it), for the
+    /// Should've shown me button in an archive note's box. Older backends
+    /// refuse the extra field, so the phone doesn't offer the button.
+    public static let shouldHaveShownAPIVersion = 156
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
@@ -1533,6 +1542,12 @@ public enum ArchiveVerdict: String, Sendable, Hashable, CaseIterable {
     case worked, didntWork, notNeeded
 }
 
+/// Why a thread is brought back: Quiet inbox shouldn't have hidden it,
+/// which teaches it to show threads like this.
+public enum UnarchiveVerdict: String, Sendable, Hashable, CaseIterable {
+    case shouldHaveShown
+}
+
 /// A nullable field in a thread settings update: omit, send null, or send a value.
 public enum SettingsField: Sendable, Hashable {
     case keep
@@ -1594,6 +1609,9 @@ public enum ThreadChange: Sendable, Hashable {
     /// `BackendCompatibility.archiveVerdictAPIVersion` or later.
     case archiveWithVerdict(ArchiveVerdict)
     case unarchive
+    /// Bring back with a verdict: only for a backend of
+    /// `BackendCompatibility.shouldHaveShownAPIVersion` or later.
+    case unarchiveWithVerdict(UnarchiveVerdict)
     case markSeen
     case rename(String)
     case star(Bool)
@@ -1611,6 +1629,7 @@ public enum ThreadChange: Sendable, Hashable {
         case .archive: ["archive": true]
         case let .archiveWithVerdict(verdict): ["archive": true, "verdict": .string(verdict.rawValue)]
         case .unarchive: ["unarchive": true]
+        case let .unarchiveWithVerdict(verdict): ["unarchive": true, "verdict": .string(verdict.rawValue)]
         case .markSeen: ["markSeen": true]
         case let .rename(title): ["title": .string(title)]
         case let .star(on): ["star": .bool(on)]

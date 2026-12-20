@@ -337,7 +337,13 @@ struct ThreadView: View {
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
                         case let .gap(gap): NoteRow(gap: gap)
-                        case let .note(note): NoteRow(note: note)
+                        case let .note(note):
+                            let pill = NotePill(note: note)
+                            NoteRow(note: note,
+                                    buttons: NoteButton.buttons(for: pill, note: note, in: messages, thread: model.shown(thread),
+                                                                now: model.now, canSayShouldHaveShown: model.canSayShouldHaveShown)) {
+                                model.change(thread.threadId, $0.change)
+                            }
                         }
                     }
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }
@@ -1024,10 +1030,11 @@ struct MessageView: View {
 
     var body: some View {
         switch message.role {
-        case .user where folds && !open && message.isFromSchedule:
-            // A schedule's: a calendar pill on a line, like a note's, that
-            // opens the whole message.
-            NoteRow(pill: NotePill(schedule: ScheduledHeader(message.text)?.title ?? "Sent by a schedule", gist: message.gist), at: message.at) { open = true }
+        case .user where folds && message.isFromSchedule:
+            // A schedule's: a blue "Scheduled message" pill on a line, like a
+            // note's, that opens into a note's box with the message in it
+            // (Mike, 19 Dec 2026, option A of review 8e97aa7f).
+            NoteRow(scheduled: message)
         case .user where folds && !open:
             FoldedMessageLine(message: message) { open = true }
         case .user where message.agentHeader != nil:

@@ -1164,6 +1164,12 @@ export class ThreadRouter implements ThreadControl {
 
   // Only a thread's own agent makes its buttons, from its CLI on the
   // runner that has the thread, so this never goes elsewhere either.
+  // ask_council (runner/council.ts): the thread's agent is here, so its
+  // council starts here.
+  askCouncil(threadId: string, ask: Parameters<Runner['askCouncil']>[1]): ReturnType<Runner['askCouncil']> {
+    return this.runner.askCouncil(threadId, ask);
+  }
+
   createButton(threadId: string, input: Parameters<Runner['createButton']>[1]): ReturnType<Runner['createButton']> {
     return this.runner.createButton(threadId, input);
   }
@@ -1411,7 +1417,7 @@ export function projectRouter(
 // What the task tools drive. Tasks belong to the primary too (it follows
 // Convex and owns tasks.json), so once this runner is draining its tools
 // read and change them there (drain.tasks), like projectRouter.
-export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined, opts: { draining: () => boolean }): TaskControl {
+export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined, opts: { draining: () => boolean; ownerSaid?: TaskControl['ownerSaid'] }): TaskControl {
   const via = async <K extends DrainTaskOp>(op: K, args: Parameters<ProjectTaskStore[K]>): Promise<ReturnType<ProjectTaskStore[K]>> => {
     const here = () => (local[op] as (...a: unknown[]) => ReturnType<ProjectTaskStore[K]>).apply(local, args);
     const read = op === 'list' || op === 'find';
@@ -1442,5 +1448,6 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
     find: async (ref, projectId) => (await via('find', projectId === undefined ? [ref] : [ref, projectId])) ?? undefined,
     create: (p) => via('create', [p]),
     update: (id, e) => via('update', [id, e]),
+    ...(opts.ownerSaid ? { ownerSaid: opts.ownerSaid } : {}),
   };
 }

@@ -104,6 +104,7 @@ export const hostedArtifact = internalQuery({
       html: v.optional(v.string()),
       storageId: v.optional(v.id('_storage')),
       visibility: artifactVisibility,
+      previewVersion: v.optional(v.number()),
       hasTables: v.optional(v.boolean()),
     }),
   ),
@@ -1920,22 +1921,6 @@ async function heardFrom(ctx: MutationCtx, row: Doc<'boxes'>, machineId: string 
   return {};
 }
 
-// A runner's screen as its heartbeat sends it (API 132, experiment
-// runnerScreens, runner/src/screen.ts), and as it's kept: a state this
-// doesn't know leaves the whole thing out, and the rest is cut to fit.
-const SCREEN_STATES = ['off', 'starting', 'needs-permission', 'on', 'failed'] as const;
-type ScreenState = (typeof SCREEN_STATES)[number];
-const screenSent = screenKept;
-const DNS_NAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
-export function screenOf(raw: { state: string; needs?: string[]; message?: string; host?: string; port?: number }): { state: ScreenState; needs?: ('screen' | 'input')[]; message?: string; host?: string; port?: number } | undefined {
-  if (!SCREEN_STATES.includes(raw.state as ScreenState)) return undefined;
-  const needs = [...new Set((raw.needs ?? []).filter((n): n is 'screen' | 'input' => n === 'screen' || n === 'input'))];
-  const message = raw.message ? cutBytes(raw.message, 200) : '';
-  const host = raw.host && DNS_NAME.test(raw.host) ? raw.host : undefined;
-  const port = typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536 ? raw.port : undefined;
-  return { state: raw.state as ScreenState, ...(needs.length ? { needs } : {}), ...(message ? { message } : {}), ...(host ? { host } : {}), ...(port !== undefined ? { port } : {}) };
-}
-
 export const heartbeat = mutation({
   args: {
     key: v.string(),
@@ -1956,9 +1941,9 @@ export const heartbeat = mutation({
       updateFailed: v.optional(updateFailedValidator),
       // A box's: the provider's id for the machine it runs on (boxes.ts exchange's `machineId`).
       machineId: v.optional(v.string()),
-      // Its own screen (API 132, experiment runnerScreens): checked by
-      // screenOf below, never refused.
-      screen: v.optional(screenSent),
+      // An older runner's screen (the runner screens experiment, taken
+      // out): taken so its heartbeat isn't refused, and dropped.
+      screen: v.optional(screenKept),
       taskWorkspace: v.optional(v.boolean()),
       // API 148: the Tasks count for the phone and web (runner/src/task-badge.ts).
       taskBadge: v.optional(taskBadgeValidator),
@@ -2010,11 +1995,10 @@ export const heartbeat = mutation({
     // refused heartbeat would leave that Mac showing offline.
     if (!caller.owner) for (const field of ['version', 'release', 'startedAt', 'icon', 'rpcUrl'] as const) if (typeof runner[field] === 'string') (runner as Record<string, unknown>)[field] = cutBytes(runner[field], CAP.runnerField);
     if (!caller.owner && runner.followProblem !== undefined) runner = { ...runner, followProblem: cutBytes(runner.followProblem, CAP.followProblem) };
-    // Kept only as the app reads it, from any key: a box has no screen.
+    // Never kept: the replace below clears a row's old one too.
     if (runner.screen !== undefined) {
-      const { screen: sent, ...rest } = runner;
-      const screen = caller.box ? undefined : screenOf(sent);
-      runner = screen ? { ...rest, screen } : rest;
+      const { screen: _screen, ...rest } = runner;
+      runner = rest;
     }
     // A box doesn't follow main, so has no update to fail; a runner key's is
     // cut to fit like the rest. The main Mac checks it against its own repo
@@ -2291,7 +2275,6 @@ export const runnersList = query({
       threadCount: v.number(),
       lastSeenAt: v.number(),
       icon: v.optional(v.string()),
-      screen: v.optional(screenKept),
     }),
   ),
   handler: async (ctx, { key }) => {
@@ -2310,7 +2293,6 @@ export const runnersList = query({
         threadCount: r.threadCount,
         lastSeenAt: r.lastSeenAt,
         ...(r.icon !== undefined ? { icon: r.icon } : {}),
-        ...(r.screen !== undefined ? { screen: r.screen } : {}),
       });
     }
     return out;
@@ -5101,7 +5083,7 @@ export const setThreadIndex = mutation({
 // the runner counts it reachable while it sleeps or starts (decision 6), and
 // `waiting` while a message wants it woken but its virtual runner has
 // maxBoxes up (boxes.ts wakeFor).
-const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), screen: v.optional(screenKept), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
+const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
   const grant = readGrant();
@@ -5116,7 +5098,6 @@ async function otherRunners(ctx: QueryCtx, runnerId: string) {
       ...(r.rpcUrl !== undefined ? { rpcUrl: r.rpcUrl } : {}),
       ...(r.followProblem !== undefined ? { followProblem: r.followProblem } : {}),
       ...(r.updateFailed !== undefined ? { updateFailed: r.updateFailed } : {}),
-      ...(r.screen !== undefined ? { screen: r.screen } : {}),
       ...(r.box ? { box: await boxSummary(ctx, r) } : {}),
       ...(!r.box && grant?.runnerId === r.runnerId && await canWake(ctx, grant) ? { wakeUntil: grant.expiresAt } : {}),
     });
@@ -5649,7 +5630,10 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   for await (const r of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
     read(r, 1);
     await ctx.db.delete('archiveMarks', r._id);
-    await dropNum(ctx, r.threadId);
+    // The number is the thread's: kept for one now another runner's (a move
+    // stuck before its text reached the mark), gone with one that isn't.
+    const t = await threadRow(ctx, r.threadId);
+    if (!t || t.runnerId === runnerId) await dropNum(ctx, r.threadId);
     if (spent()) return false;
   }
   for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {
