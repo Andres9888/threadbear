@@ -877,6 +877,11 @@ impl Threadbear {
                 };
                 end.min_w(px(56. + extra))
             });
+        // An agent says it finished this task of the user's: the row says so
+        // at its right-hand end, until they close it or set a state.
+        if task.agent_finished() {
+            end = end.child(crate::project_tasks::agent_finished_mark(task, cx));
+        }
         if let Some((done, total)) = line.subtasks {
             end = end.child(faint("arrow.turn.down.right", format!("{done} of {total}")));
         }

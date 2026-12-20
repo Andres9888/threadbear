@@ -4726,12 +4726,14 @@ function demoTasks() {
   ];
 }
 // The Close rows on the done card of a thread the user archived: they go,
-// and a task they didn't tick stays open.
+// and a task they didn't tick stays open, shelved, so Tasks still says an
+// agent finished it.
 function forgetTaskRowsWith(threadId) {
   const projects = new Set();
   for (const task of tasksOf()) {
-    if (task.closing?.threadId !== threadId) continue;
-    delete task.closing;
+    if (task.closing?.threadId !== threadId || task.closing.shelved) continue;
+    if (task.closing.on || task.state === 'done' || task.state === 'dropped') delete task.closing;
+    else task.closing = { threadId, on: false, shelved: true };
     projects.add(task.projectId);
   }
   for (const projectId of projects) broadcast('tasks.updated', { projectId, tasks: tasksOf(projectId) });

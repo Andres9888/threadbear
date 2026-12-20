@@ -23,6 +23,18 @@ pub struct ReadyTask {
 pub struct TaskClosing {
     pub thread_id: String,
     pub on: bool,
+    /// The user archived that thread without ticking it: no row on its done
+    /// card any more, but the Tasks page still says an agent finished it.
+    #[serde(default)]
+    pub shelved: bool,
+}
+
+impl ProjectTask {
+    /// An agent says it has finished this task of the user's, and it waits
+    /// for their tick: what the Tasks page's Status column says.
+    pub fn agent_finished(&self) -> bool {
+        !self.state.closed() && self.closing.as_ref().is_some_and(|c| !c.on)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

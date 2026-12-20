@@ -216,9 +216,17 @@ either call on a row already that way changes nothing.
 
 Any other state set on the task, by anyone, drops the note and so the row
 (an agent's `done` on one already ticked leaves it). When the user archives
-or deletes the thread the runner drops its notes and closes nothing: a task
-they didn't tick stays open. An archive by an agent, a schedule or Quiet
-inbox leaves the notes. A tick that reaches the runner after the archive
+the thread the runner closes nothing: a ticked note goes, and an unticked
+one stays as `{ threadId, on: false, shelved: true }`. A shelved note has no
+row on the card, on any app, and holds no thread in the inbox; it is there
+for the desktop, whose Tasks rows and project tables' Status column say
+"Agent finished" (in Done's green) for any open task with an unticked note,
+shelved or not, until the user closes the task or sets a state. Setting the state it already
+has counts, and the desktop sends that for such a task: it is how they say
+it isn't finished. Deleting the thread drops its notes, shelved ones too.
+An archive by an agent, a schedule or Quiet inbox leaves the notes. The
+phone's and the website's Tasks pages don't show the mark: the note never
+reaches Convex. A tick that reaches the runner after the archive
 took its row (they ticked, then archived at once) still closes the task;
 the desktop sends one tick per task at a time.
 

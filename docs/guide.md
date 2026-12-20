@@ -1829,7 +1829,9 @@ finishes a task you added, or any top-level task, it doesn't close it: the
 Done card lists it under **Tasks** as **Close #N**, unticked, with "Agent
 says it's finished" beside it. Tick it and the task closes there and then;
 untick it to open it again. Archiving the thread closes nothing, so a task
-you didn't tick stays open. Ask the agent to close a task ("tick those
+you didn't tick stays open, and on the Mac its row in Tasks (and the Status
+column of its project's task table) says **Agent finished** until you mark
+it done or pick a status (pick the one it has to say it isn't finished). Ask the agent to close a task ("tick those
 off") and it closes it straight away. An agent can't drop one of your tasks
 either, unless you ask it to. The iPhone
 app and the website show the same **Tasks** strip on a Done card and their

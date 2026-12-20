@@ -962,8 +962,8 @@ export type RunnerDeps = {
   taskNews?: (threadId: string, text?: string) => string | undefined;
   /** Why a finished thread waits for Mike over a task: one of his an agent finished there, his to tick off (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
-  /** Mike archived the thread: its done card's Close rows go with it, closing nothing (project-tasks-store.ts, forgetClosingWith). */
-  forgetTaskRowsWith?: (threadId: string) => void;
+  /** Mike archived the thread (or, with `gone`, it was deleted): its done card's Close rows go with it, closing nothing (project-tasks-store.ts, forgetClosingWith). */
+  forgetTaskRowsWith?: (threadId: string, gone?: boolean) => void;
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
   standingInstructions?: () => string;
   /**
@@ -1123,8 +1123,8 @@ export class Runner {
   taskNews?: (threadId: string, text?: string) => string | undefined;
   /** Why a finished thread waits for Mike over a task: one of his an agent finished there, his to tick off (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
-  /** Mike archived the thread: its done card's Close rows go with it, closing nothing (project-tasks-store.ts, forgetClosingWith). */
-  forgetTaskRowsWith?: (threadId: string) => void;
+  /** Mike archived the thread (or, with `gone`, it was deleted): its done card's Close rows go with it, closing nothing (project-tasks-store.ts, forgetClosingWith). */
+  forgetTaskRowsWith?: (threadId: string, gone?: boolean) => void;
   standingInstructions?: () => string;
   memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
   memoryViewInUse?: (view: string) => boolean;
@@ -6252,7 +6252,7 @@ export class Runner {
     const trashed = this.worktreeOp(st, { kind: 'trash' }).out.trashAction!;
     this.threads.delete(threadId);
     // Its done card went with it, so nothing waits on that card any more.
-    this.forgetTaskRowsWith?.(threadId);
+    this.forgetTaskRowsWith?.(threadId, true);
     this.abandonPendingReview(st, 'the thread it was reviewing was deleted', { parentAccess });
     this.councilThreadDeleted(st);
     this.waitedOnDeleted(threadId);

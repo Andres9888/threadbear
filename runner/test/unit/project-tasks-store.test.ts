@@ -1164,20 +1164,35 @@ test("an agent's done on the user's task waits on the thread's done card for the
   done(mine.id);
   tick(mine.id, true);
   // It survives a restart. Archiving closes nothing: the ticked one is
-  // closed already, the unticked one stays open, and both rows go.
+  // closed already and its row goes; the unticked one stays open, shelved,
+  // so Tasks goes on saying an agent finished it (Mike's pick, 20 Dec 2026)
+  // but nothing waits on the thread or shows on its card. That survives a
+  // restart too, and a second archive changes nothing.
   const again = make({ workspace: true, home }).store;
   again.forgetClosingWith('th1');
   assert.deepEqual([again.get(mine.id)!.state, again.get(asked.id)!.state], ['done', 'todo']);
-  assert.equal(closing(asked.id, again), undefined);
+  assert.deepEqual(closing(asked.id, again), { threadId: 'th1', on: false, shelved: true });
   assert.equal(closing(mine.id, again), undefined);
   assert.equal(again.waitingWhy('th1'), undefined);
   assert.equal(again.doneTasks('th1'), undefined);
+  assert.deepEqual(closing(asked.id, make({ workspace: true, home }).store), { threadId: 'th1', on: false, shelved: true });
+  again.forgetClosingWith('th1');
+  assert.deepEqual(closing(asked.id, again), { threadId: 'th1', on: false, shelved: true });
+  // The status they pick, even the one it has, says it isn't finished.
+  again.update(asked.id, { state: 'todo', by: 'you' });
+  assert.equal(closing(asked.id, again), undefined);
   // A tick that reaches the runner after the archive took the row (they
   // ticked, then archived at once) still closes the task; an untick has
   // nothing to open again.
   assert.equal(again.setClosing(asked.id, true, 'th1').state, 'done');
   assert.equal(closing(asked.id, again), undefined);
   assert.throws(() => again.setClosing(asked.id, false, 'th1'), /isn't waiting on a thread's done card/);
+  // A deleted thread takes its notes with it, shelved ones too.
+  const lost = again.create({ projectId: 'p1', title: 'Thread went', by: 'you' });
+  again.update(lost.id, { state: 'done', by: 'agent', addThread: 'th8' });
+  again.forgetClosingWith('th8');
+  again.forgetClosingWith('th8', true);
+  assert.equal(closing(lost.id, again), undefined);
   // The user closing it themselves settles it too.
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });

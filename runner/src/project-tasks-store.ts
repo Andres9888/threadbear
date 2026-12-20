@@ -29,7 +29,10 @@ export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an exis
 // which closes it at once; `was` is the state an untick puts back). Kept on
 // this runner only (docs/protocol/task-workspace.md, "Closing on the done
 // card"). Until 20 Dec 2026 `on` meant "closes when they archive the thread".
-export type TaskClosing = { threadId: string; on: boolean; was?: OpenTaskState };
+// `shelved`: they archived that thread without ticking it, so its row is
+// gone from the card and it holds no thread, but the Tasks page still says
+// an agent finished it.
+export type TaskClosing = { threadId: string; on: boolean; was?: OpenTaskState; shelved?: true };
 // The fields the New task box left for the small model to fill in
 // (tasks.create's autoFields, task-autofill.ts), and the ones it has filled:
 // shown on the task as automatic until someone else changes them. Kept on
@@ -266,7 +269,7 @@ export class ProjectTaskStore {
       if (!t || typeof c?.threadId !== 'string') continue;
       const on = c.on === true && t.state === 'done';
       const overtaken = c.on === true && !on && c.was !== undefined;
-      if (on || (!isClosed(t) && !overtaken)) this.closing.set(id, { threadId: c.threadId, on, ...(on && isOpenState(c.was) ? { was: c.was } : {}) });
+      if (on || (!isClosed(t) && !overtaken)) this.closing.set(id, { threadId: c.threadId, on, ...(on && isOpenState(c.was) ? { was: c.was } : {}), ...(!on && c.shelved === true ? { shelved: true } : {}) });
     }
     for (const [id, fields] of saved?.autoFilled ?? []) {
       const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (TASK_AUTO_FIELDS as readonly string[]).includes(f)) : [];
@@ -438,7 +441,7 @@ export class ProjectTaskStore {
     const out: ProjectTask[] = [];
     for (const [id, c] of this.closing) {
       const t = this.items.get(id);
-      if (!c.on && c.threadId === threadId && t && !isClosed(t)) out.push(t);
+      if (!c.on && !c.shelved && c.threadId === threadId && t && !isClosed(t)) out.push(t);
     }
     return out.sort((a, b) => a.number - b.number);
   }
@@ -461,15 +464,17 @@ export class ProjectTaskStore {
   }
 
   // The user archived a thread: its done card's rows go with it. Nothing
-  // closes: a task they didn't tick stays open. Whoever else archives it
-  // leaves the rows for them.
-  forgetClosingWith(threadId: string): void {
+  // closes: a task they didn't tick stays open, shelved, so the Tasks page
+  // goes on saying an agent finished it. Whoever else archives it leaves
+  // the rows for them. `gone`: the thread was deleted, and so are its notes.
+  forgetClosingWith(threadId: string, gone = false): void {
     if (!this.workspace()) return;
     const projects = new Set<string>();
     for (const [id, c] of this.closing) {
-      if (c.threadId !== threadId) continue;
-      this.closing.delete(id);
+      if (c.threadId !== threadId || (c.shelved && !gone)) continue;
       const t = this.items.get(id);
+      if (gone || c.on || !t || isClosed(t)) this.closing.delete(id);
+      else this.closing.set(id, { threadId, on: false, shelved: true });
       if (t) projects.add(t.projectId);
     }
     if (!projects.size) return;
@@ -486,7 +491,7 @@ export class ProjectTaskStore {
     const closes: DoneTasks['closes'] = [];
     for (const [id, c] of this.closing) {
       const t = this.items.get(id);
-      if (c.threadId === threadId && t && this.closingNote(t)) closes.push({ taskId: id, number: t.number, title: t.title, on: c.on });
+      if (c.threadId === threadId && !c.shelved && t && this.closingNote(t)) closes.push({ taskId: id, number: t.number, title: t.title, on: c.on });
     }
     closes.sort((a, b) => a.number - b.number);
     return closes.length ? { closes } : undefined;

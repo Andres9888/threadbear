@@ -1579,7 +1579,11 @@ impl Threadbear {
             .by_project
             .values()
             .flatten()
-            .filter(|t| t.closing.as_ref().is_some_and(|c| c.thread_id == thread_id))
+            .filter(|t| {
+                t.closing
+                    .as_ref()
+                    .is_some_and(|c| c.thread_id == thread_id && !c.shelved)
+            })
             .collect();
         tasks.sort_by_key(|t| t.number);
         tasks

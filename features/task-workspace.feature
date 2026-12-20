@@ -304,6 +304,17 @@ Feature: Tasks across projects
     Then the task "Relay keys" is waiting with 0 linked threads
 
   @projects.tasks @task-workspace
+  Scenario: Tasks says an agent finished my task until I close it or set its status
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes my task "Relay keys"
+    And I archive the open thread
+    And I click "Tasks" in the activity bar
+    Then the thread has 1 task control named "An agent says this is finished. Mark it done, or set its status if it isn't"
+    When I right-click the task "Relay keys" in Tasks and choose "Mark done"
+    Then the thread has 0 task controls named "An agent says this is finished. Mark it done, or set its status if it isn't"
+    And the task "Relay keys" is done with 0 linked threads
+
+  @projects.tasks @task-workspace
   Scenario: Unfold a task in place, with its quiet subtasks sunk into one line
     Given nobody has touched the task "Retry with backoff" for 20 days
     When I click "Tasks" in the activity bar

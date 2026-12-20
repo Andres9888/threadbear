@@ -818,9 +818,9 @@ async function main(): Promise<void> {
     projects,
     taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
     taskWaitWhy: (threadId) => taskStore.waitingWhy(threadId),
-    forgetTaskRowsWith: (threadId) => {
+    forgetTaskRowsWith: (threadId, gone) => {
       try {
-        taskStore.forgetClosingWith(threadId);
+        taskStore.forgetClosingWith(threadId, gone);
       } catch (e) {
         log.warn("couldn't put away an archived thread's task rows", { threadId, error: String(e) });
       }
