@@ -3117,7 +3117,11 @@ export function buildThreadbearTools(
           // Lowered while the move was saved: not sent (here, and again by
           // the runner as it's queued).
           await sameCaller(caller);
-          await control.send(id, `${MOVE_MESSAGE_PREFIX}${t.cwd}]\n\n${then.trim()}`, [], { ceiling: thenCeiling, sender: { threadId: selfId, mode: caller?.mode ?? 'full' }, ...(mark ? { outside: mark } : {}) });
+          // Another thread's move says which thread it was, as send_message
+          // does: the moved thread's agent once took the move's label for its
+          // own note and went looking for who sent it (20 Dec 2026).
+          const text = self ? `${MOVE_MESSAGE_PREFIX}${t.cwd}]\n\n${then.trim()}` : `${await from()}It moved this thread to ${t.cwd} and sent this with the move:\n\n${then.trim()}`;
+          await control.send(id, text, [], { ceiling: thenCeiling, sender: { threadId: selfId, mode: caller?.mode ?? 'full' }, ...(mark ? { outside: mark } : {}) });
         }
         const when = self ? 'when this turn ends' : 'on its next message';
         const next = then?.trim() ? (self ? ' It carries on by itself straight after.' : ' Your message waits for it.') : self ? ' It waits for the user after that.' : '';

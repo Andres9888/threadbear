@@ -315,6 +315,23 @@ test('move_thread on itself switches folder after the turn and carries on with `
   assert.equal((await t.call('move_thread', { folder: '/definitely/not/here' })).error, true);
 });
 
+test("move_thread's `then` to another thread says which thread sent it, not that its own agent did", async () => {
+  // 20 Dec 2026: a thread moved another with a `then`, and the moved thread's
+  // agent read "Sent by the agent before moving" as its own note to itself.
+  const h = makeHarness();
+  const other = h.runner.create({ text: 'Other work' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const { thread: me } = start(h, 'Mover');
+  await tick();
+  const dest = tmpDir();
+  const r = await tools(h, me.id).call('move_thread', { threadId: other.id, folder: dest, then: 'Send the report' });
+  assert.equal(r.error, false, r.text);
+  await tick();
+  const sent = h.events(other.id).filter((e) => e.type === 'user.message').at(-1)!.text;
+  assert.equal(sent, `[Sent by the agent in the thread "Mover" (${me.id.slice(0, 8)})]\n\nIt moved this thread to ${dest} and sent this with the move:\n\nSend the report`);
+});
+
 test("move_thread's `then` from a thread an email holds back holds the thread it moves back too (runner/outside.ts)", async () => {
   const h = makeHarness();
   const other = h.runner.create({ text: 'Other work', accountId: 'claude-3', permissionMode: 'auto' }).thread;
