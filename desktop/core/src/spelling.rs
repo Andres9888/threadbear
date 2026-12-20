@@ -44,7 +44,7 @@ pub fn marks(
             _ => None,
         })
         .filter(|(r, grammar)| *grammar || !caret.is_some_and(|c| r.start <= c && c <= r.end))
-        .filter(|(r, _)| !skip.iter().any(|s| s.start < r.end && r.start < s.end))
+        .filter(|(r, _)| !skip.iter().any(|s| overlaps(s, r)))
         .collect()
 }
 
@@ -163,8 +163,10 @@ fn candidates(found: &[Found], caret: usize, typed: char) -> Vec<Substitution> {
         .collect()
 }
 
+/// Whether `a` and `b` share a byte. An empty range (a link with no
+/// address yet, `[x]()`) shares none, even inside another.
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
-    a.start < b.end && b.start < a.end
+    a.start.max(b.start) < a.end.min(b.end)
 }
 
 /// Where each of `subs` (as `substitutions` gives them, last first) ends up
@@ -729,6 +731,19 @@ mod tests {
                 .map(|s| (s.range, s.with))
                 .collect::<Vec<_>>(),
             vec![(3..6, "the".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_link_with_no_address_rules_nothing_out() {
+        // "[x]() teh ": the address is empty, 4..4, inside the replacement.
+        let links = link_targets("[x]() teh ");
+        assert_eq!((links.len(), links.first()), (1, Some(&(4..4))));
+        let f = [found(0..9, Kind::Replacement, Some("zzz"))];
+        assert_eq!(substitutions(&f, 10, ' ', &links).len(), 1);
+        assert_eq!(
+            marks(&[found(0..9, Kind::Spelling, None)], None, &links).len(),
+            1
         );
     }
 
@@ -1341,15 +1356,13 @@ mod tests {
                         && f.replacement.as_deref() == Some(s.with.as_str())));
                 }
                 prop_assert!(subs.windows(2).all(|w| w[0].range.start >= w[1].range.start));
-                if disjoint(&subs) {
-                    let out = made(&text, &subs)?;
-                    let shift: isize = subs
-                        .iter()
-                        .map(|s| s.with.len() as isize - s.range.len() as isize)
-                        .sum();
-                    let caret_after = (caret as isize + shift).max(0) as usize;
-                    prop_assert_eq!(out.get(caret_after..), Some(&text[caret..]));
-                }
+                let out = made(&text, &subs)?;
+                let shift: isize = subs
+                    .iter()
+                    .map(|s| s.with.len() as isize - s.range.len() as isize)
+                    .sum();
+                let caret_after = (caret as isize + shift).max(0) as usize;
+                prop_assert_eq!(out.get(caret_after..), Some(&text[caret..]));
             }
 
             /// Any substitutions that don't overlap, last first, land where
@@ -1368,26 +1381,28 @@ mod tests {
             #[test]
             fn substitutions_never_overlap(
                 (text, caret, typed, found) in typed_case(),
-                cuts in prop::collection::vec((any::<Index>(), any::<Index>()), 0..3),
+                cuts in prop::collection::vec((any::<Index>(), any::<Index>(), any::<bool>()), 0..3),
             ) {
                 let bounds = boundaries(&text);
                 let skip: Vec<Range<usize>> = cuts
                     .into_iter()
-                    .map(|(a, b)| {
+                    .map(|(a, b, empty)| {
                         let (a, b) = (bounds[a.index(bounds.len())], bounds[b.index(bounds.len())]);
-                        a.min(b)..a.max(b)
+                        if empty { a..a } else { a.min(b)..a.max(b) }
                     })
                     .collect();
+                // A byte in both, worked out apart from `overlaps`.
+                let share = |a: &Range<usize>, b: &Range<usize>| a.clone().any(|x| b.contains(&x));
                 let subs = substitutions(&found, caret, typed, &skip);
                 prop_assert!(disjoint(&subs), "{subs:?}");
                 for s in &subs {
-                    prop_assert!(!skip.iter().any(|k| overlaps(k, &s.range)), "{s:?} {skip:?}");
+                    prop_assert!(!skip.iter().any(|k| share(k, &s.range)), "{s:?} {skip:?}");
                 }
                 for c in candidates(&found, caret, typed) {
                     prop_assert!(
                         subs.contains(&c)
-                            || skip.iter().any(|k| overlaps(k, &c.range))
-                            || subs.iter().any(|k| overlaps(&k.range, &c.range)),
+                            || skip.iter().any(|k| share(k, &c.range))
+                            || subs.iter().any(|k| share(&k.range, &c.range)),
                         "{c:?} dropped for nothing: {subs:?} {skip:?}"
                     );
                 }
