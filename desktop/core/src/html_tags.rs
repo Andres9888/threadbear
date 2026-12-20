@@ -463,7 +463,11 @@ pub(crate) mod tests {
                 });
                 let _ = drag_html_shows_image(text.as_bytes(), "https://example.com/x");
                 let spent = cpu_seconds() - started;
-                prop_assert!(spent < 0.25, "{:?} x {} took {spent}s ({calls} attributes)", unit, text.len() / unit.len());
+                // Thread CPU time on unix; elsewhere it's wall time on a
+                // possibly busy CI machine, so allow more. A quadratic reader
+                // takes minutes here, not seconds.
+                let limit = if cfg!(unix) { 0.25 } else { 2.0 };
+                prop_assert!(spent < limit, "{:?} x {} took {spent}s ({calls} attributes)", unit, text.len() / unit.len());
             }
         }
     }
