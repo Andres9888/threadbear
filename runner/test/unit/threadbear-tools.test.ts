@@ -435,12 +435,18 @@ test('list_accounts shows each login\'s provider, note, room left and models; cr
   const accounts = withCodex().map((a) =>
     a.id === 'claude-3' ? { ...a, note: 'Work only', email: 'three@example.com', usage } : a.id === 'claude-main' ? { ...a, email: 'main@example.com' } : a,
   );
+  const claude = accounts.find((a) => a.id === 'claude-main')!;
+  claude.models = [
+    { id: 'opus', title: 'Opus', model: 'claude-opus-5-5' },
+    { id: 'sonnet', title: 'Sonnet', model: 'claude-sonnet-5' },
+  ];
   const h = makeHarness(undefined, { defaults: { cwd: '', models: { codex: 'gpt-6-luna' } } }, { accounts: new FakeAccounts(accounts) });
   h.cfg.defaults.cwd = path.join(h.home, 'work');
   const { thread: me } = h.runner.create({ text: 'Boss', accountId: 'claude-main' });
-  h.adapter.last.init();
+  h.adapter.last.init(undefined, 'claude-opus-5-5');
   const t = tools(h, me.id);
   const list = (await t.call('list_accounts')).text;
+  assert.ok(list.includes('models: opus (default) → claude-opus-5-5, sonnet → claude-sonnet-5'), list);
   assert.match(list, /claude-main {2}main@example\.com {2}\[Claude; usage unknown; default for new threads\]/);
   assert.match(list, /claude-3 {2}three@example\.com {2}\[Claude; Work only; 5-hour 89% left, weekly 78% left\]/);
   assert.match(list, /codex-main {2}Codex · main@example\.com {2}\[Codex; usage unknown\]\n {4}models: gpt-6\.1-sol \(default\), gpt-6-luna/);

@@ -2764,8 +2764,12 @@ export function buildThreadbearTools(
         const rows = h.accounts.map((a) => {
           const bits = [providerName(a.provider), a.note ?? '', signInWords(a, now(), resetTime), a.planEnded ? '' : usageLine(a.usage, now()), a.resetHint ? resetHintWords(a.resetHint, (iso) => resetTime(iso, now())) : '', a.id === h.defaults.accountId ? 'default for new threads' : ''].filter(Boolean);
           const head = `${a.id}  ${a.title}  [${bits.join('; ')}]`;
-          const models = a.models?.length ? `\n    models: ${a.models.map((m) => (m.model === a.defaultModel || m.id === a.defaultModel ? `${m.id} (default)` : m.id)).join(', ')}` : '';
-          return head + models;
+          if (!a.models?.length) return head;
+          const choices = a.models.map(({ id, model }) => {
+            const label = a.defaultModel === id || a.defaultModel === model ? `${id} (default)` : id;
+            return model && model !== id ? `${label} → ${model}` : label;
+          });
+          return `${head}\n    models: ${choices.join(', ')}`;
         });
         const pools = (h.pools ?? []).map((p) => {
           const flags = [p.folders?.length ? `folders: ${p.folders.join(', ')}` : '', p.id === h.defaults.poolId ? 'new threads start here' : ''].filter(Boolean);
