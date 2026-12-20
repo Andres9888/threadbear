@@ -376,6 +376,11 @@ struct ThreadView: View {
                             }
                         }
                     }
+                    // The transcript can be tapped to put the reply keyboard away.
+                    // Keep this off the cards below, which have their own text fields.
+                    .simultaneousGesture(TapGesture().onEnded {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    })
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }
                     let offline = model.offlineRunner(of: thread)
                     let shown = WaitingSends.shown(waiting + gone, messages: messages)
