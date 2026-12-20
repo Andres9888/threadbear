@@ -101,7 +101,7 @@ a reason when:
 The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
 task the user added themselves and every top-level task, whoever added
-it: those close only by the user or with their thread. An agent's own check-back is a schedule.
+it: those close only by the user, or by an agent they asked. An agent's own check-back is a schedule.
 
 ## Said aloud
 
@@ -184,47 +184,60 @@ retired. A `Track: ` row on an old card is now a follow-up like any other,
 tasks.json's offers are read past, and no Quiet inbox rule holds a thread
 for one.
 
-## Closing with the thread
+## Closing on the done card
 
 The user's tasks are theirs to close. With the experiment on, an agent's
 `update_tasks` edit that sets `done` on a task the user added, or on any
 top-level task, leaves its state alone: the rest of the edit goes through,
-and the runner notes that the task closes with that thread. The tool's
-answer says so, for the agent to pass on. A subtask an agent added closes
-at once, as before, and so does anything the user or the librarian closes.
+and the runner notes that the task waits on that thread's Done card. The
+tool's answer says so, for the agent to pass on. A subtask an agent added
+closes at once, as before, and so does anything the user or the librarian
+closes. An agent's `dropped` on such a task leaves its state alone too, with
+no note: dropping it is the user's, and the answer says that.
 
-When the user asked for it closed ("tick those off"), the agent closes it
-at once: the edit carries `asked`, the user's own words this turn, checked
-as a new top-level task's are (Who adds what). Words that aren't in what
-they said this turn leave the task waiting on the thread as above, and the
-tool's answer says which it was. From 19 Dec 2026; before it even a task
-the user asked to have ticked off waited for the archive.
+When the user asked for it closed or dropped ("tick those off"), the agent
+does it at once: the edit carries `asked`, the user's own words this turn,
+checked as a new top-level task's are (Who adds what). Words that aren't in
+what they said this turn leave the task as above, and the tool's answer says
+which it was. From 19 Dec 2026 for `done` and 20 Dec for `dropped`.
 
 The note is local to the runner, like a ready hint: kept beside the task in
 tasks.json and sent as `closing: { threadId, on }` on that task in
 `tasks.list` and `tasks.updated`, never through Convex. The desktop draws
-each one on that thread's Done card, under Tasks, as a ticked Close row.
-Unticking it calls `tasks.update { taskId, closing: false }` (`true` ticks
-it again), which changes only `on`.
+each one on that thread's Done card, under Tasks, as a Close row, unticked
+("Agent says it's finished"). Ticking it calls
+`tasks.update { taskId, closing: true }`, which sets the task `done` there
+and then as the user's and keeps the note with `on: true` (and `was`, the
+state it had), so the row stays, ticked ("Closed"). `closing: false` on a
+ticked row puts the task back in that state and the row back to unticked;
+either call on a row already that way changes nothing.
 
-When the user archives the thread, the runner sets each ticked task `done`
-as theirs, drops the notes, and says which closed in a system note
-("Closed with this thread: #2 Release notes page."). An archive by an
-agent, a schedule or Quiet inbox closes nothing and leaves them waiting.
-Any state set on the task meanwhile, by anyone, settles it instead.
+Any other state set on the task, by anyone, drops the note and so the row.
+When the user archives the thread the runner drops its notes and closes
+nothing: a task they didn't tick stays open. An archive by an agent, a
+schedule or Quiet inbox leaves the notes.
 
-While a ticked task waits on a finished thread, Quiet inbox keeps the
-thread in the inbox by rule ("A task of his closes when he archives
-this."), a helper thread doesn't archive itself, and a scheduled run
+While an unticked task waits on a finished thread, Quiet inbox keeps the
+thread in the inbox by rule ("A task of his is finished here, for him to
+tick off."), a helper thread doesn't archive itself, and a scheduled run
 leaves the thread out of the archive.
+
+Until 20 Dec 2026 this was "Closing with the thread": a row started ticked,
+`on` meant "closes when the user archives the thread", the archive set the
+ticked tasks `done` with a "Closed with this thread: …" note, and a tick
+changed only `on`. Mike asked for closing not to depend on archiving. A
+tick saved then on a task still open loads as an unticked row. An app from
+before draws an unticked row as "Stays open" and a ticked one as "When you
+archive"; its tick still closes the task and its untick still reopens it.
 
 ## On the phone and the website
 
 From backend API 145 the runner puts the same strip on the thread's
 Convex row, as `doneTasks: { closes: [{ taskId, number, title, on }] }`,
 with the experiment on and only while the thread is idle, needs nothing
-and isn't archived (the loose ends' test). `closes` are the tasks waiting
-on this thread, ticked or not; a row with none has no strip. A row without
+and isn't archived (the loose ends' test). `closes` are the tasks an agent
+finished in this thread, unticked or ticked (closed by that tick); a row
+with none has no strip. A row without
 the field (Tasks off, an older runner) means there is nothing to close.
 The hints themselves still never reach the tasks table. Until 18 Dec 2026
 the strip also had `offers` (No task offers): the schema keeps it
@@ -235,8 +248,9 @@ The phone and the website draw the strip as the Mac does, with its words,
 between the loose ends and the follow-ups. A tick is `phone:update` with
 `{ taskClosing: { taskId, on } }`, queued as an `update` command like an
 archive, so one sent before an archive is applied first; the apps keep
-Archive off while a tick is on its way, so it is. The untick names the
-thread, which must be the one the task waits on. The runner writes the row
+Archive off while a tick is on its way, so it is. The tick closes the task
+(and the untick reopens it) as on the Mac, and names the thread, which must
+be the one the task waits on. The runner writes the row
 again before it says done; the apps show the tick at once and put it back
 with the reason if refused. An older app's `{ trackOffer: text }` is still
 taken by the backend and refused by the runner, adding nothing. Any change

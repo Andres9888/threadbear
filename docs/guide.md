@@ -1821,13 +1821,14 @@ it to Backlog, its history links back to the thread, and the row then says
 **Saved as #N** while the card is open. It works while the Mac sleeps. Under a task you already have, agents add milestones and
 research as subtasks, each with a line on why. When an agent
 finishes a task you added, or any top-level task, it doesn't close it: the
-Done card lists it under **Tasks** as **Close #N**, already ticked, and it
-closes when you archive the thread. Untick it to keep it open. Ask the
-agent to close a task ("tick those off") and it closes it there and then,
-with no wait for the archive. The iPhone
+Done card lists it under **Tasks** as **Close #N**, unticked, with "Agent
+says it's finished" beside it. Tick it and the task closes there and then;
+untick it to open it again. Archiving the thread closes nothing, so a task
+you didn't tick stays open. Ask the agent to close a task ("tick those
+off") and it closes it straight away. An agent can't drop one of your tasks
+either, unless you ask it to. The iPhone
 app and the website show the same **Tasks** strip on a Done card and their
-ticks do the same, so you can untick a close on your phone before you
-archive there. They can't add a task that
+ticks do the same. They can't add a task that
 is already finished, and routine steps and questions for you stay in the
 thread. An agent can't add a question as a task either: an open question
 it wants to keep goes in as a comment on the task it is about or a note on

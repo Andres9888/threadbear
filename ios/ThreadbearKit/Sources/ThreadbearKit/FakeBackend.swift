@@ -1537,7 +1537,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                         next: ["Delete the flags dashboard once nobody opens it", "Remove the flag helpers too"],
                         looseEnds: [PhoneLooseEnd(kind: "uncommitted", text: "2 files it changed in api aren't committed"),
                                     PhoneLooseEnd(kind: "thread", text: "\"Search box for the docs\", a thread it started, is still working", threadId: "a5")],
-                        doneTasks: PhoneDoneTasks(closes: [.init(taskId: "t_flags", number: 7, title: "Remove the old feature flags", on: true)])),
+                        doneTasks: PhoneDoneTasks(closes: [.init(taskId: "t_flags", number: 7, title: "Remove the old feature flags", on: false)])),
             PhoneThread(threadId: "a5", title: "Search box for the docs", cwd: "~/code/website",
                         poolId: "main", modelInUse: "opus", effortInUse: "high", status: .running,
                         preview: "Adding the index.", lastActivityAt: ago(1), projects: site,

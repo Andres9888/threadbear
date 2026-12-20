@@ -154,9 +154,9 @@ When('the agent there finishes with the follow-ups {string} and {string}', async
   await finishTurn(this, d.selection?.id, [first, second]);
 });
 
-// One of the user's tasks, which an agent doesn't close: it waits to close
-// when they archive the thread (docs/protocol/task-workspace.md, "Closing
-// with the thread").
+// One of the user's tasks, which an agent doesn't close: it waits on the
+// thread's done card for their tick (docs/protocol/task-workspace.md,
+// "Closing on the done card").
 When('the agent there finishes my task {string}', async function (this: ThreadbearWorld, title: string) {
   const d = await this.app.dump();
   okValue(await this.app.do({ cmd: 'mock', method: 'taskClosing', params: { title, threadId: d.selection?.id } }));

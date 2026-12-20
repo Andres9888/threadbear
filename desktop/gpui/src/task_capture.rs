@@ -1570,24 +1570,23 @@ impl Threadbear {
         self.show_task_capture(text, projects, None, window, cx);
     }
 
-    /// The open tasks waiting to close with this thread, lowest number
-    /// first: the done card's Close rows.
+    /// The user's tasks an agent finished in this thread, lowest number
+    /// first: the done card's Close rows, unticked while open and ticked
+    /// once that tick has closed one.
     pub(crate) fn tasks_closing_with(&self, thread_id: &str) -> Vec<&ProjectTask> {
         let mut tasks: Vec<_> = self
             .tasks
             .by_project
             .values()
             .flatten()
-            .filter(|t| {
-                !t.state.closed() && t.closing.as_ref().is_some_and(|c| c.thread_id == thread_id)
-            })
+            .filter(|t| t.closing.as_ref().is_some_and(|c| c.thread_id == thread_id))
             .collect();
         tasks.sort_by_key(|t| t.number);
         tasks
     }
 
-    /// The tick on a done card's Close row: whether the task closes when
-    /// this thread is archived. Shown at once, and put back if the runner
+    /// The tick on a done card's Close row: on closes the task there and
+    /// then, off opens it again. Shown at once, and put back if the runner
     /// refuses.
     pub(crate) fn set_task_closing(&mut self, task_id: &str, on: bool, cx: &mut Context<Self>) {
         let was = self

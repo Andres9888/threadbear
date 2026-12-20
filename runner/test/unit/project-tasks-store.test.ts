@@ -888,7 +888,7 @@ test('a task the phone changed is taken as it comes: a field picked there stops 
   store.update(task.id, { state: 'done', by: 'agent', addThread: 'th1' });
   await store.flush();
   await settle();
-  assert.deepEqual(shown(task.id).closing, { threadId: 'th1', on: true });
+  assert.deepEqual(shown(task.id).closing, { threadId: 'th1', on: false });
   const puts = cx.calls.length;
 
   // The phone sets its status, priority and tags, as phone:updateTask writes the row.
@@ -901,7 +901,7 @@ test('a task the phone changed is taken as it comes: a field picked there stops 
   assert.deepEqual(shown(task.id).autoFilling, ['title', 'due'], 'the model stops waiting on the one Mike picked');
   assert.deepEqual(shown(task.id).autoFilled, ['kind'], "tags are Mike's now");
   assert.equal(shown(task.id).closing, undefined, 'a state set on the phone settles it');
-  assert.deepEqual(store.pendingCloses('th1'), []);
+  assert.deepEqual(store.awaitingTick('th1'), []);
   const update = sent.filter((n) => n.method === 'tasks.updated').at(-1)!.params as { tasks: Shown[] };
   assert.equal(update.tasks.find((t) => t.id === task.id)?.state, 'waiting', 'the app hears it');
   assert.equal(cx.calls.length, puts, 'nothing written back');
@@ -1107,60 +1107,104 @@ test('unlinking a mistaken task match sticks across restarts and automatic edits
   assert.deepEqual(copy.update(task.id, { addThread: 'wrong' }).threadIds, ['wrong']);
 });
 
-// docs/protocol/task-workspace.md, "Closing with the thread".
-test("an agent's done on the user's task waits for them to archive the thread, ticked unless they untick it", () => {
+// docs/protocol/task-workspace.md, "Closing on the done card".
+test("an agent's done on the user's task waits on the thread's done card for their tick, which closes it at once", () => {
   const { store, home, sent } = make({ workspace: true });
   const rpc = taskMethods(store);
-  const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
+  const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you', state: 'doing' });
   const asked = store.create({ projectId: 'p1', title: 'Popup pages', by: 'agent', threadId: 'th1' });
   const sub = store.create({ projectId: 'p1', title: 'Check what changed', parentId: mine.id, by: 'agent', threadId: 'th1' });
   const own = store.create({ projectId: 'p1', title: 'Pick the wording', parentId: mine.id, by: 'you' });
   const done = (id: string, threadId = 'th1') => store.update(id, { state: 'done', by: 'agent', addThread: threadId, comment: 'Shipped.' });
+  const closing = (id: string, s = store) => (s.forDisplay(s.get(id)!) as { closing?: unknown }).closing;
+  const tick = (id: string, on: boolean) => (rpc['tasks.update']({ taskId: id, closing: on }) as { task: { state: string; closing?: unknown } }).task;
   // Its own subtask closes there and then.
   assert.equal(done(sub.id).state, 'done');
-  // The user's, and any top-level task, stay open and linked.
+  // The user's, and any top-level task, stay open and linked, unticked.
   for (const t of [mine, asked, own]) {
     const after = done(t.id);
     assert.equal(after.state, t.state);
     assert.ok(after.threadIds.includes('th1'));
   }
-  assert.deepEqual(store.pendingCloses('th1').map((t) => t.title), ['Release notes page', 'Popup pages', 'Pick the wording']);
-  assert.deepEqual((store.forDisplay(store.get(mine.id)!) as { closing?: unknown }).closing, { threadId: 'th1', on: true });
-  assert.deepEqual((sent.at(-1)!.params as { tasks: { id: string; closing?: unknown }[] }).tasks.find((t) => t.id === own.id)?.closing, { threadId: 'th1', on: true });
+  assert.deepEqual(store.awaitingTick('th1').map((t) => t.title), ['Release notes page', 'Popup pages', 'Pick the wording']);
+  assert.deepEqual(closing(mine.id), { threadId: 'th1', on: false });
+  assert.deepEqual((sent.at(-1)!.params as { tasks: { id: string; closing?: unknown }[] }).tasks.find((t) => t.id === own.id)?.closing, { threadId: 'th1', on: false });
   assert.equal((store.get(mine.id) as { closing?: unknown }).closing, undefined, 'never on the stored task, so never sent to Convex');
-  assert.match(store.threadBrief('th1')!, /closes when the user archives its thread/);
+  assert.match(store.threadBrief('th1')!, /finished, the user's to tick off/);
   // It keeps the thread in their inbox; a follow-up alone doesn't.
-  assert.equal(store.waitingWhy('th1'), 'A task of his closes when he archives this.');
+  assert.equal(store.waitingWhy('th1'), 'A task of his is finished here, for him to tick off.');
   assert.equal(store.waitingWhy('th2'), undefined);
-  // Unticked on the done card it stays open, and holds nothing up.
-  assert.deepEqual((rpc['tasks.update']({ taskId: asked.id, closing: false }) as { task: { closing?: unknown } }).task.closing, { threadId: 'th1', on: false });
-  assert.throws(() => rpc['tasks.update']({ taskId: sub.id, closing: true }), /isn't waiting to close/);
+  // Their tick closes it there and then, as theirs, with no archive. The row
+  // stays, ticked, and an untick opens the task again as it was.
+  const ticked = tick(mine.id, true);
+  assert.deepEqual([ticked.state, ticked.closing], ['done', { threadId: 'th1', on: true, was: 'doing' }]);
+  assert.deepEqual(tick(mine.id, true).closing, ticked.closing, 'a second tick changes nothing');
+  assert.equal(store.get(mine.id)!.state, 'done');
+  assert.deepEqual(store.doneTasks('th1')!.closes.map((c) => [c.title, c.on]), [['Release notes page', true], ['Popup pages', false], ['Pick the wording', false]]);
+  assert.deepEqual(store.awaitingTick('th1').map((t) => t.title), ['Popup pages', 'Pick the wording']);
+  assert.deepEqual((sent.at(-1)!.params as { tasks: { id: string; closing?: unknown }[] }).tasks.find((t) => t.id === mine.id)?.closing, { threadId: 'th1', on: true, was: 'doing' });
+  assert.deepEqual(closing(mine.id, make({ workspace: true, home }).store), { threadId: 'th1', on: true, was: 'doing' }, 'a ticked row survives a restart');
+  const back = tick(mine.id, false);
+  assert.deepEqual([back.state, back.closing], ['doing', { threadId: 'th1', on: false }]);
+  tick(mine.id, true);
+  // An untick of one already unticked changes nothing, and a task that
+  // isn't on a card has no row to tick.
+  assert.deepEqual(tick(asked.id, false).closing, { threadId: 'th1', on: false });
+  assert.throws(() => rpc['tasks.update']({ taskId: sub.id, closing: true }), /isn't waiting on a thread's done card/);
   // Back to work, said by anyone, takes it off the card, even when the
-  // task itself doesn't change.
+  // task itself doesn't change. So does opening a ticked one again elsewhere.
   store.update(own.id, { state: 'todo', by: 'agent', addThread: 'th1' });
   assert.equal((sent.at(-1)!.params as { tasks: { id: string; closing?: unknown }[] }).tasks.find((t) => t.id === own.id)?.closing, undefined);
-  assert.deepEqual(store.pendingCloses('th1').map((t) => t.title), ['Release notes page']);
-  // It survives a restart. Archiving closes the ticked one as the user's
-  // own act, and forgets the unticked one.
+  assert.deepEqual(store.awaitingTick('th1').map((t) => t.title), ['Popup pages']);
+  store.update(mine.id, { state: 'todo', by: 'you' });
+  assert.equal(closing(mine.id), undefined);
+  done(mine.id);
+  tick(mine.id, true);
+  // It survives a restart. Archiving closes nothing: the ticked one is
+  // closed already, the unticked one stays open, and both rows go.
   const again = make({ workspace: true, home }).store;
-  assert.deepEqual(again.closeWith('th1').map((t) => [t.title, t.state]), [['Release notes page', 'done']]);
-  assert.equal(again.get(asked.id)!.state, 'todo');
-  assert.equal((again.forDisplay(again.get(asked.id)!) as { closing?: unknown }).closing, undefined);
+  again.forgetClosingWith('th1');
+  assert.deepEqual([again.get(mine.id)!.state, again.get(asked.id)!.state], ['done', 'todo']);
+  assert.equal(closing(asked.id, again), undefined);
+  assert.equal(closing(mine.id, again), undefined);
   assert.equal(again.waitingWhy('th1'), undefined);
-  // The user closing it themselves settles it too, and with Tasks off done is done.
+  assert.equal(again.doneTasks('th1'), undefined);
+  // The user closing it themselves settles it too.
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });
-  assert.deepEqual(store.pendingCloses('th2'), []);
+  assert.deepEqual(store.awaitingTick('th2'), []);
+  assert.equal(store.doneTasks('th2'), undefined);
   // Asked by the user to close it, the agent's done is done: nothing waits
   // on the thread, whether or not one was waiting already.
   const errand = store.create({ projectId: 'p1', title: 'Go into Jaycar', by: 'you' });
   assert.equal(store.update(errand.id, { state: 'done', by: 'agent', addThread: 'th3', userAsked: true }).state, 'done');
   const box = store.create({ projectId: 'p1', title: 'Collect the box', by: 'you' });
   done(box.id, 'th3');
-  assert.equal(store.waitingWhy('th3'), 'A task of his closes when he archives this.');
+  assert.equal(store.waitingWhy('th3'), 'A task of his is finished here, for him to tick off.');
   assert.equal(store.update(box.id, { state: 'done', by: 'agent', addThread: 'th3', userAsked: true }).state, 'done');
   assert.equal(store.waitingWhy('th3'), undefined);
   assert.equal(store.doneTasks('th3'), undefined);
+  // Dropping one of theirs is theirs too: an agent's dropped does nothing
+  // (the rest of the edit goes through) unless they asked, and puts no row
+  // on a card. Its own subtask it can drop.
+  const bike = store.create({ projectId: 'p1', title: 'Fix the bike brakes', by: 'you' });
+  const part = store.create({ projectId: 'p1', title: 'Price the pads', parentId: bike.id, by: 'agent', threadId: 'th3' });
+  const kept = store.update(bike.id, { state: 'dropped', by: 'agent', addThread: 'th3', priority: 'low' });
+  assert.deepEqual([kept.state, kept.priority, store.get(part.id)!.state], ['todo', 'low', 'todo']);
+  assert.equal(store.doneTasks('th3'), undefined);
+  assert.equal(store.update(part.id, { state: 'dropped', by: 'agent', addThread: 'th3' }).state, 'dropped');
+  assert.equal(store.update(bike.id, { state: 'dropped', by: 'agent', addThread: 'th3', userAsked: true }).state, 'dropped');
+  // A tick saved before 20 Dec 2026 meant "closes when they archive": on a
+  // task still open it is an unticked row again.
+  const old = make({ workspace: true });
+  const early = old.store.create({ projectId: 'p1', title: 'From before', by: 'you' });
+  old.store.update(early.id, { state: 'done', by: 'agent', addThread: 'th9' });
+  const file = path.join(old.home, 'tasks.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { closing: [string, { on: boolean }][] };
+  saved.closing[0][1].on = true;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  assert.deepEqual(closing(early.id, make({ workspace: true, home: old.home }).store), { threadId: 'th9', on: false });
+  // With Tasks off done is done.
   const plain = make({}).store;
   const t = plain.create({ projectId: 'p1', title: 'Old way', by: 'you' });
   assert.equal(plain.update(t.id, { state: 'done', addThread: 'th1' }).state, 'done');
@@ -1173,14 +1217,17 @@ test("a done card's Tasks strip as the phone and website see it, and their ticks
   // Nothing to close: no strip, and a "Track: " row (offers were retired,
   // 18 Dec 2026) is only a follow-up.
   assert.equal(store.doneTasks('th1'), undefined);
-  // A finished task of the user's waits to close, and shows ticked.
+  // A finished task of the user's waits for their tick, and shows unticked.
   const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
   store.update(mine.id, { state: 'done', by: 'agent', addThread: 'th1' });
-  assert.deepEqual(store.doneTasks('th1'), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }] });
+  assert.deepEqual(store.doneTasks('th1'), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: false }] });
   assert.deepEqual([...store.doneTaskThreads()], ['th1']);
-  // An untick names the thread whose card it was on.
-  assert.throws(() => store.setClosing(mine.id, false, 'th2'), /isn't waiting to close/);
-  store.setClosing(mine.id, false, 'th1');
+  // A tick names the thread whose card it was on, and closes the task; the
+  // row stays, ticked, for an untick to open it again.
+  assert.throws(() => store.setClosing(mine.id, true, 'th2'), /isn't waiting on a thread's done card/);
+  assert.equal(store.setClosing(mine.id, true, 'th1').state, 'done');
+  assert.equal(store.doneTasks('th1')!.closes[0]!.on, true);
+  assert.equal(store.setClosing(mine.id, false, 'th1').state, 'todo');
   assert.equal(store.doneTasks('th1')!.closes[0]!.on, false);
   // Closed some other way, it goes from the strip.
   store.update(mine.id, { state: 'done' });

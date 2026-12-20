@@ -14,10 +14,10 @@ pub struct ReadyTask {
     pub expires_at: i64,
 }
 
-/// One of the user's tasks an agent has finished: it closes when they
-/// archive that thread, unless they untick it on the done card first (`on`).
-/// Local to its runner (docs/protocol/task-workspace.md, "Closing with the
-/// thread").
+/// One of the user's tasks an agent says it has finished: it stays open, on
+/// that thread's done card, until they tick it there (`on`, which closes it
+/// at once). Local to its runner (docs/protocol/task-workspace.md, "Closing
+/// on the done card").
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskClosing {

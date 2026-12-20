@@ -818,12 +818,11 @@ async function main(): Promise<void> {
     projects,
     taskNews: (threadId, text) => taskStore.workspace() ? taskStore.threadBrief(threadId, text) : undefined,
     taskWaitWhy: (threadId) => taskStore.waitingWhy(threadId),
-    closeTasksWith: (threadId) => {
+    forgetTaskRowsWith: (threadId) => {
       try {
-        return taskStore.closeWith(threadId).map((t) => `#${t.number} ${t.title}`);
+        taskStore.forgetClosingWith(threadId);
       } catch (e) {
-        log.warn("couldn't close the tasks waiting on an archived thread", { threadId, error: String(e) });
-        return [];
+        log.warn("couldn't put away an archived thread's task rows", { threadId, error: String(e) });
       }
     },
     crossThreadOn: () => !box,

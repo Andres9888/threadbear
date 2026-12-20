@@ -960,10 +960,10 @@ export type RunnerDeps = {
   // starts with, and the summary's `projects`. Started by start().
   projects?: Projects;
   taskNews?: (threadId: string, text?: string) => string | undefined;
-  /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
+  /** Why a finished thread waits for Mike over a task: one of his an agent finished there, his to tick off (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
-  /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
-  closeTasksWith?: (threadId: string) => string[];
+  /** Mike archived the thread: its done card's Close rows go with it, closing nothing (project-tasks-store.ts, forgetClosingWith). */
+  forgetTaskRowsWith?: (threadId: string) => void;
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
   standingInstructions?: () => string;
   /**
@@ -1121,10 +1121,10 @@ export class Runner {
   crossThreadOn?: () => boolean;
   projects?: Projects;
   taskNews?: (threadId: string, text?: string) => string | undefined;
-  /** Why a finished thread waits for Mike over a task: one of his that closes when he archives it (project-tasks-store.ts, waitingWhy). */
+  /** Why a finished thread waits for Mike over a task: one of his an agent finished there, his to tick off (project-tasks-store.ts, waitingWhy). */
   taskWaitWhy?: (threadId: string) => string | undefined;
-  /** Mike archived the thread: closes his tasks that were waiting on that, and names them (project-tasks-store.ts, closeWith). */
-  closeTasksWith?: (threadId: string) => string[];
+  /** Mike archived the thread: its done card's Close rows go with it, closing nothing (project-tasks-store.ts, forgetClosingWith). */
+  forgetTaskRowsWith?: (threadId: string) => void;
   standingInstructions?: () => string;
   memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
   memoryViewInUse?: (view: string) => boolean;
@@ -1295,7 +1295,7 @@ export class Runner {
     this.projects = deps.projects;
     this.taskNews = deps.taskNews;
     this.taskWaitWhy = deps.taskWaitWhy;
-    this.closeTasksWith = deps.closeTasksWith;
+    this.forgetTaskRowsWith = deps.forgetTaskRowsWith;
     this.standingInstructions = deps.standingInstructions;
     this.memoryBrief = deps.memoryBrief;
     this.memoryViewInUse = deps.memoryViewInUse;
@@ -6135,10 +6135,9 @@ export class Runner {
         const verdict = by === 'mike' && params.verdict !== 'shouldHaveShown' ? params.verdict : undefined;
         // Said in the thread, for the agent or a sweeper reading it later.
         if (verdict && (archiving || verdict !== rec.archiveVerdict)) this.emit(st, { type: 'system.note', text: ARCHIVE_NOTES[verdict] });
-        // His tasks an agent finished here close now, as the done card said
-        // they would (docs/protocol/task-workspace.md, "Closing with the thread").
-        const closed = archiving && by === 'mike' ? this.closeTasksWith?.(rec.id) ?? [] : [];
-        if (closed.length) this.emit(st, { type: 'system.note', text: `Closed with this thread: ${closed.join(', ')}.` });
+        // The done card's Close rows go with it: a task of his he didn't tick
+        // stays open (docs/protocol/task-workspace.md, "Closing on the done card").
+        if (archiving && by === 'mike') this.forgetTaskRowsWith?.(rec.id);
         this.park(st, { kind: 'archive', by, ...(verdict ? { verdict } : {}) });
         stop = true;
       } else {

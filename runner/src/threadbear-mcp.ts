@@ -2424,7 +2424,7 @@ export function buildThreadbearTools(
               .array(z.object({ title: z.string(), type: z.enum(TASK_TYPES).optional().describe('Default task.'), ...taskFields, ...workspaceFields({ state: z.string().optional().describe('todo, doing or waiting.'), asked: z.string().optional().describe("With no parent: the user's own words this turn asking to track it.") }) }))
               .optional(),
             edit: z
-              .array(z.object({ ...workspaceFields({ comment: z.string().optional(), asked: z.string().optional().describe("With done on the user's task: their words this turn asking to close it.") }), task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
+              .array(z.object({ ...workspaceFields({ comment: z.string().optional(), asked: z.string().optional().describe("With done or dropped on the user's task: their words this turn asking for it.") }), task: z.string().describe('#number or id.'), title: z.string().optional(), type: z.enum(TASK_TYPES).optional(), answer: z.string().nullable().optional().describe("A question's answer, in the user's words."), ...taskFields }))
               .optional(),
           },
           handle(async ({ project: q, add, edit }) => {
@@ -2470,7 +2470,7 @@ export function buildThreadbearTools(
               if (Number(plus[1]) < 1 || Number(plus[1]) > upTo) throw new Error(`${what} ${r}: there's no task ${plus[1]} before it in this add. Nothing was changed.`);
               return undefined;
             };
-            const said = workspace && (adds.some((a) => !given(a.parent)) || (edit ?? []).some((e) => e.state === 'done' && given(e.asked))) ? await saidThisTurn() : [];
+            const said = workspace && (adds.some((a) => !given(a.parent)) || (edit ?? []).some((e) => (e.state === 'done' || e.state === 'dropped') && given(e.asked))) ? await saidThisTurn() : [];
             const parents = new Set<string>();
             for (const [i, a] of adds.entries()) {
               const parentId = given(a.parent) ? await named(a.parent, i, 'parent') : undefined;
@@ -2514,11 +2514,15 @@ export function buildThreadbearTools(
               const t = await taskStore.update(id, {
                 title: e.title, type: e.type, state: e.state, owner: ownerOf(e.owner), parentId: e.parent === undefined ? undefined : await ref(e.parent),
                 details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
-                ...(workspace ? { by: 'agent' as const, agent, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId, userAsked: e.state === 'done' && quotesUser(e.asked, said) } : e.state === 'doing' ? { addThread: selfId } : {}),
+                ...(workspace ? { by: 'agent' as const, agent, comment: e.comment, tags: e.tags, projectIds: e.projectIds, addThread: selfId, userAsked: (e.state === 'done' || e.state === 'dropped') && quotesUser(e.asked, said) } : e.state === 'doing' ? { addThread: selfId } : {}),
               });
-              // The user's own task waits for them, unless they asked for it
-              // closed (project-tasks-store.ts, update).
-              lines.push(workspace && e.state === 'done' && t.state !== 'done' ? `#${t.number} ${t.title}: it's the user's task, so it closes when they archive this thread (ticked on the done card). Tell them in your reply. ${given(e.asked) ? "asked isn't in what they said this turn." : 'If they asked this turn to close it, edit it again with their words in asked and it closes now.'}` : `#${t.number} ${t.title}: ${t.state}`);
+              // The user's own task is theirs to close or drop, unless they
+              // asked for it (project-tasks-store.ts, update).
+              const theirs = workspace && (e.state === 'done' || e.state === 'dropped') && t.state !== e.state;
+              const how = given(e.asked) ? "asked isn't in what they said this turn." : `If they asked this turn to ${e.state === 'done' ? 'close' : 'drop'} it, edit it again with their words in asked and it happens now.`;
+              if (!theirs) lines.push(`#${t.number} ${t.title}: ${t.state}`);
+              else if (e.state === 'done') lines.push(`#${t.number} ${t.title}: it's the user's task, so it stays open until they tick it on this thread's done card. Tell them in your reply. ${how}`);
+              else lines.push(`#${t.number} ${t.title}: it's the user's task, so dropping it is theirs. Not dropped. ${how}`);
             }
             return lines.join('\n') || 'Nothing to change.';
           }),

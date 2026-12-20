@@ -1786,8 +1786,8 @@ async function dispatch(client, method, p) {
           if (p.verdict) s.archiveVerdict = p.verdict;
           else delete s.archiveVerdict;
           lastArchive = { threadId: s.id, verdict: p.verdict ?? null };
-          // Like the runner: his tasks that were waiting on it close now.
-          if (!p.byAgent && (p.archivedBy ?? 'mike') === 'mike') closeTasksWith(s.id);
+          // Like the runner: its done card's Close rows go, closing nothing.
+          if (!p.byAgent && (p.archivedBy ?? 'mike') === 'mike') forgetTaskRowsWith(s.id);
         }
       }
       if (p.starred === true) s.starredAt ??= iso();
@@ -2092,10 +2092,10 @@ async function dispatch(client, method, p) {
     }
     case 'mock.taskClosing': {
       // An agent in `threadId` finished this task of the user's: it waits,
-      // ticked, to close when they archive that thread.
+      // unticked, on that thread's done card for them to close.
       const task = tasksOf().find((x) => x.title === p.title);
       if (!task) throw rpcError(-32602, `No task ${p.title}.`);
-      task.closing = { threadId: p.threadId, on: true };
+      task.closing = { threadId: p.threadId, on: false };
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
@@ -4719,13 +4719,12 @@ function demoTasks() {
     ] : []),
   ];
 }
-// The tasks waiting to close with a thread the user archived: the ticked
-// ones are done, and none of them waits any longer.
-function closeTasksWith(threadId) {
+// The Close rows on the done card of a thread the user archived: they go,
+// and a task they didn't tick stays open.
+function forgetTaskRowsWith(threadId) {
   const projects = new Set();
   for (const task of tasksOf()) {
     if (task.closing?.threadId !== threadId) continue;
-    if (task.closing.on && task.state !== 'done' && task.state !== 'dropped') Object.assign(task, { state: 'done', closedAt: iso(), updatedAt: iso(), rev: task.rev + 1 });
     delete task.closing;
     projects.add(task.projectId);
   }
@@ -4789,8 +4788,20 @@ function taskRequest(method, p) {
       return { task };
     }
     if (typeof p.closing === 'boolean') {
-      if (!task.closing) throw rpcError(-32602, "That task isn't waiting to close with a thread.");
-      task.closing = { ...task.closing, on: p.closing };
+      // Like the runner: a tick closes the task there and then, and an
+      // untick opens it again as it was.
+      if (!task.closing) throw rpcError(-32602, "That task isn't waiting on a thread's done card.");
+      if (task.closing.on !== p.closing) {
+        const { threadId, was } = task.closing;
+        if (p.closing) {
+          task.closing = { threadId, on: true, was: task.state };
+          Object.assign(task, { state: 'done', closedAt: iso(), updatedAt: iso(), rev: task.rev + 1 });
+        } else {
+          task.closing = { threadId, on: false };
+          Object.assign(task, { state: was ?? 'todo', updatedAt: iso(), rev: task.rev + 1 });
+          delete task.closedAt;
+        }
+      }
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
